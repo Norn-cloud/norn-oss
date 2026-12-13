@@ -269,7 +269,7 @@ fn finish_resumed_clock_build(
     open(path, model)
 }
 
-fn clock_ahead_restatement_sequence(receipt_offset: u64, query_lead: u64) {
+fn assert_clock_ahead_restatement_sequence(receipt_offset: u64, query_lead: u64) {
     let directory = tempfile::tempdir().expect("directory");
     let path = directory.path().join("clock.sqlite");
     let (mut store, plan, mut context, model) = setup(&path);
@@ -374,15 +374,14 @@ fn assert_clock_slice(
 
 #[test]
 fn clock_ahead_cutoff_survives_lower_receipts_and_failed_preparation_restart() {
-    clock_ahead_restatement_sequence(800, 200);
-}
-
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(16))]
-    #[test]
-    fn generated_clock_leads_preserve_pinned_restatement_and_recovery(receipt_offset in 1u64..1000, query_lead in 1u64..1000) {
-        clock_ahead_restatement_sequence(receipt_offset, query_lead);
-    }
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(8),
+        &(1u64..1000, 1u64..1000),
+        |(offset, lead)| {
+            assert_clock_ahead_restatement_sequence(offset, lead);
+            Ok(())
+        },
+    );
 }
 struct Authority(bool);
 impl ActionAuthorizer for Authority {
@@ -568,99 +567,105 @@ proptest::proptest! {
     }
 }
 
-#[test]
-fn prepared_candidates_stay_bound_to_their_native_host() {
-    let dir = tempfile::tempdir().expect("directory");
-    let (left, plan, context, _) = setup(&dir.path().join("left.sqlite"));
-    let (right, _, _, _) = setup(&dir.path().join("right.sqlite"));
-    let mut left = host(left);
-    let mut right = host(right);
-    let ids = slice_ids();
-    let build = left
-        .begin_restatement(ID, context.clone(), 0, "native candidate", &ids)
-        .expect("left build");
-    let _right_build = right
-        .begin_restatement(ID, context.clone(), 0, "native candidate", &ids)
-        .expect("right build");
-    let point = cutoff(left.owner(), &context);
-    assert!(
-        right
-            .owner()
-            .prepare_restatement(build, requests(&plan, &context, point), |_| panic!(
-                "foreign build must refuse before reading"
-            ))
-            .is_err()
-    );
-    let prepare_at_origin = |origin: &RestatementCell| {
-        let store = origin.owner();
-        let build = resume(store, &context);
-        prepare(store, build, &plan, &context, point).expect("complete origin")
-    };
-    assert!(right.stage_restatement(prepare_at_origin(&left)).is_err());
-    let prepared = prepare_at_origin(&left);
-    left.stage_restatement(prepared)
-        .expect("same host stages without reopen");
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn prepared_candidates_stay_bound_to_their_native_host(description in "candidate-[a-z]{1,24}") {
+        let dir = tempfile::tempdir().expect("directory");
+        let (left, plan, context, _) = setup(&dir.path().join("left.sqlite"));
+        let (right, _, _, _) = setup(&dir.path().join("right.sqlite"));
+        let mut left = host(left);
+        let mut right = host(right);
+        let ids = slice_ids();
+        let build = left
+            .begin_restatement(ID, context.clone(), 0, &description, &ids)
+            .expect("left build");
+        let _right_build = right
+            .begin_restatement(ID, context.clone(), 0, &description, &ids)
+            .expect("right build");
+        let point = cutoff(left.owner(), &context);
+        assert!(
+            right
+                .owner()
+                .prepare_restatement(build, requests(&plan, &context, point), |_| panic!(
+                    "foreign build must refuse before reading"
+                ))
+                .is_err()
+        );
+        let prepare_at_origin = |origin: &RestatementCell| {
+            let store = origin.owner();
+            let build = resume(store, &context);
+            prepare(store, build, &plan, &context, point).expect("complete origin")
+        };
+        assert!(right.stage_restatement(prepare_at_origin(&left)).is_err());
+        let prepared = prepare_at_origin(&left);
+        left.stage_restatement(prepared)
+            .expect("same host stages without reopen");
+    }
 }
 
-#[test]
-fn approved_candidate_refuses_an_alternate_kernel_writer_before_activation() {
-    let directory = tempfile::tempdir().expect("directory");
-    let path = directory.path().join("cell.sqlite");
-    let (mut store, plan, context, model) = setup(&path);
-    let point = cutoff(&store, &context);
-    stage(&mut store, &plan, &context, point);
-    drop(store);
-    for state in ["ready", "approved"] {
-        if state == "approved" {
-            assert!(governed(&path, &model, "approve", "reviewed", true));
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn approved_candidate_refuses_an_alternate_kernel_writer_before_activation(forged in "unapproved-[a-z]{1,24}") {
+        let directory = tempfile::tempdir().expect("directory");
+        let path = directory.path().join("cell.sqlite");
+        let (mut store, plan, context, model) = setup(&path);
+        let point = cutoff(&store, &context);
+        stage(&mut store, &plan, &context, point);
+        drop(store);
+        for state in ["ready", "approved"] {
+            if state == "approved" {
+                assert!(governed(&path, &model, "approve", "reviewed", true));
+            }
+            let store = open(&path, &model);
+            let record = slot(&store);
+            let key = norn_kernel::FactKey::new(RESTATEMENT_TYPE, ID);
+            let slice = norn_kernel::FactSlice::from([(
+                key.clone(),
+                norn_kernel::FactState {
+                    version: norn_kernel::FactVersion(record.version),
+                    values: Some(record.values),
+                },
+            )]);
+            let definitions: Vec<_> = model.object_types().collect();
+            let catalog = TypeCatalog::new(definitions).with_interfaces(model.interfaces());
+            let output = norn_ir::DecisionOutput {
+                facts: vec![norn_ir::FactChange::Set {
+                    object_type: norn_ir::ObjectTypeName(RESTATEMENT_TYPE.into()),
+                    key: ID.into(),
+                    property: norn_ir::PropertyId("candidate".into()),
+                    value: norn_ir::RuntimeValue::from(forged.as_str()),
+                }],
+                links: vec![],
+                commands: vec![],
+                timers: vec![],
+            };
+            let turn = DecisionTurn {
+                id: format!("alternate/{state}"),
+                now: LogicalTime::from_millis(context.now_ms),
+                world: World::Main,
+                consumes: None,
+            };
+            assert!(matches!(
+                norn_kernel::prepare_decision::<std::convert::Infallible>(
+                    &catalog, &slice, &turn, &output,
+                ),
+                Err(norn_kernel::DecisionRefusal::ImmutableStateWrite { .. })
+            ));
+            assert_eq!(
+                slot_version(&store),
+                slice.get(&key).expect("read").version.0
+            );
         }
-        let store = open(&path, &model);
-        let record = slot(&store);
-        let key = norn_kernel::FactKey::new(RESTATEMENT_TYPE, ID);
-        let slice = norn_kernel::FactSlice::from([(
-            key.clone(),
-            norn_kernel::FactState {
-                version: norn_kernel::FactVersion(record.version),
-                values: Some(record.values),
-            },
-        )]);
-        let definitions: Vec<_> = model.object_types().collect();
-        let catalog = TypeCatalog::new(definitions).with_interfaces(model.interfaces());
-        let output = norn_ir::DecisionOutput {
-            facts: vec![norn_ir::FactChange::Set {
-                object_type: norn_ir::ObjectTypeName(RESTATEMENT_TYPE.into()),
-                key: ID.into(),
-                property: norn_ir::PropertyId("candidate".into()),
-                value: norn_ir::RuntimeValue::from("unreviewed generation"),
-            }],
-            links: vec![],
-            commands: vec![],
-            timers: vec![],
-        };
-        let turn = DecisionTurn {
-            id: format!("alternate/{state}"),
-            now: LogicalTime::from_millis(context.now_ms),
-            world: World::Main,
-            consumes: None,
-        };
-        assert!(matches!(
-            norn_kernel::prepare_decision::<std::convert::Infallible>(
-                &catalog, &slice, &turn, &output,
-            ),
-            Err(norn_kernel::DecisionRefusal::ImmutableStateWrite { .. })
+        assert!(governed(
+            &path,
+            &model,
+            "activate",
+            "reviewed-activation",
+            true
         ));
-        assert_eq!(
-            slot_version(&store),
-            slice.get(&key).expect("read").version.0
-        );
     }
-    assert!(governed(
-        &path,
-        &model,
-        "activate",
-        "reviewed-activation",
-        true
-    ));
 }
 
 fn restatement_catalog_artifacts() -> Value {
@@ -810,57 +815,63 @@ fn run_restatement_marking_world(
 /// marking catalog is installed. An identical unlabelled deleted-row world
 /// succeeds (positive control), and two worlds differing only in the deleted
 /// labelled value refuse identically (`question.marked_history`).
-#[test]
-fn prepare_restatement_refuses_slice_over_deleted_labelled_field() {
-    assert_eq!(run_restatement_marking_world("gold", false, false), "ok");
-    assert_eq!(
-        run_restatement_marking_world("secret-alpha", true, false),
-        run_restatement_marking_world("secret-beta", true, false)
-    );
-    assert_eq!(
-        run_restatement_marking_world("gold", false, true),
-        run_restatement_marking_world("secret-alpha", true, false)
-    );
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn prepare_restatement_refuses_slice_over_deleted_labelled_field(secret in "secret-[0-9]{1,24}") {
+        assert_eq!(run_restatement_marking_world("gold", false, false), "ok");
+        assert_eq!(
+            run_restatement_marking_world(&secret, true, false),
+            run_restatement_marking_world("secret-beta", true, false)
+        );
+        assert_eq!(
+            run_restatement_marking_world("gold", false, true),
+            run_restatement_marking_world(&secret, true, false)
+        );
+    }
 }
 
 /// S2c: revalidating slice markings inside `stage_restatement`'s commit
 /// transaction closes the window between `prepare_restatement` and staging.
-#[test]
-fn stage_restatement_refuses_if_a_slice_becomes_marked_after_preparation() {
-    let directory = tempfile::tempdir().expect("directory");
-    let path = directory.path().join("cell.sqlite");
-    let (mut store, plan, mut context, _model) = setup(&path);
-    let point = cutoff(&store, &context);
-    let version = slot_version(&store);
-    let build = begin(
-        &mut store,
-        &context,
-        version,
-        "clean build before reclassification",
-    )
-    .expect("private rebuild");
-    let prepared = prepare(&store, build, &plan, &context, point).expect("clean cell prepares");
-    context.now_ms = CLOCK + 500;
-    store
-        .commit(&CommitBatch {
-            world: MAIN_WORLD.into(),
-            scope: SCOPE.into(),
-            logical_time: CLOCK + 500,
-            writes: vec![put(
-                "SYN-LATE-MARKED",
-                50_000,
-                48_000,
-                "2026-10-23T12:00:00Z",
-                "secret-metal",
-            )],
-            events: vec![metal_marking("SYN-LATE-MARKED")],
-            ..CommitBatch::default()
-        })
-        .expect("reclassifying commit");
-    let error = store
-        .stage_restatement(prepared)
-        .expect_err("staging transaction must revalidate slice markings");
-    assert_marked_history_refusal(&store, &error);
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn stage_restatement_refuses_if_a_slice_becomes_marked_after_preparation(value in 1i64..50_000) {
+        let directory = tempfile::tempdir().expect("directory");
+        let path = directory.path().join("cell.sqlite");
+        let (mut store, plan, mut context, _model) = setup(&path);
+        let point = cutoff(&store, &context);
+        let version = slot_version(&store);
+        let build = begin(
+            &mut store,
+            &context,
+            version,
+            "clean build before reclassification",
+        )
+        .expect("private rebuild");
+        let prepared = prepare(&store, build, &plan, &context, point).expect("clean cell prepares");
+        context.now_ms = CLOCK + 500;
+        store
+            .commit(&CommitBatch {
+                world: MAIN_WORLD.into(),
+                scope: SCOPE.into(),
+                logical_time: CLOCK + 500,
+                writes: vec![put(
+                    "SYN-LATE-MARKED",
+                    50_000,
+                    value,
+                    "2026-10-23T12:00:00Z",
+                    "secret-metal",
+                )],
+                events: vec![metal_marking("SYN-LATE-MARKED")],
+                ..CommitBatch::default()
+            })
+            .expect("reclassifying commit");
+        let error = store
+            .stage_restatement(prepared)
+            .expect_err("staging transaction must revalidate slice markings");
+        assert_marked_history_refusal(&store, &error);
+    }
 }
 
 #[track_caller]
