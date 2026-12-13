@@ -39,7 +39,7 @@ impl<'a> Delivery<'a> {
                 .filter(|value| !value.trim().is_empty())
                 .ok_or_else(|| Refusal::host(format!("invalid action timer {name}")))
         };
-        let (source, call, timer) = (
+        let (source, call_id, timer) = (
             field("sourceAction")?,
             field("actionCall")?,
             field("timer")?,
@@ -51,8 +51,8 @@ impl<'a> Delivery<'a> {
             || ids.iter().any(|(name, id)| {
                 name.trim().is_empty() || id.as_str().is_none_or(|id| id.trim().is_empty())
             })
-            || due.timer.id.0 != format!("{call}/timer/{timer}")
-            || call
+            || due.timer.id.0 != format!("{call_id}/timer/{timer}")
+            || call_id
                 .split_once('/')
                 .is_none_or(|(id, key)| id != source || key.is_empty())
         {
@@ -65,11 +65,11 @@ impl<'a> Delivery<'a> {
             .map_err(Refusal::host)?;
         let scheduled = receipt.is_some_and(|r| {
             r.body.written.iter().any(|row| {
-                row.object_type == ACTION_CALL_TYPE && row.key == call && row.version == 1
+                row.object_type == ACTION_CALL_TYPE && row.key == call_id && row.version == 1
             })
         });
         let record = cell
-            .load(&FactKey::new(ACTION_CALL_TYPE, call))
+            .load(&FactKey::new(ACTION_CALL_TYPE, call_id))
             .map_err(Refusal::host)?;
         if !scheduled
             || !record
@@ -168,10 +168,10 @@ fn dispatch<E: SqlEngine>(
     )
     .map_err(Refusal::host)?;
     let key = format!("{TIMER_KEY_PREFIX}{digest}");
-    let mut call = crate::step_pin::build_kernel_call(
+    let mut kernel_call = crate::step_pin::build_kernel_call(
         host, cell, artifact, action, ACTOR, &input, &key, now, None,
     );
-    call.turn.consumes = Some(due.consumed());
+    kernel_call.turn.consumes = Some(due.consumed());
     let model = cell.owner().model().clone();
     let catalog = model
         .type_catalog()
@@ -185,7 +185,8 @@ fn dispatch<E: SqlEngine>(
             .read()
             .head_commit_seq()
             .map_err(Refusal::host)?;
-        match norn_kernel::commit_action_with_meter(cell, &catalog, &call, &authority, meter) {
+        match norn_kernel::commit_action_with_meter(cell, &catalog, &kernel_call, &authority, meter)
+        {
             Ok(ActionOutcome::Committed { .. }) => Ok(()),
             Ok(ActionOutcome::Replayed { .. }) => {
                 Err(Refusal::host("timer call key already committed"))
