@@ -153,7 +153,7 @@ fn no_lawful_initial_is_published_only_after_an_exhaustive_initial_domain() {
         }
     }
 }
-fn ticket(guard: Value) -> Value {
+fn ticket(guard: &Value) -> Value {
     let entity = json!({"irVersion":"0.1","artifactId":"test.Ticket.entity","kind":"entity",
         "namespace":"test","name":"entity","version":"0.1.0","lifecycle":"draft",
         "scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],
@@ -180,7 +180,7 @@ fn transition_inventory_tracks_all_boolean_guards_independently_of_order_and_rev
         ("urgent-false", 1, Some(true)),
         ("urgent-false-or-true", 2, None),
     ] {
-        let mut declarations = ticket(guard_program(guard));
+        let mut declarations = ticket(&guard_program(guard));
         let check = &checks(&declarations)[0];
         assert_eq!(check.grade, Grade::Proved, "{}", check.reason);
         assert_eq!(check.fragment, Some(FINITE_EXHAUSTIVE));
@@ -221,7 +221,7 @@ fn transition_inventory_tracks_all_boolean_guards_independently_of_order_and_rev
 
 #[test]
 fn terminal_identity_survives_unknown_and_only_exhaustive_misses_are_unreachable() {
-    let mut declarations = ticket(guard_program("urgent-true"));
+    let mut declarations = ticket(&guard_program("urgent-true"));
     let id = json!([
         "lifecycle_terminal_reachability",
         ["test.Ticket", "status"],
@@ -331,7 +331,7 @@ fn one_meter_bounds_every_phase_and_exhaustion_is_unknown() {
             phases.insert(phase.to_owned());
         }
     }
-    let small = self::pool(&ticket(guard_program("urgent-true")));
+    let small = self::pool(&ticket(&guard_program("urgent-true")));
     let custom = check_lifecycles_within(&small, &registry, &mut Work::new(10_000));
     let limits = &custom[0].inventory_json()["limits"];
     assert_eq!(limits["defaultExploration"]["maxSteps"], BUDGET.max_steps);

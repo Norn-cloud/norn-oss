@@ -77,15 +77,14 @@ fn turn(id: &str) -> DecisionTurn {
 fn typed_invariant(
     id: &str,
     property: &str,
-    ty: Value,
+    ty: &Value,
     op: &str,
-    literal: Value,
+    literal: &Value,
     message: &str,
     classification: Option<&str>,
 ) -> Value {
-    let rhs_ty = ty.clone();
     let class = classification.unwrap_or("integrity");
-    json!({"id":id,"classification":class,"message":message,"rule":{"ruleId":id,"ruleVersion":"3","params":{},"output":{"kind":"bool"},"program":{"params":[],"body":{"result":2,"lets":[{"id":0,"ty":ty,"op":{"kind":"read","path":{"alias":"self","property":property}}},{"id":1,"ty":rhs_ty,"op":{"kind":"const","value":literal}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":op,"lhs":0,"rhs":1}}]}}}})
+    json!({"id":id,"classification":class,"message":message,"rule":{"ruleId":id,"ruleVersion":"3","params":{},"output":{"kind":"bool"},"program":{"params":[],"body":{"result":2,"lets":[{"id":0,"ty":ty,"op":{"kind":"read","path":{"alias":"self","property":property}}},{"id":1,"ty":ty,"op":{"kind":"const","value":literal}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":op,"lhs":0,"rhs":1}}]}}}})
 }
 fn invariant_fixtures() -> Value {
     serde_json::from_str(include_str!("fixtures/invariant_commit.json"))
@@ -368,8 +367,8 @@ fn domains_raw_temporal_defaults_and_numeric_refs() {
             "name":"test.NumericDefaults",
             "properties":[{"id":"amount","type":at,"default":amt.to_string()},{"id":"rate","type":rt,"default":rate}],
             "invariants":[
-                typed_invariant("ea","amount",json!({"kind":"int","lo":i64::MIN.to_string(),"hi":i64::MAX.to_string()}),"eq",json!({"kind":"int","value":i64::from(amt)}),"a",None),
-                typed_invariant("er","rate",json!({"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"}),"eq",json!({"kind":"decimal","value":rate}),"r",None)
+                typed_invariant("ea","amount",&json!({"kind":"int","lo":i64::MIN.to_string(),"hi":i64::MAX.to_string()}),"eq",&json!({"kind":"int","value":i64::from(amt)}),"a",None),
+                typed_invariant("er","rate",&json!({"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"}),"eq",&json!({"kind":"decimal","value":rate}),"r",None)
             ]
         }));
         let k = fk(def.name.as_str(), "row");

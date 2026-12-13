@@ -18,7 +18,7 @@ fn v2_programs_admit_laws_read_scoped_and_refuse_undeclassified_flows_and_open_m
     let (invariant, view) = (|mut rule: Value| {
         let local_id = rule["ruleId"].as_str().unwrap_or_default().rsplit('.').next().unwrap_or_default().to_owned();
         let object_type = rule["slice"][0]["objectType"].clone();
-        rule["ruleId"] = json!(local_id.clone());
+        rule["ruleId"] = json!(local_id);
         rule["slice"] = json!([{ "key": "triggerObject", "name": "self", "objectType": object_type }]);
         fn self_reads(value: &mut Value) {
             match value {
@@ -32,7 +32,7 @@ fn v2_programs_admit_laws_read_scoped_and_refuse_undeclassified_flows_and_open_m
             }
         }
         self_reads(&mut rule["program"]);
-        ("/3/payload/objectType/invariants/-".to_owned(), json!({"id": local_id.clone(), "classification": "integrity", "rule": rule, "message": format!("invariant {local_id} failed")}))
+        ("/3/payload/objectType/invariants/-".to_owned(), json!({"id": local_id, "classification": "integrity", "rule": rule, "message": format!("invariant {local_id} failed")}))
     }, |access: Value| json!([{ "viewId": "treasury.variances", "from": "treasury.CashCount", "groupBy": ["band"], "defaultLimit": 20, "maxLimit": 200, "access": access, "filter": { "ruleId": "treasury.variances.where", "ruleVersion": "3", "params": {}, "output": { "kind": "bool" }, "slice": [{ "key": "triggerObject", "name": "count", "objectType": "treasury.CashCount" }], "program": { "params": [], "body": { "result": 2, "lets": [{ "id": 0, "op": { "kind": "read", "path": { "alias": "count", "property": "variance" } }, "ty": dec("-1000000.00", "1000000.00") }, { "id": 1, "op": { "kind": "const", "value": { "kind": "decimal", "value": "0.00" } }, "ty": dec("0.00", "0.00") }, { "id": 2, "op": { "kind": "bin", "fun": "ne", "lhs": 0, "rhs": 1 }, "ty": { "kind": "bool" } }] } } }, "select": [{ "name": "band", "ty": { "kind": "enum", "values": ["exact", "major", "minor"] }, "value": { "kind": "field", "path": { "property": "band" } } }, { "name": "counts", "ty": { "kind": "int", "lo": 0, "hi": 9_007_199_254_740_991_i64 }, "value": { "kind": "aggregate", "fun": "count" } }] }]));
     for (case, edits, codes, laws, trace) in [("treasury", vec![], &[][..], 4, ""), ("stock", vec![], &[], 2, ""), ("probe_a", vec![], &[flow], 4, ""), ("probe_b", vec![], &[flow, "v2.match.non_exhaustive"], 4, ""),
         ("treasury", vec![("/0/payload/markings/-".to_owned(), top), (format!("/1/payload/{ext}/object/properties/expected_balance/markings/-"), json!("treasury.top")), (format!("/3/payload/{ext}/object/properties/variance/markings/-"), json!("treasury.top"))], &[flow], 4, ""), ("treasury", vec![("/6/payload/rules/5/allOf/0/role/anyOf".to_owned(), json!([]))], &[flow], 4, ""),

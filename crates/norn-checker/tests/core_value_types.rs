@@ -152,7 +152,7 @@ fn currency_presence_does_not_authorize_numeric_reads() -> TestResult {
         let interface = serde_json::from_value(json!({"name":"test.Price","properties":[
             {"id":"price","type":{"kind":"decimal","scale":6,"currencySource":{"links":[],"property":"currency"}},"constraints":{"nullable":true}},
             {"id":"currency","type":{"kind":"enum","values":[{"value":"USD"},{"value":"EUR"}]}}],
-            "invariants":[ir::with_body("price_check",body,"price")]}))?;
+            "invariants":[ir::with_body("price_check",&body,"price")]}))?;
         let diagnostics = norn_checker::check_interface_local(&interface);
         assert_eq!(diagnostics.is_empty(), allowed, "{diagnostics:?}");
         if !allowed { assert!(diagnostics.iter().any(|d| d.message.contains("only presence tests")), "{diagnostics:?}"); }

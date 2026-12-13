@@ -113,9 +113,10 @@ const COMPUTED_PROGRAMS: &str =
     include_str!("../../../../fixtures/ir/entity-v2/test-computed-programs.json");
 
 pub(crate) fn computed_program(name: &str) -> Value {
-    serde_json::from_str::<serde_json::Value>(COMPUTED_PROGRAMS)
-        .expect("computed CoreProgram fixtures")["programs"][name]
-        .clone()
+    let fixtures = serde_json::from_str::<Value>(COMPUTED_PROGRAMS).unwrap_or_default();
+    let program = fixtures.get("programs").and_then(|p| p.get(name));
+    assert!(program.is_some(), "missing computed fixture {name}");
+    program.cloned().unwrap_or_default()
 }
 
 pub(crate) fn enum_type(values: &[&str]) -> Value {
@@ -166,14 +167,14 @@ pub(crate) fn link(id: &str, target: &str, to: &str, from: &str) -> Value {
 
 pub(crate) fn invariant(id: &str, holds: bool, message: &str) -> Value {
     let body = json!({"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":holds}}}],"result":0});
-    with_body(id, body, message)
+    with_body(id, &body, message)
 }
 
 pub(crate) fn nonempty_code(id: &str) -> Value {
     let text = json!({"kind":"text","maxBytes":norn_ir::ValueLimits::DEFAULT.effective_string_max_bytes(None)});
     with_body(
         id,
-        json!({"lets":[
+        &json!({"lets":[
         {"id":0,"ty":text,"op":{"kind":"read","path":{"alias":"self","property":"code"}}},
         {"id":1,"ty":text,"op":{"kind":"const","value":{"kind":"text","value":""}}},
         {"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ne","lhs":0,"rhs":1}}
@@ -182,7 +183,7 @@ pub(crate) fn nonempty_code(id: &str) -> Value {
     )
 }
 
-pub(crate) fn with_body(id: &str, body: Value, message: &str) -> Value {
+pub(crate) fn with_body(id: &str, body: &Value, message: &str) -> Value {
     json!({
         "id": id,
         "classification": "integrity",

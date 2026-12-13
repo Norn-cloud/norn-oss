@@ -106,7 +106,11 @@ impl EffectiveTarget {
         let mut dependents: BTreeMap<&String, BTreeSet<&String>> = BTreeMap::new();
         for (key, machine) in &self.lifecycles {
             let incoming = dependencies.entry(key).or_default();
-            for path in machine.transitions.iter().flat_map(|tr| tr.guard_reads()) {
+            for path in machine
+                .transitions
+                .iter()
+                .flat_map(norn_ir::Transition::guard_reads)
+            {
                 if path.alias == "self"
                     && path.hops.is_empty()
                     && let Some((source, _)) = self.lifecycles.get_key_value(path.property.as_str())

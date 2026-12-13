@@ -152,7 +152,7 @@ fn lifecycle_and_enum_diagnostics() {
             .iter()
             .any(|doc| doc.id == "demo.pay" && actions::gates(doc, &objects).len() == 1)
     );
-    assert!(by_code(&report, "DEAD-PROPERTY").is_empty());
+    assert_eq!(by_code(&report, "DEAD-PROPERTY").len(), 0);
     let unreachable = by_code(&report, "UNREACHABLE-STATE");
     assert!(unreachable.iter().any(|f| f.message.contains("`ghost_a`")));
     assert!(unreachable.iter().any(|f| f.message.contains("`ghost_b`")));
