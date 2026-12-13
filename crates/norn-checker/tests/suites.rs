@@ -8,6 +8,7 @@ mod artifact_set;
 mod check_receipt;
 #[path = "support/checker_fixture.rs"]
 mod checker_fixture;
+mod completeness;
 #[path = "support/core_preservation_fixtures.rs"]
 mod core_preservation_fixtures;
 #[path = "core_units.rs"]

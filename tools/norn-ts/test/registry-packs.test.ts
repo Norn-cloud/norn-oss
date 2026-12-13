@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { join, relative } from "node:path"
 import { parseArtifactJson, type Json } from "../src/canonical.ts"
 import { compileDefinitionFiles } from "../src/native-compiler.ts"
+import { compilePack } from "../src/pack.ts"
 import { runExamples, type CompiledExample } from "../src/examples.ts"
 import { TOOL_ROOT } from "../src/profile.ts"
 import { checker } from "./checker.ts"
@@ -39,6 +40,19 @@ describe("compile registry and fixture packs", () => {
   beforeAll(() => {
     compiledPacks = packs.map(dir => ({ dir, ...compiledPack(dir) }))
   }, 80_000)
+
+  test("checked-in core and REA artifacts are exactly the compiler's output", () => {
+    const core = compilePack(join(REPO, "registry/core/src"), { scope: {}, registry: "registry/core", root: REPO })
+    if (!core.ok) assert.fail(JSON.stringify(core.failures))
+    return Effect.runPromise(checkOracle(
+      "each checked-in core artifact is exactly the compiler's output",
+      core.artifacts as ReadonlyArray<Artifact>,
+      {
+        oracle: artifact => Effect.succeed(`${JSON.stringify(artifact, null, 2)}\n`),
+        subject: artifact => Effect.sync(() => readFileSync(join(REPO, "registry/core/artifacts", `${artifact.artifactId}.json`), "utf8")),
+      },
+    ))
+  })
 
   test("registry packs are generated from their typed sources", () => Effect.runPromise(checkOracle(
     "each committed artifact directory is exactly its pack's compiled output",

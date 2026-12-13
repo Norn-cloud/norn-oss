@@ -58,6 +58,31 @@ fn property(name: &str) -> EffectiveProperty {
     catalog_ref_property("unit", format!("core.units.{name}"), &catalog())
 }
 #[test]
+fn core_units_is_the_exact_generated_admitted_catalog() {
+    let rendered = format!(
+        "{}\n",
+        serde_json::to_string_pretty(&units::pack().expect("pack")).expect("serializes")
+    );
+    let entries = [("core.units.json", rendered)];
+    for (file, expected) in entries {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../registry/core/artifacts")
+            .join(file);
+        if std::env::var_os("NORN_CHECKER_UPDATE_GOLDENS").is_some() {
+            std::fs::write(&path, &expected).expect("regenerate");
+        }
+        assert_eq!(
+            std::fs::read_to_string(path).expect("generated catalog"),
+            expected
+        );
+    }
+    assert_eq!(
+        norn_checker::check_property_type_defs(&catalog(), &std::collections::BTreeSet::new()),
+        []
+    );
+}
+
+#[test]
 fn val_unit_factor_and_dimension_cannot_be_substituted() {
     crate::checker_fixture::hegel(256, |tc| {
         let last = units::UNITS.len().saturating_sub(1);
