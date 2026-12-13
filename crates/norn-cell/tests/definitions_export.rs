@@ -65,6 +65,19 @@ fn input(canonical_set: String, at: u64) -> InstalledDefinitionInput {
     )
 }
 
+fn rebuild_history(store: &HostStore) -> HostStore {
+    let records = (1..=store.export_commit_count().expect("head"))
+        .map(|seq| store.export_record(seq).expect("export").expect("record"))
+        .collect::<Vec<_>>();
+    let hash = records.last().expect("last record").hash().expect("hash");
+    HostStore::rebuild_export_history(
+        NativeEngine::open_in_memory().expect("replay engine"),
+        &records,
+        &hash,
+    )
+    .expect("rebuild authenticated history")
+}
+
 #[test]
 fn modified_before_after_migration_uses_pinned_model_without_changing_commitments() {
     let (base, canonical) = definitions(false);
@@ -182,16 +195,7 @@ fn modified_before_after_migration_uses_pinned_model_without_changing_commitment
         .read()
         .verify_event_snapshots("main", &authentic)
         .expect("historical event uses its emitting model");
-    let records = (1..=store.export_commit_count().expect("head"))
-        .map(|seq| store.export_record(seq).expect("export").expect("record"))
-        .collect::<Vec<_>>();
-    let hash = records.last().expect("last record").hash().expect("hash");
-    HostStore::rebuild_export_history(
-        NativeEngine::open_in_memory().expect("replay engine"),
-        &records,
-        &hash,
-    )
-    .expect("rebuild authenticated migration history");
+    rebuild_history(&store);
 }
 
 #[test]
@@ -261,16 +265,7 @@ fn modified_before_replays_schema_cycles_with_equal_endpoint_hashes() {
         .read()
         .verify_event_snapshots("main", &authentic)
         .expect("equal endpoint model hashes still replay intermediate schemas");
-    let records = (1..=store.export_commit_count().expect("head"))
-        .map(|seq| store.export_record(seq).expect("export").expect("record"))
-        .collect::<Vec<_>>();
-    let hash = records.last().expect("last record").hash().expect("hash");
-    let rebuilt = HostStore::rebuild_export_history(
-        NativeEngine::open_in_memory().expect("replay engine"),
-        &records,
-        &hash,
-    )
-    .expect("rebuild authenticated schema-cycle history");
+    let rebuilt = rebuild_history(&store);
     rebuilt
         .read()
         .verify_event_snapshots("main", &authentic)
@@ -284,22 +279,6 @@ fn modified_before_replays_schema_cycles_with_equal_endpoint_hashes() {
             .values["code"],
         RuntimeValue::from("b")
     );
-}
-
-fn layout_sidecar(x: i64) -> String {
-    let value = RuntimeValue::from_json(json!({
-        "layoutVersion": "0.1",
-        "artifacts": {
-            "install.Item.entity": {
-                "nodes": {
-                    "node-1": { "position": { "x": x, "y": 2 } }
-                }
-            }
-        }
-    }))
-    .expect("layout sidecar is exact JSON");
-    String::from_utf8(value.canonical_json().expect("layout canonicalizes"))
-        .expect("layout is UTF-8")
 }
 
 fn admission_receipt(checker_version: &str, expr_profile: &str) -> (String, String) {
@@ -410,55 +389,57 @@ async fn typed_install_tampering_version_jumps_and_untyped_schema_changes_fail_i
     let second = store.export_record(2).expect("record").expect("second");
     let mut exporter = Exporter::local(&directory.path().join("export")).expect("exporter");
     exporter.append(&first).await.expect("first");
-    let mut changed = second.clone();
-    changed.definition_install = None;
-    assert!(
-        exporter.append(&changed).await.is_err(),
-        "receipt cannot advance definitions without typed state"
-    );
-    let mut changed = second.clone();
-    changed
-        .definition_install
-        .as_mut()
-        .expect("typed")
-        .installed
-        .version = 3;
-    assert!(
-        matches!(
-            exporter.append(&changed).await,
-            Err(ExportError::Invalid(_))
+    type Tamper = fn(&mut norn_cell::export::ExportRecord, &Model);
+    let cases: [(&str, bool, Tamper); 5] = [
+        (
+            "receipt cannot advance definitions without typed state",
+            false,
+            |rec, _| rec.definition_install = None,
         ),
-        "version jump"
-    );
-    let mut changed = second.clone();
-    changed
-        .definition_install
-        .as_mut()
-        .expect("typed")
-        .installed
-        .canonical_set = "[{}] ".to_owned();
-    assert!(
-        exporter.append(&changed).await.is_err(),
-        "canonical set text is independently validated"
-    );
-    let mut changed = second.clone();
-    let mut snapshot =
-        serde_json::to_value(&changed.definition_install.as_ref().expect("typed").model)
-            .expect("snapshot");
-    snapshot["objectTypes"][0]["properties"][0]["default"] = json!("different semantics");
-    changed.definition_install.as_mut().expect("typed").model =
-        serde_json::from_value(snapshot).expect("typed snapshot");
-    assert!(
-        exporter.append(&changed).await.is_err(),
-        "same DDL cannot conceal changed default semantics"
-    );
-    let mut changed = second.clone();
-    changed.initial_model =
-        norn_cell::export::ExportInitialModel::Snapshot(v2.definitions_snapshot());
-    assert!(
-        exporter.append(&changed).await.is_err(),
-        "initial model is genesis-only"
-    );
+        ("version jump", true, |rec, _| {
+            rec.definition_install
+                .as_mut()
+                .expect("typed")
+                .installed
+                .version = 3;
+        }),
+        (
+            "canonical set text is independently validated",
+            false,
+            |rec, _| {
+                rec.definition_install
+                    .as_mut()
+                    .expect("typed")
+                    .installed
+                    .canonical_set = "[{}] ".to_owned();
+            },
+        ),
+        (
+            "same DDL cannot conceal changed default semantics",
+            false,
+            |rec, _| {
+                let install = rec.definition_install.as_mut().expect("typed");
+                let mut snapshot = serde_json::to_value(&install.model).expect("snapshot");
+                snapshot["objectTypes"][0]["properties"][0]["default"] =
+                    json!("different semantics");
+                install.model = serde_json::from_value(snapshot).expect("typed snapshot");
+            },
+        ),
+        ("initial model is genesis-only", false, |rec, model| {
+            rec.initial_model =
+                norn_cell::export::ExportInitialModel::Snapshot(model.definitions_snapshot());
+        }),
+    ];
+    for (label, expect_invalid, tamper) in cases {
+        let mut changed = second.clone();
+        tamper(&mut changed, &v2);
+        let result = exporter.append(&changed).await;
+        if expect_invalid {
+            assert!(matches!(result, Err(ExportError::Invalid(_))), "{label}");
+        } else {
+            assert!(result.is_err(), "{label}");
+        }
+    }
     exporter
         .append(&second)
         .await

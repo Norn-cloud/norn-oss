@@ -2,6 +2,10 @@ use super::*;
 
 type BeforeTransaction = Box<dyn FnOnce() -> Result<(), CellError>>;
 
+fn raw_engine(path: &Path) -> NativeEngine {
+    NativeEngine::open(path, StoreOptions::default()).expect("engine opens")
+}
+
 #[test]
 fn failed_migration_rolls_back_new_table_pointer_receipt_and_ddl() {
     let directory = tempfile::tempdir().expect("temp directory");
@@ -17,18 +21,13 @@ fn failed_migration_rolls_back_new_table_pointer_receipt_and_ddl() {
         .expect("new type table")
         .table
         .clone();
-    let mut store = HostStore::from_engine(
-        NativeEngine::open(&path, StoreOptions::default()).expect("engine opens"),
-        original.clone(),
-    )
-    .expect("store opens");
+    let mut store = open_at(&path, original.clone());
     store.inst(&original, "v1", 1, Some(0));
 
     assert_mig_refused(store.try_inst(&candidate, "v2", 2, Some(1)));
     assert_eq!(store.defs(None).map(|set| set.version), Some(1));
     assert_eq!(store.ledger_ok().commits, 1);
-    let observer = NativeEngine::open(&path, StoreOptions::default()).expect("observer opens");
-    let table_exists = observer
+    let table_exists = raw_engine(&path)
         .query_optional(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
             &[SqlValue::from(added_table)],
@@ -42,20 +41,20 @@ fn failed_migration_rolls_back_new_table_pointer_receipt_and_ddl() {
     );
 }
 
+fn assert_corrupt<T>(result: Result<T, CellError>) {
+    assert!(matches!(result, Err(CellError::LedgerCorrupt { .. })));
+}
+
 #[test]
 fn tampered_definition_history_fails_closed_on_reopen() {
     let directory = tempfile::tempdir().expect("temp directory");
-    let path = directory.path().join("cell.sqlite");
     let original = model(false);
-    let mut store = HostStore::from_engine(
-        NativeEngine::open(&path, StoreOptions::default()).expect("engine opens"),
-        original.clone(),
-    )
-    .expect("store opens");
+    let path = directory.path().join("cell.sqlite");
+    let mut store = open_at(&path, original.clone());
     store.inst(&original, "v1", 1, Some(0));
     drop(store);
 
-    let tamper = NativeEngine::open(&path, StoreOptions::default()).expect("tamper engine opens");
+    let tamper = raw_engine(&path);
     tamper
         .definition_writes(|| {
             tamper.execute(
@@ -65,14 +64,102 @@ fn tampered_definition_history_fails_closed_on_reopen() {
         })
         .expect("tamper retained artifact bytes");
     drop(tamper);
+    assert_corrupt(HostStore::open(&path, original, StoreOptions::default()));
+}
 
-    assert!(matches!(
-        HostStore::from_engine(
-            NativeEngine::open(&path, StoreOptions::default()).expect("reopen engine"),
-            original,
-        ),
-        Err(CellError::LedgerCorrupt { .. })
-    ));
+#[test]
+fn pack_seal_binding_verifies_committed_receipt_and_rejects_forged_journal() {
+    let directory = tempfile::tempdir().expect("temp directory");
+    let original = model(false);
+    let pin = "a".repeat(64);
+    let sealed_input = |diff: Json, at: u64| InstalledDefinitionInput {
+        diff,
+        ..install_input("seal", at, &original)
+    };
+    for bad_diff in [
+        json!({"packSealPolicy": "A".repeat(64)}),
+        json!({"packSealPolicy": pin, "packSealOverride": {"reason": "x"}}),
+        json!({"packSealOverride": {"reason": "x"}}),
+    ] {
+        let err = HostStore::provision_definitions(
+            NativeEngine::open_in_memory().expect("mem"),
+            original.clone(),
+            &sealed_input(bad_diff, 1),
+            SCOPE,
+        );
+        assert!(matches!(err, Err(CellError::DefinitionMigrationRefused(_))));
+    }
+
+    let sealed_path = directory.path().join("sealed.sqlite");
+    let (old_receipt, old_hash) = admission_receipt("0.1.0", "norn-zen/4");
+    let mut v1_in = sealed_input(json!({"packSealPolicy": pin}), 1);
+    (v1_in.receipt_sha256, v1_in.admission_receipt) = (old_hash.clone(), Some(old_receipt));
+    let mut store =
+        HostStore::provision_definitions(raw_engine(&sealed_path), original.clone(), &v1_in, SCOPE)
+            .expect("sealed provision");
+
+    let (new_receipt, new_hash) = admission_receipt("0.1.0", "norn-zen/6");
+    let mut v2_in = sealed_input(json!({"packSealPolicy": pin}), 2);
+    (v2_in.receipt_sha256, v2_in.admission_receipt) = (new_hash, Some(new_receipt));
+    v2_in.readmission = Some(DefinitionReadmission {
+        previous_receipt_sha256: old_hash,
+        previous_checker_version: "0.1.0".to_owned(),
+        previous_expr_profile: "norn-zen/4".to_owned(),
+        checker_version: "0.1.0".to_owned(),
+        expr_profile: "norn-zen/6".to_owned(),
+        layout_migration: false,
+    });
+    let active = store
+        .install_definitions(original.clone(), v2_in, Some(1), SCOPE)
+        .expect("sealed readmission");
+    let raw = raw_engine(&sealed_path);
+    assert_eq!(
+        HostStore::read_pack_seal(&raw, &active).expect("sealed readmission verifies"),
+        Some(pin.clone())
+    );
+    assert_eq!(
+        open_at(&sealed_path, original.clone())
+            .pack_seal_binding()
+            .expect("reopen binding"),
+        Some(pin)
+    );
+
+    let mut forged = store
+        .export_record(active.commit_seq)
+        .expect("journal")
+        .expect("record");
+    raw.definition_writes(|| {
+        raw.execute(
+            r#"DELETE FROM "_norn_meta" WHERE "key" = 'binding:packSealPolicy'"#,
+            &[],
+        )
+    })
+    .expect("delete seal binding");
+    let open_sealed = || HostStore::open(&sealed_path, original.clone(), StoreOptions::default());
+    assert_corrupt(open_sealed());
+
+    forged.bindings.remove("packSealPolicy");
+    if let Some(install) = forged.definition_install.as_mut()
+        && let Some(diff) = install.diff.as_object_mut()
+    {
+        diff.remove("packSealPolicy");
+    }
+    let params = [
+        SqlValue::Text(forged.hash().expect("forged hash")),
+        SqlValue::Text(serde_json::to_string(&forged).expect("forged json")),
+        SqlValue::Integer(i64::try_from(active.commit_seq).expect("seq")),
+    ];
+    raw.definition_writes(|| {
+        raw.execute(
+            r#"UPDATE "_norn_export_journal" SET "hash" = ?1, "record" = ?2 WHERE "commit_seq" = ?3"#,
+            &params,
+        )
+    })
+    .expect("overwrite journal");
+    let unsealed = sealed_input(json!({}), 3);
+    assert_corrupt(HostStore::read_pack_seal(&raw, &active));
+    assert_corrupt(open_sealed());
+    assert_corrupt(store.install_definitions(original.clone(), unsealed, Some(2), SCOPE));
 }
 #[derive(Clone, Default)]
 pub(super) struct WriteCounter {
@@ -327,8 +414,8 @@ fn mixed_or_incomplete_property_column_layouts_are_refused_and_left_untouched() 
     ];
     for (case, edits) in cases {
         let path = directory.path().join(format!("{case}.sqlite"));
-        drop(HostStore::open(&path, model.clone(), StoreOptions::default()).expect("creates"));
-        let engine = NativeEngine::open(&path, StoreOptions::default()).expect("engine opens");
+        drop(open_at(&path, model.clone()));
+        let engine = raw_engine(&path);
         for edit in edits {
             engine.execute_batch(edit).expect("edits the layout");
         }
@@ -344,7 +431,7 @@ fn mixed_or_incomplete_property_column_layouts_are_refused_and_left_untouched() 
             "{case}: {:?}",
             refused.err()
         );
-        let engine = NativeEngine::open(&path, StoreOptions::default()).expect("engine opens");
+        let engine = raw_engine(&path);
         assert_eq!(
             table_columns(&engine, "o:defs.Item"),
             before,
@@ -367,16 +454,12 @@ fn active_definition_pointer_and_latest_version_share_one_snapshot_during_instal
     let initial = model(false);
     let counter = WriteCounter::default();
     let engine = CountedEngine {
-        inner: NativeEngine::open(&path, StoreOptions::default()).expect("reader engine"),
+        inner: raw_engine(&path),
         counter: counter.clone(),
     };
     let mut reader = HostStore::from_engine(engine, initial.clone()).expect("reader store");
     reader.inst(&initial, "v1", 1, Some(0));
-    let mut writer = HostStore::from_engine(
-        NativeEngine::open(&path, StoreOptions::default()).expect("writer engine"),
-        initial.clone(),
-    )
-    .expect("second store");
+    let mut writer = open_at(&path, initial.clone());
     *counter.after_active_read.borrow_mut() = Some(Box::new(move || {
         writer.try_inst(&initial, "v2", 2, Some(1))?;
         Ok(())

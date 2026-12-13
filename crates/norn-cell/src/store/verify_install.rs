@@ -18,6 +18,15 @@ impl<E: SqlEngine> HostStore<E> {
         receipt: &Receipt,
         record: &crate::export::ExportRecord,
     ) -> Result<(), CellError> {
+        Self::verify_definition_install_model(versions, version_index, receipt, record).map(|_| ())
+    }
+
+    pub(crate) fn verify_definition_install_model(
+        versions: &[InstalledDefinitionSet],
+        version_index: usize,
+        receipt: &Receipt,
+        record: &crate::export::ExportRecord,
+    ) -> Result<Model, CellError> {
         let version = versions
             .get(version_index)
             .ok_or(CellError::OutOfRange("definition history index"))?;
@@ -95,6 +104,6 @@ impl<E: SqlEngine> HostStore<E> {
                 reason: "definition history disagrees with its typed export record".to_owned(),
             });
         }
-        Ok(())
+        Ok(installed_model)
     }
 }

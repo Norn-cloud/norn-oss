@@ -222,79 +222,74 @@ pub(crate) fn verify_active<E: SqlEngine>(
 }
 
 fn valid_pack_seal_policy(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn verify_pack_seal_ledger<E: SqlEngine>(
     engine: &E,
+    reader: &crate::read::HostReader<'_, E>,
     receipt: &crate::store::Receipt,
     record: &crate::export::ExportRecord,
     commit_seq: u64,
 ) -> Result<(), CellError> {
+    const PAGE_SIZE: usize = 128;
     let corrupt = || CellError::LedgerCorrupt {
         seq: commit_seq,
         reason: "pack seal binding disagrees with active install".to_owned(),
     };
-    let ledger_rows = engine.query(
-        &format!(
-            "SELECT \"seq\", \"commit_seq\", \"world\", \"event\", \"prev_hash\", \"hash\" FROM \"{}\" WHERE \"seq\" >= ?1 ORDER BY \"seq\" LIMIT ?2",
-            crate::system::LEDGER,
-        ),
-        params![
-            crate::read::to_i64(receipt.body.first_event_seq, "seq")?,
-            crate::read::to_i64(receipt.body.event_count, "event_count")?,
-        ],
-    )?;
-    if ledger_rows.len() != record.entries.len() {
+    let mut entries = Vec::with_capacity(record.entries.len());
+    let mut after = receipt.body.first_event_seq.saturating_sub(1);
+    while entries.len() < record.entries.len() {
+        let remaining = record.entries.len().saturating_sub(entries.len());
+        let page = reader.ledger_page(after, remaining.min(PAGE_SIZE))?;
+        let Some(last) = page.last() else {
+            return Err(corrupt());
+        };
+        after = last.seq;
+        entries.extend(page);
+    }
+    if entries != record.entries {
         return Err(corrupt());
     }
-    let mut prev_hash = None::<String>;
-    for (index, ((values, expected), batch_event)) in ledger_rows
-        .into_iter()
-        .zip(&record.entries)
-        .zip(&record.batch.events)
-        .enumerate()
-    {
+    let mut prev_hash = if receipt.body.first_event_seq == 1 {
+        crate::system::GENESIS_HASH.to_owned()
+    } else {
+        engine
+            .query_optional(
+                &format!(
+                    "SELECT \"hash\" FROM \"{}\" WHERE \"seq\" = ?1 LIMIT 1",
+                    crate::system::LEDGER,
+                ),
+                params![crate::read::to_i64(
+                    receipt.body.first_event_seq.saturating_sub(1),
+                    "seq"
+                )?],
+                |row| row.get::<String>(0),
+            )?
+            .ok_or_else(corrupt)?
+    };
+    for (index, (entry, batch_event)) in entries.iter().zip(&record.batch.events).enumerate() {
         let offset = u64::try_from(index).map_err(|_error| corrupt())?;
         let expected_seq = receipt
             .body
             .first_event_seq
             .checked_add(offset)
             .ok_or_else(corrupt)?;
-        let row = crate::engine::SqlRow(values);
-        let seq = crate::read::to_u64(row.get(0)?, "seq")?;
-        let row_commit = crate::read::to_u64(row.get(1)?, "commit_seq")?;
-        let world: String = row.get(2)?;
-        let event_raw: String = row.get(3)?;
-        let row_prev: String = row.get(4)?;
-        let hash: String = row.get(5)?;
-        let decoded = crate::payload_storage::decode_event(engine, seq, &world, &event_raw)?;
-        if seq != expected_seq
-            || seq != expected.seq
-            || row_commit != commit_seq
-            || row_commit != expected.commit_seq
-            || world != receipt.body.world
-            || world != expected.world
-            || row_prev != expected.prev_hash
-            || prev_hash.as_deref().is_some_and(|prev| prev != row_prev)
-            || hash != expected.hash
-            || expected.fork_pin != receipt.body.fork_pin
-            || decoded != *batch_event
-            || decoded != expected.event
-            || crate::read::entry_hash_with_pin(
-                seq,
-                row_commit,
-                &world,
-                &decoded,
-                &row_prev,
-                receipt.body.fork_pin.as_ref(),
-            )? != hash
+        if entry.seq != expected_seq
+            || entry.commit_seq != commit_seq
+            || entry.world != receipt.body.world
+            || entry.fork_pin != receipt.body.fork_pin
+            || entry.prev_hash != prev_hash
+            || entry.event != *batch_event
         {
             return Err(corrupt());
         }
-        prev_hash = Some(hash);
+        prev_hash = entry.hash.clone();
     }
-    if prev_hash.as_deref() != Some(receipt.body.ledger_head.as_str()) {
+    if prev_hash != receipt.body.ledger_head {
         return Err(corrupt());
     }
     Ok(())
@@ -309,10 +304,12 @@ fn verify_pack_seal_record<E: SqlEngine>(
         seq: active.commit_seq,
         reason: "pack seal binding disagrees with active install".to_owned(),
     };
-    let install = record.definition_install.as_ref().ok_or_else(corrupt)?;
+    if active.version == 0 || active.commit_seq == 0 {
+        return Err(corrupt());
+    }
     let receipt_rows = engine.query(
         &format!(
-            "SELECT \"commit_seq\", \"world\", \"idempotency_key\", \"request_hash\", \"receipt\", \"receipt_hash\" FROM \"{}\" WHERE \"commit_seq\" = ?1",
+            "SELECT \"commit_seq\", \"world\", \"idempotency_key\", \"request_hash\", \"receipt\", \"receipt_hash\" FROM \"{}\" WHERE \"commit_seq\" = ?1 LIMIT 1",
             crate::system::RECEIPT,
         ),
         params![crate::read::to_i64(active.commit_seq, "commit_seq")?],
@@ -321,26 +318,34 @@ fn verify_pack_seal_record<E: SqlEngine>(
         .into_iter()
         .find(|item| item.body.commit_seq == active.commit_seq)
         .ok_or_else(corrupt)?;
-    let event = crate::store::definition_event(
-        active.version,
-        (active.version > 1).then_some(active.version.saturating_sub(1)),
-        &active.receipt_sha256,
-        &active.registry,
-        &install.diff,
-        install.readmission.as_ref(),
+    let mut versions = Vec::with_capacity(2);
+    if active.version > 1 {
+        let previous =
+            crate::read::definition_by_version(engine, active.version.saturating_sub(1))?
+                .ok_or_else(corrupt)?;
+        if previous.commit_seq >= active.commit_seq {
+            return Err(corrupt());
+        }
+        versions.push(previous);
+    }
+    let version_index = versions.len();
+    versions.push(active.clone());
+    let installed_model = HostStore::<E>::verify_definition_install_model(
+        &versions,
+        version_index,
+        &receipt,
+        record,
     )?;
-    if record.receipt != receipt
-        || receipt.body.definitions_version != active.version
+    if receipt.body.definitions_version != active.version
         || receipt.body.first_event_seq == 0
         || receipt.body.request_hash != crate::codec::hash_json(&record.batch)?
-        || !crate::quantity::install::verify_record(record, event)?
-        || usize::try_from(receipt.body.event_count) != Ok(record.entries.len())
         || record.entries.len() != record.batch.events.len()
         || record.entries.is_empty()
     {
         return Err(corrupt());
     }
-    verify_pack_seal_ledger(engine, &receipt, record, active.commit_seq)
+    let reader = crate::read::HostReader::new(engine, &installed_model);
+    verify_pack_seal_ledger(engine, &reader, &receipt, record, active.commit_seq)
 }
 
 impl<E: SqlEngine> HostStore<E> {
@@ -383,7 +388,7 @@ impl<E: SqlEngine> HostStore<E> {
         if &install.installed != active
             || record.bindings.get("packSealPolicy") != pin.as_ref()
             || recorded != pin.as_deref()
-            || ((active.version == 1 || pin.is_none())
+            || ((active.version <= 1 || pin.is_none())
                 && install.diff.get("packSealOverride").is_some())
         {
             return Err(corrupt());
@@ -761,126 +766,5 @@ impl<E: SqlEngine> HostStore<E> {
         scope: &str,
     ) -> Result<InstalledDefinitionSet, CellError> {
         self.check_definitions_inner(candidate_model, input, expected_version, Some(scope))
-    }
-}
-
-#[cfg(all(test, feature = "native"))]
-mod tests {
-    use norn_ir::ObjectTypeDef;
-
-    use crate::engine::{NativeEngine, SqlEngine, SqlValue};
-    use crate::error::CellError;
-    use crate::model::Model;
-    use crate::store::{HostStore, InstalledDefinitionInput, StoreOptions};
-
-    type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-    fn item_model_and_set() -> Result<(Model, String), Box<dyn std::error::Error>> {
-        let def: ObjectTypeDef = serde_json::from_str(
-            r#"{"name":"defs.Item","properties":[{"id":"code","type":{"kind":"text"}}],"identity":[{"name":"primary","properties":["code"]}]}"#,
-        )?;
-        let set = r#"[{"artifactId":"defs.Item.entity","dependencies":[],"irVersion":"0.1","kind":"entity","lifecycle":"active","name":"defs.Item","namespace":"defs","payload":{"entityVersion":"2.0","objectType":{"identity":[{"name":"primary","properties":["code"]}],"links":[],"name":"defs.Item","properties":[{"id":"code","type":{"kind":"text"}}]}},"provenance":{"source":"authoring_sdk"},"scope":{"environmentId":"dev","orgId":"org_demo"},"version":"1.0.0"}]"#;
-        Ok((Model::from_definitions(&[def], &[])?, set.to_owned()))
-    }
-
-    fn def_input(
-        canonical_set: String,
-        diff: serde_json::Value,
-        installed_at: u64,
-    ) -> InstalledDefinitionInput {
-        InstalledDefinitionInput {
-            canonical_set,
-            registry: Vec::new(),
-            receipt_sha256: "a".repeat(64),
-            admission_receipt: None,
-            readmission: None,
-            diff,
-            installed_at,
-            layout: None,
-        }
-    }
-
-    #[test]
-    fn pack_seal_binding_verifies_committed_receipt_and_rejects_forged_journal() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let (model, set) = item_model_and_set()?;
-        let pin = "a".repeat(64);
-        for bad_diff in [
-            serde_json::json!({"packSealPolicy": "A".repeat(64)}),
-            serde_json::json!({"packSealPolicy": pin, "packSealOverride": {"reason": "x"}}),
-            serde_json::json!({"packSealOverride": {"reason": "x"}}),
-        ] {
-            let err = HostStore::provision_definitions(
-                NativeEngine::open_in_memory()?,
-                model.clone(),
-                &def_input(set.clone(), bad_diff, 1),
-                "org_demo/dev",
-            );
-            assert!(matches!(err, Err(CellError::DefinitionMigrationRefused(_))));
-        }
-
-        let path = dir.path().join("sealed.sqlite");
-        let mut store = HostStore::provision_definitions(
-            NativeEngine::open(&path, StoreOptions::default())?,
-            model.clone(),
-            &def_input(set.clone(), serde_json::json!({"packSealPolicy": pin}), 1),
-            "org_demo/dev",
-        )?;
-        let active = store
-            .read()
-            .installed_definitions(None)?
-            .ok_or("missing active definitions")?;
-        let mut forged = store
-            .export_record(active.commit_seq)?
-            .ok_or("missing export record")?;
-        let raw = NativeEngine::open(&path, StoreOptions::default())?;
-        raw.definition_writes(|| {
-            raw.execute(
-                r#"DELETE FROM "_norn_meta" WHERE "key" = 'binding:packSealPolicy'"#,
-                &[],
-            )
-        })?;
-        assert!(matches!(
-            HostStore::open(&path, model.clone(), StoreOptions::default()),
-            Err(CellError::LedgerCorrupt { .. })
-        ));
-
-        forged.bindings.remove("packSealPolicy");
-        if let Some(install) = forged.definition_install.as_mut()
-            && let Some(diff) = install.diff.as_object_mut()
-        {
-            diff.remove("packSealPolicy");
-        }
-        let forged_hash = forged.hash()?;
-        let forged_json = serde_json::to_string(&forged)?;
-        raw.definition_writes(|| {
-            raw.execute(
-                r#"UPDATE "_norn_export_journal" SET "hash" = ?1, "record" = ?2 WHERE "commit_seq" = ?3"#,
-                &[
-                    SqlValue::Text(forged_hash),
-                    SqlValue::Text(forged_json),
-                    SqlValue::Integer(1),
-                ],
-            )
-        })?;
-        assert!(matches!(
-            HostStore::read_pack_seal(&raw, &active),
-            Err(CellError::LedgerCorrupt { .. })
-        ));
-        assert!(matches!(
-            HostStore::open(&path, model.clone(), StoreOptions::default()),
-            Err(CellError::LedgerCorrupt { .. })
-        ));
-        let unsealed_install = store.install_definitions(
-            model,
-            def_input(set, serde_json::json!({}), 2),
-            Some(1),
-            "org_demo/dev",
-        );
-        assert!(matches!(
-            unsealed_install,
-            Err(CellError::LedgerCorrupt { .. })
-        ));
-        Ok(())
     }
 }
