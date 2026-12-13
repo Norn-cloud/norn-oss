@@ -1,16 +1,16 @@
 {
-  "queryPin": "8507a0583b51c7fcbefe8856b28049a0a3751ff7d915941ba277837b113fce8c",
+  "queryPin": "b1c2c524c2c913e7d25fed516523ea9e06d62f29dd9775f8ca1a780af3f0dd2a",
   "definitionPin": "synthetic-quality-v1",
   "engine": "cell",
   "revision": {
     "seq": 5,
-    "hash": "5a166066f328c1e7fca65621e42583162fd3b10f3dde9e3bcbe2f96201b98282",
+    "hash": "379ea59c469ce7719954670bd9e1ee273421c6c0ad6c3cfe38a4a85c0966338a",
     "commits": 3
   },
   "effectiveAsOf": "2026-10-26T00:00:00Z",
   "knownAsOf": 3,
   "grain": "demo.Conversion",
-  "lineageRef": "cbf674f4b803777b62385247a82ab2afaf33e4129d77a74ca117a133616faf9e",
+  "lineageRef": "10e7dc77e379e3741487225ee02fdadf3ee9d770a6948711e2c8e380b8168ea6",
   "rows": {
     "\"2026-07-06\"": {
       "bucket": "2026-07-06",
@@ -637,6 +637,6 @@
     }
   },
   "exclusions": {
-    "SYN-MELT-15-1": "data_quality_finding:fa752f4f44a9adcdc6c2032aeb10b334da0920e17cb7cbe2200fbbf74015409f"
+    "SYN-MELT-15-1": "data_quality_finding:9ae3dc993ffd66afe08e1c2dedb68645d91339638a8af653499cbb90ab8f0d4d"
   }
 }
