@@ -64,8 +64,6 @@ fn migrated() -> Vec<Value> {
     serde_json::from_str(PACK).unwrap()
 }
 
-/// The pack before the migration: without the added members, their
-/// mappings and defaults, at the type's and mapping's earlier versions.
 fn original() -> Vec<Value> {
     let mut artifacts = migrated();
     for artifact in &mut artifacts {
@@ -110,8 +108,6 @@ fn law_changed() -> Vec<Value> {
     artifacts
 }
 
-/// The provisioning submission: the original pack, plus the cell-owned
-/// evidence types the base lacks.
 fn submission() -> String {
     let base = base::trusted_base().unwrap();
     let mut artifacts = original();
@@ -129,8 +125,6 @@ fn submission() -> String {
     json!({ "baseSha256": base.sha256(), "artifacts": artifacts }).to_string()
 }
 
-/// One synthetic application row: deterministic, and varied where the
-/// mapping branches (stalled or started, null device and minutes, Yes/No).
 fn row(n: usize) -> Value {
     let yes_no = |flag: bool| if flag { "Yes" } else { "No" };
     let devices = [
@@ -262,40 +256,42 @@ impl Cell {
 
 #[test]
 fn a_migrated_and_backfilled_cell_opens_cold() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("cell.sqlite");
-    let mut cell = Cell::opened(&path);
-    let provisioned = cell.call("POST", PROVISION_PATH, &submission());
-    assert_eq!(provisioned.status, 200, "{}", provisioned.body);
+    crate::storage::check(|| {
+        let directory = crate::storage::directory().unwrap();
+        let path = directory.path().join("cell.sqlite");
+        let mut cell = Cell::opened(&path);
+        let provisioned = cell.call("POST", PROVISION_PATH, &submission());
+        assert_eq!(provisioned.status, 200, "{}", provisioned.body);
 
-    for page in [0..20, 20..40] {
-        let loaded = cell.load(page.clone(), None);
-        assert_eq!(loaded["landed"], page.len(), "{loaded}");
-    }
-    drop(cell);
-    let mut cell = Cell::opened(&path);
-    assert_eq!(cell.applications().len(), 40);
+        for page in [0..20, 20..40] {
+            let loaded = cell.load(page.clone(), None);
+            assert_eq!(loaded["landed"], page.len(), "{loaded}");
+        }
+        drop(cell);
+        let mut cell = Cell::opened(&path);
+        assert_eq!(cell.applications().len(), 40);
 
-    cell.apply(&migrated());
-    for page in [0..20, 20..40, 20..40] {
-        cell.load(page, Some("2"));
-    }
-    cell.apply(&law_changed());
-    let loaded = cell.load(40..50, None);
-    assert_eq!(loaded["landed"], 10, "{loaded}");
+        cell.apply(&migrated());
+        for page in [0..20, 20..40, 20..40] {
+            cell.load(page, Some("2"));
+        }
+        cell.apply(&law_changed());
+        let loaded = cell.load(40..50, None);
+        assert_eq!(loaded["landed"], 10, "{loaded}");
 
-    drop(cell);
-    let mut cell = Cell::opened(&path);
-    let applications = cell.applications();
-    assert_eq!(applications.len(), 50);
-    let backfilled = applications
-        .iter()
-        .find(|record| record["id"] == "APP-0001")
-        .expect("a backfilled row");
-    assert_eq!(
-        backfilled["values"]["started_on"],
-        json!("2026-10-02T00:00:00Z"),
-        "{backfilled}"
-    );
-    assert_eq!(backfilled["values"]["status"], "Stalled", "{backfilled}");
+        drop(cell);
+        let mut cell = Cell::opened(&path);
+        let applications = cell.applications();
+        assert_eq!(applications.len(), 50);
+        let backfilled = applications
+            .iter()
+            .find(|record| record["id"] == "APP-0001")
+            .expect("a backfilled row");
+        assert_eq!(
+            backfilled["values"]["started_on"],
+            json!("2026-10-02T00:00:00Z"),
+            "{backfilled}"
+        );
+        assert_eq!(backfilled["values"]["status"], "Stalled", "{backfilled}");
+    });
 }

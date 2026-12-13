@@ -53,7 +53,7 @@ fn bm(e: &[(&str, &str)]) -> BTreeMap<String, String> { e.iter().map(|(k, v)| ((
 #[rustfmt::skip]
 fn kr(cur: &str, ids: &[(&str, u8)]) -> Arc<LocalKeyring> { Arc::new(LocalKeyring::new(cur, ids.iter().map(|(i, f)| ((*i).into(), [*f; 32])).collect()).expect("valid fixture keyring")) }
 #[rustfmt::skip]
-fn eng(p: &Path) -> NativeEngine { NativeEngine::open(p, StoreOptions::default()).expect("open fixture engine") }
+fn eng(p: &Path) -> NativeEngine { crate::storage::open(p, StoreOptions::default()).expect("open fixture engine") }
 #[rustfmt::skip]
 fn qp(u: &str, k: &str) -> String { url::Url::parse(u).expect("parse fixture URL").query_pairs().find(|x| x.0 == k).expect("find query parameter").1.into_owned() }
 #[rustfmt::skip]
@@ -147,7 +147,7 @@ fn open_cx(p: &Path, eg: Egress, pr: Provider) -> Connections<NativeEngine> {
 struct Cx(Connections<NativeEngine>, tempfile::TempDir, PathBuf);
 #[rustfmt::skip]
 impl Cx {
-    fn with(eg: Egress, pr: Provider) -> Self { let d = tempfile::tempdir().expect("create fixture directory"); let p = d.path().join("c.sqlite"); Self(open_cx(&p, eg, pr), d, p) }
+    fn with(eg: Egress, pr: Provider) -> Self { let d = crate::storage::directory().expect("create fixture directory"); let p = d.path().join("c.sqlite"); Self(open_cx(&p, eg, pr), d, p) }
     fn open(port: u16) -> Self { Self::with(lb_eg(), prov(port)) }
     fn set(&self, a: &str, r: Option<&str>, exp: Option<u64>) {
         let (rj, ej) = (r.map_or_else(|| "null".into(), |x| format!("\"{x}\"")), exp.map_or_else(|| "null".into(), |x| x.to_string()));
@@ -209,7 +209,7 @@ struct Drv(
 #[rustfmt::skip]
 impl Drv {
     fn open(port: u16, any_mgr: bool) -> Self {
-        let (d, opens) = (tempfile::tempdir().expect("create route fixture directory"), Arc::new(AtomicUsize::new(0)));
+        let (d, opens) = (crate::storage::directory().expect("create route fixture directory"), Arc::new(AtomicUsize::new(0)));
         let p = d.path().join("c.sqlite");
         let st = HostStore::from_engine(eng(&p), Model::from_definitions(&[], &[]).expect("build fixture model")).expect("build fixture store");
         let sc = CellScope { org_id: "org_demo".into(), environment_id: "dev".into() };
@@ -237,7 +237,8 @@ impl Drv {
 #[test]
 #[rustfmt::skip]
 fn vault_and_keyring_laws() {
-    let directory = tempfile::tempdir().unwrap();
+crate::storage::check(|| {
+    let directory = crate::storage::directory().unwrap();
     let vault_path = directory.path().join("v.sqlite");
     let k1: Arc<dyn KeyWrap> = kr("prod-eu-v1", &[("prod-eu-v1", 1)]);
     let vault = Vault::open(eng(&vault_path), SCOPE, Arc::clone(&k1)).unwrap();
@@ -298,11 +299,13 @@ fn vault_and_keyring_laws() {
     c.set(ACC, Some(REF), Some(2_000));
     eng(&c.2).execute(r#"UPDATE "_norn_connection" SET "params" = ?1 WHERE "id" = 'acme.main'"#, &[SqlValue::Text(r#"{"shopSubdomain":"evil"}"#.into())]).unwrap();
     assert_eq!((c.tok(10_000).err(), calls.load(SeqCst)), (Some(CE::Vault(VE::Integrity)), 0));
+});
 }
 
 #[test]
 #[rustfmt::skip]
 fn egress_ssrf_redirects_and_bounds() {
+crate::storage::with_command_id(|sample| {
     let internal = Mock::start(|_| (200, String::new(), "internal".into()));
     let n = Arc::new(AtomicUsize::new(0));
     let n2 = Arc::clone(&n);
@@ -310,7 +313,7 @@ fn egress_ssrf_redirects_and_bounds() {
     let to = Timeouts { connect: ms(300), ..Timeouts::default() };
     let lu = fnl(move |_| Ok(vec![IpAddr::from(if n2.fetch_add(1, SeqCst) == 0 { [192, 0, 2, 10] } else { [127, 0, 0, 1] })]));
     let eg = Egress::with_timeouts(vec![], lu, to).with_sleep(|_| {});
-    let u = format!("https://rebind.example.com:{}/x", internal.0);
+    let u = format!("https://rebind.example.com:{}/{sample}", internal.0);
     assert!(matches!(eg.send(hreq("POST", &u, vec![1])), Err(EE::Transport(_))));
     assert!(matches!(eg.send(hreq("POST", &u, vec![1])), Err(EE::Forbidden(w)) if w.contains("127.0.0.1")));
     assert_eq!((n.load(SeqCst), internal.seen().len()), (2, 0));
@@ -405,11 +408,13 @@ fn egress_ssrf_redirects_and_bounds() {
     let t0 = Instant::now();
     while eg_h.outstanding_lookups() > 0 { assert!(t0.elapsed() < Duration::from_secs(5)); std::thread::yield_now(); }
     assert!(matches!(eg_h.send(hreq("GET", "https://hangs.example.com/", vec![])), Err(EE::Unresolved(_))) && hang.2.load(SeqCst) == MAX_LOOKUPS + 1);
+});
 }
 
 #[test]
 #[rustfmt::skip]
 fn oauth_refresh_pkce_and_races() {
+crate::storage::check(|| {
     let calls = Arc::new(AtomicUsize::new(0));
     let (gate, hit, rel) = Gate::new();
     let srv = tok_srv(&calls, move |_| gate.hold());
@@ -569,11 +574,13 @@ fn oauth_refresh_pkce_and_races() {
     let (st, rb) = (c.st(), srv.last("POST /revoke"));
     assert_eq!((st.state.as_str(), st.last4.as_deref()), ("connected", Some("next")));
     assert!(rb.contains(REF) && !rb.contains("REPLACED"));
+});
 }
 
 #[test]
 #[rustfmt::skip]
 fn providers_routes_authz_handoffs_and_debug() {
+crate::storage::check(|| {
     let mut reg = providers::load().unwrap();
     assert_eq!(reg.keys().map(String::as_str).collect::<Vec<_>>(), ["github", "google.gmail", "shopify"]);
     let shop = reg.remove("shopify").unwrap();
@@ -639,7 +646,7 @@ fn providers_routes_authz_handoffs_and_debug() {
     use norn_cell_do::analytics;
     use norn_cell_do::policy::{DEMO_GRANTS, ReadPolicy};
     use norn_cell_do::principal::{DEMO_FIXTURES, FixturePrincipals};
-    let d2 = tempfile::tempdir().unwrap();
+    let d2 = crate::storage::directory().unwrap();
     let p2 = d2.path().join("a.sqlite");
     let sc = analytics::analytics_scope();
     let op = analytics::provision(eng(&p2), &sc).unwrap();
@@ -710,4 +717,5 @@ fn providers_routes_authz_handoffs_and_debug() {
     for (at, exp) in [(1_000 + STATE_TTL_MS, 1), (1_500 + STATE_TTL_MS, 0)] {
         assert_eq!((d5.cb("unknown", "a", at).status, d5.1.handoffs().len(at), pending()), (400, exp, (i64::try_from(exp).unwrap(), i64::try_from(exp).unwrap())));
     }
+});
 }

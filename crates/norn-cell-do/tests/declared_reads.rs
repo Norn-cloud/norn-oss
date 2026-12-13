@@ -1,13 +1,3 @@
-//! a hosted cell (the dispatch the Durable Object and Rivet hosts
-//! serve, and that MCP tool calls and Rivet live subscriptions re-enter as
-//! the same caller) enforces the declared `norn.read` rules of its active
-//! definitions on every read path, with a denied collection an opaque 403, a
-//! denied row absent, and no count revealing a hidden row.
-//!
-//! The synthetic `hr.CashTillShift` cell: a store manager reads every shift,
-//! a cashier only the shift they counted; a member, a viewer, an admin and an
-//! owner read nothing of it.
-
 use crate::hosted::request as http_request;
 use crate::hosted::{PROD_SCOPE as QUERY, prod_scope as scope};
 use std::error::Error;
@@ -160,7 +150,7 @@ fn provisioned(path: &Path) -> TestResult<Cell> {
         scope(),
         &DEMO_GRANTS,
         Box::new(move || {
-            NativeEngine::open(&file, StoreOptions::default()).map_err(|error| error.to_string())
+            crate::storage::open(&file, StoreOptions::default()).map_err(|error| error.to_string())
         }),
         Some(&HANDLE_KEY),
     )?;
@@ -186,45 +176,44 @@ fn provisioned(path: &Path) -> TestResult<Cell> {
     Ok(cell)
 }
 
-/// #3: an install leaves the read rules of the request that made it;
-/// due work (a timer-woken question) refreshes them before it runs, so it
-/// never reads under the replaced rules.
 #[test]
-fn due_work_runs_under_the_current_read_rules() -> TestResult {
-    let dir = tempfile::tempdir()?;
-    let mut cell = provisioned(&dir.path().join("till.sqlite"))?;
-    let (status, body) = cell.get("/v1/definitions", "manager@demo");
-    assert_eq!(status, 200, "{body}");
-    let version = serde_json::from_str::<Value>(&body)?["version"]
-        .as_u64()
-        .ok_or("no definitions version")?;
-    assert_eq!(cell.tenant.declared_reads_version(), Some(version));
-    let mut narrowed = artifacts();
-    if let Some(rules) = narrowed
-        .get_mut(1)
-        .and_then(|policy| policy.pointer_mut("/payload/rules"))
-        .and_then(Value::as_array_mut)
-    {
-        rules.retain(|rule| rule["ruleId"] != "manager");
-    }
-    let (status, body) = cell.post(
-        APPLY_PATH,
-        "owner@demo",
-        &json!({ "artifacts": narrowed, "expectedVersion": version }),
-    );
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(cell.tenant.declared_reads_version(), Some(version));
-    cell.tenant
-        .run_due(None, 1_800_000_000_000)
-        .map_err(|refusal| format!("{refusal:?}"))?;
-    let applied = cell
-        .tenant
-        .declared_reads_version()
-        .ok_or("no read rules")?;
-    assert!(applied > version, "{applied} after {version}");
-    let (status, body) = cell.get(&object("shift-other"), "manager@demo");
-    assert_eq!(status, 403, "{body}");
-    Ok(())
+fn due_work_runs_under_the_current_read_rules() {
+    crate::storage::check(|| -> TestResult {
+        let dir = crate::storage::directory()?;
+        let mut cell = provisioned(&dir.path().join("till.sqlite"))?;
+        let (status, body) = cell.get("/v1/definitions", "manager@demo");
+        assert_eq!(status, 200, "{body}");
+        let version = serde_json::from_str::<Value>(&body)?["version"]
+            .as_u64()
+            .ok_or("no definitions version")?;
+        assert_eq!(cell.tenant.declared_reads_version(), Some(version));
+        let mut narrowed = artifacts();
+        if let Some(rules) = narrowed
+            .get_mut(1)
+            .and_then(|policy| policy.pointer_mut("/payload/rules"))
+            .and_then(Value::as_array_mut)
+        {
+            rules.retain(|rule| rule["ruleId"] != "manager");
+        }
+        let (status, body) = cell.post(
+            APPLY_PATH,
+            "owner@demo",
+            &json!({ "artifacts": narrowed, "expectedVersion": version }),
+        );
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(cell.tenant.declared_reads_version(), Some(version));
+        cell.tenant
+            .run_due(None, 1_800_000_000_000)
+            .map_err(|refusal| format!("{refusal:?}"))?;
+        let applied = cell
+            .tenant
+            .declared_reads_version()
+            .ok_or("no read rules")?;
+        assert!(applied > version, "{applied} after {version}");
+        let (status, body) = cell.get(&object("shift-other"), "manager@demo");
+        assert_eq!(status, 403, "{body}");
+        Ok(())
+    });
 }
 
 fn object(id: &str) -> String {
@@ -240,52 +229,50 @@ fn counts(cell: &mut Cell, who: &str) -> TestResult<Option<u64>> {
         .and_then(Value::as_u64))
 }
 
-/// Point get, list and catalog counts: the manager reads both shifts; the
-/// cashier discovers only their own (the other is absent and uncounted); a
-/// member, a viewer, an admin and an owner get one opaque 403 whether or not
-/// the shift exists, and no count.
 #[test]
-fn point_list_and_counts_follow_the_declared_till_rules() -> TestResult {
-    let dir = tempfile::tempdir()?;
-    let mut cell = provisioned(&dir.path().join("till.sqlite"))?;
+fn point_list_and_counts_follow_the_declared_till_rules() {
+    crate::storage::check(|| -> TestResult {
+        let dir = crate::storage::directory()?;
+        let mut cell = provisioned(&dir.path().join("till.sqlite"))?;
 
-    let (status, body) = cell.get(&object("shift-other"), "manager@demo");
-    assert_eq!(status, 200, "{body}");
-    assert!(body.contains(HIDDEN), "{body}");
-    let (status, body) = cell.get(&format!("/v1/objects/{TILL}"), "manager@demo");
-    assert_eq!(status, 200, "{body}");
-    assert!(
-        body.contains("shift-own") && body.contains("shift-other"),
-        "{body}"
-    );
-    assert_eq!(counts(&mut cell, "manager@demo")?, Some(2));
+        let (status, body) = cell.get(&object("shift-other"), "manager@demo");
+        assert_eq!(status, 200, "{body}");
+        assert!(body.contains(HIDDEN), "{body}");
+        let (status, body) = cell.get(&format!("/v1/objects/{TILL}"), "manager@demo");
+        assert_eq!(status, 200, "{body}");
+        assert!(
+            body.contains("shift-own") && body.contains("shift-other"),
+            "{body}"
+        );
+        assert_eq!(counts(&mut cell, "manager@demo")?, Some(2));
 
-    let (status, body) = cell.get(&object("shift-own"), "cashier@demo");
-    assert_eq!(status, 200, "{body}");
-    assert!(body.contains("12345"), "{body}");
-    let (status, body) = cell.get(&object("shift-other"), "cashier@demo");
-    assert_eq!(status, 404, "{body}");
-    assert!(!body.contains(HIDDEN), "{body}");
-    let (_, missing) = cell.get(&object("shift-none"), "cashier@demo");
-    assert_eq!(body, missing, "a hidden shift answers as an absent one");
-    let (status, body) = cell.get(&format!("/v1/objects/{TILL}"), "cashier@demo");
-    assert_eq!(status, 200, "{body}");
-    assert!(body.contains("shift-own"), "{body}");
-    assert!(
-        !body.contains("shift-other") && !body.contains(HIDDEN),
-        "{body}"
-    );
-    assert_eq!(counts(&mut cell, "cashier@demo")?, Some(1));
+        let (status, body) = cell.get(&object("shift-own"), "cashier@demo");
+        assert_eq!(status, 200, "{body}");
+        assert!(body.contains("12345"), "{body}");
+        let (status, body) = cell.get(&object("shift-other"), "cashier@demo");
+        assert_eq!(status, 404, "{body}");
+        assert!(!body.contains(HIDDEN), "{body}");
+        let (_, missing) = cell.get(&object("shift-none"), "cashier@demo");
+        assert_eq!(body, missing, "a hidden shift answers as an absent one");
+        let (status, body) = cell.get(&format!("/v1/objects/{TILL}"), "cashier@demo");
+        assert_eq!(status, 200, "{body}");
+        assert!(body.contains("shift-own"), "{body}");
+        assert!(
+            !body.contains("shift-other") && !body.contains(HIDDEN),
+            "{body}"
+        );
+        assert_eq!(counts(&mut cell, "cashier@demo")?, Some(1));
 
-    for who in OUTSIDERS {
-        let (status, existing) = cell.get(&object("shift-own"), who);
-        assert_eq!(status, 403, "{who}: {existing}");
-        let (_, missing) = cell.get(&object("shift-none"), who);
-        assert_eq!(existing, missing, "{who}: discovery through the refusal");
-        let (status, body) = cell.get(&format!("/v1/objects/{TILL}"), who);
-        assert_eq!(status, 403, "{who}: {body}");
-        assert!(!body.contains("shift-"), "{who}: {body}");
-        assert_eq!(counts(&mut cell, who)?, None, "{who}");
-    }
-    Ok(())
+        for who in OUTSIDERS {
+            let (status, existing) = cell.get(&object("shift-own"), who);
+            assert_eq!(status, 403, "{who}: {existing}");
+            let (_, missing) = cell.get(&object("shift-none"), who);
+            assert_eq!(existing, missing, "{who}: discovery through the refusal");
+            let (status, body) = cell.get(&format!("/v1/objects/{TILL}"), who);
+            assert_eq!(status, 403, "{who}: {body}");
+            assert!(!body.contains("shift-"), "{who}: {body}");
+            assert_eq!(counts(&mut cell, who)?, None, "{who}");
+        }
+        Ok(())
+    });
 }

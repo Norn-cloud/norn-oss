@@ -1024,117 +1024,120 @@ mod tests {
             .unwrap_or_else(|error| unreachable!("the configuration is well formed: {error}"))
     }
 
-    /// Deployment secrets stay outside connector credential resolution.
     #[test]
     fn deployment_secrets_never_reach_connector_auth() {
-        let vars = serde_json::from_value::<BTreeMap<String, String>>(json!({
-            "NORN_S3_SECRET_ACCESS_KEY": "s3-secret",
-            "NORN_S3_DOCUMENTS_SECRET_ACCESS_KEY": "documents-secret",
-            "NORN_S3_UPLOAD_WORKER_URL": "https://worker.example",
-            "NORN_OLAP_SIGNING_KEY": "olap-key",
-            "NORN_SECRET_ERP_TOKEN": "connector-token",
-        }))
-        .expect("server variables");
-        let secrets = connection_secrets(&vars).expect("configured");
-        assert_eq!(secrets.values().collect::<Vec<_>>(), ["connector-token"]);
-        for old in [
-            "NORN_SECRET_S3_SECRET_ACCESS_KEY",
-            "NORN_SECRET_S3_DOCUMENTS_ACCESS_KEY_ID",
-            "NORN_SECRET_OLAP_SIGNING_KEY",
-            "NORN_SECRET_DUCKDB_TOKEN",
-            "NORN_SECRET_UPLOAD_WORKER_KEY",
-        ] {
-            let mut stale = vars.clone();
-            stale.insert(old.to_owned(), "x".to_owned());
-            let vars = serde_json::to_string(&stale).expect("server variables");
-            assert!(
-                Connect::new(&demo_scope(), "[]", &vars).is_err_and(|e| e.contains(old)),
-                "{old}"
-            );
-        }
+        crate::storage::with_command_id(|sample| {
+            let vars = serde_json::from_value::<BTreeMap<String, String>>(json!({
+                "NORN_S3_SECRET_ACCESS_KEY": "s3-secret",
+                "NORN_S3_DOCUMENTS_SECRET_ACCESS_KEY": "documents-secret",
+                "NORN_S3_UPLOAD_WORKER_URL": "https://worker.example",
+                "NORN_OLAP_SIGNING_KEY": "olap-key",
+                "NORN_SECRET_ERP_TOKEN": sample,
+            }))
+            .expect("server variables");
+            let secrets = connection_secrets(&vars).expect("configured");
+            assert_eq!(secrets.values().collect::<Vec<_>>(), [sample]);
+            for old in [
+                "NORN_SECRET_S3_SECRET_ACCESS_KEY",
+                "NORN_SECRET_S3_DOCUMENTS_ACCESS_KEY_ID",
+                "NORN_SECRET_OLAP_SIGNING_KEY",
+                "NORN_SECRET_DUCKDB_TOKEN",
+                "NORN_SECRET_UPLOAD_WORKER_KEY",
+            ] {
+                let mut stale = vars.clone();
+                stale.insert(old.to_owned(), "x".to_owned());
+                let vars = serde_json::to_string(&stale).expect("server variables");
+                assert!(
+                    Connect::new(&demo_scope(), "[]", &vars).is_err_and(|e| e.contains(old)),
+                    "{old}"
+                );
+            }
+        });
     }
 
-    /// UPLOAD-ID-1: a cell that never saw an upload (a restart) resolves its
-    /// id from the seal alone, and only for the scope whose prefix it names.
     #[test]
     fn a_sealed_upload_id_survives_a_restart_and_stays_in_its_scope() {
-        let cell = connect("secret-one");
-        let s3 = cell.store(Store::Uploads).expect("uploads store");
-        let key = "uploads/org_a/prod/0123456789abcdef0123-orders.csv";
-        let id = upload_id(Store::Uploads, key, s3);
-        let upload = cell.resolve(&id, "org_a/prod").expect("resolves");
-        assert_eq!(upload.key, key);
-        assert_eq!(upload.file_name, "orders.csv");
-        assert_eq!(upload.uri, s3.uri(key));
-        assert!(upload.completed.is_none());
-        assert!(cell.issued_upload(&id, "org_a/prod", &upload.uri));
-        let other_key = "uploads/org_b/prod/x.csv";
-        let other = upload_id(Store::Uploads, other_key, s3);
-        let (head, seal) = id.split_once('.').expect("sealed");
-        let (_, other_seal) = other.split_once('.').expect("sealed");
-        let wrong_seal = if seal.starts_with('0') { '1' } else { '0' };
-        let tampered = format!("{head}.{wrong_seal}{}", seal.get(1..).expect("seal suffix"));
-        let documents = format!("d{}", head.strip_prefix('u').expect("uploads"));
-        let swapped = format!("{head}.{other_seal}");
-        let wrong_store = format!("{documents}.{seal}");
-        let corrupt = [tampered.as_str(), swapped.as_str(), wrong_store.as_str()];
-        let malformed = ["", ".", "u.", "uzz.00", "x00.00", "u0.00", "u-forged"];
-        for bad in corrupt.into_iter().chain(malformed) {
-            assert!(cell.resolve(bad, "org_a/prod").is_none(), "{bad}");
-        }
-        for scope in ["org_a/pro", "org_b/prod"] {
-            assert!(cell.resolve(&id, scope).is_none());
-        }
-        assert!(connect("secret-two").resolve(&id, "org_a/prod").is_none());
-        assert!(!cell.issued_upload(&id, "org_a/prod", &s3.uri(other_key)));
-        assert!(!cell.issued_upload(&other, "org_a/prod", &upload.uri));
+        crate::storage::with_command_id(|sample| {
+            let cell = connect(sample);
+            let s3 = cell.store(Store::Uploads).expect("uploads store");
+            let key = "uploads/org_a/prod/0123456789abcdef0123-orders.csv";
+            let id = upload_id(Store::Uploads, key, s3);
+            let upload = cell.resolve(&id, "org_a/prod").expect("resolves");
+            assert_eq!(upload.key, key);
+            assert_eq!(upload.file_name, "orders.csv");
+            assert_eq!(upload.uri, s3.uri(key));
+            assert!(upload.completed.is_none());
+            assert!(cell.issued_upload(&id, "org_a/prod", &upload.uri));
+            let other_key = "uploads/org_b/prod/x.csv";
+            let other = upload_id(Store::Uploads, other_key, s3);
+            let (head, seal) = id.split_once('.').expect("sealed");
+            let (_, other_seal) = other.split_once('.').expect("sealed");
+            let wrong_seal = if seal.starts_with('0') { '1' } else { '0' };
+            let tampered = format!("{head}.{wrong_seal}{}", seal.get(1..).expect("seal suffix"));
+            let documents = format!("d{}", head.strip_prefix('u').expect("uploads"));
+            let swapped = format!("{head}.{other_seal}");
+            let wrong_store = format!("{documents}.{seal}");
+            let corrupt = [tampered.as_str(), swapped.as_str(), wrong_store.as_str()];
+            let malformed = ["", ".", "u.", "uzz.00", "x00.00", "u0.00", "u-forged"];
+            for bad in corrupt.into_iter().chain(malformed) {
+                assert!(cell.resolve(bad, "org_a/prod").is_none(), "{bad}");
+            }
+            for scope in ["org_a/pro", "org_b/prod"] {
+                assert!(cell.resolve(&id, scope).is_none());
+            }
+            assert!(connect("secret-two").resolve(&id, "org_a/prod").is_none());
+            assert!(!cell.issued_upload(&id, "org_a/prod", &s3.uri(other_key)));
+            assert!(!cell.issued_upload(&other, "org_a/prod", &upload.uri));
+        });
     }
 
     /// PUT and GET URLs stay inside the tenant's prefix, except that a
     /// tenant may read the host's shared fixtures.
     #[test]
     fn a_tenant_never_signs_another_scopes_key_or_writes_a_fixture() {
-        let mut cell = connect("secret-one");
-        let body = |prefix: Option<&str>| {
-            json!({"fileName": "rows.csv", "contentType": "text/csv", "size": 3, "prefix": prefix})
+        crate::storage::with_command_id(|sample| {
+            let mut cell = connect(sample);
+            let body = |prefix: Option<&str>| {
+                json!({"fileName": "rows.csv", "contentType": "text/csv", "size": 3, "prefix": prefix})
                 .to_string()
-        };
-        let begun = |cell: &mut Connect, scope: &str, prefix: Option<&str>| {
-            let response = cell.begin(scope, &body(prefix), 1_000);
-            assert_eq!(response.status, 200, "{}", response.body);
-            serde_json::from_str::<Value>(&response.body).expect("a JSON answer")
-        };
-        for prefix in [None, Some("synthetic/scans"), Some("synthetic/")] {
-            let upload = begun(&mut cell, "org_a/prod", prefix);
-            let uri = upload["uri"].as_str().expect("a uri");
-            let put = upload["putUrl"].as_str().expect("a put url");
-            assert!(
-                uri.starts_with("s3://uploads-bucket/uploads/org_a/prod/"),
-                "{uri}"
-            );
-            assert!(put.contains("/uploads/org_a/prod/"), "{put}");
-        }
-        for prefix in [
-            "uploads/org_b/prod",
-            "../uploads/org_b/prod",
-            "synthetic//x",
-            "fixtures/scans",
-            "synthetic/../fixtures/scans",
-        ] {
-            let response = cell.begin("org_a/prod", &body(Some(prefix)), 1_000);
-            assert_eq!(response.status, 400, "{prefix}");
-        }
-        let other = begun(&mut cell, "org_b/prod", Some("synthetic/scans"));
-        let b_id = other["uploadId"].as_str().expect("an id");
-        let b_uri = other["uri"].as_str().expect("a uri");
-        for request in [json!({"uploadId": b_id}), json!({"uri": b_uri})] {
-            let body = request.to_string();
-            assert_eq!(cell.read("org_a/prod", &body, 1_000).status, 404, "{body}");
-            assert_eq!(cell.read("org_b/prod", &body, 1_000).status, 200, "{body}");
-        }
-        assert!(cell.resolve(b_id, "org_a/prod").is_none());
-        let fixture = r#"{"uri":"s3://uploads-bucket/fixtures/scans/rows.csv"}"#;
-        assert_eq!(cell.read("org_a/prod", fixture, 1_000).status, 200);
-        assert!(b_uri.starts_with("s3://uploads-bucket/uploads/org_b/prod/"));
+            };
+            let begun = |cell: &mut Connect, scope: &str, prefix: Option<&str>| {
+                let response = cell.begin(scope, &body(prefix), 1_000);
+                assert_eq!(response.status, 200, "{}", response.body);
+                serde_json::from_str::<Value>(&response.body).expect("a JSON answer")
+            };
+            for prefix in [None, Some("synthetic/scans"), Some("synthetic/")] {
+                let upload = begun(&mut cell, "org_a/prod", prefix);
+                let uri = upload["uri"].as_str().expect("a uri");
+                let put = upload["putUrl"].as_str().expect("a put url");
+                assert!(
+                    uri.starts_with("s3://uploads-bucket/uploads/org_a/prod/"),
+                    "{uri}"
+                );
+                assert!(put.contains("/uploads/org_a/prod/"), "{put}");
+            }
+            for prefix in [
+                "uploads/org_b/prod",
+                "../uploads/org_b/prod",
+                "synthetic//x",
+                "fixtures/scans",
+                "synthetic/../fixtures/scans",
+            ] {
+                let response = cell.begin("org_a/prod", &body(Some(prefix)), 1_000);
+                assert_eq!(response.status, 400, "{prefix}");
+            }
+            let other = begun(&mut cell, "org_b/prod", Some("synthetic/scans"));
+            let b_id = other["uploadId"].as_str().expect("an id");
+            let b_uri = other["uri"].as_str().expect("a uri");
+            for request in [json!({"uploadId": b_id}), json!({"uri": b_uri})] {
+                let body = request.to_string();
+                assert_eq!(cell.read("org_a/prod", &body, 1_000).status, 404, "{body}");
+                assert_eq!(cell.read("org_b/prod", &body, 1_000).status, 200, "{body}");
+            }
+            assert!(cell.resolve(b_id, "org_a/prod").is_none());
+            let fixture = r#"{"uri":"s3://uploads-bucket/fixtures/scans/rows.csv"}"#;
+            assert_eq!(cell.read("org_a/prod", fixture, 1_000).status, 200);
+            assert!(b_uri.starts_with("s3://uploads-bucket/uploads/org_b/prod/"));
+        });
     }
 }

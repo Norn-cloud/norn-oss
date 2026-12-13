@@ -1,23 +1,3 @@
-//! INBOX-1: `GET /v1/inbox` on a hosted cell with the documents pack, under
-//! the canon law `canon.ItemizedDocument.total_matches_lines` and the pack's
-//! ledger law, as Studio's Home and the MCP surface read it.
-//!
-//! - An admin sees INV-1042 in its law's group, with the finding in words
-//!   ("total 720.00 ≠ lines 72.00") and the fix the server derived from the
-//!   law: `docs.scanned_document.correct` with the total 72.00, the record's
-//!   currency and the evidence the total was read from. The fix, called with
-//!   a reason, commits, and INV-1042 leaves the inbox.
-//! - A member lists the held records by id only: no finding, no values, no
-//!   fix (the findings read needs Sources). A viewer, who reads no values,
-//!   sees no held-back group at all, and a role the cell grants nothing sees
-//!   nothing either.
-//! - With the vendor marked `pii.contact`, every caller sees the vendor's
-//!   pseudonym, never its name.
-//! - A connection whose connector is not installed is not set up, so it is
-//!   not a failed source: only a genuinely failed sync is listed and counted.
-//!
-//! Correspondence pins on the route: each names one gate the inbox
-//! summarizes; the fix's arithmetic is a property test in `norn-api`.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -51,9 +31,6 @@ fn artifact(path: &Path) -> Value {
     serde_json::from_str(&std::fs::read_to_string(path).expect("artifact")).expect("JSON")
 }
 
-/// The documents pack with the core and canon artifacts it names, as
-/// `held_back.rs` provisions it; with `marked`, the scanned document's vendor
-/// carries `pii.contact` and the cell declares the privacy set.
 fn documents(marked: bool) -> Vec<Value> {
     let mut documents = super::held_back::documents();
     if marked {
@@ -97,8 +74,6 @@ impl Cell {
     }
 }
 
-/// A tenant cell provisioned by its owner with the documents pack, its scans
-/// loaded by an admin through the cell's own mapping.
 fn loaded(path: &Path, marked: bool) -> Cell {
     loaded_with(path, marked, "[]", &[]).0
 }
@@ -134,8 +109,6 @@ pub(super) fn load_scans(
     (connect, routed.response)
 }
 
-/// [`loaded`] with the connections `sources` (`NORN_SOURCES`) and `extra`
-/// artifacts provisioned after the pack; the cell's connect module too.
 fn loaded_with(path: &Path, marked: bool, sources: &str, extra: &[Value]) -> (Cell, Connect) {
     let (tenant, tokens) = file_tenant(path, &scope(), Some(&HANDLE_KEY)).unwrap();
     let mut cell = Cell { tenant, tokens };
@@ -181,8 +154,16 @@ fn section<'a>(inbox: &'a Value, kind: &str) -> &'a Value {
 }
 
 #[test]
+fn inbox_under_sqlite_spill_and_reopen() {
+    crate::storage::check_all!(
+        held_back_records_are_grouped_by_law_with_the_fix_only_for_who_may_make_it,
+        a_marked_name_is_a_pseudonym_for_every_caller_and_the_fix_stays,
+        a_connection_whose_connector_is_not_installed_is_not_a_failed_source
+    );
+}
+
 fn held_back_records_are_grouped_by_law_with_the_fix_only_for_who_may_make_it() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::storage::directory().unwrap();
     let mut cell = loaded(&directory.path().join("a.sqlite"), false);
 
     let (status, inbox, _) = cell.inbox("admin");
@@ -211,7 +192,7 @@ fn held_back_records_are_grouped_by_law_with_the_fix_only_for_who_may_make_it() 
     assert_eq!(
         fix["arguments"],
         json!({ "id": "SCAN-INV-1042", "total": "72.00", "currency": "USD",
-                "correction_evidence": "SCAN-INV-1042~total" }),
+            "correction_evidence": "SCAN-INV-1042~total" }),
         "{record}"
     );
     assert_eq!(fix["needs"], json!(["correction_reason"]), "{record}");
@@ -276,9 +257,8 @@ fn held_back_records_are_grouped_by_law_with_the_fix_only_for_who_may_make_it() 
     );
 }
 
-#[test]
 fn a_marked_name_is_a_pseudonym_for_every_caller_and_the_fix_stays() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::storage::directory().unwrap();
     let mut cell = loaded(&directory.path().join("a.sqlite"), true);
     for role in ["admin", "member"] {
         let (status, inbox, body) = cell.inbox(role);
@@ -357,13 +337,8 @@ fn drive_failed_sync_route(cell: &Cell, connect: &mut Connect, admin: &str, id: 
     claimed_run
 }
 
-/// INBOX-SOURCES-1: a connection whose connector is not installed is not set
-/// up (Studio's Sources page says so); it has not failed, so the inbox
-/// neither lists nor counts it. A connection whose read was refused has
-/// failed and stays listed, with the section's count matching.
-#[test]
 fn a_connection_whose_connector_is_not_installed_is_not_a_failed_source() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::storage::directory().unwrap();
     let sources = json!([
         { "id": "docs.scans", "system": "extractor", "label": "Scanned documents",
           "connector": "docs.scans.connector", "mapping": "docs.scans.mapping",

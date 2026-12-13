@@ -1,29 +1,3 @@
-//! A held-back invoice on a hosted cell, under the canon concept's
-//! law (`canon.ItemizedDocument.total_matches_lines`, LAW-INTERFACE-1): a
-//! document the law holds back is read and corrected through the cell's own
-//! routes, as Studio's quarantined-record page does.
-//!
-//! The scanned-documents fixture pack is provisioned on a tenant cell and its scans are loaded
-//! through the cell's own mapping. INV-1042 prints lines 30.00 + 40.00 + 2.00
-//! and INV-1043 one line of 72.00, but the import read both totals (and
-//! INV-1043's line) as 720. The lines law holds INV-1042 back, and the ledger
-//! law (its journal entry books 72.00) INV-1043. Then, also after the
-//! host reopens the cell:
-//!
-//! - the plain read of each is the one 404 (held-back values stay out of
-//!   every answer), while an admin reads it as quarantined, with its open
-//!   findings, through its findings and its history;
-//! - a correction of INV-1042 to 70.00 is refused with its reason (the law
-//!   and its values) for an admin, never the opaque denial; a member is
-//!   refused the same way without the detail, and a viewer, whom the pack does
-//!   not let correct, gets the one opaque denial;
-//! - "Use 72.00" commits: INV-1042's total, and INV-1043's line with its
-//!   total; each is released, and its plain read serves the corrected values.
-//!
-//! A host opened without the stage's lineage key cannot commit a receipt: it
-//! tells a verified member so (typed, retryable), never the opaque 403.
-//!
-//! Correspondence pins on the governed correction path.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -162,8 +136,6 @@ pub(crate) fn loaded(path: &Path) -> Cell {
     loaded_with(path, Some(&HANDLE_KEY))
 }
 
-/// The tenant cell stored at `path`, opened as the host opens it, keyed
-/// with `handle_key` (none: a host opened without the stage's lineage key).
 fn opened(path: &Path, handle_key: Option<&[u8]>) -> Cell {
     let (tenant, tokens) = file_tenant(path, &scope(), handle_key).unwrap();
     Cell { tenant, tokens }
@@ -270,8 +242,18 @@ impl Cell {
 }
 
 #[test]
+fn held_back_under_sqlite_spill_and_reopen() {
+    crate::storage::check_all!(
+        a_held_back_invoice_is_read_and_corrected_through_its_own_routes,
+        a_host_without_its_lineage_key_says_so_to_its_members,
+        a_link_law_change_is_checked_against_the_stored_documents,
+        a_law_reads_the_default_the_migration_gives_a_linked_target,
+        a_host_install_is_checked_against_the_stored_documents
+    );
+}
+
 fn a_held_back_invoice_is_read_and_corrected_through_its_own_routes() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::storage::directory().unwrap();
     let path = directory.path().join("a.sqlite");
     let mut cell = loaded(&path);
     for id in ["SCAN-INV-1042", "SCAN-INV-1043"] {
@@ -308,10 +290,10 @@ fn a_held_back_invoice_is_read_and_corrected_through_its_own_routes() {
     cell.released("SCAN-INV-1042", 72);
 
     let body = json!({ "idempotencyKey": "inv-0043",
-        "input": { "id": "SCAN-INV-1043~line-1", "currency": "USD", "amount": "72.00",
-                   "document_total": "72.00",
-                   "correction_reason": "Line and total both read 720; the scan says 72.00.",
-                   "correction_evidence": "SCAN-INV-1043~lines.1.amount" } });
+    "input": { "id": "SCAN-INV-1043~line-1", "currency": "USD", "amount": "72.00",
+               "document_total": "72.00",
+               "correction_reason": "Line and total both read 720; the scan says 72.00.",
+               "correction_evidence": "SCAN-INV-1043~lines.1.amount" } });
     let response = cell.call(
         "/v1/actions/docs.document_line.correct",
         &user("admin"),
@@ -321,14 +303,8 @@ fn a_held_back_invoice_is_read_and_corrected_through_its_own_routes() {
     cell.released("SCAN-INV-1043", 72);
 }
 
-/// A host opened without the stage's lineage key keys no receipt, so no
-/// governed call can commit. A verified member calling an action the policy
-/// governs is told so (typed, retryable), whatever the role; another
-/// organization's admin, or an action the policy does not govern, still gets
-/// the one opaque denial. The held-back document stays readable for review.
-#[test]
 fn a_host_without_its_lineage_key_says_so_to_its_members() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::storage::directory().unwrap();
     let mut cell = loaded_with(&directory.path().join("a.sqlite"), None);
     for role in ["admin", "member", "viewer"] {
         let (status, refusal) = cell.correct(role, "72.00");
@@ -368,139 +344,131 @@ impl Cell {
     }
 }
 
-/// The same correction through MCP, as an agent drives it: the held record
-/// and why, from the same routes and policy; the correction refused at 70.00
-/// and committed at 72.00; the actor is the server's to fill, never an input.
 #[test]
 #[allow(clippy::too_many_lines, reason = "one correction, read top to bottom")]
 fn an_agent_reads_why_an_invoice_is_held_and_corrects_it_through_mcp() {
-    let directory = tempfile::tempdir().unwrap();
-    let mut cell = loaded(&directory.path().join("a.sqlite"));
-    let listed = cell.mcp("admin", "", &json!({}));
-    let tools: Vec<&Value> = listed["tools"].as_array().unwrap().iter().collect();
-    let names: Vec<&str> = tools
-        .iter()
-        .map(|tool| tool["name"].as_str().unwrap())
-        .collect();
-    for expected in [
-        "norn_list_held",
-        "norn_get_findings",
-        "norn_explain",
-        "norn_plan_definitions",
-        "norn_apply_definitions",
-    ] {
+    crate::storage::check(|| {
+        let directory = crate::storage::directory().unwrap();
+        let mut cell = loaded(&directory.path().join("a.sqlite"));
+        let listed = cell.mcp("admin", "", &json!({}));
+        let tools: Vec<&Value> = listed["tools"].as_array().unwrap().iter().collect();
+        let names: Vec<&str> = tools
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        for expected in [
+            "norn_list_held",
+            "norn_get_findings",
+            "norn_explain",
+            "norn_plan_definitions",
+            "norn_apply_definitions",
+        ] {
+            assert!(
+                names.contains(&expected),
+                "{expected} missing from {names:?}"
+            );
+        }
+        let correct = tools
+            .iter()
+            .find(|tool| tool["_meta"]["norn/actionId"] == CORRECT)
+            .expect("the correction is a tool");
+        let tool = correct["name"].as_str().unwrap().to_owned();
         assert!(
-            names.contains(&expected),
-            "{expected} missing from {names:?}"
+            correct["inputSchema"]["properties"]
+                .get("corrected_by")
+                .is_none(),
+            "{correct}"
         );
-    }
-    let correct = tools
-        .iter()
-        .find(|tool| tool["_meta"]["norn/actionId"] == CORRECT)
-        .expect("the correction is a tool");
-    let tool = correct["name"].as_str().unwrap().to_owned();
-    assert!(
-        correct["inputSchema"]["properties"]
-            .get("corrected_by")
-            .is_none(),
-        "{correct}"
-    );
-    let member = cell.mcp("member", "", &json!({}));
-    assert!(!member.to_string().contains("norn_plan_definitions"));
+        let member = cell.mcp("member", "", &json!({}));
+        assert!(!member.to_string().contains("norn_plan_definitions"));
 
-    let held = cell.mcp(
-        "admin",
-        "norn_list_held",
-        &json!({"type": "docs.ScannedDocument"}),
-    );
-    assert_eq!(held["isError"], false, "{held}");
-    let (_, route) = cell.get("/v1/objects/docs.ScannedDocument:quarantined", "admin");
-    let ids = |value: &Value| -> Vec<String> {
-        value["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|item| item["id"].as_str().unwrap().to_owned())
-            .collect()
-    };
-    assert_eq!(ids(&held["structuredContent"]), ids(&route));
-    let first = &held["structuredContent"]["items"][0];
-    assert!(
-        LAWS.iter()
-            .any(|law| first["findings"].to_string().contains(law)),
-        "{first}"
-    );
-    assert!(
-        held["structuredContent"]["remedies"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|remedy| remedy == &json!(tool))
-    );
+        let held = cell.mcp(
+            "admin",
+            "norn_list_held",
+            &json!({"type": "docs.ScannedDocument"}),
+        );
+        assert_eq!(held["isError"], false, "{held}");
+        let (_, route) = cell.get("/v1/objects/docs.ScannedDocument:quarantined", "admin");
+        let ids = |value: &Value| -> Vec<String> {
+            value["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(ids(&held["structuredContent"]), ids(&route));
+        let first = &held["structuredContent"]["items"][0];
+        assert!(
+            LAWS.iter()
+                .any(|law| first["findings"].to_string().contains(law)),
+            "{first}"
+        );
+        assert!(
+            held["structuredContent"]["remedies"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|remedy| remedy == &json!(tool))
+        );
 
-    let id = "SCAN-INV-1042";
-    let found = cell.mcp(
-        "admin",
-        "norn_get_findings",
-        &json!({"type": "docs.ScannedDocument", "id": id}),
-    );
-    let (_, route) = cell.get(
-        &format!("/v1/objects/docs.ScannedDocument/{id}/findings"),
-        "admin",
-    );
-    assert_eq!(found["structuredContent"]["findings"], route["findings"]);
-    assert_eq!(found["structuredContent"]["quarantined"], true);
-    let viewer = cell.mcp(
-        "viewer",
-        "norn_get_findings",
-        &json!({"type": "docs.ScannedDocument", "id": id}),
-    );
-    let (_, refusal) = cell.get(
-        &format!("/v1/objects/docs.ScannedDocument/{id}/findings"),
-        "viewer",
-    );
-    if refusal.get("code").is_some() {
-        assert_eq!(viewer["isError"], true, "{viewer}");
-        assert_eq!(viewer["structuredContent"], refusal);
-    }
+        let id = "SCAN-INV-1042";
+        let found = cell.mcp(
+            "admin",
+            "norn_get_findings",
+            &json!({"type": "docs.ScannedDocument", "id": id}),
+        );
+        let (_, route) = cell.get(
+            &format!("/v1/objects/docs.ScannedDocument/{id}/findings"),
+            "admin",
+        );
+        assert_eq!(found["structuredContent"]["findings"], route["findings"]);
+        assert_eq!(found["structuredContent"]["quarantined"], true);
+        let viewer = cell.mcp(
+            "viewer",
+            "norn_get_findings",
+            &json!({"type": "docs.ScannedDocument", "id": id}),
+        );
+        let (_, refusal) = cell.get(
+            &format!("/v1/objects/docs.ScannedDocument/{id}/findings"),
+            "viewer",
+        );
+        if refusal.get("code").is_some() {
+            assert_eq!(viewer["isError"], true, "{viewer}");
+            assert_eq!(viewer["structuredContent"], refusal);
+        }
 
-    let input = |total: &str| {
-        json!({"id": id, "currency": "USD", "total": total,
+        let input = |total: &str| {
+            json!({"id": id, "currency": "USD", "total": total,
         "correction_reason": "the scan prints 72.00", "correction_evidence": "SCAN-INV-1042~total"})
-    };
-    let refused = cell.mcp("admin", &tool, &input("70.00"));
-    assert_eq!(refused["isError"], true, "{refused}");
-    assert_eq!(
-        refused["structuredContent"]["code"], "core.laws.violated",
-        "{refused}"
-    );
-    let explained = cell.mcp(
-        "admin",
-        "norn_explain",
-        &json!({"code": "core.laws.violated"}),
-    );
-    assert_eq!(explained["structuredContent"]["known"], true, "{explained}");
-    let spoofed = cell.mcp("admin", &tool, &json!({"id": id, "currency": "USD", "total": "72.00",
+        };
+        let refused = cell.mcp("admin", &tool, &input("70.00"));
+        assert_eq!(refused["isError"], true, "{refused}");
+        assert_eq!(
+            refused["structuredContent"]["code"], "core.laws.violated",
+            "{refused}"
+        );
+        let explained = cell.mcp(
+            "admin",
+            "norn_explain",
+            &json!({"code": "core.laws.violated"}),
+        );
+        assert_eq!(explained["structuredContent"]["known"], true, "{explained}");
+        let spoofed = cell.mcp("admin", &tool, &json!({"id": id, "currency": "USD", "total": "72.00",
         "correction_reason": "x", "correction_evidence": "SCAN-INV-1042~total", "corrected_by": "user:someone-else"}));
-    assert_eq!(spoofed["isError"], true, "{spoofed}");
-    let accepted = cell.mcp("admin", &tool, &input("72.00"));
-    assert_eq!(accepted["isError"], false, "{accepted}");
-    assert_eq!(
-        accepted["structuredContent"]["outcome"], "committed",
-        "{accepted}"
-    );
-    cell.released(id, 72);
+        assert_eq!(spoofed["isError"], true, "{spoofed}");
+        let accepted = cell.mcp("admin", &tool, &input("72.00"));
+        assert_eq!(accepted["isError"], false, "{accepted}");
+        assert_eq!(
+            accepted["structuredContent"]["outcome"], "committed",
+            "{accepted}"
+        );
+        cell.released(id, 72);
+    });
 }
 
-/// LIVE-FAIL-CLOSED-1 / LAW-LINK-1: a change to a law that reads a link is
-/// checked against the stored documents through their stored links. A
-/// stricter ledger law the booked documents break is held back with a
-/// violation naming each one; it is never installed over rows it could not
-/// read. A ledger law every booked document keeps is evaluated on them all,
-/// with nothing left unchecked.
-#[test]
 fn a_link_law_change_is_checked_against_the_stored_documents() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::storage::directory().unwrap();
     let mut cell = loaded(&directory.path().join("links.sqlite"));
     let law = documents()
         .into_iter()
@@ -553,8 +521,6 @@ fn a_link_law_change_is_checked_against_the_stored_documents() {
     );
 }
 
-/// The pack's ledger-entry type with a new `posted_state` property that the
-/// migration materializes as `draft` on every stored entry.
 fn ledger_entry_with_default() -> Value {
     let mut entry = documents()
         .into_iter()
@@ -589,14 +555,8 @@ fn plan(cell: &mut Cell, artifacts: &[Value]) -> (u16, Value) {
     )
 }
 
-/// HOST-INSTALL-LIVE-1: a law is checked on the migration candidate's view.
-/// The candidate gives every ledger entry a `posted_state` of `draft` (a
-/// default the migration materializes) and a ledger law refusing drafts:
-/// the admitted booked document breaks it through its link, though the
-/// stored entries hold no `posted_state` yet.
-#[test]
 fn a_law_reads_the_default_the_migration_gives_a_linked_target() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::storage::directory().unwrap();
     let mut cell = loaded(&directory.path().join("default.sqlite"));
     let (status, held) = plan(
         &mut cell,
@@ -622,13 +582,8 @@ fn a_law_reads_the_default_the_migration_gives_a_linked_target() {
     );
 }
 
-/// HOST-INSTALL-LIVE-1: the trusted host's own installs (a source or upload
-/// pack, the dev host's reload, both `DevHost::install_definitions`) run the
-/// same live check as the plan and apply routes: a law the stored documents
-/// break is never installed through them.
-#[test]
 fn a_host_install_is_checked_against_the_stored_documents() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::storage::directory().unwrap();
     let cell = loaded(&directory.path().join("host.sqlite"));
     let host = cell.tenant.serving_host().expect("a serving cell");
     let before = host.active_definitions_version().unwrap();

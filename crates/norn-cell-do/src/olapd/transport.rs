@@ -258,19 +258,25 @@ mod tests {
         }
     }
 
-    /// A head line longer than the head budget is refused once the budget
-    /// is spent, without waiting for the line to end.
     #[test]
     fn an_over_long_head_is_refused_as_it_arrives() {
-        let (mut client, server) = pair();
-        let sender = std::thread::spawn(move || {
-            let _sent = client.write_all(&vec![b'a'; MAX_HEAD_BYTES.saturating_mul(4)]);
-            client
+        crate::storage::assert_hegel(5, |case| {
+            let extra = usize::from(case.draw(norn_testkit::hegel::generators::integers::<u16>()));
+            let (mut client, server) = pair();
+            let sender = std::thread::spawn(move || {
+                let _sent =
+                    client.write_all(&vec![
+                        b'a';
+                        MAX_HEAD_BYTES.saturating_add(1).saturating_add(extra)
+                    ]);
+                client
+            });
+            let mut reader =
+                BufReader::new(Deadlined::new(&server, Duration::from_secs(5)).unwrap());
+            let refused = detail(read_head(&mut reader));
+            assert_eq!(refused, "400 the request head is missing or too long");
+            drop(sender.join().unwrap());
         });
-        let mut reader = BufReader::new(Deadlined::new(&server, Duration::from_secs(5)).unwrap());
-        let refused = detail(read_head(&mut reader));
-        assert_eq!(refused, "400 the request head is missing or too long");
-        drop(sender.join().unwrap());
     }
 
     #[test]

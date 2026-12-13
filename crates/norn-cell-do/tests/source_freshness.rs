@@ -306,7 +306,7 @@ fn open_store(sys: &[&str], path: Option<&Path>) -> (HostStore<NativeEngine>, Ce
     let sc = rest::cell_scope();
     let mut s = match path {
         Some(db) => HostStore::open(db, m.clone(), StoreOptions::default()).unwrap(),
-        None => HostStore::open_in_memory(m.clone()).unwrap(),
+        None => HostStore::from_engine(crate::storage::engine().unwrap(), m.clone()).unwrap(),
     };
     s.install_definitions(m, i, Some(0), &sc.key()).unwrap();
     (s, sc)
@@ -607,225 +607,229 @@ fn native_clock_aging_ivm_and_failure_freshness_laws() {
 #[test]
 #[allow(clippy::panic, clippy::unwrap_used, reason = "fixed source fixture")]
 fn cursor_disclosure_pinned_trace_multi_source_and_tenant_connect_laws() {
-    let e = Env::open(&["erpnext"]);
-    sync_erpnext_host(&e.h, &e.sc, CFG, T0, erpnext_pages(None));
-    let q = e.oq();
-    let a_ans = e.eval(ADMIN, 0, &q);
-    let cursors = |document: &Value| {
-        let cursor = document["sourceCursors"][ERP][DS].as_str().unwrap();
-        assert_eq!(document["watermarks"][ERP][DS]["observed"], cursor);
-        cursor.to_owned()
-    };
-    let raw = cursors(&a_ans);
-    assert!(raw.contains("\"version\""));
-    let member = e.eval(MEMBER, 0, &q);
-    assert_eq!(member["freshness"], "exact");
-    assert_eq!(member["complete"], true);
-    let handle = cursors(&member);
-    assert_ne!(handle, raw);
-    assert_eq!(handle, keyed_cursor_handle(&[7; 32], "org_demo/dev", &raw));
-    assert_ne!(handle, keyed_cursor_handle(&[7; 32], "org_other/dev", &raw));
-    assert_eq!(
-        cursors(&e.trace(MEMBER, 0, &q, &member, false)["result"]),
-        handle
-    );
+    crate::storage::check(|| {
+        let e = Env::open(&["erpnext"]);
+        sync_erpnext_host(&e.h, &e.sc, CFG, T0, erpnext_pages(None));
+        let q = e.oq();
+        let a_ans = e.eval(ADMIN, 0, &q);
+        let cursors = |document: &Value| {
+            let cursor = document["sourceCursors"][ERP][DS].as_str().unwrap();
+            assert_eq!(document["watermarks"][ERP][DS]["observed"], cursor);
+            cursor.to_owned()
+        };
+        let raw = cursors(&a_ans);
+        assert!(raw.contains("\"version\""));
+        let member = e.eval(MEMBER, 0, &q);
+        assert_eq!(member["freshness"], "exact");
+        assert_eq!(member["complete"], true);
+        let handle = cursors(&member);
+        assert_ne!(handle, raw);
+        assert_eq!(handle, keyed_cursor_handle(&[7; 32], "org_demo/dev", &raw));
+        assert_ne!(handle, keyed_cursor_handle(&[7; 32], "org_other/dev", &raw));
+        assert_eq!(
+            cursors(&e.trace(MEMBER, 0, &q, &member, false)["result"]),
+            handle
+        );
 
-    let pages = erpnext_pages(Some(("2026-11-12 17:", "2026-11-12 18:")));
-    sync_erpnext_host(&e.h, &e.sc, CFG, T0 + 30_000, pages);
-    let second = e.eval(ADMIN, 0, &q);
-    assert_eq!(second["freshness"], "exact");
-    assert_ne!(cursors(&second), raw);
-    let e = e.conns(&[ERP, "erpnext.added_later"]);
-    assert_eq!(cursors(&e.trace(ADMIN, 0, &q, &a_ans, true)["result"]), raw);
+        let pages = erpnext_pages(Some(("2026-11-12 17:", "2026-11-12 18:")));
+        sync_erpnext_host(&e.h, &e.sc, CFG, T0 + 30_000, pages);
+        let second = e.eval(ADMIN, 0, &q);
+        assert_eq!(second["freshness"], "exact");
+        assert_ne!(cursors(&second), raw);
+        let e = e.conns(&[ERP, "erpnext.added_later"]);
+        assert_eq!(cursors(&e.trace(ADMIN, 0, &q, &a_ans, true)["result"]), raw);
 
-    let multi = Env::open(&["erpnext", "odoo"]);
-    sync_erpnext_host(&multi.h, &multi.sc, CFG, T0, erpnext_pages(None));
-    let answer = multi.eval(ADMIN, 0, &multi.oq());
-    assert_eq!(answer["freshness"], "incomplete");
-    assert_eq!(answer["complete"], false);
-    assert!(answer["sourceCursors"][ERP][DS].is_string());
+        let multi = Env::open(&["erpnext", "odoo"]);
+        sync_erpnext_host(&multi.h, &multi.sc, CFG, T0, erpnext_pages(None));
+        let answer = multi.eval(ADMIN, 0, &multi.oq());
+        assert_eq!(answer["freshness"], "incomplete");
+        assert_eq!(answer["complete"], false);
+        assert!(answer["sourceCursors"][ERP][DS].is_string());
 
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("cell.sqlite");
-    let (disk, scope) = open_store(&["erpnext"], Some(&db));
-    let local = Env::from(disk, scope.clone());
-    sync_erpnext_host(&local.h, &scope, CFG, T0, erpnext_pages(None));
-    let question = local.oq();
-    drop(local);
-    let open = move || NativeEngine::open(&db, StoreOptions::default()).map_err(|e| e.to_string());
-    let mut tenant =
-        Tenant::open(scope.clone(), &DEMO_GRANTS, Box::new(open), Some(&[7; 32])).unwrap();
-    let principals = FixturePrincipals::new(FIX, tenant.caller());
-    let mut first = j(CFG)[0].clone();
-    first["instance"] = json!("primary");
-    let mut second = first.clone();
-    second["id"] = json!("erpnext.secondary");
-    second["instance"] = json!("secondary");
-    let config = json!([first, second]).to_string();
-    let vars =
-        json!({"NORN_SECRET_ERPNEXT_REST_TOKEN":"key:secret","NORN_SOURCE_ALLOWED_HOSTS":HOSTS});
-    let mut connect = Connect::new(&scope, &config, &vars.to_string()).unwrap();
-    let body = json!({"question": question}).to_string();
-    let req = request(
-        "POST",
-        "/v1/questions:evaluate",
-        SCOPE,
-        ADMIN,
-        T0 / 1_000,
-        &body,
-    );
-    let Served::Cell(response) = tenant.serve(Some(&mut connect), &principals, &req, T0) else {
-        panic!("expected cell response")
-    };
-    assert_eq!(response.status, 200);
-    let doc = j(&response.body);
-    assert_eq!(doc["freshness"], "incomplete");
-    assert_eq!(doc["complete"], false);
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("cell.sqlite");
+        let (disk, scope) = open_store(&["erpnext"], Some(&db));
+        let local = Env::from(disk, scope.clone());
+        sync_erpnext_host(&local.h, &scope, CFG, T0, erpnext_pages(None));
+        let question = local.oq();
+        drop(local);
+        let open =
+            move || NativeEngine::open(&db, StoreOptions::default()).map_err(|e| e.to_string());
+        let mut tenant =
+            Tenant::open(scope.clone(), &DEMO_GRANTS, Box::new(open), Some(&[7; 32])).unwrap();
+        let principals = FixturePrincipals::new(FIX, tenant.caller());
+        let mut first = j(CFG)[0].clone();
+        first["instance"] = json!("primary");
+        let mut second = first.clone();
+        second["id"] = json!("erpnext.secondary");
+        second["instance"] = json!("secondary");
+        let config = json!([first, second]).to_string();
+        let vars = json!({"NORN_SECRET_ERPNEXT_REST_TOKEN":"key:secret","NORN_SOURCE_ALLOWED_HOSTS":HOSTS});
+        let mut connect = Connect::new(&scope, &config, &vars.to_string()).unwrap();
+        let body = json!({"question": question}).to_string();
+        let req = request(
+            "POST",
+            "/v1/questions:evaluate",
+            SCOPE,
+            ADMIN,
+            T0 / 1_000,
+            &body,
+        );
+        let Served::Cell(response) = tenant.serve(Some(&mut connect), &principals, &req, T0) else {
+            panic!("expected cell response")
+        };
+        assert_eq!(response.status, 200);
+        let doc = j(&response.body);
+        assert_eq!(doc["freshness"], "incomplete");
+        assert_eq!(doc["complete"], false);
 
-    for (mid, bwm) in [
-        (MAP, r#"{"Sales Order Item": null}"#),
-        (
-            MAP,
-            r#"{"Sales Order Item": {"version": "2026-11-12", "id": {"nested": 1}}}"#,
-        ),
-        (
-            "other.old.mapping",
-            r#"{"Sales Order Item": {"version": "2026-11-12", "id": "SO-1"}}"#,
-        ),
-    ] {
-        let (mut s, sc) = open_store(&["erpnext"], None);
-        s.commit(&cbatch(&sc, "erpnext.legacy", mid, "ok", bwm, T0))
-            .unwrap();
-        let b = Env::from(s, sc)
-            .conns(&["erpnext.legacy"])
-            .eval(ADMIN, 0, &q);
-        assert!(b["freshness"] == "incomplete" && b["complete"] == false);
-    }
+        for (mid, bwm) in [
+            (MAP, r#"{"Sales Order Item": null}"#),
+            (
+                MAP,
+                r#"{"Sales Order Item": {"version": "2026-11-12", "id": {"nested": 1}}}"#,
+            ),
+            (
+                "other.old.mapping",
+                r#"{"Sales Order Item": {"version": "2026-11-12", "id": "SO-1"}}"#,
+            ),
+        ] {
+            let (mut s, sc) = open_store(&["erpnext"], None);
+            s.commit(&cbatch(&sc, "erpnext.legacy", mid, "ok", bwm, T0))
+                .unwrap();
+            let b = Env::from(s, sc)
+                .conns(&["erpnext.legacy"])
+                .eval(ADMIN, 0, &q);
+            assert!(b["freshness"] == "incomplete" && b["complete"] == false);
+        }
+    });
 }
 
 #[test]
 #[allow(clippy::unwrap_used, reason = "fixed source fixture")]
 fn quarantine_sibling_correction_and_uncommitted_partial_laws() {
-    let e = Env::open(&["erpnext"]).conns(&["erpnext.a", "erpnext.b"]);
-    let pages = erpnext_pages(None);
-    for c in ["erpnext.a", "erpnext.b"] {
-        sync_named(&e.h, &e.sc, c, T0, pages.clone(), "ok");
-    }
-    let q = e.oq();
-    let first = e.eval(ADMIN, 0, &q);
-    assert!(
-        first["freshness"] == "exact"
-            && first["watermarks"]["erpnext.a"][DS]["complete"] == true
-            && first["watermarks"]["erpnext.b"][DS]["complete"] == true
-    );
-    let now = first["nowMs"].as_u64().unwrap();
-    let ets =
-        e.h.host_object("source.Connection", "erpnext.a")
-            .unwrap()
-            .unwrap()
-            .get("last_sync_ended_at")
-            .and_then(RuntimeValue::as_str)
-            .unwrap()
-            .to_owned();
-    let bad = Row {
-        dataset: DS.into(),
-        source_id: "SOI-BAD-SAME-MS".into(),
-        version: "2026-11-12 23:59:59".into(),
-        payload: norn_ir::runtime_object! {"name" => "SOI-BAD-SAME-MS", "parent" => RuntimeValue::Null},
-    };
-    let ing = ing1(
-        &e.h,
-        "erpnext.a",
-        DS,
-        observation(&erp_prof(), &bad, now).unwrap(),
-        Some(r#"{"version":"2026-11-12 23:59:59","id":"SOI-BAD-SAME-MS"}"#.into()),
-        now,
-        &ets,
-    );
-    assert!(matches!(ing[0].outcome, MappingOutcome::Quarantined(_)));
-    e.trace(ADMIN, 0, &q, &first, true);
-    let aft = e.eval(ADMIN, 0, &q);
-    assert!(
-        aft["freshness"] == "incomplete"
-            && aft["watermarks"]["erpnext.a"][DS]["complete"] == false
-            && aft["watermarks"]["erpnext.b"][DS]["complete"] == true
-    );
-    sync_named(
-        &e.h,
-        &e.sc,
-        "erpnext.b",
-        now.saturating_add(10),
-        BTreeMap::new(),
-        "ok",
-    );
-    sync_named(
-        &e.h,
-        &e.sc,
-        "erpnext.a",
-        now.saturating_add(20),
-        BTreeMap::new(),
-        "partial",
-    );
-
-    const FIRST: &str = "2026-11-12 20:00:00";
-    const CORRECTION: &str = "2099-01-01 00:00:00";
-    const A: &str = "erpnext.a";
-    const B: &str = "erpnext.b";
-    for before_pin in [false, true] {
-        let e = Env::open(&["erpnext"]).conns(&[A, B]);
-        for conn in [A, B] {
-            e.sync(conn, T0, pages.clone(), "ok");
+    crate::storage::check(|| {
+        let e = Env::open(&["erpnext"]).conns(&["erpnext.a", "erpnext.b"]);
+        let pages = erpnext_pages(None);
+        for c in ["erpnext.a", "erpnext.b"] {
+            sync_named(&e.h, &e.sc, c, T0, pages.clone(), "ok");
         }
+        let q = e.oq();
+        let first = e.eval(ADMIN, 0, &q);
+        assert!(
+            first["freshness"] == "exact"
+                && first["watermarks"]["erpnext.a"][DS]["complete"] == true
+                && first["watermarks"]["erpnext.b"][DS]["complete"] == true
+        );
+        let now = first["nowMs"].as_u64().unwrap();
+        let ets =
+            e.h.host_object("source.Connection", "erpnext.a")
+                .unwrap()
+                .unwrap()
+                .get("last_sync_ended_at")
+                .and_then(RuntimeValue::as_str)
+                .unwrap()
+                .to_owned();
+        let bad = Row {
+            dataset: DS.into(),
+            source_id: "SOI-BAD-SAME-MS".into(),
+            version: "2026-11-12 23:59:59".into(),
+            payload: norn_ir::runtime_object! {"name" => "SOI-BAD-SAME-MS", "parent" => RuntimeValue::Null},
+        };
+        let ing = ing1(
+            &e.h,
+            "erpnext.a",
+            DS,
+            observation(&erp_prof(), &bad, now).unwrap(),
+            Some(r#"{"version":"2026-11-12 23:59:59","id":"SOI-BAD-SAME-MS"}"#.into()),
+            now,
+            &ets,
+        );
+        assert!(matches!(ing[0].outcome, MappingOutcome::Quarantined(_)));
+        e.trace(ADMIN, 0, &q, &first, true);
+        let aft = e.eval(ADMIN, 0, &q);
+        assert!(
+            aft["freshness"] == "incomplete"
+                && aft["watermarks"]["erpnext.a"][DS]["complete"] == false
+                && aft["watermarks"]["erpnext.b"][DS]["complete"] == true
+        );
+        sync_named(
+            &e.h,
+            &e.sc,
+            "erpnext.b",
+            now.saturating_add(10),
+            BTreeMap::new(),
+            "ok",
+        );
+        sync_named(
+            &e.h,
+            &e.sc,
+            "erpnext.a",
+            now.saturating_add(20),
+            BTreeMap::new(),
+            "partial",
+        );
+
+        const FIRST: &str = "2026-11-12 20:00:00";
+        const CORRECTION: &str = "2099-01-01 00:00:00";
+        const A: &str = "erpnext.a";
+        const B: &str = "erpnext.b";
+        for before_pin in [false, true] {
+            let e = Env::open(&["erpnext"]).conns(&[A, B]);
+            for conn in [A, B] {
+                e.sync(conn, T0, pages.clone(), "ok");
+            }
+            let row = &pages["Party"].1["data"][0];
+            let mut bad = row.clone();
+            bad["custom_norn_ref"] = Value::Null;
+            let refused = e.party(A, &bad, FIRST, T0 + 100, true);
+            assert!(matches!(refused, MappingOutcome::Quarantined(_)));
+            let landed = e.party(B, row, CORRECTION, T0 + 110, true);
+            assert!(matches!(
+                landed,
+                MappingOutcome::Landed | MappingOutcome::AlreadyLanded
+            ));
+            for (conn, status) in [(A, "partial"), (B, "ok")] {
+                e.sync(conn, T0 + 120, BTreeMap::new(), status);
+            }
+            if before_pin {
+                let corrected = e.party(A, row, CORRECTION, T0 + 125, false);
+                assert!(matches!(
+                    corrected,
+                    MappingOutcome::Landed | MappingOutcome::AlreadyLanded
+                ));
+            }
+            let q = e.oq();
+            let answer = e.eval(ADMIN, 0, &q);
+            assert_eq!(answer["freshness"], "exact");
+            let now = answer["nowMs"].as_u64().unwrap();
+            if before_pin {
+                e.trace(ADMIN, 0, &q, &answer, true);
+                for conn in [A, B] {
+                    e.sync(conn, now.saturating_add(20), BTreeMap::new(), "ok");
+                }
+                let after = e.eval(ADMIN, 0, &q);
+                assert_eq!(after["freshness"], "exact");
+                e.trace(ADMIN, 0, &q, &after, true);
+            } else {
+                e.party(A, row, CORRECTION, now.saturating_add(50), true);
+            }
+            e.trace(ADMIN, 0, &q, &answer, true);
+        }
+
+        let e = Env::open(&["erpnext"]).conns(&[A]);
+        e.sync(A, T0, pages.clone(), "ok");
         let row = &pages["Party"].1["data"][0];
         let mut bad = row.clone();
         bad["custom_norn_ref"] = Value::Null;
-        let refused = e.party(A, &bad, FIRST, T0 + 100, true);
-        assert!(matches!(refused, MappingOutcome::Quarantined(_)));
-        let landed = e.party(B, row, CORRECTION, T0 + 110, true);
-        assert!(matches!(
-            landed,
-            MappingOutcome::Landed | MappingOutcome::AlreadyLanded
-        ));
-        for (conn, status) in [(A, "partial"), (B, "ok")] {
-            e.sync(conn, T0 + 120, BTreeMap::new(), status);
-        }
-        if before_pin {
-            let corrected = e.party(A, row, CORRECTION, T0 + 125, false);
-            assert!(matches!(
-                corrected,
-                MappingOutcome::Landed | MappingOutcome::AlreadyLanded
-            ));
-        }
-        let q = e.oq();
-        let answer = e.eval(ADMIN, 0, &q);
-        assert_eq!(answer["freshness"], "exact");
-        let now = answer["nowMs"].as_u64().unwrap();
-        if before_pin {
-            e.trace(ADMIN, 0, &q, &answer, true);
-            for conn in [A, B] {
-                e.sync(conn, now.saturating_add(20), BTreeMap::new(), "ok");
-            }
-            let after = e.eval(ADMIN, 0, &q);
-            assert_eq!(after["freshness"], "exact");
-            e.trace(ADMIN, 0, &q, &after, true);
-        } else {
-            e.party(A, row, CORRECTION, now.saturating_add(50), true);
-        }
-        e.trace(ADMIN, 0, &q, &answer, true);
-    }
-
-    let e = Env::open(&["erpnext"]).conns(&[A]);
-    e.sync(A, T0, pages.clone(), "ok");
-    let row = &pages["Party"].1["data"][0];
-    let mut bad = row.clone();
-    bad["custom_norn_ref"] = Value::Null;
-    let first = e.party(A, &bad, FIRST, T0 + 100, true);
-    assert!(matches!(first, MappingOutcome::Quarantined(_)));
-    e.sync(A, T0 + 120, BTreeMap::new(), "partial");
-    e.party(A, row, CORRECTION, T0 + 130, true);
-    let later = e.party(A, &bad, "2099-01-02 00:00:00", T0 + 140, true);
-    assert!(matches!(later, MappingOutcome::Quarantined(_)));
-    assert_eq!(e.eval(ADMIN, 0, &e.oq())["freshness"], "incomplete");
+        let first = e.party(A, &bad, FIRST, T0 + 100, true);
+        assert!(matches!(first, MappingOutcome::Quarantined(_)));
+        e.sync(A, T0 + 120, BTreeMap::new(), "partial");
+        e.party(A, row, CORRECTION, T0 + 130, true);
+        let later = e.party(A, &bad, "2099-01-02 00:00:00", T0 + 140, true);
+        assert!(matches!(later, MappingOutcome::Quarantined(_)));
+        assert_eq!(e.eval(ADMIN, 0, &e.oq())["freshness"], "incomplete");
+    });
 }
 
 #[test]

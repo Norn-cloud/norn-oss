@@ -173,88 +173,104 @@ fn text(value: &str) -> RuntimeValue {
 
 #[test]
 fn the_verified_caller_resolves_its_own_values_under_a_named_policy_version() {
-    let fixture = Fixture::new();
-    let host = fixture.policy.principal_resolver();
-    let admin = caller("user:ada", "admin", "user");
-    let resolved = host
-        .resolve(&admin, DEMO_GRANTS.version, &fixture.request("user:ada"))
-        .expect("resolved");
-    assert_eq!(resolved.principal, "user:ada");
-    assert_eq!(resolved.subject, fixture.subject);
-    assert_eq!(
-        resolved.values,
-        BTreeMap::from([
-            ("actorId".to_owned(), text("user:ada")),
-            ("isAdmin".to_owned(), RuntimeValue::Bool(true)),
-            (
-                "staffRoles".to_owned(),
-                RuntimeValue::Array(vec![text("admin")])
-            ),
-        ])
-    );
-    let prefix = "roles=studio-roles/1;grants=norn-cell-do-grants/3;catalog=";
-    let catalog = resolved.policy_version.strip_prefix(prefix).expect("shape");
-    assert!(catalog.len() >= 32, "{catalog}");
-    let member = caller("user:mo", "member", "user");
-    let resolved_member = host
-        .resolve(&member, DEMO_GRANTS.version, &fixture.request("user:mo"))
-        .expect("resolved");
-    assert_eq!(resolved_member.values["isAdmin"], RuntimeValue::Bool(false));
-    assert_eq!(
-        resolved_member.values["staffRoles"],
-        RuntimeValue::Array(vec![])
-    );
-    assert_eq!(resolved_member.policy_version, resolved.policy_version);
+    crate::storage::with_command_id(|sample| {
+        let actor = format!("user:{sample}");
+        let actor = actor.as_str();
+        let fixture = Fixture::new();
+        let host = fixture.policy.principal_resolver();
+        let admin = caller(actor, "admin", "user");
+        let resolved = host
+            .resolve(&admin, DEMO_GRANTS.version, &fixture.request(actor))
+            .expect("resolved");
+        assert_eq!(resolved.principal, actor);
+        assert_eq!(resolved.subject, fixture.subject);
+        assert_eq!(
+            resolved.values,
+            BTreeMap::from([
+                ("actorId".to_owned(), text(actor)),
+                ("isAdmin".to_owned(), RuntimeValue::Bool(true)),
+                (
+                    "staffRoles".to_owned(),
+                    RuntimeValue::Array(vec![text("admin")])
+                ),
+            ])
+        );
+        let prefix = "roles=studio-roles/1;grants=norn-cell-do-grants/3;catalog=";
+        let catalog = resolved.policy_version.strip_prefix(prefix).expect("shape");
+        assert!(catalog.len() >= 32, "{catalog}");
+        let member = caller("user:mo", "member", "user");
+        let resolved_member = host
+            .resolve(&member, DEMO_GRANTS.version, &fixture.request("user:mo"))
+            .expect("resolved");
+        assert_eq!(resolved_member.values["isAdmin"], RuntimeValue::Bool(false));
+        assert_eq!(
+            resolved_member.values["staffRoles"],
+            RuntimeValue::Array(vec![])
+        );
+        assert_eq!(resolved_member.policy_version, resolved.policy_version);
+    });
 }
 
 #[test]
 fn another_actor_another_scope_or_an_unissued_actor_kind_resolves_nothing() {
-    let fixture = Fixture::new();
-    let host = fixture.policy.principal_resolver();
-    let admin = caller("user:ada", "admin", "user");
-    let other = host.resolve(&admin, DEMO_GRANTS.version, &fixture.request("user:eve"));
-    assert_eq!(other.expect_err("another actor").input, "isAdmin");
-    let mut foreign = fixture.request("user:ada");
-    let elsewhere = BTreeMap::from([
-        ("orgId".to_owned(), "org_a".to_owned()),
-        ("environmentId".to_owned(), "staging".to_owned()),
-    ]);
-    foreign.scope = &elsewhere;
-    assert!(host.resolve(&admin, DEMO_GRANTS.version, &foreign).is_err());
-    let no_scope = BTreeMap::new();
-    foreign.scope = &no_scope;
-    assert!(host.resolve(&admin, DEMO_GRANTS.version, &foreign).is_err());
-    let agent = caller("user:ada", "admin", "agent");
-    assert!(
-        host.resolve(&agent, DEMO_GRANTS.version, &fixture.request("user:ada"))
-            .is_err()
-    );
+    crate::storage::with_command_id(|sample| {
+        let actor = format!("user:{sample}");
+        let actor = actor.as_str();
+        let fixture = Fixture::new();
+        let host = fixture.policy.principal_resolver();
+        let admin = caller(actor, "admin", "user");
+        let other = host.resolve(&admin, DEMO_GRANTS.version, &fixture.request("user:eve"));
+        assert_eq!(other.expect_err("another actor").input, "isAdmin");
+        let mut foreign = fixture.request(actor);
+        let elsewhere = BTreeMap::from([
+            ("orgId".to_owned(), "org_a".to_owned()),
+            ("environmentId".to_owned(), "staging".to_owned()),
+        ]);
+        foreign.scope = &elsewhere;
+        assert!(host.resolve(&admin, DEMO_GRANTS.version, &foreign).is_err());
+        let no_scope = BTreeMap::new();
+        foreign.scope = &no_scope;
+        assert!(host.resolve(&admin, DEMO_GRANTS.version, &foreign).is_err());
+        let agent = caller(actor, "admin", "agent");
+        assert!(
+            host.resolve(&agent, DEMO_GRANTS.version, &fixture.request(actor))
+                .is_err()
+        );
+    });
 }
 
 #[test]
 fn without_a_verified_member_or_an_installed_policy_nothing_resolves() {
-    let fixture = Fixture::new();
-    let admin = caller("user:ada", "admin", "user");
-    let request = fixture.request("user:ada");
-    assert!(resolve(Some(&admin), Some(&fixture.policy), &DEMO_GRANTS, &request).is_ok());
-    assert!(resolve(None, Some(&fixture.policy), &DEMO_GRANTS, &request).is_err());
-    assert!(resolve(Some(&admin), None, &DEMO_GRANTS, &request).is_err());
+    crate::storage::with_command_id(|sample| {
+        let actor = format!("user:{sample}");
+        let actor = actor.as_str();
+        let fixture = Fixture::new();
+        let admin = caller(actor, "admin", "user");
+        let request = fixture.request(actor);
+        assert!(resolve(Some(&admin), Some(&fixture.policy), &DEMO_GRANTS, &request).is_ok());
+        assert!(resolve(None, Some(&fixture.policy), &DEMO_GRANTS, &request).is_err());
+        assert!(resolve(Some(&admin), None, &DEMO_GRANTS, &request).is_err());
+    });
 }
 
 #[test]
 fn the_cells_policy_resolves_for_the_requests_caller_and_never_for_an_acting_one() {
-    let fixture = Fixture::new();
-    let slot = fixture.read.caller();
-    let request = fixture.request("user:ada");
-    assert!(fixture.read.principal_inputs(&request).is_err());
-    slot.record(Some(caller("user:ada", "admin", "user")));
-    let resolved = fixture.read.principal_inputs(&request).expect("resolved");
-    assert_eq!(resolved.values["isAdmin"], RuntimeValue::Bool(true));
-    let previous = slot.replace(Some(caller("user:ada", "admin", "user")), true);
-    let refused = fixture.read.principal_inputs(&request).expect_err("acting");
-    assert_eq!(refused.input, "isAdmin");
-    slot.replace(previous.0, previous.1);
-    assert!(fixture.read.principal_inputs(&request).is_ok());
-    slot.record(Some(caller("user:ada", "auditor", "user")));
-    assert!(fixture.read.principal_inputs(&request).is_err());
+    crate::storage::with_command_id(|sample| {
+        let actor = format!("user:{sample}");
+        let actor = actor.as_str();
+        let fixture = Fixture::new();
+        let slot = fixture.read.caller();
+        let request = fixture.request(actor);
+        assert!(fixture.read.principal_inputs(&request).is_err());
+        slot.record(Some(caller(actor, "admin", "user")));
+        let resolved = fixture.read.principal_inputs(&request).expect("resolved");
+        assert_eq!(resolved.values["isAdmin"], RuntimeValue::Bool(true));
+        let previous = slot.replace(Some(caller(actor, "admin", "user")), true);
+        let refused = fixture.read.principal_inputs(&request).expect_err("acting");
+        assert_eq!(refused.input, "isAdmin");
+        slot.replace(previous.0, previous.1);
+        assert!(fixture.read.principal_inputs(&request).is_ok());
+        slot.record(Some(caller(actor, "auditor", "user")));
+        assert!(fixture.read.principal_inputs(&request).is_err());
+    });
 }

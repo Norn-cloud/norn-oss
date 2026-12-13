@@ -1,5 +1,3 @@
-//! Native correspondence for the Durable Object read dispatch: the same
-//! `server::handle` over `NativeEngine` that the DO runs over DO SQLite.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -47,51 +45,55 @@ fn get(host: &Demo, path: &str, query: &str, auth: Option<&str>) -> (u16, Value)
 
 #[test]
 fn anonymous_foreign_and_unknown_principals_get_one_denial() {
-    let host = host();
-    let denied = call(&host, "GET", "/v1/definitions", SCOPE, None);
-    assert_eq!(denied.status, 403);
-    for (query, auth) in [
-        (SCOPE, Some("Bearer fixture:nobody@demo")),
-        (SCOPE, Some("Bearer admin@demo")),
-        ("orgId=foreign&environmentId=dev", VIEWER),
-        ("orgId=org_demo", VIEWER),
-    ] {
-        let response = call(&host, "GET", "/v1/definitions", query, auth);
-        assert_eq!(
-            (response.status, &response.body),
-            (403, &denied.body),
-            "{query} {auth:?}"
-        );
-    }
-    assert!(!denied.body.contains("org_demo"));
+    crate::storage::check(|| {
+        let host = host();
+        let denied = call(&host, "GET", "/v1/definitions", SCOPE, None);
+        assert_eq!(denied.status, 403);
+        for (query, auth) in [
+            (SCOPE, Some("Bearer fixture:nobody@demo")),
+            (SCOPE, Some("Bearer admin@demo")),
+            ("orgId=foreign&environmentId=dev", VIEWER),
+            ("orgId=org_demo", VIEWER),
+        ] {
+            let response = call(&host, "GET", "/v1/definitions", query, auth);
+            assert_eq!(
+                (response.status, &response.body),
+                (403, &denied.body),
+                "{query} {auth:?}"
+            );
+        }
+        assert!(!denied.body.contains("org_demo"));
+    });
 }
 
 #[test]
 fn malformed_requests_and_other_routes_refuse_without_reading() {
-    let host = host();
-    let path = "/v1/definitions";
-    for field in ["sql=select", "orgId=org_demo", "version=-1"] {
-        for query in [format!("{SCOPE}&{field}"), format!("{field}&{SCOPE}")] {
-            let (status, doc) = get(&host, path, &query, VIEWER);
-            assert_eq!(
-                (status, doc["code"].as_str()),
-                (400, Some("request.invalid"))
-            );
+    crate::storage::check(|| {
+        let host = host();
+        let path = "/v1/definitions";
+        for field in ["sql=select", "orgId=org_demo", "version=-1"] {
+            for query in [format!("{SCOPE}&{field}"), format!("{field}&{SCOPE}")] {
+                let (status, doc) = get(&host, path, &query, VIEWER);
+                assert_eq!(
+                    (status, doc["code"].as_str()),
+                    (400, Some("request.invalid"))
+                );
+            }
         }
-    }
-    let long = format!("{SCOPE}&{}", "x".repeat(server::MAX_QUERY_BYTES));
-    assert_eq!(get(&host, path, &long, VIEWER).0, 400);
-    assert_eq!(
-        get(&host, path, &format!("{SCOPE}&version=9"), VIEWER).0,
-        404
-    );
-    assert_eq!(get(&host, "/v1/tables", SCOPE, VIEWER).0, 404);
-    assert_eq!(call(&host, "POST", path, SCOPE, VIEWER).status, 405);
-    let after = "A".repeat(norn_api::object_query::MAX_CURSOR_BYTES);
-    let query = format!("{SCOPE}&limit=2&after={after}");
-    let (status, doc) = get(&host, "/v1/objects/canon.Party", &query, VIEWER);
-    assert_eq!(status, 400);
-    assert_eq!(doc["diagnostics"][0]["code"], "query.cursor_invalid");
+        let long = format!("{SCOPE}&{}", "x".repeat(server::MAX_QUERY_BYTES));
+        assert_eq!(get(&host, path, &long, VIEWER).0, 400);
+        assert_eq!(
+            get(&host, path, &format!("{SCOPE}&version=9"), VIEWER).0,
+            404
+        );
+        assert_eq!(get(&host, "/v1/tables", SCOPE, VIEWER).0, 404);
+        assert_eq!(call(&host, "POST", path, SCOPE, VIEWER).status, 405);
+        let after = "A".repeat(norn_api::object_query::MAX_CURSOR_BYTES);
+        let query = format!("{SCOPE}&limit=2&after={after}");
+        let (status, doc) = get(&host, "/v1/objects/canon.Party", &query, VIEWER);
+        assert_eq!(status, 400);
+        assert_eq!(doc["diagnostics"][0]["code"], "query.cursor_invalid");
+    });
 }
 
 #[test]
@@ -148,9 +150,6 @@ fn concrete(template: &str) -> String {
     path
 }
 
-/// The generated document describes exactly what the host serves: every
-/// route is documented or named above, the document names no route the host
-/// does not serve, and each route's method is the one the router accepts.
 #[test]
 #[rustfmt::skip]
 fn every_served_route_is_documented_or_named_as_undocumented() {

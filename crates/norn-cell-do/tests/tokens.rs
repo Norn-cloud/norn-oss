@@ -1,6 +1,3 @@
-//! Verified host tokens through the cell's dispatch: the Studio
-//! Worker's signed five-minute token becomes a principal, its role becomes a
-//! grant only through the declared tables, and every failure is one denial.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -67,7 +64,7 @@ fn demo() -> Demo {
 
 fn demo_with(issuer_keys: &[(u8, &str)]) -> Demo {
     let scope = seed::demo_scope();
-    let store = seed::provision(NativeEngine::open_in_memory().unwrap(), &scope).unwrap();
+    let store = seed::provision(crate::storage::engine().unwrap(), &scope).unwrap();
     let policy = ReadPolicy::compile(store.model().object_types(), &scope, &DEMO_GRANTS).unwrap();
     let tokens = TokenPrincipals::new(
         ISSUER,
@@ -106,6 +103,17 @@ fn defs_at(demo: &Demo, authorization: Option<&str>, now: u64) -> server::Respon
 }
 
 #[test]
+fn tokens_under_sqlite_spill_and_reopen() {
+    crate::storage::check_all!(
+        signed_session_authority_matches_the_scope_and_credential_model,
+        access_documents_agree_with_declared_grants,
+        anonymous_foreign_and_out_of_scope_access_reads_share_the_denial,
+        jwks_refresh_expiry_and_retry_intervals_enforce_s3,
+        clock_rollbacks_stay_denied_until_a_fresh_jwks_refetch,
+        provisioning_a_served_cell_tells_only_its_owner_that_it_exists
+    );
+}
+
 fn signed_session_authority_matches_the_scope_and_credential_model() {
     let demo = demo();
     let anonymous = defs(&demo, None);
@@ -189,7 +197,6 @@ fn access(demo: &Demo, query: &str, authorization: Option<&str>) -> server::Resp
     )
 }
 
-#[test]
 fn access_documents_agree_with_declared_grants() {
     let demo = demo();
     let member = sign(1, "k1", &claims("user", "org_demo", "member", "password"));
@@ -233,7 +240,6 @@ fn access_documents_agree_with_declared_grants() {
     assert_eq!(unknown.status, 403, "{}", unknown.body);
 }
 
-#[test]
 fn anonymous_foreign_and_out_of_scope_access_reads_share_the_denial() {
     let demo = demo();
     let shared = defs(&demo, None);
@@ -272,8 +278,6 @@ fn admin_status(demo: &Demo, seed: u8, kid: &str, now: u64) -> u16 {
     defs_at(demo, Some(&admin_at(seed, kid, now)), now).status
 }
 
-/// S3: key removal, stale-bound refusal, and shared retry intervals.
-#[test]
 fn jwks_refresh_expiry_and_retry_intervals_enforce_s3() {
     let demo = demo_with(&[(1, "k1"), (2, "k2")]);
     let early = NOW + JWKS_MAX_AGE_SECS - 1;
@@ -322,9 +326,6 @@ fn jwks_refresh_expiry_and_retry_intervals_enforce_s3() {
     }
 }
 
-/// S3 (non-monotonic time): clock rollbacks stay denied without a refetch,
-/// cannot extend the stale bound, and recover only after a fresh JWKS load.
-#[test]
 fn clock_rollbacks_stay_denied_until_a_fresh_jwks_refetch() {
     let demo = demo();
     let stale = NOW + JWKS_MAX_STALE_SECS + 1;
@@ -372,10 +373,6 @@ fn clock_rollbacks_stay_denied_until_a_fresh_jwks_refetch() {
     }
 }
 
-/// `POST /v1/cell:provision` on a cell the dispatch already serves: an owner
-/// (the declared provisioner) is told the cell exists, whatever it sends;
-/// every other principal gets the opaque denial; GET is not the route's method.
-#[test]
 fn provisioning_a_served_cell_tells_only_its_owner_that_it_exists() {
     let demo = demo();
     let call = |method: &str, authorization: Option<&str>, body: &str| {

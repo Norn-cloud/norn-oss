@@ -246,7 +246,6 @@ mod tests {
     //! and incremental rows alike, so every canon type has records.
     use super::*;
     use norn_cell::StoreOptions;
-    use norn_cell::engine::NativeEngine;
 
     fn repo() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -303,66 +302,69 @@ mod tests {
 
     #[test]
     fn the_synthetic_exports_load_whole_snapshot_and_incremental() {
-        let admitted = crate::dev::admit::admit(
-            &artifacts(),
-            1_000,
-            norn_api::action_admission::Serving::ACTIONS,
-        )
-        .unwrap_or_else(|refused| panic!("{:#?}", refused.diagnostics));
-        let scope = "local/dev";
-        let directory = tempfile::tempdir().unwrap();
-        let engine = NativeEngine::open(
-            &directory.path().join("cell.sqlite"),
-            StoreOptions::default(),
-        )
-        .unwrap();
-        let store =
-            HostStore::provision_definitions(engine, admitted.model, &admitted.input, scope)
-                .unwrap();
-        let paths: Vec<PathBuf> = names(&template()["data"])
-            .iter()
-            .map(|system| repo().join(format!("registry/packs/{system}/synthetic.json")))
-            .collect();
-        let (store, loaded) = load(store, scope, &paths).unwrap_or_else(|error| panic!("{error}"));
-        let rows: u64 = loaded
-            .files
-            .iter()
-            .map(|file| file["rows"].as_u64().unwrap())
-            .sum();
-        assert_eq!(rows, 7 * 3 + 6 + 4 + 6, "{:#?}", loaded.files);
-        let reader = store.read();
-        for object_type in [
-            "canon.Party",
-            "canon.Item",
-            "canon.Holding",
-            "canon.OrderLine",
-            "canon.Delivery",
-            "canon.Posting",
-            "canon.SettlementObservation",
-        ] {
-            let objects = reader
-                .list(norn_cell::MAIN_WORLD, object_type, 100)
-                .unwrap();
-            assert_ne!(objects, [], "{object_type} has no records");
-        }
-        let holdings = reader
-            .list(norn_cell::MAIN_WORLD, "canon.Holding", 100)
+        crate::storage::check(|| {
+            let admitted = crate::dev::admit::admit(
+                &artifacts(),
+                1_000,
+                norn_api::action_admission::Serving::ACTIONS,
+            )
+            .unwrap_or_else(|refused| panic!("{:#?}", refused.diagnostics));
+            let scope = "local/dev";
+            let directory = crate::storage::directory().unwrap();
+            let engine = crate::storage::open(
+                &directory.path().join("cell.sqlite"),
+                StoreOptions::default(),
+            )
             .unwrap();
-        let north = holdings
-            .iter()
-            .find(|holding| holding.id.contains("north"))
-            .expect("the north holding");
-        let quantity = serde_json::to_string(&north.values["quantity"]).unwrap();
-        assert!(
-            quantity.contains("180") && !quantity.contains("200"),
-            "{quantity}"
-        );
-        let (_store, again) = load(store, scope, &paths).unwrap();
-        let newly: u64 = again
-            .files
-            .iter()
-            .map(|file| file["newlyMapped"].as_u64().unwrap())
-            .sum();
-        assert_eq!(newly, 0);
+            let store =
+                HostStore::provision_definitions(engine, admitted.model, &admitted.input, scope)
+                    .unwrap();
+            let paths: Vec<PathBuf> = names(&template()["data"])
+                .iter()
+                .map(|system| repo().join(format!("registry/packs/{system}/synthetic.json")))
+                .collect();
+            let (store, loaded) =
+                load(store, scope, &paths).unwrap_or_else(|error| panic!("{error}"));
+            let rows: u64 = loaded
+                .files
+                .iter()
+                .map(|file| file["rows"].as_u64().unwrap())
+                .sum();
+            assert_eq!(rows, 7 * 3 + 6 + 4 + 6, "{:#?}", loaded.files);
+            let reader = store.read();
+            for object_type in [
+                "canon.Party",
+                "canon.Item",
+                "canon.Holding",
+                "canon.OrderLine",
+                "canon.Delivery",
+                "canon.Posting",
+                "canon.SettlementObservation",
+            ] {
+                let objects = reader
+                    .list(norn_cell::MAIN_WORLD, object_type, 100)
+                    .unwrap();
+                assert_ne!(objects, [], "{object_type} has no records");
+            }
+            let holdings = reader
+                .list(norn_cell::MAIN_WORLD, "canon.Holding", 100)
+                .unwrap();
+            let north = holdings
+                .iter()
+                .find(|holding| holding.id.contains("north"))
+                .expect("the north holding");
+            let quantity = serde_json::to_string(&north.values["quantity"]).unwrap();
+            assert!(
+                quantity.contains("180") && !quantity.contains("200"),
+                "{quantity}"
+            );
+            let (_store, again) = load(store, scope, &paths).unwrap();
+            let newly: u64 = again
+                .files
+                .iter()
+                .map(|file| file["newlyMapped"].as_u64().unwrap())
+                .sum();
+            assert_eq!(newly, 0);
+        });
     }
 }

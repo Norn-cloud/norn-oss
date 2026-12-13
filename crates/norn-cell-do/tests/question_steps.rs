@@ -233,7 +233,7 @@ impl Cell {
         let scope = demo_scope("org_demo", "dev");
         let mut store = match db {
             Some(p) => HostStore::open(p, model.clone(), StoreOptions::default()).unwrap(),
-            None => HostStore::open_in_memory(model.clone()).unwrap(),
+            None => HostStore::from_engine(crate::storage::engine().unwrap(),model.clone()).unwrap(),
         };
         store.install_definitions(model, input, Some(0), &scope.key()).unwrap();
         if marked {
@@ -653,6 +653,7 @@ fn question_guard_follows_sync_authority_markings_pin_and_overrides() {
 #[test]
 #[rustfmt::skip]
 fn approval_drift_fencing_decider_isolation_and_replay_gate() {
+crate::storage::check(|| {
     type ApprovalDriftCase = (&'static str, Option<fn() -> Cell>, fn(&Cell));
     let dir = tempfile::tempdir().unwrap();
     let seed_db = dir.path().join("seed.sqlite");
@@ -722,11 +723,13 @@ fn approval_drift_fencing_decider_isolation_and_replay_gate() {
     let (st, rep) = c.call_at("POST", &format!("/v1/decisions/{id}:decide"), SCOPE, BAD, r#"{"choice":"approve","idempotencyKey":"approve"}"#, T0_S + 7);
     assert_eq!((st, rep["outcome"].as_str(), rep["decision"]["id"].as_str(), rep["decision"]["choice"].as_str()), (200, Some("replayed"), Some(id.as_str()), Some("approve")));
     assert!(!rep["receipt"]["receiptHash"].as_str().unwrap_or_default().is_empty() && rep["run"]["state"].is_null());
+});
 }
 
 #[test]
 #[rustfmt::skip]
 fn unsynced_visibility_timer_wake_and_configured_bindings() {
+crate::storage::check(|| {
     let cell = Cell::open(true, false);
     cell.ol_q(60_000, None, None);
     cell.stale_guard(false);
@@ -780,11 +783,13 @@ fn unsynced_visibility_timer_wake_and_configured_bindings() {
             assert_eq!(obj["values"]["slots"]["failure"], def_chg());
         }
     }
+});
 }
 
 #[test]
 #[rustfmt::skip]
 fn inherited_clearance_transitive_routes_transforms_and_isolation() {
+crate::storage::check(|| {
     use std::fmt::Write as _;
     let obj_p = "/v1/objects/ops.TransitiveGuardRun/transitive";
     for synced in [true, false] {
@@ -886,11 +891,13 @@ fn inherited_clearance_transitive_routes_transforms_and_isolation() {
     pt(&c, GRUN, "reader-matrix", ORD, 200);
     pt(&c, TRUN, "q-iso-trans", ORD, 200);
     assert_eq!((exp(&c, GRUN, ORD).unwrap_err().status, prof(&c, GRUN, ORD, None).unwrap_err().status), (403, 403));
+});
 }
 
 #[test]
 #[rustfmt::skip]
 fn linked_targets_subtypes_keyed_revision_scenarios_and_named_runtime() {
+crate::storage::check(|| {
     type LinkedTargetCase = (Vec<ArtifactEnvelope>, Hook<'static>, &'static str, &'static str, Option<&'static str>);
     let lg = |g: &str, l: &str, t: &str, d: Option<&str>| entity(g, json!({"properties": [amt_prop()], "links": [{"id": l, "target": t, "cardinality": {"to": "one", "from": "many"}}]}), d);
     let sub = |n: &str, b: &str, p: Value| entity(n, json!({"extends": b, "properties": p}), Some(b));
@@ -972,7 +979,7 @@ fn linked_targets_subtypes_keyed_revision_scenarios_and_named_runtime() {
     }
 
     let sc = demo_scope("org_demo", "dev");
-    let an = norn_cell_do::analytics::provision(NativeEngine::open_in_memory().unwrap(), &sc).unwrap();
+    let an = norn_cell_do::analytics::provision(crate::storage::engine().unwrap(), &sc).unwrap();
     let conv: ArtifactEnvelope = serde_json::from_value(json!({"irVersion": "0.1", "artifactId": "demo.Conversion.entity", "kind": "entity", "namespace": "demo", "name": "Conversion", "version": "0.1.0", "lifecycle": "active", "scope": {"orgId": sc.org_id, "environmentId": sc.environment_id}, "dependencies": [{"artifactId": "core.units", "kind": "entity", "required": true, "version": "1.0.0"}], "provenance": {"source": "system"}, "payload": {"entityVersion": "2.0", "objectType": norn_cell_do::analytics::object_type().unwrap()}})).unwrap();
     let mut mv = j(&std::fs::read_to_string(root().join("fixtures/packs/erpnext-rest/artifacts/erpnext.rest.mapping.json")).unwrap());
     let mut cm = mv["payload"]["maps"][0].clone();
@@ -1015,4 +1022,5 @@ fn linked_targets_subtypes_keyed_revision_scenarios_and_named_runtime() {
         }
         now = due + 1_000;
     }
+});
 }

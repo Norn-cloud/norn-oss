@@ -1,18 +1,3 @@
-//! HOST-ACTION-2: on a provisioned tenant cell, `POST
-//! /v1/actions/{actionId}` is decided by the scope's own policy through the
-//! kernel PDP, for the principal a verified host token names.
-//!
-//! - A policy that grants only `admin` admits an admin, and refuses member,
-//!   viewer, owner, a service principal and another organization's admin.
-//! - A service principal holds only the roles the declared table lets a
-//!   service hold (`member`, `viewer`); a policy naming `member` admits it.
-//! - An action without an `access` ref is uncallable; a policy cannot grant an
-//!   action another policy governs; a pin to another policy version refuses.
-//! - Every refusal is the one opaque action denial, the same bytes as for an
-//!   action that does not exist, and commits nothing.
-//!
-//! These are refusal-path and isolation pins on a new authority: each
-//! names one decision of the server's permission system.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -144,8 +129,6 @@ fn opened(path: &Path) -> Cell {
     Cell { tenant, tokens }
 }
 
-/// The owner's provisioning of the cell at `path` with `artifacts`, and
-/// what it answered.
 fn provision(path: &Path, artifacts: &[Value]) -> (Cell, Response) {
     let mut cell = opened(path);
     let body = crate::hosted::submission(artifacts).unwrap().to_string();
@@ -173,11 +156,24 @@ fn denial(cell: &mut Cell) -> Response {
     response
 }
 
-/// An action is callable only through the policy its own `access` ref names.
 #[test]
+fn tenant_actions_under_sqlite_spill_and_reopen() {
+    crate::storage::check_all!(
+        an_action_is_callable_only_through_its_own_policy,
+        kernel_call_records_are_read_by_admins_and_owners_only,
+        relationship_and_context_conditions_never_permit,
+        a_call_reads_its_slice_only_with_the_callers_read_grant,
+        a_resource_condition_decides_on_the_target_values,
+        an_unverified_principal_attribute_never_permits,
+        outsiders_cannot_tell_a_vacant_scope_from_a_tenant_with_live_questions,
+        a_member_reads_a_records_history_without_its_sources_or_the_calls_input,
+        compiled_v2_actions_and_timers_run_end_to_end_on_a_real_tenant
+    );
+}
+
 #[rustfmt::skip]
 fn an_action_is_callable_only_through_its_own_policy() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::storage::directory().unwrap();
     let other = "constitution.other.access.policy";
     let cases = [
         ("no access ref", [melt(None), vec![policy(POLICY, &[MELT_ACTION], &["admin"])]].concat()),
@@ -192,14 +188,13 @@ fn an_action_is_callable_only_through_its_own_policy() {
     }
 }
 
-/// A referenced policy that does not compile yields an error, never a
-/// policy: the host then serves no action.
 #[test]
 #[rustfmt::skip]
 fn a_policy_that_does_not_compile_yields_none() {
+    crate::hosted::with_command_id(|suffix| {
     let mut artifacts = melt(Some(&access()));
     let mut broken = policy(POLICY, &[MELT_ACTION], &["admin"]);
-    broken["payload"]["rules"][0]["resourceType"] = json!("constitution.NoSuchType");
+    broken["payload"]["rules"][0]["resourceType"] = json!(format!("constitution.Unknown{}",suffix.replace('-',"")));
     artifacts.push(broken);
     let mut all: Vec<norn_ir::ArtifactEnvelope> = base::SOURCES.iter().map(|t| serde_json::from_str(t).unwrap()).collect();
     all.extend(serde_json::from_value::<Vec<norn_ir::ArtifactEnvelope>>(Value::Array(artifacts)).unwrap());
@@ -207,14 +202,12 @@ fn a_policy_that_does_not_compile_yields_none() {
     assert!(ActionPolicy::compile(&model, &all, &scope()).is_err());
     let unref: Vec<norn_ir::ArtifactEnvelope> = serde_json::from_value(Value::Array(melt(None))).unwrap();
     assert!(ActionPolicy::compile(&model, &unref, &scope()).unwrap().is_none());
+    });
 }
 
-/// The kernel's call records (who called what, with which input and
-/// idempotency key) are read by admins and owners only.
-#[test]
 #[rustfmt::skip]
 fn kernel_call_records_are_read_by_admins_and_owners_only() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::storage::directory().unwrap();
     let mut cell = provisioned(&dir.path().join("a.sqlite"), &with_policy(&["member"]));
     assert_eq!(cell.melt(MELT_ACTION, Some(&user("member")), "m1").status, 200);
     let calls = format!("/v1/objects/{}", norn_kernel::ACTION_CALL_TYPE);
@@ -230,13 +223,9 @@ fn kernel_call_records_are_read_by_admins_and_owners_only() {
     }
 }
 
-/// A `rel` or `context` condition that fails policy compilation refuses
-/// admission atomically on both provisioning and live definition apply rather
-/// than committing and silently degrading to zero actions.
-#[test]
 #[rustfmt::skip]
 fn relationship_and_context_conditions_never_permit() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::storage::directory().unwrap();
     let cases = [
         ("rel", json!({ "rel": { "from": "resource", "role": "owner" } }), "'constitution.Melt.owner' is not a projected ontology link"),
         ("context", json!({ "context": { "name": "channel", "op": "eq", "value": "web" } }), "policy is impossible"),
@@ -259,19 +248,16 @@ fn relationship_and_context_conditions_never_permit() {
     }
 }
 
-/// Table-driven proof that `HostStore::enforce_invariant` and
-/// `norn_kernel::norn_invariant!` enforce invariants without panicking, fence
-/// only the violating cell (blocking subsequent commits and reopens), and leave
-/// sibling cells unaffected.
 #[test]
 #[rustfmt::skip]
 fn cell_store_enforce_invariant_fences_cell_and_refuses_subsequent_writes() {
+crate::storage::with_command_id(|sample| {
     use norn_kernel::{CellCommit, CellHost, CommitError};
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::storage::directory().unwrap();
     let all: Vec<norn_ir::ArtifactEnvelope> = base::SOURCES.iter().map(|t| serde_json::from_str(t).unwrap()).collect();
     let model = norn_api::kernel_set::kernel_model(&all).unwrap();
     let check_kernel = |cond: bool| -> Result<(), norn_kernel::InvariantViolation> { norn_kernel::norn_invariant!(cond, "KERN-INV-1", "cond={cond}"); Ok(()) };
-    for (label, cond, id, detail) in [("ok", true, "CELL-INV-OK", "healthy"), ("violated", false, "CELL-INV-FAIL", "broken head")] {
+    for (label, cond, id, detail) in [("ok", true, "CELL-INV-OK", sample), ("violated", false, "CELL-INV-FAIL", sample)] {
         assert_eq!(check_kernel(cond).is_ok(), cond, "{label}");
         let path = dir.path().join(format!("{label}.sqlite"));
         let store = HostStore::open(&path, model.clone(), StoreOptions::default()).unwrap();
@@ -292,17 +278,12 @@ fn cell_store_enforce_invariant_fences_cell_and_refuses_subsequent_writes() {
             assert!(sib_cell.commit(CellCommit::empty()).is_ok(), "sibling unaffected");
         }
     }
+});
 }
 
-/// A call the policy grants still reads only what its caller may read: an
-/// action whose precondition slice reads an existing melt is refused to a
-/// viewer (the policy grants the call, but a viewer holds no Values grant on
-/// `constitution.Melt`) with the one opaque denial, and nothing commits; the
-/// same grant commits for a member, who holds Values.
-#[test]
 fn a_call_reads_its_slice_only_with_the_callers_read_grant() {
     const RECHECK: &str = "constitution.melt.recheck";
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::storage::directory().unwrap();
     let mut artifacts = melt(Some(&access()));
     for artifact in &mut artifacts {
         if artifact["artifactId"] == "constitution.Melt.entity" {
@@ -327,7 +308,7 @@ fn a_call_reads_its_slice_only_with_the_callers_read_grant() {
         .unwrap()
         .push(json!("of"));
     payload["slice"] = json!([{ "name": "earlier", "objectType": MELT,
-        "key": { "property": { "from": "input", "property": "of" } } }]);
+    "key": { "property": { "from": "input", "property": "of" } } }]);
     artifacts.push(recheck);
     let mut rules = policy(POLICY, &[MELT_ACTION], &["admin"]);
     let mut readers = rules["payload"]["rules"][0].clone();
@@ -376,15 +357,9 @@ fn tile_question() -> Value {
     question
 }
 
-/// ACTION-RESOURCE-1: a `resource` condition decides on the target's values.
-/// The policy compiles against the projected schema, and the PDP sees the
-/// values the kernel supplies for the call (the proposed melt for a create):
-/// the admin the rule names may melt `m` and nothing else, a member may not
-/// melt it at all, and nothing commits that the rule does not grant.
-#[test]
 #[rustfmt::skip]
 fn a_resource_condition_decides_on_the_target_values() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::storage::directory().unwrap();
     let mut artifacts = melt(Some(&access()));
     let mut gated = policy(POLICY, &[MELT_ACTION], &["admin"]);
     gated["payload"]["rules"][0]["allOf"].as_array_mut().unwrap().push(json!({"resource": {"name": "id", "op": "eq", "value": "m"}}));
@@ -397,18 +372,14 @@ fn a_resource_condition_decides_on_the_target_values() {
     assert_eq!((granted.status, cell.melts()["records"].as_array().map(Vec::len)), (200, Some(1)), "{}", granted.body);
 }
 
-/// ACTION-RESOURCE-1: custom `principalAttribute` rules admit only callers
-/// carrying a matching verified JWT `norn.attributes` claim; missing or
-/// mismatched claims fail closed, and reserved host attributes refuse to compile.
-#[test]
 fn an_unverified_principal_attribute_never_permits() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::storage::directory().unwrap();
     let mut artifacts = melt(Some(&access()));
     let mut gated = policy(POLICY, &[MELT_ACTION], &["admin"]);
     gated["payload"]["rules"][0]["allOf"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({ "resource": { "name": "id", "op": "eq", "value": { "principalAttribute": "team" } } }));
+    .as_array_mut()
+    .unwrap()
+    .push(json!({ "resource": { "name": "id", "op": "eq", "value": { "principalAttribute": "team" } } }));
     artifacts.push(gated);
     let (mut cell, provisioned) = provision(&directory.path().join("a.sqlite"), &artifacts);
     assert_eq!(provisioned.status, 200, "{}", provisioned.body);
@@ -439,9 +410,9 @@ fn an_unverified_principal_attribute_never_permits() {
     let mut bad_artifacts = melt(Some(&access()));
     let mut bad_gated = policy(POLICY, &[MELT_ACTION], &["admin"]);
     bad_gated["payload"]["rules"][0]["allOf"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({ "resource": { "name": "id", "op": "eq", "value": { "principalAttribute": "org" } } }));
+    .as_array_mut()
+    .unwrap()
+    .push(json!({ "resource": { "name": "id", "op": "eq", "value": { "principalAttribute": "org" } } }));
     bad_artifacts.push(bad_gated);
     let (bad_cell, refused) = provision(&directory.path().join("b.sqlite"), &bad_artifacts);
     assert_eq!(
@@ -485,14 +456,9 @@ fn tile(question: &Value) -> Value {
     json!({"kind": "dashboard", "id": "studio.dashboard.sales", "payload": {"title": "Sales", "tiles": [{"id": "t1", "title": "Sales", "question": question, "view": {"kind": "chart", "chart": "line"}, "layout": {"x": 0, "y": 0, "w": 6, "h": 4}}]}})
 }
 
-/// A caller nobody verified cannot tell a vacant scope from a provisioned
-/// tenant that derives metrics and answers questions on the analytics engine
-/// (the alpha's case: a live question runtime): every route answers the same
-/// status and bytes (on the merged tree).
-#[test]
 #[rustfmt::skip]
 fn outsiders_cannot_tell_a_vacant_scope_from_a_tenant_with_live_questions() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::storage::directory().unwrap();
     let (mut served, mut vacant) = (provisioned(&directory.path().join("served.sqlite"), &[sale()]), opened(&directory.path().join("vacant.sqlite")));
     let issuer = || norn_api::olap_credential::Issuer::parse(&format!("k1:{}", "A".repeat(43))).unwrap();
     served.tenant.enable_analytics(issuer(), norn_cell::analytics::AnalyticalEngineId::DuckDb);
@@ -520,15 +486,9 @@ fn outsiders_cannot_tell_a_vacant_scope_from_a_tenant_with_live_questions() {
     assert!(compared >= 200, "{compared}");
 }
 
-/// A member (Population and Values, no Sources) reads a record's history:
-/// its versions and their values, never their source lineage, and no writer
-/// from a call record the member may not read. An admin is told the action
-/// and its verified actor. Neither is sent the call's effective input, which
-/// the kernel stores as a plain value whatever it carries.
-#[test]
 #[rustfmt::skip]
 fn a_member_reads_a_records_history_without_its_sources_or_the_calls_input() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::storage::directory().unwrap();
     let mut cell = provisioned(&directory.path().join("a.sqlite"), &with_policy(&["admin"]));
     assert_eq!(cell.melt(MELT_ACTION, Some(&user("admin")), "h1").status, 200);
     let history = format!("/v1/objects/{MELT}/h1/history");
@@ -560,16 +520,12 @@ fn v2_pack() -> Vec<Value> {
     docs
 }
 
-/// Real compiled-v2 pack on a real `Tenant` (no mock `Policy`): actions, `:call`,
-/// catalog/access, `/v2/actions/*` mounting + unsupported-clause refusal, and
-/// `norn.action.timer/v1` delivery through `run_due`.
-#[test]
 #[rustfmt::skip]
 fn compiled_v2_actions_and_timers_run_end_to_end_on_a_real_tenant() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::storage::directory().unwrap();
     let db = dir.path().join("v2.sqlite");
     drop(provisioned(&db, &v2_pack()));
-    let engine = NativeEngine::open(&db, StoreOptions::default()).unwrap();
+    let engine = crate::storage::open(&db, StoreOptions::default()).unwrap();
     let active = HostStore::read_active_definitions(&engine).unwrap().unwrap();
     let retained = norn_api::kernel_set::retained_artifacts(&active.canonical_set).unwrap();
     let model = norn_api::kernel_set::serving_model_installed(&retained, &active.model_hash).unwrap();
@@ -614,6 +570,7 @@ fn compiled_v2_actions_and_timers_run_end_to_end_on_a_real_tenant() {
 #[test]
 #[rustfmt::skip]
 fn action_policy_accepts_v2_owned_rows_and_rejects_unknown_policy_extensions() {
+    crate::hosted::with_command_id(|suffix| {
     let base_docs: Vec<norn_ir::ArtifactEnvelope> = base::SOURCES.iter().map(|t| serde_json::from_str(t).unwrap()).collect();
     let mut with_owned = v2_pack();
     with_owned.push(json!({"artifactId": "till.OrderLine.entity", "dependencies": [], "irVersion": "0.1", "kind": "entity", "lifecycle": "active", "name": "OrderLine", "namespace": "till",
@@ -624,7 +581,7 @@ fn action_policy_accepts_v2_owned_rows_and_rejects_unknown_policy_extensions() {
         if doc["artifactId"] == "till.desk.policy" { doc["payload"]["rules"].as_array_mut().unwrap().push(json!({"actions": ["till.confirm"], "allOf": [{"role": {"anyOf": ["admin"]}}], "resourceType": "till.OrderLine", "ruleId": "confirm_lines", "scope": {"dimensions": ["org", "environment"]}})); }
     }
     let mut unknown_ext = with_owned.clone();
-    for doc in &mut unknown_ext { if doc["artifactId"] == "till.desk.policy" { doc["payload"]["extensions"]["unknown.ext/1"] = json!({}); } }
+    for doc in &mut unknown_ext { if doc["artifactId"] == "till.desk.policy" { doc["payload"]["extensions"][format!("unknown.{suffix}/1")] = json!({}); } }
     for (case, docs, ok) in [("v2 ownedRows", with_owned, true), ("unknown policy extension", unknown_ext, false)] {
         let mut all = base_docs.clone();
         all.extend(serde_json::from_value::<Vec<norn_ir::ArtifactEnvelope>>(Value::Array(docs)).unwrap());
@@ -632,4 +589,5 @@ fn action_policy_accepts_v2_owned_rows_and_rejects_unknown_policy_extensions() {
         let compiled = ActionPolicy::compile(&model, &all, &scope());
         assert_eq!(matches!(compiled, Ok(Some(_))), ok, "{case}: {compiled:?}");
     }
+    });
 }

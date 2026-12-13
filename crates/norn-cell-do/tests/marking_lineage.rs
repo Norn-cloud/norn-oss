@@ -1,4 +1,3 @@
-//! Privacy checks on a hosted cell fed through its `ERPNext` and Shopify mappings.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -108,8 +107,16 @@ fn loaded(path: &Path) -> Cell {
 }
 
 #[test]
+fn marking_lineage_under_sqlite_spill_and_reopen() {
+    crate::storage::check_all!(
+        record_investigation_uses_each_disclosed_route,
+        an_unlabeled_type_profiles_on_the_engine_and_a_marked_one_natively,
+        an_uncompilable_reveal_policy_is_refused_and_keeps_previous_grants
+    );
+}
+
 fn record_investigation_uses_each_disclosed_route() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::storage::directory().unwrap();
     let mut cell = loaded(&directory.path().join("mcp.sqlite"));
     check_web_fetch(&mut cell);
     let actor = user("member");
@@ -137,15 +144,11 @@ fn record_investigation_uses_each_disclosed_route() {
     assert!(!denied.body.contains("demo/party/customer"));
 }
 
-/// PRIVACY-1 on the engine: a type none of whose live rows carries a label
-/// profiles on `DuckDB`, exactly as natively; a type with a marked property
-/// keeps the native profile over projected values.
 #[cfg(feature = "duckdb")]
-#[test]
 fn an_unlabeled_type_profiles_on_the_engine_and_a_marked_one_natively() {
     use norn_cell::analytics::engine::{Engine, Settings};
     use norn_cell_do::olap::InProcess;
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::storage::directory().unwrap();
     let mut cell = loaded(&directory.path().join("a.sqlite"));
     let transport = InProcess(
         Engine::new(Settings {
@@ -179,14 +182,10 @@ fn an_unlabeled_type_profiles_on_the_engine_and_a_marked_one_natively() {
     }
 }
 
-/// An uncompilable reveal policy is refused atomically at apply time, keeping
-/// the previous revision's grants intact; a valid revision with a transform
-/// read needs read on every input type and keeps its marked column masked.
-#[test]
 #[rustfmt::skip]
 fn an_uncompilable_reveal_policy_is_refused_and_keeps_previous_grants() {
     use norn_api::cell_definitions::APPLY_PATH;
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::storage::directory().unwrap();
     let mut cell = loaded(&directory.path().join("a.sqlite"));
     let (admin, owner, member) = (user("admin"), user("owner"), user("member"));
     let reveal = |cell: &mut Cell, actor: &str, key: &str| {

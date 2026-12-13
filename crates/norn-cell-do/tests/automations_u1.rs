@@ -1,8 +1,3 @@
-//! AUTOMATION-1 (Unit 1): author-grant authority (`AUTH-ATTENUATE-1`),
-//! transactional trigger outbox (`AUTOMATION-OUTBOX-1`), and reserved
-//! automation idempotency key namespace (`AUTOMATION-KEY-1`) end to end
-//! through the hosted fetch dispatch.
-
 mod cases {
     use std::error::Error;
     use std::path::Path;
@@ -163,8 +158,21 @@ mod cases {
         Ok(())
     }
 
-    /// 1. Trigger recorded in the same commit as the write, and replay dedupes.
     #[test]
+    fn automations_u1_under_sqlite_spill_and_reopen() {
+        crate::storage::check_all!(
+            trigger_recorded_in_same_commit_and_replay_dedupes,
+            committed_candidate_survives_reopen_and_aborted_write_records_none,
+            approved_proposal_records_trigger_candidate_only_on_commit,
+            automation_authorship_requires_the_installers_own_action_grant,
+            trigger_actors_grant_is_never_used_and_retire_revokes_authority,
+            conditional_grant_is_refused_at_admission_without_role_fallback,
+            supertype_automation_requires_author_grant_on_every_subtype,
+            public_route_refuses_automation_namespace_idempotency_keys,
+            hidden_automations_are_never_disclosed_in_business_write_responses_or_refusals
+        );
+    }
+
     fn trigger_recorded_in_same_commit_and_replay_dedupes() -> TestResult {
         let cell = cell();
         let action = json!({ "kind": "event", "event": "action", "actionId": MELT_ACTION });
@@ -223,15 +231,12 @@ mod cases {
         Ok(())
     }
 
-    /// 2. Crash or reopen after commit loses no candidate, and a refused/aborted
-    ///    write records none.
-    #[test]
     fn committed_candidate_survives_reopen_and_aborted_write_records_none() -> TestResult {
-        let dir = tempfile::tempdir()?;
+        let dir = crate::storage::directory()?;
         let path = dir.path().join("automations-u1.sqlite");
 
         let commit_seq = {
-            let engine = NativeEngine::open(&path, StoreOptions::default())?;
+            let engine = crate::storage::open(&path, StoreOptions::default())?;
             let cell = cell_on(engine, true);
             install_automation(&cell, "ops.durable_watch", &on_create("Durable watch"))?;
 
@@ -246,7 +251,7 @@ mod cases {
             receipt_seq(&committed)?
         };
 
-        let reopened_engine = NativeEngine::open(&path, StoreOptions::default())?;
+        let reopened_engine = crate::storage::open(&path, StoreOptions::default())?;
         let reopened = cell_on(reopened_engine, false);
         let pending = checked(pending_automation_triggers(&reopened.host, 16))?;
         assert_eq!(pending.len(), 1, "{pending:?}");
@@ -258,9 +263,6 @@ mod cases {
         Ok(())
     }
 
-    /// 4. Approved proposal parks with 0 candidates and records its candidate
-    ///    atomically when the approved call commits.
-    #[test]
     fn approved_proposal_records_trigger_candidate_only_on_commit() -> TestResult {
         let cell = cell();
         install_approval(&cell)?;
@@ -303,9 +305,8 @@ mod cases {
         Ok(())
     }
 
-    #[test]
     fn automation_authorship_requires_the_installers_own_action_grant() -> TestResult {
-        let dir = tempfile::tempdir()?;
+        let dir = crate::storage::directory()?;
         let def = watch("ops.owner_auto", "Owner automation");
         let mut owner_only = provisioned_tenant(&dir.path().join("owner.sqlite"), &["owner"]);
         let mut member_only = provisioned_tenant(&dir.path().join("member.sqlite"), &["member"]);
@@ -339,18 +340,15 @@ mod cases {
         assert!(!authority.delegation_id.is_empty() && !authority.action_digest.is_empty());
         assert!(
             matches!(authority.parent_grant_ids.as_slice(), [grant]
-            if grant.contains(POLICY) && grant.contains("callers")),
+        if grant.contains(POLICY) && grant.contains("callers")),
             "{:?}",
             authority.parent_grant_ids
         );
         Ok(())
     }
 
-    /// 6b. Trigger actor's grant is never bound onto the automation; bound
-    /// authority stays on the installing author, and retiring revokes it.
-    #[test]
     fn trigger_actors_grant_is_never_used_and_retire_revokes_authority() -> TestResult {
-        let dir = tempfile::tempdir()?;
+        let dir = crate::storage::directory()?;
         let mut shared =
             provisioned_tenant(&dir.path().join("shared.sqlite"), &["owner", "member"]);
         let def = watch("ops.no_borrowing", "No borrowing");
@@ -413,12 +411,8 @@ mod cases {
         Ok(())
     }
 
-    /// 6c. Conditional policy rules (requiring a resource/context predicate the
-    /// admission-time PDP check cannot establish) fail closed: there is no
-    /// role-conjunct fallback outside Cedar.
-    #[test]
     fn conditional_grant_is_refused_at_admission_without_role_fallback() -> TestResult {
-        let dir = tempfile::tempdir()?;
+        let dir = crate::storage::directory()?;
         let mut artifacts = melt_artifacts_with_policy(&["owner"]);
         let policy = artifacts
             .iter_mut()
@@ -441,12 +435,8 @@ mod cases {
 
     const SPECIAL_MELT: &str = "constitution.SpecialMelt";
 
-    /// 6d. Watching a supertype requires an explicit Cedar grant across every
-    /// subtype the automation rule can match; granting only the supertype
-    /// refuses, while granting supertype and subtype binds both parent grant ids.
-    #[test]
     fn supertype_automation_requires_author_grant_on_every_subtype() -> TestResult {
-        let dir = tempfile::tempdir()?;
+        let dir = crate::storage::directory()?;
         let special_entity: Value =
             serde_json::from_str(include_str!("fixtures/special-melt.json"))?;
         let mut parent_only_artifacts = melt_artifacts_with_policy(&["owner"]);
@@ -484,9 +474,6 @@ mod cases {
         Ok(())
     }
 
-    /// 7. Public action route unconditionally refuses automation-namespace
-    ///    idempotency keys, both ungated and under an active approval gate.
-    #[test]
     fn public_route_refuses_automation_namespace_idempotency_keys() -> TestResult {
         let cell = cell();
         install_automation(&cell, "ops.key_watch", &on_create("Key watch"))?;
@@ -526,7 +513,6 @@ mod cases {
 
     /// 8. Hidden automations never alter or refuse business writes and never
     ///    leak their existence in ordinary action responses or refusals.
-    #[test]
     fn hidden_automations_are_never_disclosed_in_business_write_responses_or_refusals() -> TestResult
     {
         let cell = cell_with_definition_blind_approver();

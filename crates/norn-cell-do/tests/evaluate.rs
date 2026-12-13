@@ -1,8 +1,3 @@
-//! F2b: ad-hoc questions over the analytics cell's declared metrics, end to
-//! end through the fetch dispatch. A question is authorized as the union of
-//! every metric and type it reads before admission, so an inadmissible
-//! question's diagnostics never describe an ungranted resource; an admitted
-//! one is answered under the same row gates and redaction as a named one.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -117,7 +112,7 @@ struct Cell {
 }
 
 fn cell() -> Cell {
-    let engine = NativeEngine::open_in_memory().unwrap();
+    let engine = crate::storage::engine().unwrap();
     let (host, inner, principals) = crate::hosted::analytics_host(engine).unwrap();
     Cell {
         host,
@@ -160,6 +155,17 @@ fn evaluate(cell: &Cell, auth: Option<&str>, question: &Value) -> Response {
 }
 
 #[test]
+fn evaluate_under_sqlite_spill_and_reopen() {
+    crate::storage::check_all!(
+        an_admitted_ad_hoc_question_answers_exactly_as_the_named_one,
+        an_ad_hoc_answer_applies_d53_per_bucket,
+        an_ungranted_metric_is_the_opaque_denial_never_a_diagnostic,
+        a_ratio_is_refused_unless_the_denominators_type_is_readable_too,
+        an_undeclared_metric_is_a_diagnostic_only_for_a_caller_who_reads_every_metric,
+        the_question_catalog_lists_only_what_the_caller_may_read
+    );
+}
+
 fn an_admitted_ad_hoc_question_answers_exactly_as_the_named_one() {
     let cell = cell();
     let adhoc = evaluate(&cell, ADMIN, &question("gold"));
@@ -197,10 +203,6 @@ fn an_admitted_ad_hoc_question_answers_exactly_as_the_named_one() {
     );
 }
 
-/// Per bucket: a viewer (Population only) gets the aggregate with every
-/// member amount withheld; a question whose buckets fall below the minimum
-/// (one silver conversion a week) is suppressed for the viewer, not the admin.
-#[test]
 fn an_ad_hoc_answer_applies_d53_per_bucket() {
     let cell = cell();
     let gold = json_of(&evaluate(&cell, VIEWER, &question("gold")));
@@ -259,10 +261,6 @@ fn an_ad_hoc_answer_applies_d53_per_bucket() {
     );
 }
 
-/// Authorization precedes admission: an ungranted or undeclared metric, or a
-/// caller without grants, gets the one opaque 403, never a diagnostic, even
-/// for a question that would not admit.
-#[test]
 fn an_ungranted_metric_is_the_opaque_denial_never_a_diagnostic() {
     let mut cell = cell();
     let baseline = evaluate(&cell, None, &question("gold"));
@@ -297,10 +295,6 @@ fn an_ungranted_metric_is_the_opaque_denial_never_a_diagnostic() {
     );
 }
 
-/// A ratio reads both of its operands: a caller who may read the numerator's
-/// type but not the denominator's gets the opaque denial, decided before
-/// admission, never an aggregate over the type they cannot read.
-#[test]
 fn a_ratio_is_refused_unless_the_denominators_type_is_readable_too() {
     let mut cell = cell();
     let granted = evaluate(&cell, ADMIN, &question("gold"));
@@ -340,11 +334,6 @@ fn a_ratio_is_refused_unless_the_denominators_type_is_readable_too() {
     assert_eq!(refused.body, baseline.body);
 }
 
-/// An undeclared metric is the checker's 422, with its pointer, only for
-/// a caller who can read every metric the cell declares. A caller missing any
-/// metric grant gets the opaque 403, byte-identical for an undeclared and an
-/// ungranted metric: no existence oracle over the catalog.
-#[test]
 fn an_undeclared_metric_is_a_diagnostic_only_for_a_caller_who_reads_every_metric() {
     let mut cell = cell();
     let mut undeclared = question("gold");
@@ -378,11 +367,6 @@ fn an_undeclared_metric_is_a_diagnostic_only_for_a_caller_who_reads_every_metric
     assert_eq!(evaluate(&cell, ADMIN, &recovered).status, 200);
 }
 
-/// The question catalog lists only what the caller may read the
-/// population of, and a ratio only with both its operands; the engine's
-/// grains and operators are the ones `:evaluate` admits. Anonymous is the
-/// one denial; the catalog is read with GET.
-#[test]
 fn the_question_catalog_lists_only_what_the_caller_may_read() {
     let mut cell = cell();
     let names = |document: &Value| {

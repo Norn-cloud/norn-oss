@@ -1,9 +1,3 @@
-//! HOST-ACTION-1 over the cell's fetch dispatch: `POST /v1/actions/{actionId}`
-//! with a verified fixture principal, the kernel's Cedar PDP deciding the call
-//! from that principal alone, and the documents Studio's client parses
-//! (`apps/studio/test/fixtures/action-call.json`, read by
-//! `apps/studio/test/actions.test.ts` and served verbatim, with the status its
-//! `status` member pins, by the Playwright stand-in `apps/studio/e2e/action-cell.ts`).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -83,8 +77,6 @@ fn fixture_path() -> std::path::PathBuf {
         .join("../../apps/studio/test/fixtures/action-call.json")
 }
 
-/// Regenerate `apps/studio/test/fixtures/action-call.json` directly from the
-/// live routes when `NORN_BLESS=1` is set, then load it from disk.
 fn load_or_bless_fixture() -> Value {
     if std::env::var("NORN_BLESS").as_deref() == Ok("1") {
         let first = cell();
@@ -250,7 +242,11 @@ fn cell() -> Cell {
 }
 
 fn cell_with(writer: &str) -> Cell {
-    let store = melt_store(writer, norn_api::action_admission::prepare_action_model);
+    let store = crate::step_cell::melt_store_on(
+        crate::storage::engine().unwrap(),
+        writer,
+        norn_api::action_admission::prepare_action_model,
+    );
     let policy = CellPolicy::compile(&store);
     let scope = CellScope {
         org_id: "org_demo".into(),
@@ -300,8 +296,6 @@ fn post(cell: &Cell, authorization: Option<&str>, body: &str) -> (u16, Value) {
     send(cell, "POST", ROUTE, SCOPE, authorization, body)
 }
 
-/// The receipt handle is HMAC output over this run's ledger; the fixture
-/// carries a stand-in, every other member is compared exactly.
 fn normalized(mut receipt: Value) -> Value {
     let handle = receipt["receipt"]["receiptHash"].as_str().unwrap();
     assert!(
@@ -336,8 +330,6 @@ fn studio_call_commits_replays_and_matches_the_client_contract() {
     );
 }
 
-/// The served response is the fixture's document `name`, with the status the
-/// fixture's `status` member pins for it.
 fn served(fixture: &Value, name: &str, (status, document): &(u16, Value)) {
     assert_eq!(
         Some(u64::from(*status)),
@@ -347,9 +339,6 @@ fn served(fixture: &Value, name: &str, (status, document): &(u16, Value)) {
     assert_eq!(document, &fixture[name], "{name}");
 }
 
-/// Every refusal Studio's action stand-in serves, as the route serves it to
-/// a caller without the refusal-detail grant. The stand-in imports these
-/// documents, so a change to the route fails here until the fixture follows.
 #[test]
 fn studio_refusals_match_the_client_contract() {
     let fixture = load_or_bless_fixture();
@@ -376,6 +365,17 @@ fn studio_refusals_match_the_client_contract() {
 }
 
 #[test]
+fn actions_under_sqlite_spill_and_reopen() {
+    crate::storage::check_all!(
+        the_route_refuses_before_any_effect,
+        the_catalog_lists_each_action_as_a_form_reads_it,
+        the_catalog_is_the_call_gate_and_never_a_grant,
+        an_mcp_action_tool_calls_the_same_governed_service,
+        mcp_action_tools_propagate_trace_context,
+        mcp_action_tools_refuse_malformed_or_conflicting_trace
+    );
+}
+
 fn the_route_refuses_before_any_effect() {
     let cell = cell();
     let body = melt_body("melt-2", "12", "10", "refusals");
@@ -491,7 +491,6 @@ fn listed(document: &Value) -> Vec<&str> {
         .collect()
 }
 
-#[test]
 fn the_catalog_lists_each_action_as_a_form_reads_it() {
     let cell = cell();
     let (status, document) = catalog(&cell, Some(OPERATOR), SCOPE);
@@ -521,7 +520,6 @@ fn the_catalog_lists_each_action_as_a_form_reads_it() {
     assert_eq!(listed(&melts), [MELT_ACTION]);
 }
 
-#[test]
 fn the_catalog_is_the_call_gate_and_never_a_grant() {
     let open = cell();
     let (_, viewer) = catalog(&open, Some(VIEWER), SCOPE);
@@ -568,9 +566,6 @@ fn the_catalog_is_the_call_gate_and_never_a_grant() {
     assert_eq!(listed(&operator), [MELT_ACTION]);
 }
 
-/// MCP: the action's projected tool calls the same governed service as
-/// `POST /v1/actions/{id}`: one commit, one receipt, the same refusals.
-#[test]
 fn an_mcp_action_tool_calls_the_same_governed_service() {
     let cell = cell();
     let rpc = |auth: &str, message: &Value| {
@@ -666,7 +661,6 @@ fn melt_mcp_tool_name(cell: &Cell) -> String {
         .to_owned()
 }
 
-#[test]
 fn mcp_action_tools_propagate_trace_context() {
     let cell = cell();
     let name = melt_mcp_tool_name(&cell);
@@ -723,7 +717,6 @@ fn mcp_action_tools_propagate_trace_context() {
     assert_eq!(called2["result"]["structuredContent"]["trace"], trace2);
 }
 
-#[test]
 fn mcp_action_tools_refuse_malformed_or_conflicting_trace() {
     let cell = cell();
     let name = melt_mcp_tool_name(&cell);

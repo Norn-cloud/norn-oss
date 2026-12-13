@@ -172,7 +172,7 @@ pub(crate) fn file_tenant(
     open_tenant(
         scope,
         move || {
-            NativeEngine::open(&path, StoreOptions::default()).map_err(|error| error.to_string())
+            crate::storage::open(&path, StoreOptions::default()).map_err(|error| error.to_string())
         },
         handle_key,
     )
@@ -201,7 +201,7 @@ pub(crate) fn demo_host(
     fixtures: &'static [(&'static str, &'static [&'static str])],
 ) -> Result<(DevHost<NativeEngine>, FixturePrincipals), String> {
     let scope = norn_cell_do::seed::demo_scope();
-    let engine = NativeEngine::open_in_memory().map_err(|error| error.to_string())?;
+    let engine = crate::storage::engine().map_err(|error| error.to_string())?;
     let store = norn_cell_do::seed::provision(engine, &scope).map_err(|error| error.to_string())?;
     fixture_host(store, scope, fixtures)
 }
@@ -226,7 +226,7 @@ pub(crate) fn flow_cell(
         .with_roles(["viewer", "member", "admin", "owner"])
         .with_restater(norn_api::definition_routes::checker_restatement)
         .with_builtins(builtins);
-    let engine = NativeEngine::open_in_memory().map_err(|error| error.to_string())?;
+    let engine = crate::storage::engine().map_err(|error| error.to_string())?;
     AnalyticsCell::open(engine, fixtures, kinds, &[5; 32], |_, _| {})
 }
 
@@ -343,19 +343,4 @@ pub(crate) fn dashboard(title: &str) -> serde_json::Result<Value> {
 
 /// Run a hosted property through the dev-only re-export. The attribute macro
 /// requires a direct dependency under the name `hegel`.
-pub(crate) fn assert_hegel(cases: u64, property: impl FnMut(norn_testkit::hegel::TestCase)) {
-    use norn_testkit::hegel::{Database, HealthCheck, Hegel, Settings};
-
-    let settings = Settings::new()
-        .test_cases(cases)
-        .database(Database::Disabled)
-        .suppress_health_check([HealthCheck::TooSlow]);
-    Hegel::new(property).settings(settings).run();
-}
-
-pub(crate) fn with_command_id(mut check: impl FnMut(&str)) {
-    assert_hegel(4, |case| {
-        let n = case.draw(norn_testkit::hegel::generators::integers::<u32>());
-        check(&format!("command-{n}"));
-    });
-}
+pub(crate) use crate::storage::{assert_hegel, with_command_id};

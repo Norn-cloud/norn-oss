@@ -1,6 +1,3 @@
-//! Live answers and numeric traces over the analytics cell, end to end: the
-//! fetch dispatch, the shared question services, HOST-READ-1 and the kernel
-//! PDP policy compiled against the cell's own model.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -61,8 +58,17 @@ fn trace_query(answer: &Value, bucket: &str) -> String {
 }
 
 #[test]
+fn answers_under_sqlite_spill_and_reopen() {
+    crate::storage::check_all!(
+        ungranted_foreign_and_anonymous_reads_share_one_denial,
+        an_outsiders_question_is_answered_as_a_scope_with_no_cell_on_the_hosted_tenant,
+        a_restarted_analytics_cell_answers_identically_without_reloading,
+        an_analytics_cell_without_definitions_upgrades_in_place_once
+    );
+}
+
 fn ungranted_foreign_and_anonymous_reads_share_one_denial() {
-    let cell = cell(NativeEngine::open_in_memory().unwrap());
+    let cell = cell(crate::storage::engine().unwrap());
     let anonymous = get(&cell, &answer_path(), SCOPE, None);
     assert_eq!(anonymous.status, 403);
     for (query, auth) in [
@@ -80,25 +86,23 @@ fn ungranted_foreign_and_anonymous_reads_share_one_denial() {
     assert!(!anonymous.body.contains("analytics"));
 }
 
-/// A hosted member can query a verified historical frontier. Outsiders
-/// receive the same answer a vacant Cell gives, without a question lookup.
-#[test]
 fn an_outsiders_question_is_answered_as_a_scope_with_no_cell_on_the_hosted_tenant() {
     let scope = analytics::analytics_scope();
-    let opened = analytics::provision(NativeEngine::open_in_memory().unwrap(), &scope).unwrap();
+    let opened = analytics::provision(crate::storage::engine().unwrap(), &scope).unwrap();
     let questions = DemoQuestions::new(opened.plan, scope.clone())
         .with_handle_key(&SECRET)
         .with_metrics(opened.definitions, opened.catalog);
     let mut seeded =
         Tenant::seeded(scope.clone(), &DEMO_GRANTS, opened.store, Some(questions)).unwrap();
     let seeded_principals = FixturePrincipals::new(DEMO_FIXTURES, seeded.caller());
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::storage::directory().unwrap();
     let path = directory.path().join("vacant.sqlite");
     let mut vacant = Tenant::open(
         scope,
         &DEMO_GRANTS,
         Box::new(move || {
-            NativeEngine::open(&path, norn_cell::StoreOptions::default()).map_err(|e| e.to_string())
+            crate::storage::open(&path, norn_cell::StoreOptions::default())
+                .map_err(|e| e.to_string())
         }),
         Some(&SECRET),
     )
@@ -147,13 +151,10 @@ fn an_outsiders_question_is_answered_as_a_scope_with_no_cell_on_the_hosted_tenan
     }
 }
 
-#[test]
 fn a_restarted_analytics_cell_answers_identically_without_reloading() {
-    let directory =
-        std::env::temp_dir().join(format!("norn-cell-do-analytics-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).unwrap();
-    let path = directory.join("cell.sqlite");
-    let open = || NativeEngine::open(&path, norn_cell::StoreOptions::default()).unwrap();
+    let directory = crate::storage::directory().unwrap();
+    let path = directory.path().join("cell.sqlite");
+    let open = || crate::storage::open(&path, norn_cell::StoreOptions::default()).unwrap();
     let first = get(&cell(open()), &answer_path(), SCOPE, VIEWER).body;
     let reopened = analytics::provision(open(), &analytics::analytics_scope()).unwrap();
     assert_eq!(
@@ -166,12 +167,8 @@ fn a_restarted_analytics_cell_answers_identically_without_reloading() {
         get(&cell(open()), &answer_path(), SCOPE, VIEWER).body,
         first
     );
-    std::fs::remove_dir_all(&directory).unwrap();
 }
 
-/// The analytics cell as the Worker's constructor builds it: the runtime keyed
-/// through [`DemoQuestions::try_with_handle_key`] from the configured
-/// `NORN_LINEAGE_KEY` (a string in the Worker `env`), or refused.
 fn cell_configured(lineage_key: Option<&str>) -> Result<Cell, String> {
     let (host, plan, scope, principals) = unkeyed_parts();
     let questions = DemoQuestions::new(plan, scope)
@@ -186,75 +183,65 @@ fn unkeyed_parts() -> (
     norn_api::scope::CellScope,
     FixturePrincipals,
 ) {
-    let (host, _, principals) = cell(NativeEngine::open_in_memory().unwrap());
+    let (host, _, principals) = cell(crate::storage::engine().unwrap());
     let scope = analytics::analytics_scope();
-    let plan = analytics::provision(NativeEngine::open_in_memory().unwrap(), &scope)
+    let plan = analytics::provision(crate::storage::engine().unwrap(), &scope)
         .unwrap()
         .plan;
     (host, plan, scope, principals)
 }
 
-/// S2: the Worker passes `NORN_LINEAGE_KEY` into the constructor. A missing or
-/// short secret refuses to open the cell, with an error naming the secret; a
-/// configured one makes the authenticated answer and trace routes work, with a
-/// keyed handle that no other stage's secret can redeem.
 #[test]
 fn the_configured_lineage_key_serves_authenticated_answers_and_traces() {
-    for short in [None, Some(""), Some("0123456789012345678901234567890")] {
-        let Err(refusal) = cell_configured(short) else {
-            panic!("{short:?} must refuse to open");
-        };
+    crate::storage::check(|| {
+        for short in [None, Some(""), Some("0123456789012345678901234567890")] {
+            let Err(refusal) = cell_configured(short) else {
+                panic!("{short:?} must refuse to open");
+            };
+            assert!(
+                refusal.contains("NORN_LINEAGE_KEY") && refusal.contains("32 bytes"),
+                "{refusal}"
+            );
+        }
+        let key = "stage-secret-stage-secret-stage-secret";
+        let ours = cell_configured(Some(key)).unwrap();
+        let answer = get(&ours, &answer_path(), SCOPE, VIEWER);
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        let answer = json(&answer);
+        let handle = answer["lineageRef"].as_str().unwrap();
         assert!(
-            refusal.contains("NORN_LINEAGE_KEY") && refusal.contains("32 bytes"),
-            "{refusal}"
+            handle.len() == 64
+                && handle
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+            "{handle}"
         );
-    }
-    let key = "stage-secret-stage-secret-stage-secret";
-    let ours = cell_configured(Some(key)).unwrap();
-    let answer = get(&ours, &answer_path(), SCOPE, VIEWER);
-    assert_eq!(answer.status, 200, "{}", answer.body);
-    let answer = json(&answer);
-    let handle = answer["lineageRef"].as_str().unwrap();
-    assert!(
-        handle.len() == 64
-            && handle
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
-        "{handle}"
-    );
-    let trace = format!("/v1/questions/{QUESTION}/trace");
-    let bucket = answer["rows"].as_object().unwrap().keys().next().unwrap();
-    let traced = get(&ours, &trace, &trace_query(&answer, bucket), VIEWER);
-    assert_eq!(traced.status, 200, "{}", traced.body);
-    let again = json(&get(
-        &cell_configured(Some(key)).unwrap(),
-        &answer_path(),
-        SCOPE,
-        VIEWER,
-    ));
-    assert_eq!(again["lineageRef"], answer["lineageRef"]);
-    let other = cell_configured(Some("another-stage-secret-another-stage!")).unwrap();
-    let foreign = json(&get(&other, &answer_path(), SCOPE, VIEWER));
-    assert_ne!(foreign["lineageRef"], answer["lineageRef"]);
-    assert_ne!(
-        get(&other, &trace, &trace_query(&answer, bucket), VIEWER).status,
-        200,
-        "another stage's key does not redeem this stage's handle"
-    );
+        let trace = format!("/v1/questions/{QUESTION}/trace");
+        let bucket = answer["rows"].as_object().unwrap().keys().next().unwrap();
+        let traced = get(&ours, &trace, &trace_query(&answer, bucket), VIEWER);
+        assert_eq!(traced.status, 200, "{}", traced.body);
+        let again = json(&get(
+            &cell_configured(Some(key)).unwrap(),
+            &answer_path(),
+            SCOPE,
+            VIEWER,
+        ));
+        assert_eq!(again["lineageRef"], answer["lineageRef"]);
+        let other = cell_configured(Some("another-stage-secret-another-stage!")).unwrap();
+        let foreign = json(&get(&other, &answer_path(), SCOPE, VIEWER));
+        assert_ne!(foreign["lineageRef"], answer["lineageRef"]);
+        assert_ne!(
+            get(&other, &trace, &trace_query(&answer, bucket), VIEWER).status,
+            200,
+            "another stage's key does not redeem this stage's handle"
+        );
+    });
 }
 
-/// A cell opened before the analytics cell had a definitions version (the K1
-/// rows in a model-only store) upgrades in place on open: v1 is installed
-/// once, after the rows, which keep answering identically.
-#[test]
 fn an_analytics_cell_without_definitions_upgrades_in_place_once() {
-    let directory = std::env::temp_dir().join(format!(
-        "norn-cell-do-analytics-upgrade-{}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&directory).unwrap();
-    let path = directory.join("cell.sqlite");
-    let open = || NativeEngine::open(&path, norn_cell::StoreOptions::default()).unwrap();
+    let directory = crate::storage::directory().unwrap();
+    let path = directory.path().join("cell.sqlite");
+    let open = || crate::storage::open(&path, norn_cell::StoreOptions::default()).unwrap();
     let scope = analytics::analytics_scope();
     {
         let object = analytics::object_type().unwrap();
@@ -264,7 +251,7 @@ fn an_analytics_cell_without_definitions_upgrades_in_place_once() {
         assert!(old.read().installed_definitions(None).unwrap().is_none());
     }
     let fresh = get(
-        &cell(NativeEngine::open_in_memory().unwrap()),
+        &cell(crate::storage::engine().unwrap()),
         &answer_path(),
         SCOPE,
         VIEWER,
@@ -315,5 +302,4 @@ fn an_analytics_cell_without_definitions_upgrades_in_place_once() {
     let catalog: Value =
         serde_json::from_str(&get(&served, "/v1/definitions", SCOPE, VIEWER).body).unwrap();
     assert_eq!(catalog["version"], 1, "{catalog}");
-    std::fs::remove_dir_all(&directory).unwrap();
 }

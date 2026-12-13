@@ -484,7 +484,7 @@ mod tests {
     //! commit, so no call can see the action ungated in between.
     use super::*;
     use crate::dev::http::action_cell::{
-        DERIVES_LOSS, MELT_ACTION, melt_install_edited, melt_store,
+        DERIVES_LOSS, MELT_ACTION, melt_install_edited, melt_store_on,
     };
     use crate::dev::policy::{dev_actions, dev_kinds};
     use norn_api::scope::CellScope;
@@ -494,7 +494,8 @@ mod tests {
     const RECONVERT: &str = "constitution.melt.reconvert";
 
     fn cell() -> DevHost<NativeEngine> {
-        let store = melt_store(
+        let store = melt_store_on(
+            crate::storage::engine().unwrap(),
             DERIVES_LOSS,
             norn_api::action_admission::prepare_action_model,
         );
@@ -559,9 +560,16 @@ mod tests {
         host.retained_definition(id).unwrap()
     }
 
-    /// the set adds an action whose approval is refused: nothing
-    /// is published, so the action is never live ungated.
     #[test]
+    fn definitions_under_sqlite_spill_and_reopen() {
+        crate::storage::check_all!(
+            a_refused_approval_installs_no_new_action,
+            a_rename_retires_and_replaces_in_one_commit,
+            a_refused_replacement_keeps_the_old_gate,
+            a_gate_moves_while_its_old_action_gets_a_replacement
+        );
+    }
+
     fn a_refused_approval_installs_no_new_action() {
         let host = cell();
         let before = host.active_definitions().unwrap().unwrap();
@@ -581,7 +589,6 @@ mod tests {
 
     /// A rename retires the old approval and installs the new one in a single
     /// commit. Both revisions name the same definitions version and commit.
-    #[test]
     fn a_rename_retires_and_replaces_in_one_commit() {
         let host = cell();
         let first = commit_of(
@@ -627,7 +634,6 @@ mod tests {
     }
 
     /// A refused replacement keeps the old gate active and the set as it was.
-    #[test]
     fn a_refused_replacement_keeps_the_old_gate() {
         let host = cell();
         commit_of(
@@ -658,7 +664,6 @@ mod tests {
     /// uniqueness is of the final declared set. Moving gate G
     /// from action A to B while a new G' gates A admits, and both revisions
     /// commit with the set; two declared gates on one action still refuse.
-    #[test]
     fn a_gate_moves_while_its_old_action_gets_a_replacement() {
         let host = cell();
         let Committed::Installed(first, _) = commit_of(
@@ -795,166 +800,169 @@ mod read_tests {
 
     #[test]
     fn reads_install_once_update_and_retire_dashboards_first() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = host(dir.path());
-        let metrics = DevMetrics::new([7_u8; 32], scope());
-        let amount = metric(&metrics, &host, "amount", false);
-        let base = version(&host);
-        let declared = [
-            question_def(&amount, "2026-11-08T00:00:00Z"),
-            dashboard_def(&amount),
-        ];
+        crate::storage::check(|| {
+            let dir = crate::storage::directory().unwrap();
+            let host = host(dir.path());
+            let metrics = DevMetrics::new([7_u8; 32], scope());
+            let amount = metric(&metrics, &host, "amount", false);
+            let base = version(&host);
+            let declared = [
+                question_def(&amount, "2026-11-08T00:00:00Z"),
+                dashboard_def(&amount),
+            ];
 
-        let installed = sync(&host, &declared, 10_000);
-        assert!(installed.refused.is_empty(), "{:?}", installed.refused);
-        assert_eq!(
-            summary(&installed),
-            [
-                row("question", QUESTION, 1, "active"),
-                row("dashboard", DASHBOARD, 1, "active")
-            ]
-        );
-        assert_eq!(version(&host), base + 2);
+            let installed = sync(&host, &declared, 10_000);
+            assert!(installed.refused.is_empty(), "{:?}", installed.refused);
+            assert_eq!(
+                summary(&installed),
+                [
+                    row("question", QUESTION, 1, "active"),
+                    row("dashboard", DASHBOARD, 1, "active")
+                ]
+            );
+            assert_eq!(version(&host), base + 2);
 
-        let again = sync(&host, &declared, 11_000);
-        assert!(
-            again.events.is_empty() && again.refused.is_empty(),
-            "{again:?}"
-        );
-        assert_eq!(version(&host), base + 2);
+            let again = sync(&host, &declared, 11_000);
+            assert!(
+                again.events.is_empty() && again.refused.is_empty(),
+                "{again:?}"
+            );
+            assert_eq!(version(&host), base + 2);
 
-        let changed = [
-            question_def(&amount, "2026-11-15T00:00:00Z"),
-            dashboard_def(&amount),
-        ];
-        let updated = sync(&host, &changed, 12_000);
-        assert!(updated.refused.is_empty(), "{:?}", updated.refused);
-        assert_eq!(summary(&updated), [row("question", QUESTION, 2, "active")]);
-        assert_eq!(version(&host), base + 3);
+            let changed = [
+                question_def(&amount, "2026-11-15T00:00:00Z"),
+                dashboard_def(&amount),
+            ];
+            let updated = sync(&host, &changed, 12_000);
+            assert!(updated.refused.is_empty(), "{:?}", updated.refused);
+            assert_eq!(summary(&updated), [row("question", QUESTION, 2, "active")]);
+            assert_eq!(version(&host), base + 3);
 
-        let dropped = sync(&host, &[], 13_000);
-        assert!(dropped.refused.is_empty(), "{:?}", dropped.refused);
-        assert_eq!(
-            summary(&dropped),
-            [
-                row("dashboard", DASHBOARD, 2, "retired"),
-                row("question", QUESTION, 3, "retired")
-            ]
-        );
-        assert_eq!(revision(&host, QUESTION), (3, RetainedLifecycle::Retired));
+            let dropped = sync(&host, &[], 13_000);
+            assert!(dropped.refused.is_empty(), "{:?}", dropped.refused);
+            assert_eq!(
+                summary(&dropped),
+                [
+                    row("dashboard", DASHBOARD, 2, "retired"),
+                    row("question", QUESTION, 3, "retired")
+                ]
+            );
+            assert_eq!(revision(&host, QUESTION), (3, RetainedLifecycle::Retired));
+        });
     }
 
     #[test]
     fn a_refused_question_keeps_its_active_revision() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = host(dir.path());
-        let metrics = DevMetrics::new([7_u8; 32], scope());
-        let amount = metric(&metrics, &host, "amount", false);
-        let first = sync(
-            &host,
-            &[question_def(&amount, "2026-11-08T00:00:00Z")],
-            10_000,
-        );
-        assert!(first.refused.is_empty(), "{:?}", first.refused);
-        let base = version(&host);
+        crate::storage::check(|| {
+            let dir = crate::storage::directory().unwrap();
+            let host = host(dir.path());
+            let metrics = DevMetrics::new([7_u8; 32], scope());
+            let amount = metric(&metrics, &host, "amount", false);
+            let first = sync(
+                &host,
+                &[question_def(&amount, "2026-11-08T00:00:00Z")],
+                10_000,
+            );
+            assert!(first.refused.is_empty(), "{:?}", first.refused);
+            let base = version(&host);
 
-        let unknown = question_def("analysis.no_such_metric", "2026-11-15T00:00:00Z");
-        let refused = sync(&host, &[unknown], 11_000);
-        assert!(refused.events.is_empty(), "{refused:?}");
-        assert!(!refused.refused.is_empty(), "the unknown metric is refused");
-        assert!(
-            refused
-                .refused
-                .iter()
-                .all(|finding| finding["definitionId"] == json!(QUESTION)),
-            "{:?}",
-            refused.refused
-        );
-        assert_eq!(revision(&host, QUESTION), (1, RetainedLifecycle::Active));
-        assert_eq!(version(&host), base, "nothing was written");
+            let unknown = question_def("analysis.no_such_metric", "2026-11-15T00:00:00Z");
+            let refused = sync(&host, &[unknown], 11_000);
+            assert!(refused.events.is_empty(), "{refused:?}");
+            assert!(!refused.refused.is_empty(), "the unknown metric is refused");
+            assert!(
+                refused
+                    .refused
+                    .iter()
+                    .all(|finding| finding["definitionId"] == json!(QUESTION)),
+                "{:?}",
+                refused.refused
+            );
+            assert_eq!(revision(&host, QUESTION), (1, RetainedLifecycle::Active));
+            assert_eq!(version(&host), base, "nothing was written");
+        });
     }
 
-    /// The revision `norn dev` reports (and writes to `.norn/dev.json`) after
-    /// a save is the one serving once the reads synced: a save that changes
-    /// only a question is a new revision, and a save that installs a set and
-    /// a question names the version after both.
     #[test]
     fn a_save_reports_the_version_after_its_reads() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("cell.sqlite");
-        let serving: crate::dev::http::Serving = std::sync::Arc::new(std::sync::RwLock::new(None));
-        let manifest: Manifest = serde_json::from_value(json!({
-            "format": "norn-project/1", "name": "shop", "sources": [],
-            "scope": { "orgId": scope().org_id, "environmentId": scope().environment_id },
-            "dev": { "port": 0, "actor": ACTOR }, "cell": "cell.sqlite"
-        }))
-        .unwrap();
-        let cell_scope = scope();
-        let session = Session {
-            loads: &[],
-            loaded: RefCell::new(None),
-            root: directory.path(),
-            manifest: &manifest,
-            named: std::sync::Arc::default(),
-            metrics: std::sync::Arc::new(DevMetrics::new([7_u8; 32], cell_scope.clone())),
-            scope: &cell_scope,
-            url: "http://127.0.0.1:0",
-            started_at: 0,
-            actions: dev_actions(),
-            ungoverned: RefCell::new(None),
-        };
-        let save = |artifacts: &[Value], definitions: &[Value]| {
-            let event = json!({ "ok": true, "gen": 1, "sourceDigest": "test",
+        crate::storage::with_command_id(|sample| {
+            let directory = crate::storage::directory().unwrap();
+            let path = directory.path().join("cell.sqlite");
+            let serving: crate::dev::http::Serving =
+                std::sync::Arc::new(std::sync::RwLock::new(None));
+            let manifest: Manifest = serde_json::from_value(json!({
+                "format": "norn-project/1", "name": "shop", "sources": [],
+                "scope": { "orgId": scope().org_id, "environmentId": scope().environment_id },
+                "dev": { "port": 0, "actor": ACTOR }, "cell": "cell.sqlite"
+            }))
+            .unwrap();
+            let cell_scope = scope();
+            let session = Session {
+                loads: &[],
+                loaded: RefCell::new(None),
+                root: directory.path(),
+                manifest: &manifest,
+                named: std::sync::Arc::default(),
+                metrics: std::sync::Arc::new(DevMetrics::new([7_u8; 32], cell_scope.clone())),
+                scope: &cell_scope,
+                url: "http://127.0.0.1:0",
+                started_at: 0,
+                actions: dev_actions(),
+                ungoverned: RefCell::new(None),
+            };
+            let save = |artifacts: &[Value], definitions: &[Value]| {
+                let event = json!({ "ok": true, "gen": 1, "sourceDigest": "test",
                 "artifacts": artifacts, "sourceMap": [], "definitions": definitions });
-            session
-                .compiled(&mut Events { json: true }, &serving, &path, &event)
-                .map_err(|failure| failure.message)
-                .expect("the save does not end the session")
-        };
-        let active = || {
-            serving
-                .read()
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .active_definitions()
-                .unwrap()
-                .unwrap()
-                .version
-        };
-        let first = save(&artifacts(true), &[]).expect("provisioned");
-        let amount = {
-            let guard = serving.read().unwrap();
-            metric(&session.metrics, guard.as_ref().unwrap(), "amount", false)
-        };
+                session
+                    .compiled(&mut Events { json: true }, &serving, &path, &event)
+                    .map_err(|failure| failure.message)
+                    .expect("the save does not end the session")
+            };
+            let active = || {
+                serving
+                    .read()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .active_definitions()
+                    .unwrap()
+                    .unwrap()
+                    .version
+            };
+            let first = save(&artifacts(true), &[]).expect("provisioned");
+            let amount = {
+                let guard = serving.read().unwrap();
+                metric(&session.metrics, guard.as_ref().unwrap(), "amount", false)
+            };
 
-        let asked = save(
-            &artifacts(true),
-            &[question_def(&amount, "2026-11-08T00:00:00Z")],
-        )
-        .expect("a new question is a new revision");
-        assert_eq!(asked.version, first.version + 1);
-        assert_eq!(asked.version, active());
-        assert!(
-            save(
+            let asked = save(
                 &artifacts(true),
-                &[question_def(&amount, "2026-11-08T00:00:00Z")]
+                &[question_def(&amount, "2026-11-08T00:00:00Z")],
             )
-            .is_none()
-        );
+            .expect("a new question is a new revision");
+            assert_eq!(asked.version, first.version + 1);
+            assert_eq!(asked.version, active());
+            assert!(
+                save(
+                    &artifacts(true),
+                    &[question_def(&amount, "2026-11-08T00:00:00Z")]
+                )
+                .is_none()
+            );
 
-        let mut edited = artifacts(true);
-        edited[0]["payload"]["objectType"]["properties"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"id": "note", "type": {"kind": "text"}, "default": "none"}));
-        let both =
-            save(&edited, &[question_def(&amount, "2026-11-15T00:00:00Z")]).expect("installed");
-        assert_eq!(both.version, active());
-        assert_eq!(
-            both.version,
-            asked.version + 2,
-            "the set, then the question"
-        );
+            let mut edited = artifacts(true);
+            edited[0]["payload"]["objectType"]["properties"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id": "note", "type": {"kind": "text"}, "default": sample}));
+            let both =
+                save(&edited, &[question_def(&amount, "2026-11-15T00:00:00Z")]).expect("installed");
+            assert_eq!(both.version, active());
+            assert_eq!(
+                both.version,
+                asked.version + 2,
+                "the set, then the question"
+            );
+        });
     }
 }

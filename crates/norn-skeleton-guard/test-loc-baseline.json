@@ -7,7 +7,7 @@
     "norn-builtins": 507,
     "norn-canonical": 604,
     "norn-cell": 55785,
-    "norn-cell-do": 26321,
+    "norn-cell-do": 26255,
     "norn-cell-rivet": 432,
     "norn-cell-wasm": 228,
     "norn-cert": 342,

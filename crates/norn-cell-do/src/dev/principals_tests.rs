@@ -236,41 +236,45 @@ impl Lab {
     }
 }
 
-/// The buyer's approve waits on the `admin`-only approval: neither the
-/// clerk nor the buyer lists or decides it; a named `admin` and the
-/// reviewer list it; the reviewer decides it.
 #[test]
 fn a_named_principal_decides_only_a_decision_its_roles_may() {
-    let lab = lab();
-    let (status, _) = lab.act(CLERK, RECORD, &json!({ "id": "d1", "owner": CLERK }), "r1");
-    assert_eq!(status, 200);
-    let (status, parked) = lab.act(BUYER, APPROVE, &json!({ "id": "d1" }), "approve-d1");
-    assert_eq!(status, 202, "{parked}");
-    let id = parked["decision"]["id"]
-        .as_str()
-        .expect("decision id")
-        .to_owned();
-    assert_eq!(
-        lab.pending(CLERK),
-        json!(0),
-        "the clerk holds no admin role"
-    );
-    assert_eq!(lab.pending(BUYER), json!(0), "the requester never decides");
-    assert_eq!(lab.pending(OPS), json!(1), "a named admin may decide");
-    assert_eq!(lab.pending(&reviewer(ACTOR)), json!(1));
-    let decide = format!("/v1/decisions/{id}:decide");
-    let choice = |key: &str| json!({ "choice": "approve", "idempotencyKey": key }).to_string();
-    let (status, refused) = lab.call(Some(CLERK), "POST", &decide, &choice("clerk"));
-    assert_eq!(status, 404, "the clerk cannot decide it: {refused}");
-    assert!(!lab.authorize(
-        CLERK,
-        Operation::Decide {
-            roles: vec!["admin".into()],
-            law: None
-        }
-    ));
-    let (status, decided) = lab.call(Some(&reviewer(ACTOR)), "POST", &decide, &choice("rev"));
-    assert_eq!(status, 200, "{decided}");
+    crate::storage::with_command_id(|sample| {
+        let lab = lab();
+        let (status, _) = lab.act(
+            CLERK,
+            RECORD,
+            &json!({ "id": sample, "owner": CLERK }),
+            "r1",
+        );
+        assert_eq!(status, 200);
+        let (status, parked) = lab.act(BUYER, APPROVE, &json!({ "id": sample }), sample);
+        assert_eq!(status, 202, "{parked}");
+        let id = parked["decision"]["id"]
+            .as_str()
+            .expect("decision id")
+            .to_owned();
+        assert_eq!(
+            lab.pending(CLERK),
+            json!(0),
+            "the clerk holds no admin role"
+        );
+        assert_eq!(lab.pending(BUYER), json!(0), "the requester never decides");
+        assert_eq!(lab.pending(OPS), json!(1), "a named admin may decide");
+        assert_eq!(lab.pending(&reviewer(ACTOR)), json!(1));
+        let decide = format!("/v1/decisions/{id}:decide");
+        let choice = |key: &str| json!({ "choice": "approve", "idempotencyKey": key }).to_string();
+        let (status, refused) = lab.call(Some(CLERK), "POST", &decide, &choice("clerk"));
+        assert_eq!(status, 404, "the clerk cannot decide it: {refused}");
+        assert!(!lab.authorize(
+            CLERK,
+            Operation::Decide {
+                roles: vec!["admin".into()],
+                law: None
+            }
+        ));
+        let (status, decided) = lab.call(Some(&reviewer(ACTOR)), "POST", &decide, &choice("rev"));
+        assert_eq!(status, 200, "{decided}");
+    });
 }
 
 /// Every hosted-admin operation is refused to a pack role; a named `admin`
@@ -278,59 +282,61 @@ fn a_named_principal_decides_only_a_decision_its_roles_may() {
 /// reviewer hold every one.
 #[test]
 fn a_named_principal_holds_no_hosted_admin_operation_its_roles_lack() {
-    let lab = lab();
-    let admin = || {
-        [
-            ("write", Operation::WriteDefinitions),
-            ("upload", Operation::SyncSource("upload".into())),
-            ("load", Operation::SyncSource("observations".into())),
-            ("connection", Operation::ManageConnection("erp".into())),
-            ("revoke", Operation::RevokeConnectionGrant("erp".into())),
-            ("provision", Operation::ProvisionCell),
-            ("run", Operation::StartRun("review.flow".into())),
-        ]
-    };
-    for (shown, operation) in admin() {
-        assert!(!lab.authorize(CLERK, operation), "clerk: {shown}");
-    }
-    for (shown, operation) in admin() {
-        let expected = shown != "provision";
-        assert_eq!(lab.authorize(OPS, operation), expected, "ops: {shown}");
-    }
-    for actor in [ACTOR.to_owned(), reviewer(ACTOR)] {
+    crate::storage::with_command_id(|sample| {
+        let lab = lab();
+        let admin = || {
+            [
+                ("write", Operation::WriteDefinitions),
+                ("upload", Operation::SyncSource("upload".into())),
+                ("load", Operation::SyncSource("observations".into())),
+                ("connection", Operation::ManageConnection(sample.into())),
+                ("revoke", Operation::RevokeConnectionGrant(sample.into())),
+                ("provision", Operation::ProvisionCell),
+                ("run", Operation::StartRun("review.flow".into())),
+            ]
+        };
         for (shown, operation) in admin() {
-            assert!(lab.authorize(&actor, operation), "{actor}: {shown}");
+            assert!(!lab.authorize(CLERK, operation), "clerk: {shown}");
         }
-        assert!(lab.authorize(&actor, Operation::ReadDefinitions));
-    }
-    assert!(lab.authorize(CLERK, Operation::ReadDefinitions));
-    assert!(lab.authorize(CLERK, Operation::CallAction(RECORD.into())));
-    assert!(!lab.authorize("stranger", Operation::ReadDefinitions));
+        for (shown, operation) in admin() {
+            let expected = shown != "provision";
+            assert_eq!(lab.authorize(OPS, operation), expected, "ops: {shown}");
+        }
+        for actor in [ACTOR.to_owned(), reviewer(ACTOR)] {
+            for (shown, operation) in admin() {
+                assert!(lab.authorize(&actor, operation), "{actor}: {shown}");
+            }
+            assert!(lab.authorize(&actor, Operation::ReadDefinitions));
+        }
+        assert!(lab.authorize(CLERK, Operation::ReadDefinitions));
+        assert!(lab.authorize(CLERK, Operation::CallAction(RECORD.into())));
+        assert!(!lab.authorize(sample, Operation::ReadDefinitions));
 
-    let load = json!({ "profile": "synthetic-erpnext-three/1", "snapshot": [] }).to_string();
-    let outside = crate::server::outside::<NativeEngine>(&Request {
-        method: "POST",
-        path: "/v1/observations:load",
-        query: SCOPE,
-        authorization: None,
-        now: 1_800_000_000,
-        body: &load,
+        let load = json!({ "profile": "synthetic-erpnext-three/1", "snapshot": [] }).to_string();
+        let outside = crate::server::outside::<NativeEngine>(&Request {
+            method: "POST",
+            path: "/v1/observations:load",
+            query: SCOPE,
+            authorization: None,
+            now: 1_800_000_000,
+            body: &load,
+        });
+        let outside_status = outside.status;
+        let clerk = lab.call(Some(CLERK), "POST", "/v1/observations:load", &load);
+        let outside: Value = serde_json::from_str(&outside.body).unwrap_or(Value::Null);
+        assert_eq!(
+            (clerk.0, &clerk.1["code"]),
+            (outside_status, &outside["code"]),
+            "{clerk:?}"
+        );
+        let (status, refused) = lab.call(Some(ACTOR), "POST", "/v1/observations:load", &load);
+        assert_eq!(status, 400, "the developer reaches the loader: {refused}");
+        let approval = gate().to_string();
+        let (status, refused) = lab.call(Some(CLERK), "POST", "/v1/definitions:admit", &approval);
+        assert_eq!(status, 403, "{refused}");
+        let (status, admitted) = lab.call(Some(ACTOR), "POST", "/v1/definitions:admit", &approval);
+        assert_eq!(status, 200, "{admitted}");
     });
-    let outside_status = outside.status;
-    let clerk = lab.call(Some(CLERK), "POST", "/v1/observations:load", &load);
-    let outside: Value = serde_json::from_str(&outside.body).unwrap_or(Value::Null);
-    assert_eq!(
-        (clerk.0, &clerk.1["code"]),
-        (outside_status, &outside["code"]),
-        "{clerk:?}"
-    );
-    let (status, refused) = lab.call(Some(ACTOR), "POST", "/v1/observations:load", &load);
-    assert_eq!(status, 400, "the developer reaches the loader: {refused}");
-    let approval = gate().to_string();
-    let (status, refused) = lab.call(Some(CLERK), "POST", "/v1/definitions:admit", &approval);
-    assert_eq!(status, 403, "{refused}");
-    let (status, admitted) = lab.call(Some(ACTOR), "POST", "/v1/definitions:admit", &approval);
-    assert_eq!(status, 200, "{admitted}");
 }
 
 /// As a hosted cell decides it, a decider holds one of the decision's roles
@@ -338,13 +344,16 @@ fn a_named_principal_holds_no_hosted_admin_operation_its_roles_lack() {
 /// table does not name decides nothing, even a decision naming that role.
 #[test]
 fn a_named_principal_decides_only_with_a_hosted_grant() {
-    let lab = lab();
-    let decide = |roles: &[&str]| Operation::Decide {
-        roles: roles.iter().map(|role| (*role).to_owned()).collect(),
-        law: None,
-    };
-    assert!(!lab.authorize(BUYER, decide(&["buyer"])));
-    assert!(lab.authorize(OPS, decide(&["admin"])));
-    assert!(!lab.authorize(OPS, decide(&["owner"])));
-    assert!(lab.authorize(ACTOR, decide(&["admin"])));
+    crate::storage::with_command_id(|sample| {
+        let lab = lab();
+        assert!(!lab.authorize(sample, Operation::ReadDefinitions));
+        let decide = |roles: &[&str]| Operation::Decide {
+            roles: roles.iter().map(|role| (*role).to_owned()).collect(),
+            law: None,
+        };
+        assert!(!lab.authorize(BUYER, decide(&["buyer"])));
+        assert!(lab.authorize(OPS, decide(&["admin"])));
+        assert!(!lab.authorize(OPS, decide(&["owner", sample])));
+        assert!(lab.authorize(ACTOR, decide(&["admin"])));
+    });
 }

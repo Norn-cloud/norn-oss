@@ -463,31 +463,34 @@ mod trusted_base_tests {
 
     #[test]
     fn a_project_copy_of_a_base_artifact_must_match_the_trusted_base() {
-        let mut shadowed = units();
-        shadowed["name"] = Value::from("Shadowed units");
-        let refused = admit(&[shadowed], 1_000, super::Serving::ACTIONS)
-            .map(|_admitted| ())
-            .map_err(|refused| refused.diagnostics)
-            .expect_err("a differing core.units is refused");
-        assert_eq!(refused[0]["code"], "norn.dev.untrusted_base", "{refused:?}");
-        let mut invented = units();
-        invented["artifactId"] = Value::from("core.project_units");
-        let refused = admit(&[invented], 1_000, super::Serving::ACTIONS)
-            .map(|_admitted| ())
-            .map_err(|refused| refused.diagnostics)
-            .expect_err("a core artifact the host does not carry is refused");
-        assert_eq!(refused[0]["code"], "norn.dev.untrusted_base", "{refused:?}");
-        let same = admit(&[units()], 1_000, super::Serving::ACTIONS)
-            .map_err(|refused| refused.diagnostics);
-        assert!(
-            same.as_ref().map_or_else(
-                |diagnostics| diagnostics
-                    .iter()
-                    .all(|d| d["code"] != "norn.dev.untrusted_base"),
-                |_admitted| true
-            ),
-            "{:?}",
-            same.err()
-        );
+        crate::storage::with_command_id(|sample| {
+            let mut shadowed = units();
+            shadowed["name"] = Value::from(sample);
+            let refused = admit(&[shadowed], 1_000, super::Serving::ACTIONS)
+                .map(|_admitted| ())
+                .map_err(|refused| refused.diagnostics)
+                .expect_err("a differing core.units is refused");
+            assert_eq!(refused[0]["code"], "norn.dev.untrusted_base", "{refused:?}");
+            let mut invented = units();
+            invented["artifactId"] =
+                Value::from(format!("core.project_{}", sample.replace('-', "")));
+            let refused = admit(&[invented], 1_000, super::Serving::ACTIONS)
+                .map(|_admitted| ())
+                .map_err(|refused| refused.diagnostics)
+                .expect_err("a core artifact the host does not carry is refused");
+            assert_eq!(refused[0]["code"], "norn.dev.untrusted_base", "{refused:?}");
+            let same = admit(&[units()], 1_000, super::Serving::ACTIONS)
+                .map_err(|refused| refused.diagnostics);
+            assert!(
+                same.as_ref().map_or_else(
+                    |diagnostics| diagnostics
+                        .iter()
+                        .all(|d| d["code"] != "norn.dev.untrusted_base"),
+                    |_admitted| true
+                ),
+                "{:?}",
+                same.err()
+            );
+        });
     }
 }
