@@ -5,13 +5,13 @@
 //! target), skipping unbuilt artifacts cleanly and failing hard when a built
 //! artifact exceeds its budget.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
-use walkdir::WalkDir;
 
+use crate::workspace_files::Entry;
 use crate::workspace_policy::read;
 use crate::{Violation, violation};
 
@@ -96,61 +96,37 @@ fn matches_artifact(entry: &BudgetEntry, root: &Path, candidate: &Path) -> bool 
         .is_some_and(|name| name == entry.name)
 }
 
-fn expand_dir_pattern(root: &Path, pattern: &str) -> Result<Vec<PathBuf>, String> {
-    if pattern.starts_with('/') || pattern.is_empty() {
-        return Err(format!("invalid directory pattern {pattern:?}"));
-    }
-    let mut dirs = vec![root.to_path_buf()];
-    for segment in pattern.split('/') {
-        if segment.is_empty() || segment == "." || segment == ".." {
+fn directory_bytes(root: &Path, files: &[Entry], patterns: &[String]) -> Result<u64, String> {
+    let mut globs = Vec::with_capacity(patterns.len());
+    for pattern in patterns {
+        let segments: Vec<&str> = pattern.split('/').collect();
+        if pattern.starts_with('/')
+            || segments
+                .iter()
+                .any(|segment| matches!(*segment, "" | "." | ".."))
+        {
             return Err(format!("invalid directory pattern {pattern:?}"));
         }
-        let mut next = Vec::new();
-        for dir in dirs {
-            if !dir.is_dir() {
-                continue;
-            }
-            if segment == "*" {
-                let entries = std::fs::read_dir(&dir)
-                    .map_err(|err| format!("read {}: {err}", dir.display()))?;
-                for entry in entries {
-                    let entry = entry.map_err(|err| format!("read {}: {err}", dir.display()))?;
-                    let path = entry.path();
-                    if path.is_dir() {
-                        next.push(path);
-                    }
-                }
-            } else {
-                let candidate = dir.join(segment);
-                if candidate.is_dir() {
-                    next.push(candidate);
-                }
-            }
-        }
-        next.sort();
-        dirs = next;
+        globs.push(segments);
     }
-    Ok(dirs)
-}
-
-fn directory_bytes(root: &Path, paths: &[String]) -> Result<u64, String> {
-    let mut seen = BTreeSet::new();
     let mut total = 0u64;
-    for pattern in paths {
-        for dir in expand_dir_pattern(root, pattern)? {
-            for entry in WalkDir::new(&dir).sort_by_file_name() {
-                let entry = entry.map_err(|err| format!("walk {}: {err}", dir.display()))?;
-                if !entry.file_type().is_file() {
-                    continue;
-                }
-                let len = entry
-                    .metadata()
-                    .map_err(|err| format!("stat {}: {err}", entry.path().display()))?
-                    .len();
-                if seen.insert(entry.into_path()) {
-                    total = total.saturating_add(len);
-                }
-            }
+    for file in files {
+        let parts: Vec<&str> = file.path.split('/').collect();
+        let inside = |glob: &Vec<&str>| {
+            parts.len() > glob.len()
+                && glob
+                    .iter()
+                    .zip(&parts)
+                    .all(|(want, part)| *want == "*" || want == part)
+        };
+        if !globs.iter().any(inside) {
+            continue;
+        }
+        match root.join(&file.path).symlink_metadata() {
+            Ok(meta) if meta.is_file() => total = total.saturating_add(meta.len()),
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(format!("stat {}: {err}", file.path)),
         }
     }
     Ok(total)
@@ -182,11 +158,12 @@ fn check_file(
 
 fn check_directory(
     root: &Path,
+    files: &[Entry],
     entry: &BudgetEntry,
     passed: &mut Vec<String>,
     failed: &mut Vec<String>,
 ) -> Result<(), String> {
-    let bytes = directory_bytes(root, &entry.paths)?;
+    let bytes = directory_bytes(root, files, &entry.paths)?;
     let max = entry.max_bytes;
     let name = &entry.name;
     let display = entry.paths.join(", ");
@@ -203,12 +180,12 @@ fn check_directory(
 }
 
 /// Checks directory byte budgets in `size-budgets.toml` for `norn-gate check`.
-pub(crate) fn check_directories(root: &Path) -> Result<Vec<Violation>, String> {
+pub(crate) fn check_directories(root: &Path, files: &[Entry]) -> Result<Vec<Violation>, String> {
     let manifest_path = root.join(MANIFEST);
     let manifest = parse_manifest(&read(&manifest_path)?, MANIFEST)?;
     let mut violations = Vec::new();
     for entry in &manifest.directory {
-        let bytes = directory_bytes(root, &entry.paths)?;
+        let bytes = directory_bytes(root, files, &entry.paths)?;
         if bytes > entry.max_bytes {
             let name = &entry.name;
             let max = entry.max_bytes;
@@ -270,8 +247,13 @@ pub fn check_manifest(
             }
         }
     }
+    let files = if manifest.directory.is_empty() {
+        Vec::new()
+    } else {
+        crate::workspace_files::list(root)?
+    };
     for entry in &manifest.directory {
-        check_directory(root, entry, &mut passed, &mut failed)?;
+        check_directory(root, &files, entry, &mut passed, &mut failed)?;
     }
     Ok((passed, failed))
 }
@@ -356,7 +338,7 @@ mod tests {
     #[test] fn enforces_budgets_and_shrink_only_ceilings() -> Result<(), Box<dyn std::error::Error>> {
         let (dir, sample) = (tempfile::tempdir()?, "[[artifact]]\nname = \"norn\"\nmax_bytes = 10\npaths = [\"target/release/norn\", \"alt/norn\"]\n[[artifact]]\nname = \"w\"\nmax_bytes = 8\npaths = [\"target/w\"]\n[[directory]]\nname = \"fx\"\nmax_bytes = 12\npaths = [\"crates/*/tests/fixtures\"]\n");
         let (root, manifest, bin) = (dir.path(), dir.path().join("b.toml"), dir.path().join("target/release/norn"));
-        std::fs::write(&manifest, sample)?; std::fs::create_dir_all(root.join("target/release"))?; std::fs::create_dir_all(root.join("crates/a/tests/fixtures"))?; std::fs::write(root.join("crates/a/tests/fixtures/t.json"), b"0123456789")?;
+        std::fs::write(&manifest, sample)?; crate::baseline_shrink::git(root, &["init", "-q"])?; std::fs::create_dir_all(root.join("target/release"))?; std::fs::create_dir_all(root.join("crates/a/tests/fixtures"))?; std::fs::write(root.join("crates/a/tests/fixtures/t.json"), b"0123456789")?;
         for (bytes, target, want) in [(None, None, (1, 0)), (None, Some("target/release/norn"), (1, 0)), (Some(b"0123456789".as_slice()), None, (2, 0)), (Some(b"01234567890".as_slice()), Some("target/release/norn"), (0, 1))] { if let Some(d) = bytes { std::fs::write(&bin, d)?; } else if bin.exists() { std::fs::remove_file(&bin)?; } let (p, f) = check_manifest(root, &manifest, target.map(Path::new))?; assert_eq!((p.len(), f.len()), want); }
         std::fs::remove_file(&bin)?; std::fs::write(root.join("crates/a/tests/fixtures/t2.json"), b"012")?; assert_eq!(check_manifest(root, &manifest, None)?.1.len(), 1);
         assert!(matches_rel_path("target/release/norn", "target/release/norn")); assert!(matches_rel_path("/x/target/release/norn", "target/release/norn")); assert!(!matches_rel_path("my-target/release/norn", "target/release/norn"));

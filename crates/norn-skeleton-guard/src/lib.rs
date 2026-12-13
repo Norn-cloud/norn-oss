@@ -47,6 +47,7 @@ pub use dependency_manifest::check_declared_dependencies;
 pub use norn_style::TOOLCHAIN;
 mod diagnostic_registry;
 mod disclosure_boundary;
+mod json_kinds;
 mod laws;
 pub mod lint_pin;
 pub mod loc_cap;
@@ -60,7 +61,6 @@ mod production_ast;
 mod property_tools;
 pub mod quality;
 pub mod ratchet;
-mod raw_json;
 pub mod release;
 pub mod report;
 pub mod ring0_boundary;
@@ -89,9 +89,7 @@ use std::sync::OnceLock;
 use cargo_metadata::{Dependency, DependencyKind, Metadata, Package};
 use syn::visit::Visit;
 
-pub use raw_json::{
-    RAW_JSON_BYTE_FNS, RAW_JSON_BYTES_OWNER, raw_json_byte_calls, raw_json_byte_calls_in,
-};
+pub use json_kinds::raw_bytes::{RAW_JSON_BYTE_FNS, RAW_JSON_BYTES_OWNER, raw_json_byte_calls};
 
 /// Ring classification from boundary.toml.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]

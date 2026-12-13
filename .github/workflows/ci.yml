@@ -184,7 +184,7 @@ jobs:
           path: |
             crates/norn-skeleton-guard/target
             ~/.cargo/registry/cache
-          key: skeleton-guard-${{ env.NORN_CI_TOOLCHAIN }}-${{ hashFiles('crates/norn-skeleton-guard/Cargo.lock') }}-${{ hashFiles('crates/norn-skeleton-guard/**', '!crates/norn-skeleton-guard/target/**', '.cargo/**', 'clippy.toml', 'rustfmt.toml', 'scripts/ci/guard-suite.sh') }}
+          key: skeleton-guard-${{ env.NORN_CI_TOOLCHAIN }}-${{ hashFiles('crates/norn-skeleton-guard/Cargo.lock') }}-${{ hashFiles('crates/norn-skeleton-guard/**', '!crates/norn-skeleton-guard/target/**', 'crates/norn-canonical/**', '.cargo/**', 'clippy.toml', 'rustfmt.toml', 'scripts/ci/guard-suite.sh') }}
           restore-keys: skeleton-guard-${{ env.NORN_CI_TOOLCHAIN }}-${{ hashFiles('crates/norn-skeleton-guard/Cargo.lock') }}-
       # Bind portable facts to the exact guard sources and toolchain. Never
       # restore filesystem timestamps, Cargo metadata or formatter markers.
@@ -199,6 +199,7 @@ jobs:
             .git/norn-guard-cache/v4/gate-length-v1
             .git/norn-guard-cache/v4/ir
             .git/norn-guard-cache/v4/other
+            .git/norn-guard-cache/v4/json
           key: facts-${{ steps.guard-cache.outputs.cache-primary-key }}
       - name: Run the core task group
         if: ${{ needs.plan.outputs.docs_only != 'true' }}
@@ -269,7 +270,7 @@ jobs:
         with:
           lookup-only: ${{ needs.plan.outputs.is_writer == 'true' }}
           path: crates/norn-skeleton-guard/target/release/norn-gate
-          key: docs-gate-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('crates/norn-skeleton-guard/**', '!crates/norn-skeleton-guard/target/**', '.cargo/**', 'scripts/ci/guard-suite.sh') }}
+          key: docs-gate-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('crates/norn-skeleton-guard/**', '!crates/norn-skeleton-guard/target/**', 'crates/norn-canonical/**', '.cargo/**', 'scripts/ci/guard-suite.sh') }}
       - name: Cache the tested gate for docs-only checks
         if: needs.plan.outputs.is_writer == 'true' && steps.gate.outcome == 'success' && steps.docs-gate.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -436,7 +437,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: crates/norn-skeleton-guard/target/release/norn-gate
-          key: docs-gate-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('crates/norn-skeleton-guard/**', '!crates/norn-skeleton-guard/target/**', '.cargo/**', 'scripts/ci/guard-suite.sh') }}
+          key: docs-gate-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('crates/norn-skeleton-guard/**', '!crates/norn-skeleton-guard/target/**', 'crates/norn-canonical/**', '.cargo/**', 'scripts/ci/guard-suite.sh') }}
       - name: Run the task group
         id: tasks
         env:

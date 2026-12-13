@@ -1,9 +1,7 @@
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Component, Path};
 
 use syn::visit::Visit;
-
-use crate::ScanError;
 
 /// `serde_json` functions that turn Serde data into raw JSON bytes. Bytes that
 /// are hashed must be canonical, and `serde_json`'s key order depends on
@@ -185,36 +183,28 @@ pub(crate) fn raw_json_byte_calls_parsed(file: &syn::File) -> Vec<String> {
     visitor.found
 }
 
-/// Every raw JSON byte encoding under `src_dir`, as `<relative path>: <fn>`.
-///
-/// # Errors
-///
-/// Returns [`ScanError`] if the directory cannot be walked or a file cannot
-/// be read or parsed.
-pub fn raw_json_byte_calls_in(src_dir: &Path) -> Result<BTreeSet<String>, ScanError> {
-    raw_json_calls_in(src_dir, read_raw_json_calls)
+pub(crate) fn owned_elsewhere(rel: &Path) -> bool {
+    let parts: Vec<&str> = rel
+        .components()
+        .filter_map(|part| match part {
+            Component::Normal(segment) => segment.to_str(),
+            Component::Prefix(_)
+            | Component::RootDir
+            | Component::CurDir
+            | Component::ParentDir => None,
+        })
+        .collect();
+    matches!(parts.as_slice(), ["crates", krate, "src", ..] if *krate != RAW_JSON_BYTES_OWNER)
 }
 
-pub(crate) fn read_raw_json_calls(path: &Path) -> Result<Vec<String>, ScanError> {
-    let source =
-        std::fs::read_to_string(path).map_err(|err| ScanError::Io(path.to_path_buf(), err))?;
-    raw_json_byte_calls(&source).map_err(|err| ScanError::Parse(path.to_path_buf(), err))
-}
-
-pub(crate) fn raw_json_calls_in(
-    src_dir: &Path,
-    find_calls: impl Fn(&Path) -> Result<Vec<String>, ScanError>,
-) -> Result<BTreeSet<String>, ScanError> {
-    let mut out = BTreeSet::new();
-    for entry in walkdir::WalkDir::new(src_dir).sort_by_file_name() {
-        let entry = entry.map_err(ScanError::Walk)?;
-        let path = entry.path();
-        if !entry.file_type().is_file() || path.extension().is_none_or(|ext| ext != "rs") {
-            continue;
-        }
-        for call in find_calls(path)? {
-            out.insert(format!("{}: {call}", path.display()));
-        }
-    }
-    Ok(out)
+pub(crate) fn findings<'a>(
+    root: &'a Path,
+    rel: &'a Path,
+    calls: &'a [String],
+) -> impl Iterator<Item = String> + 'a {
+    owned_elsewhere(rel)
+        .then_some(calls)
+        .into_iter()
+        .flatten()
+        .map(move |call| format!("{}: {call}", root.join(rel).display()))
 }

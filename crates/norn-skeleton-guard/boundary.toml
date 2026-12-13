@@ -1,5 +1,5 @@
 name = "norn-skeleton-guard"
 ring = "Tooling"
-allowed_norn = []
+allowed_norn = ["norn-canonical"]
 dev_only_norn = []
 third_party = []

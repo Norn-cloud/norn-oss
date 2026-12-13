@@ -5,15 +5,15 @@ use std::path::{Path, PathBuf};
 
 use ra_ap_rustc_lexer::{Cursor, FrontmatterAllowed, TokenKind, strip_shebang};
 
+use crate::json_kinds::raw_bytes::{self, raw_json_byte_calls_parsed};
 use crate::lint_pin::{
     InnerLevels, LintPinCheck, check_lint_pin_with_current, current_pin_with_levels,
     inner_levels_json, measure_inner_levels,
 };
 use crate::loc_cap::{measure_loc, non_test_counts};
 use crate::ratchet::{RatchetCounts, count_ratchets};
-use crate::raw_json::{raw_json_byte_calls_parsed, raw_json_calls_in, read_raw_json_calls};
 use crate::test_loc::{TestLoc, count_rust_test_loc};
-use crate::{BaselineError, RAW_JSON_BYTES_OWNER, ScanError, Violation, violation};
+use crate::{BaselineError, ScanError, Violation, violation};
 
 pub(crate) struct CrateSource {
     pub(crate) text: String,
@@ -113,7 +113,7 @@ pub fn source_metrics(root: &Path) -> Result<SourceMetrics, ScanError> {
         rust_test: count_rust_test_loc(root, &loc)?,
         non_test: non_test_counts(loc),
         ratchets: count_ratchets(root, &sources)?,
-        raw_json_calls: workspace_raw_json_calls(root, &sources)?,
+        raw_json_calls: workspace_raw_json_calls(root, &sources),
         rust_comments: sources
             .iter()
             .flat_map(|(path, source)| rust_comments(path, &source.text))
@@ -179,28 +179,14 @@ fn rust_comments(path: &Path, text: &str) -> Vec<Violation> {
         .collect()
 }
 
-fn workspace_raw_json_calls(root: &Path, sources: &CrateSources) -> Result<Vec<String>, ScanError> {
-    let crates_dir = root.join("crates");
-    let entries =
-        std::fs::read_dir(&crates_dir).map_err(|err| ScanError::Io(crates_dir.clone(), err))?;
-    let mut calls = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(|err| ScanError::Io(crates_dir.clone(), err))?;
-        let src = entry.path().join("src");
-        if entry.file_name() == RAW_JSON_BYTES_OWNER || !src.is_dir() {
-            continue;
-        }
-        calls.extend(raw_json_calls_in(&src, |path| {
-            let rel = path.strip_prefix(root).unwrap_or(path);
-            if let Some(source) = sources.get(rel) {
-                Ok(raw_json_byte_calls_parsed(&source.syntax))
-            } else {
-                read_raw_json_calls(path)
-            }
-        })?);
-    }
-    calls.sort();
-    Ok(calls)
+fn workspace_raw_json_calls(root: &Path, sources: &CrateSources) -> Vec<String> {
+    sources
+        .iter()
+        .flat_map(|(rel, source)| {
+            let calls = raw_json_byte_calls_parsed(&source.syntax);
+            raw_bytes::findings(root, rel, &calls).collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 #[cfg(test)]
