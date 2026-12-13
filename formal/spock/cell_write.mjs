@@ -9,12 +9,14 @@ export function runWrites(spock, driver, archive = () => {}) {
   let index = 0;
   const covered = new Set();
   const check = (steps, replay) => {
-    const traces = ["memory", "sqlite", "do"].map((host) =>
-      run(driver, [], JSON.stringify([host, steps])));
-    const [trace, sqlite, durable] = traces;
-    assert.equal(sqlite, trace, "SQLite diverged");
-    assert.equal(durable, trace, "DO diverged");
-    const events = trace.trimEnd().split("\n").map((line) => JSON.parse(line));
+    const lines = run(driver, [], JSON.stringify(steps)).trimEnd().split("\n");
+    const length = steps.length + 1;
+    assert.equal(lines.length, 3 * length);
+    const memory = lines.slice(0, length);
+    assert.deepEqual(lines.slice(length, 2 * length), memory, "SQLite diverged");
+    assert.deepEqual(lines.slice(2 * length), memory, "DO diverged");
+    const trace = memory.join("\n") + "\n";
+    const events = memory.map((line) => JSON.parse(line));
     assert.equal(events.length, steps.length + 1);
     assert.deepEqual(events.slice(1).map((e) => e.args), steps);
     if (replay) {
