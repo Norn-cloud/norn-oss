@@ -205,10 +205,10 @@ proptest::proptest! {
             let billing = "import { Norn } from \"@norn/authoring\"\nexport const loadInvoice = Norn.fn<{ readonly invoiceId: string }, { readonly id: string }>({ id: \"billing.load_invoice\", version: \"1.0.0\" })\n";
             let charge = "import { Norn } from \"@norn/authoring\"\nexport const chargeCard = Norn.fn<{ readonly invoiceId: string }, { readonly receiptId: string }>({ id: \"billing.charge_card\", version: \"1.0.0\" })\n";
             let seq = "import { Effect } from \"effect\"; import { Norn } from \"@norn/authoring\"; import { loadInvoice } from \"./billing\"; import { chargeCard } from \"./support/charge\";\nexport default Norn.flow({ id: \"billing.sequence\", version: \"1.0.0\" }, Effect.gen(function* () { const invoice = yield* Norn.perform(\"load\", loadInvoice, { invoiceId: \"inv-1\" }); const receipt = yield* Norn.perform(\"charge\", chargeCard, { invoiceId: invoice.id }); return { invoice: invoice.id, receipt: receipt.receiptId }; }))\n";
+            let billing = &format!("{billing}{}", " ".repeat(generated));
             scratch.write("billing.ts", billing)?;
             scratch.write("support/charge.ts", charge)?;
             scratch.write("sequence.ts", seq)?;
-            let billing = &format!("{billing}{}", " ".repeat(generated));
             let expected = u64::try_from(billing.len().saturating_add(charge.len()).saturating_add(seq.len()))?;
             let mut budget = InvocationBudget::with_limits(4, 3, 65_536, expected, 65_536);
             let compiled = compile_path_to_json(scratch.path(), "local", "dev", false, Some(&ts_root), None, &mut budget)

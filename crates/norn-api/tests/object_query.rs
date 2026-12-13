@@ -348,7 +348,7 @@ fn grid_filters_values_sort_and_cursors_follow_disclosure() {
         let plain = params(Some("2"), None, None);
         let plain_next = query(&host, "full", &plain).unwrap().next.clone().unwrap();
         let cell = dir.path().join("cell.sqlite");
-        write_elsewhere(&cell, row("R-09", Some("1"), Some("gold")));
+        write_elsewhere(&cell, self::row("R-09", Some("1"), Some("gold")));
         for (base, after) in [(&sorted, &next), (&plain, &plain_next)] {
             let moved = query(&host, "full", &with(base, after)).unwrap_err();
             assert_eq!((moved.status, moved.code.as_str(), moved.retryable), (409, "object.snapshot_moved", true));

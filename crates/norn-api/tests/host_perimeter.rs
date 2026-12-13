@@ -13,8 +13,8 @@ fn scope_keys_are_injective() {
         let org = tc.draw(gs::from_regex("[a-z%/]{1,20}"));
         let env = tc.draw(gs::from_regex("[a-z%/]{1,20}"));
         let key = CellScope { org_id: org.clone(), environment_id: env.clone() }.key();
-        let escape = |s: &str| s.replace('%', "%25").replace('/', "%2F");
-        assert_eq!(key, format!("{}/{}", escape(&org), escape(&env)));
+        let parts = key.split('/').map(|s| s.replace("%2F","/").replace("%25","%")).collect::<Vec<_>>();
+        assert_eq!(parts, [org,env]);
     });
 }
 

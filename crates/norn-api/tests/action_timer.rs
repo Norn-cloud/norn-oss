@@ -114,7 +114,8 @@ fn assert_timer_disposition(confirm: bool, early: u64) -> Checked {
     }
     let before = host.verified_head().map_err(refused)?;
     let wake = |ms| run_due(&host, LogicalTime::from_millis(ms)).map_err(refused);
-    assert_eq!(wake(due - early)?.timers, 0);
+    let before_due = due.checked_sub(early).ok_or("time before epoch")?;
+    assert_eq!(wake(before_due)?.timers, 0);
     let at = if confirm {
         due
     } else {

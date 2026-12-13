@@ -846,7 +846,7 @@ mod tests {
         #![proptest_config(proptest::test_runner::Config::with_cases(3))]
         #[test]
         fn milp_rostering_economics_refusal_and_confinement(generated in "[.][.]/[a-z]{4}[.]json") {
-            let Ok(d) = tempfile::tempdir() else { return };
+            let d = tempfile::tempdir()?;
             let run = |p: PathBuf| {
                 let a = OptimizeArgs { problem: Some(p), economics: None, json: true };
                 execute_with_boundary(&a, d.path())

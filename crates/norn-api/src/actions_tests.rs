@@ -446,7 +446,7 @@ fn open_checkpoint_refusals_scrub_fenced_timers_retry_and_sibling_race() {
         let c = rhost.cell().unwrap();
         let v_after = c.owner().read().version(MAIN_WORLD, "test.Order", "order-1").unwrap();
         drop(c);
-        assert!(raced.load(Ordering::Acquire) && v_after == s4.4.version + 1);
+        assert!(raced.load(Ordering::Acquire) && Some(v_after) == s4.4.version.checked_add(1));
         let replayed = op(&rhost, OE, &rb).unwrap();
         assert!(fresh.outcome == ACO::Committed && fresh.version == s4.4.version);
         assert!(replayed.outcome == ACO::Replayed && replayed.version == s4.4.version);

@@ -921,7 +921,7 @@ fn app_packs_above_the_request_bound_install_through_a_stage_within_its_cap() {
         let check = || -> TestResult {
             let (docs, mut versions) = (serde_json::from_str::<Vec<serde_json::Value>>(include_str!("../../../norn-checker/tests/fixtures/v2/stock.json"))?, Vec::new());
             for (pad, refused) in [(generated, ""), (crate::provision::MAX_PROVISION_BYTES, ""), (crate::definition_staging::MAX_STAGE_TOTAL_BYTES, "stage.bundle_too_large")] {
-                let arts = docs.iter().map(|doc| RawValue::from_string(doc.to_string().replacen('{', &format!("{{{}", " ".repeat(pad / docs.len())), 1))).collect::<Result<Vec<_>, _>>()?;
+                let arts = docs.iter().map(|doc| RawValue::from_string(doc.to_string().replacen('{', &format!("{{{}", " ".repeat(pad.checked_div(docs.len()).expect("stock has artifacts"))), 1))).collect::<Result<Vec<_>, _>>()?;
                 match LocalCell::open_in_memory(demo_scope(), DEFAULT_LOCAL_CLOCK_MS, &LocalCellPacks { base_artifacts: &[], app_artifacts: &arts }) { Ok(cell) if refused.is_empty() => versions.push(cell.active_definitions_version().map_err(rerr)?), Err(refusal) if refusal.code == refused => {}, other => return Err(format!("pad {pad}: {:?}", other.map(drop).map_err(rerr)).into()) }
             }
             assert!(matches!(versions.as_slice(), [Some(fast), Some(staged)] if fast == staged && *fast > 1), "{versions:?}"); Ok(())
@@ -1069,7 +1069,11 @@ fn envelopes_of(path: &std::path::Path) -> Result<Vec<norn_ir::ArtifactEnvelope>
     let val = RuntimeValue::from_json_text(&text).map_err(|e| e.to_string())?;
     match &val {
         RuntimeValue::Array(items) => items.iter().map(norn_ir::runtime::decode).collect(),
-        _ => norn_ir::runtime::decode(&val).map(|one| vec![one]),
+        RuntimeValue::Null
+        | RuntimeValue::Bool(_)
+        | RuntimeValue::Number(_)
+        | RuntimeValue::String(_)
+        | RuntimeValue::Object(_) => norn_ir::runtime::decode(&val).map(|one| vec![one]),
     }
 }
 fn json_files(dir: &std::path::Path, suffix: &str, found: &mut Vec<std::path::PathBuf>) {

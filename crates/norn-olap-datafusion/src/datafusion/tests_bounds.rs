@@ -37,12 +37,11 @@ pub(super) fn text_batch(values: &[String]) -> RecordBatch {
     RecordBatch::try_from_iter_with_nullable([("text", text, true)]).expect("text batch")
 }
 
-/// NB1: skewed row group loads in page-sized batches.
-fn a_skewed_row_group_loads_in_batches_its_pages_allow() {
+fn check_skewed_pages(offset: usize) {
     let (_dir, engine) = engine("32MB");
     let mut values: Vec<String> = (0..4_000_u32).map(|i| format!("t{i:08}")).collect();
     let large = (0..4).map(|at| format!("{at}{}", "g".repeat(3 << 20)));
-    values.splice(2_000..2_000, large);
+    values.splice(offset..offset, large);
     let props = WriterProperties::builder()
         .set_dictionary_enabled(false)
         .set_write_batch_size(1)
@@ -54,11 +53,10 @@ fn a_skewed_row_group_loads_in_batches_its_pages_allow() {
     assert_eq!((loaded.rows, loaded.rejected), (4_004, 0));
 }
 
-/// NB1: huge dictionary page refuses before decoding.
-fn a_huge_dictionary_page_refuses_before_it_decodes() {
+fn check_dictionary_bound(copies: usize) {
     let (_dir, engine) = engine("32MB");
     let values: Vec<String> = (0..4_u8)
-        .flat_map(|at| std::iter::repeat_n(format!("{at}{}", "d".repeat(2 << 20)), 8))
+        .flat_map(|at| std::iter::repeat_n(format!("{at}{}", "d".repeat(2 << 20)), copies))
         .collect();
     let props = WriterProperties::builder()
         .set_dictionary_enabled(true)
@@ -102,10 +100,9 @@ fn oracle_the_field_bound_is_the_same_for_csv_and_parquet() {
     }
 }
 
-/// NB6: a typed row without `:row` refuses the trusted pass.
-fn a_typed_row_without_its_number_refuses_the_trusted_pass() {
+fn check_missing_row_number(first: u64) {
     let dir = tempfile::tempdir().expect("dir");
-    let rows = array_ref(UInt64Array::from(vec![Some(1), None]));
+    let rows = array_ref(UInt64Array::from(vec![Some(first), None]));
     let batch = RecordBatch::try_from_iter_with_nullable([(":row", rows, true)]).expect("batch");
     let schema = batch.schema();
     let typed = dir.path().join("typed.parquet");
@@ -121,6 +118,15 @@ fn a_typed_row_without_its_number_refuses_the_trusted_pass() {
 
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+    #[test]
+    fn load_bounds_survive_skew(offset in 1_usize..4000, copies in 8_usize..12, first in 1_u64..1000,
+                                width in 34_usize..49, flush in 210_usize..500) {
+        check_skewed_pages(offset);
+        check_dictionary_bound(copies);
+        check_missing_row_number(first);
+        check_held_slices(width);
+        check_chunk_bound(flush);
+    }
     #[test]
     fn an_unreadable_field_type_refuses_before_any_batch_decodes(generated in proptest::num::i32::ANY) {
         use datafusion::arrow::array::ListArray;
@@ -138,10 +144,8 @@ proptest::proptest! {
             let bytes = parquet(&batch, properties);
             let (path, request) = source(&engine, &bytes, FileFormat::Parquet);
             let refused = engine.load(&request, &path).expect_err("unreadable");
-            assert_eq!(
-                (refused.code.as_str(), refused.detail.as_str()),
-                (ENCODING, "text is of a type this load does not read")
-            );
+            assert_eq!(refused.code, ENCODING);
+            assert_eq!(refused.detail, "text is of a type this load does not read");
         }
     }
     #[test]
@@ -180,22 +184,17 @@ fn held(row: u64, bytes: usize) -> HeldRow {
     }
 }
 
-/// NB3: held slices and flush cap stay within batch bound.
-fn held_rows_and_chunks_stay_within_the_batch_bound() {
-    let rows = [held(1, 40), held(2, 40), held(3, 40), held(4, 99)];
+fn check_held_slices(width: usize) {
+    let rows = [held(1, width), held(2, width), held(3, width), held(4, 99)];
     let slices = |input: &[HeldRow]| held_slices(input, 100);
     assert_eq!(slices(&rows).expect("slices"), [0..2, 2..3, 3..4]);
-    let empty = Vec::<std::ops::Range<usize>>::new();
-    assert_eq!(slices(&[]).expect("none"), empty);
+    assert!(slices(&[]).expect("none").is_empty());
     assert_eq!(slices(&[held(1, 100)]).expect_err("past").code, EXHAUSTED);
-    assert_eq!(
-        (Caps::of(64 << 30).flush, Caps::of(1 << 20).flush),
-        (MAX_BATCH_BYTES, 128 << 10)
-    );
+    assert_eq!(Caps::of(64 << 30).flush, MAX_BATCH_BYTES);
+    assert_eq!(Caps::of(1 << 20).flush, 128 << 10);
 }
 
-/// NB3: chunks flush before passing the flush bound.
-fn a_chunk_is_handed_on_before_it_passes_its_flush_bound() {
+fn check_chunk_bound(flush: usize) {
     let (_dir, engine) = engine("32MB");
     let mut csv = b"text\n".to_vec();
     for at in 0..64_u32 {
@@ -203,13 +202,13 @@ fn a_chunk_is_handed_on_before_it_passes_its_flush_bound() {
     }
     let (path, request) = source(&engine, &csv, FileFormat::Csv);
     let caps = Caps {
-        flush: 250,
+        flush,
         ..Caps::of(1 << 20)
     };
     let mut rows = 0_usize;
     read_source(&request, &path, caps, &mut |chunk| {
         let texts = chunk.iter().flat_map(|r| r.texts.iter().flatten());
-        assert!(texts.map(String::len).sum::<usize>() <= 250);
+        assert!(texts.map(String::len).sum::<usize>() <= flush);
         rows = rows.saturating_add(chunk.len());
         Ok(())
     })
@@ -227,11 +226,6 @@ fn oracle_parquet_scan_matches_arrow_ordering() {
     use datafusion::common::ScalarValue;
     use datafusion::logical_expr::lit;
     let (_dir, engine) = engine("32MB");
-    a_skewed_row_group_loads_in_batches_its_pages_allow();
-    a_huge_dictionary_page_refuses_before_it_decodes();
-    a_typed_row_without_its_number_refuses_the_trusted_pass();
-    held_rows_and_chunks_stay_within_the_batch_bound();
-    a_chunk_is_handed_on_before_it_passes_its_flush_bound();
     let big = Some(9_007_199_254_740_993_i128);
     let adjacent = Some(9_007_199_254_740_992_i128);
     let values = [big, None, Some(-1), big, adjacent];

@@ -92,7 +92,7 @@ fn link_only_commit_checks_the_pending_peer_and_coverage() {
             action["linkWrites"] = json!([{"alias":"bin","link":"peer","targetBinding":"peer"}]);
             payload["extensions"][ext]["quantityEffects"] = json!([]);
             let action: ActionRoot = serde_json::from_value(payload.clone())?;
-            for (coverage, expected) in [(json!({"completeFor":{"asOf":now-5,"maxLagMs":5}}), Some("ok")), (json!({"completeFor":{"asOf":now-6,"maxLagMs":5}}), None), (json!({"coverage":"partial"}), None)] {
+            for (coverage, expected) in [(json!({"completeFor":{"asOf":now.saturating_sub(5),"maxLagMs":5}}), Some("ok")), (json!({"completeFor":{"asOf":now.saturating_sub(6),"maxLagMs":5}}), None), (json!({"coverage":"partial"}), None)] {
                 let mut docs = docs.clone();
                 let mut connector: Value = serde_json::from_str(include_str!("../../../fixtures/ir/retail-inventory.connector.json"))?;
                 let mapping = &mut connector["payload"]["mappings"][0];
@@ -241,7 +241,7 @@ fn v2_naming_series_allocates_monotonically_and_rolls_back_on_refusal() {
                         assert_eq!(stored.get("number"), Some(&serde_json::from_value(json!(id))?));
                     }
                     (Err(code), Err(refusal)) => {
-                        let actual = match &refusal { norn_kernel::ActionRefusal::V2Domain { refusal, .. } => refusal.code.as_str(), other => other.code() };
+                        let actual = if let norn_kernel::ActionRefusal::V2Domain { refusal, .. } = &refusal { refusal.code.as_str() } else { refusal.code() };
                         assert_eq!(actual, code, "{key}: {refusal:?}");
                     }
                     (want, got) => return Err(format!("{key}: expected {want:?}, got {got:?}").into()),

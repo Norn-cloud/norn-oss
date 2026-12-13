@@ -751,6 +751,7 @@ mod tests {
     }
 
     fn assert_dispatch_reveal_conjunction(
+        public_id: &str,
         host: &DevHost<NativeEngine>,
         path: &Path,
         model: &Model,
@@ -760,10 +761,10 @@ mod tests {
             &scope_query(ORG),
             Some("no_grant"),
             DISPATCH,
-            "DISP-OK-no_grant",
+            public_id,
             &CompartmentedAccess,
         )
-        .expect("read DISP-OK-no_grant");
+        .expect("read the no-grant dispatch");
         assert_eq!(
             ok_doc.values.as_ref().and_then(|v| v.get("summary")),
             Some(&V::from("public status confirmed"))
@@ -901,7 +902,7 @@ mod tests {
                     .expect("joint-tainted non-link create commits");
             }
             let host = open_pack_host(&path, &model, policy);
-            assert_dispatch_reveal_conjunction(&host, &path, &model);
+            assert_dispatch_reveal_conjunction(&format!("{generated}-no_grant"), &host, &path, &model);
         });
     }
 }

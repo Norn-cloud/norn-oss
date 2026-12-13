@@ -91,9 +91,11 @@ fn history(engine: &Engine, count: u64) -> Vec<PathBuf> {
 /// Streaming merge matches whole-history resolution within its memory bound.
 #[test]
 fn oracle_streaming_merge_matches_whole_history() {
-    a_merge_past_its_bound_or_out_of_order_refuses();
-    compaction_keeps_up_under_a_memory_limit_below_the_history();
-    a_reset_sweeps_unnamed_objects_and_a_refused_sync_leaves_none();
+    proptest::proptest!(proptest::test_runner::Config::with_cases(3), |(width in 8192_usize..9216, last in 30_u64..34, gap in 4_u64..100)| {
+        check_merge_refusals(width);
+        check_compaction(last);
+        check_sync_rollback(gap);
+    });
     let (dir, engine) = engine("64MB");
     let table = table();
     let paths = history(&engine, 12);
@@ -119,7 +121,7 @@ fn oracle_streaming_merge_matches_whole_history() {
 
 /// An identity whose history alone passes the merge's bound refuses the
 /// merge; a segment out of identity order refuses it too.
-fn a_merge_past_its_bound_or_out_of_order_refuses() {
+fn check_merge_refusals(width: usize) {
     let (dir, engine) = engine("64MB");
     let table = table();
     let paths = engine
@@ -129,7 +131,7 @@ fn a_merge_past_its_bound_or_out_of_order_refuses() {
                     let rows = (0..8_u64)
                         .map(|at| {
                             let v = seq.wrapping_mul(8).wrapping_add(at);
-                            row("one", v, v, at, Some("w".repeat(8 << 10)))
+                            row("one", v, v, at, Some("w".repeat(width)))
                         })
                         .collect();
                     mirror::write_segment(tenant, &table, seq, rows, &format!("big-{seq}.parquet"))
@@ -201,10 +203,10 @@ fn objects(root: &Path) -> Vec<PathBuf> {
 }
 
 /// Every sync compacts under a small memory limit and removes replaced segments.
-fn compaction_keeps_up_under_a_memory_limit_below_the_history() {
+fn check_compaction(last: u64) {
     let (dir, engine) = engine("4MB");
     engine.frontier(&frontier("m")).expect("frontier");
-    for t in 1..=30_u64 {
+    for t in 1..=last {
         engine
             .sync(&batch(t.saturating_sub(1), t, 100, 2 << 10, "m"))
             .expect("sync");
@@ -212,20 +214,20 @@ fn compaction_keeps_up_under_a_memory_limit_below_the_history() {
     let (segments, current) = engine
         .with(&tenant(), |tenant| {
             let segs = tenant.catalog.segments("t.Mirror", WORLD)?;
-            let cur = mirror::versions(&engine, tenant, &table(), &segs, Need::Current(30))?;
+            let cur = mirror::versions(&engine, tenant, &table(), &segs, Need::Current(last))?;
             Ok((segs, cur))
         })
         .expect("mirror");
     let count = segments.len();
     assert!(count <= COMPACT_AFTER.saturating_add(1), "{count}");
-    assert!(current.len() == 100 && current.iter().all(|version| version.v == 30));
+    assert!(current.len() == 100 && current.iter().all(|version| version.v == last));
     let mut named: Vec<PathBuf> = segments.iter().map(|s| s.path.clone()).collect();
     named.sort();
     assert_eq!(objects(dir.path()), named, "replaced segments are removed");
 }
 
 /// Refused sync installs nothing; reset sweeps unnamed objects and keeps named ones.
-fn a_reset_sweeps_unnamed_objects_and_a_refused_sync_leaves_none() {
+fn check_sync_rollback(gap: u64) {
     let (dir, engine) = engine("64MB");
     engine.frontier(&frontier("m1")).expect("frontier");
     for t in 1..=3_u64 {
@@ -234,7 +236,9 @@ fn a_reset_sweeps_unnamed_objects_and_a_refused_sync_leaves_none() {
             .expect("sync");
     }
     let before = objects(dir.path());
-    assert!(before.len() == 3 && engine.sync(&batch(7, 8, 5, 16, "m1")).is_err());
+    let skipped = batch(gap, gap.saturating_add(1), 5, 16, "m1");
+    assert_eq!(before.len(), 3);
+    assert!(engine.sync(&skipped).is_err());
     assert_eq!(objects(dir.path()), before);
     let obj_dir = before.first().and_then(|p| p.parent()).expect("dir");
     let orphan = obj_dir.join(format!("{}.parquet", "0".repeat(64)));
