@@ -8,12 +8,10 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { checker } from "./checker.ts"
 import { Arbitrary, Effect, checkOracle, literals, matching } from "./property.ts"
-
 const settings = environment("CI", "NORN_BIN", "NORN_CHECKER_WASM_PKG")
 const { NORN_BIN: native, NORN_CHECKER_WASM_PKG: pkg } = settings
 if (settings.CI && (!native || !pkg || !checker)) assert.fail("Client comparison requires the built CLI and WASM checker")
 const ready = Boolean(native && pkg && checker)
-
 type Pins = Record<string, string>
 type Window = { readonly coverage: ReadonlyArray<{ readonly assertionId: string }>; gapFree: boolean; throughCommit: number }
 type Batch = { pins: Pins; observations: Array<{ readonly keys: Record<string, string> }>; window?: Window }
@@ -31,7 +29,6 @@ const JOURNEYS = ["commerce", "commerce-windowed", "operations", "publication"] 
 const MUTATIONS = ["none", "replay", "drift", "foreign", "wider"] as const
 const VERDICT = { none: "unknown", replay: "match", drift: "mismatch", foreign: "mismatch", wider: "mismatch" } as const
 const PINS = ["profileRevision", "bindingRevision", "definitionRevision", "scopeRef", "runRef", "windowRef", "origin"] as const
-
 const fixture = <T = Probe>(journey: string, suffix: string): T =>
   JSON.parse(readFileSync(join(import.meta.dir, "../../../fixtures/completeness", journey.replace("-windowed", "") + suffix + ".json"), "utf8"))
 const load = (journey: string) => {
@@ -40,21 +37,18 @@ const load = (journey: string) => {
   if (hasWindows) for (const window of fixture<ReadonlyArray<Window>>(journey, ".windows")) probe.evidence.push({ pins: probe.pins, observations: [], window })
   return { probe, policy, hasWindows }
 }
-
 const cases = Arbitrary.all({
   journey: literals(JOURNEYS),
   kind: literals(["empty", "evidence", "paired", "denied", "partial", "duplicate"]),
   plan: Arbitrary.array(literals(MUTATIONS), { minLength: 4, maxLength: 4 }),
   pin: Arbitrary.all({ key: literals([...PINS, ""]), value: matching(/^[a-z0-9-]{1,10}$/) }),
 })
-
 const wasm = () => (import.meta.require(join(pkg!, "norn_checker_wasm.js")) as { compareClients: (input: string) => string }).compareClients
 const settle = (run: () => Report): Report => {
   const result = Result.try(run)
   if (Result.isSuccess(result)) return result.success.code === "cli.error" ? { duplicate: /duplicate JSON key/.test(result.success.message ?? "") } : result.success
   return { duplicate: /duplicate JSON key/.test(String(result.failure)) }
 }
-
 const scenario = (input: { journey: string; kind: string; plan: ReadonlyArray<typeof MUTATIONS[number]>; pin: { key: string; value: string } }) => {
   const { probe, policy, hasWindows } = load(input.journey)
   const empty = JSON.stringify({ probe, policy, exercises: [] })
@@ -106,7 +100,6 @@ const scenario = (input: { journey: string; kind: string; plan: ReadonlyArray<ty
     plan[index] === "none" ? [] : [[surface, mutate(plan[index]!)]]))
   return { text: exercise(outcomes), verdicts: plan.map(mutation => VERDICT[mutation]), golden: null }
 }
-
 test.skipIf(!ready)("the native CLI completeness comparison matches the WASM checker on generated exercises", () => Effect.runPromise(checkOracle(
   "CLI and WASM client comparisons agree and report the planned verdicts",
   Arbitrary.map(cases, input => ({ input, built: scenario(input) })),

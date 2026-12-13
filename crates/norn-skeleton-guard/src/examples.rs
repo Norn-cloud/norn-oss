@@ -21,6 +21,19 @@ fn record(names: &mut Names, name: String) {
     *count = count.saturating_add(1);
 }
 
+pub(crate) fn oracle_call(path: &syn::Path) -> bool {
+    path.segments.last().is_some_and(|s| {
+        matches!(
+            s.ident.to_string().as_str(),
+            "assert_laws"
+                | "assert_oracle"
+                | "check_oracle"
+                | "assert_differential"
+                | "check_differential"
+        )
+    })
+}
+
 #[derive(Default)]
 struct Pillar(bool);
 
@@ -29,30 +42,26 @@ impl Visit<'_> for Pillar {
 
     fn visit_expr_call(&mut self, call: &syn::ExprCall) {
         if let syn::Expr::Path(p) = &*call.func {
-            self.0 |= p.path.segments.iter().any(|s| {
-                matches!(
-                    s.ident.to_string().as_str(),
-                    "hegel"
-                        | "Hegel"
-                        | "assert_hegel"
-                        | "proptest"
-                        | "proptest_state_machine"
-                        | "check_property"
-                        | "run_property"
-                        | "check_cell_host"
-                        | "run_cell_host"
-                        | "assert_laws"
-                        | "verus"
-                        | "spock"
-                        | "datafox"
-                        | "assert_oracle"
-                        | "check_oracle"
-                        | "assert_differential"
-                        | "check_differential"
-                        | "check_guard"
-                        | "assert_lint"
-                )
-            });
+            self.0 |= oracle_call(&p.path)
+                || p.path.segments.iter().any(|s| {
+                    matches!(
+                        s.ident.to_string().as_str(),
+                        "hegel"
+                            | "Hegel"
+                            | "assert_hegel"
+                            | "proptest"
+                            | "proptest_state_machine"
+                            | "check_property"
+                            | "run_property"
+                            | "check_cell_host"
+                            | "run_cell_host"
+                            | "verus"
+                            | "spock"
+                            | "datafox"
+                            | "check_guard"
+                            | "assert_lint"
+                    )
+                });
             self.0 |= p.path.segments.iter().any(|s| s.ident == "norn_testkit")
                 && p.path
                     .segments

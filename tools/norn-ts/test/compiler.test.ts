@@ -17,10 +17,8 @@ import { compilePack, admissionInput } from "../src/pack.ts"
 import { TOOL_ROOT } from "../src/profile.ts"
 import { checker } from "./checker.ts"
 import { Arbitrary, Effect, Schema, between, checkContract, checkOracle, checkProperty, literals, matching, shuffled } from "./property.ts"
-
 const root = join(TOOL_ROOT, "../..")
 const scope = { orgId: "org_demo", environmentId: "dev" }
-
 function parity(artifacts: readonly unknown[], context: unknown, admitted: boolean) {
   return Effect.runSync(Effect.acquireUseRelease(
     Effect.sync(() => mkdtempSync(join(tmpdir(), "norn-check-"))),
@@ -47,7 +45,6 @@ function parity(artifacts: readonly unknown[], context: unknown, admitted: boole
     dir => Effect.sync(() => rmSync(dir, { recursive: true, force: true })),
   ))
 }
-
 const twins: Record<string, FlowDef> = {
   "sequence": sequence,
   "route": route,
@@ -56,7 +53,6 @@ const twins: Record<string, FlowDef> = {
   "terminal-fact": terminalFact,
   "route-message": routeMessage,
 }
-
 test("builder twins, typed sources and committed IR agree and admit identically in native and WASM", () => Effect.runPromise(checkOracle(
   "each flow fixture lowers to its committed IR from both surfaces",
   Object.keys(twins),
@@ -81,10 +77,8 @@ test("builder twins, typed sources and committed IR agree and admit identically 
     }),
   },
 )), 60_000)
-
 const REJECT = join(TOOL_ROOT, "corpus/reject")
 const rejected = readdirSync(REJECT).filter(f => f.endsWith(".ts")).sort()
-
 test("rejection diagnostics are independent of batch order", () => Effect.runPromise(checkOracle(
   "each refused construct retains its exact diagnostic and source span in any batch order",
   shuffled(rejected),
@@ -98,7 +92,6 @@ test("rejection diagnostics are independent of batch order", () => Effect.runPro
   },
   { runs: 3, maxShrinks: 0 },
 )), 120_000)
-
 test("host imports cannot escape the compiler profile", () => Effect.runPromise(checkContract(
   "a relative import that climbs out of an allowed package is refused",
   Arbitrary.all({ prefix: literals(["", "effect/", "@norn/authoring/", "@norn/units/"]), depth: between(1, 8), name: matching(/^[a-z][a-z0-9-]{0,10}$/), ext: literals([".ts", ".js", ""]) }),
@@ -106,7 +99,6 @@ test("host imports cannot escape the compiler profile", () => Effect.runPromise(
   (input, result) => Effect.sync(() => assert(!result.ok, JSON.stringify(input))),
   { runs: 20, maxShrinks: 4 },
 )), 60_000)
-
 const CONTRACTS = [["governed-create", "cell"], ["delivery-race", "cell"], ["custody-transfer", "cell"], ["action-writer", "kernel"], ["refusal-access", "api"]] as const
 const contractPack = (name: string, crate: string) => {
   const fixture = join(TOOL_ROOT, "fixtures", crate === "api" ? "host" : "decisions", name + ".source.ts")
@@ -114,7 +106,6 @@ const contractPack = (name: string, crate: string) => {
   if (!pack.ok) assert.fail(JSON.stringify(pack.failures))
   return pack.artifacts
 }
-
 test("typed definitions agree with the Rust crate contracts", () => Effect.runPromise(checkOracle(
   "each typed fixture compiles to the artifacts its Rust crate tests consume",
   CONTRACTS,
@@ -123,7 +114,6 @@ test("typed definitions agree with the Rust crate contracts", () => Effect.runPr
     subject: ([name, crate]) => Effect.sync(() => contractPack(name, crate)),
   },
 )), 60_000)
-
 test("governed creates admit only with derived writes and independent approval", () => Effect.runPromise(checkProperty(
   "removing derive or independence is refused with its own diagnostic in native and WASM",
   [[true, true], [true, false], [false, true], [false, false]] as const,
@@ -138,7 +128,6 @@ test("governed creates admit only with derived writes and independent approval",
     if (!independent) assert(codes.includes("artifact_set.action.independent_actor"))
   }),
 )), 60_000)
-
 test("fold compiler output matches the Rust fold evaluator input", () => Effect.runPromise(checkOracle(
   "each fold fixture compiles to the decision golden the Rust evaluator reads",
   [["decisions/ordered-fold", "typed-ordered-fold"], ["jewelry/cp3-folds", "jewelry-folds"]] as const,
@@ -154,13 +143,11 @@ test("fold compiler output matches the Rust fold evaluator input", () => Effect.
     }),
   },
 )), 60_000)
-
 const FOLD = readFileSync(join(TOOL_ROOT, "fixtures/decisions/ordered-fold.source.ts"), "utf8")
 const WIDENED = {
   items: FOLD.replace("items: Schema.Array(Item)", "items: Schema.Array(Schema.Struct({ id: Schema.String, amount: Schema.Finite, source: Schema.String }))"),
   initial: FOLD.replace("initial: State", "initial: Schema.Struct({ total: Schema.Finite, count: Schema.Int, ids: Schema.Array(Schema.String), segments: Schema.Array(Schema.Array(Schema.Finite)), source: Schema.String })"),
 }
-
 test("a wider schema cannot bypass closed fold operands through aliases", () => Effect.runPromise(checkContract(
   "only the closed fold program compiles, with or without operand aliases",
   Arbitrary.all({ operand: literals(["items", "initial", "closed"]), alias: Arbitrary.schema(Schema.Boolean), rows: matching(/^[a-z][a-zA-Z]{0,8}$/) }),

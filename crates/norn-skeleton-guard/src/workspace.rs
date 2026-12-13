@@ -4,7 +4,8 @@ mod dispatch;
 use dispatch::{check_dependencies, check_soundness_guard, check_zen_guard};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+mod base;
+use base::base_test_loc;
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -340,6 +341,7 @@ impl Workspace<'_> {
                 | "inner-level-lowered"
                 | "cli-contract"
                 | "documentation-path"
+                | "documentation-profile"
                 | "markdown-file-type"
                 | "markdown-unlisted"
                 | "markdown-ceiling"
@@ -880,30 +882,6 @@ impl WorkspaceMetadata {
             members,
             defaults,
         })
-    }
-}
-
-#[expect(
-    clippy::disallowed_methods,
-    reason = "reads the trusted base revision's test LOC baseline"
-)]
-fn base_test_loc(root: &Path, base: Option<&str>) -> Result<Option<String>, String> {
-    let Some(base) = base else {
-        return Ok(None);
-    };
-    let output = Command::new("git")
-        .current_dir(root)
-        .args(["show", &format!("{base}:{TEST_LOC_BASELINE}")])
-        .output()
-        .map_err(|err| format!("read {base}:{TEST_LOC_BASELINE}: {err}"))?;
-    if output.status.success() {
-        String::from_utf8(output.stdout)
-            .map(Some)
-            .map_err(|err| err.to_string())
-    } else {
-        Ok(Some(
-            serde_json::json!({ "rust": {}, "ts": {} }).to_string(),
-        ))
     }
 }
 

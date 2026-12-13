@@ -225,14 +225,11 @@ fn record_literal(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
-    use norn_ir::PropertyId;
-    use norn_ir::v2::core::{Block, CoreProgram, Let, Literal, Op, ReadPath};
-    use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
-    use norn_ir::v2::ty::CoreType;
-
     use super::{FieldValue, command_records, object_literals};
+    use crate::fixtures::{bind, id, program, read};
+    use norn_ir::v2::core::{Literal, Op};
+    use norn_ir::v2::ty::CoreType;
+    use std::collections::BTreeMap;
 
     #[test]
     fn extracts_record_literals_and_fixed_command_shapes() {
@@ -247,62 +244,28 @@ mod tests {
             elem: Box::new(rec_ty.clone()),
             max_len: 4,
         };
-        let program = CoreProgram {
-            params: IdxVec::new(),
-            tables: IdxVec::new(),
-            body: Block {
-                lets: vec![
-                    Let {
-                        id: ValueId::from_raw(0),
-                        ty: text_ty.clone(),
-                        op: Op::Const {
-                            value: Literal::Text("perform".to_owned()),
-                        },
-                    },
-                    Let {
-                        id: ValueId::from_raw(1),
-                        ty: text_ty,
-                        op: Op::Read {
-                            path: ReadPath {
-                                alias: "input".to_owned(),
-                                hops: Vec::new(),
-                                property: PropertyId("name".to_owned()),
-                            },
-                        },
-                    },
-                    Let {
-                        id: ValueId::from_raw(2),
-                        ty: rec_ty,
-                        op: Op::Record {
-                            fields: BTreeMap::from([
-                                ("kind".to_owned(), ValueId::from_raw(0)),
-                                ("function".to_owned(), ValueId::from_raw(1)),
-                            ]),
-                        },
-                    },
-                    Let {
-                        id: ValueId::from_raw(3),
-                        ty: list_ty,
-                        op: Op::List {
-                            items: vec![ValueId::from_raw(2)],
-                        },
-                    },
-                ],
-                result: ValueId::from_raw(3),
-            },
-        };
+        let value = Literal::Text("perform".into());
+        let kind = bind(0, text_ty.clone(), Op::Const { value });
+        let function = bind(1, text_ty, read("input", None, "name"));
+        let fields = BTreeMap::from([("kind".into(), id(0)), ("function".into(), id(1))]);
+        let record = bind(2, rec_ty, Op::Record { fields });
+        let list = bind(3, list_ty, Op::List { items: vec![id(2)] });
+        let program = program(vec![kind, function, record, list], 3);
 
         let found = object_literals(&program);
         assert_eq!(found.len(), 1);
-        for (field, expected) in [
-            ("kind", FieldValue::String("perform".to_owned())),
-            ("function", FieldValue::Other),
-        ] {
-            assert_eq!(
-                found.first().and_then(|rec| rec.fields.get(field)),
-                Some(&expected)
-            );
-        }
+        crate::check_property(
+            [
+                ("kind", FieldValue::String("perform".to_owned())),
+                ("function", FieldValue::Other),
+            ],
+            |(field, expected)| {
+                assert_eq!(
+                    found.first().and_then(|rec| rec.fields.get(field)),
+                    Some(&expected)
+                );
+            },
+        );
         assert_eq!(command_records(&program), Some(found));
     }
 }

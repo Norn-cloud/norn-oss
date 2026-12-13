@@ -230,9 +230,10 @@ fn seed(mem: &mut MemHost, sql: &mut SqlHost, keys: &[&FactKey]) {
     }
 }
 
-fn assert_exclusive(rep: &DporReport<Trace>, loser: Tag, check: impl Fn(usize, &Trace)) {
+fn assert_laws(rep: &DporReport<Trace>, loser: Tag, check: impl Fn(usize, &Trace)) {
     assert!(!rep.truncated);
     assert_eq!(rep.traces_explored, 2);
+    assert_eq!(rep.outcomes.len(), 2);
     assert!(rep.races_detected >= 1);
     for t in &rep.outcomes {
         match (t.tag(0, 0), t.tag(1, 0)) {
@@ -247,12 +248,8 @@ fn assert_exclusive(rep: &DporReport<Trace>, loser: Tag, check: impl Fn(usize, &
 fn dpor_link_cardinality_to_one_and_from_one_interleavings() {
     let s = Suite::new();
     let (na, nb) = (fk(ITEM, "node-a"), fk(ITEM, "node-b"));
-    let (t1, t2, t3, sx) = (
-        fk(ITEM, "t1"),
-        fk(ITEM, "t2"),
-        fk(ITEM, "t3"),
-        fk(SLOT, "sx"),
-    );
+    let [t1, t2, t3] = ["t1", "t2", "t3"].map(|id| fk(ITEM, id));
+    let sx = fk(SLOT, "sx");
     let init = |m: &mut MemHost, q: &mut SqlHost| seed(m, q, &[&na, &nb, &t1, &t2, &t3, &sx]);
 
     let catalog = TypeCatalog::new(&s.0);
@@ -270,7 +267,7 @@ fn dpor_link_cardinality_to_one_and_from_one_interleavings() {
         &[(na.clone(), PARENT), (nb.clone(), PARENT)],
     );
     assert_eq!(rep.total_naive_interleavings, 6);
-    assert_exclusive(&rep, Tag::LinkCardinality, |w, t| {
+    assert_laws(&rep, Tag::LinkCardinality, |w, t| {
         assert_eq!(t.tag(2, 0), Tag::Ok);
         assert_eq!(t.snap.links[1].2, vec![t3.clone()]);
         assert_eq!(
@@ -285,7 +282,7 @@ fn dpor_link_cardinality_to_one_and_from_one_interleavings() {
     ];
     let q_from = [(na.clone(), SLOT_LINK), (nb.clone(), SLOT_LINK)];
     let rep = s.explore(DporExplorer::default(), init, &from_one, &[], &q_from);
-    assert_exclusive(&rep, Tag::LinkCardinality, |w, t| {
+    assert_laws(&rep, Tag::LinkCardinality, |w, t| {
         let (la, lb) = (&t.snap.links[0].2, &t.snap.links[1].2);
         assert_eq!(la.len() + lb.len(), 1, "from: one violated");
         let (win, lose) = if w == 0 { (la, lb) } else { (lb, la) };
@@ -330,7 +327,7 @@ fn dpor_opposite_acyclic_edges_have_both_winners() {
         );
         let orders: Vec<_> = rep.outcomes.iter().map(|t| t.sched.clone()).collect();
         assert_eq!(orders, oracle_schedules(2, 1));
-        assert_exclusive(&rep, Tag::Cycle, |winner, t| {
+        assert_laws(&rep, Tag::Cycle, |winner, t| {
             assert_eq!(t.tag(t.sched[0].0, 0), Tag::Ok);
             assert_eq!(
                 t.snap.links[winner].2,

@@ -29,6 +29,53 @@
 #![forbid(unsafe_code)]
 
 #[cfg(test)]
+mod fixtures {
+    use norn_ir::v2::{
+        core::{Block, CoreProgram, Let, Op, ReadPath},
+        idx::{Idx, IdxVec, ValueId},
+        ty::CoreType,
+    };
+    use norn_ir::{LinkId, PropertyId};
+    pub(super) fn id(n: u32) -> ValueId {
+        ValueId::from_raw(n)
+    }
+    pub(super) fn bind(n: u32, ty: CoreType, op: Op) -> Let {
+        Let { id: id(n), ty, op }
+    }
+    pub(super) fn read(alias: &str, link: Option<&str>, field: &str) -> Op {
+        let hops = link.into_iter().map(|name| LinkId(name.into())).collect();
+        let path = ReadPath {
+            alias: alias.into(),
+            hops,
+            property: PropertyId(field.into()),
+        };
+        Op::Read { path }
+    }
+    pub(super) fn program(lets: Vec<Let>, result: u32) -> CoreProgram {
+        let body = Block {
+            lets,
+            result: id(result),
+        };
+        CoreProgram {
+            params: IdxVec::new(),
+            tables: IdxVec::new(),
+            body,
+        }
+    }
+}
+
+macro_rules! assert_shared_limit {
+    ($zen:ident, $core:ident, $expected:literal) => {
+        const _: () = assert!(
+            zen_expression::functions::$zen == $expected && norn_ir::v2::core::$core == $expected
+        );
+    };
+}
+assert_shared_limit!(MAX_TOKEN_COUNT, MAX_TOKEN_COUNT, 256);
+assert_shared_limit!(MAX_TOKEN_BYTES, MAX_TOKEN_BYTES, 256);
+assert_shared_limit!(MAX_TAKE_SCALARS, MAX_TAKE_SCALARS, 16_384);
+
+#[cfg(test)]
 #[allow(
     dead_code,
     reason = "Compile build-script unit tests in the library test harness"

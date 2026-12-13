@@ -1,4 +1,4 @@
-#![allow(clippy::expect_used, missing_docs, reason = "integration-test crate")]
+#![allow(clippy::expect_used, reason = "fixtures")]
 #![deny(
     clippy::match_wildcard_for_single_variants,
     clippy::format_collect,

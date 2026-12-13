@@ -743,11 +743,11 @@ fn record_entry_and_refuse_expiry(
 
 #[hegel::test(cases(5))]
 fn settlement_binds_the_payment_and_quantity_ledger_across_reopen(tc: TestCase) {
-    settlement_binds_the_payment_and_quantity_ledger_across_reopen_case(&tc);
+    assert_settlement_case(&tc);
 }
 
 #[allow(clippy::expect_used, clippy::indexing_slicing, reason = "test helper")]
-fn settlement_binds_the_payment_and_quantity_ledger_across_reopen_case(tc: &TestCase) {
+fn assert_settlement_case(tc: &TestCase) {
     let payment_id = draw(tc, "PMT-[0-9]{4,8}");
     let pack = Pack::load();
     let dir = tempfile::tempdir().expect("directory");

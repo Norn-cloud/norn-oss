@@ -1,4 +1,3 @@
-#![expect(clippy::struct_field_names, reason = "matches wire schema field names")]
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::LazyLock;
@@ -24,12 +23,12 @@ struct Obligations {
     pack_id: String,
     pack_version: String,
     status_vocabulary: Vec<String>,
-    obligations: Vec<Obligation>,
+    obligations: Vec<Claim>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Obligation {
+struct Claim {
     obligation_id: String,
     status: String,
     implemented_by: Vec<String>,
@@ -39,7 +38,7 @@ struct Obligation {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct Mapping {
+pub(super) struct Correspondence {
     mapping_id: String,
     term_id: Option<String>,
     source_id: Option<String>,
@@ -137,7 +136,7 @@ pub(super) fn provenance(bundle: &Loaded<'_>, out: &mut Ontology) {
     out.require(!mappings.is_empty(), || {
         format!("{rel}: mappings must be non-empty")
     });
-    let mut records: BTreeMap<&str, &Mapping> = BTreeMap::new();
+    let mut records: BTreeMap<&str, &Correspondence> = BTreeMap::new();
     let mut active = BTreeSet::new();
     for mapping in mappings {
         let id = mapping.mapping_id.trim();

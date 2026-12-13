@@ -836,9 +836,9 @@ mod tests {
                 .resolve(&input, &Value::Null),
             Some(&Value::from(42))
         );
-        for bad in ["", ".a", "a..b", "take(s, 1)", "a + b"] {
+        crate::check_property(["", ".a", "a..b", "take(s, 1)", "a + b"], |bad| {
             assert!(FieldPath::parse("r", "p", bad).is_err());
-        }
+        });
         let mut root = Value::Object(BTreeMap::new());
         dot_insert(&mut root, "a.b", Value::from(1));
         dot_insert(&mut root, "$nodes.n", Value::from(true));

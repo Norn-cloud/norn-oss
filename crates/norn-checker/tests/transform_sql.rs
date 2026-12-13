@@ -1,11 +1,6 @@
-#![allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    clippy::needless_pass_by_value,
-    clippy::unwrap_in_result,
-    missing_docs,
-    reason = "integration-test crate"
-)]
+#![allow(clippy::expect_used, clippy::indexing_slicing, reason = "fixtures")]
+#![allow(clippy::needless_pass_by_value, reason = "fixtures")]
+#![allow(clippy::unwrap_in_result, reason = "fixtures")]
 use super::transform::{num, row, s};
 use crate::ir_fixture as ir;
 use norn_checker::transform::admit;

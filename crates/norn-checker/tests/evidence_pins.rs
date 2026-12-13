@@ -1,9 +1,4 @@
-#![allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    missing_docs,
-    reason = "evidence identity scenarios"
-)]
+#![allow(clippy::expect_used, clippy::indexing_slicing, reason = "fixtures")]
 use norn_checker::obligations::evidence::{
     EvidenceError, EvidenceIdentity, EvidencePins, EvidenceTool,
 };

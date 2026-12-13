@@ -4,7 +4,6 @@ import { compileModule } from "../src/native-compiler.ts"
 import { checkPack } from "../src/pack.ts"
 import { checker } from "./checker.ts"
 import { Arbitrary, Effect, Schema, checkContract, checkOracle, literals, matching } from "./property.ts"
-
 const scope = { orgId: "o", environmentId: "e" }
 const header = `import { Norn } from "@norn/authoring"; import { Schema } from "effect";`
 const build = (input: string) => compileModule(header + input, scope)
@@ -61,7 +60,6 @@ const Policy = domain.access({id: "dx.policy", title: "Policy", rules: [
     roles: ["member"], where: (resource, principal) => resource.id !== principal.id}),
 ]})
 `
-
 const domain = (source: string, ns: string, version: string) => source.replaceAll("dx.", `${ns}.`).replaceAll('"1.0.0"', `"${version}"`)
 const naming = Arbitrary.all({ ns: matching(/^x[a-z]{1,7}$/), version: matching(/^[1-9]\.[0-9]\.[0-9]$/) })
 const artifactsOf = (input: string) => Effect.sync(() => {
@@ -69,14 +67,12 @@ const artifactsOf = (input: string) => Effect.sync(() => {
   if (!result.ok) assert.fail(JSON.stringify(result.diagnostics))
   return { bytes: JSON.stringify(result.artifacts), receipt: checker ? checkPack(checker, result.artifacts).receiptSha256 : null, count: result.artifacts.length }
 })
-
 test("domain sugar and verbose actions, identity, links and expressions emit identical artifact bytes", () => Effect.runPromise(checkOracle(
   "the concise domain surface lowers to the verbose surface's artifacts and receipt",
   naming,
   { oracle: ({ ns, version }) => artifactsOf(domain(verbose, ns, version)), subject: ({ ns, version }) => artifactsOf(domain(concise, ns, version)) },
   { runs: 6, maxShrinks: 3 },
 )), 120_000)
-
 test("host effects inside an authored expression are refused", () => Effect.runPromise(checkContract(
   "an expression calling a host effect does not compile",
   Arbitrary.all({ naming, effect: literals(["console.log", "Math.random", "Date.now"]) }),
@@ -84,7 +80,6 @@ test("host effects inside an authored expression are refused", () => Effect.runP
   (_input, callback) => Effect.sync(() => assert(!callback.ok && callback.diagnostics.some(d => d.code.startsWith("NORN-FLOW-")))),
   { runs: 6, maxShrinks: 3 },
 )), 120_000)
-
 const source = `const Import = Norn.sourceSchema({id: "dx.source", title: "Sheet", version: "1.0.0",
   source: {system: "example", instance: "local"}, observedAt: "2026-01-01T00:00:00Z",
   adapter: {name: "example", version: "1"}, rawMetadata: {uri: "file:sheet", sha256: "${"0".repeat(64)}"}, DATASET })
@@ -96,7 +91,6 @@ const datasets = Arbitrary.all({
   fields: Arbitrary.map(Arbitrary.array(Arbitrary.all({ name: matching(/^[a-z][a-z0-9_]{0,10}$/), type: literals(["string", "integer", "text"]), optional: Arbitrary.schema(Schema.Boolean) }), { minLength: 1, maxLength: 6 }),
     fields => fields.filter((field, index) => fields.findIndex(other => other.name === field.name) === index)),
 })
-
 test("readable source datasets and ontology defaults equal the full declaration", () => Effect.runPromise(checkOracle(
   "the readable dataset map lowers to the explicit dataset and field lists",
   datasets,
@@ -108,7 +102,6 @@ test("readable source datasets and ontology defaults equal the full declaration"
   },
   { runs: 8, maxShrinks: 4 },
 )), 120_000)
-
 test("a computed dataset field type is refused", () => Effect.runPromise(checkContract(
   "dataset field types must be literal",
   datasets,

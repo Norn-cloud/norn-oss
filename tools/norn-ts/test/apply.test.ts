@@ -7,7 +7,6 @@ import { compileProjectPack } from "../src/worker.ts"
 import { readProject } from "../src/project.ts"
 import { APPLY_PATH, PLAN_PATH, change, post } from "../src/apply.ts"
 import { Arbitrary, Effect, Schema, between, checkProperty, literals, matching, oneOf } from "./property.ts"
-
 const respond = (seen: string[], refusal: string | null, revision: number) => (request: Request) => Effect.runPromise(Effect.gen(function* () {
             const url = new URL(request.url)
             const body = (yield* Effect.promise(() => request.json())) as { expectedVersion?: number }
@@ -16,7 +15,6 @@ const respond = (seen: string[], refusal: string | null, revision: number) => (r
             if (url.pathname === PLAN_PATH) return Response.json({ baseVersion: revision, nextVersion: revision + 1, unchanged: false, added: [], changed: [], same: [], newObjectTypes: [], checkedObjects: 0, diagnostics: [] })
             return Response.json({ outcome: "installed", definitionsVersion: revision + 1, previousVersion: revision, receiptSha256: "ab", commitSeq: 9 })
           }))
-
 test("apply cannot cross a refusal or a tenant boundary and always uses the planned revision", () => Effect.runPromise(checkProperty(
   "plan then apply stay in the requested tenant and stop at the first refusal",
   Arbitrary.all({ org: matching(/^[a-z &=%\/?#+]{1,16}$/), env: matching(/^[a-z0-9_-]{1,12}$/), refusal: oneOf<string | null>(literals([PLAN_PATH, APPLY_PATH]), Arbitrary.Constant(null)), revision: between(0, 1_000_000) }),
@@ -35,7 +33,6 @@ test("apply cannot cross a refusal or a tenant boundary and always uses the plan
   },
   { runs: 30 },
 )))
-
 test("project imports enforce confinement before parsing or trusting JSON", () => Effect.runPromise(checkProperty(
   "a symlinked import outside the project is refused whatever it contains",
   Arbitrary.all({ content: oneOf(Arbitrary.schema(Schema.String), Arbitrary.map(Arbitrary.schema(Schema.Json), value => JSON.stringify(value))), name: matching(/^[a-z][a-z0-9-]{0,12}$/) }),
@@ -58,7 +55,6 @@ test("project imports enforce confinement before parsing or trusting JSON", () =
   ),
   { runs: 25 },
 )))
-
 test("plan and apply refuse redirects and enforce response byte limits before decoding", () => Effect.runPromise(checkProperty(
   "only a bounded direct 200 response is decoded",
   Arbitrary.all({ path: literals([PLAN_PATH, APPLY_PATH]), status: literals([200, 301, 302, 303, 307, 308]), limit: between(16, 512), repeat: between(1, 400) }),

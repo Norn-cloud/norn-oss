@@ -1,10 +1,5 @@
-#![allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    clippy::needless_pass_by_value,
-    missing_docs,
-    reason = "integration-test crate"
-)]
+#![allow(clippy::expect_used, reason = "fixtures")]
+#![allow(clippy::needless_pass_by_value, reason = "fixtures")]
 use crate::ir_fixture as ir;
 use norn_checker::entity_instance::EffectiveProperty;
 use norn_testkit::hegel::generators as gs;

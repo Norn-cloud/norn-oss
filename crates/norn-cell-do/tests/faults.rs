@@ -38,10 +38,7 @@
     clippy::arithmetic_side_effects,
     reason = "fault simulator"
 )]
-
 use crate::hosted::request as http_request;
-use std::path::Path;
-
 use norn_api::definition_routes::DefinitionKinds;
 use norn_api::host::DevHost;
 use norn_cell::engine::{
@@ -54,7 +51,7 @@ use norn_cell_do::policy::{DEMO_GRANTS, ReadPolicy};
 use norn_cell_do::principal::{DEMO_FIXTURES, FixturePrincipals};
 use norn_cell_do::server::{self, Response};
 use serde_json::{Value, json};
-
+use std::path::Path;
 const SCOPE: &str = "orgId=org_demo&environmentId=analytics";
 /// The fixture principal holding `admin` on the analytics cell.
 const ADMIN: Option<&str> = Some("Bearer fixture:admin@demo");
@@ -72,7 +69,6 @@ const SEED: u64 = 0x6e6f_726e_2d64_6f72;
 const REPLAY_CASE: u64 = 0;
 /// Definition ids the generator uses: few, so writes conflict and replace.
 const IDS: u64 = 3;
-
 /// One opened analytics cell and the services its requests are served with.
 struct Cell<E: SqlEngine> {
     host: DevHost<E>,
@@ -80,7 +76,6 @@ struct Cell<E: SqlEngine> {
     principals: FixturePrincipals,
     kinds: DefinitionKinds,
 }
-
 /// Opens (provisions) the analytics cell on `engine`. A cell that does not
 /// open is reported, never a panic: after a fault it is a recovery failure.
 fn open<E: SqlEngine>(engine: E) -> Result<Cell<E>, String> {
@@ -105,7 +100,6 @@ fn open<E: SqlEngine>(engine: E) -> Result<Cell<E>, String> {
         kinds: DefinitionKinds::default(),
     })
 }
-
 /// A directory for the system's store: RAM-backed (`/dev/shm`) when it
 /// exists and is writable, else the normal temporary directory.
 fn simulator_dir() -> Result<tempfile::TempDir, String> {
@@ -119,22 +113,18 @@ fn simulator_dir() -> Result<tempfile::TempDir, String> {
         None => tempfile::tempdir().map_err(|error| format!("harness: tempdir: {error}")),
     }
 }
-
 /// A Durable Object storage over a native connection, failing its commits
 /// on the switch's armed commit faults.
 trait Storage: DoStorage + Sized + 'static {
     fn over(native: NativeEngine, faults: &FaultSwitch) -> Self;
 }
-
 impl Storage for DoStorageEmulator {
     fn over(native: NativeEngine, faults: &FaultSwitch) -> Self {
         Self::new(native).with_faults(faults.clone())
     }
 }
-
 /// The system under test: the DO glue over storage `S`, behind the faults.
 type System<S> = FaultEngine<DoEngine<S>>;
-
 /// Opens (or reopens, after an eviction or a crash) the system's cell from
 /// its file. Failing to open is a recovery violation.
 fn open_system<S: Storage>(path: &Path, faults: &FaultSwitch) -> Result<Cell<System<S>>, String> {
@@ -147,14 +137,12 @@ fn open_system<S: Storage>(path: &Path, faults: &FaultSwitch) -> Result<Cell<Sys
     ))
     .map_err(|error| format!("law violated: recovery refused: {error}"))
 }
-
 fn oracle() -> Result<Cell<DoEngine>, String> {
     let native = NativeEngine::open_in_memory()
         .map_err(|error| format!("harness: the oracle does not open: {error}"))?;
     open(DoEngine::new(DoStorageEmulator::new(native)))
         .map_err(|error| format!("harness: the oracle does not open: {error}"))
 }
-
 /// One request the DO serves, as the generator draws it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Req {
@@ -177,7 +165,6 @@ enum Req {
     /// A page of the cell's objects.
     Objects,
 }
-
 /// One step of a case.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
@@ -188,11 +175,9 @@ enum Step {
     /// The DO is evicted: the host is dropped and reopened from its file.
     Evict,
 }
-
 fn definition_id(id: u64) -> String {
     format!("studio.dashboard.d{id}")
 }
-
 /// An admitted ad-hoc question over the analytics cell (F2b's fixture shape).
 fn question() -> Value {
     let mut question: Value = serde_json::from_str(include_str!(
@@ -219,7 +204,6 @@ fn question() -> Value {
     );
     question
 }
-
 fn dashboard(title: u64) -> Value {
     let title = if title == 3 {
         String::new()
@@ -237,7 +221,6 @@ fn dashboard(title: u64) -> Value {
         }]
     })
 }
-
 /// The request's method, path, query and body.
 fn render(req: Req) -> (&'static str, String, String, String) {
     let scope = SCOPE.to_owned();
@@ -296,7 +279,6 @@ fn render(req: Req) -> (&'static str, String, String, String) {
         ),
     }
 }
-
 fn call<E: SqlEngine>(cell: &Cell<E>, req: Req) -> Response {
     let (method, path, query, body) = render(req);
     let request = http_request(method, &path, &query, ADMIN, NOW, &body);
@@ -308,7 +290,6 @@ fn call<E: SqlEngine>(cell: &Cell<E>, req: Req) -> Response {
         &request,
     ))
 }
-
 /// The response with its incident id removed (INCIDENT-1): the id is a
 /// per-occurrence correlation token, so two runs of the same case differ in
 /// it and in nothing else the laws compare.
@@ -321,7 +302,6 @@ fn without_incident(mut response: Response) -> Response {
     }
     response
 }
-
 /// The cell's observable definitions state: every version of every id, the
 /// list with the retired ones, and the catalog.
 fn probe<E: SqlEngine>(cell: &Cell<E>) -> Vec<Response> {
@@ -337,10 +317,8 @@ fn probe<E: SqlEngine>(cell: &Cell<E>) -> Vec<Response> {
     }
     reads.into_iter().map(|req| call(cell, req)).collect()
 }
-
 /// `SplitMix64`: a tiny deterministic generator, so a case is its seed.
 struct Rng(u64);
-
 impl Rng {
     fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
@@ -349,18 +327,15 @@ impl Rng {
         z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         z ^ (z >> 31)
     }
-
     /// Uniform in `0..n` (`n > 0`).
     fn below(&mut self, n: u64) -> u64 {
         self.next() % n
     }
-
     /// True with probability `percent`/100.
     fn chance(&mut self, percent: u64) -> bool {
         self.below(100) < percent
     }
 }
-
 fn write_request(rng: &mut Rng) -> Req {
     let id = rng.below(IDS);
     match rng.below(10) {
@@ -383,7 +358,6 @@ fn write_request(rng: &mut Rng) -> Req {
         },
     }
 }
-
 fn request(rng: &mut Rng) -> Req {
     let id = rng.below(IDS);
     match rng.below(10) {
@@ -399,7 +373,6 @@ fn request(rng: &mut Rng) -> Req {
         _ => Req::Objects,
     }
 }
-
 /// The `n`th fault of a case: its kind cycles crash, I/O error, failed
 /// commit (from an offset per case), so few cases reach every kind.
 fn fault(rng: &mut Rng, n: u64) -> EngineFault {
@@ -418,7 +391,6 @@ fn fault(rng: &mut Rng, n: u64) -> EngineFault {
         },
     }
 }
-
 /// Case `case` of the fixed seed set: 6 to 10 steps.
 fn generate(case: u64) -> Vec<Step> {
     let mut rng = Rng(SEED ^ case.wrapping_mul(0x2545_f491_4f6c_dd1d));
@@ -441,7 +413,6 @@ fn generate(case: u64) -> Vec<Step> {
         })
         .collect()
 }
-
 /// What one run of a case exercised.
 #[derive(Debug, Default)]
 struct Stats {
@@ -452,7 +423,6 @@ struct Stats {
     evictions: u64,
     server_errors: u64,
 }
-
 fn fail_closed(response: &Response) -> Result<(), String> {
     let typed =
         serde_json::from_str::<Value>(&response.body).is_ok_and(|body| body["code"].is_string());
@@ -464,7 +434,6 @@ fn fail_closed(response: &Response) -> Result<(), String> {
     }
     Ok(())
 }
-
 fn same_state<E: SqlEngine, O: SqlEngine>(
     system: &Cell<E>,
     oracle: &Cell<O>,
@@ -478,7 +447,6 @@ fn same_state<E: SqlEngine, O: SqlEngine>(
     }
     Ok(())
 }
-
 /// Runs one case on storage `S` against the oracle and returns the system's
 /// responses (a fired fault's included).
 fn simulate<S: Storage>(steps: &[Step], stats: &mut Stats) -> Result<Vec<Response>, String> {
@@ -545,14 +513,12 @@ fn simulate<S: Storage>(steps: &[Step], stats: &mut Stats) -> Result<Vec<Respons
     transcript.extend(probe(&system));
     Ok(transcript)
 }
-
 fn cases() -> u64 {
     std::env::var("PROPTEST_CASES")
         .ok()
         .and_then(|cases| cases.parse().ok())
         .unwrap_or(CASES)
 }
-
 /// Runs the fixed case set on storage `S`; the first violation names its
 /// seed, case and steps.
 fn assert_differential<S: Storage>() -> Result<Stats, String> {
@@ -573,7 +539,6 @@ fn assert_differential<S: Storage>() -> Result<Stats, String> {
     }
     Ok(stats)
 }
-
 /// Mutant storage: it ignores the rollback marker, commits what the request
 /// wrote before its fault, and only then rethrows: a write survives a fault.
 #[derive(Debug)]

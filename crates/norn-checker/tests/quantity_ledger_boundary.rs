@@ -1,10 +1,6 @@
-#![allow(
-    clippy::expect_used,
-    clippy::pedantic,
-    clippy::unwrap_used,
-    missing_docs,
-    reason = "boundary contract tests intentionally fail hard on broken fixtures"
-)]
+#![allow(clippy::expect_used, reason = "fixtures")]
+#![allow(clippy::pedantic, reason = "fixtures")]
+#![allow(clippy::unwrap_used, reason = "fixtures")]
 #![deny(
     clippy::match_wildcard_for_single_variants,
     clippy::format_collect,

@@ -604,7 +604,7 @@ impl DefinitionCompiler<'_> {
                 )?;
                 let field_node = Self::member(&dm, "field", entry)?;
                 let field_name = self.string(checker, field_node)?;
-                if protected_stamp_fields.contains(&field_name) {
+                if HashSet::contains(&protected_stamp_fields, &field_name) {
                     return Err(CompileError::new(
                         "NORN-FLOW-LITERAL",
                         format!("fromCaller field {field_name:?} cannot be derived more than once"),

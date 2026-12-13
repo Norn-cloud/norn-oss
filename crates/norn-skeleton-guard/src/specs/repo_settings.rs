@@ -1,10 +1,9 @@
-#![expect(clippy::struct_field_names, reason = "matches wire schema field names")]
 use serde::Serialize;
 
 #[derive(Serialize)]
 pub(super) struct RepoSettings {
     ruleset: Ruleset,
-    actions: Actions,
+    actions: WorkflowPolicy,
     runners: Runners,
     variables: super::Map<Variable>,
     branches: Branches,
@@ -95,7 +94,7 @@ pub(super) struct RunnersPullRequest {
 }
 
 #[derive(Serialize)]
-pub(super) struct Actions {
+pub(super) struct WorkflowPolicy {
     allow_organization_actions_and_workflows: &'static str,
     allow_github_actions: bool,
     allowed_actions: &'static [&'static str],
@@ -235,7 +234,7 @@ pub(super) const SETTINGS: RepoSettings = RepoSettings {
             grouping_strategy: "all_green",
         },
     },
-    actions: Actions {
+    actions: WorkflowPolicy {
         allow_organization_actions_and_workflows: "Norn-cloud",
         allow_github_actions: true,
         allowed_actions: &["oven-sh/setup-bun@*", "taiki-e/install-action@*"],

@@ -172,7 +172,10 @@ fn load(store: &mut HostStore, customers: &[(u8, bool)], orders: &[Order]) {
     store.commit(&batch).expect("commit");
 }
 
-fn same(exact: Result<TransformResult, CellError>, engine: Result<TransformResult, CellError>) {
+fn assert_same(
+    exact: Result<TransformResult, CellError>,
+    engine: Result<TransformResult, CellError>,
+) {
     let exact = exact.expect("exact");
     let mut engine = engine.expect("the analytical engine");
     assert_eq!(engine.engine, ENGINE);
@@ -209,7 +212,7 @@ fn duckdb_rows_and_lineage_equal_the_exact_interpreter(tc: TestCase) {
         })
     };
     for plan in plans() {
-        same(
+        assert_same(
             store.evaluate_transform(&plan, WORLD, SCOPE, access),
             evaluate(&store, &plan, (WORLD, SCOPE), access),
         );
@@ -291,7 +294,7 @@ fn quantities_grouped_by_unit_and_currency_lower_identically(tc: TestCase) {
     };
     store.commit(&batch).expect("commit");
     for p in [&grouped, &running] {
-        same(
+        assert_same(
             store.evaluate_transform(p, WORLD, SCOPE, |_| Ok(RowAccess::Read)),
             evaluate(&store, p, (WORLD, SCOPE), |_| Ok(RowAccess::Read)),
         );

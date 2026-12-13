@@ -69,7 +69,7 @@ pub(crate) fn respaced_json(text: &str, gaps: &[String]) -> String {
 const UPDATE_SCHEMAS_ENV: &str = "NORN_IR_UPDATE_PAYLOAD_SCHEMAS";
 
 #[track_caller]
-pub(crate) fn assert_schemas_current<S: serde::Serialize, const N: usize>(
+pub(crate) fn assert_oracle<S: serde::Serialize, const N: usize>(
     cases: [(&str, S); N],
     test: &str,
 ) {

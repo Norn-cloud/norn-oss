@@ -12,13 +12,13 @@ fn fold_aggregate_preserves_exactness_and_checks_the_final_range() {
     let amount = |text| member(number(text));
     let max = "79228162514264337593543950335";
     let mut terms = [max, "1", "-1"];
-    for _ in 0..terms.len() {
+    crate::check_property(0..terms.len(), |_| {
         let [a, b, c] = terms;
-        for order in [terms, [a, c, b]] {
+        crate::check_property([terms, [a, c, b]], |order| {
             assert_eq!(sum(&order.map(amount)), Ok(number(max)), "{order:?}");
-        }
+        });
         terms.rotate_left(1);
-    }
+    });
     let overflow = sum(&[max, "1"].map(amount));
     assert!(matches!(overflow, Err(AggregateError::Overflow { .. })));
     let members = ["0.1", "0.2", "10.25"].map(amount);
@@ -29,7 +29,7 @@ fn fold_aggregate_preserves_exactness_and_checks_the_final_range() {
     let property = "amount".into();
     let error = Err(AggregateError::NotNumeric { index: 0, property });
     let text = member(RuntimeValue::String("1".into()));
-    for bad in [RuntimeObject::new(), text] {
+    crate::check_property([RuntimeObject::new(), text], |bad| {
         assert_eq!(sum(&[bad]), error);
-    }
+    });
 }

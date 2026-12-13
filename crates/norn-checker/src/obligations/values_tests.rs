@@ -354,11 +354,8 @@ fn int_or_wide(int: bool, (left, joint, right, negate): &Shape) -> CoreProgram {
         };
         let at = vid(u32::try_from(ops.len()).expect("id"));
         ops.push((ty.clone(), konst));
-        let (lhs, rhs) = if read_left {
-            (vid(0), at)
-        } else {
-            (at, vid(0))
-        };
+        let read = vid(0);
+        let (lhs, rhs) = if read_left { (read, at) } else { (at, read) };
         let id = vid(u32::try_from(ops.len()).expect("id"));
         ops.push((CoreType::Bool, bin(fun, lhs, rhs)));
         id
@@ -428,32 +425,22 @@ fn an_integer_read_needs_an_integer_property_and_a_wide_decimal_fits_both() {
                     }
                 };
                 assert!(fits, "int read accepted on a decimal property: {program:?}");
-                let truth = |n: i128| expr::truth(&normal.node, &[n]);
-                for n in points.iter().map(|n| bounded(domain, *n)) {
-                    assert_eq!(truth(n), Ok(expected(int, &shape, n)), "n={n}");
-                }
                 let mut work = u64::MAX;
-                match decide(&normal.node, &fields, &BTreeSet::from([0]), &mut work) {
-                    Ok(Decision::Always) => {
-                        for n in points.iter().map(|n| bounded(domain, *n)) {
-                            assert!(expected(int, &shape, n), "always, but n={n}");
-                        }
+                let decision = decide(&normal.node, &fields, &BTreeSet::from([0]), &mut work)
+                    .unwrap_or_else(|reason| panic!("{shape:?} undecided: {reason}"));
+                for n in points.iter().map(|n| bounded(domain, *n)) {
+                    let want = expected(int, &shape, n);
+                    assert_eq!(expr::truth(&normal.node, &[n]), Ok(want), "n={n}");
+                    if !matches!(decision, Decision::Contingent(..)) {
+                        assert_eq!(matches!(decision, Decision::Always), want, "n={n}");
                     }
-                    Ok(Decision::Never) => {
-                        for n in points.iter().map(|n| bounded(domain, *n)) {
-                            assert!(!expected(int, &shape, n), "never, but n={n}");
-                        }
-                    }
-                    Ok(Decision::Contingent(yes, no)) => {
-                        let inside = |n: &i128| bounded(domain, *n) == *n;
-                        let all_inside = yes.iter().chain(no.iter()).all(inside);
-                        assert!(all_inside, "outside: {yes:?} {no:?}");
-                        assert!(expected(int, &shape, yes[0]), "yes={yes:?}");
-                        assert!(!expected(int, &shape, no[0]), "no={no:?}");
-                    }
-                    Err(reason) => {
-                        panic!("{shape:?} undecided: {reason}");
-                    }
+                }
+                if let Decision::Contingent(yes, no) = decision {
+                    let inside = |n: &i128| bounded(domain, *n) == *n;
+                    let all_inside = yes.iter().chain(no.iter()).all(inside);
+                    assert!(all_inside, "outside: {yes:?} {no:?}");
+                    assert!(expected(int, &shape, yes[0]), "yes={yes:?}");
+                    assert!(!expected(int, &shape, no[0]), "no={no:?}");
                 }
             }
         }

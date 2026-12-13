@@ -1,12 +1,10 @@
-use std::collections::BTreeMap;
-
 use ed25519_dalek::SigningKey;
-use norn_cell::{HostStore, InstalledDefinitionInput, Model, SqliteCell};
+use norn_cell::{HostStore, Model, SqliteCell};
 use norn_cell_wasm::{ActionMsg, Policies, hex};
 use norn_ir::{ObjectTypeDef, RuntimeValue};
 use norn_kernel::{CellCommit, CellHost, FactKey, FactMutation, FactWrite};
 use serde_json::{Value, from_str, from_value, json};
-
+use std::collections::BTreeMap;
 pub(crate) type Cell = SqliteCell<norn_kernel::FactEvent, (), ()>;
 pub(crate) const SCOPE: &str = "example/dev";
 #[allow(dead_code, reason = "used by norn-cell-do v2_routes")]
@@ -18,7 +16,6 @@ const TYPES: &str = r#"[{"name":"treasury.CashShift","properties":[{"id":"status
 const SET: &str = r#"[{"irVersion":"0.1","artifactId":"treasury.markings.entity","kind":"entity","namespace":"treasury","name":"treasury.markings.entity","version":"1.0.0","lifecycle":"draft","scope":{},"dependencies":[],"provenance":{"source":"system"},"payload":{"entityVersion":"2.0","markings":[{"id":"treasury.blind_count","label":"Blind count","severity":"high","category":"restricted","mask":{"kind":"redacted"}}]}},{"irVersion":"0.1","artifactId":"treasury.CashShift.entity","kind":"entity","namespace":"treasury","name":"treasury.CashShift.entity","version":"1.0.0","lifecycle":"draft","scope":{},"dependencies":[],"provenance":{"source":"system"},"payload":{"entityVersion":"2.0","objectType":{"name":"treasury.CashShift","properties":[{"id":"status","type":{"kind":"enum","values":[{"value":"open"},{"value":"counting"},{"value":"closed"}]},"constraints":{"nullable":false}},{"id":"opened_on","type":{"kind":"text"},"constraints":{"nullable":true},"markings":[]},{"id":"drawer","type":{"kind":"text"},"constraints":{"nullable":true},"markings":[]}],"lifecycles":[{"property":"status","initial":["open","counting"],"terminal":["closed"],"transitions":[{"id":"begin","from":["open"],"to":"counting"},{"id":"close","from":["counting"],"to":"closed"}]}],"consumption":"affine"}}},{"irVersion":"0.1","artifactId":"treasury.CashDrawer.entity","kind":"entity","namespace":"treasury","name":"treasury.CashDrawer.entity","version":"1.0.0","lifecycle":"draft","scope":{},"dependencies":[],"provenance":{"source":"system"},"payload":{"entityVersion":"2.0","objectType":{"name":"treasury.CashDrawer","properties":[{"id":"expected_balance","type":{"kind":"decimal","scale":2},"constraints":{"nullable":true},"markings":["treasury.blind_count"]},{"id":"currency","type":{"kind":"text"},"constraints":{"nullable":true},"markings":[]}]}}},{"irVersion":"0.1","artifactId":"treasury.CashCount.entity","kind":"entity","namespace":"treasury","name":"treasury.CashCount.entity","version":"1.0.0","lifecycle":"draft","scope":{},"dependencies":[],"provenance":{"source":"system"},"payload":{"entityVersion":"2.0","objectType":{"name":"treasury.CashCount","properties":[{"id":"counted","type":{"kind":"decimal","scale":2},"constraints":{"nullable":true},"markings":[]},{"id":"variance","type":{"kind":"decimal","scale":2},"constraints":{"nullable":true},"markings":["treasury.blind_count"]},{"id":"band","type":{"kind":"text"},"constraints":{"nullable":true},"markings":[]}]}}}]"#;
 const BUNDLE: &str = r#"{"markings":[{"id":"treasury.blind_count","label":"Blind count","severity":"high","category":"restricted","mask":{"kind":"redacted"}}],"declassify":{"ledgerCategory":"treasury","rules":{"treasury.blind_count/variance_review":[]}},"checkerReceipt":"norn-checker/receipt@2:treasury-fixture"}"#;
 const ROWS: &str = r#"[["treasury.CashDrawer","d1",{"expected_balance":1000.00,"currency":"EGP"}],["treasury.CashShift","s1",{"status":"counting","opened_on":"2026-12-09","drawer":"d1"}]]"#;
-
 #[allow(clippy::expect_used, reason = "the fixture JSON is static")]
 pub(crate) fn fixture(key: &SigningKey) -> (String, Policies) {
     let sc = BTreeMap::from([("org".to_owned(), "branch-1".to_owned())]);
@@ -31,7 +28,6 @@ pub(crate) fn fixture(key: &SigningKey) -> (String, Policies) {
     m.insert("scope".into(), json!(sc));
     (b.to_string(), pol)
 }
-
 pub(crate) fn seeded() -> Result<Cell, Box<dyn std::error::Error>> {
     let mut defs = norn_cell::kernel_record_types_recording_claim_deltas();
     defs.extend(from_str::<Vec<ObjectTypeDef>>(TYPES)?);
@@ -39,8 +35,7 @@ pub(crate) fn seeded() -> Result<Cell, Box<dyn std::error::Error>> {
     let model = Model::from_definitions(&defs, &[])?;
     let mut store = HostStore::open_in_memory(model.clone())?;
     let i = json!({"canonicalSet": cs, "receiptSha256": "treasury", "diff": {}, "installedAt": 1});
-    let inp: InstalledDefinitionInput = from_value(i)?;
-    store.install_definitions(model, inp, Some(0), SCOPE)?;
+    store.install_definitions(model, from_value(i)?, Some(0), SCOPE)?;
     let mut cell = SqliteCell::new(store, SCOPE, |_| ())?;
     let mut writes = Vec::new();
     for (ty, id, raw) in from_str::<Vec<(String, String, Value)>>(ROWS)? {
@@ -61,7 +56,6 @@ pub(crate) fn seeded() -> Result<Cell, Box<dyn std::error::Error>> {
     cell.commit(commit)?;
     Ok(cell)
 }
-
 #[allow(clippy::expect_used, reason = "the fixture JSON is static")]
 pub(crate) fn msg(act: &str, turn: &str) -> ActionMsg {
     let c = format!("c-{turn}");

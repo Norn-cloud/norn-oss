@@ -4,17 +4,14 @@ use norn_ir::RuntimeValue;
 use norn_kernel::{CellCommit, CellHost, FactKey, FactMutation};
 use serde_json::{Value, from_str, json};
 use std::collections::BTreeSet;
-
 #[path = "support/treasury.rs"]
 mod treasury;
 use treasury::{SCOPE, fixture, msg, seeded};
-
 type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const DQ: &str = r#"{"objectType":"treasury.CashDrawer","select":["expected_balance"]}"#;
 const MANIFEST: &str = include_str!("../../../fixtures/v2_conformance/manifest.json");
 const KEYS: &str = r#"[["treasury.CashShift","s1"],["treasury.CashDrawer","d1"],["treasury.CashCount","c-t1"],["norn.ActionCall","treasury.reconcile_count/t1"],["treasury.CashCount","c-t2"],["norn.ActionCall","treasury.reconcile_count/t2"],["treasury.CashCount","c-t3"],["norn.ActionCall","treasury.reconcile_count/t3"]]"#;
 const PRINCIPALS: &str = r#"[{"subject":"sam","kind":"user","roles":["supervisor"],"clearance":["treasury.blind_count"]},{"subject":"ivy","kind":"user","roles":[],"clearance":["treasury.blind_count"]},{"subject":"cal","kind":"user","roles":["cashier"],"clearance":[]},{"subject":"sam","kind":"agent","roles":["supervisor"],"clearance":["treasury.blind_count"]}]"#;
-
 #[test]
 fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Res {
     fn rcode(pf: &wasm::Preflight) -> Option<&str> {
@@ -121,11 +118,13 @@ fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Res 
         .values
         .ok_or("r")?;
     assert_eq!(row.get("band"), cnt.get("band"));
-    let rep = assert_differential(&cell, &sup, &msg("reconcile_count", "t1"))?.preflight;
-    let sp = assert_differential(&cell, &sup, &msg("reconcile_count", "t2"))?.preflight;
-    assert!(
-        rcode(&rep) == Some("commit.v2.replayed") && rcode(&sp) == Some("claims.already_consumed")
-    );
+    for (turn, code) in [
+        ("t1", "commit.v2.replayed"),
+        ("t2", "claims.already_consumed"),
+    ] {
+        let pf = assert_differential(&cell, &sup, &msg("reconcile_count", turn))?.preflight;
+        assert_eq!(rcode(&pf), Some(code));
+    }
     let m3 = msg("reconcile_count", "t3");
     let g = issue(&sup, &m3)?;
     let mut bad = g.clone();
@@ -147,10 +146,8 @@ fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Res 
         std::fs::create_dir_all(&dir)?;
         let out = json!({"definitions": definitions, "cases": cases}).to_string();
         std::fs::write(dir.join("cases.json"), out)?;
-        std::fs::write(
-            dir.join("conformance.json"),
-            norn_cell_wasm::conformance_json(MANIFEST)?,
-        )?;
+        let conformance = wasm::conformance_json(MANIFEST)?;
+        std::fs::write(dir.join("conformance.json"), conformance)?;
     }
     Ok(())
 }

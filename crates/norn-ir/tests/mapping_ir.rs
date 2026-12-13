@@ -12,7 +12,7 @@ use norn_ir::mapping::{MappingIr, mapping_ir_schema};
 
 #[test]
 fn mapping_ir_schema_is_checked_in_and_current() {
-    super::support::assert_schemas_current(
+    super::support::assert_oracle(
         [("mapping_ir.schema.json", mapping_ir_schema())],
         "mapping_ir::",
     );

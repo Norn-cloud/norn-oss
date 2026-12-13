@@ -267,7 +267,7 @@ fn header(root: &Path, bundle: &Loaded<'_>, out: &mut Ontology) {
 
 fn statements(
     bundle: &Loaded<'_>,
-    term: &super::Term,
+    term: &super::Concept,
     mapping: &super::IdentityMapping,
     terms: &BTreeMap<String, GlobalTerm>,
     owl: &Turtle,

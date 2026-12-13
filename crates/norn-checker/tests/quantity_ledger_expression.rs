@@ -1,13 +1,8 @@
-#![allow(
-    clippy::arithmetic_side_effects,
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    clippy::panic,
-    clippy::pedantic,
-    clippy::unwrap_used,
-    missing_docs,
-    reason = "focused contract and property tests use assertion-oriented exact arithmetic"
-)]
+#![allow(clippy::arithmetic_side_effects, reason = "fixtures")]
+#![allow(clippy::expect_used, reason = "fixtures")]
+#![allow(clippy::indexing_slicing, reason = "fixtures")]
+#![allow(clippy::panic, reason = "fixtures")]
+#![allow(clippy::pedantic, reason = "fixtures")]
 #![deny(
     clippy::match_wildcard_for_single_variants,
     clippy::format_collect,

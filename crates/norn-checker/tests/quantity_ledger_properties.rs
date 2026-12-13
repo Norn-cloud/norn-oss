@@ -1,13 +1,6 @@
-#![allow(
-    clippy::arithmetic_side_effects,
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    clippy::panic,
-    clippy::pedantic,
-    clippy::unwrap_used,
-    missing_docs,
-    reason = "bounded property tests use compact generated vectors and assertion-oriented test failures"
-)]
+#![allow(clippy::arithmetic_side_effects, reason = "fixtures")]
+#![allow(clippy::expect_used, reason = "fixtures")]
+#![allow(clippy::indexing_slicing, clippy::pedantic, reason = "fixtures")]
 #![deny(
     clippy::match_wildcard_for_single_variants,
     clippy::format_collect,

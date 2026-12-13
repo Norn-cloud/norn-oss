@@ -1,14 +1,9 @@
-#![allow(
-    clippy::arithmetic_side_effects,
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    clippy::needless_pass_by_value,
-    clippy::panic,
-    clippy::string_slice,
-    clippy::too_many_lines,
-    missing_docs,
-    reason = "integration-test crate"
-)]
+#![allow(clippy::arithmetic_side_effects, reason = "fixtures")]
+#![allow(clippy::expect_used, reason = "fixtures")]
+#![allow(clippy::indexing_slicing, reason = "fixtures")]
+#![allow(clippy::needless_pass_by_value, reason = "fixtures")]
+#![allow(clippy::panic, clippy::string_slice, reason = "fixtures")]
+#![allow(clippy::too_many_lines, reason = "fixtures")]
 use crate::checker_fixture::ints;
 use crate::ir_fixture as ir;
 use norn_checker::Diagnostic;

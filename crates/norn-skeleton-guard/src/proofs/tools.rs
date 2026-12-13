@@ -22,7 +22,7 @@ struct Fingerprint<'a> {
 
 impl Fingerprint<'_> {
     fn digest(&self) -> Result<String, String> {
-        let json = serde_json::to_vec(self).map_err(|err| err.to_string())?;
+        let json = norn_canonical::canonical_json_of(self).map_err(|err| err.to_string())?;
         Ok(hex::encode(Sha256::digest(json)))
     }
 }

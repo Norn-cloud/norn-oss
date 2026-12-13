@@ -282,7 +282,7 @@ fn fifo_and_average_oracles_replay_through_typed_decision_evaluator() -> Res {
     let r_cp1 = run_fold(&fifo, &fi(4), &cp1)?;
     assert_eq!(r_cp1, run_fold(&fifo, &fi(4), &Json::Array(rev))?);
     assert_eq!((jg(&r_cp1, "value")?, jg(&r_cp1, "layers")?), (&json!(60), &json!([mk_l("b", 1, 20)])));
-    for (d, q, v) in [(2, 1, 10), (0, 1, 10), (-1, 1, 10), (1, 0, 10), (1, 1, -1)] { assert!(run_fold(&fifo, &fi(d), &json!([mk_l("a", q, v)])).is_err()); }
+    crate::check_property([(2, 1, 10), (0, 1, 10), (-1, 1, 10), (1, 0, 10), (1, 1, -1)], |(d, q, v)| { assert!(run_fold(&fifo, &fi(d), &json!([mk_l("a", q, v)])).is_err()); });
     let cap = run_fold(&fifo, &fi(7), &json!([mk_l("c2", 5, 5), mk_l("c1", 5, 5)]))?;
     assert_eq!((jg(&cap, "allocations")?, jg(&cap, "layers")?), (&json!([mk_l("c1", 5, 5), mk_l("c2", 2, 2)]), &json!([mk_l("c2", 3, 3)])));
     assert!(run_fold(&fifo, &fi(7), &json!([mk_l("c1", 5, 5), mk_l("c2", -1, 0)])).is_err());

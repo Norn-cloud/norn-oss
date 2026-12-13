@@ -11,13 +11,10 @@ import { runExamples, type CompiledExample } from "../src/examples.ts"
 import { TOOL_ROOT } from "../src/profile.ts"
 import { checker } from "./checker.ts"
 import { Effect, checkContract, checkOracle } from "./property.ts"
-
 const REPO = join(TOOL_ROOT, "../..")
 const PACK_ROOTS = [join(REPO, "registry/packs"), join(REPO, "fixtures/packs")]
 const update = settings.NORN_PACKS_UPDATE === "1"
-
 type Artifact = Json & { artifactId: string; kind: string }
-
 function compiledPack(dir: string): { readonly artifacts: Artifact[]; readonly examples: CompiledExample[] } {
   const files = readdirSync(dir).filter(f => f.endsWith(".ts")).sort().map(f => join(dir, f))
   const registryPackagePath = relative(REPO, dir).split("\\").join("/")
@@ -30,11 +27,9 @@ function compiledPack(dir: string): { readonly artifacts: Artifact[]; readonly e
   }
   return { artifacts, examples }
 }
-
 const allPackDirs = PACK_ROOTS.flatMap(root => readdirSync(root, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => join(root, d.name)).sort())
 const packs = allPackDirs.filter(dir => readdirSync(dir).some(f => f.endsWith(".ts")))
 const projectPacks = allPackDirs.filter(dir => existsSync(join(dir, "norn.json")) && !packs.includes(dir))
-
 describe("compile registry and fixture packs", () => {
   let compiledPacks: { dir: string; artifacts: Artifact[]; examples: CompiledExample[] }[]
   beforeAll(() => {

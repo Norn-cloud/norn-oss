@@ -31,6 +31,22 @@ pub fn check_markdown_docs(
     check_files(root, baseline, ratchet, &files)
 }
 
+fn check_expression_profile(text: &str, violations: &mut Vec<Violation>) {
+    for marker in [
+        "<!-- profile:start -->",
+        "<!-- profile:end -->",
+        "norn-core/1",
+        "norn-core-decision/1",
+    ] {
+        if !text.contains(marker) {
+            violations.push(violation(
+                "documentation-profile",
+                format!("crates/norn-expr/README.md: missing {marker}"),
+            ));
+        }
+    }
+}
+
 pub(crate) fn check_files(
     root: &Path,
     baseline: &str,
@@ -82,6 +98,9 @@ pub(crate) fn check_files(
         }
         if !path.starts_with("vendor/") && !path.starts_with("third_party/") {
             let text = std::fs::read_to_string(root.join(path))?;
+            if path == "crates/norn-expr/README.md" {
+                check_expression_profile(&text, &mut violations);
+            }
             let parent = Path::new(path).parent().unwrap_or_else(|| Path::new(""));
             for (pattern, base) in [(&links, parent), (&scripts, Path::new(""))] {
                 for capture in pattern.captures_iter(&text) {

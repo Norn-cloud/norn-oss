@@ -2,7 +2,7 @@
 #![allow(clippy::indexing_slicing, missing_docs, reason = "integration tests")]
 use norn_ir::{ActionCommand, ActionEffectProgram, ActionRoot, WriteChange};
 use norn_projections::mcp::{McpProjectionError, action_tool};
-use norn_testkit::hegel::{Hegel, Settings, generators as gs};
+use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
 
 const REORDER_JSON: &str = include_str!("../../../fixtures/ir/retail-reorder.action.json");
@@ -29,7 +29,7 @@ fn program(kind: usize) -> Option<ActionEffectProgram> {
 #[test]
 fn destructive_hint_covers_deleted_writes_and_writes_alongside_create_only_effect() {
     use WriteChange::{Created, Deleted, Modified};
-    Hegel::new(|tc| {
+    crate::hegel(256, |tc| {
         let index = |max: usize| tc.draw(gs::integers::<usize>().max_value(max));
         let (mut action, effect) = (fixture_action(), index(3));
         let kind = ["object", "string", "boolean", "number", "integer", "array"][index(5)];
@@ -65,7 +65,5 @@ fn destructive_hint_covers_deleted_writes_and_writes_alongside_create_only_effec
         assert_eq!(hints.effects.destructive_hint, Some(destructive));
         assert_eq!(hints.effects.idempotent_hint, Some(idempotent));
         assert_eq!(hints.open_world_hint, Some(external));
-    })
-    .settings(Settings::new().test_cases(256))
-    .run();
+    });
 }

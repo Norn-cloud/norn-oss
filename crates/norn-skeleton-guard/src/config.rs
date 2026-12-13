@@ -130,16 +130,19 @@ pub enum Paradigm {
     Verus,
     /// Tests iterating over a case table.
     Table,
+    /// Finite or differential tests against an independent oracle.
+    Oracle,
 }
 
 impl Paradigm {
-    pub(crate) const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 7] = [
         Self::Hegel,
         Self::Proptest,
         Self::ExpectTest,
         Self::Dpor,
         Self::Verus,
         Self::Table,
+        Self::Oracle,
     ];
 }
 

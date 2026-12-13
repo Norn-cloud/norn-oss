@@ -1,6 +1,7 @@
 //! Data paths read from the same extracted IR the `RED-TEAM-1` analyses use.
 
 pub(super) mod access;
+mod integer;
 mod zen;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,6 +12,7 @@ use norn_ir::{
 use sha2::{Digest as _, Sha256};
 
 use self::access::{Policy, ReadGrants};
+use self::integer::{core_integer_require, integer_refusal};
 use self::zen::{core_facts, zen_facts};
 use super::{DataPathEntry, DataPathLockfile, Grant, PathKind, TERMINAL_MARK};
 use crate::red_team::{
@@ -313,127 +315,6 @@ fn transform_hash(value: &JsonValue) -> String {
     let text = serde_json::to_string(&normalized)
         .unwrap_or_else(|error| format!("unserializable transform: {error}"));
     sha256_hex(&text)
-}
-
-/// Project a single integer comparison into the law prover's input language.
-/// Everything else retains the digest of the complete typed rule.
-fn integer_refusal(rule: &JsonValue) -> Option<String> {
-    use norn_ir::v2::core::{BinOp, Literal, Op, RulePayloadV3};
-    use norn_ir::v2::ty::CoreType;
-    let rule =
-        RulePayloadV3::decode(crate::v2_ext::exact(serde_json::to_value(rule).ok()?)).ok()?;
-    let program = rule.program;
-    let [input, constant, result] = program.body.lets.as_slice() else {
-        return None;
-    };
-    let Op::Param { param } = &input.op else {
-        return None;
-    };
-    let arg = program.params.get(*param)?;
-    let Op::Const {
-        value: Literal::Int(value),
-    } = &constant.op
-    else {
-        return None;
-    };
-    let Op::Bin { fun, lhs, rhs } = &result.op else {
-        return None;
-    };
-    if rule.params.len() != 1
-        || program.params.len() != 1
-        || rule.params.get(&arg.name) != Some(&arg.ty)
-        || *lhs != input.id
-        || *rhs != constant.id
-        || result.id != program.body.result
-        || !matches!(arg.ty, CoreType::Int(_))
-        || rule.output != CoreType::Bool
-        || !arg.name.starts_with(|c: char| c.is_ascii_alphabetic())
-        || !arg
-            .name
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'_')
-    {
-        return None;
-    }
-    let op = match fun {
-        BinOp::Le => "<=",
-        BinOp::Lt => "<",
-        BinOp::Ge => ">=",
-        BinOp::Gt => ">",
-        BinOp::Add
-        | BinOp::Sub
-        | BinOp::Mul
-        | BinOp::Min
-        | BinOp::Max
-        | BinOp::Eq
-        | BinOp::Ne
-        | BinOp::And
-        | BinOp::Or => return None,
-    };
-    norn_core::admit_core(
-        program.clone(),
-        &norn_core::CoreEnv {
-            budget: 3,
-            ..Default::default()
-        },
-    )
-    .ok()?;
-    Some(format!("refuse:({} {op} {value})", arg.name))
-}
-
-fn core_integer_require(program: &norn_ir::v2::core::CoreProgram) -> Option<String> {
-    use norn_ir::v2::core::{BinOp, Literal, Op};
-    use norn_ir::v2::ty::CoreType;
-    if !program.params.is_empty() || !program.tables.is_empty() {
-        return None;
-    }
-    let [read, constant, result] = program.body.lets.as_slice() else {
-        return None;
-    };
-    let Op::Read { path } = &read.op else {
-        return None;
-    };
-    if !matches!(path.alias.as_str(), "input" | "self") || !path.hops.is_empty() {
-        return None;
-    }
-    let field = path.property.as_str();
-    let Op::Const {
-        value: Literal::Int(value),
-    } = &constant.op
-    else {
-        return None;
-    };
-    let Op::Bin { fun, lhs, rhs } = &result.op else {
-        return None;
-    };
-    if *lhs != read.id
-        || *rhs != constant.id
-        || result.id != program.body.result
-        || !matches!(read.ty, CoreType::Int(_))
-        || result.ty != CoreType::Bool
-        || !field.starts_with(|c: char| c.is_ascii_alphabetic())
-        || !field
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'_')
-    {
-        return None;
-    }
-    let op = match fun {
-        BinOp::Le => "<=",
-        BinOp::Lt => "<",
-        BinOp::Ge => ">=",
-        BinOp::Gt => ">",
-        BinOp::Add
-        | BinOp::Sub
-        | BinOp::Mul
-        | BinOp::Min
-        | BinOp::Max
-        | BinOp::Eq
-        | BinOp::Ne
-        | BinOp::And
-        | BinOp::Or => return None,
-    };
-    Some(format!("require:({field} {op} {value})"))
 }
 
 fn input_source(name: &str) -> String {

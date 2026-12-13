@@ -911,7 +911,7 @@ mod tests {
 
 #[cfg(test)]
 mod test_support {
-    use norn_testkit::hegel::{Database, HealthCheck, Hegel, Settings, TestCase};
+    use norn_testkit::hegel::{Database, HealthCheck, Hegel, Settings, TestCase, generators as gs};
     use std::path::{Path, PathBuf};
 
     type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
@@ -959,19 +959,15 @@ mod test_support {
     }
 
     pub(crate) fn rx(tc: &TestCase, pat: &str) -> String {
-        tc.draw(norn_testkit::hegel::generators::from_regex(pat).fullmatch(true))
+        tc.draw(gs::from_regex(pat).fullmatch(true))
     }
 
     pub(crate) fn flag(tc: &TestCase) -> bool {
-        tc.draw(norn_testkit::hegel::generators::booleans())
+        tc.draw(gs::booleans())
     }
 
     pub(crate) fn range(tc: &TestCase, lo: usize, hi: usize) -> usize {
-        tc.draw(
-            norn_testkit::hegel::generators::integers::<usize>()
-                .min_value(lo)
-                .max_value(hi),
-        )
+        tc.draw(gs::integers::<usize>().min_value(lo).max_value(hi))
     }
 
     pub(crate) fn repo_root() -> PathBuf {

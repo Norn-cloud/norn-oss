@@ -692,7 +692,7 @@ fn receive(id: &str, quantity: i32, rate: i32, method: &str) -> Value {
 fn deliver() -> Value {
     json!({"allocation1":"DELIVERY-ALLOCATION-1","allocation2":"DELIVERY-ALLOCATION-2","id":"DELIVERY","first":"R1","second":"R2","company":"BUSINESS","party":"PARTY","event":"DELIVERY-EVENT","debit":"DELIVERY-COGS","credit":"DELIVERY-STOCK","quantity":4})
 }
-fn cp1(
+fn assert_cp1(
     excess: u32,
     method: &str,
     cost: &str,
@@ -778,12 +778,12 @@ fn cp1(
 #[hegel::test(cases(5))]
 fn inv_cp1_fifo_60_20_declared_actions_and_reopen(tc: TestCase) {
     let excess = draw(&tc, 6u32..10_000);
-    cp1(excess, "fifo", "60", "0", "0", "1", "20");
+    assert_cp1(excess, "fifo", "60", "0", "0", "1", "20");
 }
 #[hegel::test(cases(5))]
 fn inv_cp1_moving_average_64_16_declared_actions_and_reopen(tc: TestCase) {
     let excess = draw(&tc, 6u32..10_000);
-    cp1(excess, "moving_average", "64", "0.4", "6.4", "0.6", "9.6");
+    assert_cp1(excess, "moving_average", "64", "0.4", "6.4", "0.6", "9.6");
 }
 
 #[hegel::test(cases(5))]

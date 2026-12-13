@@ -1,11 +1,5 @@
-#![allow(
-    clippy::expect_used,
-    clippy::panic,
-    clippy::indexing_slicing,
-    clippy::pedantic,
-    missing_docs,
-    reason = "integration-test crate"
-)]
+#![allow(clippy::expect_used, clippy::indexing_slicing, reason = "fixtures")]
+#![allow(clippy::pedantic, reason = "fixtures")]
 #![deny(
     clippy::match_wildcard_for_single_variants,
     clippy::format_collect,

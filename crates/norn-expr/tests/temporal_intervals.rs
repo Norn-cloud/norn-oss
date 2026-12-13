@@ -23,67 +23,66 @@
 //! and versioned tzdb bundle tests.
 use std::collections::BTreeMap;
 
+use super::support::{core_let, core_program, literal_let};
 use norn_core::persisted::parse_instant_nanos;
 use norn_core::{
     CoreEnv, EvalExit, Totality, ValidatedInputs, Value as CoreValue, admit_core, eval,
 };
-use norn_ir::v2::core::{Block, CoreProgram, Let, Literal, Op, Param, TrapKind};
+use norn_ir::v2::core::{Block, CoreProgram, Literal, Op, Param, TrapKind};
 use norn_ir::v2::idx::{Idx, IdxVec, ParamId, ValueId};
 use norn_ir::v2::ty::{CoreType, IntRange};
 
 fn overlap_program() -> CoreProgram {
-    let mut params = IdxVec::new();
-    for name in ["a0", "a1", "b0", "b1"] {
-        params
-            .push(Param {
-                name: name.to_owned(),
-                ty: CoreType::Instant,
-            })
-            .expect("param");
-    }
+    let params = ["a0", "a1", "b0", "b1"]
+        .into_iter()
+        .map(|name| Param {
+            name: name.to_owned(),
+            ty: CoreType::Instant,
+        })
+        .collect();
     CoreProgram {
         params,
         tables: IdxVec::new(),
         body: Block {
             lets: vec![
-                Let {
-                    id: ValueId::from_raw(0),
-                    ty: CoreType::Instant,
-                    op: Op::Param {
-                        param: ParamId::from_raw(0),
-                    },
-                },
-                Let {
-                    id: ValueId::from_raw(1),
-                    ty: CoreType::Instant,
-                    op: Op::Param {
-                        param: ParamId::from_raw(1),
-                    },
-                },
-                Let {
-                    id: ValueId::from_raw(2),
-                    ty: CoreType::Instant,
-                    op: Op::Param {
-                        param: ParamId::from_raw(2),
-                    },
-                },
-                Let {
-                    id: ValueId::from_raw(3),
-                    ty: CoreType::Instant,
-                    op: Op::Param {
-                        param: ParamId::from_raw(3),
-                    },
-                },
-                Let {
-                    id: ValueId::from_raw(4),
-                    ty: CoreType::Bool,
-                    op: Op::IntervalsOverlap {
+                core_let!(
+                    0,
+                    CoreType::Instant,
+                    Op::Param {
+                        param: ParamId::from_raw(0)
+                    }
+                ),
+                core_let!(
+                    1,
+                    CoreType::Instant,
+                    Op::Param {
+                        param: ParamId::from_raw(1)
+                    }
+                ),
+                core_let!(
+                    2,
+                    CoreType::Instant,
+                    Op::Param {
+                        param: ParamId::from_raw(2)
+                    }
+                ),
+                core_let!(
+                    3,
+                    CoreType::Instant,
+                    Op::Param {
+                        param: ParamId::from_raw(3)
+                    }
+                ),
+                core_let!(
+                    4,
+                    CoreType::Bool,
+                    Op::IntervalsOverlap {
                         a_start: ValueId::from_raw(0),
                         a_end: ValueId::from_raw(1),
                         b_start: ValueId::from_raw(2),
                         b_end: ValueId::from_raw(3),
-                    },
-                },
+                    }
+                ),
             ],
             result: ValueId::from_raw(4),
         },
@@ -127,66 +126,55 @@ fn core_temporal_intervals_and_trap_admission() {
         ),
         EvalExit::Value(CoreValue::Bool(false))
     );
-    for (a0, a1, b0, b1) in [
-        (
-            "2025-03-09T14:00:00Z",
-            "2025-03-09T14:00:00Z",
-            "2025-03-09T15:00:00Z",
-            "2025-03-09T16:00:00Z",
-        ),
-        (
-            "2025-03-09T15:00:00Z",
-            "2025-03-09T14:00:00Z",
-            "2025-03-09T15:00:00Z",
-            "2025-03-09T16:00:00Z",
-        ),
-    ] {
-        assert!(matches!(
-            eval_overlap(a0, a1, b0, b1),
-            EvalExit::Trap(site) if site.kind == TrapKind::InvalidInterval
-        ));
-    }
+    crate::check_property(
+        [
+            (
+                "2025-03-09T14:00:00Z",
+                "2025-03-09T14:00:00Z",
+                "2025-03-09T15:00:00Z",
+                "2025-03-09T16:00:00Z",
+            ),
+            (
+                "2025-03-09T15:00:00Z",
+                "2025-03-09T14:00:00Z",
+                "2025-03-09T15:00:00Z",
+                "2025-03-09T16:00:00Z",
+            ),
+        ],
+        |(a0, a1, b0, b1)| {
+            assert!(matches!(
+                eval_overlap(a0, a1, b0, b1),
+                EvalExit::Trap(site) if site.kind == TrapKind::InvalidInterval
+            ));
+        },
+    );
 
     let text_ty = CoreType::Text { max_bytes: 64 };
-    let resolve_prog = CoreProgram {
-        params: IdxVec::new(),
-        tables: IdxVec::new(),
-        body: Block {
-            lets: vec![
-                Let {
-                    id: ValueId::from_raw(0),
-                    ty: text_ty.clone(),
-                    op: Op::Const {
-                        value: Literal::Text("2025-11-02T01:30:00".to_owned()),
-                    },
-                },
-                Let {
-                    id: ValueId::from_raw(1),
-                    ty: text_ty.clone(),
-                    op: Op::Const {
-                        value: Literal::Text("America/New_York".to_owned()),
-                    },
-                },
-                Let {
-                    id: ValueId::from_raw(2),
-                    ty: text_ty,
-                    op: Op::Const {
-                        value: Literal::Text("reject".to_owned()),
-                    },
-                },
-                Let {
-                    id: ValueId::from_raw(3),
-                    ty: CoreType::Instant,
-                    op: Op::ResolveLocalTimestamp {
-                        local: ValueId::from_raw(0),
-                        zone: ValueId::from_raw(1),
-                        policy: ValueId::from_raw(2),
-                    },
-                },
-            ],
-            result: ValueId::from_raw(3),
-        },
-    };
+    let resolve_prog = core_program!(
+        [
+            literal_let(
+                0,
+                text_ty.clone(),
+                Literal::Text("2025-11-02T01:30:00".to_owned())
+            ),
+            literal_let(
+                1,
+                text_ty.clone(),
+                Literal::Text("America/New_York".to_owned())
+            ),
+            literal_let(2, text_ty, Literal::Text("reject".to_owned())),
+            core_let!(
+                3,
+                CoreType::Instant,
+                Op::ResolveLocalTimestamp {
+                    local: ValueId::from_raw(0),
+                    zone: ValueId::from_raw(1),
+                    policy: ValueId::from_raw(2)
+                }
+            )
+        ],
+        3
+    );
     let admitted = admit_core(resolve_prog, &core_env()).expect("admit resolve");
     assert!(matches!(
         admitted.totality(),
@@ -196,37 +184,21 @@ fn core_temporal_intervals_and_trap_admission() {
                 && kinds.contains(&TrapKind::InvalidTimezone)
     ));
 
-    let days_prog = CoreProgram {
-        params: IdxVec::new(),
-        tables: IdxVec::new(),
-        body: Block {
-            lets: vec![
-                Let {
-                    id: ValueId::from_raw(0),
-                    ty: CoreType::Date,
-                    op: Op::Const {
-                        value: Literal::Date("2025-03-09".to_owned()),
-                    },
-                },
-                Let {
-                    id: ValueId::from_raw(1),
-                    ty: CoreType::Date,
-                    op: Op::Const {
-                        value: Literal::Date("2025-03-10".to_owned()),
-                    },
-                },
-                Let {
-                    id: ValueId::from_raw(2),
-                    ty: CoreType::Int(IntRange { lo: -10, hi: 10 }),
-                    op: Op::DaysBetween {
-                        from: ValueId::from_raw(0),
-                        to: ValueId::from_raw(1),
-                    },
-                },
-            ],
-            result: ValueId::from_raw(2),
-        },
-    };
+    let days_prog = core_program!(
+        [
+            literal_let(0, CoreType::Date, Literal::Date("2025-03-09".to_owned())),
+            literal_let(1, CoreType::Date, Literal::Date("2025-03-10".to_owned())),
+            core_let!(
+                2,
+                CoreType::Int(IntRange { lo: -10, hi: 10 }),
+                Op::DaysBetween {
+                    from: ValueId::from_raw(0),
+                    to: ValueId::from_raw(1)
+                }
+            )
+        ],
+        2
+    );
     let admitted_days = admit_core(days_prog, &core_env()).expect("admit days_between");
     assert_eq!(admitted_days.totality(), Totality::Total);
 }
@@ -235,8 +207,9 @@ fn core_temporal_intervals_and_trap_admission() {
 fn temporal_literals_match_wire_validation() {
     use norn_expr::temporal::{canonical_timestamp, timestamp_ordering_key, validate_date};
 
-    for source in [include_str!("fixtures/temporal_literals.txt")] {
-        for line in source.lines() {
+    crate::check_property(
+        include_str!("fixtures/temporal_literals.txt").lines(),
+        |line| {
             let (input, expected) = line.split_once('|').expect("literal|expected");
             if input.contains('T') {
                 let key = timestamp_ordering_key(input).ok();
@@ -258,8 +231,8 @@ fn temporal_literals_match_wire_validation() {
             } else {
                 assert!(validate_date(input).is_ok(), "{input}");
             }
-        }
-    }
+        },
+    );
 }
 
 fn grid_intervals() -> Vec<(u8, u8)> {
@@ -275,7 +248,7 @@ fn allen_relations_partition_the_grid_and_agree_with_core_intervals_overlap() {
     assert_eq!(intervals.len(), 15);
     let admitted = admit_core(overlap_program(), &core_env()).expect("admit overlap");
     let mut seen = Vec::new();
-    for &(a, b) in &intervals {
+    crate::check_property(&intervals, |&(a, b)| {
         for &(c, d) in &intervals {
             let pair = format!("[{a}, {b}) and [{c}, {d})");
             let rel = allen_relation(&a, &b, &c, &d).expect("proper");
@@ -319,7 +292,7 @@ fn allen_relations_partition_the_grid_and_agree_with_core_intervals_overlap() {
                 seen.push(rel);
             }
         }
-    }
+    });
     assert!(
         seen.len() == AllenRelation::ALL.len()
             && allen_relation(&0, &2, &2, &5) == Some(Meets)
@@ -407,7 +380,7 @@ fn civil_days_keep_their_physical_length_and_dst_gaps_fail_closed() {
         ),
     ];
     let secs = |u: &str| timestamp_ordering_key(u).expect("utc").0;
-    for bundle in [TzdbBundle::v2025b(), TzdbBundle::v2026c()] {
+    crate::check_property([TzdbBundle::v2025b(), TzdbBundle::v2026c()], |bundle| {
         for (zone, day, next, gap, fold, phys) in DAYS {
             let ctx = format!("{zone} {day} ({})", bundle.release());
             let res = |l: &str, p| resolve_local_timestamp_in(l, zone, p, bundle);
@@ -468,7 +441,7 @@ fn civil_days_keep_their_physical_length_and_dst_gaps_fail_closed() {
                     && cairo("2025-04-25T01:00:00", p).as_deref() == Ok("2025-04-24T22:00:00Z")
             );
         }
-    }
+    });
 }
 
 #[test]
@@ -479,19 +452,22 @@ fn versioned_tzdb_2025b_and_2026c_edmonton_regression_and_isolation()
         resolve_local_timestamp_in,
     };
     let (b25, b26) = (TzdbBundle::v2025b(), TzdbBundle::v2026c());
-    for (b, l, (year, month, day)) in [
-        (b25, "2026-12-31T23:30:00", (2026, 12, 31)),
-        (b26, "2027-01-01T00:30:00", (2027, 1, 1)),
-    ] {
-        assert_eq!(
-            naming_series_date_at_in(1_798_785_000_000_i64, "America/Edmonton", b),
-            Ok(NamingSeriesDate { year, month, day })
-        );
-        assert_eq!(
-            resolve_local_timestamp_in(l, "America/Edmonton", DstPolicy::Reject, b).as_deref(),
-            Ok("2027-01-01T06:30:00Z")
-        );
-    }
+    crate::check_property(
+        [
+            (b25, "2026-12-31T23:30:00", (2026, 12, 31)),
+            (b26, "2027-01-01T00:30:00", (2027, 1, 1)),
+        ],
+        |(b, l, (year, month, day))| {
+            assert_eq!(
+                naming_series_date_at_in(1_798_785_000_000_i64, "America/Edmonton", b),
+                Ok(NamingSeriesDate { year, month, day })
+            );
+            assert_eq!(
+                resolve_local_timestamp_in(l, "America/Edmonton", DstPolicy::Reject, b).as_deref(),
+                Ok("2027-01-01T06:30:00Z")
+            );
+        },
+    );
     let handles: Vec<_> = (0..8)
         .map(|w| {
             std::thread::spawn(move || {
@@ -589,31 +565,38 @@ fn tzdb_bundles_decode_and_catalog_enforces_immutable_releases()
         TzdbBundleError, TzdbCatalog,
     };
     let (b25, b26) = (TzdbBundle::v2025b(), TzdbBundle::v2026c());
-    for (b, rel, hash, raw) in [
-        (
-            b25,
-            TZDB_RELEASE_2025B,
-            TZDB_SHA256_2025B,
-            include_bytes!("../data/tzdb/2025b.tzdb").as_slice(),
-        ),
-        (
-            b26,
-            TZDB_RELEASE_2026C,
-            TZDB_SHA256_2026C,
-            include_bytes!("../data/tzdb/2026c.tzdb").as_slice(),
-        ),
-    ] {
-        assert_eq!(
+    crate::check_property(
+        [
             (
-                b.release(),
-                b.sha256(),
-                b.zone_count(),
-                b.contains_zone("Factory")
+                b25,
+                TZDB_RELEASE_2025B,
+                TZDB_SHA256_2025B,
+                include_bytes!("../data/tzdb/2025b.tzdb").as_slice(),
             ),
-            (rel, hash, 597, false)
-        );
-        assert_eq!(&TzdbBundle::from_bytes_verified(raw, hash)?, b, "{rel}");
-    }
+            (
+                b26,
+                TZDB_RELEASE_2026C,
+                TZDB_SHA256_2026C,
+                include_bytes!("../data/tzdb/2026c.tzdb").as_slice(),
+            ),
+        ],
+        |(b, rel, hash, raw)| {
+            assert_eq!(
+                (
+                    b.release(),
+                    b.sha256(),
+                    b.zone_count(),
+                    b.contains_zone("Factory")
+                ),
+                (rel, hash, 597, false)
+            );
+            assert_eq!(
+                TzdbBundle::from_bytes_verified(raw, hash).expect("verify bundle"),
+                b,
+                "{rel}"
+            );
+        },
+    );
     let catalog = TzdbCatalog::builtin();
     assert_eq!(
         catalog.releases().collect::<Vec<_>>(),
@@ -666,11 +649,16 @@ fn tzdb_decoder_rejects_malformed_overlapping_trailing_and_oversized_bundles()
         TzdbBundle::from_bytes_verified(&valid, &"0".repeat(64)),
         Err(DigestMismatch { .. })
     ));
-    for (offset, byte, expected) in [(0, b'X', InvalidMagic), (10, 1, NonZeroReserved)] {
-        let mut bad = valid.clone();
-        *bad.get_mut(offset).ok_or("header byte")? = byte;
-        assert_eq!(TzdbBundle::from_bytes(&bad), Err(expected));
-    }
+    let headers = [(0, b'X', InvalidMagic), (10, 1, NonZeroReserved)];
+    crate::check_oracle(
+        headers,
+        |(offset, byte, expected)| -> Result<(), &'static str> {
+            let mut bad = valid.clone();
+            *bad.get_mut(offset).ok_or("header byte")? = byte;
+            assert_eq!(TzdbBundle::from_bytes(&bad), Err(expected));
+            Ok(())
+        },
+    )?;
     assert_eq!(TzdbBundle::from_bytes(b"NTZDB01"), Err(TruncatedHeader));
     let mut trailing = valid;
     trailing.push(0);

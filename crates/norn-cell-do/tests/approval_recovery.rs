@@ -14,9 +14,6 @@
     clippy::panic,
     reason = "dispatch correspondence"
 )]
-
-use std::path::{Path, PathBuf};
-
 use super::approvals::{
     assert_approval_waiting, assert_dispatched, assert_parked, assert_status, gate, pending,
 };
@@ -34,11 +31,10 @@ use norn_cell_do::principal::FixturePrincipals;
 use norn_kernel::LogicalTime;
 use norn_testkit::hegel;
 use serde_json::{Value, json};
-
+use std::path::{Path, PathBuf};
 fn file(path: &Path) -> NativeEngine {
     NativeEngine::open(path, StoreOptions::default()).unwrap()
 }
-
 /// The melt cell's store on `path`, opened alone.
 fn store(path: &Path) -> HostStore<NativeEngine> {
     melt_store_on(
@@ -47,42 +43,34 @@ fn store(path: &Path) -> HostStore<NativeEngine> {
         norn_api::action_admission::prepare_action_model,
     )
 }
-
 /// The melt object as the operator reads it: its status and document.
 fn melt<E: SqlEngine>(cell: &Cell<E>) -> (u16, Value) {
     crate::step_cell::read_melt(cell, OPERATOR)
 }
-
 /// The operator's melt call with key `key` and fine input `input`.
 fn melt_call<E: SqlEngine>(cell: &Cell<E>, input: &str, key: &str) -> (u16, Value) {
     crate::step_cell::call_melt(cell, OPERATOR, &melt_body("melt-7", input, "10", key))
 }
-
 fn retry<E: SqlEngine>(cell: &Cell<E>) -> (u16, Value) {
     melt_call(cell, "12", "operator-1")
 }
-
 fn parked(path: &Path) -> String {
     let cell = cell_on(file(path), true);
     gate(&cell, None);
     assert_parked(retry(&cell))
 }
-
 fn decide_with<E: SqlEngine>(cell: &Cell<E>, id: &str, key: &str) -> (u16, Value) {
     crate::step_cell::decide_melt(cell, APPROVER, id, "approve", key)
 }
-
 /// The approver approves `id` (or replays that approval).
 fn approve<E: SqlEngine>(cell: &Cell<E>, id: &str) -> (u16, Value) {
     decide_with(cell, id, "approve-1")
 }
-
 fn standing<E: SqlEngine>(cell: &Cell<E>, id: &str) -> Value {
     let resolved = assert_status(decide_with(cell, id, "look-again"), 409);
     assert_eq!(resolved["code"], json!("decision.resolved"), "{resolved}");
     resolved["resolution"]["call"].clone()
 }
-
 /// How many commits the cell on `path` holds, read from the file.
 fn commit_count(path: &Path) -> usize {
     file(path)
@@ -90,9 +78,7 @@ fn commit_count(path: &Path) -> usize {
         .unwrap()
         .len()
 }
-
 type Faulty = FaultEngine<NativeEngine>;
-
 fn crash_at(
     path: &Path,
     id: &str,
@@ -114,7 +100,6 @@ fn crash_at(
     let reopened = cell_on(file(path), false);
     Some((resolved(path, id), melt(&reopened).0 == 200))
 }
-
 /// Whether the cell on `path` recorded the resolution of `id`.
 fn resolved(path: &Path, id: &str) -> bool {
     !file(path)
@@ -125,7 +110,6 @@ fn resolved(path: &Path, id: &str) -> bool {
         .unwrap()
         .is_empty()
 }
-
 fn crashes_leaving(
     directory: &Path,
     want: (bool, bool),
@@ -145,22 +129,18 @@ fn crashes_leaving(
     assert_ne!(found, [], "no crash point leaves {want:?}");
     found
 }
-
 fn wake<E: SqlEngine>(cell: &Cell<E>, at: u64) -> DueWork {
     run_due(&cell.host, LogicalTime::from_millis(at)).unwrap()
 }
-
 fn committed() -> Value {
     json!({ "committed": true, "state": "committed" })
 }
-
 fn approved(path: &Path) -> String {
     let id = parked(path);
     let cell = cell_on(file(path), false);
     assert_approval_waiting(approve(&cell, &id));
     id
 }
-
 #[derive(Clone, Copy, Debug)]
 enum RecoveryMove {
     Reopen,
@@ -168,13 +148,11 @@ enum RecoveryMove {
     Approver,
     Requester,
 }
-
 #[test]
 fn reopened_approval_requires_the_requester_and_commits_once() {
     crate::hosted::assert_hegel(8, |tc| {
         use RecoveryMove::{Approver, Reopen, Requester, Wake};
         use hegel::generators::{sampled_from, vecs};
-
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("cell.sqlite");
         let id = approved(&path);
@@ -225,7 +203,6 @@ fn reopened_approval_requires_the_requester_and_commits_once() {
         }
     });
 }
-
 #[test]
 fn approval_requires_current_authority_after_each_reopen() {
     use hegel::generators::{sampled_from, vecs};
@@ -259,7 +236,6 @@ fn approval_requires_current_authority_after_each_reopen() {
         assert_eq!(standing(&cell, &id), committed());
     });
 }
-
 /// Export every commit of the cell on `path` and restore it to `target`.
 fn restore(path: &Path, target: &Path, directory: &Path) {
     let source = store(path);
@@ -292,7 +268,6 @@ fn restore(path: &Path, target: &Path, directory: &Path) {
         .unwrap();
     });
 }
-
 fn parked_step(path: &Path) -> String {
     let cell = cell_on(file(path), true);
     gate(&cell, None);
@@ -305,7 +280,6 @@ fn parked_step(path: &Path) -> String {
     assert_eq!(approval.len(), 1, "{approval:?}");
     approval[0].clone()
 }
-
 /// [`parked_step`] with the step's call approved: nothing ran.
 fn approved_step(path: &Path) -> String {
     let id = parked_step(path);
@@ -314,11 +288,9 @@ fn approved_step(path: &Path) -> String {
     assert_eq!(decided["run"]["state"], json!("awaiting_perform_convert"));
     id
 }
-
 fn start<E: SqlEngine>(cell: &Cell<E>) -> (u16, Value) {
     crate::step_cell::start_melt(cell, OPERATOR, "melt-run")
 }
-
 /// The decisions the approver may decide.
 fn pending_ids<E: SqlEngine>(cell: &Cell<E>) -> Vec<String> {
     let page = pending(cell, APPROVER);
@@ -329,23 +301,19 @@ fn pending_ids<E: SqlEngine>(cell: &Cell<E>) -> Vec<String> {
         .map(|item| item["id"].as_str().unwrap().to_owned())
         .collect()
 }
-
 fn run_doc<E: SqlEngine>(cell: &Cell<E>) -> Value {
     assert_status(
         call_with(cell, "GET", "/v1/runs/melt-run", SCOPE, APPROVER, ""),
         200,
     )
 }
-
 fn run_state<E: SqlEngine>(cell: &Cell<E>) -> Value {
     run_doc(cell)["state"].clone()
 }
-
 /// The starter's retry, crashed: the action for [`crashes_leaving`].
 fn restart_crashing(cell: &Cell<Faulty>, _id: &str) {
     let _answer = start(cell);
 }
-
 fn undelivered(directory: &Path) -> Vec<(PathBuf, String)> {
     let crashes = crashes_leaving(directory, (true, true), approved_step, &restart_crashing);
     let undelivered: Vec<_> = crashes
@@ -359,13 +327,11 @@ fn undelivered(directory: &Path) -> Vec<(PathBuf, String)> {
     );
     undelivered
 }
-
 #[derive(Clone, Copy)]
 enum OutcomeDelivery {
     Wake,
     ApprovalReplay,
 }
-
 fn assert_laws(delivery: OutcomeDelivery) {
     let directory = tempfile::tempdir().unwrap();
     for (path, id) in undelivered(directory.path()) {
@@ -406,7 +372,6 @@ fn assert_laws(delivery: OutcomeDelivery) {
         }
     }
 }
-
 fn step_and_key(path: &Path) -> ((String, u64), String) {
     let store = store(path);
     let mut step = None;

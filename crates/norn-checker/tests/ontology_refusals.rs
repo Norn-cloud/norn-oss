@@ -1,11 +1,3 @@
-#![allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    clippy::pedantic,
-    missing_docs,
-    reason = "refusal properties mutate the pinned ontology packs"
-)]
-
 use norn_checker::ArtifactValidation;
 use norn_ir::ArtifactEnvelope;
 use norn_testkit::hegel::{self, generators as gs};
@@ -44,11 +36,13 @@ enum Mutation {
 
 type Expected = Option<(String, &'static str)>;
 
+#[allow(clippy::expect_used, reason = "typed fixture")]
 fn object<'a>(pack: &'a mut Value, list: &str, at: usize) -> &'a mut Map<String, Value> {
     let item = &mut pack["payload"][list][at];
     item.as_object_mut().expect("object")
 }
 
+#[allow(clippy::expect_used, reason = "typed fixture")]
 fn mutate(pack: &mut Value, kind: Mutation, [m, s, t, o]: [usize; 4]) -> Expected {
     let mapping = pack["payload"]["mappings"][m].clone();
     let other = pack["payload"]["mappings"][o].clone();
@@ -120,6 +114,7 @@ fn mutate(pack: &mut Value, kind: Mutation, [m, s, t, o]: [usize; 4]) -> Expecte
     ))
 }
 
+#[allow(clippy::expect_used, reason = "typed fixture")]
 fn refusals(pack: Value) -> Vec<String> {
     let envelope: ArtifactEnvelope = serde_json::from_value(pack).expect("envelope shape");
     let found = envelope.validate().err().unwrap_or_default();
@@ -128,6 +123,11 @@ fn refusals(pack: Value) -> Vec<String> {
 }
 
 #[test]
+#[allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    reason = "refusal property mutates the pinned ontology packs"
+)]
 fn closed_validator_accepts_the_pinned_packs_and_refuses_each_mutation() {
     let quantity: Value = serde_json::from_str(PACKS[0]).expect("pack");
     let ucum = &quantity["payload"]["sources"][1];

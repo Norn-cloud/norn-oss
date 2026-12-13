@@ -533,18 +533,21 @@ mod tests {
 
     #[test]
     fn scaled_fit_and_inspection_enforce_declared_scale() {
-        for (text, scale, expected) in [("12.50", 2_u8, Some(1250_i128)), ("12.505", 2, None)] {
-            assert_eq!(check_scaled_fit(text, scale).ok(), expected);
-        }
+        crate::check_property(
+            [("12.50", 2_u8, Some(1250_i128)), ("12.505", 2, None)],
+            |(text, scale, expected)| {
+                assert_eq!(check_scaled_fit(text, scale).ok(), expected);
+            },
+        );
         let v = Value::object([("n", Value::Number("1.25".parse::<Number>().expect("n")))]);
-        for (scale, should_pass) in [(2_u8, true), (1, false)] {
+        crate::check_property([(2_u8, true), (1, false)], |(scale, should_pass)| {
             let meter = DecisionMeter::new(100);
             let res = inspect_fold_value(&v, &meter, scale);
             assert_eq!(res.is_ok(), should_pass);
             if should_pass {
                 assert!(meter.used() > 0);
             }
-        }
+        });
         assert_ne!(fold_key("a", "bc"), fold_key("ab", "c"));
     }
 }

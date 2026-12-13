@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_projections::{self as np, ColumnarError::MarkingNotCleared, SolverConfig};
-use norn_testkit::hegel::{Hegel, Settings, generators as gs};
+use norn_testkit::hegel::generators as gs;
 use np::intelligence::{bench, ocel_trace as ot, scoped};
 use np::{ColumnarOptimizationInput as Supply, plan_from_forecast_and_constraints as plan};
 use np::{ColumnarSeriesView as Series, NumericColumn as Col, TournamentConfig};
@@ -40,7 +40,7 @@ fn scoped_goal_records_drive_graph_and_integer_solve() -> TestResult {
         .collect::<Result<_, _>>()?;
     let scope = serde_json::from_str(SCOPE)?;
     let template: [scoped::Fact; 3] = serde_json::from_str(include_str!("fixtures/goals.json"))?;
-    Hegel::new(|tc| {
+    crate::hegel(96, |tc| {
         let draw = |max: usize| tc.draw(gs::integers::<usize>().max_value(max));
         let top = names.len().saturating_sub(1);
         let (target, field) = (names[draw(top)], names[draw(top)]);
@@ -91,9 +91,7 @@ fn scoped_goal_records_drive_graph_and_integer_solve() -> TestResult {
             solved.is_err_and(|e| e.to_string().contains(reason)),
             "{target} {field} {op} {n}"
         );
-    })
-    .settings(Settings::new().test_cases(96))
-    .run();
+    });
     Ok(())
 }
 const MODEL: &str = r#"{"consumption": {"order": "linear"}, "lifecycles": {"order": {"property": "status", "initial": ["open"], "terminal": ["shipped"], "transitions": [{"id": "approve", "from": ["open"], "to": "approved"}, {"id": "ship", "from": ["approved"], "to": "shipped"}]}}}"#;

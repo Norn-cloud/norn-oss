@@ -1,9 +1,4 @@
-#![allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    missing_docs,
-    reason = "integration-test assertions and fixture mutation"
-)]
+#![allow(clippy::expect_used, clippy::indexing_slicing, reason = "fixtures")]
 use norn_checker::EffectiveCatalog;
 use norn_checker::entity_scopes::ScopedView;
 use norn_ir::WholeNumber;

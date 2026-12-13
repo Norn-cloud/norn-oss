@@ -59,12 +59,13 @@ const calls = {
     return abi.checkArtifactSet(JSON.stringify([feed]), '{"base":' + base + '}');
   },
   checkLawSet: (c) => {
-    let laws = read("fixtures/law-ir/laws.json");
-    if (c.predicate !== undefined) {
-      const old = JSON.stringify("self.amount != self.approved_amount");
-      assert.equal(laws.split(old).length, 2);
-      laws = laws.replace(old, () => JSON.stringify(c.predicate));
-    }
+    const artifacts = JSON.parse(read("fixtures/law-ir/laws.json"));
+    const targets = artifacts.filter((law) => law.artifactId === "erpnext.approved_amount.law");
+    assert.equal(targets.length, 1);
+    const response = targets[0].payload.response;
+    assert.ok(response.expression.body);
+    if (c.predicate !== undefined) response.expression = c.predicate;
+    const laws = JSON.stringify(artifacts);
     const base = read("fixtures/law-ir/entities.json");
     return abi.checkArtifactSet(laws, `{"base":${base}}`);
   },

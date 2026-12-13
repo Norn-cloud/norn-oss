@@ -450,11 +450,11 @@ fn indexed_as_of_handles_over_10000_revisions_and_authenticates_only_winners(tc:
 
 #[hegel::test(cases(5))]
 fn indexed_as_of_preserves_tie_breaks_tombstones_backfill_and_tamper_refusal(tc: TestCase) {
-    indexed_as_of_preserves_tie_breaks_tombstones_backfill_and_tamper_refusal_case(&tc);
+    assert_snapshot_case(&tc);
 }
 
 #[allow(clippy::expect_used, reason = "test helper")]
-fn indexed_as_of_preserves_tie_breaks_tombstones_backfill_and_tamper_refusal_case(tc: &TestCase) {
+fn assert_snapshot_case(tc: &TestCase) {
     let winner = draw(tc, 11i64..30);
     let recreated_value = draw(tc, 31i64..50);
     let dir = tempfile::tempdir().expect("tempdir");

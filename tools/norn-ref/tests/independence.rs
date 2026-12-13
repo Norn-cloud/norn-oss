@@ -5,7 +5,10 @@ const CRATES_IO: &str = "\"registry+https://github.com/rust-lang/crates.io-index
 
 #[test]
 fn standalone_workspace_has_zero_shared_norn_dependencies() {
-    let lock = include_str!("../Cargo.lock");
+    check_guard(include_str!("../Cargo.lock"));
+}
+
+fn check_guard(lock: &str) {
     let mut roots = 0_usize;
     for package in lock.split("[[package]]").skip(1) {
         let field = |key: &str| {

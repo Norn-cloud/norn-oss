@@ -1,11 +1,6 @@
-#![allow(
-    clippy::expect_used,
-    clippy::unwrap_used,
-    clippy::indexing_slicing,
-    clippy::pedantic,
-    missing_docs,
-    reason = "read-only explanation conformance tests"
-)]
+#![allow(clippy::expect_used, reason = "fixtures")]
+#![allow(clippy::unwrap_used, reason = "fixtures")]
+#![allow(clippy::pedantic, reason = "fixtures")]
 use norn_checker::{EntityArtifactSetContext, explain::explain};
 use norn_ir::{ArtifactEnvelope, explain::ExplainKind};
 use std::collections::BTreeSet;

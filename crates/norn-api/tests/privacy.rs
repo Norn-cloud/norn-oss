@@ -7,12 +7,10 @@
     missing_docs,
     reason = "privacy correspondence"
 )]
-
 use super::governed::GovernedCommit as _;
-use hegel::generators as gs;
-
 use super::hosted_read::Mapping;
 use crate::cell_fixture::{retained as retained_input, writes};
+use hegel::generators as gs;
 use norn_api::analytics_routes::{
     EngineAnswer, EngineCall, ExportQuery, Transport, export_objects,
 };
@@ -32,7 +30,6 @@ use norn_cell::{CellError, CommitBatch, FactWriteRow, HostStore, Model};
 use norn_ir::RuntimeValue as V;
 use norn_testkit::hegel;
 use serde_json::{Value as Json, json};
-
 const TYPE: &str = "shop.Customer";
 const ORG: &str = "org_a";
 const ITEM: &str = "shop.Item";
@@ -40,7 +37,6 @@ const RUN: &str = "norn.RuleRun";
 const SECRET: [u8; 32] = [42; 32];
 const ENT: &str = r#"{"irVersion":"0.1","kind":"entity","version":"0.1.0","lifecycle":"draft","dependencies":[],"provenance":{"source":"authoring_sdk"}}"#;
 const CUST_PROPS: &str = r#"[{"id":"name","type":{"kind":"text"}},{"id":"email","type":{"kind":"text"},"constraints":{"nullable":true},"markings":["pii.contact"]}]"#;
-
 type Host = DevHost<NativeEngine>;
 type Fixture = (Host, tempfile::TempDir);
 type Opt<'a> = Option<&'a [u8]>;

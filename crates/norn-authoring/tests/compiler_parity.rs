@@ -1,6 +1,8 @@
-use std::collections::BTreeMap;
-use std::fs::read_to_string as read;
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    fs::read_to_string as read,
+    path::{Path, PathBuf},
+};
 
 use super::support::{assert_hegel, mount_pinned_packages, mount_ts_dir};
 
@@ -16,7 +18,6 @@ use norn_testkit::hegel::generators::{from_regex, integers, permutations};
 use serde_json::{Map, Value};
 
 type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
 fn env_opts(env: &str, org: &str, src: &str) -> EnvelopeOptions {
     let scope = BTreeMap::from([
         ("environmentId".into(), env.into()),
@@ -28,14 +29,12 @@ fn env_opts(env: &str, org: &str, src: &str) -> EnvelopeOptions {
         registry_package_path: None,
     }
 }
-
 fn def_opts(src: &str) -> DefOpts {
     DefOpts {
         envelope: env_opts("dev", "org_demo", src),
         ..DefOpts::default()
     }
 }
-
 fn expected_code(path: &Path) -> Res<String> {
     let err = || format!("no header: {}", path.display()).into();
     read(path)?
@@ -44,17 +43,14 @@ fn expected_code(path: &Path) -> Res<String> {
         .map(str::to_owned)
         .ok_or_else(err)
 }
-
 fn setup() -> Res<(Profile, ProfileChecker, PathBuf, BoundedVfs)> {
     let profile = Profile::load()?;
     let (root, vfs) = mount_pinned_packages(&profile)?;
     Ok((profile.clone(), ProfileChecker::new(profile), root, vfs))
 }
-
 fn pinned(vfs: BoundedVfs, roots: &[&str], p: Profile) -> Res<AuthoringProgram> {
     Ok(AuthoringProgram::new(vfs, roots, p)?.with_effect_dist_prefix(PINNED_EFFECT_DIST_PREFIX))
 }
-
 fn one_flow(
     c: &ProfileChecker,
     p: &AuthoringProgram,
@@ -66,11 +62,9 @@ fn one_flow(
         _ => Err(format!("flow `{v}` failed").into()),
     }
 }
-
 fn assert_code(diags: &[ProfileDiagnostic], code: &str, label: &str) {
     assert!(diags.iter().any(|d| d.code == code), "{label}: {diags:?}");
 }
-
 #[test]
 fn standalone_definitions_and_source_schema_binding_without_effect_package() {
     assert_hegel(3, |tc| {
@@ -97,7 +91,6 @@ fn standalone_definitions_and_source_schema_binding_without_effect_package() {
         Ok(())
     });
 }
-
 #[test]
 fn ts_fixtures_compile_to_their_goldens_under_any_tool_root() {
     assert_hegel(3, |tc| {
@@ -184,7 +177,6 @@ fn ts_fixtures_compile_to_their_goldens_under_any_tool_root() {
         assert_report_goldens(&checker, &program, &t, &root, &defs)
     });
 }
-
 fn assert_report_goldens(
     checker: &ProfileChecker,
     program: &AuthoringProgram,
@@ -259,7 +251,6 @@ fn assert_report_goldens(
     assert_eq!(Value::Array(dashboards), want);
     Ok(())
 }
-
 #[test]
 fn schema_refusals_keep_their_codes_under_any_mount_root() {
     assert_hegel(3, |tc| {
@@ -303,7 +294,6 @@ fn schema_refusals_keep_their_codes_under_any_mount_root() {
         Ok(())
     });
 }
-
 #[test]
 fn batch_compile_accounts_node_budget_per_module_not_across_unrelated_modules() {
     assert_hegel(3, |tc| {
@@ -358,7 +348,6 @@ fn batch_compile_accounts_node_budget_per_module_not_across_unrelated_modules() 
         Ok(())
     });
 }
-
 #[test]
 fn object_modifier_order_never_changes_the_explicit_artifacts() {
     assert_hegel(3, |tc| {

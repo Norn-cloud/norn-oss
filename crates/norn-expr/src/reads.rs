@@ -162,14 +162,11 @@ fn path_segments(path: &ReadPath) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
-
-    use norn_ir::v2::core::{Block, CoreProgram, Let, Op, Param, ReadPath};
-    use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
-    use norn_ir::v2::ty::{CoreType, IntRange};
-    use norn_ir::{LinkId, PropertyId};
-
     use super::{ExpressionReads, program_element_paths, program_read_paths, program_reads};
+    use crate::fixtures::{bind, program, read};
+    use norn_ir::v2::core::Param;
+    use norn_ir::v2::ty::{CoreType, IntRange};
+    use std::collections::{BTreeMap, BTreeSet};
 
     #[test]
     fn extracts_direct_hop_element_and_whole_root_reads() {
@@ -180,65 +177,36 @@ mod tests {
             }),
             max_len: 32,
         };
-        let mut params = IdxVec::new();
-        assert!(
-            params
-                .push(Param {
-                    name: "input".to_owned(),
-                    ty: int_ty.clone(),
-                })
-                .is_ok()
-        );
-        let program = CoreProgram {
-            params,
-            tables: IdxVec::new(),
-            body: Block {
-                lets: vec![
-                    Let {
-                        id: ValueId::from_raw(0),
-                        ty: int_ty,
-                        op: Op::Read {
-                            path: ReadPath {
-                                alias: "self".to_owned(),
-                                hops: vec![LinkId("customer".to_owned())],
-                                property: PropertyId("tier".to_owned()),
-                            },
-                        },
-                    },
-                    Let {
-                        id: ValueId::from_raw(1),
-                        ty: lines_ty,
-                        op: Op::Read {
-                            path: ReadPath {
-                                alias: "self".to_owned(),
-                                hops: Vec::new(),
-                                property: PropertyId("lines".to_owned()),
-                            },
-                        },
-                    },
-                ],
-                result: ValueId::from_raw(0),
-            },
+        let input = Param {
+            name: "input".into(),
+            ty: int_ty.clone(),
         };
+        let tier = bind(0, int_ty, read("self", Some("customer"), "tier"));
+        let lines = bind(1, lines_ty, read("self", None, "lines"));
+        let mut program = program(vec![tier, lines], 0);
+        assert!(program.params.push(input).is_ok());
 
-        for (alias, expected) in [
-            (
-                "self",
-                ExpressionReads {
-                    fields: BTreeSet::from(["customer".to_owned(), "lines".to_owned()]),
-                    whole_root: false,
-                },
-            ),
-            (
-                "input",
-                ExpressionReads {
-                    fields: BTreeSet::new(),
-                    whole_root: true,
-                },
-            ),
-        ] {
-            assert_eq!(program_reads(&program, alias), expected);
-        }
+        crate::check_property(
+            [
+                (
+                    "self",
+                    ExpressionReads {
+                        fields: BTreeSet::from(["customer".to_owned(), "lines".to_owned()]),
+                        whole_root: false,
+                    },
+                ),
+                (
+                    "input",
+                    ExpressionReads {
+                        fields: BTreeSet::new(),
+                        whole_root: true,
+                    },
+                ),
+            ],
+            |(alias, expected)| {
+                assert_eq!(program_reads(&program, alias), expected);
+            },
+        );
         assert_eq!(
             program_read_paths(&program, "self"),
             BTreeSet::from([

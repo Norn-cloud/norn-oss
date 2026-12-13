@@ -1,9 +1,4 @@
-#![allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    missing_docs,
-    reason = "integration scenarios"
-)]
+#![allow(clippy::expect_used, clippy::indexing_slicing, reason = "fixtures")]
 use crate::checker_fixture::{codes, envelope, one, set_codes};
 use crate::ir_fixture as ir;
 use norn_checker::check_artifact;

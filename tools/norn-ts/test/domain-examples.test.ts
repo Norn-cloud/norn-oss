@@ -5,7 +5,6 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { resolveNornBin } from "../src/native-compiler.ts"
 import { Effect, checkProperty } from "./property.ts"
-
 const root = join(import.meta.dir, "../../../fixtures/authoring_v2/domain_examples")
 const scope = ["--org", "org_demo", "--env", "dev"]
 const catalog = join(root, "../../../registry/packs/canon/artifacts/canon.Catalog.interface.json")
@@ -13,27 +12,22 @@ const cases = [
   { ns: "review", object: "Manuscript", create: "submit", decide: "accept", maker: "author", checker: "reviewer", outcome: "accepted" },
   { ns: "store", object: "Listing", create: "request", decide: "approve", maker: "clerk", checker: "supervisor", outcome: "approved" },
 ] as const
-
 function run(...args: string[]) {
   const result = Bun.spawnSync([resolveNornBin(), ...args])
   const text = result.stdout.toString() + result.stderr.toString()
   if (result.exitCode !== 0) assert.fail(text)
   return text
 }
-
 function inTempDir<T>(prefix: string, use: (dir: string) => T): T {
   const dir = mkdtempSync(join(tmpdir(), prefix))
   return Effect.runSync(Effect.ensuring(Effect.sync(() => { return use(dir) }), Effect.sync(() => { rmSync(dir, { recursive: true, force: true }) })))
 }
-
 function typecheck(dir: string, ...files: string[]) {
   writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ extends: join(root, "tsconfig.json"), files }))
   const checked = Bun.spawnSync([join(import.meta.dir, "../node_modules/.bin/tsrs"), "-p", dir])
   if (checked.exitCode !== 0) assert.fail(checked.stdout.toString() + checked.stderr.toString())
 }
-
 const actor = (userId: string, ...roles: string[]) => ({ userId, roles, attributes: { subject_id: userId } })
-
 test("every domain example enforces independent approval and preserves its typed client", () => Effect.runPromise(checkProperty(
   "the native journey runner accepts each domain's maker-checker journey across source and artifact boots",
   cases,

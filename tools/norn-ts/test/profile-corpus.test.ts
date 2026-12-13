@@ -5,21 +5,16 @@ import { existsSync, readFileSync } from "../src/file-system.ts"
 import { join } from "node:path"
 import { TOOL_ROOT, loadProfile } from "../src/profile.ts"
 import { Effect, checkContract, checkOracle, checkProperty } from "./property.ts"
-
 const LICENSES = new Set(["MIT", "Apache-2.0"])
 const profile = loadProfile()
-
 type HostPlatform = { platform: string; arch: string; libc?: string | undefined }
-
 function detectHostLibc(): string | undefined {
   if (currentProcess().platform !== "linux") return undefined
   const report = currentProcess().report?.getReport?.() as { header?: { glibcVersionRuntime?: string } } | undefined
   return report?.header?.glibcVersionRuntime ? "glibc" : "musl"
 }
-
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
-
 function splitLockKey(key: string): string[] {
   const raw = key.split("/")
   const pkgs: string[] = []
@@ -36,22 +31,13 @@ function splitLockKey(key: string): string[] {
   }
   return pkgs
 }
-
 function matchesPlatformConstraint(value: unknown, current: string): boolean {
   if (value === undefined) return true
   const items = typeof value === "string" ? [value] : Array.isArray(value) ? value : null
   if (!items || !items.every((item): item is string => typeof item === "string")) return true
-  const positive: string[] = []
-  for (const item of items) {
-    if (item.startsWith("!")) {
-      if (item.slice(1) === current) return false
-    } else {
-      positive.push(item)
-    }
-  }
-  return positive.length === 0 || positive.includes(current)
+  return !items.includes("!" + current) &&
+    (items.includes(current) || items.every(item => item.startsWith("!")))
 }
-
 function classifyLockPackages(
   parsed: unknown,
   host: HostPlatform,
@@ -83,26 +69,14 @@ function classifyLockPackages(
     }
     const required: string[] = []
     const optional: string[] = []
-    for (const field of ["dependencies", "devDependencies"] as const) {
-      if (isRecord(container[field])) {
-        for (const dep of Object.keys(container[field])) {
-          const target = resolveDepKey(parentSegments, dep)
-          if (target !== null) required.push(target)
-        }
-      }
-    }
-    if (isRecord(container.peerDependencies)) {
-      for (const dep of Object.keys(container.peerDependencies)) {
+    for (const field of ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]) {
+      const deps = container[field]
+      if (!isRecord(deps)) continue
+      for (const dep of Object.keys(deps)) {
         const target = resolveDepKey(parentSegments, dep)
         if (target === null) continue
-        if (optPeers.has(dep)) optional.push(target)
+        if (field === "optionalDependencies" || (field === "peerDependencies" && optPeers.has(dep))) optional.push(target)
         else required.push(target)
-      }
-    }
-    if (isRecord(container.optionalDependencies)) {
-      for (const dep of Object.keys(container.optionalDependencies)) {
-        const target = resolveDepKey(parentSegments, dep)
-        if (target !== null) optional.push(target)
       }
     }
     return { required, optional }
@@ -125,64 +99,41 @@ function classifyLockPackages(
   }
 
   const active = new Set<string>()
-  const activeQueue: string[] = []
-  const excludedSeeds: string[] = []
-  const enqueueActive = (key: string) => {
-    if (!active.has(key)) {
-      active.add(key)
-      activeQueue.push(key)
-    }
-  }
+  const excludedSeeds = new Set<string>()
   const visitEdges = (parentSegments: string[], container: Record<string, unknown>) => {
     const { required, optional } = edgesOf(parentSegments, container)
-    for (const target of required) enqueueActive(target)
+    for (const target of required) active.add(target)
     for (const target of optional) {
-      if (metaByKey.get(target)?.hostCompatible) enqueueActive(target)
-      else excludedSeeds.push(target)
+      if (metaByKey.get(target)?.hostCompatible) active.add(target)
+      else excludedSeeds.add(target)
     }
   }
   for (const [wsPath, ws] of Object.entries(parsed.workspaces)) {
     if (!isRecord(ws)) assert.fail(`malformed bun.lock workspace entry: ${wsPath}`)
     visitEdges([], ws)
   }
-  while (activeQueue.length > 0) {
-    const key = activeQueue.shift()!
+  // Set iterators visit newly added keys once, including transitive dependencies.
+  for (const key of active) {
     const pkg = metaByKey.get(key)
-    if (!pkg) continue
-    visitEdges(pkg.segments, pkg.info)
+    if (pkg) visitEdges(pkg.segments, pkg.info)
   }
-
-  const excusableIfAbsent = new Set<string>()
-  const excludedQueue: string[] = []
-  for (const seed of excludedSeeds) {
-    if (!active.has(seed) && !excusableIfAbsent.has(seed)) {
-      excusableIfAbsent.add(seed)
-      excludedQueue.push(seed)
-    }
-  }
-  while (excludedQueue.length > 0) {
-    const key = excludedQueue.shift()!
+  const excusableIfAbsent = new Set([...excludedSeeds].filter(key => !active.has(key)))
+  for (const key of excusableIfAbsent) {
     const pkg = metaByKey.get(key)
     if (!pkg) continue
     const { required, optional } = edgesOf(pkg.segments, pkg.info)
     for (const target of [...required, ...optional]) {
-      if (!active.has(target) && !excusableIfAbsent.has(target)) {
-        excusableIfAbsent.add(target)
-        excludedQueue.push(target)
-      }
+      if (!active.has(target)) excusableIfAbsent.add(target)
     }
   }
-
   return { entries, excusableIfAbsent }
 }
-
 const PARSER_INTEGRITY = "sha512-PBSkEbJ2uKCIKYRMxzC9kDyDJtnSj6aKkRNQ37YBSJg/GoCcyigQI85byvIkQYmqDuOHK0nkcClTeDdGUn87NA=="
 const manifest = JSON.parse(readFileSync(join(TOOL_ROOT, "package.json"), "utf8")) as Record<"dependencies" | "devDependencies", Record<string, string>>
 const declared = { ...manifest.dependencies, ...manifest.devDependencies }
 const lockText = readFileSync(join(TOOL_ROOT, "bun.lock"), "utf8")
 const lock = Bun.JSONC.parse(lockText) as { packages: Record<string, readonly unknown[]> }
 const installed = (name: string) => (JSON.parse(readFileSync(join(TOOL_ROOT, "node_modules", name, "package.json"), "utf8")) as { version: string }).version
-
 test("every direct dependency is an exact pin that bun.lock and node_modules resolve identically", () => Effect.runPromise(checkOracle(
   "the manifest pin, the lock entry and the installed package agree",
   Object.keys(declared).sort(),
@@ -191,7 +142,6 @@ test("every direct dependency is an exact pin that bun.lock and node_modules res
     subject: name => Effect.sync(() => ({ exact: /^\d+\.\d+\.\d+(?:-[\w.]+)?$/.test(declared[name]!), locked: lock.packages[name]?.[0], installed: installed(name) })),
   },
 )))
-
 test("the profile and pinned toolchain integrities are the ones bun.lock records", () => Effect.runPromise(checkOracle(
   "each pinned integrity equals the lock entry integrity",
   [
@@ -206,17 +156,14 @@ test("the profile and pinned toolchain integrities are the ones bun.lock records
     })),
   },
 )))
-
 const host = { platform: currentProcess().platform, arch: currentProcess().arch, libc: detectHostLibc() }
-const { entries, excusableIfAbsent } = classifyLockPackages(Bun.JSONC.parse(lockText), host)
-
+const { entries, excusableIfAbsent } = classifyLockPackages(lock, host)
 test("every locked package installed for this host carries an allowed license", () => Effect.runPromise(checkContract(
   "installed lock entries are MIT or Apache-2.0",
   [...entries.filter(({ key, segments }) => !excusableIfAbsent.has(key) || existsSync(join(TOOL_ROOT, ...segments.flatMap(pkg => ["node_modules", pkg]), "package.json")))],
   ({ segments }) => Effect.sync(() => (JSON.parse(readFileSync(join(TOOL_ROOT, ...segments.flatMap(pkg => ["node_modules", pkg]), "package.json"), "utf8")) as { license?: string }).license),
   ({ key }, license) => Effect.sync(() => assert(typeof license === "string" && LICENSES.has(license) && LICENSES.has(profile.pins.effect.license), `${key}: ${license}`)),
 )))
-
 const contract = (JSON.parse(readFileSync(join(TOOL_ROOT, "profile", "contract.json"), "utf8")) as { required: string[] }).required
 const required = [
   ...profile.admitted.map(a => `\`${a.symbol}\``),
@@ -227,15 +174,12 @@ const required = [
   ...profile.rejectedConstructs.flatMap(c => c.fixtures.map(f => `\`${f}\``)),
   profile.pins.effect.integrity,
 ]
-
 test("the machine-readable contract lists every profile symbol, module, code and fixture in order", () => Effect.runPromise(checkOracle(
   "each contract row is the profile row at the same position",
   Array.from({ length: Math.max(contract.length, required.length) }, (_, index) => index),
   { oracle: index => Effect.succeed(required[index]), subject: index => Effect.succeed(contract[index]) },
 )))
-
 const runtime: Record<string, unknown> = { effect: await import("effect"), ai: await import("effect/ai") }
-
 test("runtime exports of the pinned effect agree with the declarations", () => Effect.runPromise(checkProperty(
   "every admitted or rejected declared probe resolves at runtime",
   [...profile.admitted, ...profile.rejected].filter(probe => !probe.symbol.startsWith("@norn/")),

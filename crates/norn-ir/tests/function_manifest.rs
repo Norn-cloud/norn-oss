@@ -19,19 +19,18 @@ use serde_json::{Value, json};
 
 #[test]
 fn function_manifest_schemas_are_checked_in_and_current() {
-    use norn_ir::function as f;
+    use norn_ir::function::{
+        function_invocation_schema, function_manifest_schema, function_receipt_schema,
+    };
     let schemas = [
-        (
-            "function_manifest.schema.json",
-            f::function_manifest_schema(),
-        ),
+        ("function_manifest.schema.json", function_manifest_schema()),
         (
             "function_invocation.schema.json",
-            f::function_invocation_schema(),
+            function_invocation_schema(),
         ),
-        ("function_receipt.schema.json", f::function_receipt_schema()),
+        ("function_receipt.schema.json", function_receipt_schema()),
     ];
-    super::support::assert_schemas_current(schemas, "function_manifest::");
+    super::support::assert_oracle(schemas, "function_manifest::");
 }
 
 fn fixture(name: &str) -> String {

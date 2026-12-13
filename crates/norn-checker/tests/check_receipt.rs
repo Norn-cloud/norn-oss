@@ -1,9 +1,4 @@
-#![allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    missing_docs,
-    reason = "integration-test crate"
-)]
+#![allow(clippy::expect_used, clippy::indexing_slicing, reason = "fixtures")]
 use norn_checker::{CheckReceipt, EntityArtifactSetContext, check_artifact_set_with_receipt};
 use norn_ir::{ArtifactEnvelope, ResourceLimitProfile};
 use norn_testkit::hegel::generators as gs;

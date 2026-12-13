@@ -247,7 +247,7 @@ impl Scan {
             "{}-{}-{}-{}",
             sections.clones, sections.complexity, sections.shape, sections.tests
         );
-        let cache = cache.map(|path| path.join("report-v4").join(mode));
+        let cache = cache.map(|path| path.join("report-v5").join(mode));
         let (files, stats) = scan_cached_files(
             root,
             cache.as_deref(),

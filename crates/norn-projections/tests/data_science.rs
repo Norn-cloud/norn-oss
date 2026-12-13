@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use norn_projections as np;
-use norn_testkit::hegel::{Hegel, Settings, TestCase, generators as gs};
+use norn_testkit::hegel::{TestCase, generators as gs};
 use np::ReconciliationMethod::{MinTShrinkage, Ols, WlsStructural, WlsVariance};
 use np::{
     AdaptiveConformalState, AnalysisVerdict as V, BitemporalSeriesPoint as Pt,
@@ -92,7 +92,7 @@ fn base_study() -> Audit {
 }
 #[test]
 fn kaplan_meier_and_weibull_survival_match_analytic_lifecycles() {
-    Hegel::new(|tc| {
+    crate::hegel(64, |tc| {
         let first = int(&tc, 1, 10);
         let mut spans = vec![(0, first), (0, first.saturating_add(int(&tc, 5, 20)))];
         for _ in 0..int(&tc, 0, 12) {
@@ -124,9 +124,7 @@ fn kaplan_meier_and_weibull_survival_match_analytic_lifecycles() {
         close(fit.shape / shape, 1.0, 1e-3, "shape");
         close(fit.scale / scale, 1.0, 1e-3, "scale");
         close(fit.quantile(0.5) / fit.median_survival, 1.0, 1e-9, "median");
-    })
-    .settings(Settings::new().test_cases(64))
-    .run();
+    });
 }
 #[test]
 fn bitemporal_tournament_guards_leakage_beats_naive_and_reconciles_mint() -> TestResult {
@@ -195,7 +193,7 @@ fn bitemporal_tournament_guards_leakage_beats_naive_and_reconciles_mint() -> Tes
 }
 #[test]
 fn split_conformal_aci_shift_coverage_and_drift_detection() {
-    Hegel::new(|tc| {
+    crate::hegel(64, |tc| {
         let vec_r = |cnt: i32, bnd: i32| -> Vec<f64> {
             (0..cnt).map(|_| real(&tc, -bnd, bnd, 0.1)).collect()
         };
@@ -253,13 +251,11 @@ fn split_conformal_aci_shift_coverage_and_drift_detection() {
         let flagged: Vec<_> = found.iter().map(|al| (al.index, al.direction)).collect();
         let dir = [DriftDirection::Downward, DriftDirection::Upward][usize::from(upw)];
         assert_eq!(flagged, [(spike, dir)]);
-    })
-    .settings(Settings::new().test_cases(64))
-    .run();
+    });
 }
 #[test]
 fn statistical_checker_refuses_all_six_failure_modes_and_emits_receipt() {
-    Hegel::new(|tc| {
+    crate::hegel(96, |tc| {
         let pick = |hi: i32| usize::try_from(int(&tc, 0, hi)).expect("pick");
         let flag = || tc.draw(gs::booleans());
         let (mut st, late, bnd) = (base_study(), int(&tc, 0, 200), pick(2));
@@ -332,7 +328,5 @@ fn statistical_checker_refuses_all_six_failure_modes_and_emits_receipt() {
         close(srm_v, chi2, 1e-9 * chi2.max(1.0), "chi2");
         let canon = r.canonical_json().expect("canonical");
         assert!(canon.contains(&r.receipt_sha256));
-    })
-    .settings(Settings::new().test_cases(96))
-    .run();
+    });
 }

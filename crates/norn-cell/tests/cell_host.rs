@@ -273,7 +273,7 @@ fn laws(cases: u32) -> Settings {
 }
 type FaultHost<S, const NETWORK: bool = false> = LawSqlite<true, FaultEngine<S>, NETWORK>;
 
-fn host_oracle_cases(labels: &[&str], faults: &[&[&str]], cases: &[fn() -> Coverage]) {
+fn assert_host_oracle_cases(labels: &[&str], faults: &[&[&str]], cases: &[fn() -> Coverage]) {
     fn check(case: fn() -> Coverage, labels: &[&str], faults: &[&str]) {
         let cov = case();
         cov.assert_covered(labels);
@@ -288,7 +288,7 @@ fn host_oracle_cases(labels: &[&str], faults: &[&[&str]], cases: &[fn() -> Cover
 #[test]
 fn sqlite_and_durable_object_hosts_refine_the_cell_model() {
     const NONE: &[&str] = &[];
-    host_oracle_cases(
+    assert_host_oracle_cases(
         CELL_HOST_LABELS,
         &[NONE; 5],
         &[
@@ -312,7 +312,7 @@ fn faulted_hosts_refine_the_cell_model() {
         "cell:fault.io_error",
         "cell:fault.commit_failed",
     ];
-    host_oracle_cases(
+    assert_host_oracle_cases(
         CELL_FAULT_LABELS,
         &[CRASH, CRASH, DO, IO],
         &[
@@ -322,7 +322,7 @@ fn faulted_hosts_refine_the_cell_model() {
             || check_cell_host::<MemoryFault>(&laws(norn_testkit::DEFAULT_CASES)),
         ],
     );
-    host_oracle_cases(
+    assert_host_oracle_cases(
         CELL_NETWORK_LABELS,
         &[NETWORK_CRASH, NETWORK_DO],
         &[

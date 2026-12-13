@@ -1,9 +1,4 @@
-#![allow(
-    clippy::expect_used,
-    clippy::panic,
-    missing_docs,
-    reason = "registry correspondence tests"
-)]
+#![allow(clippy::expect_used, clippy::panic, reason = "fixtures")]
 #[path = "../../../registry/core/src/units.rs"]
 mod units;
 use norn_checker::{ArtifactValidation, entity_instance::EffectiveProperty};
@@ -64,7 +59,7 @@ fn core_units_is_the_exact_generated_admitted_catalog() {
         serde_json::to_string_pretty(&units::pack().expect("pack")).expect("serializes")
     );
     let entries = [("core.units.json", rendered)];
-    for (file, expected) in entries {
+    norn_testkit::finite::check_oracle(entries, |(file, expected)| {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../registry/core/artifacts")
             .join(file);
@@ -75,7 +70,9 @@ fn core_units_is_the_exact_generated_admitted_catalog() {
             std::fs::read_to_string(path).expect("generated catalog"),
             expected
         );
-    }
+        Ok::<_, std::convert::Infallible>(())
+    })
+    .expect("generated catalog oracle");
     assert_eq!(
         norn_checker::check_property_type_defs(&catalog(), &std::collections::BTreeSet::new()),
         []

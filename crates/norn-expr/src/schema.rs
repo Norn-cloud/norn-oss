@@ -972,47 +972,18 @@ mod tests {
     use crate::{Number, Value};
     use norn_ir::JsonValue;
 
-    fn obj(entries: Vec<(&str, JsonValue)>) -> JsonValue {
-        JsonValue::Object(
-            entries
-                .into_iter()
-                .map(|(key, value)| (key.to_owned(), value))
-                .collect(),
-        )
+    fn schema_value(value: serde_json::Value) -> JsonValue {
+        serde_json::from_value(value).expect("schema fixture")
     }
-
-    fn ty(name: &str) -> JsonValue {
-        obj(vec![("type", JsonValue::String(name.to_owned()))])
-    }
-
     fn type_array(names: &[&str]) -> JsonValue {
-        obj(vec![(
-            "type",
-            JsonValue::Array(
-                names
-                    .iter()
-                    .map(|name| JsonValue::String((*name).to_owned()))
-                    .collect(),
-            ),
-        )])
+        schema_value(serde_json::json!({"type": names}))
     }
-
     fn action_record(json_type: JsonValue, nullable_type: JsonValue) -> JsonValue {
-        obj(vec![
-            ("type", JsonValue::String("object".to_owned())),
-            (
-                "properties",
-                obj(vec![("json", json_type), ("email", nullable_type)]),
-            ),
-            (
-                "required",
-                JsonValue::Array(vec![
-                    JsonValue::String("json".to_owned()),
-                    JsonValue::String("email".to_owned()),
-                ]),
-            ),
-            ("additionalProperties", JsonValue::Bool(false)),
-        ])
+        schema_value(serde_json::json!({
+            "type":"object",
+            "properties":{"json":json_type,"email":nullable_type},
+            "required":["json","email"],"additionalProperties":false
+        }))
     }
 
     fn num(text: &str) -> Value {
@@ -1022,58 +993,35 @@ mod tests {
     #[test]
     fn nullable_closed_schemas_validate_null_and_the_complete_non_null_shape() {
         let scalar = Schema::parse(&type_array(&["integer", "null"]), "s").unwrap();
+        crate::check_property(
+            [
+                (Value::Null, true),
+                (num("42"), true),
+                (num("1.5"), false),
+                (Value::from("42"), false),
+            ],
+            |(value, ok)| {
+                assert_eq!(scalar.check(&value, "s").is_ok(), ok);
+            },
+        );
+
+        let object = schema_value(serde_json::json!({
+            "type":["object","null"],"properties":{"name":{"type":"string"}},
+            "required":["name"],"additionalProperties":false
+        }));
+        let schema = Schema::parse(&object, "s").unwrap();
+        let size = Value::from("Size");
         for (value, ok) in [
             (Value::Null, true),
-            (num("42"), true),
-            (num("1.5"), false),
-            (Value::from("42"), false),
+            (Value::object([("name", size.clone())]), true),
+            (Value::object([("name", num("2"))]), false),
+            (Value::object([("other", size)]), false),
         ] {
-            assert_eq!(scalar.check(&value, "s").is_ok(), ok);
+            assert_eq!(schema.check(&value, "s").is_ok(), ok);
         }
-
-        let object = obj(vec![
-            (
-                "type",
-                JsonValue::Array(vec![
-                    JsonValue::String("object".into()),
-                    JsonValue::String("null".into()),
-                ]),
-            ),
-            ("properties", obj(vec![("name", ty("string"))])),
-            (
-                "required",
-                JsonValue::Array(vec![JsonValue::String("name".into())]),
-            ),
-            ("additionalProperties", JsonValue::Bool(false)),
-        ]);
-        let schema = Schema::parse(&object, "s").unwrap();
-        assert!(schema.check(&Value::Null, "s").is_ok());
-        assert!(
-            schema
-                .check(&Value::object([("name", Value::from("Size"))]), "s")
-                .is_ok()
-        );
-        assert!(
-            schema
-                .check(&Value::object([("name", num("2"))]), "s")
-                .is_err()
-        );
-        assert!(
-            schema
-                .check(&Value::object([("other", Value::from("Size"))]), "s")
-                .is_err()
-        );
-
-        let array = obj(vec![
-            (
-                "type",
-                JsonValue::Array(vec![
-                    JsonValue::String("array".into()),
-                    JsonValue::String("null".into()),
-                ]),
-            ),
-            ("items", type_array(&["boolean", "null"])),
-        ]);
+        let array = schema_value(serde_json::json!({
+            "type":["array","null"], "items":{"type":["boolean","null"]}
+        }));
         let schema = Schema::parse(&array, "s").unwrap();
         assert!(schema.check(&Value::Null, "s").is_ok());
         assert!(
@@ -1082,7 +1030,8 @@ mod tests {
                 .is_ok()
         );
         assert!(schema.check(&Value::Array(vec![num("2")]), "s").is_err());
-        assert!(Schema::parse_action(&action_record(object, ty("string")), "s").is_err());
+        let email = schema_value(serde_json::json!({"type":"string"}));
+        assert!(Schema::parse_action(&action_record(object, email), "s").is_err());
     }
 
     #[test]
@@ -1093,39 +1042,23 @@ mod tests {
         );
         assert!(Schema::parse(&action, "$input").is_err());
         let schema = Schema::parse_action(&action, "$input").unwrap();
-        for (value, ok) in [
-            (
-                Value::object([
-                    (
-                        "json",
-                        Value::object([("nested", Value::Array(vec![Value::from(true)]))]),
-                    ),
-                    ("email", Value::Null),
-                ]),
-                true,
-            ),
-            (
-                Value::object([
-                    ("json", Value::Null),
-                    ("email", Value::from("person@example.test")),
-                ]),
-                true,
-            ),
-            (
-                Value::object([("json", num("2.5")), ("email", Value::from(42))]),
-                false,
-            ),
-            (
-                Value::object([
-                    ("json", Value::Null),
-                    ("email", Value::Null),
-                    ("unmapped", Value::from("blocked")),
-                ]),
-                false,
-            ),
-        ] {
-            assert_eq!(schema.check(&value, "$input").is_ok(), ok);
-        }
+        let row = |json, email| Value::object([("json", json), ("email", email)]);
+        let nested = Value::object([("nested", Value::Array(vec![Value::from(true)]))]);
+        let extra = Value::object([
+            ("json", Value::Null),
+            ("email", Value::Null),
+            ("unmapped", Value::from("blocked")),
+        ]);
+        let email = Value::from("person@example.test");
+        let cases = [
+            (row(nested, Value::Null), true),
+            (row(Value::Null, email), true),
+            (row(num("2.5"), Value::from(42)), false),
+            (extra, false),
+        ];
+        crate::check_property(cases, |(value, ok)| {
+            assert_eq!(schema.check(&value, "$input").is_ok(), ok)
+        });
     }
 
     #[test]

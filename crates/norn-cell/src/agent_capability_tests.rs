@@ -52,11 +52,11 @@ fn fixture() -> (AgentStepCapabilityManifest, HiddenActingPrincipal) {
 
 #[hegel::test(cases(256))]
 fn capabilities_are_closed_over_the_hidden_principal(tc: TestCase) {
-    capabilities_are_closed_over_the_hidden_principal_case(&tc);
+    assert_capability_case(&tc);
 }
 
 #[allow(clippy::indexing_slicing, reason = "test helper")]
-fn capabilities_are_closed_over_the_hidden_principal_case(tc: &TestCase) {
+fn assert_capability_case(tc: &TestCase) {
     use AgentCapabilityKind::{Action, Connector, Subflow, View};
     let target = draw(tc, "undeclared[0-9]+");
     let value = draw(tc, ".{0,32}");

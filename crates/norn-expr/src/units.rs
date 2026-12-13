@@ -282,30 +282,34 @@ mod tests {
             links: Vec::new(),
             property: PropertyId("currency".to_owned()),
         };
-        for (code, ok) in [
-            ("USD", true),
-            ("usd", false),
-            ("US", false),
-            ("USDD", false),
-            ("bad", false),
-        ] {
-            let env =
-                ZenTypeEnv::input_only(BTreeMap::new(), EnvOptions::default()).and_then(|env| {
-                    env.bind_operand(
-                        "currency",
-                        Type::Enum {
-                            values: vec![code.to_owned()],
-                        },
-                    )
-                });
-            assert!(env.is_ok(), "{code}");
-            if let Ok(env) = env {
-                assert_eq!(
-                    currency(&env, None, &path),
-                    ok.then(|| code.to_owned()),
-                    "{code}"
+        crate::check_property(
+            [
+                ("USD", true),
+                ("usd", false),
+                ("US", false),
+                ("USDD", false),
+                ("bad", false),
+            ],
+            |(code, ok)| {
+                let env = ZenTypeEnv::input_only(BTreeMap::new(), EnvOptions::default()).and_then(
+                    |env| {
+                        env.bind_operand(
+                            "currency",
+                            Type::Enum {
+                                values: vec![code.to_owned()],
+                            },
+                        )
+                    },
                 );
-            }
-        }
+                assert!(env.is_ok(), "{code}");
+                if let Ok(env) = env {
+                    assert_eq!(
+                        currency(&env, None, &path),
+                        ok.then(|| code.to_owned()),
+                        "{code}"
+                    );
+                }
+            },
+        );
     }
 }

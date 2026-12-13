@@ -8,7 +8,7 @@ use serde_json::json;
 #[test]
 fn admitted_node_and_lean_l1_hit_policy_corpus() {
     let dir = repo_root().join("crates/norn-expr/tests/fixtures/decision/corpus");
-    for suite in ["admitted_node_corpus", "lean_l1_hit_policy"] {
+    crate::check_property(["admitted_node_corpus", "lean_l1_hit_policy"], |suite| {
         if suite == "admitted_node_corpus" {
             let entries = std::fs::read_dir(&dir).expect("corpus dir");
             let mut paths: Vec<_> = entries.map(|e| e.expect("entry").path()).collect();
@@ -58,5 +58,5 @@ fn admitted_node_and_lean_l1_hit_policy_corpus() {
             }
             assert_eq!(count, 10);
         }
-    }
+    });
 }

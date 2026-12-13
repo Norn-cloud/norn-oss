@@ -20,22 +20,15 @@ mod mcp_action_tool;
 mod optimization_solver;
 mod sqlite_ddl;
 mod tool_manifest;
-
 use norn_testkit::hegel::{TestCase, generators as gs};
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 fn int(tc: &TestCase, lo: i32, hi: i32) -> i32 {
     tc.draw(gs::integers::<i32>().min_value(lo).max_value(hi))
 }
-fn check_property<T>(domain: impl IntoIterator<Item = T>, law: impl FnMut(T)) {
-    let mut cases = domain.into_iter().peekable();
-    assert!(cases.peek().is_some(), "empty property domain");
-    cases.for_each(law);
-}
-fn check_oracle<T, E>(
-    domain: impl IntoIterator<Item = T>,
-    law: impl FnMut(T) -> Result<(), E>,
-) -> Result<(), E> {
-    let mut cases = domain.into_iter().peekable();
-    assert!(cases.peek().is_some(), "empty oracle domain");
-    cases.try_for_each(law)
+use norn_testkit::finite::{check_oracle, check_property};
+fn hegel(cases: u64, test: impl FnMut(TestCase)) {
+    use norn_testkit::hegel::{Hegel, Settings};
+    Hegel::new(test)
+        .settings(Settings::new().test_cases(cases))
+        .run();
 }

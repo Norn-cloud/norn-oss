@@ -1,10 +1,4 @@
-#![allow(
-    clippy::expect_used,
-    clippy::panic,
-    clippy::indexing_slicing,
-    missing_docs,
-    reason = "integration-test crate"
-)]
+#![allow(clippy::expect_used, clippy::indexing_slicing, reason = "fixtures")]
 use crate::{checker_fixture::check_set, ir_fixture as ir};
 use norn_checker::Diagnostic;
 use norn_checker::lifecycle_writes::codes;

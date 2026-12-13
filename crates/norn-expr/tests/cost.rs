@@ -1,13 +1,6 @@
-#![allow(
-    clippy::arithmetic_side_effects,
-    clippy::as_conversions,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::indexing_slicing,
-    clippy::pedantic,
-    missing_docs,
-    reason = "integration-test crate"
-)]
+#![allow(clippy::arithmetic_side_effects, reason = "fixtures")]
+#![allow(clippy::expect_used, clippy::indexing_slicing, reason = "fixtures")]
+#![allow(clippy::pedantic, reason = "fixtures")]
 #![deny(
     clippy::match_wildcard_for_single_variants,
     clippy::format_collect,
@@ -57,9 +50,9 @@ fn core_fuel_certificates_bounds_and_sticky_turn_fuel() {
     bad_units.units += 1;
     let mut bad_sem = cert;
     bad_sem.semantics = "0".repeat(64);
-    for bad in [bad_units, bad_sem] {
+    crate::check_property([bad_units, bad_sem], |bad| {
         assert!(bad.verify(&prog, &env, &limits).is_err());
-    }
+    });
     assert!(certify_program(&prog, &CoreEnv { aliases: BTreeMap::new(), budget: 2 }, &limits).is_err());
     let inputs = ValidatedInputs::new(&admitted, Vec::new(), BTreeMap::new()).expect("inputs");
     let eval = evaluate_core_metered(&admitted, &inputs, EvaluationBudget::new(10_000)).result.expect("ok");

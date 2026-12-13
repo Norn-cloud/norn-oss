@@ -213,13 +213,11 @@ fn project_binary(
 
 #[cfg(test)]
 mod tests {
-    use norn_ir::PropertyId;
-    use norn_ir::v2::core::{BinOp, Block, CoreProgram, Let, Literal, Op, ReadPath, UnOp};
-    use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
+    use super::row_expression;
+    use crate::fixtures::{bind, id, program, read};
+    use norn_ir::v2::core::{BinOp, Block, Literal, Op, UnOp};
     use norn_ir::v2::row::{RowArithmetic, RowComparison, RowExpr};
     use norn_ir::v2::ty::{CoreType, IntRange};
-
-    use super::row_expression;
 
     #[test]
     fn projects_arithmetic_comparison_and_coalesce() {
@@ -227,87 +225,40 @@ mod tests {
         let opt_int = CoreType::Option {
             inner: Box::new(int_ty.clone()),
         };
-        let program = CoreProgram {
-            params: IdxVec::new(),
-            tables: IdxVec::new(),
-            body: Block {
-                lets: vec![
-                    Let {
-                        id: ValueId::from_raw(0),
-                        ty: opt_int,
-                        op: Op::Read {
-                            path: ReadPath {
-                                alias: "row".to_owned(),
-                                hops: Vec::new(),
-                                property: PropertyId("qty".to_owned()),
-                            },
-                        },
-                    },
-                    Let {
-                        id: ValueId::from_raw(1),
-                        ty: CoreType::Bool,
-                        op: Op::Un {
-                            fun: UnOp::IsSome,
-                            arg: ValueId::from_raw(0),
-                        },
-                    },
-                    Let {
-                        id: ValueId::from_raw(2),
-                        ty: int_ty.clone(),
-                        op: Op::If {
-                            cond: ValueId::from_raw(1),
-                            then: Block {
-                                lets: vec![Let {
-                                    id: ValueId::from_raw(3),
-                                    ty: int_ty.clone(),
-                                    op: Op::Unwrap {
-                                        value: ValueId::from_raw(0),
-                                    },
-                                }],
-                                result: ValueId::from_raw(3),
-                            },
-                            otherwise: Block {
-                                lets: vec![Let {
-                                    id: ValueId::from_raw(4),
-                                    ty: int_ty.clone(),
-                                    op: Op::Const {
-                                        value: Literal::Int(1),
-                                    },
-                                }],
-                                result: ValueId::from_raw(4),
-                            },
-                        },
-                    },
-                    Let {
-                        id: ValueId::from_raw(5),
-                        ty: int_ty.clone(),
-                        op: Op::Const {
-                            value: Literal::Int(2),
-                        },
-                    },
-                    Let {
-                        id: ValueId::from_raw(6),
-                        ty: int_ty,
-                        op: Op::Bin {
-                            fun: BinOp::Mul,
-                            lhs: ValueId::from_raw(2),
-                            rhs: ValueId::from_raw(5),
-                        },
-                    },
-                    Let {
-                        id: ValueId::from_raw(7),
-                        ty: CoreType::Bool,
-                        op: Op::Bin {
-                            fun: BinOp::Gt,
-                            lhs: ValueId::from_raw(6),
-                            rhs: ValueId::from_raw(5),
-                        },
-                    },
-                ],
-                result: ValueId::from_raw(7),
-            },
+        let qty = bind(0, opt_int, read("row", None, "qty"));
+        let present = Op::Un {
+            fun: UnOp::IsSome,
+            arg: id(0),
         };
-        for (root, expect_match) in [("row", true), ("other", false)] {
+        let test = bind(1, CoreType::Bool, present);
+        let int = |n, op| bind(n, int_ty.clone(), op);
+        let constant = |v| Op::Const {
+            value: Literal::Int(v),
+        };
+        let branch = |n, op| Block {
+            lets: vec![int(n, op)],
+            result: id(n),
+        };
+        let then = branch(3, Op::Unwrap { value: id(0) });
+        let otherwise = branch(4, constant(1));
+        let chosen = int(
+            2,
+            Op::If {
+                cond: id(1),
+                then,
+                otherwise,
+            },
+        );
+        let two = int(5, constant(2));
+        let binary = |fun, lhs| Op::Bin {
+            fun,
+            lhs: id(lhs),
+            rhs: id(5),
+        };
+        let product = int(6, binary(BinOp::Mul, 2));
+        let gt = bind(7, CoreType::Bool, binary(BinOp::Gt, 6));
+        let program = program(vec![qty, test, chosen, two, product, gt], 7);
+        crate::check_property([("row", true), ("other", false)], |(root, expect_match)| {
             let projected = row_expression(&program, root);
             if expect_match {
                 assert!(matches!(
@@ -325,6 +276,6 @@ mod tests {
             } else {
                 assert!(projected.is_none());
             }
-        }
+        });
     }
 }

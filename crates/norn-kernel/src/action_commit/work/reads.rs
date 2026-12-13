@@ -410,7 +410,7 @@ pub(crate) fn trusted_server_derived_fields(action: &ActionRoot) -> BTreeSet<Str
         .collect();
     let mut trusted = BTreeSet::new();
     for step in &action.derive {
-        if required_fields.contains(step.field.as_str()) {
+        if BTreeSet::contains(&required_fields, step.field.as_str()) {
             trusted.remove(&step.field);
             continue;
         }

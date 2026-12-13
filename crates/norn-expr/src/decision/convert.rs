@@ -308,7 +308,7 @@ mod tests {
 
     #[test]
     fn normalize_value_nfc_and_collision_refusal() {
-        for suffix in ["", "a", "é"] {
+        crate::check_property(["", "a", "é"], |suffix| {
             let nfc = format!("\u{e9}{suffix}");
             let nfd = format!("e\u{301}{suffix}");
             let norm = normalize_value(&Value::object([(nfd.as_str(), Value::from(nfd.as_str()))]))
@@ -328,6 +328,6 @@ mod tests {
                 value_from_canonical(&value_to_canonical(&norm)).expect("rt"),
                 norm
             );
-        }
+        });
     }
 }

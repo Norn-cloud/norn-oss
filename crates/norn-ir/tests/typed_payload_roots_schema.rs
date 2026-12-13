@@ -54,10 +54,7 @@ fn payload_root_schemas_are_checked_in_and_current() {
             data_quality_finding_schema(),
         ),
     ];
-    super::support::assert_schemas_current(
-        schemas,
-        "payload_root_schemas_are_checked_in_and_current",
-    );
+    super::support::assert_oracle(schemas, "payload_root_schemas_are_checked_in_and_current");
 }
 
 #[test]

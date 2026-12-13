@@ -1,4 +1,4 @@
-#![allow(clippy::expect_used, missing_docs, reason = "integration-test crate")]
+#![allow(clippy::expect_used, reason = "fixtures")]
 use crate::{checker_fixture::check_set, core_preservation_fixtures::read_json, ir_fixture as ir};
 use norn_checker::{
     ArtifactRef, Diagnostic,

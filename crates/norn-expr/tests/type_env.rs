@@ -1,13 +1,6 @@
-#![allow(
-    clippy::arithmetic_side_effects,
-    clippy::as_conversions,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::indexing_slicing,
-    clippy::pedantic,
-    missing_docs,
-    reason = "integration-test crate"
-)]
+#![allow(clippy::arithmetic_side_effects, reason = "fixtures")]
+#![allow(clippy::expect_used, clippy::panic, reason = "fixtures")]
+#![allow(clippy::indexing_slicing, clippy::pedantic, reason = "fixtures")]
 #![deny(
     clippy::match_wildcard_for_single_variants,
     clippy::format_collect,
@@ -323,32 +316,35 @@ fn decimal_binding_v1_refusal_and_v3_owner_hashing() {
     let binding = Type::DecimalBinding {
         group: "mass".into(),
     };
-    for ty in [
-        binding.clone(),
-        binding.clone().optional(),
-        binding.clone().list(),
-        binding.clone().list().optional(),
-        binding.optional().list(),
-    ] {
-        let env = ZenTypeEnv::input_only(
-            BTreeMap::from([("qty".to_owned(), ty)]),
-            EnvOptions::default(),
-        )
-        .expect("env");
-        assert!(env.reference_at_version(TypeEnvVersion::V1).is_err());
-        assert_eq!(
-            env.reference_at_version(TypeEnvVersion::V2)
-                .expect("v2")
-                .version,
-            2
-        );
-        assert_eq!(
-            env.reference_at_version(TypeEnvVersion::V3)
-                .expect("v3")
-                .version,
-            3
-        );
-    }
+    crate::check_property(
+        [
+            binding.clone(),
+            binding.clone().optional(),
+            binding.clone().list(),
+            binding.clone().list().optional(),
+            binding.optional().list(),
+        ],
+        |ty| {
+            let env = ZenTypeEnv::input_only(
+                BTreeMap::from([("qty".to_owned(), ty)]),
+                EnvOptions::default(),
+            )
+            .expect("env");
+            assert!(env.reference_at_version(TypeEnvVersion::V1).is_err());
+            assert_eq!(
+                env.reference_at_version(TypeEnvVersion::V2)
+                    .expect("v2")
+                    .version,
+                2
+            );
+            assert_eq!(
+                env.reference_at_version(TypeEnvVersion::V3)
+                    .expect("v3")
+                    .version,
+                3
+            );
+        },
+    );
 
     let make_iface = |name: &str, extends: &[&str], bindings: &[(&str, &str)]| -> InterfaceDef {
         let properties: Vec<_> = bindings

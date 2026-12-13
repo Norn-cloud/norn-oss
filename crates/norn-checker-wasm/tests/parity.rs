@@ -18,11 +18,6 @@ use norn_ui_checker::check_artifact_set_with_flow_source_map;
 use serde_json::Value;
 
 const OUT_ENV: &str = "NORN_CHECKER_WASM_PARITY_OUT";
-
-fn cases() -> Vec<Value> {
-    let m: Value = serde_json::from_str(include_str!("parity/cases.json")).expect("cases");
-    m["cases"].as_array().expect("cases array").clone()
-}
 fn read(path: &str) -> String {
     let p = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../{path}"));
     std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{path}: {e}"))
@@ -72,11 +67,16 @@ fn run(case: &Value) -> String {
             w::check_artifact_set_json(&format!("[{feed}]"), &format!(r#"{{"base":{base}}}"#))
         }
         "checkLawSet" => {
-            let laws = read("fixtures/law-ir/laws.json");
-            let old = r#""self.amount != self.approved_amount""#;
-            assert_eq!(laws.matches(old).count(), 1);
-            let replacement = case.get("predicate").map(Value::to_string);
-            let laws = laws.replace(old, replacement.as_deref().unwrap_or(old));
+            let raw = read("fixtures/law-ir/laws.json");
+            let mut set: Vec<Value> = serde_json::from_str(&raw).expect("laws");
+            let matches = |law: &&mut Value| law["artifactId"] == "erpnext.approved_amount.law";
+            let mut found = set.iter_mut().filter(matches);
+            let response = &mut found.next().expect("approval")["payload"]["response"];
+            assert!(found.next().is_none() && response["expression"]["body"].is_object());
+            if let Some(op) = case.get("predicate") {
+                response["expression"].clone_from(op);
+            }
+            let laws = serde_json::to_string(&set).expect("laws");
             let base = read("fixtures/law-ir/entities.json");
             w::check_artifact_set_json(&laws, &format!(r#"{{"base":{base}}}"#))
         }
@@ -109,14 +109,12 @@ fn run(case: &Value) -> String {
     };
     res.unwrap_or_else(|e| format!("error: {e}"))
 }
-
 fn decoded(text: &str) -> Vec<norn_ir::RuntimeValue> {
     let xs: Vec<Value> = serde_json::from_str(text).expect("artifact array");
     let enc =
         |v: &Value| norn_ir::runtime::encode(&decode_artifact_json(v).expect("a")).expect("f");
     xs.iter().map(enc).collect()
 }
-
 fn assert_matches_the_direct_checker(case: &Value) {
     let env = case["baseText"].as_str();
     let base = env.map_or_else(|| array_text(case, "base"), str::to_owned);
@@ -155,11 +153,13 @@ fn assert_matches_the_direct_checker(case: &Value) {
     assert_eq!(abi["receipt"].to_string(), rcpt, "receipt");
     assert_eq!(abi["admitted"], direct.receipt.admitted, "admitted");
 }
-
 #[test]
 fn writes_native_outputs_for_the_wasm_parity_run() {
     let dir = std::env::var_os(OUT_ENV).map(PathBuf::from);
-    for case in &cases() {
+    let mut manifest: Value =
+        serde_json::from_str(include_str!("parity/cases.json")).expect("cases");
+    let checked = manifest["cases"].as_array_mut().expect("cases");
+    for case in checked.iter() {
         let actual = run(case);
         if let Some(path) = &dir {
             std::fs::create_dir_all(path).expect("output dir");
@@ -167,7 +167,6 @@ fn writes_native_outputs_for_the_wasm_parity_run() {
             std::fs::write(path.join(format!("{name}.out")), actual).expect("write");
         }
     }
-    let mut checked = cases();
     checked.retain(|c| c["call"] == "checkArtifactSet" && c.get("artifactsText").is_none());
     checked.push(serde_json::json!({"baseText": read("fixtures/law-ir/entities.json")}));
     Hegel::new(|tc| {

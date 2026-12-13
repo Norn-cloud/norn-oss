@@ -13,7 +13,6 @@ import { join } from "node:path"
 import { createInterface } from "node:readline"
 import { TOOL_ROOT } from "../src/profile.ts"
 import { Effect, between, checkProperty } from "./property.ts"
-
 const nornBin = settings.NORN_BIN
 if (settings.CI && !nornBin) assert.fail("quantity ledger test requires NORN_BIN")
 
@@ -25,7 +24,6 @@ if (settings.CI && !nornBin) assert.fail("quantity ledger test requires NORN_BIN
         return Object.fromEntries(tables.map(({ name }) => [name, conn.query('SELECT * FROM "' + name.replaceAll('"', '""') + '"').all()]))
       }), Effect.sync(() => { conn.close(false) })))
     }
-
 test.skipIf(!nornBin)("restore conserves a transfer across retries and rejected writes", () => Effect.runPromise(checkProperty(
   "a restored cell replays the receipt and refuses every conflicting or unfunded write without changing state",
   between(1, 99),

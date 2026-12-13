@@ -1,10 +1,4 @@
-#![allow(
-    clippy::expect_used,
-    clippy::panic,
-    clippy::indexing_slicing,
-    missing_docs,
-    reason = "integration-test crate"
-)]
+#![allow(clippy::expect_used, clippy::indexing_slicing, reason = "fixtures")]
 use norn_checker::metric::restate::{restate_question, restatement_sha256};
 use norn_ir::{MetricDefinition, QuestionIR};
 use norn_testkit::hegel::generators as gs;

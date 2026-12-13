@@ -231,13 +231,13 @@ mod tests {
     use super::*;
     #[test]
     fn reads_are_found_through_syntax_and_bindings() {
-        let targets = |path: &str, text: &str| -> Vec<String> { summarize(Path::new(path), text).unwrap_or_default().reads.into_iter().map(|read| match read.target { Target::Literal(value) => value, Target::Name(path) => path.join("::") }).collect() };
+        let assert_oracle = |path: &str, text: &str, expected: &[&str]| { assert_eq!( summarize(Path::new(path), text).unwrap_or_default().reads.into_iter().map(|read| match read.target { Target::Literal(value) => value, Target::Name(path) => path.join("::") }).collect::<Vec<_>>(), expected); };
         let rust = "const DOC: &str = \"docs/a.md\";\nfn f(root: &Path) { let path = root.join(DOC); let _ = std::fs::read_to_string(&path); let _ = include_str!(\"../b.toml\"); let _ = read(&root.join(crate::laws::MANIFEST)); let note = \"c.md\"; println!(\"{note}\"); }";
-        assert_eq!(targets("crates/a/src/lib.rs", rust), ["docs/a.md", "../b.toml", "crate::laws::MANIFEST"]);
+        assert_oracle("crates/a/src/lib.rs", rust, &["docs/a.md", "../b.toml", "crate::laws::MANIFEST"]);
         let ts = "import x from \"./a.md\"\nconst guide = join(root, \"docs/b.md\")\nreadFileSync(guide, \"utf8\")\nwriteFileSync(\"c.md\", x)\nawait import(`./d.toml`)";
-        assert_eq!(targets("tools/a.ts", ts), ["./a.md", "docs/b.md", "./d.toml"]);
-        assert_eq!(targets("scripts/a.py", "DOC = ROOT / \"docs/a.md\"\ntext = DOC.read_text()\nopen('b.toml').read()\nPath('c.md').write_text('x')\n"), ["docs/a.md", "b.toml"]);
-        assert_eq!(targets("scripts/a.sh", "cfg=docs/a.toml\ncat \"$cfg\"\necho x.md > out.md\npython3 tool.py b.md\ncat <<EOF > c.md\nd.md\nEOF\ngrep x < e.md\n"), ["docs/a.toml", "b.md", "e.md"]);
+        assert_oracle("tools/a.ts", ts, &["./a.md", "docs/b.md", "./d.toml"]);
+        assert_oracle("scripts/a.py", "DOC = ROOT / \"docs/a.md\"\ntext = DOC.read_text()\nopen('b.toml').read()\nPath('c.md').write_text('x')\n", &["docs/a.md", "b.toml"]);
+        assert_oracle("scripts/a.sh", "cfg=docs/a.toml\ncat \"$cfg\"\necho x.md > out.md\npython3 tool.py b.md\ncat <<EOF > c.md\nd.md\nEOF\ngrep x < e.md\n", &["docs/a.toml", "b.md", "e.md"]);
         assert!(permitted::allowed("crates/a/Cargo.toml") && permitted::allowed("skills/x/SKILL.md") && !permitted::allowed("LAWS.toml") && summarize(Path::new("a.rs"), "fn (").is_ok_and(|facts| facts.error.is_some()));
     }
 }

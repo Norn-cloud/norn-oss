@@ -12,12 +12,10 @@ import { credentialsAllowed, normalizeTargetUrl } from "../src/apply.ts"
 import { Arbitrary, Effect, Schema, between, checkProperty, constantFrom, literals, matching, oneOf } from "./property.ts"
 const enc = new TextEncoder()
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
-
 function withScratch<T>(fn: (root: string) => Promise<T> | T): Promise<T> { return Effect.runPromise(Effect.gen(function* () {
     const root = mkdtempSync(join(tmpdir(), "norn-local-runtime-"))
     return (yield* Effect.ensuring(Effect.gen(function* () { return (yield* Effect.promise(() => Promise.resolve(fn(root)))) }), Effect.sync(() => { rmSync(root, { recursive: true, force: true }) })))
   })) }
-
 function makeTarGz(files: Record<string, string | Uint8Array>): Uint8Array {
   const dir = mkdtempSync(join(tmpdir(), "norn-tar-"))
   return Effect.runSync(Effect.ensuring(Effect.sync(() => {
@@ -28,16 +26,13 @@ function makeTarGz(files: Record<string, string | Uint8Array>): Uint8Array {
     return readFileSync(out)
   }), Effect.sync(() => { rmSync(dir, { recursive: true, force: true }) })))
 }
-
 function finalizeTarChecksum(header: Uint8Array): void {
   header.fill(0x20, 148, 156)
   let sum = 0
   for (let i = 0; i < 512; i++) sum += header[i]!
   header.set(enc.encode(`${sum.toString(8).padStart(6, "0")}\0 `), 148)
 }
-
 type RawEntry = { readonly name: string; readonly typeflag: string; readonly content?: Uint8Array; readonly declaredSize?: number; readonly linkname?: string }
-
 function makeRawTarGz(entries: ReadonlyArray<RawEntry>): Uint8Array {
   const blocks: Uint8Array[] = []
   const writeAscii = (target: Uint8Array, offset: number, text: string, maxLen: number) => target.set(enc.encode(text).subarray(0, maxLen), offset)
@@ -66,7 +61,6 @@ function makeRawTarGz(entries: ReadonlyArray<RawEntry>): Uint8Array {
   blocks.push(new Uint8Array(1024))
   return gzipSync(Buffer.concat(blocks))
 }
-
 function encodePax(records: ReadonlyArray<readonly [string, string]>): Uint8Array {
   const parts = records.map(([k, v]) => {
     const body = ` ${k}=${v}\n`
@@ -77,9 +71,7 @@ function encodePax(records: ReadonlyArray<readonly [string, string]>): Uint8Arra
   })
   return Buffer.concat(parts)
 }
-
 interface FixtureRelease { readonly baseUrl: string; readonly close: () => void; readonly digests: Record<string, string> }
-
 function startReleaseServer(platform: string, overrides: {
   readonly fixtureTag?: string; readonly corruptAsset?: string; readonly omitSumFor?: string
   readonly extraFiles?: Record<string, Uint8Array>; readonly replaceAsset?: Record<string, Uint8Array>
@@ -129,7 +121,6 @@ function startReleaseServer(platform: string, overrides: {
   } })
   return { baseUrl: `http://127.0.0.1:${server.port}`, close: () => server.stop(true), digests }
 }
-
 const LOOPBACK = ["localhost", "[::1]", "127.0.0.1"]
 const destinations = Arbitrary.all({
   host: oneOf(literals(LOOPBACK), matching(/^[a-z][a-z0-9-]{0,10}\.example$/)),
@@ -138,7 +129,6 @@ const destinations = Arbitrary.all({
   suffix: oneOf(literals(["", "?", "#", "?querysecret#fragsecret"]), matching(/^\?querysecret[a-z0-9=&]{0,10}(#fragsecret[a-z]{0,4})?$/)),
   hops: between(1, 4),
 })
-
 test("every redirect and credential destination preserves transport policy and secret redaction", () => Effect.runPromise(checkProperty(
   "only credential-free https or loopback http destinations are fetchable and no error echoes a secret",
   destinations,
@@ -162,7 +152,6 @@ test("every redirect and credential destination preserves transport policy and s
   }),
   { runs: 150 },
 )))
-
 test("corruption or missing integrity for any release member prevents cache publication", () => withScratch(root => Effect.runPromise(checkProperty(
   "a release with any corrupt or unsummed member never reaches the cache",
   ["norn-checker-wasm.tar.gz", `norn-dev-host-${detectPlatform()}.tar.gz`, `norn-${detectPlatform()}.tar.gz`]
@@ -177,7 +166,6 @@ test("corruption or missing integrity for any release member prevents cache publ
     server => Effect.sync(() => server.close()),
   ),
 ))), 30_000)
-
 const file = { name: "safe.txt", typeflag: "0", content: enc.encode("ok") }
 const pax = { name: "PaxHeaders/a", typeflag: "x", content: encodePax([["path", file.name]]) }
 const gnu = { name: "././@LongLink", typeflag: "L", content: enc.encode("../escape.txt\0") }
@@ -199,7 +187,6 @@ const attacks = oneOf<RawEntry[]>(
   Arbitrary.map(Arbitrary.all({ typeflag: literals(["1", "2", "6"]), linkname: oneOf(Arbitrary.Constant(file.name), escaping) }), ({ typeflag, linkname }) => [{ name: "link", typeflag, linkname }]),
   Arbitrary.map(between(300, 4000), megabytes => [{ ...file, declaredSize: megabytes * 1024 * 1024 }]),
 )
-
 test("unsafe entries and ambiguous headers fail before any file is extracted", () => withScratch(root => Effect.runPromise(checkProperty(
   "an archive holding any unsafe entry extracts nothing",
   Arbitrary.all({ prefix: Arbitrary.schema(Schema.Boolean), attack: attacks }),

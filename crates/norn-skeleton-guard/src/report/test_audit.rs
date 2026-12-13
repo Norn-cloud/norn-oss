@@ -146,12 +146,29 @@ impl<'ast> Visit<'ast> for Markers {
         visit::visit_path(self, path);
     }
 
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        if let syn::Expr::Path(p) = &*call.func
+            && crate::examples::oracle_call(&p.path)
+        {
+            self.paradigms.insert(Paradigm::Oracle);
+        }
+        visit::visit_expr_call(self, call);
+    }
+
     fn visit_macro(&mut self, node: &'ast syn::Macro) {
         if node
             .path
             .segments
             .last()
-            .is_some_and(|segment| segment.ident == "allow_duplicates")
+            .is_some_and(|s| s.ident == "assert_oracle")
+        {
+            self.paradigms.insert(Paradigm::Oracle);
+        }
+        if node
+            .path
+            .segments
+            .last()
+            .is_some_and(|s| s.ident == "allow_duplicates")
             && let Ok(stmts) = syn::Block::parse_within.parse2(node.tokens.clone())
         {
             self.visit_block(&syn::Block {
@@ -410,7 +427,7 @@ mod tests {
     #[test]
     fn detects_markers_and_preserves_shared_scan_paradigms() {
         Hegel::new(|tc| {
-            let flags = tc.draw(gs::vecs(gs::booleans()).min_size(6).max_size(6));
+            let flags = tc.draw(gs::vecs(gs::booleans()).min_size(7).max_size(7));
             let (shadowed, add_verus, add_prop) = tc.draw(hegel::tuples!(gs::booleans(), gs::booleans(), gs::booleans()));
             let snippets = [
                 "hegel::Hegel::new(f).run();",
@@ -419,6 +436,7 @@ mod tests {
                 "DporExplorer::default().explore();",
                 "verus! { proof fn s() {} }",
                 "let t = [1, 2]; for x in t.iter() { assert!(x > 0); }",
+                "crate::check_oracle(points, compare); support::assert_oracle!(k, actual, model);",
             ];
             let mut body: Vec<&str> = flags.iter().copied().zip(snippets).filter_map(|(on, s)| on.then_some(s)).collect();
             if shadowed {

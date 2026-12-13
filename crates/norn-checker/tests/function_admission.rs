@@ -1,11 +1,6 @@
-#![allow(
-    clippy::expect_used,
-    clippy::panic,
-    clippy::indexing_slicing,
-    clippy::too_many_lines,
-    missing_docs,
-    reason = "integration-test crate"
-)]
+#![allow(clippy::expect_used, clippy::panic, reason = "fixtures")]
+#![allow(clippy::indexing_slicing, reason = "fixtures")]
+#![allow(clippy::too_many_lines, reason = "fixtures")]
 use crate::checker_fixture::codes_of;
 use norn_checker::Diagnostic;
 use norn_checker::function::{admit_function_manifest, codes, decode_function_manifest};

@@ -292,9 +292,9 @@ fn format_read_path(path: &ReadPath) -> String {
 mod tests {
     use std::collections::BTreeMap;
 
+    use crate::fixtures::{bind, id, program};
     use norn_core::{CoreEnv, ValidatedInputs, admit_core};
-    use norn_ir::v2::core::{BinOp, Block, CoreProgram, Let, Literal, Op};
-    use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
+    use norn_ir::v2::core::{BinOp, CoreProgram, Literal, Op};
     use norn_ir::v2::ty::{CoreType, IntRange};
 
     use super::evaluate_core_metered;
@@ -306,32 +306,20 @@ mod tests {
     });
 
     fn add_chain(steps: u32) -> CoreProgram {
-        let mut lets = vec![Let {
-            id: ValueId::from_raw(0),
-            ty: INT_TY,
-            op: Op::Const {
-                value: Literal::Int(1),
-            },
-        }];
-        for idx in 1..=steps {
-            lets.push(Let {
-                id: ValueId::from_raw(idx),
-                ty: INT_TY,
-                op: Op::Bin {
-                    fun: BinOp::Add,
-                    lhs: ValueId::from_raw(idx.saturating_sub(1)),
-                    rhs: ValueId::from_raw(0),
-                },
-            });
+        let one = Op::Const {
+            value: Literal::Int(1),
+        };
+        let mut lets = vec![bind(0, INT_TY, one)];
+        for i in 1..=steps {
+            let lhs = id(i.saturating_sub(1));
+            let add = Op::Bin {
+                fun: BinOp::Add,
+                lhs,
+                rhs: id(0),
+            };
+            lets.push(bind(i, INT_TY, add));
         }
-        CoreProgram {
-            params: IdxVec::new(),
-            tables: IdxVec::new(),
-            body: Block {
-                lets,
-                result: ValueId::from_raw(steps),
-            },
-        }
+        program(lets, steps)
     }
 
     #[test]
@@ -345,25 +333,28 @@ mod tests {
         let heavy_in = ValidatedInputs::new(&heavy, Vec::new(), BTreeMap::new()).expect("inputs");
         let cheap_in = ValidatedInputs::new(&cheap, Vec::new(), BTreeMap::new()).expect("inputs");
 
-        for (budget, expected_units, expected_val) in [(0_u64, 0_u64, None), (100, 3, Some(2_i64))]
-        {
-            let attempt = evaluate_core_metered(&cheap, &cheap_in, EvaluationBudget::new(budget));
-            match expected_val {
-                None => {
-                    assert_eq!(attempt.units_used, expected_units);
-                    assert!(matches!(
-                        attempt.result,
-                        Err(ExprError::BudgetExhausted { limit: 0, used: 1 })
-                    ));
+        crate::check_property(
+            [(0_u64, 0_u64, None), (100, 3, Some(2_i64))],
+            |(budget, expected_units, expected_val)| {
+                let attempt =
+                    evaluate_core_metered(&cheap, &cheap_in, EvaluationBudget::new(budget));
+                match expected_val {
+                    None => {
+                        assert_eq!(attempt.units_used, expected_units);
+                        assert!(matches!(
+                            attempt.result,
+                            Err(ExprError::BudgetExhausted { limit: 0, used: 1 })
+                        ));
+                    }
+                    Some(val) => {
+                        assert_eq!(
+                            attempt.result.expect("enough fuel").value(),
+                            &Value::from(val)
+                        );
+                    }
                 }
-                Some(val) => {
-                    assert_eq!(
-                        attempt.result.expect("enough fuel").value(),
-                        &Value::from(val)
-                    );
-                }
-            }
-        }
+            },
+        );
 
         let mut fuel = TurnFuel::new(3);
         let first = fuel.spend(|budget| evaluate_core_metered(&heavy, &heavy_in, budget));

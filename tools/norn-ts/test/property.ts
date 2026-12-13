@@ -59,13 +59,10 @@ export const between = (minimum: number, maximum: number) =>
   Arbitrary.schema(Schema.Int.check(Schema.isBetween({ minimum, maximum })))
 
 export const matching = (pattern: RegExp) => Arbitrary.schema(Schema.String.check(Schema.isPattern(pattern)))
-
 export const shuffled = <A>(values: ReadonlyArray<A>) =>
   Arbitrary.map(Arbitrary.array(between(0, 1_000_000), { minLength: values.length, maxLength: values.length }), keys =>
     values.map((value, index) => [keys[index] ?? 0, index, value] as const)
       .sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(([, , value]) => value))
-
 export const constantFrom = <A>(values: ReadonlyArray<A>) => Arbitrary.map(between(0, values.length - 1), index => values[index]!)
-
 export const oneOf = <A>(...arbitraries: ReadonlyArray<Arbitrary.Arbitrary<A>>) =>
   Arbitrary.flatMap(between(0, arbitraries.length - 1), index => arbitraries[index]!)

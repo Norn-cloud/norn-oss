@@ -39,6 +39,7 @@ mod object_types;
 mod ontology_pack;
 mod ontology_refusals;
 mod ontology_registry;
+mod ordered_fold_invalid;
 mod principal_inputs;
 mod property_types;
 mod quantity_ledger;

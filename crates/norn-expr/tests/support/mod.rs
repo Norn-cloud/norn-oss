@@ -4,11 +4,49 @@
 use std::collections::BTreeMap;
 
 use norn_expr::{EntityDefinitions, EnvOptions, Type, Value, ZenTypeEnv};
+use norn_ir::v2::idx::Idx;
 use norn_ir::{
     InterfaceDef, ObjectTypeDef, ObjectTypeExtension, ObjectTypeName, PropertyTypeDef,
     ResourceLimitProfile,
 };
 use serde::Deserialize;
+
+macro_rules! core_let {
+    ($id:expr, $ty:expr, $op:expr) => {
+        norn_ir::v2::core::Let {
+            id: norn_ir::v2::idx::ValueId::from_raw($id),
+            ty: $ty,
+            op: $op,
+        }
+    };
+}
+pub(crate) use core_let;
+
+macro_rules! core_program {
+    ([$($let:expr),* $(,)?], $result:expr) => {
+        norn_ir::v2::core::CoreProgram {
+            params: norn_ir::v2::idx::IdxVec::new(),
+            tables: norn_ir::v2::idx::IdxVec::new(),
+            body: norn_ir::v2::core::Block {
+                lets: vec![$($let),*],
+                result: norn_ir::v2::idx::ValueId::from_raw($result),
+            },
+        }
+    };
+}
+pub(crate) use core_program;
+
+pub(crate) fn literal_let(
+    id: u32,
+    ty: norn_ir::v2::ty::CoreType,
+    value: norn_ir::v2::core::Literal,
+) -> norn_ir::v2::core::Let {
+    norn_ir::v2::core::Let {
+        id: norn_ir::v2::idx::ValueId::from_raw(id),
+        ty,
+        op: norn_ir::v2::core::Op::Const { value },
+    }
+}
 
 /// The decoded fixture artifact set.
 #[derive(Deserialize)]

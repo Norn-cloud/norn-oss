@@ -90,8 +90,8 @@ mod type_env;
 fn mixed_decision_graphs_are_refused() -> Result<(), &'static str> {
     use decision_support::{binding, read_json, repo_root, rule};
     use norn_expr::decision::{AdmissionError, AdmittedDecision};
-    use norn_ir::v2::core::{Block, CoreProgram, Let, Literal, Op};
-    use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
+    use norn_ir::v2::core::Literal;
+    use norn_ir::v2::idx::Idx;
     use norn_ir::v2::ty::CoreType;
     use std::collections::BTreeMap;
 
@@ -109,38 +109,24 @@ fn mixed_decision_graphs_are_refused() -> Result<(), &'static str> {
     assert!(admit(&rule(&fixture), rule(helper)).is_ok());
     crate::check_oracle([true, false], |flag| -> Result<(), &'static str> {
         let mut root = rule(&fixture);
-        let table = root
-            .graph
-            .as_mut()
-            .and_then(|graph| {
-                graph.nodes.iter_mut().find_map(|node| {
-                    if let norn_ir::jdm::JdmNode::DecisionTableNode { content, .. } = node {
-                        Some(content)
-                    } else {
-                        None
-                    }
-                })
+        let graph = root.graph.as_mut().ok_or("missing graph")?;
+        let table = graph
+            .nodes
+            .iter_mut()
+            .find_map(|node| {
+                if let norn_ir::jdm::JdmNode::DecisionTableNode { content, .. } = node {
+                    Some(content)
+                } else {
+                    None
+                }
             })
             .ok_or("missing decision table")?;
+
         let row = table.rules.first_mut().ok_or("missing row")?;
         row.cells.remove("c_total").ok_or("missing input")?;
-        row.cells.insert(
-            "c_totla".into(),
-            CoreProgram {
-                params: IdxVec::new(),
-                tables: IdxVec::new(),
-                body: Block {
-                    lets: vec![Let {
-                        id: ValueId::from_raw(0),
-                        ty: CoreType::Bool,
-                        op: Op::Const {
-                            value: Literal::Bool(flag),
-                        },
-                    }],
-                    result: ValueId::from_raw(0),
-                },
-            },
-        );
+        let value = support::literal_let(0, CoreType::Bool, Literal::Bool(flag));
+        row.cells
+            .insert("c_totla".into(), support::core_program!([value], 0));
         assert!(
             matches!(admit(&root, rule(helper)), Err(AdmissionError::InvalidSchema { path, .. }) if path.ends_with("rules[0].c_totla"))
         );

@@ -34,8 +34,8 @@ use norn_expr::{
     evaluate_core_metered, from_core_value, fuel_semantics, object_literals, program_element_paths,
     program_read_paths, program_reads, rescale_decimal, row_expression, to_core_value,
 };
-use norn_ir::v2::core::{BinOp, Block, CoreProgram, Let, Literal, Op, ReadPath, ReadSource};
-use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
+use norn_ir::v2::core::{BinOp, CoreProgram, Literal, Op, ReadPath, ReadSource};
+use norn_ir::v2::idx::{Idx, ValueId};
 use norn_ir::v2::row::{RowArithmetic, RowComparison, RowExpr};
 use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange, QuantityTy};
 use norn_ir::{
@@ -43,7 +43,7 @@ use norn_ir::{
     PropertyType, ResourceLimitProfile, Rounding, TimezonePolicy, UnitRef, UnitSystem, WholeNumber,
 };
 
-use super::support::env_for;
+use super::support::{core_let, core_program, env_for, literal_let};
 
 fn dec_ty(scale: u8, lo: &str, hi: &str, rounding: Option<Rounding>) -> CoreType {
     CoreType::Decimal(Box::new(DecimalTy {
@@ -67,89 +67,82 @@ fn decimal_site(scale: u64, rounding: Option<Rounding>) -> PropertyType {
 }
 
 fn self_read_program(hops: Vec<&str>, property: &str, ty: CoreType) -> CoreProgram {
-    CoreProgram {
-        params: IdxVec::new(),
-        tables: IdxVec::new(),
-        body: Block {
-            lets: vec![Let {
-                id: ValueId::from_raw(0),
-                ty,
-                op: Op::Read {
-                    path: ReadPath {
-                        alias: "self".to_owned(),
-                        hops: hops.into_iter().map(|h| LinkId(h.to_owned())).collect(),
-                        property: PropertyId(property.to_owned()),
-                    },
+    core_program!(
+        [core_let!(
+            0,
+            ty,
+            Op::Read {
+                path: ReadPath {
+                    alias: "self".to_owned(),
+                    hops: hops.into_iter().map(|h| LinkId(h.to_owned())).collect(),
+                    property: PropertyId(property.to_owned())
                 },
-            }],
-            result: ValueId::from_raw(0),
-        },
-    }
+            }
+        )],
+        0
+    )
 }
 
 #[test]
 fn exact_arithmetic_rates_temporal_ternary_and_guards() {
     assert_eq!(CHECKER_PROFILE, "norn-core/1");
 
-    for (input, mode, expected) in [
-        ("1.25", None, Ok("1.25")),
-        ("1.255", None, Err(())),
-        ("1.255", Some(Rounding::Refuse), Err(())),
-        ("1.255", Some(Rounding::TowardZero), Ok("1.25")),
-        ("-1.255", Some(Rounding::TowardZero), Ok("-1.25")),
-        ("1.255", Some(Rounding::HalfEven), Ok("1.26")),
-        ("1.245", Some(Rounding::HalfEven), Ok("1.24")),
-        ("1.245", Some(Rounding::HalfAwayFromZero), Ok("1.25")),
-        ("-1.245", Some(Rounding::HalfAwayFromZero), Ok("-1.25")),
-        ("-1.241", Some(Rounding::Floor), Ok("-1.25")),
-        ("1.249", Some(Rounding::Floor), Ok("1.24")),
-    ] {
-        let num: Number = input.parse().expect("number");
-        let res = rescale_decimal(&decimal_site(2, mode), &num);
-        match expected {
-            Ok(want) => assert_eq!(res.expect("quantized").as_str(), want, "{input} {mode:?}"),
-            Err(()) => assert!(res.is_err(), "{input} {mode:?}"),
-        }
-    }
+    crate::check_property(
+        [
+            ("1.25", None, Ok("1.25")),
+            ("1.255", None, Err(())),
+            ("1.255", Some(Rounding::Refuse), Err(())),
+            ("1.255", Some(Rounding::TowardZero), Ok("1.25")),
+            ("-1.255", Some(Rounding::TowardZero), Ok("-1.25")),
+            ("1.255", Some(Rounding::HalfEven), Ok("1.26")),
+            ("1.245", Some(Rounding::HalfEven), Ok("1.24")),
+            ("1.245", Some(Rounding::HalfAwayFromZero), Ok("1.25")),
+            ("-1.245", Some(Rounding::HalfAwayFromZero), Ok("-1.25")),
+            ("-1.241", Some(Rounding::Floor), Ok("-1.25")),
+            ("1.249", Some(Rounding::Floor), Ok("1.24")),
+        ],
+        |(input, mode, expected)| {
+            let num: Number = input.parse().expect("number");
+            let res = rescale_decimal(&decimal_site(2, mode), &num);
+            match expected {
+                Ok(want) => assert_eq!(res.expect("quantized").as_str(), want, "{input} {mode:?}"),
+                Err(()) => assert!(res.is_err(), "{input} {mode:?}"),
+            }
+        },
+    );
 
     let d2 = dec_ty(2, "-10000.00", "10000.00", Some(Rounding::HalfEven));
-    let div_prog = CoreProgram {
-        params: IdxVec::new(),
-        tables: IdxVec::new(),
-        body: Block {
-            lets: vec![
-                Let {
-                    id: ValueId::from_raw(0),
-                    ty: d2.clone(),
-                    op: Op::Read {
-                        path: ReadPath {
-                            alias: "input".to_owned(),
-                            hops: Vec::new(),
-                            property: PropertyId("total".to_owned()),
-                        },
-                    },
-                },
-                Let {
-                    id: ValueId::from_raw(1),
-                    ty: dec_ty(0, "1", "100", None),
-                    op: Op::Const {
-                        value: Literal::Decimal(DecimalLiteral("3".to_owned())),
-                    },
-                },
-                Let {
-                    id: ValueId::from_raw(2),
-                    ty: d2.clone(),
-                    op: Op::Div {
-                        num: ValueId::from_raw(0),
-                        den: ValueId::from_raw(1),
-                        rounding: Rounding::HalfEven,
-                        scale: 2,
-                    },
-                },
-            ],
-            result: ValueId::from_raw(2),
-        },
-    };
+    let div_prog = core_program!(
+        [
+            core_let!(
+                0,
+                d2.clone(),
+                Op::Read {
+                    path: ReadPath {
+                        alias: "input".to_owned(),
+                        hops: Vec::new(),
+                        property: PropertyId("total".to_owned())
+                    }
+                }
+            ),
+            literal_let(
+                1,
+                dec_ty(0, "1", "100", None),
+                Literal::Decimal(DecimalLiteral("3".to_owned()))
+            ),
+            core_let!(
+                2,
+                d2.clone(),
+                Op::Div {
+                    num: ValueId::from_raw(0),
+                    den: ValueId::from_raw(1),
+                    rounding: Rounding::HalfEven,
+                    scale: 2
+                }
+            ),
+        ],
+        2
+    );
     let core_env = CoreEnv {
         aliases: BTreeMap::from([("input".to_owned(), ReadSource::Input)]),
         budget: 10_000,
@@ -282,23 +275,21 @@ fn core_program_reads_literals_row_tree_and_action_derivations() {
     let int_ty = CoreType::Int(IntRange { lo: 0, hi: 1000 });
     let text_ty = CoreType::Text { max_bytes: 64 };
 
-    let make_read = |alias: &str, prop: &str, ty: CoreType| CoreProgram {
-        params: IdxVec::new(),
-        tables: IdxVec::new(),
-        body: Block {
-            lets: vec![Let {
-                id: ValueId::from_raw(0),
+    let make_read = |alias: &str, prop: &str, ty: CoreType| {
+        core_program!(
+            [core_let!(
+                0,
                 ty,
-                op: Op::Read {
+                Op::Read {
                     path: ReadPath {
                         alias: alias.to_owned(),
                         hops: Vec::new(),
-                        property: PropertyId(prop.to_owned()),
-                    },
-                },
-            }],
-            result: ValueId::from_raw(0),
-        },
+                        property: PropertyId(prop.to_owned())
+                    }
+                }
+            )],
+            0
+        )
     };
 
     let actor_step = ActionInputDerivation {
@@ -317,18 +308,21 @@ fn core_program_reads_literals_row_tree_and_action_derivations() {
         input_required: false,
     };
 
-    for (steps, expected) in [
-        (
-            vec![actor_step.clone(), user_step.clone(), slice_step.clone()],
-            Some(2),
-        ),
-        (vec![actor_step.clone(), user_step.clone()], None),
-    ] {
-        assert_eq!(
-            first_slice_derivation_index_for(&steps, PostSliceRoots::SliceOnly),
-            expected
-        );
-    }
+    crate::check_property(
+        [
+            (
+                vec![actor_step.clone(), user_step.clone(), slice_step.clone()],
+                Some(2),
+            ),
+            (vec![actor_step.clone(), user_step.clone()], None),
+        ],
+        |(steps, expected)| {
+            assert_eq!(
+                first_slice_derivation_index_for(&steps, PostSliceRoots::SliceOnly),
+                expected
+            );
+        },
+    );
 
     let action: ActionRoot = serde_json::from_value(serde_json::json!({
         "actionId": "example.derive.test",
@@ -369,51 +363,41 @@ fn core_program_reads_literals_row_tree_and_action_derivations() {
         BTreeSet::from(["created_by".to_owned(), "limit_qty".to_owned()])
     );
 
-    let row_prog = CoreProgram {
-        params: IdxVec::new(),
-        tables: IdxVec::new(),
-        body: Block {
-            lets: vec![
-                Let {
-                    id: ValueId::from_raw(0),
-                    ty: int_ty.clone(),
-                    op: Op::Read {
-                        path: ReadPath {
-                            alias: "self".to_owned(),
-                            hops: Vec::new(),
-                            property: PropertyId("a".to_owned()),
-                        },
-                    },
-                },
-                Let {
-                    id: ValueId::from_raw(1),
-                    ty: int_ty.clone(),
-                    op: Op::Const {
-                        value: Literal::Int(10),
-                    },
-                },
-                Let {
-                    id: ValueId::from_raw(2),
-                    ty: int_ty,
-                    op: Op::Bin {
-                        fun: BinOp::Add,
-                        lhs: ValueId::from_raw(0),
-                        rhs: ValueId::from_raw(1),
-                    },
-                },
-                Let {
-                    id: ValueId::from_raw(3),
-                    ty: CoreType::Bool,
-                    op: Op::Bin {
-                        fun: BinOp::Ge,
-                        lhs: ValueId::from_raw(2),
-                        rhs: ValueId::from_raw(1),
-                    },
-                },
-            ],
-            result: ValueId::from_raw(3),
-        },
-    };
+    let row_prog = core_program!(
+        [
+            core_let!(
+                0,
+                int_ty.clone(),
+                Op::Read {
+                    path: ReadPath {
+                        alias: "self".to_owned(),
+                        hops: Vec::new(),
+                        property: PropertyId("a".to_owned())
+                    }
+                }
+            ),
+            literal_let(1, int_ty.clone(), Literal::Int(10)),
+            core_let!(
+                2,
+                int_ty,
+                Op::Bin {
+                    fun: BinOp::Add,
+                    lhs: ValueId::from_raw(0),
+                    rhs: ValueId::from_raw(1)
+                }
+            ),
+            core_let!(
+                3,
+                CoreType::Bool,
+                Op::Bin {
+                    fun: BinOp::Ge,
+                    lhs: ValueId::from_raw(2),
+                    rhs: ValueId::from_raw(1)
+                }
+            ),
+        ],
+        3
+    );
     assert_eq!(
         program_reads(&row_prog, "self").fields,
         BTreeSet::from(["a".to_owned()])
@@ -435,39 +419,29 @@ fn core_program_reads_literals_row_tree_and_action_derivations() {
     let cmd_rec_ty = CoreType::Record {
         members: BTreeMap::from([("kind".to_owned(), text_ty.clone())]),
     };
-    let cmd_prog = CoreProgram {
-        params: IdxVec::new(),
-        tables: IdxVec::new(),
-        body: Block {
-            lets: vec![
-                Let {
-                    id: ValueId::from_raw(0),
-                    ty: text_ty,
-                    op: Op::Const {
-                        value: Literal::Text("perform".to_owned()),
-                    },
+    let cmd_prog = core_program!(
+        [
+            literal_let(0, text_ty, Literal::Text("perform".to_owned())),
+            core_let!(
+                1,
+                cmd_rec_ty.clone(),
+                Op::Record {
+                    fields: BTreeMap::from([("kind".to_owned(), ValueId::from_raw(0))])
+                }
+            ),
+            core_let!(
+                2,
+                CoreType::List {
+                    elem: Box::new(cmd_rec_ty),
+                    max_len: 4
                 },
-                Let {
-                    id: ValueId::from_raw(1),
-                    ty: cmd_rec_ty.clone(),
-                    op: Op::Record {
-                        fields: BTreeMap::from([("kind".to_owned(), ValueId::from_raw(0))]),
-                    },
-                },
-                Let {
-                    id: ValueId::from_raw(2),
-                    ty: CoreType::List {
-                        elem: Box::new(cmd_rec_ty),
-                        max_len: 4,
-                    },
-                    op: Op::List {
-                        items: vec![ValueId::from_raw(1)],
-                    },
-                },
-            ],
-            result: ValueId::from_raw(2),
-        },
-    };
+                Op::List {
+                    items: vec![ValueId::from_raw(1)]
+                }
+            ),
+        ],
+        2
+    );
     let lits = object_literals(&cmd_prog);
     assert_eq!(lits.len(), 1);
     assert_eq!(

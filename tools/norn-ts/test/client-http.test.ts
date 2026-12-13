@@ -3,7 +3,6 @@ import assert from "node:assert/strict"
 import { type FetchLike, type Masked, actionCaller, createHttpTransport, createNornClient, isMasked, objectDecoder, objectIdOf, parseDecimal } from "../src/client/index.ts"
 import type { Decimal, ObjectId } from "../src/v2/brand.ts"
 import { Arbitrary, Effect, between, checkProperty, literals, matching, oneOf } from "./property.ts"
-
 interface CountRow { readonly band: "exact" | "major"; readonly variance: Masked<Decimal> }
 interface ReconcileCall { readonly ids: { readonly count: ObjectId<"treasury.CashCount"> }; readonly input: { readonly counted: Decimal } }
 const blind = ["treasury.blind_count"]
@@ -24,16 +23,13 @@ function host(answers: ReadonlyArray<readonly [number, unknown]>) {
   const transport = createHttpTransport({ baseUrl: "https://host.test/", orgId: "o", environmentId: "e", headers: { authorization: "Bearer t" }, fetch, newIdempotencyKey: () => `k${++keys}` })
   return { sent, client: createNornClient(transport, { newIdempotencyKey: () => `c${++keys}` }) }
 }
-
 const call = (counted: string): ReconcileCall => {
   const id = objectIdOf("treasury.CashCount").parse("c1")
   const amount = parseDecimal(counted)
   if (id === null || amount === null) assert.fail("bad fixture")
   return { ids: { count: id }, input: { counted: amount } }
 }
-
 const cents = (value: number) => `${Math.floor(value / 100)}.${String(value % 100).padStart(2, "0")}`
-
 test("retries preserve intent bytes and reject changed amounts", () => Effect.runPromise(checkProperty(
   "an intent replays only its own amount and keys",
   Arbitrary.all({ amount: between(0, 10_000), shift: between(1, 10_000) }),
@@ -56,7 +52,6 @@ test("retries preserve intent bytes and reject changed amounts", () => Effect.ru
   }),
   { runs: 40 },
 )))
-
 test("masked fields cannot become readable through a malformed projection", () => Effect.runPromise(checkProperty(
   "a masked projection stays masked and only an in-band decimal decodes",
   Arbitrary.all({

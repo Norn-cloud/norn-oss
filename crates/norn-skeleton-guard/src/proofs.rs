@@ -146,7 +146,7 @@ fn keyed<'a>(
             tool: &tool.fingerprint,
             inputs,
         };
-        let json = serde_json::to_vec(&material).map_err(|err| err.to_string())?;
+        let json = norn_canonical::canonical_json_of(&material).map_err(|err| err.to_string())?;
         let key = hex::encode(Sha256::digest(json));
         out.push(Keyed { unit, tool, key });
     }

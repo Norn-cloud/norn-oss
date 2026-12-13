@@ -1,9 +1,4 @@
-#![allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    missing_docs,
-    reason = "differential admission fixtures"
-)]
+#![allow(clippy::expect_used, clippy::indexing_slicing, reason = "fixtures")]
 use norn_checker::{Admission, AdmissionCache};
 use norn_checker::{EntityArtifactSetContext, check_artifact_set, diagnostics_to_json};
 use norn_ir::ArtifactEnvelope;

@@ -116,7 +116,6 @@ const RULES: &[(Pattern, JsonKind, Check)] = {
         (Prefix("crates/norn-builtins/src/schemas/"), Authored, Parse),
         (Prefix("crates/norn-checker/conformance/diagnostic-codes/"), Authored, Parse),
         (Prefix("crates/norn-checker/conformance/messages/"), Authored, Parse),
-        (Exact("crates/norn-ir/schema/source_schema_ir.schema.json"), Authored, Parse),
         (Prefix("crates/norn-kernel/schema/"), Authored, Parse),
         (Prefix("crates/norn-formats/tables/"), Authored, Parse),
         (Exact("crates/norn-ir/tests/golden/runtime-decimals.json"), Authored, Parse),

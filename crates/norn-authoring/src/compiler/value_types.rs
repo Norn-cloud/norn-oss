@@ -638,24 +638,25 @@ fn decimal_bytes(dec: &DecimalType) -> usize {
 #[cfg(test)]
 mod tests {
     use serde_json::Value;
-
     #[test]
     fn registry_value_types_match_the_core_time_registry_artifact()
     -> Result<(), Box<dyn std::error::Error>> {
         let raw = include_str!("../../../../registry/core/artifacts/core.time.json");
         let doc: Value = serde_json::from_str(raw)?;
-        let defs = doc
-            .pointer("/payload/propertyTypes")
-            .and_then(Value::as_array);
-        let mut built_in = 0usize;
-        for def in defs.ok_or("propertyTypes")? {
-            let name = def.get("name").and_then(Value::as_str).ok_or("name")?;
+        let defs = doc["payload"]["propertyTypes"]
+            .as_array()
+            .ok_or("propertyTypes")?;
+        let assert_oracle =
+            |name: &str, ty: Value, expected: &Value| assert_eq!(&ty, expected, "{name}");
+        let mut count = 0usize;
+        for def in defs {
+            let name = def["name"].as_str().ok_or("name")?;
             if let Some(ty) = super::registry_value_type(name) {
-                assert_eq!(&ty.to_json(), def.get("type").ok_or(name)?, "{name}");
-                built_in = built_in.saturating_add(1);
+                assert_oracle(name, ty.to_json(), def.get("type").ok_or(name)?);
+                count = count.saturating_add(1);
             }
         }
-        assert!(built_in >= 3, "{built_in}");
+        assert!(count >= 3, "{count}");
         Ok(())
     }
 }

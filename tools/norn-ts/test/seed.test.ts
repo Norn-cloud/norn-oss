@@ -7,14 +7,12 @@ import { join } from "node:path"
 import { ProjectError } from "../src/project.ts"
 import { plannedCalls, seedSession } from "../src/seed.ts"
 import { Arbitrary, Effect, Schema, checkProperty, literals, matching, oneOf } from "./property.ts"
-
 const DESCRIPTOR = {
   format: "norn-dev/1", url: "http://127.0.0.1:4174", tokenFile: ".norn/dev.token",
   scope: { orgId: "local", environmentId: "dev" }, actor: "local:developer",
   reviewer: { actor: "local:developer+reviewer", tokenFile: ".norn/dev.reviewer.token" },
   principals: [{ actor: "clerk:hana", roles: ["warehouse_clerk"], tokenFile: ".norn/dev.principal.1.token" }],
 }
-
 function project(descriptor: unknown = DESCRIPTOR): { root: string; outside: string; done: () => void } {
   const base = mkdtempSync(join(tmpdir(), "norn-seed-"))
   const root = join(base, "project")
@@ -26,15 +24,12 @@ function project(descriptor: unknown = DESCRIPTOR): { root: string; outside: str
   writeFileSync(join(root, ".norn/dev.json"), typeof descriptor === "string" ? descriptor : JSON.stringify(descriptor))
   return { root, outside, done: () => rmSync(base, { recursive: true, force: true }) }
 }
-
 const refusal = (run: () => unknown): ProjectError => {
   const failure = Result.try(run)
   assert(Result.isFailure(failure) && failure.failure instanceof ProjectError)
   return failure.failure
 }
-
 const TOKEN_FILES = [DESCRIPTOR.tokenFile, DESCRIPTOR.reviewer.tokenFile, DESCRIPTOR.principals[0]!.tokenFile]
-
 test("all seed principals require a readable in-project token after symlink resolution", () => Effect.runPromise(checkProperty(
   "a token is read only from a regular file inside the project",
   Arbitrary.all({ file: literals(TOKEN_FILES), mode: literals(["missing", "directory", "link", "parent", "escape", "valid"]) }),
@@ -57,7 +52,6 @@ test("all seed principals require a readable in-project token after symlink reso
   }), lab => Effect.sync(() => lab.done())),
   { runs: 40 },
 )))
-
 const REQUIRED = ["format", "url", "scope", "scope.orgId", "scope.environmentId", "actor", "tokenFile", "reviewer.actor", "reviewer.tokenFile", "principals.0", "principals.0.actor", "principals.0.tokenFile"]
 const corrupt = (path: string, value: unknown) => {
   const copy: Record<string, unknown> = structuredClone(DESCRIPTOR)
@@ -69,7 +63,6 @@ const corrupt = (path: string, value: unknown) => {
   return JSON.stringify(copy)
 }
 const junk = oneOf<unknown>(Arbitrary.schema(Schema.Finite), Arbitrary.schema(Schema.Boolean), Arbitrary.Constant({}))
-
 test("seed_session_refuses_a_malformed_descriptor_as_a_project_error", () => Effect.runPromise(checkProperty(
   "any missing, mistyped or unparsable descriptor member is a cli.project.io refusal",
   oneOf<string>(
@@ -83,7 +76,6 @@ test("seed_session_refuses_a_malformed_descriptor_as_a_project_error", () => Eff
   }), lab => Effect.sync(() => lab.done())),
   { runs: 80 },
 )))
-
 test("catalog dispatch preserves commitments only for admitted nontransactional writes", () => Effect.runPromise(checkProperty(
   "only an unchanged-key config or master create or update becomes a call",
   Arbitrary.all({ tier: literals(["config", "master", "transactional"]), op: literals(["create", "update", "uncontrolledDrift"]), key: oneOf(Arbitrary.Constant("qa"), matching(/^[a-z]{1,6}$/)), actor: matching(/^[a-z]{1,8}$/) }),

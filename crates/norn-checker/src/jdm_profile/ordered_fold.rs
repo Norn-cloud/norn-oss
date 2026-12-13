@@ -47,6 +47,7 @@ pub(super) fn check_ordered_fold(
         invalid(sink, "each item must have a closed record schema");
         return;
     };
+    let required_names: BTreeSet<&str> = required.iter().map(String::as_str).collect();
     let mut keys = BTreeSet::new();
     for key in &fold.order {
         let typed = matches!(
@@ -54,7 +55,10 @@ pub(super) fn check_ordered_fold(
             (FoldOrderKind::String, Some(Schema::String(_)))
                 | (FoldOrderKind::Integer, Some(Schema::Integer))
         );
-        if !typed || !required.contains(&key.property) || !keys.insert(&key.property) {
+        if !typed
+            || !BTreeSet::contains(&required_names, key.property.as_str())
+            || !keys.insert(&key.property)
+        {
             invalid(
                 sink,
                 "order keys must be distinct required non-null properties of the declared scalar type",

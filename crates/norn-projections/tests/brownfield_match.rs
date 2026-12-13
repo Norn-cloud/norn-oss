@@ -2,7 +2,7 @@ use norn_projections::{
     EntityRecord as Rec, FellegiSunterConfig as FsCfg, MatchProposal, ProposalStatus as PS,
     auto_resolve_entities as resolve,
 };
-use norn_testkit::hegel::{Hegel, Settings, generators as gs};
+use norn_testkit::hegel::generators as gs;
 fn suggested(status: PS) -> bool {
     status == PS::SuggestedNotAdmitted
 }
@@ -22,7 +22,7 @@ fn auto_resolve_clusters_cross_source_duplicates_order_independently() {
         .split('/')
         .collect();
     let reals = [0.0, 0.5, 1.0, 1.5, -0.1, 1e-9, f64::NAN, f64::INFINITY];
-    Hegel::new(|tc| {
+    crate::hegel(48, |tc| {
         let pick = |max: usize| tc.draw(gs::integers::<usize>().max_value(max));
         let field = |at| {
             let (source, city) = (
@@ -74,7 +74,5 @@ fn auto_resolve_clusters_cross_source_duplicates_order_independently() {
         assert!(s.oversized_blocks_skipped >= 1 && !s.em_fitted);
         let stats = (s.blocks_evaluated, s.proposals.len(), s.clusters.len());
         assert_eq!(stats, (0, 0, crowd));
-    })
-    .settings(Settings::new().test_cases(48))
-    .run();
+    });
 }

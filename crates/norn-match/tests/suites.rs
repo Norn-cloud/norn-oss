@@ -145,7 +145,7 @@ mod cases {
         });
         arm(vec![int, enumerated, optional, decimal], *guarded)
     }
-    fn check_table(raw: &[RawArm], policy: HitPolicyV3) {
+    fn assert_match_table(raw: &[RawArm], policy: HitPolicyV3) {
         let enums = ENUM.iter().map(|n| (*n).to_owned()).collect();
         let opt = CoreType::Option {
             inner: Box::new(CoreType::Bool),
@@ -264,7 +264,7 @@ mod cases {
         let arm = tuples!(b(), n(7), n(7), u(8), u(4), iv(), b());
         Hegel::new(|tc| {
             let raw: Vec<RawArm> = tc.draw(gs::vecs(&arm).max_size(6));
-            check_table(
+            assert_match_table(
                 &raw,
                 tc.draw(gs::sampled_from(vec![First, Unique, Collect])),
             );
@@ -272,9 +272,9 @@ mod cases {
         .settings(Settings::new().test_cases(64).derandomize(true))
         .run();
     }
-    fn interval(lo: &str, hi: &str) -> Pat {
+    fn interval(scale: u8, lo: &str, hi: &str) -> Pat {
         Pat::DecInterval {
-            scale: 2,
+            scale,
             lo: dec(lo),
             hi: dec(hi),
         }
@@ -285,32 +285,27 @@ mod cases {
     #[test]
     fn decimal_gaps_text_budgets_and_guards() {
         use {Exhaustiveness as X, HitPolicyV3 as P, MatchError as M};
+        let missing = |pat| X::Missing {
+            rows: vec![vec![pat]],
+        };
         let at_sc = |sc| {
-            let a0 = arm(vec![interval("0", "1.00")], false);
-            let a1 = arm(vec![interval("1.01", "2")], false);
+            let a0 = arm(vec![interval(2, "0", "1.00")], false);
+            let a1 = arm(vec![interval(2, "1.01", "2")], false);
             tbl(P::First, vec![dec_col(sc, "0", "2")], vec![a0, a1])
         };
-        let w = Pat::DecInterval {
-            scale: 3,
-            lo: dec("1.005"),
-            hi: dec("1.005"),
-        };
+        let w = interval(3, "1.005", "1.005");
         assert_eq!(ex(&at_sc(2)), X::Exhaustive);
-        assert_eq!(
-            ex(&at_sc(3)),
-            X::Missing {
-                rows: vec![vec![w]]
-            }
-        );
+        assert_eq!(ex(&at_sc(3)), missing(w));
         let dag = compile_match(&at_sc(3), DEFAULT_MAX_NODES).unwrap();
         let bad0 = Err(M::BadValue { column: 0 });
-        for (s, want) in [
-            ("1.005", Ok(None)),
-            ("1.010", Ok(Some(id(1)))),
-            ("1.0005", bad0.clone()),
-        ] {
-            assert_eq!(eval_match(&dag, &[Value::Decimal(dec(s))], |_| true), want);
-        }
+        norn_testkit::finite::check_property(
+            [
+                ("1.005", Ok(None)),
+                ("1.010", Ok(Some(id(1)))),
+                ("1.0005", bad0.clone()),
+            ],
+            |(s, want)| assert_eq!(eval_match(&dag, &[Value::Decimal(dec(s))], |_| true), want),
+        );
         let lits = |ns: &[&str]| Pat::TextIn {
             values: ns.iter().map(|n| (*n).into()).collect(),
         };
@@ -319,12 +314,7 @@ mod cases {
             tbl(P::First, vec![CoreType::Text { max_bytes: mb }], arms)
         };
         let open = txt(8, vec![lits(&["", "a", "b"])]);
-        assert_eq!(
-            ex(&open),
-            X::Missing {
-                rows: vec![vec![lits(&["c"])]]
-            }
-        );
+        assert_eq!(ex(&open), missing(lits(&["c"])));
         assert_eq!(ex(&txt(8, vec![lits(&["a"]), Pat::Wild])), X::Exhaustive);
         assert_eq!(ex(&txt(0, vec![lits(&[""])])), X::Exhaustive);
         let dag = compile_match(&open, DEFAULT_MAX_NODES).unwrap();
@@ -374,12 +364,7 @@ mod cases {
             assert_eq!(step_match(&mut cur, a), e);
         }
         let only_g = tbl(P::First, int_col(), vec![arm(vec![Pat::Wild], true)]);
-        assert_eq!(
-            ex(&only_g),
-            X::Missing {
-                rows: vec![vec![Pat::IntRange(irng(3, 3))]]
-            }
-        );
+        assert_eq!(ex(&only_g), missing(Pat::IntRange(irng(3, 3))));
         assert_eq!(
             MatchCursor::new(&dag, &[Value::Int(8)]).err(),
             Some(M::BadValue { column: 0 })
@@ -594,13 +579,13 @@ mod cases {
             values: ns.iter().map(|n| (*n).into()).collect(),
         };
         let want = [
-            vec![interval("0.00", "99.99"), ts(&["gold"])],
-            vec![interval("100.00", "499.99"), Pat::Wild],
-            vec![interval("500.00", "1000.00"), ts(&["gold", "silver"])],
+            vec![interval(2, "0.00", "99.99"), ts(&["gold"])],
+            vec![interval(2, "100.00", "499.99"), Pat::Wild],
+            vec![interval(2, "500.00", "1000.00"), ts(&["gold", "silver"])],
         ];
         assert_eq!(lowered.rows, ["r0", "r1", "r2"]);
         assert_eq!(arm_pats(&lowered.table), want);
-        let miss = vec![vec![interval("49.99", "49.99"), ts(&["silver"])]];
+        let miss = vec![vec![interval(2, "49.99", "49.99"), ts(&["silver"])]];
         assert_eq!(ex(&lowered.table), Exhaustiveness::Missing { rows: miss });
         let dag = compile_match(&lowered.table, DEFAULT_MAX_NODES).unwrap();
         for (a, t, e) in [
@@ -651,17 +636,21 @@ mod cases {
         let bad_c = |r: &[Option<CoreProgram>]| lt(&jtbl(H::First, &fs, &[r]), &cols).unwrap_err();
         let is_r = |e, w| matches!(e, E::UnsupportedCell { reason, .. } if reason == w);
         assert!(is_r(bad_c(&[None, Some(cc(L::Bool(true)))]), R::NotLiteral));
-        for raw in [
-            "01",
-            "01.25",
-            "0.00000000000000000000000000001",
-            "79228162514264337593543950336",
-        ] {
+        let unrepresentable = |raw| {
             assert!(is_r(
                 bad_c(&[Some(cmp(&cols[0], B::Eq, dv(raw))), None]),
                 R::Unrepresentable
             ));
-        }
+        };
+        norn_testkit::finite::check_property(
+            [
+                "01",
+                "01.25",
+                "0.00000000000000000000000000001",
+                "79228162514264337593543950336",
+            ],
+            unrepresentable,
+        );
         let ty = [T::Bool];
         let out = |i: &str, f: &str| JdmTableOutput {
             id: i.into(),

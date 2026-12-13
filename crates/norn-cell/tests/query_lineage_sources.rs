@@ -26,7 +26,7 @@ fn payload(input: &norn_ir::RuntimeValue) -> &norn_ir::RuntimeObject {
 fn scrap_yield_drills_from_294_over_300_to_exact_authorized_source_rows_and_documents(
     tc: TestCase,
 ) {
-    scrap_yield_drills_from_294_over_300_to_exact_authorized_source_rows_and_documents_case(&tc);
+    assert_scrap_yield_case(&tc);
 }
 
 #[allow(
@@ -35,9 +35,7 @@ fn scrap_yield_drills_from_294_over_300_to_exact_authorized_source_rows_and_docu
     clippy::indexing_slicing,
     reason = "test helper"
 )]
-fn scrap_yield_drills_from_294_over_300_to_exact_authorized_source_rows_and_documents_case(
-    tc: &TestCase,
-) {
+fn assert_scrap_yield_case(tc: &TestCase) {
     let extra = draw(tc, 0usize..200);
     let (cell, plan, context, raws, _directory) = loaded_with_extra_source_bytes(extra);
     let store = cell.owner();

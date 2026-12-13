@@ -51,21 +51,13 @@ const CONTRACT_SCAN_ROW_LIMIT: usize = 4_096;
 const MIGRATION_SCAN_BYTE_LIMIT: u64 = 8 * 1_024 * 1_024;
 const MIGRATION_SCAN_ROW_OVERHEAD_BYTES: u64 = 64;
 const SQLITE_ROWID_ALIASES: [&str; 3] = ["rowid", "_rowid_", "oid"];
-/// `_norn_meta` key recording that property columns carry
-/// [`PROPERTY_COLUMN_PREFIX`] names.
+/// `_norn_meta` key recording property columns under [`PROPERTY_COLUMN_PREFIX`].
 const PROPERTY_COLUMNS_KEY: &str = "property_columns";
 
-/// Rename the raw-id property columns of an older file to their physical
-/// `p:` names, once, inside the open transaction; then record the layout.
-///
-/// A table is renamed only when every property column of `model` is present
-/// under its raw id and no physical name is taken; any other layout is left
-/// for the projection statements and the DDL-hash check to refuse.
-/// `RENAME COLUMN` rewrites every index over the column in place, and index
-/// names embed property ids rather than column names, so data, keys and
-/// binding indexes survive unchanged. Longer ids go first, so a raw id that
-/// is itself `p:<id>` vacates that name before property `<id>` takes it.
-/// Logical DDL, hashes and exports name properties by id and do not change.
+/// Rename a complete legacy raw-id layout to physical `p:` columns and record it.
+/// Other layouts are left for projection and DDL-hash checks to reject.
+/// SQLite preserves data and indexes, and longer ids go first so `p:<id>` can
+/// be reused. Logical IDs, hashes, and exports remain unchanged.
 pub(crate) fn upgrade_raw_property_columns<E: SqlEngine>(
     engine: &E,
     model: &Model,
@@ -200,8 +192,8 @@ fn migration_catalogs(
     Ok((candidate_catalog, previous_catalog))
 }
 
-/// Prove the candidate against the live store without issuing any SQL writes.
-/// Both check-only and install call this exact proof on the current version.
+/// Prove the candidate against the live store without SQL writes. Check-only and
+/// install share this proof on the current version.
 pub(crate) fn preflight_model_migration<E: SqlEngine>(
     engine: &E,
     previous: &Model,
@@ -366,18 +358,11 @@ fn law_input_changed(
     )
 }
 
-/// HOST-INSTALL-LIVE-1: evaluate the candidate's governing laws on every
-/// live main-world object whose law inputs the candidate changes, on the
-/// migration candidate's view: the object's values and each linked object's
-/// values overlaid with the defaults the migration will materialize, and
-/// the links the store holds (a link type the candidate adds has none). A
-/// subject is selected by its effective law dependencies: its own
-/// declaration or laws changed, a type it extends changed, or a type a
-/// link its laws read reaches (forward target or inverse source) changed,
-/// so a change confined to a linked type rechecks its subjects. A violation
-/// or an object no candidate law could be evaluated on (exhausted fuel, an
-/// unreadable link) refuses the install; so does a catalog error. Returns
-/// how many objects were evaluated.
+/// Evaluate candidate laws for affected live main-world objects in the migrated
+/// view, overlaying defaults and using stored links. Added link types have no
+/// rows. Recheck subjects when declarations, laws, inherited types, or reachable
+/// forward/inverse link types change. Violations, unreadable links, exhausted
+/// fuel, or catalog errors refuse installation. Returns the evaluated count.
 #[allow(
     clippy::too_many_lines,
     reason = "selection and the bounded scan stay together inside the migration proof"

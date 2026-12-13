@@ -78,7 +78,7 @@ fn typed_suites_variants_fact_checks_numbers_versions_and_defaults() -> Built {
     let nd = suite("/rules/numbers");
     let np = typed("/rules/numbers/rule/graph/nodes/1/content/expressions/1/value");
     let dt = ty(&np, "/body/lets/0/ty");
-    for row in typed("/numbers").as_array().unwrap() {
+    crate::check_oracle(typed("/numbers").as_array().unwrap(), |row| -> Built {
         let p: Vec<_> = row.as_str().unwrap().split('|').collect();
         let at = |x: &str| to_core_value(&num(x), &dt);
         let a = if p.len() == 3 { p[2] } else { p[0] };
@@ -88,13 +88,14 @@ fn typed_suites_variants_fact_checks_numbers_versions_and_defaults() -> Built {
         if p.len() == 3 {
             let overflow = matches!(alone, Err(ExprError::Evaluation { .. }));
             assert!(overflow && matches!(o, Err(DE::Engine { .. })));
-            continue;
+            return Ok(());
         }
         let ids = ["sum", "product", "quotient", "money"].into_iter();
         let obj = |(i, x): (&str, &str)| Value::object([("actionId", i.into()), ("value", num(x))]);
         let want: Vec<_> = ids.zip(p[2..].iter().copied()).map(obj).collect();
         assert!(member(&o?, "commands") == want && alone?.value() == &Value::Array(want));
-    }
+        Ok(())
+    })?;
     let (nums, defs) = (corpus("expression_node.json"), corpus("defaults.json"));
     let (sl, e) = input(&nums, Value::object([("amount", num("1"))]))?;
     eh(evaluate(&defs, &sl, &e, b), "InputBinding");
@@ -254,9 +255,9 @@ fn jewelry_folds_and_tzdb_bundles() -> Built {
     let res = eval_j(&inp)?;
     assert!(res.output.facts.is_empty() && res.output.timers.is_empty());
     let plan = RV::Object(res.output.commands[0].clone());
-    for (p, v) in typed("/plan").as_object().unwrap() {
+    crate::check_property(typed("/plan").as_object().unwrap(), |(p, v)| {
         assert!(plan.pointer(p) == Some(&rv(v.as_str().unwrap())), "{p}");
-    }
+    });
     let chg = |edits: Json| eval_j(&edited(inp.clone(), &edits));
     let flag = |e: &Evaluated, k: &str| c0(e, k).as_bool();
     let p = &inp["products"];

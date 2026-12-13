@@ -1,4 +1,3 @@
-#![expect(clippy::struct_field_names, reason = "matches wire schema field names")]
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
 
@@ -21,7 +20,7 @@ const ROLES: [&str; 5] = [
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Registry {
+struct Catalog {
     registry_version: String,
     checker_profile: String,
     authority: String,
@@ -92,19 +91,19 @@ struct Contract {
 #[derive(Deserialize)]
 struct Envelope {
     lifecycle: Option<String>,
-    payload: Pack,
+    payload: Vocabulary,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Pack {
+struct Vocabulary {
     pack_id: String,
     pack_version: String,
     #[serde(default)]
     sources: Vec<Source>,
-    terms: Vec<Term>,
+    terms: Vec<Concept>,
     shapes: Vec<Shape>,
-    mappings: Vec<obligations::Mapping>,
+    mappings: Vec<obligations::Correspondence>,
 }
 
 #[derive(Deserialize)]
@@ -115,7 +114,7 @@ struct Source {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Term {
+struct Concept {
     term_id: String,
     parent_term_id: Option<String>,
     status: Option<String>,
@@ -126,12 +125,12 @@ struct Term {
 struct Shape {
     term_id: String,
     #[serde(default)]
-    fields: Vec<Field>,
+    fields: Vec<Member>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Field {
+struct Member {
     field_id: String,
     value_type: String,
     target_term_id: Option<String>,
@@ -228,7 +227,7 @@ fn name(rel: &str) -> &str {
 
 pub(crate) fn check(root: &Path) -> Result<Ontology, String> {
     let mut out = Ontology::default();
-    let registry: Registry = load(root, REGISTRY)?;
+    let registry: Catalog = load(root, REGISTRY)?;
     out.require(registry.registry_version == "0.1", || {
         format!("{REGISTRY}: unsupported registryVersion")
     });
