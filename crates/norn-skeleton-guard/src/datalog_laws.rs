@@ -795,8 +795,8 @@ mod tests {
     }
     #[test]
     fn ambient_env_catches_item_use_aliases_and_ignores_tests() -> Result<(), String> {
-        let (reads, safe): ([&str;6],[&str;3]) = serde_json::from_str(include_str!("../tests/fixtures/ambient-env.json")).map_err(|e| e.to_string())?;
-        for (want, cases) in [(true, reads.as_slice()), (false, safe.as_slice())] { for &src in cases {
+        let (reads, safe): ([String;6],[String;3]) = serde_json::from_str(include_str!("../tests/fixtures/ambient-env.json")).map_err(|e| e.to_string())?;
+        for (want, cases) in [(true, reads.as_slice()), (false, safe.as_slice())] { for src in cases {
             assert_eq!(super::SourceFacts::scan(src, &syn::parse_file(src).map_err(|err| err.to_string())?).reads_env, want, "{src}"); }
         }
         Ok(())
