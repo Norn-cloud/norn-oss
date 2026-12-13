@@ -315,8 +315,9 @@ fn decision_history_timestamps_and_race_laws() {
 }
 #[test]
 fn decision_fixtures_subtypes_extensions_fold_and_immutability() {
+    let mut idefs: Vec<ObjectTypeDef> = j(include_str!("fixtures/decision_commit_orders.json"));
     let check_imm = |imm: bool, amt: i64| {
-        let mut ds: Vec<ObjectTypeDef> = j(include_str!("fixtures/decision_commit_orders.json"));
+        let mut ds = idefs.clone();
         ds[0].immutable = imm;
         let h = Env::new(&ds);
         for ty in [ORDER, BIG] {
@@ -361,7 +362,6 @@ fn decision_fixtures_subtypes_extensions_fold_and_immutability() {
         )
     })
     .run();
-    let mut idefs = types();
     idefs[0].immutable = true;
     let (mut host, ak) = (new_cell().with_types(idefs), fk(BIG, "ao"));
     let vals: JsonObject = j(r#"{"order_no":"ao","amount":1,"status":"draft","approver":""}"#);
