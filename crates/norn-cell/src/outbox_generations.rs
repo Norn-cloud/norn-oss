@@ -900,7 +900,10 @@ mod native_tests {
                     for (id, bad_val) in [
                         ("non_canonical", SqlValue::Text(format!("0{generation}"))),
                         ("signed", SqlValue::Text(format!("+{generation}"))),
-                        ("int_storage", SqlValue::Integer(i64::try_from(generation)?)),
+                        (
+                            "int_storage",
+                            SqlValue::Integer(i64::try_from(generation).unwrap_or(i64::MAX)),
+                        ),
                         (
                             "blob_storage",
                             SqlValue::Blob(generation.to_string().into_bytes()),
