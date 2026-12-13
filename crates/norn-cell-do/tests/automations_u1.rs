@@ -1,12 +1,8 @@
-//! AUTOMATION-1 (Unit 1): author-grant authority (`AUTH-ATTENUATE-1`),
-//! transactional trigger outbox (`AUTOMATION-OUTBOX-1`), and reserved
-//! automation idempotency key namespace (`AUTOMATION-KEY-1`) end to end
-//! through the hosted fetch dispatch.
-
 mod cases {
     use std::error::Error;
     use std::path::Path;
 
+    use crate::hosted::field;
     use crate::tenant_actions::{Cell as TenantCell, access, melt, provisioned, user};
     use norn_api::automation_definitions::{
         automation_approved_key, automation_run_key, automation_triggers_for_commit,
@@ -163,8 +159,21 @@ mod cases {
         Ok(())
     }
 
-    /// 1. Trigger recorded in the same commit as the write, and replay dedupes.
     #[test]
+    fn automations_u1_under_sqlite_spill_and_reopen() {
+        crate::storage::assert_laws(&[
+            trigger_recorded_in_same_commit_and_replay_dedupes,
+            committed_candidate_survives_reopen_and_aborted_write_records_none,
+            approved_proposal_records_trigger_candidate_only_on_commit,
+            automation_authorship_requires_the_installers_own_action_grant,
+            trigger_actors_grant_is_never_used_and_retire_revokes_authority,
+            conditional_grant_is_refused_at_admission_without_role_fallback,
+            supertype_automation_requires_author_grant_on_every_subtype,
+            public_route_refuses_automation_namespace_idempotency_keys,
+            hidden_automations_are_never_disclosed_in_business_write_responses_or_refusals,
+        ]);
+    }
+
     fn trigger_recorded_in_same_commit_and_replay_dedupes() -> TestResult {
         let cell = cell();
         let action = json!({ "kind": "event", "event": "action", "actionId": MELT_ACTION });
@@ -186,13 +195,17 @@ mod cases {
         let body = melt_body("melt-1", "12", "10", "k-direct-1");
         let (status, committed) = call_melt(&cell, OPERATOR, &body);
         assert_eq!(status, 200, "{committed}");
-        assert_eq!(committed["outcome"], json!("committed"), "{committed}");
+        assert_eq!(*field(&committed, "/outcome"), "committed");
         let commit_seq = receipt_seq(&committed)?;
 
         let recorded = checked(automation_triggers_for_commit(&cell.host, commit_seq))?;
-        assert_eq!(recorded.len(), 2, "{recorded:?}");
-        assert_eq!(recorded[0].key.automation_id, "ops.on_melt_action");
-        assert_eq!(recorded[1].key.automation_id, "ops.on_melt_created");
+        assert_eq!(
+            recorded
+                .iter()
+                .map(|r| r.key.automation_id.as_str())
+                .collect::<Vec<_>>(),
+            ["ops.on_melt_action", "ops.on_melt_created"]
+        );
         for candidate in &recorded {
             assert_eq!(candidate.key.revision, 1);
             assert_eq!(candidate.key.trigger_commit_seq, commit_seq);
@@ -213,8 +226,12 @@ mod cases {
 
         let (status, replayed) = call_melt(&cell, OPERATOR, &body);
         assert_eq!(status, 200, "{replayed}");
-        assert_eq!(replayed["outcome"], json!("replayed"), "{replayed}");
-        assert_eq!(replayed["receipt"], committed["receipt"], "{replayed}");
+        assert_eq!(*field(&replayed, "/outcome"), "replayed");
+        assert_eq!(
+            *field(&replayed, "/receipt"),
+            *field(&committed, "/receipt"),
+            "{replayed}"
+        );
         assert_eq!(
             checked(pending_automation_trigger_count(&cell.host))?,
             2,
@@ -223,15 +240,12 @@ mod cases {
         Ok(())
     }
 
-    /// 2. Crash or reopen after commit loses no candidate, and a refused/aborted
-    ///    write records none.
-    #[test]
     fn committed_candidate_survives_reopen_and_aborted_write_records_none() -> TestResult {
-        let dir = tempfile::tempdir()?;
+        let dir = crate::storage::directory()?;
         let path = dir.path().join("automations-u1.sqlite");
 
         let commit_seq = {
-            let engine = NativeEngine::open(&path, StoreOptions::default())?;
+            let engine = crate::storage::open(&path, StoreOptions::default())?;
             let cell = cell_on(engine, true);
             install_automation(&cell, "ops.durable_watch", &on_create("Durable watch"))?;
 
@@ -246,21 +260,20 @@ mod cases {
             receipt_seq(&committed)?
         };
 
-        let reopened_engine = NativeEngine::open(&path, StoreOptions::default())?;
+        let reopened_engine = crate::storage::open(&path, StoreOptions::default())?;
         let reopened = cell_on(reopened_engine, false);
         let pending = checked(pending_automation_triggers(&reopened.host, 16))?;
-        assert_eq!(pending.len(), 1, "{pending:?}");
-        assert_eq!(pending[0].key.automation_id, "ops.durable_watch");
-        assert_eq!(pending[0].key.trigger_commit_seq, commit_seq);
-        assert_eq!(pending[0].key.object_id, "melt-ok");
-        assert_eq!(pending[0].key.object_version, 1);
-        assert_eq!(pending[0].action_id.as_deref(), Some(MELT_ACTION));
+        let [pending] = pending.as_slice() else {
+            return Err("expected exactly one candidate".into());
+        };
+        assert_eq!(pending.key.automation_id, "ops.durable_watch");
+        assert_eq!(pending.key.trigger_commit_seq, commit_seq);
+        assert_eq!(pending.key.object_id, "melt-ok");
+        assert_eq!(pending.key.object_version, 1);
+        assert_eq!(pending.action_id.as_deref(), Some(MELT_ACTION));
         Ok(())
     }
 
-    /// 4. Approved proposal parks with 0 candidates and records its candidate
-    ///    atomically when the approved call commits.
-    #[test]
     fn approved_proposal_records_trigger_candidate_only_on_commit() -> TestResult {
         let cell = cell();
         install_approval(&cell)?;
@@ -271,7 +284,7 @@ mod cases {
         assert_eq!(status, 202, "{parked}");
         assert_eq!(checked(pending_automation_trigger_count(&cell.host))?, 0);
 
-        let decision_id = parked["decision"]["id"]
+        let decision_id = field(&parked, "/decision/id")
             .as_str()
             .ok_or("missing response string")?;
         let (status, decided) = call(
@@ -282,7 +295,7 @@ mod cases {
             &json!({ "choice": "approve", "idempotencyKey": "k-decide-1" }).to_string(),
         );
         assert_eq!(status, 200, "{decided}");
-        assert_eq!(decided["call"]["state"], json!("not_executed"), "{decided}");
+        assert_eq!(*field(&decided, "/call/state"), "not_executed");
         assert_eq!(
             checked(pending_automation_trigger_count(&cell.host))?,
             0,
@@ -291,21 +304,22 @@ mod cases {
 
         let (status, committed) = call_melt(&cell, OPERATOR, &body);
         assert_eq!(status, 200, "{committed}");
-        assert_eq!(committed["outcome"], json!("committed"), "{committed}");
+        assert_eq!(*field(&committed, "/outcome"), "committed");
         let commit_seq = receipt_seq(&committed)?;
 
         let candidates = checked(automation_triggers_for_commit(&cell.host, commit_seq))?;
-        assert_eq!(candidates.len(), 1, "{candidates:?}");
-        assert_eq!(candidates[0].key.automation_id, "ops.approval_watch");
-        assert_eq!(candidates[0].key.object_id, "melt-7");
-        assert_eq!(candidates[0].key.object_version, 1);
-        assert_eq!(candidates[0].action_id.as_deref(), Some(MELT_ACTION));
+        let [candidates] = candidates.as_slice() else {
+            return Err("expected exactly one candidate".into());
+        };
+        assert_eq!(candidates.key.automation_id, "ops.approval_watch");
+        assert_eq!(candidates.key.object_id, "melt-7");
+        assert_eq!(candidates.key.object_version, 1);
+        assert_eq!(candidates.action_id.as_deref(), Some(MELT_ACTION));
         Ok(())
     }
 
-    #[test]
     fn automation_authorship_requires_the_installers_own_action_grant() -> TestResult {
-        let dir = tempfile::tempdir()?;
+        let dir = crate::storage::directory()?;
         let def = watch("ops.owner_auto", "Owner automation");
         let mut owner_only = provisioned_tenant(&dir.path().join("owner.sqlite"), &["owner"]);
         let mut member_only = provisioned_tenant(&dir.path().join("member.sqlite"), &["member"]);
@@ -319,7 +333,7 @@ mod cases {
         let admitted = owner_only.definition("admit", "owner", &def);
         assert_eq!(admitted.status, 200, "{}", admitted.body);
         let admitted = crate::hosted::json_of(&admitted);
-        assert_eq!(admitted["admitted"], true, "{admitted}");
+        assert_eq!(*field(&admitted, "/admitted"), true, "{admitted}");
         let mut signed = def.clone();
         add_signoff(&mut signed, &admitted)?;
         for (role, payload, status) in [
@@ -339,18 +353,15 @@ mod cases {
         assert!(!authority.delegation_id.is_empty() && !authority.action_digest.is_empty());
         assert!(
             matches!(authority.parent_grant_ids.as_slice(), [grant]
-            if grant.contains(POLICY) && grant.contains("callers")),
+        if grant.contains(POLICY) && grant.contains("callers")),
             "{:?}",
             authority.parent_grant_ids
         );
         Ok(())
     }
 
-    /// 6b. Trigger actor's grant is never bound onto the automation; bound
-    /// authority stays on the installing author, and retiring revokes it.
-    #[test]
     fn trigger_actors_grant_is_never_used_and_retire_revokes_authority() -> TestResult {
-        let dir = tempfile::tempdir()?;
+        let dir = crate::storage::directory()?;
         let mut shared =
             provisioned_tenant(&dir.path().join("shared.sqlite"), &["owner", "member"]);
         let def = watch("ops.no_borrowing", "No borrowing");
@@ -395,8 +406,10 @@ mod cases {
             "retiring an automation must void its pending outbox candidates in the same transaction"
         );
         let audited = checked(automation_triggers_for_commit(host, trigger_commit_seq))?;
-        assert_eq!(audited.len(), 1, "{audited:?}");
-        assert_eq!(audited[0].voided_commit_seq(), Some(retired_seq));
+        let [audited] = audited.as_slice() else {
+            return Err("expected exactly one candidate".into());
+        };
+        assert_eq!(audited.voided_commit_seq(), Some(retired_seq));
 
         let second_write = shared.call(
             "POST",
@@ -413,18 +426,16 @@ mod cases {
         Ok(())
     }
 
-    /// 6c. Conditional policy rules (requiring a resource/context predicate the
-    /// admission-time PDP check cannot establish) fail closed: there is no
-    /// role-conjunct fallback outside Cedar.
-    #[test]
     fn conditional_grant_is_refused_at_admission_without_role_fallback() -> TestResult {
-        let dir = tempfile::tempdir()?;
+        let dir = crate::storage::directory()?;
         let mut artifacts = melt_artifacts_with_policy(&["owner"]);
         let policy = artifacts
             .iter_mut()
             .find(|artifact| artifact["kind"] == "policy")
             .ok_or("missing fixture policy")?;
-        policy["payload"]["rules"][0]["allOf"]
+        policy
+            .pointer_mut("/payload/rules/0/allOf")
+            .ok_or("missing fixture field")?
             .as_array_mut()
             .ok_or("missing rule conditions")?
             .push(json!({ "resource": { "name": "id", "op": "eq", "value": "m" } }));
@@ -441,12 +452,8 @@ mod cases {
 
     const SPECIAL_MELT: &str = "constitution.SpecialMelt";
 
-    /// 6d. Watching a supertype requires an explicit Cedar grant across every
-    /// subtype the automation rule can match; granting only the supertype
-    /// refuses, while granting supertype and subtype binds both parent grant ids.
-    #[test]
     fn supertype_automation_requires_author_grant_on_every_subtype() -> TestResult {
-        let dir = tempfile::tempdir()?;
+        let dir = crate::storage::directory()?;
         let special_entity: Value =
             serde_json::from_str(include_str!("fixtures/special-melt.json"))?;
         let mut parent_only_artifacts = melt_artifacts_with_policy(&["owner"]);
@@ -467,7 +474,9 @@ mod cases {
             .iter_mut()
             .find(|artifact| artifact["kind"] == "policy")
             .ok_or("missing fixture policy")?;
-        policy["payload"]["rules"] = json!([
+        *policy
+            .pointer_mut("/payload/rules")
+            .ok_or("missing fixture field")? = json!([
             policy_rule("melt_parent", MELT_ACTION, MELT, &["owner"]),
             policy_rule("melt_special", MELT_ACTION, SPECIAL_MELT, &["owner"]),
             policy_rule("read_parent", "norn.read", MELT, &["owner"]),
@@ -484,9 +493,6 @@ mod cases {
         Ok(())
     }
 
-    /// 7. Public action route unconditionally refuses automation-namespace
-    ///    idempotency keys, both ungated and under an active approval gate.
-    #[test]
     fn public_route_refuses_automation_namespace_idempotency_keys() -> TestResult {
         let cell = cell();
         install_automation(&cell, "ops.key_watch", &on_create("Key watch"))?;
@@ -526,7 +532,6 @@ mod cases {
 
     /// 8. Hidden automations never alter or refuse business writes and never
     ///    leak their existence in ordinary action responses or refusals.
-    #[test]
     fn hidden_automations_are_never_disclosed_in_business_write_responses_or_refusals() -> TestResult
     {
         let cell = cell_with_definition_blind_approver();
@@ -537,15 +542,23 @@ mod cases {
         let (denied, _) = call(&cell, "GET", &format!("/v1/definitions/{id}"), APPROVER, "");
         assert_eq!(denied, 403);
         let path = format!("/v1/actions/{MELT_ACTION}");
-        for (case, input, status) in [("ok", "15", 200), ("bad", "10", 422)] {
-            let id = format!("melt-approver-{case}");
-            let key = format!("k-approver-{case}");
-            let body = melt_body(&id, input, if status == 200 { "12" } else { "15" }, &key);
+        for input in (10..=15).step_by(5) {
+            let status = if input < 12 { 422 } else { 200 };
+            let body = melt_body(
+                &format!("melt-approver-{input}"),
+                &input.to_string(),
+                "12",
+                &format!("k-approver-{input}"),
+            );
             for host in [&cell, &baseline] {
                 let (actual, response) = call(host, "POST", &path, APPROVER, &body);
                 assert_eq!(actual, status, "{response}");
                 if status == 422 {
-                    assert_eq!(response["code"], "action.precondition_failed", "{response}");
+                    assert_eq!(
+                        *field(&response, "/code"),
+                        "action.precondition_failed",
+                        "{response}"
+                    );
                 }
                 let text = response.to_string().to_ascii_lowercase();
                 assert!(!text.contains("automation"), "{text}");

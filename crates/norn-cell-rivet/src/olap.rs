@@ -630,9 +630,15 @@ mod tests {
             async move { execute(hc, Some(e), http, tenant, &c).await }
         };
         let [t1, t2] = ["org_a/prod", "org_b/prod"].map(TenantId::of_scope);
-        for (op, body) in [("frontier", FR), ("sync", SY)] {
-            let answer = call(&t1, &t1, op, body).await;
-            assert!(matches!(answer, EngineAnswer::Answer(200, _)));
+        for bound in [&t1, &t2] {
+            for (op, body) in [("frontier", FR), ("sync", SY)] {
+                let answer = call(bound, &t1, op, body).await;
+                let assert_oracle = |code| assert_eq!(code, if bound == &t1 { 200 } else { 401 });
+                let EngineAnswer::Answer(code, _) = answer else {
+                    panic!("expected a status")
+                };
+                assert_oracle(code);
+            }
         }
         let cat = root.join(format!("t/{}/catalog.redb", t1.as_str()));
         let EngineAnswer::Stream(response) = call(&t1, &t1, "export", EX).await else {
@@ -641,8 +647,7 @@ mod tests {
         let (status, _, mut chunks) = response.into_parts();
         let ok = matches!(chunks.recv().await, Some(ResponseChunk::Data { data, .. })
             if status == 200 && String::from_utf8_lossy(&data).contains("\"eu\""));
-        let bad = call(&t2, &t1, "frontier", FR).await;
-        assert!(cat.is_file() && ok && matches!(bad, EngineAnswer::Answer(401, _)));
+        assert!(cat.is_file() && ok);
         let _cleaned = std::fs::remove_dir_all(&root);
     }
 }

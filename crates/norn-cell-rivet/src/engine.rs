@@ -419,9 +419,15 @@ mod tests {
         let hit = |p| norn_api::live::object_dependency(p).is_some_and(|d| ch.intersects(&d));
         assert!(parts.len() == 2 && hit("/v1/objects/Sensor/s1") && !hit("/v1/objects/Sensor/s2"));
         assert!(!hit("/v1/objects/Turbine") && first_keyword("-- x\n  END") == "END");
-        assert!(refuse("COMMIT").is_err() && refuse("  /* c */ rollback to x").is_err());
-        assert!(refuse("CREATE TABLE t (a); SAVEPOINT s").is_err());
+        for control in ["BEGIN", "COMMIT", "END", "ROLLBACK", "SAVEPOINT", "RELEASE"] {
+            for prefix in ["", "-- comment\n", "SELECT 1; /* ; */ "] {
+                let literal = format!("{prefix}INSERT INTO t VALUES ('{control};')");
+                let check_oracle =
+                    |sql: &str, control| assert_eq!(refuse(sql).is_err(), control, "{sql}");
+                check_oracle(&literal, false);
+                check_oracle(&format!("{literal}; {prefix}{control}"), true);
+            }
+        }
         assert!(refuse("SELECT CASE WHEN 1 THEN 2 END").is_ok());
-        assert!(refuse("INSERT INTO t VALUES ('BEGIN;')").is_ok());
     }
 }

@@ -1,8 +1,3 @@
-//! F2b: ad-hoc questions over the analytics cell's declared metrics, end to
-//! end through the fetch dispatch. A question is authorized as the union of
-//! every metric and type it reads before admission, so an inadmissible
-//! question's diagnostics never describe an ungranted resource; an admitted
-//! one is answered under the same row gates and redaction as a named one.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -10,6 +5,7 @@
 )]
 use crate::hosted::analytics_question;
 use crate::hosted::request as http_request;
+use crate::hosted::{field, json_of};
 use norn_api::authz::ReadCapability;
 use norn_api::host::DevHost;
 use norn_api::question_routes::{AdHocQuestions, QuestionRuntime, QuestionSnapshot};
@@ -117,7 +113,7 @@ struct Cell {
 }
 
 fn cell() -> Cell {
-    let engine = NativeEngine::open_in_memory().unwrap();
+    let engine = crate::storage::engine().unwrap();
     let (host, inner, principals) = crate::hosted::analytics_host(engine).unwrap();
     Cell {
         host,
@@ -141,10 +137,6 @@ fn post(cell: &Cell, path: &str, auth: Option<&str>, body: &Value) -> Response {
     call(cell, "POST", path, auth, &body.to_string())
 }
 
-fn json_of(response: &Response) -> Value {
-    serde_json::from_str(&response.body).unwrap()
-}
-
 /// The weekly yield question, as an ad-hoc `QuestionIR` for `metal`.
 fn question(metal: &str) -> Value {
     analytics_question("adhoc.yield_by_week", Some(metal)).unwrap()
@@ -160,6 +152,17 @@ fn evaluate(cell: &Cell, auth: Option<&str>, question: &Value) -> Response {
 }
 
 #[test]
+fn evaluate_under_sqlite_spill_and_reopen() {
+    crate::storage::assert_laws(&[
+        an_admitted_ad_hoc_question_answers_exactly_as_the_named_one,
+        an_ad_hoc_answer_applies_d53_per_bucket,
+        an_ungranted_metric_is_the_opaque_denial_never_a_diagnostic,
+        a_ratio_is_refused_unless_the_denominators_type_is_readable_too,
+        an_undeclared_metric_is_a_diagnostic_only_for_a_caller_who_reads_every_metric,
+        the_question_catalog_lists_only_what_the_caller_may_read,
+    ]);
+}
+
 fn an_admitted_ad_hoc_question_answers_exactly_as_the_named_one() {
     let cell = cell();
     let adhoc = evaluate(&cell, ADMIN, &question("gold"));
@@ -173,11 +176,11 @@ fn an_admitted_ad_hoc_question_answers_exactly_as_the_named_one() {
     );
     assert_eq!(named.status, 200, "{}", named.body);
     let (adhoc, named) = (json_of(&adhoc), json_of(&named));
-    assert_eq!(adhoc["rows"], named["rows"]);
-    assert_eq!(adhoc["freshness"], "exact");
-    let handle = adhoc["lineageRef"].as_str().unwrap();
+    assert_eq!(*field(&adhoc, "/rows"), *field(&named, "/rows"));
+    assert_eq!(*field(&adhoc, "/freshness"), "exact");
+    let handle = field(&adhoc, "/lineageRef").as_str().unwrap();
     assert_eq!(handle.len(), 64);
-    let bucket = adhoc["rows"]
+    let bucket = field(&adhoc, "/rows")
         .as_object()
         .unwrap()
         .keys()
@@ -192,19 +195,18 @@ fn an_admitted_ad_hoc_question_answers_exactly_as_the_named_one() {
     );
     assert_eq!(trace.status, 200, "{}", trace.body);
     assert_eq!(
-        json_of(&trace)["contributions"].as_array().unwrap().len(),
+        field(&json_of(&trace), "/contributions")
+            .as_array()
+            .unwrap()
+            .len(),
         4
     );
 }
 
-/// Per bucket: a viewer (Population only) gets the aggregate with every
-/// member amount withheld; a question whose buckets fall below the minimum
-/// (one silver conversion a week) is suppressed for the viewer, not the admin.
-#[test]
 fn an_ad_hoc_answer_applies_d53_per_bucket() {
     let cell = cell();
     let gold = json_of(&evaluate(&cell, VIEWER, &question("gold")));
-    for (bucket, row) in gold["rows"].as_object().unwrap() {
+    for (bucket, row) in field(&gold, "/rows").as_object().unwrap() {
         assert!(
             row["totals"].as_array().is_some_and(|t| !t.is_empty()),
             "{bucket}"
@@ -222,21 +224,21 @@ fn an_ad_hoc_answer_applies_d53_per_bucket() {
     let viewer = evaluate(&cell, VIEWER, &question("silver"));
     let viewer = crate::hosted::expect_document(&viewer, 200);
     let admin = json_of(&evaluate(&cell, ADMIN, &question("silver")));
-    assert_ne!(viewer["rows"].as_object().unwrap().len(), 0);
-    for (bucket, row) in viewer["rows"].as_object().unwrap() {
+    assert_ne!(field(&viewer, "/rows").as_object().unwrap().len(), 0);
+    for (bucket, row) in field(&viewer, "/rows").as_object().unwrap() {
         assert_eq!(row["members"].as_object().unwrap().len(), 1, "{bucket}");
         assert_eq!(row["suppressed"], true, "{bucket}");
         assert!(
             row["value"].is_null() && row["totals"] == json!([]),
             "{bucket}"
         );
-        let open = &admin["rows"][bucket];
+        let open = field(&admin, "/rows").get(bucket).unwrap();
         assert!(
             open.get("suppressed").is_none() && !open["value"].is_null(),
             "{bucket}"
         );
     }
-    let bucket = viewer["rows"]
+    let bucket = field(&viewer, "/rows")
         .as_object()
         .unwrap()
         .keys()
@@ -247,11 +249,12 @@ fn an_ad_hoc_answer_applies_d53_per_bucket() {
         &cell,
         "/v1/questions:trace",
         VIEWER,
-        &json!({"question": question("silver"), "lineageRef": viewer["lineageRef"], "bucket": bucket}),
+        &json!({"question": question("silver"), "lineageRef": *field(&viewer,"/lineageRef"), "bucket": bucket}),
     ));
-    assert_eq!(trace["result"]["rows"][&bucket]["suppressed"], true);
+    let traced = field(&trace, "/result/rows").get(&bucket).unwrap();
+    assert_eq!(*field(traced, "/suppressed"), true);
     assert!(
-        trace["contributions"]
+        field(&trace, "/contributions")
             .as_array()
             .unwrap()
             .iter()
@@ -259,16 +262,12 @@ fn an_ad_hoc_answer_applies_d53_per_bucket() {
     );
 }
 
-/// Authorization precedes admission: an ungranted or undeclared metric, or a
-/// caller without grants, gets the one opaque 403, never a diagnostic, even
-/// for a question that would not admit.
-#[test]
 fn an_ungranted_metric_is_the_opaque_denial_never_a_diagnostic() {
     let mut cell = cell();
     let baseline = evaluate(&cell, None, &question("gold"));
     assert_eq!(baseline.status, 403);
     let mut inadmissible = question("gold");
-    inadmissible["filter"] =
+    *inadmissible.pointer_mut("/filter").unwrap() =
         json!([{"path": {"property": "metal"}, "operator": "gt", "value": "gold"}]);
     assert_eq!(evaluate(&cell, None, &inadmissible).body, baseline.body);
     cell.runtime.ungranted = Some("demo.recovered");
@@ -287,8 +286,8 @@ fn an_ungranted_metric_is_the_opaque_denial_never_a_diagnostic() {
     cell.runtime.ungranted = None;
     let refused = evaluate(&cell, ADMIN, &inadmissible);
     let refused = crate::hosted::expect_document(&refused, 422);
-    assert_eq!(refused["code"], "question.refused");
-    let diagnostics = refused["diagnostics"].as_array().unwrap();
+    assert_eq!(*field(&refused, "/code"), "question.refused");
+    let diagnostics = field(&refused, "/diagnostics").as_array().unwrap();
     assert_ne!(diagnostics.len(), 0);
     assert!(
         diagnostics
@@ -297,10 +296,6 @@ fn an_ungranted_metric_is_the_opaque_denial_never_a_diagnostic() {
     );
 }
 
-/// A ratio reads both of its operands: a caller who may read the numerator's
-/// type but not the denominator's gets the opaque denial, decided before
-/// admission, never an aggregate over the type they cannot read.
-#[test]
 fn a_ratio_is_refused_unless_the_denominators_type_is_readable_too() {
     let mut cell = cell();
     let granted = evaluate(&cell, ADMIN, &question("gold"));
@@ -340,19 +335,14 @@ fn a_ratio_is_refused_unless_the_denominators_type_is_readable_too() {
     assert_eq!(refused.body, baseline.body);
 }
 
-/// An undeclared metric is the checker's 422, with its pointer, only for
-/// a caller who can read every metric the cell declares. A caller missing any
-/// metric grant gets the opaque 403, byte-identical for an undeclared and an
-/// ungranted metric: no existence oracle over the catalog.
-#[test]
 fn an_undeclared_metric_is_a_diagnostic_only_for_a_caller_who_reads_every_metric() {
     let mut cell = cell();
     let mut undeclared = question("gold");
-    undeclared["aggregate"] = json!([{"metric": "demo.margin"}]);
+    *undeclared.pointer_mut("/aggregate").unwrap() = json!([{"metric": "demo.margin"}]);
     let refused = evaluate(&cell, ADMIN, &undeclared);
     let refused = crate::hosted::expect_document(&refused, 422);
-    assert_eq!(refused["code"], "question.refused");
-    let unknown: Vec<&Value> = refused["diagnostics"]
+    assert_eq!(*field(&refused, "/code"), "question.refused");
+    let unknown: Vec<&Value> = field(&refused, "/diagnostics")
         .as_array()
         .unwrap()
         .iter()
@@ -360,7 +350,7 @@ fn an_undeclared_metric_is_a_diagnostic_only_for_a_caller_who_reads_every_metric
         .collect();
     assert_eq!(unknown.len(), 1, "{refused}");
     assert_eq!(
-        unknown[0]["span"]["pointer"],
+        *unknown.first().unwrap().pointer("/span/pointer").unwrap(),
         "/question/aggregate/0/metric"
     );
     cell.runtime.ungranted = Some("demo.input");
@@ -368,21 +358,16 @@ fn an_undeclared_metric_is_a_diagnostic_only_for_a_caller_who_reads_every_metric
     assert_eq!(baseline.status, 403);
     let hidden_undeclared = evaluate(&cell, ADMIN, &undeclared);
     let mut ungranted = question("gold");
-    ungranted["aggregate"] = json!([{"metric": "demo.input"}]);
+    *ungranted.pointer_mut("/aggregate").unwrap() = json!([{"metric": "demo.input"}]);
     let hidden_ungranted = evaluate(&cell, ADMIN, &ungranted);
     assert_eq!(hidden_undeclared.status, 403);
     assert_eq!(hidden_undeclared.body, hidden_ungranted.body);
     assert_eq!(hidden_undeclared.body, baseline.body);
     let mut recovered = question("gold");
-    recovered["aggregate"] = json!([{"metric": "demo.recovered"}]);
+    *recovered.pointer_mut("/aggregate").unwrap() = json!([{"metric": "demo.recovered"}]);
     assert_eq!(evaluate(&cell, ADMIN, &recovered).status, 200);
 }
 
-/// The question catalog lists only what the caller may read the
-/// population of, and a ratio only with both its operands; the engine's
-/// grains and operators are the ones `:evaluate` admits. Anonymous is the
-/// one denial; the catalog is read with GET.
-#[test]
 fn the_question_catalog_lists_only_what_the_caller_may_read() {
     let mut cell = cell();
     let names = |document: &Value| {
@@ -399,8 +384,10 @@ fn the_question_catalog_lists_only_what_the_caller_may_read() {
         names(&catalog),
         ["demo.input", "demo.recovered", "demo.yield"]
     );
-    assert_eq!(catalog["objectTypes"][0]["name"], analytics::TYPE);
-    let properties = catalog["objectTypes"][0]["properties"].as_array().unwrap();
+    assert_eq!(*field(&catalog, "/objectTypes/0/name"), analytics::TYPE);
+    let properties = field(&catalog, "/objectTypes/0/properties")
+        .as_array()
+        .unwrap();
     assert!(
         properties.iter().any(|p| p["id"] == "metal"),
         "{properties:?}"
@@ -408,16 +395,20 @@ fn the_question_catalog_lists_only_what_the_caller_may_read() {
     assert!(
         properties
             .iter()
-            .any(|p| p["id"] == "recovered" && p["type"]["unit"]["code"] == "g"),
+            .any(|p| *p.pointer("/id").unwrap() == "recovered"
+                && *p.pointer("/type/unit/code").unwrap() == "g"),
         "{properties:?}"
     );
     assert_eq!(
-        catalog["grains"],
+        *field(&catalog, "/grains"),
         json!(["day", "week", "month", "quarter", "year"])
     );
-    assert_eq!(catalog["operators"], json!(["eq", "ne"]));
-    assert_eq!(catalog["maxGroupBy"], json!(4));
-    assert_eq!(catalog["maxBuckets"], json!(analytics::AD_HOC_MAX_BUCKETS));
+    assert_eq!(*field(&catalog, "/operators"), json!(["eq", "ne"]));
+    assert_eq!(*field(&catalog, "/maxGroupBy"), json!(4));
+    assert_eq!(
+        *field(&catalog, "/maxBuckets"),
+        json!(analytics::AD_HOC_MAX_BUCKETS)
+    );
     cell.runtime.ungranted = Some("demo.recovered");
     let narrowed = call(&cell, "GET", "/v1/questions:catalog", ADMIN, "");
     assert_eq!(names(&json_of(&narrowed)), ["demo.input"]);

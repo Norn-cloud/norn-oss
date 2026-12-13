@@ -867,7 +867,8 @@ pub(super) mod tests {
         )
         .ok()
         .expect("admitted");
-        let engine = NativeEngine::open(&dir.join("cell.sqlite"), StoreOptions::default()).unwrap();
+        let engine =
+            crate::storage::open(&dir.join("cell.sqlite"), StoreOptions::default()).unwrap();
         let mut store = HostStore::provision_definitions(
             engine,
             admitted.model,
@@ -1016,8 +1017,16 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn policy_under_sqlite_spill_and_reopen() {
+        crate::storage::assert_laws(&[
+            an_ad_hoc_question_is_answered_and_traced_over_the_derived_metrics,
+            a_ratio_is_governed_by_both_operands_types_or_by_none,
+            a_new_revision_is_derived_again_and_an_undeclared_measure_is_no_metric,
+        ]);
+    }
+
     fn an_ad_hoc_question_is_answered_and_traced_over_the_derived_metrics() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::storage::directory().unwrap();
         let host = host(dir.path());
         let metrics = DevMetrics::new([7_u8; 32], scope());
         let amount = metric(&metrics, &host, "amount", false);
@@ -1073,12 +1082,8 @@ pub(super) mod tests {
         assert_eq!(contributed, ["s1", "s2"], "{trace}");
     }
 
-    /// A ratio is governed by its operands' type only when both operands sum
-    /// the same type; across two types it names none, so every read of it is
-    /// refused (admission also authorizes each operand against its own type).
-    #[test]
     fn a_ratio_is_governed_by_both_operands_types_or_by_none() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::storage::directory().unwrap();
         let host = host(dir.path());
         let metrics = DevMetrics::new([7_u8; 32], scope());
         let (amount, quantity) = (
@@ -1118,9 +1123,8 @@ pub(super) mod tests {
         );
     }
 
-    #[test]
     fn a_new_revision_is_derived_again_and_an_undeclared_measure_is_no_metric() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::storage::directory().unwrap();
         let host = host(dir.path());
         let metrics = DevMetrics::new([7_u8; 32], scope());
         let amount = metric(&metrics, &host, "amount", false);

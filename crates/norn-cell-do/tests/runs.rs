@@ -77,99 +77,111 @@ fn start(cell: &Cell, auth: Option<&str>, flow: &str, run: &str) -> (u16, Value)
 /// exact retry, the read and the list return the same document.
 #[test]
 fn a_run_starts_once_and_reads_back_with_its_timeline() {
-    let cell = cell();
-    install(&cell, "norn.decision");
-    let (status, run) = start(&cell, MEMBER, FLOW_ID, "run-1");
-    assert_eq!(status, 201, "{run}");
-    assert_eq!(run["id"], json!("run-1"));
-    assert_eq!(
-        run["flow"],
-        json!({ "id": FLOW_ID, "ruleId": "crm.route_message.flow.rule", "version": "1.0.0",
+    crate::hosted::run_property(|command_id| {
+        let cell = cell();
+        install(&cell, "norn.decision");
+        let (status, run) = start(&cell, MEMBER, FLOW_ID, command_id);
+        assert_eq!(status, 201, "{run}");
+        assert_eq!(run["id"], json!(command_id));
+        assert_eq!(
+            run["flow"],
+            json!({ "id": FLOW_ID, "ruleId": "crm.route_message.flow.rule", "version": "1.0.0",
             "title": "Route a message" })
-    );
-    assert_eq!(run["objectType"], json!("crm.RouteMessageRun"));
-    assert_eq!(run["generation"], json!(1));
-    assert_eq!(run["state"], json!("awaiting_retry_classify_attempt_1"));
-    assert_eq!(run["terminal"], json!(false));
-    assert_eq!(
-        run["steps"],
-        json!([{ "id": "classify", "label": "Classify the message", "kind": "decide",
+        );
+        assert_eq!(run["objectType"], json!("crm.RouteMessageRun"));
+        assert_eq!(run["generation"], json!(1));
+        assert_eq!(run["state"], json!("awaiting_retry_classify_attempt_1"));
+        assert_eq!(run["terminal"], json!(false));
+        assert_eq!(
+            run["steps"],
+            json!([{ "id": "classify", "label": "Classify the message", "kind": "decide",
             "status": "waiting", "waitingOn": "decision", "startedAtMs": run["createdAtMs"],
             "endedAtMs": null, "receipts": [], "error": null }])
-    );
+        );
 
-    let (status, again) = start(&cell, MEMBER, FLOW_ID, "run-1");
-    assert_eq!((status, &again), (200, &run));
-    assert_eq!(cell.get("/v1/runs/run-1", "", MEMBER), (200, run.clone()));
-    assert_eq!(cell.get("/v1/runs/run-1", "", ADMIN), (200, run));
+        let (status, again) = start(&cell, MEMBER, FLOW_ID, command_id);
+        assert_eq!((status, &again), (200, &run));
+        assert_eq!(
+            cell.get(&format!("/v1/runs/{command_id}"), "", MEMBER),
+            (200, run.clone())
+        );
+        assert_eq!(
+            cell.get(&format!("/v1/runs/{command_id}"), "", ADMIN),
+            (200, run)
+        );
+    });
 }
 
 /// A tool step the cell does not execute waits on an executor.
 #[test]
 fn a_tool_step_waits_on_an_executor_and_is_not_an_error() {
-    let cell = cell();
-    install(&cell, TOOL);
-    let (status, run) = start(&cell, ADMIN, FLOW_ID, "run-tool");
-    assert_eq!(status, 201, "{run}");
-    let step = &run["steps"][0];
-    assert_eq!(
-        (
-            &step["kind"],
-            &step["status"],
-            &step["waitingOn"],
-            &step["error"]
-        ),
-        (
-            &json!("perform"),
-            &json!("waiting"),
-            &json!("executor"),
-            &Value::Null
-        )
-    );
+    crate::hosted::run_property(|command_id| {
+        let cell = cell();
+        install(&cell, TOOL);
+        let (status, run) = start(&cell, ADMIN, FLOW_ID, command_id);
+        assert_eq!(status, 201, "{run}");
+        let step = &run["steps"][0];
+        assert_eq!(step["kind"], "perform");
+        assert_eq!(step["status"], "waiting");
+        assert_eq!(step["waitingOn"], "executor");
+        assert_eq!(step["error"], Value::Null);
+    });
 }
 
 /// RUN-START-REFUSE: only a declared starter in this scope starts a run,
 /// every denial is the same document, and nothing commits.
 #[test]
 fn starts_are_decided_by_the_declared_starters_and_refuse_with_typed_codes() {
-    let cell = cell();
-    install(&cell, "norn.decision");
-    let (status, denied) = start(&cell, GUEST, FLOW_ID, "run-1");
-    assert_eq!(status, 403, "{denied}");
-    assert_eq!(denied["code"], json!("authz.denied"));
-    assert_eq!(start(&cell, None, FLOW_ID, "run-1"), (403, denied.clone()));
-    let foreign = call(
-        &cell,
-        "POST",
-        "/v1/runs",
-        "orgId=org_other&environmentId=analytics",
-        MEMBER,
-        &json!({ "flow": FLOW_ID, "runId": "run-1" }).to_string(),
-    );
-    assert_eq!(foreign, (403, denied));
+    crate::hosted::run_property(|command_id| {
+        let cell = cell();
+        install(&cell, "norn.decision");
+        let (status, denied) = start(&cell, GUEST, FLOW_ID, command_id);
+        assert_eq!(status, 403, "{denied}");
+        assert_eq!(denied["code"], json!("authz.denied"));
+        assert_eq!(
+            start(&cell, None, FLOW_ID, command_id),
+            (403, denied.clone())
+        );
+        let foreign = call(
+            &cell,
+            "POST",
+            "/v1/runs",
+            "orgId=org_other&environmentId=analytics",
+            MEMBER,
+            &json!({ "flow": FLOW_ID, "runId": command_id }).to_string(),
+        );
+        assert_eq!(foreign, (403, denied));
 
-    let (status, unknown) = start(&cell, MEMBER, "crm.missing", "run-1");
-    assert_eq!(
-        (status, &unknown["code"]),
-        (404, &json!("run.flow_not_found"))
-    );
-    let (status, invalid) = start(&cell, MEMBER, FLOW_ID, "no spaces");
-    assert_eq!((status, &invalid["code"]), (400, &json!("request.invalid")));
-    let (status, extra) = cell.post(
-        "/v1/runs",
-        MEMBER,
-        &json!({ "flow": FLOW_ID, "runId": "run-1", "as": "admin" }),
-    );
-    assert_eq!((status, &extra["code"]), (400, &json!("request.invalid")));
-    assert_eq!(
-        cell.get("/v1/runs/run-1", "", ADMIN).1["code"],
-        json!("run.not_found")
-    );
-    let (status, method) = call(&cell, "DELETE", "/v1/runs/run-1", SCOPE, ADMIN, "");
-    assert_eq!(
-        (status, &method["code"]),
-        (405, &json!("route.method_not_allowed"))
-    );
+        let (status, unknown) = start(&cell, MEMBER, "crm.missing", command_id);
+        assert_eq!(
+            (status, &unknown["code"]),
+            (404, &json!("run.flow_not_found"))
+        );
+        let (status, invalid) = start(&cell, MEMBER, FLOW_ID, "no spaces");
+        assert_eq!((status, &invalid["code"]), (400, &json!("request.invalid")));
+        let (status, extra) = cell.post(
+            "/v1/runs",
+            MEMBER,
+            &json!({ "flow": FLOW_ID, "runId": command_id, "as": "admin" }),
+        );
+        assert_eq!((status, &extra["code"]), (400, &json!("request.invalid")));
+        assert_eq!(
+            cell.get(&format!("/v1/runs/{command_id}"), "", ADMIN).1["code"],
+            json!("run.not_found")
+        );
+        let (status, method) = call(
+            &cell,
+            "DELETE",
+            &format!("/v1/runs/{command_id}"),
+            SCOPE,
+            ADMIN,
+            "",
+        );
+        assert_eq!(
+            (status, &method["code"]),
+            (405, &json!("route.method_not_allowed"))
+        );
+    });
 }
 
 /// RUN-CAN-START: a flow listing says, per caller, exactly what
@@ -185,7 +197,7 @@ fn a_flow_listing_says_who_may_start_it() {
         assert_eq!(flow["id"], json!(FLOW_ID), "{page}");
         let can_start = flow["canStart"].as_bool().expect("a flow says canStart");
         let (status, started) = start(&cell, auth, FLOW_ID, run);
-        assert_eq!(status == 201, can_start, "{auth:?}: {started}");
+        crate::storage::assert_oracle!((auth, started), status == 201, can_start);
     }
     let (_, guest) = cell.get("/v1/definitions:list", "&kind=flow", GUEST);
     assert_eq!(guest["items"][0]["canStart"], json!(false));
@@ -197,16 +209,18 @@ fn a_flow_listing_says_who_may_start_it() {
 /// absent run's refusal.
 #[test]
 fn an_unreadable_run_is_indistinguishable_from_an_absent_one() {
-    let cell = cell();
-    install(&cell, "norn.decision");
-    assert_eq!(start(&cell, MEMBER, FLOW_ID, "run-1").0, 201);
-    let (status, hidden) = cell.get("/v1/runs/run-1", "", GUEST);
-    assert_eq!((status, &hidden["code"]), (404, &json!("run.not_found")));
-    assert_eq!(
-        cell.get("/v1/runs/absent", "", GUEST),
-        (404, hidden.clone())
-    );
-    assert_eq!(cell.get("/v1/runs/absent", "", MEMBER), (404, hidden));
-    let (status, anonymous) = cell.get("/v1/runs/run-1", "", None);
-    assert_eq!((status, &anonymous["code"]), (403, &json!("authz.denied")));
+    crate::hosted::run_property(|command_id| {
+        let cell = cell();
+        install(&cell, "norn.decision");
+        assert_eq!(start(&cell, MEMBER, FLOW_ID, command_id).0, 201);
+        let (status, hidden) = cell.get(&format!("/v1/runs/{command_id}"), "", GUEST);
+        assert_eq!((status, &hidden["code"]), (404, &json!("run.not_found")));
+        assert_eq!(
+            cell.get("/v1/runs/absent", "", GUEST),
+            (404, hidden.clone())
+        );
+        assert_eq!(cell.get("/v1/runs/absent", "", MEMBER), (404, hidden));
+        let (status, anonymous) = cell.get(&format!("/v1/runs/{command_id}"), "", None);
+        assert_eq!((status, &anonymous["code"]), (403, &json!("authz.denied")));
+    });
 }

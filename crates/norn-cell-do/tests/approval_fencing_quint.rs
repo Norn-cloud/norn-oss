@@ -150,7 +150,7 @@ impl Replay {
     }
 
     /// The model's step from `before` to `after`, `at` naming it.
-    fn step(&mut self, at: &str, before: &Value, after: &Value) {
+    fn assert_oracle(&mut self, at: &str, before: &Value, after: &Value) {
         if int(after, "revisions") > int(before, "revisions") {
             let action = str_map(&after["active"])["action"]
                 .as_i64()
@@ -286,7 +286,8 @@ fn approval_fencing_quint_traces() {
     for (file, trace) in traces("approval-fencing") {
         let mut replay = Replay::new(counts);
         for (step, pair) in trace.windows(2).enumerate() {
-            replay.step(
+            Replay::assert_oracle(
+                &mut replay,
                 &format!("{} step {step}", file.display()),
                 &pair[0],
                 &pair[1],

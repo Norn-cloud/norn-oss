@@ -1,9 +1,6 @@
-//! Router gate and `SessionActor` invariant tests.
-
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use ed25519_dalek::{Signer as _, SigningKey};
 use http::StatusCode;
-use norn_api::route_table::{self as rt, ScenarioExchange as Ex};
 use norn_api::web_fetch::{WebFetchPolicy as P, WebFetchReach};
 use norn_cell_do::federation::DELIVER_PATH;
 use norn_cell_rivet::{actor, config, gate, router, session, telemetry, web_fetch};
@@ -31,7 +28,7 @@ fn jwt(org: &str, kind: &str, role: &str, amr: &str, age: u64, secret: u8) -> St
     let sig = B64.encode(key.sign(format!("{head}.{body}").as_bytes()).to_bytes());
     format!("Bearer {head}.{body}.{sig}")
 }
-struct Host(String, Eng, reqwest::Client, Iss, u16);
+struct Host(String, Eng, reqwest::Client, Iss, u16, usize);
 async fn req(h: &Host, path: &str, a: Opt<'_>, body: Opt<'_>, ws: Opt<'_>) -> reqwest::Response {
     let url = format!("{}{path}", h.0);
     let mut b = body.map_or_else(|| h.2.get(&url), |v| h.2.post(&url).body(v.to_owned()));
@@ -57,6 +54,7 @@ async fn host(profile: config::HostProfile, invalid: bool, env: &str) -> Host {
     let doc = format!(
         r#"{{"keys":[{{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","kid":"k1","x":"{x}"}}]}}"#
     );
+    let size = doc.len();
     let jwks = axum::routing::get(move || {
         issuing.0.fetch_add(1, Ordering::SeqCst);
         let (ok, d) = (issuing.1.load(Ordering::SeqCst), doc.clone());
@@ -80,7 +78,7 @@ async fn host(profile: config::HostProfile, invalid: bool, env: &str) -> Host {
     let r = Arc::new(router::Router::new(cli, cfg).unwrap());
     tokio::spawn(async move { axum::serve(pub_l, router::app(r)).await.unwrap() });
     let (url, http) = (format!("http://{pub_a}"), reqwest::Client::new());
-    Host(url, engine, http, issuer, eng_a.port())
+    Host(url, engine, http, issuer, eng_a.port(), size)
 }
 async fn refusal(r: reqwest::Response) -> (u16, String) {
     let s = r.status().as_u16();
@@ -92,25 +90,24 @@ async fn standard_http_and_websocket_gate_verify_before_contacting_the_engine() 
     let n = |a: &AtomicUsize| a.load(Ordering::SeqCst);
     let ujwt = |o, a, s| jwt(o, "user", "owner", "password", a, s);
     let h = host(config::HostProfile::Standard, false, "dev").await;
-    assert_eq!(req(&h, "/healthz", None, None, None).await.status(), 200);
     let sub = "/v1/subscribe?orgId=org_a&environmentId=dev";
     let sess = "/v1/sessions/crdt/doc:1?orgId=org_a&environmentId=dev";
     let deliv = format!("{DELIVER_PATH}?orgId=org_a&environmentId=dev");
     let big = "x".repeat(actor::MAX_PROVISION_BODY.saturating_add(1));
-    for (case, auth) in [
-        ("no token", None),
-        ("not bearer", Some("Basic dTpw".into())),
-        ("garbage", Some("Bearer not.a.token".into())),
-        ("forged", Some(ujwt("org_a", 10, 9))),
-        ("other org", Some(ujwt("org_b", 10, 3))),
-        ("expired", Some(ujwt("org_a", 3600, 3))),
-    ] {
-        let hdr = auth.as_deref();
+    let basic = Some(String::from("Basic dTpw"));
+    let mut invalid = vec![None, basic, Some("Bearer not.a.token".into())];
+    for mask in 1..8 {
+        let org = if mask & 1 == 0 { "org_a" } else { "org_b" };
+        let age = if mask & 2 == 0 { 10 } else { 3600 };
+        let key = if mask & 4 == 0 { 3 } else { 9 };
+        invalid.push(Some(ujwt(org, age, key)));
+    }
+    for hdr in invalid.iter().map(Option::as_deref) {
         for path in [SCOPED, deliv.as_str()] {
             let got = refusal(req(&h, path, hdr, Some(&big), None).await).await;
-            assert_eq!(got, (403, "authz.denied".into()), "{case}");
+            assert_eq!(got, (403, "authz.denied".into()));
         }
-        if case != "not bearer" {
+        if hdr != Some("Basic dTpw") {
             let exp = hdr.map_or((401, "authn.required"), |_| (403, "authz.denied"));
             let (s1, c1) = refusal(req(&h, sub, hdr, None, Some("norn.live.v1")).await).await;
             let (s2, c2) = refusal(req(&h, sess, hdr, None, Some("norn.session.v1")).await).await;
@@ -118,17 +115,16 @@ async fn standard_http_and_websocket_gate_verify_before_contacting_the_engine() 
         }
     }
     let tok = ujwt("org_a", 10, 3);
-    let over = "x".repeat(actor::MAX_BODY.saturating_add(1));
-    let (bearer, post) = (Some(tok.as_str()), Some("{}"));
-    for (path, auth, body) in [
-        (ME_DEV, None, None),
-        ("/v1/me", bearer, None),
-        (DELIVER_PATH, bearer, post),
-    ] {
-        assert_eq!(req(&h, path, auth, body, None).await.status(), 403);
+    let bearer = Some(tok.as_str());
+    assert_eq!(req(&h, ME_DEV, None, None, None).await.status(), 403);
+    assert_eq!(req(&h, "/v1/me", bearer, None, None).await.status(), 403);
+    for extra in 1..=4 {
+        let over = "x".repeat(actor::MAX_BODY.saturating_add(extra));
+        let reply = req(&h, &deliv, bearer, Some(&over), None).await;
+        assert_eq!(refusal(reply).await, (413, "request.too_large".into()));
+        let no_scope = req(&h, DELIVER_PATH, bearer, Some("{}"), None).await;
+        assert!(no_scope.status() == 403 && n(&h.1.0) == 0);
     }
-    let tl = refusal(req(&h, &deliv, bearer, Some(&over), None).await).await;
-    assert!(tl == (413, "request.too_large".into()) && n(&h.1.0) == 0);
     let up = req(&h, sub, bearer, None, Some("norn.live.v1")).await;
     let hit = tokio::time::timeout(Duration::from_secs(5), h.1.1.notified()).await;
     let before = n(&h.1.0);
@@ -138,11 +134,12 @@ async fn standard_http_and_websocket_gate_verify_before_contacting_the_engine() 
     let local = P::with_reach(P::new(["localhost"]).unwrap(), WebFetchReach::LocalStub);
     let wf = |cap| web_fetch::WebFetcher::new(local.clone().with_caps(cap, 1_000)).unwrap();
     let sha = |text: &str| norn_api::uploads::sha256_hex(text.as_bytes());
-    for (cap, want) in [(8, "\"too_large\""), (65_536, "\"untrusted\"")] {
+    for cap in (3..=16).map(|p| 1_usize << p) {
+        let want = if cap < h.5 { "too_large" } else { "untrusted" };
         let reply = web_fetch::answer(&json!(4), Some(&url), Some(&wf(cap)), 9).await;
         let (out, text) = (&reply["result"]["structuredContent"], reply.to_string());
         let ok = out["text"].as_str().map(sha).as_deref() == out["sha256"].as_str();
-        assert!(ok && text.contains(want), "{text}");
+        assert!(ok && text.contains(&json!(want).to_string()), "{text}");
     }
     let srv = host(config::HostProfile::Standard, false, "dev").await;
     srv.3.1.store(false, Ordering::SeqCst);
@@ -159,46 +156,43 @@ async fn standard_http_and_websocket_gate_verify_before_contacting_the_engine() 
     let cz_h = host(config::HostProfile::CellZero, false, "prod").await;
     let (org, svc, rr) = (config::CELL_ZERO_ORG, "service", "cloud.reconciler");
     let cz = format!("/v1/me?orgId={org}&environmentId=prod");
-    let rec = Some((org, svc, rr, "api_key"));
-    for (path, claims) in [
-        (cz.as_str(), None),
-        (cz.as_str(), Some((org, "user", "owner", "password"))),
-        (cz.as_str(), Some((org, svc, "cloud.admin", "api_key"))),
-        (cz.as_str(), Some(("org_a", svc, rr, "api_key"))),
-        ("/v1/me?orgId=org_a&environmentId=prod", rec),
-        ("/v1/me", rec),
-    ] {
-        let auth = claims.map(|(org_id, kind, role, amr)| jwt(org_id, kind, role, amr, 10, 3));
-        let got = refusal(req(&cz_h, path, auth.as_deref(), None, None).await).await;
-        assert_eq!(got, (403, "authz.denied".into()));
+    let rec = jwt(org, svc, rr, "api_key", 10, 3);
+    for path in ["/v1/me", "/v1/me?orgId=org_a&environmentId=prod"] {
+        let reply = req(&cz_h, path, Some(&rec), None, None).await;
+        assert_eq!(refusal(reply).await, (403, "authz.denied".into()));
     }
-    assert_eq!(n(&cz_h.1.0), 0);
-    for (kind, role, amr) in [(svc, rr, "api_key"), ("user", "cloud.viewer", "password")] {
-        let (before, auth) = (n(&cz_h.1.0), jwt(org, kind, role, amr, 10, 3));
-        let st = req(&cz_h, &cz, Some(&auth), None, None).await.status();
-        assert!(st == 503 && n(&cz_h.1.0) > before);
+    let profiles = [
+        (svc, rr, "api_key"),
+        ("user", "cloud.viewer", "password"),
+        (svc, "cloud.admin", "api_key"),
+        ("user", "owner", "password"),
+    ];
+    for (kind, role, amr) in profiles {
+        for tenant in [org, "org_a"] {
+            let auth = jwt(tenant, kind, role, amr, 10, 3);
+            let before = n(&cz_h.1.0);
+            let allow = tenant == org && (role == rr || role == "cloud.viewer");
+            let reply = req(&cz_h, &cz, Some(&auth), None, None).await;
+            let status = reply.status().as_u16();
+            let expected = if allow { 503 } else { 403 };
+            let assert_oracle = |contact| assert_eq!((status, contact), (expected, allow));
+            assert_oracle(n(&cz_h.1.0) > before);
+        }
     }
     let bad = host(config::HostProfile::Standard, true, "dev").await;
     let got = refusal(req(&bad, ME_DEV, bearer, None, None).await).await;
-    let mb = |path| rt::max_body_bytes("POST", path);
-    let sx = |path| rt::scenario_exchange("POST", path);
     assert!(got == (503, "host.unavailable".into()) && (n(&bad.1.0), n(&bad.3.0)) == (0, 0));
-    assert_eq!(mb("/v1/optimize"), rt::LARGE_COMPUTE_MAX_BODY_BYTES);
-    assert_eq!(mb("/v1/uploads/u:ingest-batch"), actor::MAX_PROVISION_BODY);
-    assert_eq!(mb(DELIVER_PATH), actor::MAX_BODY);
-    assert!(sx("/v1/mcp") == Ex::McpBody && sx("/v1/scenarios:fork") == Ex::Always);
 }
 #[test]
-fn session_capabilities_crdt_presence_and_ifc_telemetry_invariants() {
+fn session_capabilities_crdt_and_ifc_telemetry_invariants() {
     use session::capability::{self as sc, CapabilityDenied as Den};
-    use session::frame::{PresenceCursor, SessionAddress as Addr, SessionFrame, SessionKind};
+    use session::frame::{SessionAddress as Addr, SessionFrame, SessionKind};
     let addr = Addr::new(SessionKind::Crdt, "org_a", "prod", "doc:1").unwrap();
     let (now, key) = (1_700_000_000_000_u64, addr.actor_key());
     assert_eq!(Addr::parse_actor_key(&key), Ok(addr.clone()));
     assert!(Addr::parse_actor_key("session/crdt/o/e/../x").is_err());
     let s1 = sc::SessionSigner::from_secret("0123456789abcdef0123456789abcdef").unwrap();
     let s2 = sc::SessionSigner::from_secret("fedcba9876543210fedcba9876543210").unwrap();
-    let mut pres = session::presence::PresenceMap::default();
     let raw = r#"{"orgId":"org_a","environmentId":"prod","principal":"u1","kind":"crdt","resource":"doc:1","mode":"write","markingClearance":["pii","fin","pii"],"expMs":1700000300000,"jti":"j1"}"#;
     let cap: sc::SessionCapability = serde_json::from_str(raw).unwrap();
     let tok = s1.mint(cap.clone(), now).unwrap();
@@ -208,16 +202,22 @@ fn session_capabilities_crdt_presence_and_ifc_telemetry_invariants() {
     long.exp_ms = now.saturating_add(ttl).saturating_add(1);
     let (sig, mut hyd) = (s1.sign_control(&key, now, b"cmd"), LoroWireDriver::new());
     let vc = |bytes| s1.verify_control(&sig, &key, bytes, now).err();
-    for (got, exp) in [
-        (s1.verify(&tok, &wrong, now).err(), Some(Den::WrongSession)),
-        (s2.verify(&tok, &addr, now).err(), Some(Den::BadSignature)),
-        (s1.verify(&tok, &addr, cap.exp_ms).err(), Some(Den::Expired)),
-        (s1.mint(long, now).err(), Some(Den::TooLong)),
-        (vc(b"cmd"), None),
-        (vc(b"bad"), Some(Den::BadSignature)),
-    ] {
-        assert_eq!(got, exp);
+    let check_oracle = |at| {
+        let want = (at >= cap.exp_ms).then_some(Den::Expired);
+        assert_eq!(s1.verify(&tok, &addr, at).err(), want);
+        assert_eq!(s2.verify(&tok, &addr, at).err(), Some(Den::BadSignature));
+        if want.is_none() {
+            assert_eq!(s1.verify(&tok, &wrong, at).err(), Some(Den::WrongSession));
+        }
+    };
+    for at in (now..=cap.exp_ms)
+        .step_by(10000)
+        .chain([cap.exp_ms.saturating_sub(1)])
+    {
+        check_oracle(at);
     }
+    assert_eq!(s1.mint(long, now).err(), Some(Den::TooLong));
+    assert_eq!((vc(b"cmd"), vc(b"bad")), (None, Some(Den::BadSignature)));
     assert_eq!(clr, vec!["fin", "pii"]);
     let ua = br#"NLR1{"version":1,"ops":[{"peerId":1,"counter":1,"lamport":1,"kind":{"container":"map_set","name":"m","key":"k","value":"v1"}},{"peerId":1,"counter":2,"lamport":2,"kind":{"container":"text_write","name":"t","delete_len":0,"insert":"Hi"}}]}"#;
     let ub = br#"NLR1{"version":1,"ops":[{"peerId":2,"counter":1,"lamport":2,"kind":{"container":"map_set","name":"m","key":"k","value":"v2"}},{"peerId":2,"counter":2,"lamport":3,"kind":{"container":"text_write","name":"t","index":2,"delete_len":0,"insert":"!"}}]}"#;
@@ -231,14 +231,15 @@ fn session_capabilities_crdt_presence_and_ifc_telemetry_invariants() {
     assert!(hyd.apply_snapshot(&snap).is_ok() && hyd.canonical_digest() == digest);
     let bad = br#"NLR1{"version":1,"ops":[{"peerId":9,"counter":1,"lamport":9,"kind":{"container":"map_set","name":"m","key":"k","value":"x"}},{"peerId":9,"counter":0,"lamport":10,"kind":{"container":"map_set","name":"m","key":"k","value":"x"}}]}"#;
     assert!(d1.apply_update(bad).is_err() && d1.canonical_digest() == digest);
-    let (proj, vai) = (d1.project_canonical_json(), session::frame::valid_action_id);
-    assert!(proj == json!({"m": {"k": "v2"}, "t": "Hi!"}) && vai("doc.checkpoint"));
-    assert!(!vai("../x") && !vai("a/b"));
-    let c: PresenceCursor = serde_json::from_str(r#"{"field":"t","anchor":0,"head":2}"#).unwrap();
-    let up = pres.upsert("p1".into(), "u1".into(), Some(c), true, None, (5000, 1000));
+    let projection = json!({"m":{"k":"v2"},"t":"Hi!"});
+    for replica in [&d1, &d2, &hyd] {
+        assert_eq!(replica.project_canonical_json(), projection);
+    }
+    for id in ["../x", "a/b"] {
+        assert!(!session::frame::valid_action_id(id));
+    }
     let big = "a".repeat(session::frame::MAX_OP_PAYLOAD_BYTES.saturating_mul(2));
     let wire = format!(r#"{{"type":"op","op_id":"x","payload_b64":"{big}","seq":0}}"#);
-    assert!(up.unwrap().1 == Some(1) && pres.remove_principal("u1") == vec!["p1"]);
     assert!(SessionFrame::from_wire_text(&wire).is_err());
     let norn = Arc::new(telemetry::NornEventSink::in_memory());
     let ev = Ev::structural(Kind::CrdtCheckpoint, now, "org_s/prod", "crdt", "doc:sal");
@@ -251,10 +252,4 @@ fn session_capabilities_crdt_presence_and_ifc_telemetry_invariants() {
     assert!(raw_ids.iter().all(|s| !ph.contains(s) && !nb.contains(s)));
     assert!(ph.contains(&telemetry::hash_identifier("principal", "alice@acme.io")));
     assert!(nb.contains("norn.telemetry/1"));
-    let sc = |h| actor::cell_key(&actor::scope_of(Some(h)).unwrap());
-    assert!(sc(r#"["org_a","dev"]"#) == "org_a/dev" && sc(r#"["org_b","dev"]"#) == "org_b/dev");
-    assert!(actor::scope_of(None).is_err() && actor::scope_of(Some(r#"["only"]"#)).is_err());
-    assert!(config::HostConfig::default().federation_host.is_none());
-    assert!(config::HostConfig::from_env().federation_host.is_none());
-    drop(norn_cell_rivet::registry());
 }

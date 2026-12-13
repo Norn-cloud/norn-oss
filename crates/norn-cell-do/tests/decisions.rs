@@ -101,139 +101,144 @@ fn decide(cell: &Cell, id: &str, auth: Option<&str>, body: &Value, now: u64) -> 
 /// who was first, and a non-decider sees nothing.
 #[test]
 fn a_decider_decides_once_and_the_run_moves_on() {
-    let cell = cell();
-    let run = start(&cell, "refund-1");
-    assert_eq!(run["state"], json!("awaiting_perform_ask_review"));
-    assert_eq!(run["steps"][0]["waitingOn"], json!("decision"));
-    assert_eq!(run["decision"], Value::Null);
+    crate::hosted::run_property(|command_id| {
+        let cell = cell();
+        let run = start(&cell, command_id);
+        assert_eq!(run["state"], json!("awaiting_perform_ask_review"));
+        assert_eq!(run["steps"][0]["waitingOn"], json!("decision"));
+        assert_eq!(run["decision"], Value::Null);
 
-    let (status, page) = cell.get("/v1/decisions", "&state=pending", ADMIN);
-    assert_eq!(status, 200, "{page}");
-    assert_eq!(page["total"], json!(1));
-    let decision = &page["items"][0];
-    let id = decision["id"].as_str().unwrap().to_owned();
-    assert!(id.starts_with("dec_"), "{id}");
-    assert_eq!(decision["question"], json!("Refund order 1042 in full?"));
-    assert_eq!(decision["risk"], json!("high"));
-    assert_eq!(decision["agentPick"], json!("approve"));
-    assert_eq!(
-        decision["step"],
-        json!({ "id": "ask_review", "label": "Review the refund" })
-    );
-    assert_eq!(decision["run"]["id"], json!("refund-1"));
-    assert_eq!(decision["flow"]["title"], json!("Approve a refund"));
-    assert_eq!(
-        decision["expiresAtMs"].as_u64().unwrap() - decision["requestedAtMs"].as_u64().unwrap(),
-        86_400_000
-    );
-    assert_eq!(
-        decision["options"][0]["effect"],
-        json!({ "action": "ops.refund.approve" })
-    );
-    let (_, read) = cell.get("/v1/runs/refund-1", "", ADMIN);
-    assert_eq!(
-        read["decision"],
-        json!({ "id": id, "expiresAtMs": decision["expiresAtMs"] })
-    );
+        let (status, page) = cell.get("/v1/decisions", "&state=pending", ADMIN);
+        assert_eq!(status, 200, "{page}");
+        assert_eq!(page["total"], json!(1));
+        let decision = &page["items"][0];
+        let id = decision["id"].as_str().unwrap().to_owned();
+        assert!(id.starts_with("dec_"), "{id}");
+        assert_eq!(decision["question"], json!("Refund order 1042 in full?"));
+        assert_eq!(decision["risk"], json!("high"));
+        assert_eq!(decision["agentPick"], json!("approve"));
+        assert_eq!(
+            decision["step"],
+            json!({ "id": "ask_review", "label": "Review the refund" })
+        );
+        assert_eq!(decision["run"]["id"], json!(command_id));
+        assert_eq!(decision["flow"]["title"], json!("Approve a refund"));
+        assert_eq!(
+            decision["expiresAtMs"].as_u64().unwrap() - decision["requestedAtMs"].as_u64().unwrap(),
+            86_400_000
+        );
+        assert_eq!(
+            decision["options"][0]["effect"],
+            json!({ "action": "ops.refund.approve" })
+        );
+        let (_, read) = cell.get(&format!("/v1/runs/{command_id}"), "", ADMIN);
+        assert_eq!(
+            read["decision"],
+            json!({ "id": id, "expiresAtMs": decision["expiresAtMs"] })
+        );
 
-    assert_eq!(
-        cell.get("/v1/decisions", "&state=pending&limit=0", MEMBER)
-            .1,
-        json!({ "items": [], "total": 0, "nextCursor": null, "serverNowMs": page["serverNowMs"] })
-    );
-    let answer = json!({ "choice": "approve", "note": "Within policy", "idempotencyKey": "k-1" });
-    let (status, absent) = decide(&cell, &id, MEMBER, &answer, NOW);
-    assert_eq!(
-        (status, &absent["code"]),
-        (404, &json!("decision.not_found"))
-    );
-    assert_eq!(
-        decide(&cell, "dec_missing", ADMIN, &answer, NOW),
-        (404, absent)
-    );
+        assert_eq!(
+            cell.get("/v1/decisions", "&state=pending&limit=0", MEMBER)
+                .1,
+            json!({ "items": [], "total": 0, "nextCursor": null, "serverNowMs": page["serverNowMs"] })
+        );
+        let answer =
+            json!({ "choice": "approve", "note": "Within policy", "idempotencyKey": "k-1" });
+        let (status, absent) = decide(&cell, &id, MEMBER, &answer, NOW);
+        assert_eq!(
+            (status, &absent["code"]),
+            (404, &json!("decision.not_found"))
+        );
+        assert_eq!(
+            decide(&cell, "dec_missing", ADMIN, &answer, NOW),
+            (404, absent)
+        );
 
-    let (status, decided) = decide(&cell, &id, ADMIN, &answer, NOW);
-    assert_eq!(status, 200, "{decided}");
-    assert_eq!(decided["outcome"], json!("decided"));
-    assert_eq!(decided["decision"]["choice"], json!("approve"));
-    assert_eq!(decided["decision"]["decidedBy"], json!("you"));
-    assert_eq!(
-        decided["run"],
-        json!({ "id": "refund-1", "state": "completed" })
-    );
+        let (status, decided) = decide(&cell, &id, ADMIN, &answer, NOW);
+        assert_eq!(status, 200, "{decided}");
+        assert_eq!(decided["outcome"], json!("decided"));
+        assert_eq!(decided["decision"]["choice"], json!("approve"));
+        assert_eq!(decided["decision"]["decidedBy"], json!("you"));
+        assert_eq!(
+            decided["run"],
+            json!({ "id": command_id, "state": "completed" })
+        );
 
-    let (status, replayed) = decide(&cell, &id, ADMIN, &answer, NOW);
-    assert_eq!(status, 200, "{replayed}");
-    assert_eq!(replayed["outcome"], json!("replayed"));
-    assert_eq!(replayed["receipt"], decided["receipt"]);
-    let other = json!({ "choice": "reject", "idempotencyKey": "k-1" });
-    let (status, conflict) = decide(&cell, &id, ADMIN, &other, NOW);
-    assert_eq!(
-        (status, &conflict["code"]),
-        (409, &json!("decision.idempotency_conflict"))
-    );
+        let (status, replayed) = decide(&cell, &id, ADMIN, &answer, NOW);
+        assert_eq!(status, 200, "{replayed}");
+        assert_eq!(replayed["outcome"], json!("replayed"));
+        assert_eq!(replayed["receipt"], decided["receipt"]);
+        let other = json!({ "choice": "reject", "idempotencyKey": "k-1" });
+        let (status, conflict) = decide(&cell, &id, ADMIN, &other, NOW);
+        assert_eq!(
+            (status, &conflict["code"]),
+            (409, &json!("decision.idempotency_conflict"))
+        );
 
-    let (status, resolved) = decide(&cell, &id, OWNER, &other, NOW);
-    assert_eq!(status, 409, "{resolved}");
-    assert_eq!(resolved["code"], json!("decision.resolved"));
-    assert_eq!(resolved["resolution"]["resolution"], json!("decided"));
-    assert_eq!(resolved["resolution"]["by"], json!("another decider"));
-    assert_eq!(resolved["resolution"]["choice"], json!("approve"));
+        let (status, resolved) = decide(&cell, &id, OWNER, &other, NOW);
+        assert_eq!(status, 409, "{resolved}");
+        assert_eq!(resolved["code"], json!("decision.resolved"));
+        assert_eq!(resolved["resolution"]["resolution"], json!("decided"));
+        assert_eq!(resolved["resolution"]["by"], json!("another decider"));
+        assert_eq!(resolved["resolution"]["choice"], json!("approve"));
 
-    let (_, done) = cell.get("/v1/runs/refund-1", "", MEMBER);
-    assert_eq!(done["terminal"], json!(true));
-    assert_eq!(done["decision"], Value::Null);
-    let kinds: Vec<&str> = done["steps"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|step| step["kind"].as_str().unwrap())
-        .collect();
-    assert_eq!(kinds, ["decide", "succeed"], "{done}");
-    assert_eq!(
-        cell.get("/v1/decisions", "&state=pending", ADMIN).1["total"],
-        json!(0)
-    );
+        let (_, done) = cell.get(&format!("/v1/runs/{command_id}"), "", MEMBER);
+        assert_eq!(done["terminal"], json!(true));
+        assert_eq!(done["decision"], Value::Null);
+        let kinds: Vec<&str> = done["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|step| step["kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(kinds, ["decide", "succeed"], "{done}");
+        assert_eq!(
+            cell.get("/v1/decisions", "&state=pending", ADMIN).1["total"],
+            json!(0)
+        );
+    });
 }
 
 /// Choice and note refusals point at the field; nothing is recorded.
 #[test]
 fn a_bad_choice_or_note_is_refused_and_records_nothing() {
-    let cell = cell();
-    start(&cell, "refund-2");
-    let (_, page) = cell.get("/v1/decisions", "&state=pending", ADMIN);
-    let id = page["items"][0]["id"].as_str().unwrap().to_owned();
-    let (status, unknown) = decide(
-        &cell,
-        &id,
-        ADMIN,
-        &json!({ "choice": "maybe", "idempotencyKey": "k" }),
-        NOW,
-    );
-    assert_eq!(
-        (status, &unknown["code"]),
-        (422, &json!("decision.unknown_choice"))
-    );
-    assert_eq!(
-        unknown["diagnostics"][0]["span"]["pointer"],
-        json!("/choice")
-    );
-    let long = "x".repeat(501);
-    let (status, note) = decide(
-        &cell,
-        &id,
-        ADMIN,
-        &json!({ "choice": "approve", "note": long, "idempotencyKey": "k" }),
-        NOW,
-    );
-    assert_eq!(
-        (status, &note["code"]),
-        (422, &json!("decision.note_too_long"))
-    );
-    assert_eq!(
-        cell.get("/v1/decisions", "&state=pending", ADMIN).1["total"],
-        json!(1)
-    );
+    crate::hosted::run_property(|command_id| {
+        let cell = cell();
+        start(&cell, command_id);
+        let (_, page) = cell.get("/v1/decisions", "&state=pending", ADMIN);
+        let id = page["items"][0]["id"].as_str().unwrap().to_owned();
+        let (status, unknown) = decide(
+            &cell,
+            &id,
+            ADMIN,
+            &json!({ "choice": "maybe", "idempotencyKey": "k" }),
+            NOW,
+        );
+        assert_eq!(
+            (status, &unknown["code"]),
+            (422, &json!("decision.unknown_choice"))
+        );
+        assert_eq!(
+            unknown["diagnostics"][0]["span"]["pointer"],
+            json!("/choice")
+        );
+        let long = "x".repeat(501);
+        let (status, note) = decide(
+            &cell,
+            &id,
+            ADMIN,
+            &json!({ "choice": "approve", "note": long, "idempotencyKey": "k" }),
+            NOW,
+        );
+        assert_eq!(
+            (status, &note["code"]),
+            (422, &json!("decision.note_too_long"))
+        );
+        assert_eq!(
+            cell.get("/v1/decisions", "&state=pending", ADMIN).1["total"],
+            json!(1)
+        );
+    });
 }
 
 /// a decision refused by a decider law carries its structured `reason`
@@ -241,41 +246,43 @@ fn a_bad_choice_or_note_is_refused_and_records_nothing() {
 /// role without (`member`), while stamping `decidedAt` from the host clock.
 #[test]
 fn decision_law_refusal_discloses_reason_by_policy_and_stamps_decided_at() {
-    let patched = LOWERED.replace(
-        "decider: {roles: ['admin', 'owner']}",
-        "decider: {roles: ['admin', 'member', 'owner'], law: 'ops.refund.finance_limit'}",
-    );
-    assert_ne!(patched, LOWERED, "fixture did not match decider roles");
-    let cell = cell_with(&patched);
+    crate::hosted::run_property(|command_id| {
+        let patched = LOWERED.replace(
+            "decider: {roles: ['admin', 'owner']}",
+            "decider: {roles: ['admin', 'member', 'owner'], law: 'ops.refund.finance_limit'}",
+        );
+        assert_ne!(patched, LOWERED, "fixture did not match decider roles");
+        let cell = cell_with(&patched);
 
-    start(&cell, "refund-law-1");
-    let (_, page) = cell.get("/v1/decisions", "&state=pending", ADMIN);
-    let id = page["items"][0]["id"].as_str().unwrap().to_owned();
+        start(&cell, command_id);
+        let (_, page) = cell.get("/v1/decisions", "&state=pending", ADMIN);
+        let id = page["items"][0]["id"].as_str().unwrap().to_owned();
 
-    let answer = json!({ "choice": "approve", "idempotencyKey": "k-law-1" });
-    let (status, admin_refusal) = decide(&cell, &id, ADMIN, &answer, NOW);
-    assert_eq!(status, 403, "{admin_refusal}");
-    assert_eq!(admin_refusal["code"], json!("decision.law_not_satisfied"));
-    assert_eq!(admin_refusal["decidedAt"], json!("2027-01-15T08:00:00Z"));
-    assert_eq!(
-        admin_refusal["reason"]["law"],
-        json!("ops.refund.finance_limit")
-    );
-    assert_eq!(
-        admin_refusal["reason"]["subject"],
-        json!(format!("decision/{id}"))
-    );
-    assert_eq!(admin_refusal["reason"]["values"], json!({}));
+        let answer = json!({ "choice": "approve", "idempotencyKey": "k-law-1" });
+        let (status, admin_refusal) = decide(&cell, &id, ADMIN, &answer, NOW);
+        assert_eq!(status, 403, "{admin_refusal}");
+        assert_eq!(admin_refusal["code"], json!("decision.law_not_satisfied"));
+        assert_eq!(admin_refusal["decidedAt"], json!("2027-01-15T08:00:00Z"));
+        assert_eq!(
+            admin_refusal["reason"]["law"],
+            json!("ops.refund.finance_limit")
+        );
+        assert_eq!(
+            admin_refusal["reason"]["subject"],
+            json!(format!("decision/{id}"))
+        );
+        assert_eq!(admin_refusal["reason"]["values"], json!({}));
 
-    let (status, member_refusal) = decide(&cell, &id, MEMBER, &answer, NOW);
-    assert_eq!(status, 403, "{member_refusal}");
-    assert_eq!(member_refusal["code"], json!("decision.law_not_satisfied"));
-    assert_eq!(member_refusal["decidedAt"], json!("2027-01-15T08:00:00Z"));
-    assert_eq!(member_refusal["reason"], Value::Null);
-    assert_eq!(
-        member_refusal["explanation"],
-        json!(norn_api::refusal::Refusal::UNPROVEN_DETAIL)
-    );
+        let (status, member_refusal) = decide(&cell, &id, MEMBER, &answer, NOW);
+        assert_eq!(status, 403, "{member_refusal}");
+        assert_eq!(member_refusal["code"], json!("decision.law_not_satisfied"));
+        assert_eq!(member_refusal["decidedAt"], json!("2027-01-15T08:00:00Z"));
+        assert_eq!(member_refusal["reason"], Value::Null);
+        assert_eq!(
+            member_refusal["explanation"],
+            json!(norn_api::refusal::Refusal::UNPROVEN_DETAIL)
+        );
+    });
 }
 
 /// Authorizer wrapper that overrides `disclose_refusal_detail` to grant ONLY
@@ -334,49 +341,51 @@ impl norn_api::authz::Authorizer for OnlyDiscloseAction {
 /// solely to `norn.decision.decide`, never to the chosen option's `effect.action`.
 #[test]
 fn flow_decision_refusal_disclosure_binds_solely_to_decision_action() {
-    let scope = analytics::analytics_scope();
-    let opened = analytics::provision(NativeEngine::open_in_memory().unwrap(), &scope).unwrap();
-    let policy =
-        ReadPolicy::compile(opened.store.model().object_types(), &scope, &DEMO_GRANTS).unwrap();
-    let principals = FixturePrincipals::new(FIXTURES, policy.caller());
-    let host = DevHost::from_store(opened.store, scope.clone(), |command| {
-        command.payload.clone()
-    })
-    .unwrap()
-    .with_authorizer(OnlyDiscloseAction {
-        inner: policy,
-        allowed_action: "ops.refund.approve",
-    });
-    let questions = DemoQuestions::new(opened.plan, scope)
-        .with_handle_key(&[5; 32])
-        .with_metrics(opened.definitions, opened.catalog);
-    let cell = Cell {
-        host,
-        questions,
-        principals,
-        kinds: DefinitionKinds::default()
-            .with_roles(ROLES)
-            .with_restater(norn_api::definition_routes::checker_restatement)
-            .with_builtins(norn_cell::builtin_registered),
-    };
-    let patched = LOWERED.replace(
-        "decider: {roles: ['admin', 'owner']}",
-        "decider: {roles: ['admin', 'owner'], law: 'ops.refund.finance_limit'}",
-    );
-    install(&cell, &patched);
+    crate::hosted::run_property(|command_id| {
+        let scope = analytics::analytics_scope();
+        let opened = analytics::provision(NativeEngine::open_in_memory().unwrap(), &scope).unwrap();
+        let policy =
+            ReadPolicy::compile(opened.store.model().object_types(), &scope, &DEMO_GRANTS).unwrap();
+        let principals = FixturePrincipals::new(FIXTURES, policy.caller());
+        let host = DevHost::from_store(opened.store, scope.clone(), |command| {
+            command.payload.clone()
+        })
+        .unwrap()
+        .with_authorizer(OnlyDiscloseAction {
+            inner: policy,
+            allowed_action: "ops.refund.approve",
+        });
+        let questions = DemoQuestions::new(opened.plan, scope)
+            .with_handle_key(&[5; 32])
+            .with_metrics(opened.definitions, opened.catalog);
+        let cell = Cell {
+            host,
+            questions,
+            principals,
+            kinds: DefinitionKinds::default()
+                .with_roles(ROLES)
+                .with_restater(norn_api::definition_routes::checker_restatement)
+                .with_builtins(norn_cell::builtin_registered),
+        };
+        let patched = LOWERED.replace(
+            "decider: {roles: ['admin', 'owner']}",
+            "decider: {roles: ['admin', 'owner'], law: 'ops.refund.finance_limit'}",
+        );
+        install(&cell, &patched);
 
-    start(&cell, "refund-law-2");
-    let (_, page) = cell.get("/v1/decisions", "&state=pending", ADMIN);
-    let id = page["items"][0]["id"].as_str().unwrap().to_owned();
-    let answer = json!({ "choice": "approve", "idempotencyKey": "k-law-2" });
-    let (status, refused) = decide(&cell, &id, ADMIN, &answer, NOW);
-    assert_eq!(status, 403, "{refused}");
-    assert_eq!(refused["code"], json!("decision.law_not_satisfied"));
-    assert_eq!(refused["reason"], Value::Null);
-    assert_eq!(
-        refused["explanation"],
-        json!(norn_api::refusal::Refusal::UNPROVEN_DETAIL)
-    );
+        start(&cell, command_id);
+        let (_, page) = cell.get("/v1/decisions", "&state=pending", ADMIN);
+        let id = page["items"][0]["id"].as_str().unwrap().to_owned();
+        let answer = json!({ "choice": "approve", "idempotencyKey": "k-law-2" });
+        let (status, refused) = decide(&cell, &id, ADMIN, &answer, NOW);
+        assert_eq!(status, 403, "{refused}");
+        assert_eq!(refused["code"], json!("decision.law_not_satisfied"));
+        assert_eq!(refused["reason"], Value::Null);
+        assert_eq!(
+            refused["explanation"],
+            json!(norn_api::refusal::Refusal::UNPROVEN_DETAIL)
+        );
+    });
 }
 
 /// Flow result-turn kernel refusals (such as exceeding `EnvelopeLimits::V1`)
@@ -385,18 +394,20 @@ fn flow_decision_refusal_disclosure_binds_solely_to_decision_action() {
 /// refusal-detail disclosure authority.
 #[test]
 fn flow_result_turn_refusal_preserves_422_and_discloses_no_operands() {
-    let excess_facts = "map([1..40], {op: 'set', objectType: 'ops.ApproveRefundRun', key: slice.run.run_id, property: 'slots', value: {result: {outcome: 'approved'}}})";
-    let target = "[{op: 'set', objectType: 'ops.ApproveRefundRun', key: slice.run.run_id, property: 'slots', value: {result: {outcome: 'approved'}}}, {op: 'transition', objectType: 'ops.ApproveRefundRun', key: slice.run.run_id, lifecycle: 'status', transition: 'to_completed'}]";
-    let patched = LOWERED.replace(target, excess_facts);
-    assert_ne!(patched, LOWERED, "fixture did not match result turn facts");
-    let cell = cell_with(&patched);
+    crate::hosted::run_property(|command_id| {
+        let excess_facts = "map([1..40], {op: 'set', objectType: 'ops.ApproveRefundRun', key: slice.run.run_id, property: 'slots', value: {result: {outcome: 'approved'}}})";
+        let target = "[{op: 'set', objectType: 'ops.ApproveRefundRun', key: slice.run.run_id, property: 'slots', value: {result: {outcome: 'approved'}}}, {op: 'transition', objectType: 'ops.ApproveRefundRun', key: slice.run.run_id, lifecycle: 'status', transition: 'to_completed'}]";
+        let patched = LOWERED.replace(target, excess_facts);
+        assert_ne!(patched, LOWERED, "fixture did not match result turn facts");
+        let cell = cell_with(&patched);
 
-    start(&cell, "refund-limit-1");
-    let (_, page) = cell.get("/v1/decisions", "&state=pending", ADMIN);
-    let id = page["items"][0]["id"].as_str().unwrap().to_owned();
-    let answer = json!({ "choice": "approve", "idempotencyKey": "k-limit-1" });
-    let (status, refused) = decide(&cell, &id, ADMIN, &answer, NOW);
-    assert_eq!(status, 422, "{refused}");
-    assert_eq!(refused["category"], json!("invalid"));
-    assert_eq!(refused["reason"], Value::Null);
+        start(&cell, command_id);
+        let (_, page) = cell.get("/v1/decisions", "&state=pending", ADMIN);
+        let id = page["items"][0]["id"].as_str().unwrap().to_owned();
+        let answer = json!({ "choice": "approve", "idempotencyKey": "k-limit-1" });
+        let (status, refused) = decide(&cell, &id, ADMIN, &answer, NOW);
+        assert_eq!(status, 422, "{refused}");
+        assert_eq!(refused["category"], json!("invalid"));
+        assert_eq!(refused["reason"], Value::Null);
+    });
 }

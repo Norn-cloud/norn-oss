@@ -1,5 +1,3 @@
-//! HOST-READ-1 through the kernel PDP: Cedar decisions over the demo cell's
-//! projected schema, reached through the shared `DevHost::read_access` gate.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -58,7 +56,7 @@ fn caller(subject: &str) -> Option<Caller> {
 
 fn host() -> Demo {
     let scope = seed::demo_scope();
-    let store = seed::provision(NativeEngine::open_in_memory().unwrap(), &scope).unwrap();
+    let store = seed::provision(crate::storage::engine().unwrap(), &scope).unwrap();
     let policy = ReadPolicy::compile(store.model().object_types(), &scope, &DEMO_GRANTS).unwrap();
     let slot = policy.caller();
     let host = DevHost::from_store(store, scope, |command| command.payload.clone())
@@ -72,8 +70,6 @@ fn access(subject: &str, capability: ReadCapability, scope: &CellScope) -> Acces
     access_as(subject, ActorKind::User, (capability, READ_ACTION), scope)
 }
 
-/// [`access`] for a principal the token verified as `kind`, asking for
-/// `action`.
 fn access_as(
     subject: &str,
     kind: ActorKind,
@@ -130,6 +126,15 @@ fn read_err_status(
 }
 
 #[test]
+fn read_policy_under_sqlite_spill_and_reopen() {
+    crate::storage::assert_laws(&[
+        foreign_scope_and_undeclared_types_are_denied_with_one_document,
+        a_kept_grant_is_never_another_caller_s_or_borrowed_by_a_service,
+        a_model_change_replaces_every_kept_grant,
+        production_read_policy_and_tenant_wire_fail_closed_result_authorizer,
+    ]);
+}
+
 fn foreign_scope_and_undeclared_types_are_denied_with_one_document() {
     let host = host();
     let scope = host.scope().clone();
@@ -162,7 +167,6 @@ fn foreign_scope_and_undeclared_types_are_denied_with_one_document() {
     }
 }
 
-#[test]
 fn a_kept_grant_is_never_another_caller_s_or_borrowed_by_a_service() {
     use norn_cell_do::{principal::FixturePrincipals, server};
     let host = host();
@@ -200,11 +204,10 @@ fn a_kept_grant_is_never_another_caller_s_or_borrowed_by_a_service() {
     }
 }
 
-#[test]
 fn a_model_change_replaces_every_kept_grant() {
     use norn_api::authz::Authorizer;
     let scope = seed::demo_scope();
-    let store = seed::provision(NativeEngine::open_in_memory().unwrap(), &scope).unwrap();
+    let store = seed::provision(crate::storage::engine().unwrap(), &scope).unwrap();
     let types: Vec<_> = store.model().object_types().cloned().collect();
     let policy = ReadPolicy::compile(&types, &scope, &DEMO_GRANTS).unwrap();
     policy.caller().record(caller("admin@demo"));
@@ -234,7 +237,6 @@ fn a_model_change_replaces_every_kept_grant() {
     assert!(!reads("canon.Added") && reads("canon.Item"));
 }
 
-#[test]
 fn production_read_policy_and_tenant_wire_fail_closed_result_authorizer() {
     use norn_api::authz::{Authorizer, DenyAll, HostResultAuthorizer};
     use norn_cell_do::tenant::Tenant;
@@ -244,7 +246,7 @@ fn production_read_policy_and_tenant_wire_fail_closed_result_authorizer() {
         result_reconciliation::{ResultAuthzRequest, ResultDenial},
     };
     let scope = seed::demo_scope();
-    let store = seed::provision(NativeEngine::open_in_memory().unwrap(), &scope).unwrap();
+    let store = seed::provision(crate::storage::engine().unwrap(), &scope).unwrap();
     let policy = ReadPolicy::compile(store.model().object_types(), &scope, &DEMO_GRANTS).unwrap();
     policy.caller().record(caller("admin@demo"));
     let authority = Authority {

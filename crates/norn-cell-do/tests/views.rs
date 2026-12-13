@@ -1,13 +1,3 @@
-//! SAVED VIEWS: end-to-end integration tests over real provisioned
-//! tenant cells (`Tenant<NativeEngine>`) on two unrelated domains:
-//!
-//! 1. **Application Funnel (`funnel.Application`)**: issue 's scenario
-//!    ("Applications needing help" view, server-admitted Space/description/
-//!    filter/sort/columns, CAS version conflict and confirmed-revision
-//!    overwrite, record-drawer `/v1/actions` narrowing, retire & undo).
-//! 2. **Equipment Fleet Tickets (`fleet.Ticket`)**: an unrelated domain proving
-//!    zero domain coupling in saved views.
-
 use crate::hosted::request as http_request;
 use crate::hosted::{NOW, PROD_SCOPE as QUERY, bearer, file_tenant, prod_scope as scope};
 use std::error::Error;
@@ -424,89 +414,91 @@ fn assert_cas_overwrite(
 }
 
 #[test]
-fn saved_view_admits_space_columns_cas_overwrite_and_retire_undo() -> TestResult {
-    let dir = tempfile::tempdir()?;
-    let mut cell = provisioned(&dir.path().join("funnel.sqlite"), &funnel_artifacts())?;
+fn saved_view_admits_space_columns_cas_overwrite_and_retire_undo() {
+    crate::storage::check_property(|| -> TestResult {
+        let dir = crate::storage::directory()?;
+        let mut cell = provisioned(&dir.path().join("funnel.sqlite"), &funnel_artifacts())?;
 
-    let bad_view = json!({
-        "kind": "view",
-        "id": "studio.view.funnel_application.bad",
-        "payload": {
-            "title": "Bad columns view",
+        let bad_view = json!({
+            "kind": "view",
+            "id": "studio.view.funnel_application.bad",
+            "payload": {
+                "title": "Bad columns view",
+                "objectType": "funnel.Application",
+                "columns": ["score", "score"],
+                "rowActions": ["funnel.application.offer_assistance"]
+            }
+        });
+        let (status, admitted) = cell.post("/v1/definitions:admit", "admin", &bad_view);
+        assert_eq!(status, 200, "{admitted}");
+        assert_eq!(ptr(&admitted, "/admitted")?, &json!(false));
+        let pointers: Vec<&str> = ptr_array(&admitted, "/diagnostics")?
+            .iter()
+            .filter_map(|d| d.pointer("/span/pointer").and_then(Value::as_str))
+            .collect();
+        assert!(pointers.contains(&"/columns/1"), "{admitted}");
+        assert!(pointers.contains(&"/rowActions"), "{admitted}");
+
+        let view_payload = json!({
+            "title": "Applications needing help",
+            "description": "Stalled applications whose score is below 60.",
+            "space": "Operations",
             "objectType": "funnel.Application",
-            "columns": ["score", "score"],
-            "rowActions": ["funnel.application.offer_assistance"]
+            "filter": { "all": [
+                { "property": "stage", "op": "eq", "value": "stalled" },
+                { "property": "score", "op": "lt", "value": "60" }
+            ] },
+            "sort": "score:asc",
+            "columns": ["score", "applicant_name", "stage"]
+        });
+        let view_id = "studio.view.funnel_application.needing_help";
+        let (status, admitted) = cell.post(
+            "/v1/definitions:admit",
+            "admin",
+            &json!({ "kind": "view", "id": view_id, "payload": view_payload }),
+        );
+        assert_eq!(status, 200, "{admitted}");
+        assert_eq!(ptr(&admitted, "/admitted")?, &json!(true));
+        assert!(ptr_str(&admitted, "/restatement")?.contains("Operations"));
+
+        let (status, installed) = cell.post(
+            "/v1/definitions:install",
+            "admin",
+            &json!({ "kind": "view", "id": view_id, "payload": view_payload }),
+        );
+        assert_eq!(status, 200, "{installed}");
+        let v1 = ptr_u64(&installed, "/version")?;
+
+        let mut updated_payload = view_payload;
+        if let Some(obj) = updated_payload.as_object_mut() {
+            obj.insert("description".to_owned(), json!("Confirmed CAS update."));
         }
-    });
-    let (status, admitted) = cell.post("/v1/definitions:admit", "admin", &bad_view);
-    assert_eq!(status, 200, "{admitted}");
-    assert_eq!(ptr(&admitted, "/admitted")?, &json!(false));
-    let pointers: Vec<&str> = ptr_array(&admitted, "/diagnostics")?
-        .iter()
-        .filter_map(|d| d.pointer("/span/pointer").and_then(Value::as_str))
-        .collect();
-    assert!(pointers.contains(&"/columns/1"), "{admitted}");
-    assert!(pointers.contains(&"/rowActions"), "{admitted}");
+        let v2 = assert_cas_overwrite(&mut cell, view_id, v1, &updated_payload)?;
 
-    let view_payload = json!({
-        "title": "Applications needing help",
-        "description": "Stalled applications whose score is below 60.",
-        "space": "Operations",
-        "objectType": "funnel.Application",
-        "filter": { "all": [
-            { "property": "stage", "op": "eq", "value": "stalled" },
-            { "property": "score", "op": "lt", "value": "60" }
-        ] },
-        "sort": "score:asc",
-        "columns": ["score", "applicant_name", "stage"]
-    });
-    let view_id = "studio.view.funnel_application.needing_help";
-    let (status, admitted) = cell.post(
-        "/v1/definitions:admit",
-        "admin",
-        &json!({ "kind": "view", "id": view_id, "payload": view_payload }),
-    );
-    assert_eq!(status, 200, "{admitted}");
-    assert_eq!(ptr(&admitted, "/admitted")?, &json!(true));
-    assert!(ptr_str(&admitted, "/restatement")?.contains("Operations"));
+        seed_funnel_applications(
+            &mut cell,
+            &[
+                ("app-1", "Ada", 42),
+                ("app-2", "Ben", 85),
+                ("app-3", "Cid", 30),
+            ],
+            &["app-1", "app-2"],
+        );
 
-    let (status, installed) = cell.post(
-        "/v1/definitions:install",
-        "admin",
-        &json!({ "kind": "view", "id": view_id, "payload": view_payload }),
-    );
-    assert_eq!(status, 200, "{installed}");
-    let v1 = ptr_u64(&installed, "/version")?;
-
-    let mut updated_payload = view_payload;
-    if let Some(obj) = updated_payload.as_object_mut() {
-        obj.insert("description".to_owned(), json!("Confirmed CAS update."));
-    }
-    let v2 = assert_cas_overwrite(&mut cell, view_id, v1, &updated_payload)?;
-
-    seed_funnel_applications(
-        &mut cell,
-        &[
-            ("app-1", "Ada", 42),
-            ("app-2", "Ben", 85),
-            ("app-3", "Cid", 30),
-        ],
-        &["app-1", "app-2"],
-    );
-
-    let qs = form_urlencoded::Serializer::new(String::new())
+        let qs = form_urlencoded::Serializer::new(String::new())
         .append_pair(
             "filter",
             r#"{"all":[{"property":"stage","op":"eq","value":"stalled"},{"property":"score","op":"lt","value":"60"}]}"#,
         )
         .append_pair("sort", "score:asc")
         .finish();
-    let (status, page) = cell.get("/v1/objects/funnel.Application", &qs, "admin");
-    assert_eq!(status, 200, "{page}");
-    assert_eq!(ptr_array(&page, "/records")?.len(), 1, "{page}");
-    assert_eq!(ptr_str(&page, "/records/0/id")?, "app-1");
-    assert!(ptr(&page, "/records/0")?.get("offers").is_none(), "{page}");
+        let (status, page) = cell.get("/v1/objects/funnel.Application", &qs, "admin");
+        assert_eq!(status, 200, "{page}");
+        assert_eq!(ptr_array(&page, "/records")?.len(), 1, "{page}");
+        assert_eq!(ptr_str(&page, "/records/0/id")?, "app-1");
+        assert!(ptr(&page, "/records/0")?.get("offers").is_none(), "{page}");
 
-    assert_drawer_actions_narrow_on_transition(&mut cell, "app-1")?;
-    assert_retire_and_undo(&mut cell, "view", view_id, &updated_payload, v2)
+        assert_drawer_actions_narrow_on_transition(&mut cell, "app-1")?;
+        assert_retire_and_undo(&mut cell, "view", view_id, &updated_payload, v2)
+    });
 }

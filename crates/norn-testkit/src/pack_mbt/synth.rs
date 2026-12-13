@@ -614,7 +614,22 @@ fn apply_guard_positive_heuristics(
                         values.insert(right.property.as_str().to_owned(), value);
                     }
                 }
-                _ => {}
+                P::Bool(_)
+                | P::Read(_)
+                | P::Add(..)
+                | P::Sub(..)
+                | P::Not(_)
+                | P::Or(..)
+                | P::Ne(..)
+                | P::Lt(..)
+                | P::Le(..)
+                | P::Gt(..)
+                | P::Ge(..)
+                | P::Int(_)
+                | P::Decimal(_)
+                | P::Text(_)
+                | P::Enum(_)
+                | P::None => {}
             }
         }
     }

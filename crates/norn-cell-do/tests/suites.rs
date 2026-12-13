@@ -35,6 +35,8 @@ mod quint_itf;
 )]
 #[path = "support/step_cell.rs"]
 mod step_cell;
+#[path = "support/storage.rs"]
+mod storage;
 use step_cell::action_cell;
 
 #[path = "action_steps.rs"]

@@ -242,222 +242,226 @@ fn refused(daemon: &Daemon) -> Vec<u8> {
 
 #[test]
 fn a_cells_credential_reaches_nothing_of_another_cell_and_cannot_tell_it_exists() {
-    let host = issuer("k1", 7);
-    let daemon = daemon(&[&host]);
-    let (a, b, vacant) = (
-        tenant("org_a/prod"),
-        tenant("org_b/prod"),
-        tenant("org_v/prod"),
-    );
-    let as_a = |op: &str, body: &str| daemon.by(&host, &a, op, body);
-    let as_b = |op: &str, body: &str| daemon.by(&host, &b, op, body);
-    assert_eq!(status(&as_b("frontier", &frontier(&b))), "200");
-    let synced = as_b("sync", &sync(&b, 0, 3));
-    assert_eq!(status(&synced), "200", "{}", body(&synced));
-    assert_eq!(body(&as_b("frontier", &frontier(&b))), r#"{"frontier":3}"#);
-    assert_eq!(body(&as_a("frontier", &frontier(&a))), r#"{"frontier":0}"#);
-
-    let uniform = refused(&daemon);
-    assert_eq!(status(&uniform), "401");
-    serde_json::from_str::<norn_cell::analytics::ExportRequest>(&export(&b)).unwrap();
-    serde_json::from_str::<norn_cell::analytics::SyncRequest>(&sync(&b, 3, 9)).unwrap();
-    assert_eq!(
-        body(&uniform),
-        r#"{"code":"analytics.unauthorized","detail":"the caller is not the cell"}"#
-    );
-    for (op, into_other, into_vacant) in [
-        ("frontier", frontier(&b), frontier(&vacant)),
-        ("sync", sync(&b, 3, 9), sync(&vacant, 3, 9)),
-        ("export", export(&b), export(&vacant)),
-    ] {
-        let towards_other = as_a(op, &into_other);
-        let towards_vacant = as_a(op, &into_vacant);
-        assert_eq!(towards_other, towards_vacant, "{op}: B's existence shows");
-        assert_eq!(
-            towards_other, uniform,
-            "{op}: unlike any other refused credential"
+    crate::storage::assert_hegel(3, |case| {
+        let seed = case.draw(norn_testkit::hegel::generators::integers::<u8>());
+        let host = issuer("k1", seed);
+        let daemon = daemon(&[&host]);
+        let (a, b, vacant) = (
+            tenant("org_a/prod"),
+            tenant("org_b/prod"),
+            tenant("org_v/prod"),
         );
+        let as_a = |op: &str, body: &str| daemon.by(&host, &a, op, body);
+        let as_b = |op: &str, body: &str| daemon.by(&host, &b, op, body);
+        assert_eq!(status(&as_b("frontier", &frontier(&b))), "200");
+        let synced = as_b("sync", &sync(&b, 0, 3));
+        assert_eq!(status(&synced), "200", "{}", body(&synced));
+        assert_eq!(body(&as_b("frontier", &frontier(&b))), r#"{"frontier":3}"#);
+        assert_eq!(body(&as_a("frontier", &frontier(&a))), r#"{"frontier":0}"#);
+
+        let uniform = refused(&daemon);
+        assert_eq!(status(&uniform), "401");
+        serde_json::from_str::<norn_cell::analytics::ExportRequest>(&export(&b)).unwrap();
+        serde_json::from_str::<norn_cell::analytics::SyncRequest>(&sync(&b, 3, 9)).unwrap();
         assert_eq!(
-            daemon.post(op, Some("Bearer nonsense"), &into_other),
-            uniform,
-            "{op}"
+            body(&uniform),
+            r#"{"code":"analytics.unauthorized","detail":"the caller is not the cell"}"#
         );
-    }
-    assert_eq!(body(&as_b("frontier", &frontier(&b))), r#"{"frontier":3}"#);
-    assert!(daemon.database_exists(&b) && !daemon.database_exists(&vacant));
+        for (op, into_other, into_vacant) in [
+            ("frontier", frontier(&b), frontier(&vacant)),
+            ("sync", sync(&b, 3, 9), sync(&vacant, 3, 9)),
+            ("export", export(&b), export(&vacant)),
+        ] {
+            let towards_other = as_a(op, &into_other);
+            let towards_vacant = as_a(op, &into_vacant);
+            assert_eq!(towards_other, towards_vacant, "{op}: B's existence shows");
+            assert_eq!(
+                towards_other, uniform,
+                "{op}: unlike any other refused credential"
+            );
+            assert_eq!(
+                daemon.post(op, Some("Bearer nonsense"), &into_other),
+                uniform,
+                "{op}"
+            );
+        }
+        assert_eq!(body(&as_b("frontier", &frontier(&b))), r#"{"frontier":3}"#);
+        assert!(daemon.database_exists(&b) && !daemon.database_exists(&vacant));
+    });
 }
 
 #[test]
-fn an_expired_or_overlong_credential_is_refused() {
-    let host = issuer("k1", 7);
-    let daemon = daemon(&[&host]);
-    let a = tenant("org_a/prod");
-    let uniform = refused(&daemon);
-    let credential = mint(&host, &a, "frontier", &frontier(&a));
-    assert_eq!(
-        status(&daemon.call("frontier", &credential, &frontier(&a))),
-        "200"
-    );
-    daemon.clock.set(NOW + CREDENTIAL_LIFETIME_MS);
-    assert_eq!(daemon.call("frontier", &credential, &frontier(&a)), uniform);
-    daemon.clock.set(NOW);
-    let overlong = host.mint_until(
-        &a,
-        "frontier",
-        frontier(&a).as_bytes(),
-        NOW + MAX_CREDENTIAL_LIFETIME_MS + 1,
-    );
-    assert_eq!(daemon.call("frontier", &overlong, &frontier(&a)), uniform);
+fn credential_lifetime_tracks_the_daemon_clock() {
+    crate::storage::assert_hegel(3, |case| {
+        let seed = case.draw(norn_testkit::hegel::generators::integers::<u8>());
+        let host = issuer("k1", seed);
+        let daemon = daemon(&[&host]);
+        let a = tenant("org_a/prod");
+        let denial = refused(&daemon);
+        let request = frontier(&a);
+        for ttl in [
+            1,
+            CREDENTIAL_LIFETIME_MS,
+            MAX_CREDENTIAL_LIFETIME_MS,
+            MAX_CREDENTIAL_LIFETIME_MS + 1,
+        ] {
+            let expires = NOW + ttl;
+            let token = host.mint_until(&a, "frontier", request.as_bytes(), expires);
+            for at in [NOW, expires - 1, expires, expires + 1] {
+                daemon.clock.set(at);
+                let answer = daemon.call("frontier", &token, &request);
+                if at < expires && expires - at <= MAX_CREDENTIAL_LIFETIME_MS {
+                    assert_eq!(status(&answer), "200");
+                } else {
+                    assert_eq!(answer, denial);
+                }
+            }
+        }
+    });
 }
 
 #[test]
-fn a_rotated_out_key_is_refused_and_rotation_needs_no_restart() {
-    let (old, new) = (issuer("old", 1), issuer("new", 2));
-    let daemon = daemon(&[&old]);
-    let a = tenant("org_a/prod");
-    let uniform = refused(&daemon);
-    let (by_old, by_new) = (
-        mint(&old, &a, "frontier", &frontier(&a)),
-        mint(&new, &a, "frontier", &frontier(&a)),
-    );
-    let ask = |credential: &str| daemon.call("frontier", credential, &frontier(&a));
-    assert_eq!(status(&ask(&by_old)), "200");
-    assert_eq!(ask(&by_new), uniform, "not yet added");
-    write_keyring(&daemon.keys, &[&old, &new]);
-    assert_eq!(status(&ask(&by_old)), "200");
-    assert_eq!(status(&ask(&by_new)), "200");
-    write_keyring(&daemon.keys, &[&new]);
-    assert_eq!(ask(&by_old), uniform);
-    assert_eq!(status(&ask(&by_new)), "200");
-    std::fs::remove_file(&daemon.keys).unwrap();
-    assert_eq!(ask(&by_new), uniform);
-    std::fs::write(&daemon.keys, "not a keyring\n").unwrap();
-    assert_eq!(ask(&by_new), uniform);
+fn only_active_keys_authorize_the_exact_signed_request() {
+    crate::storage::assert_hegel(3, |case| {
+        let seed = case.draw(norn_testkit::hegel::generators::integers::<u8>());
+        let (old, new) = (issuer("old", seed), issuer("new", !seed));
+        let daemon = daemon(&[&old]);
+        let tenant = tenant("org_a/prod");
+        let denial = refused(&daemon);
+        let request = frontier(&tenant);
+        let staging =
+            json!({"tenant": &tenant,"world":"staging","tables":[],"modelPin":"m"}).to_string();
+        let tokens = [&old, &new].map(|key| mint(key, &tenant, "frontier", &request));
+        for mask in [1, 3, 2, 0] {
+            let keys: Vec<_> = [&old, &new]
+                .into_iter()
+                .enumerate()
+                .filter_map(|(i, k)| (mask & (1 << i) != 0).then_some(k))
+                .collect();
+            if keys.is_empty() {
+                std::fs::remove_file(&daemon.keys).unwrap();
+            } else {
+                write_keyring(&daemon.keys, &keys);
+            }
+            for (i, key) in tokens.iter().enumerate() {
+                for (op, data) in [
+                    ("sync", sync(&tenant, 0, 3)),
+                    ("export", export(&tenant)),
+                    ("frontier", staging.clone()),
+                    ("frontier", request.clone()),
+                ] {
+                    let response = daemon.call(op, key, &data);
+                    if mask & (1 << i) != 0 && op == "frontier" && data == request {
+                        assert_eq!(status(&response), "200");
+                        assert_eq!(body(&response), r#"{"frontier":0}"#);
+                    } else {
+                        assert_eq!(response, denial);
+                    }
+                }
+            }
+        }
+        std::fs::write(&daemon.keys, "not a keyring\n").unwrap();
+        for token in tokens {
+            assert_eq!(daemon.call("frontier", &token, &request), denial);
+        }
+    });
 }
 
-/// OLAP-03: a credential is good for the one operation and body it was minted
-/// for; a captured read's credential never authorizes a write, and it writes
-/// nothing. Replaying the same request byte for byte within its life is the
-/// documented residual window.
-#[test]
-fn a_credential_is_good_for_its_own_operation_and_body_only() {
-    let host = issuer("k1", 7);
-    let daemon = daemon(&[&host]);
-    let a = tenant("org_a/prod");
-    let uniform = refused(&daemon);
-    let read = mint(&host, &a, "frontier", &frontier(&a));
-    assert_eq!(daemon.call("sync", &read, &sync(&a, 0, 3)), uniform);
-    let staging =
-        json!({ "tenant": &a, "world": "staging", "tables": [], "modelPin": "m" }).to_string();
-    assert_eq!(daemon.call("frontier", &read, &staging), uniform);
-    assert_eq!(daemon.call("export", &read, &export(&a)), uniform);
-    assert_eq!(
-        body(&daemon.call("frontier", &read, &frontier(&a))),
-        r#"{"frontier":0}"#
-    );
-}
-
-/// OLAP-04: the scope is decided before the request is routed or parsed. A
-/// malformed body, a body naming no tenant, an unknown operation and any
-/// method but POST are refused exactly as garbage is, unless the cell minted
-/// a credential for that very request and tenant.
 #[test]
 fn malformed_bodies_and_unknown_routes_are_refused_before_routing() {
-    let host = issuer("k1", 7);
-    let daemon = daemon(&[&host]);
-    let (a, b) = (tenant("org_a/prod"), tenant("org_b/prod"));
-    let uniform = refused(&daemon);
-    let other_request = mint(&host, &a, "frontier", &frontier(&a));
-    for (op, body) in [
-        ("frontier", "not json".to_owned()),
-        ("frontier", "{}".to_owned()),
-        ("frontier", json!({ "world": WORLD }).to_string()),
-        ("frontier", json!({ "tenant": &a }).to_string()),
-        ("nosuch", frontier(&a)),
-        ("", frontier(&a)),
-    ] {
+    crate::storage::assert_hegel(3, |case| {
+        let seed = case.draw(norn_testkit::hegel::generators::integers::<u8>());
+        let host = issuer("k1", seed);
+        let daemon = daemon(&[&host]);
+        let (a, b) = (tenant("org_a/prod"), tenant("org_b/prod"));
+        let uniform = refused(&daemon);
+        let other_request = mint(&host, &a, "frontier", &frontier(&a));
+        for (op, body) in [
+            ("frontier", "not json".to_owned()),
+            ("frontier", "{}".to_owned()),
+            ("frontier", json!({ "world": WORLD }).to_string()),
+            ("frontier", json!({ "tenant": &a }).to_string()),
+            ("nosuch", frontier(&a)),
+            ("", frontier(&a)),
+        ] {
+            assert_eq!(
+                daemon.post(op, Some("Bearer nonsense"), &body),
+                uniform,
+                "{op} {body}"
+            );
+            assert_eq!(daemon.post(op, None, &body), uniform, "{op} {body}");
+            assert_eq!(
+                daemon.call(op, &other_request, &body),
+                uniform,
+                "{op} {body}"
+            );
+        }
+        for (op, body) in [
+            ("frontier", "not json".to_owned()),
+            ("frontier", json!({ "world": WORLD }).to_string()),
+            ("nosuch", frontier(&b)),
+            ("frontier", r#"{"tenant":"nope"}"#.to_owned()),
+        ] {
+            assert_eq!(daemon.by(&host, &a, op, &body), uniform, "{op} {body}");
+        }
+        let get = |authorization: Option<&str>| daemon.send("GET", "frontier", authorization, "");
+        assert_eq!(get(None), uniform);
         assert_eq!(
-            daemon.post(op, Some("Bearer nonsense"), &body),
-            uniform,
-            "{op} {body}"
+            get(Some(&format!("Bearer {}", mint(&host, &a, "frontier", "")))),
+            uniform
         );
-        assert_eq!(daemon.post(op, None, &body), uniform, "{op} {body}");
+        let signed_frontier = frontier(&a);
+        let signed_auth = format!("Bearer {}", mint(&host, &a, "frontier", &signed_frontier));
         assert_eq!(
-            daemon.call(op, &other_request, &body),
-            uniform,
-            "{op} {body}"
+            status(&daemon.send("PUT", "frontier", Some(&signed_auth), &signed_frontier)),
+            "404"
         );
-    }
-    for (op, body) in [
-        ("frontier", "not json".to_owned()),
-        ("frontier", json!({ "world": WORLD }).to_string()),
-        ("nosuch", frontier(&b)),
-        ("frontier", r#"{"tenant":"nope"}"#.to_owned()),
-    ] {
-        assert_eq!(daemon.by(&host, &a, op, &body), uniform, "{op} {body}");
-    }
-    let get = |authorization: Option<&str>| daemon.send("GET", "frontier", authorization, "");
-    assert_eq!(get(None), uniform);
-    assert_eq!(
-        get(Some(&format!("Bearer {}", mint(&host, &a, "frontier", "")))),
-        uniform
-    );
-    let signed_frontier = frontier(&a);
-    let signed_auth = format!("Bearer {}", mint(&host, &a, "frontier", &signed_frontier));
-    assert_eq!(
-        status(&daemon.send("PUT", "frontier", Some(&signed_auth), &signed_frontier)),
-        "404"
-    );
-    assert!(!daemon.database_exists(&a));
-    let unknown = daemon.by(&host, &a, "nosuch", &frontier(&a));
-    assert_eq!(status(&unknown), "404");
-    let untyped = json!({ "tenant": &a, "world": WORLD }).to_string();
-    assert_eq!(status(&daemon.by(&host, &a, "frontier", &untyped)), "400");
-    assert!(!daemon.database_exists(&b));
+        assert!(!daemon.database_exists(&a));
+        let unknown = daemon.by(&host, &a, "nosuch", &frontier(&a));
+        assert_eq!(status(&unknown), "404");
+        let untyped = json!({ "tenant": &a, "world": WORLD }).to_string();
+        assert_eq!(status(&daemon.by(&host, &a, "frontier", &untyped)), "400");
+        assert!(!daemon.database_exists(&b));
+    });
 }
 
-/// / a caller whose credential does not verify is refused on
-/// its head alone: the daemon answers without waiting for (or allocating)
-/// the body it declares, so such a caller cannot hold a worker for a body.
-/// That includes a forged signature under a key id the keyring holds (key
-/// ids are not secret): the signature covers the declared body digest, so
-/// it is checked before the body.
 #[test]
 fn a_caller_without_a_credential_is_refused_before_its_body() {
-    let host = issuer("k1", 7);
-    let daemon = daemon(&[&host]);
-    let uniform = refused(&daemon);
-    let expired = host.mint_until(&tenant("a"), "frontier", b"", NOW);
-    let a = tenant("a");
-    for authorization in [
-        String::new(),
-        "authorization: Bearer nonsense\r\n".to_owned(),
-        format!("authorization: Bearer {expired}\r\n"),
-        format!(
-            "authorization: Bearer {}\r\n",
-            issuer("k9", 7).mint(&a, "frontier", b"", NOW)
-        ),
-        format!(
-            "authorization: Bearer {}\r\n",
-            issuer("k1", 9).mint(&a, "frontier", frontier(&a).as_bytes(), NOW)
-        ),
-        format!(
-            "authorization: Bearer {}\r\n",
-            host.mint(&a, "sync", frontier(&a).as_bytes(), NOW)
-        ),
-    ] {
-        let started = Instant::now();
-        let response = declare_huge_body(&daemon, &authorization);
-        assert_eq!(response, uniform, "{authorization}");
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "{authorization}"
-        );
-    }
+    crate::storage::assert_hegel(3, |case| {
+        let seed = case.draw(norn_testkit::hegel::generators::integers::<u8>());
+        let host = issuer("k1", seed);
+        let daemon = daemon(&[&host]);
+        let uniform = refused(&daemon);
+        let expired = host.mint_until(&tenant("a"), "frontier", b"", NOW);
+        let a = tenant("a");
+        for authorization in [
+            String::new(),
+            "authorization: Bearer nonsense\r\n".to_owned(),
+            format!("authorization: Bearer {expired}\r\n"),
+            format!(
+                "authorization: Bearer {}\r\n",
+                issuer("k9", seed).mint(&a, "frontier", b"", NOW)
+            ),
+            format!(
+                "authorization: Bearer {}\r\n",
+                issuer("k1", !seed).mint(&a, "frontier", frontier(&a).as_bytes(), NOW)
+            ),
+            format!(
+                "authorization: Bearer {}\r\n",
+                host.mint(&a, "sync", frontier(&a).as_bytes(), NOW)
+            ),
+        ] {
+            let started = Instant::now();
+            let response = declare_huge_body(&daemon, &authorization);
+            assert_eq!(response, uniform, "{authorization}");
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "{authorization}"
+            );
+        }
+    });
 }
 
-/// `POST /v1/frontier` declaring the largest body, sending none of it, and
-/// the whole answer (a refusal must come without the body).
 fn declare_huge_body(daemon: &Daemon, authorization: &str) -> Vec<u8> {
     let mut stream = TcpStream::connect(daemon.addr).unwrap();
     stream
@@ -480,60 +484,57 @@ fn idle(daemon: &Daemon) -> TcpStream {
     stream
 }
 
-/// connections that never finish their head, and forged ones whose
-/// answers are never read, more of them than there are engine workers, do
-/// not keep an authenticated call from an engine worker: they wait in the
-/// pre-admission stage, not on a worker.
 #[test]
 fn idle_and_forged_connections_never_hold_an_engine_worker() {
-    let host = issuer("k1", 7);
-    let daemon = daemon(&[&host]);
-    let a = tenant("org_a/prod");
-    let forged = format!(
-        "authorization: Bearer {}\r\n",
-        issuer("k1", 9).mint(&a, "frontier", frontier(&a).as_bytes(), NOW)
-    );
-    let mut held: Vec<TcpStream> = (0..=ENGINE_WORKERS).map(|_| idle(&daemon)).collect();
-    for _ in 0..4 {
-        let mut stream = TcpStream::connect(daemon.addr).unwrap();
-        write!(
-            stream,
-            "POST /v1/frontier HTTP/1.1\r\n{forged}content-length: 67108864\r\n\r\n"
-        )
-        .unwrap();
-        held.push(stream);
-    }
-    assert!(held.len() > ENGINE_WORKERS && held.len() < MAX_PENDING_PER_PEER);
-    let started = Instant::now();
-    let answer = daemon.by(&host, &a, "frontier", &frontier(&a));
-    assert_eq!(body(&answer), r#"{"frontier":0}"#, "{}", status(&answer));
-    assert!(started.elapsed() < Duration::from_secs(5));
-    drop(held);
+    crate::storage::assert_hegel(3, |case| {
+        let seed = case.draw(norn_testkit::hegel::generators::integers::<u8>());
+        let host = issuer("k1", seed);
+        let daemon = daemon(&[&host]);
+        let a = tenant("org_a/prod");
+        let forged = format!(
+            "authorization: Bearer {}\r\n",
+            issuer("k1", !seed).mint(&a, "frontier", frontier(&a).as_bytes(), NOW)
+        );
+        let mut held: Vec<TcpStream> = (0..=ENGINE_WORKERS).map(|_| idle(&daemon)).collect();
+        for _ in 0..4 {
+            let mut stream = TcpStream::connect(daemon.addr).unwrap();
+            write!(
+                stream,
+                "POST /v1/frontier HTTP/1.1\r\n{forged}content-length: 67108864\r\n\r\n"
+            )
+            .unwrap();
+            held.push(stream);
+        }
+        assert!(held.len() > ENGINE_WORKERS && held.len() < MAX_PENDING_PER_PEER);
+        let started = Instant::now();
+        let answer = daemon.by(&host, &a, "frontier", &frontier(&a));
+        assert_eq!(body(&answer), r#"{"frontier":0}"#, "{}", status(&answer));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        drop(held);
+    });
 }
 
-/// one peer opening more connections than its share of the
-/// pre-admission stage is answered busy at once for the rest; the daemon
-/// spawns nothing for them and keeps serving.
 #[test]
 fn a_flood_from_one_peer_is_answered_busy_past_its_share() {
-    let host = issuer("k1", 7);
-    let daemon = daemon(&[&host]);
-    let flood: Vec<TcpStream> = (0..MAX_PENDING_PER_PEER).map(|_| idle(&daemon)).collect();
-    let started = Instant::now();
-    let mut extra = TcpStream::connect(daemon.addr).unwrap();
-    extra
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
-    let mut answer = Vec::new();
-    extra.read_to_end(&mut answer).unwrap();
-    assert_eq!(status(&answer), "503");
-    assert_eq!(body(&answer), r#"{"code":"analytics.busy"}"#);
-    assert!(started.elapsed() < Duration::from_secs(5));
-    drop(flood);
+    crate::storage::assert_hegel(3, |case| {
+        let seed = case.draw(norn_testkit::hegel::generators::integers::<u8>());
+        let host = issuer("k1", seed);
+        let daemon = daemon(&[&host]);
+        let flood: Vec<TcpStream> = (0..MAX_PENDING_PER_PEER).map(|_| idle(&daemon)).collect();
+        let started = Instant::now();
+        let mut extra = TcpStream::connect(daemon.addr).unwrap();
+        extra
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut answer = Vec::new();
+        extra.read_to_end(&mut answer).unwrap();
+        assert_eq!(status(&answer), "503");
+        assert_eq!(body(&answer), r#"{"code":"analytics.busy"}"#);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        drop(flood);
+    });
 }
 
-/// An object store serving `objects` by path, each response held half-sent
-/// until every one is, so the daemon's downloads overlap.
 fn overlapping_store(objects: Vec<(String, Vec<u8>)>) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
@@ -573,53 +574,52 @@ fn overlapping_store(objects: Vec<(String, Vec<u8>)>) -> SocketAddr {
     addr
 }
 
-/// OLAP-02 / MANIFEST-02: two tenants land at once under the same load id
-/// and landing identity. Each landing reads exactly its own bytes from its
-/// own attempt's file, and a file already where the load id would once have
-/// put it is neither read, truncated nor removed.
 #[test]
 fn concurrent_landings_of_the_same_load_never_share_bytes() {
-    let host = issuer("k1", 7);
-    let daemon = daemon(&[&host]);
-    let (a, b) = (tenant("org_a/prod"), tenant("org_b/prod"));
-    let (bytes_a, bytes_b) = (rows_csv("a", 4000), rows_csv("b", 6000));
-    let store = overlapping_store(vec![
-        ("/a.csv".to_owned(), bytes_a.clone()),
-        ("/b.csv".to_owned(), bytes_b.clone()),
-    ]);
-    let planted = daemon.root.join("tmp").join("load-same");
-    std::fs::create_dir_all(daemon.root.join("tmp")).unwrap();
-    std::fs::write(&planted, b"planted").unwrap();
-    let request = |of: &TenantId, name: &str, bytes: &[u8]| {
-        let mut request = land_request(of, format!("http://{store}/{name}.csv"), bytes);
-        request.load.load = "same".into();
-        request.load.file.uri = format!("s3://uploads/{name}.csv");
-        request.landing = "same".into();
-        request
-    };
-    let loads = [
-        (
-            a.clone(),
-            serde_json::to_string(&request(&a, "a", &bytes_a)).unwrap(),
-        ),
-        (
-            b.clone(),
-            serde_json::to_string(&request(&b, "b", &bytes_b)).unwrap(),
-        ),
-    ];
-    let (on, minting) = (&daemon, &host);
-    let answers: Vec<Vec<u8>> = std::thread::scope(|scope| {
-        let ((a_of, a_body), (b_of, b_body)) = (&loads[0], &loads[1]);
-        let first = scope.spawn(move || on.by(minting, a_of, "land", a_body));
-        let second = scope.spawn(move || on.by(minting, b_of, "land", b_body));
-        vec![first.join().unwrap(), second.join().unwrap()]
+    crate::storage::assert_hegel(3, |case| {
+        let seed = case.draw(norn_testkit::hegel::generators::integers::<u8>());
+        let host = issuer("k1", seed);
+        let daemon = daemon(&[&host]);
+        let (a, b) = (tenant("org_a/prod"), tenant("org_b/prod"));
+        let (bytes_a, bytes_b) = (rows_csv("a", 4000), rows_csv("b", 6000));
+        let store = overlapping_store(vec![
+            ("/a.csv".to_owned(), bytes_a.clone()),
+            ("/b.csv".to_owned(), bytes_b.clone()),
+        ]);
+        let planted = daemon.root.join("tmp").join("load-same");
+        std::fs::create_dir_all(daemon.root.join("tmp")).unwrap();
+        std::fs::write(&planted, b"planted").unwrap();
+        let request = |of: &TenantId, name: &str, bytes: &[u8]| {
+            let mut request = land_request(of, format!("http://{store}/{name}.csv"), bytes);
+            request.load.load = "same".into();
+            request.load.file.uri = format!("s3://uploads/{name}.csv");
+            request.landing = "same".into();
+            request
+        };
+        let loads = [
+            (
+                a.clone(),
+                serde_json::to_string(&request(&a, "a", &bytes_a)).unwrap(),
+            ),
+            (
+                b.clone(),
+                serde_json::to_string(&request(&b, "b", &bytes_b)).unwrap(),
+            ),
+        ];
+        let (on, minting) = (&daemon, &host);
+        let answers: Vec<Vec<u8>> = std::thread::scope(|scope| {
+            let ((a_of, a_body), (b_of, b_body)) = (&loads[0], &loads[1]);
+            let first = scope.spawn(move || on.by(minting, a_of, "land", a_body));
+            let second = scope.spawn(move || on.by(minting, b_of, "land", b_body));
+            vec![first.join().unwrap(), second.join().unwrap()]
+        });
+        for (answer, rows) in answers.iter().zip([4000, 6000]) {
+            assert_eq!(status(answer), "200", "{}", body(answer));
+            let landed: LandResponse = serde_json::from_str(&body(answer)).unwrap();
+            assert_eq!((landed.load.rows, landed.load.rejected), (rows, 0));
+        }
+        assert_eq!(std::fs::read(&planted).unwrap(), b"planted");
     });
-    for (answer, rows) in answers.iter().zip([4000, 6000]) {
-        assert_eq!(status(answer), "200", "{}", body(answer));
-        let landed: LandResponse = serde_json::from_str(&body(answer)).unwrap();
-        assert_eq!((landed.load.rows, landed.load.rejected), (rows, 0));
-    }
-    assert_eq!(std::fs::read(&planted).unwrap(), b"planted");
 }
 
 /// A landing of `bytes` (one text column `n`) by `of`, downloaded from `url`.
@@ -789,174 +789,177 @@ impl Seam for AfterStore {
     }
 }
 
-/// OLAP-02: one tenant, two landings. Landing B is made at the exact point
-/// where store A has returned from the engine and its answer is not yet
-/// sent, the window in which A's cleanup once removed its attempt a second
-/// time, by name. B cannot take A's attempt: the daemon names every attempt
-/// and refuses a caller-named one, and the token it mints for B is B's
-/// alone. B's files survive A's store and B stores them.
 #[test]
 fn a_store_never_removes_a_landing_made_while_it_finishes() {
-    let host = issuer("k1", 7);
-    let seam = Arc::new(AfterStore::default());
-    let shared: Arc<dyn Seam> = Arc::<AfterStore>::clone(&seam);
-    let daemon = daemon_with(&[&host], shared);
-    let of = tenant("org_a/prod");
-    let (bytes_a, bytes_b) = (rows_csv("a", 300), rows_csv("b", 500));
-    let store = object_store(
-        vec![
-            ("a.csv".to_owned(), bytes_a.clone()),
-            ("b.csv".to_owned(), bytes_b.clone()),
-        ],
-        None,
-    );
-    let land_a = land_request(&of, format!("http://{}/a.csv", store.addr), &bytes_a);
-    let answer = daemon.by(&host, &of, "land", &serde_json::to_string(&land_a).unwrap());
-    assert_eq!(status(&answer), "200", "{}", body(&answer));
-    let landed_a: LandResponse = serde_json::from_str(&body(&answer)).unwrap();
-    assert_ne!(landed_a.attempt.len(), 0, "the daemon names the attempt");
-    let land_b = land_request(&of, format!("http://{}/b.csv", store.addr), &bytes_b);
-    let reused = LandRequest {
-        attempt: landed_a.attempt.clone(),
-        ..land_b.clone()
-    };
-    let b_answers = Arc::new(Mutex::new(Vec::new()));
-    {
-        let (addr, answers, of) = (daemon.addr, Arc::clone(&b_answers), of.clone());
-        let (reused, fresh) = (
-            serde_json::to_string(&reused).unwrap(),
-            serde_json::to_string(&land_b).unwrap(),
+    crate::storage::assert_hegel(3, |case| {
+        let seed = case.draw(norn_testkit::hegel::generators::integers::<u8>());
+        let host = issuer("k1", seed);
+        let seam = Arc::new(AfterStore::default());
+        let shared: Arc<dyn Seam> = Arc::<AfterStore>::clone(&seam);
+        let daemon = daemon_with(&[&host], shared);
+        let of = tenant("org_a/prod");
+        let (bytes_a, bytes_b) = (rows_csv("a", 300), rows_csv("b", 500));
+        let store = object_store(
+            vec![
+                ("a.csv".to_owned(), bytes_a.clone()),
+                ("b.csv".to_owned(), bytes_b.clone()),
+            ],
+            None,
         );
-        *seam.0.lock().unwrap() = Some(Box::new(move || {
-            let minting = issuer("k1", 7);
-            let mut answers = answers.lock().unwrap();
-            answers.push(by_at(addr, &minting, &of, "land", &reused));
-            answers.push(by_at(addr, &minting, &of, "land", &fresh));
-        }));
-    }
-    let stored_a = daemon.by(
-        &host,
-        &of,
-        "store",
-        &serde_json::to_string(&store_request(store.addr, &land_a, &landed_a)).unwrap(),
-    );
-    assert_eq!(status(&stored_a), "200", "{}", body(&stored_a));
-    let b_answers = b_answers.lock().unwrap().clone();
-    let [reused_answer, fresh_answer] = <[Vec<u8>; 2]>::try_from(b_answers).unwrap();
-    assert_eq!(
-        status(&reused_answer),
-        "400",
-        "a caller never names an attempt: {}",
-        body(&reused_answer)
-    );
-    assert_eq!(status(&fresh_answer), "200", "{}", body(&fresh_answer));
-    let landed_b: LandResponse = serde_json::from_str(&body(&fresh_answer)).unwrap();
-    assert_ne!(landed_b.attempt, landed_a.attempt);
-    assert_eq!(
-        daemon.attempts(&of),
-        vec![landed_b.attempt.clone()],
-        "B's attempt survives A's store"
-    );
-    let stored_b = daemon.by(
-        &host,
-        &of,
-        "store",
-        &serde_json::to_string(&store_request(store.addr, &land_b, &landed_b)).unwrap(),
-    );
-    assert_eq!(status(&stored_b), "200", "{}", body(&stored_b));
-    let puts = store.puts.lock().unwrap();
-    assert!(puts.contains_key(&format!("/put/{}", landed_b.data.as_ref().unwrap().sha256)));
-    assert_eq!(daemon.attempts(&of).len(), 0);
-}
-
-/// OLAP-02: a store of an attempt whose download is still running, first
-/// or replayed, is refused and touches nothing: the download finishes, the
-/// landing answers its rows, and its own store then succeeds.
-#[test]
-fn a_store_during_a_download_leaves_the_download_intact() {
-    let host = issuer("k1", 7);
-    let daemon = daemon(&[&host]);
-    let of = tenant("org_a/prod");
-    let bytes = rows_csv("s", 4000);
-    let (started_tx, started) = channel();
-    let (release, release_rx) = channel();
-    let store = object_store(
-        vec![("slow.csv".to_owned(), bytes.clone())],
-        Some(("slow.csv".to_owned(), started_tx, release_rx)),
-    );
-    let land = land_request(&of, format!("http://{}/slow.csv", store.addr), &bytes);
-    let land_body = serde_json::to_string(&land).unwrap();
-    let addr = daemon.addr;
-    let (landing_of, landing_body) = (of.clone(), land_body);
-    let landing = std::thread::spawn(move || {
-        by_at(addr, &issuer("k1", 7), &landing_of, "land", &landing_body)
-    });
-    started.recv().unwrap();
-    let [token] = <[String; 1]>::try_from(daemon.attempts(&of)).unwrap();
-    let file = |sha: &str| norn_cell::analytics::LandedFile {
-        sha256: sha.repeat(32),
-        rows: 1,
-        bytes: 1,
-    };
-    let early = LandResponse {
-        landing: land.landing.clone(),
-        attempt: token.clone(),
-        load: norn_cell::analytics::LoadResponse {
-            load: land.load.load.clone(),
-            rows: 1,
-            rejected: 0,
-            reasons: std::collections::BTreeMap::new(),
-            bytes: 1,
-            millis: 0,
-        },
-        data: Some(file("ab")),
-        held: Some(file("cd")),
-        valid_time: Vec::new(),
-        findings: std::collections::BTreeMap::new(),
-        held_by_rules: 0,
-        residue_total: 0,
-        residue: Vec::new(),
-        stored: None,
-    };
-    let early = serde_json::to_string(&store_request(store.addr, &land, &early)).unwrap();
-    for _replay in 0..2 {
-        let refused = daemon.by(&host, &of, "store", &early);
-        assert_eq!(status(&refused), "422", "{}", body(&refused));
-        assert!(
-            body(&refused).contains("bulk.attempt_busy"),
-            "{}",
-            body(&refused)
+        let land_a = land_request(&of, format!("http://{}/a.csv", store.addr), &bytes_a);
+        let answer = daemon.by(&host, &of, "land", &serde_json::to_string(&land_a).unwrap());
+        assert_eq!(status(&answer), "200", "{}", body(&answer));
+        let landed_a: LandResponse = serde_json::from_str(&body(&answer)).unwrap();
+        assert_ne!(landed_a.attempt.len(), 0, "the daemon names the attempt");
+        let land_b = land_request(&of, format!("http://{}/b.csv", store.addr), &bytes_b);
+        let reused = LandRequest {
+            attempt: landed_a.attempt.clone(),
+            ..land_b.clone()
+        };
+        let b_answers = Arc::new(Mutex::new(Vec::new()));
+        {
+            let (addr, answers, of) = (daemon.addr, Arc::clone(&b_answers), of.clone());
+            let (reused, fresh) = (
+                serde_json::to_string(&reused).unwrap(),
+                serde_json::to_string(&land_b).unwrap(),
+            );
+            *seam.0.lock().unwrap() = Some(Box::new(move || {
+                let minting = issuer("k1", seed);
+                let mut answers = answers.lock().unwrap();
+                answers.push(by_at(addr, &minting, &of, "land", &reused));
+                answers.push(by_at(addr, &minting, &of, "land", &fresh));
+            }));
+        }
+        let stored_a = daemon.by(
+            &host,
+            &of,
+            "store",
+            &serde_json::to_string(&store_request(store.addr, &land_a, &landed_a)).unwrap(),
         );
+        assert_eq!(status(&stored_a), "200", "{}", body(&stored_a));
+        let b_answers = b_answers.lock().unwrap().clone();
+        let [reused_answer, fresh_answer] = <[Vec<u8>; 2]>::try_from(b_answers).unwrap();
+        assert_eq!(
+            status(&reused_answer),
+            "400",
+            "a caller never names an attempt: {}",
+            body(&reused_answer)
+        );
+        assert_eq!(status(&fresh_answer), "200", "{}", body(&fresh_answer));
+        let landed_b: LandResponse = serde_json::from_str(&body(&fresh_answer)).unwrap();
+        assert_ne!(landed_b.attempt, landed_a.attempt);
         assert_eq!(
             daemon.attempts(&of),
-            vec![token.clone()],
-            "the download is intact"
+            vec![landed_b.attempt.clone()],
+            "B's attempt survives A's store"
         );
-    }
-    release.send(()).unwrap();
-    let answer = landing.join().unwrap();
-    assert_eq!(status(&answer), "200", "{}", body(&answer));
-    let landed: LandResponse = serde_json::from_str(&body(&answer)).unwrap();
-    assert_eq!(
-        (landed.attempt.as_str(), landed.load.rows),
-        (token.as_str(), 4000)
-    );
-    let stored = daemon.by(
-        &host,
-        &of,
-        "store",
-        &serde_json::to_string(&store_request(store.addr, &land, &landed)).unwrap(),
-    );
-    assert_eq!(status(&stored), "200", "{}", body(&stored));
-    let replayed = daemon.by(
-        &host,
-        &of,
-        "store",
-        &serde_json::to_string(&store_request(store.addr, &land, &landed)).unwrap(),
-    );
-    assert_eq!(
-        (status(&replayed), body(&replayed)),
-        (status(&stored), body(&stored))
-    );
-    assert_eq!(daemon.attempts(&of).len(), 0);
+        let stored_b = daemon.by(
+            &host,
+            &of,
+            "store",
+            &serde_json::to_string(&store_request(store.addr, &land_b, &landed_b)).unwrap(),
+        );
+        assert_eq!(status(&stored_b), "200", "{}", body(&stored_b));
+        let puts = store.puts.lock().unwrap();
+        assert!(puts.contains_key(&format!("/put/{}", landed_b.data.as_ref().unwrap().sha256)));
+        assert_eq!(daemon.attempts(&of).len(), 0);
+    });
+}
+
+#[test]
+fn a_store_during_a_download_leaves_the_download_intact() {
+    crate::storage::assert_hegel(3, |case| {
+        let seed = case.draw(norn_testkit::hegel::generators::integers::<u8>());
+        let host = issuer("k1", seed);
+        let daemon = daemon(&[&host]);
+        let of = tenant("org_a/prod");
+        let bytes = rows_csv("s", 4000);
+        let (started_tx, started) = channel();
+        let (release, release_rx) = channel();
+        let store = object_store(
+            vec![("slow.csv".to_owned(), bytes.clone())],
+            Some(("slow.csv".to_owned(), started_tx, release_rx)),
+        );
+        let land = land_request(&of, format!("http://{}/slow.csv", store.addr), &bytes);
+        let land_body = serde_json::to_string(&land).unwrap();
+        let addr = daemon.addr;
+        let (landing_of, landing_body) = (of.clone(), land_body);
+        let landing = std::thread::spawn(move || {
+            by_at(
+                addr,
+                &issuer("k1", seed),
+                &landing_of,
+                "land",
+                &landing_body,
+            )
+        });
+        started.recv().unwrap();
+        let [token] = <[String; 1]>::try_from(daemon.attempts(&of)).unwrap();
+        let file = |sha: &str| norn_cell::analytics::LandedFile {
+            sha256: sha.repeat(32),
+            rows: 1,
+            bytes: 1,
+        };
+        let early = LandResponse {
+            landing: land.landing.clone(),
+            attempt: token.clone(),
+            load: norn_cell::analytics::LoadResponse {
+                load: land.load.load.clone(),
+                rows: 1,
+                rejected: 0,
+                reasons: std::collections::BTreeMap::new(),
+                bytes: 1,
+                millis: 0,
+            },
+            data: Some(file("ab")),
+            held: Some(file("cd")),
+            valid_time: Vec::new(),
+            findings: std::collections::BTreeMap::new(),
+            held_by_rules: 0,
+            residue_total: 0,
+            residue: Vec::new(),
+            stored: None,
+        };
+        let early = serde_json::to_string(&store_request(store.addr, &land, &early)).unwrap();
+        for _replay in 0..2 {
+            let refused = daemon.by(&host, &of, "store", &early);
+            assert_eq!(status(&refused), "422", "{}", body(&refused));
+            assert!(
+                body(&refused).contains("bulk.attempt_busy"),
+                "{}",
+                body(&refused)
+            );
+            assert_eq!(
+                daemon.attempts(&of),
+                vec![token.clone()],
+                "the download is intact"
+            );
+        }
+        release.send(()).unwrap();
+        let answer = landing.join().unwrap();
+        assert_eq!(status(&answer), "200", "{}", body(&answer));
+        let landed: LandResponse = serde_json::from_str(&body(&answer)).unwrap();
+        assert_eq!(
+            (landed.attempt.as_str(), landed.load.rows),
+            (token.as_str(), 4000)
+        );
+        let stored = daemon.by(
+            &host,
+            &of,
+            "store",
+            &serde_json::to_string(&store_request(store.addr, &land, &landed)).unwrap(),
+        );
+        assert_eq!(status(&stored), "200", "{}", body(&stored));
+        let replayed = daemon.by(
+            &host,
+            &of,
+            "store",
+            &serde_json::to_string(&store_request(store.addr, &land, &landed)).unwrap(),
+        );
+        assert_eq!(
+            (status(&replayed), body(&replayed)),
+            (status(&stored), body(&stored))
+        );
+        assert_eq!(daemon.attempts(&of).len(), 0);
+    });
 }

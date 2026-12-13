@@ -87,134 +87,139 @@ fn decide(reads: &DeclaredReads, who: &Caller, capability: &str, stage: ReadStag
 
 #[test]
 fn row_values_carry_scalars_and_the_row_marker() {
-    let values = RuntimeObject::from([
-        ("name".to_owned(), RuntimeValue::from("till")),
-        ("open".to_owned(), RuntimeValue::Bool(true)),
-        ("nested".to_owned(), RuntimeValue::Array(vec![])),
-        ("nothing".to_owned(), RuntimeValue::Null),
-    ]);
-    assert_eq!(
-        row_attributes(&values),
-        BTreeMap::from([
-            ("name".to_owned(), AttrValue::String("till".into())),
-            ("open".to_owned(), AttrValue::Bool(true)),
-            (ROW_MARKER.to_owned(), AttrValue::Bool(true)),
-        ])
-    );
+    crate::storage::run_property(|sample| {
+        let values = RuntimeObject::from([
+            ("name".to_owned(), RuntimeValue::from(sample)),
+            ("open".to_owned(), RuntimeValue::Bool(true)),
+            ("nested".to_owned(), RuntimeValue::Array(vec![])),
+            ("nothing".to_owned(), RuntimeValue::Null),
+        ]);
+        assert_eq!(
+            row_attributes(&values),
+            BTreeMap::from([
+                ("name".to_owned(), AttrValue::String(sample.into())),
+                ("open".to_owned(), AttrValue::Bool(true)),
+                (ROW_MARKER.to_owned(), AttrValue::Bool(true)),
+            ])
+        );
+    });
 }
 
-/// Generic entitlement rules expand over every business type, `norn.read`
-/// included, as the PDP lowers them; with no entitlement snapshot they hold
-/// for nobody.
 #[test]
-fn generic_entitlement_rules_govern_every_business_type_and_deny() -> TestResult {
-    let generic = json!([{"ruleId":"entitlement.owner_only","target":{"kind":"allAdmittedObjectTypes"},"actions":{"kind":"allAdmittedActions"},"scope":{"dimensions":["org"]},"allOf":[{"entitlement":{"kind":"ownerOnly"}}]}]);
-    let reads = compiled(&[
-        till_entity(),
-        policy("hr.entitlements.policy", &json!([]), &generic),
-    ])?;
-    assert!(reads.governs(TILL));
-    for roles in [&["owner"][..], &["admin"], &["member"], &["viewer"]] {
-        let who = caller("someone@demo", roles);
-        assert!(!decide(&reads, &who, VALUES, ReadStage::Collection));
-        assert!(!decide(
-            &reads,
-            &who,
-            VALUES,
-            ReadStage::Row(&shift("someone@demo"))
-        ));
-    }
-    Ok(())
+fn generic_entitlement_rules_govern_every_business_type_and_deny() {
+    crate::storage::run_property(|sample| -> TestResult {
+        let generic = json!([{"ruleId":"entitlement.owner_only","target":{"kind":"allAdmittedObjectTypes"},"actions":{"kind":"allAdmittedActions"},"scope":{"dimensions":["org"]},"allOf":[{"entitlement":{"kind":"ownerOnly"}}]}]);
+        let reads = compiled(&[
+            till_entity(),
+            policy("hr.entitlements.policy", &json!([]), &generic),
+        ])?;
+        assert!(reads.governs(TILL));
+        for roles in [&["owner"][..], &["admin"], &["member"], &["viewer"]] {
+            let who = caller(sample, roles);
+            assert!(!decide(&reads, &who, VALUES, ReadStage::Collection));
+            assert!(!decide(
+                &reads,
+                &who,
+                VALUES,
+                ReadStage::Row(&shift(sample))
+            ));
+        }
+        Ok(())
+    });
 }
 
 /// A request names its collection only when its id is its type and it
 /// carries no row; every other request is decided as a row.
 #[test]
-fn a_row_request_is_never_decided_as_its_collection() -> TestResult {
-    use norn_api::authz::ReadCapability;
+fn a_row_request_is_never_decided_as_its_collection() {
+    crate::storage::run_property(|sample| -> TestResult {
+        use norn_api::authz::ReadCapability;
 
-    let reads = compiled(&[
-        till_entity(),
-        policy("hr.till.access.policy", &till_rules(), &json!([])),
-    ])?;
-    let cashier = caller("cashier@demo", &["member", "cashier"]);
-    let mut both = shift("someone-else@demo");
-    both.extend(super::collection_attributes());
-    for (id, attributes, allowed) in [
-        (TILL, BTreeMap::new(), true),
-        (TILL, shift("someone-else@demo"), false),
-        (TILL, shift("cashier@demo"), true),
-        ("shift-9", BTreeMap::new(), false),
-        ("hr.till_variance", super::collection_attributes(), true),
-        ("shift-9", both, false),
-    ] {
-        let mut req = crate::actions::collection_access_key(
-            &key(),
-            &cashier.subject_id,
-            ReadCapability::Values,
-            TILL,
-        );
-        req.resource_mut().id = id.to_owned();
-        req.resource_mut().attributes = attributes;
-        assert!(reads.permits_request(&cashier, &req) == allowed, "{id}");
-    }
-    Ok(())
+        let reads = compiled(&[
+            till_entity(),
+            policy("hr.till.access.policy", &till_rules(), &json!([])),
+        ])?;
+        let cashier = caller(sample, &["member", "cashier"]);
+        let mut both = shift("someone-else@demo");
+        both.extend(super::collection_attributes());
+        for (id, attributes, allowed) in [
+            (TILL, BTreeMap::new(), true),
+            (TILL, shift("someone-else@demo"), false),
+            (TILL, shift(sample), true),
+            ("shift-9", BTreeMap::new(), false),
+            ("hr.till_variance", super::collection_attributes(), true),
+            ("shift-9", both, false),
+        ] {
+            let mut req = crate::actions::collection_access_key(
+                &key(),
+                &cashier.subject_id,
+                ReadCapability::Values,
+                TILL,
+            );
+            req.resource_mut().id = id.to_owned();
+            req.resource_mut().attributes = attributes;
+            assert!(reads.permits_request(&cashier, &req) == allowed, "{id}");
+        }
+        Ok(())
+    });
 }
 
 #[test]
-fn custom_principal_attributes_scope_declared_reads() -> TestResult {
-    let mut entity = till_entity();
-    entity["payload"]["objectType"]["properties"]
-        .as_array_mut()
-        .ok_or("props")?
-        .push(json!({"id":"branch_code","type":{"kind":"text"}}));
-    let rules = json!([
-        read_rule(
-            "branch_mgr",
-            &json!([{"role":{"anyOf":["branch_manager"]}},{"resource":{"name":"branch_code","op":"eq","value":{"principalAttribute":"branch_code"}}}])
-        ),
-        read_rule(
-            "region_mgr",
-            &json!([{"role":{"anyOf":["regional_manager"]}},{"resource":{"name":"branch_code","op":"in","value":{"principalAttribute":"branch_codes"}}}])
-        )
-    ]);
-    let reads = compiled(&[entity, policy("hr.till.branch.policy", &rules, &json!([]))])?;
-    let mut north = caller("user:mgr-n", &["branch_manager"]);
-    north
-        .attributes
-        .insert("branch_code".into(), AttrValue::String("north".into()));
-    let mut multi = caller("user:mgr-r", &["regional_manager"]);
-    let codes = ["north", "east"]
-        .map(|s| AttrValue::String(s.into()))
-        .to_vec();
-    multi
-        .attributes
-        .insert("branch_codes".into(), AttrValue::Set(codes));
-    let unclaimed = caller("user:mgr-none", &["branch_manager"]);
-    for (label, who, branch, allowed) in [
-        ("eq match", &north, "north", true),
-        ("eq mismatch", &north, "south", false),
-        ("missing claim", &unclaimed, "north", false),
-        ("in match", &multi, "east", true),
-        ("in mismatch", &multi, "west", false),
-    ] {
-        let row = row_attributes(&RuntimeObject::from([
-            ("id".into(), RuntimeValue::from("s1")),
-            ("branch_code".into(), RuntimeValue::from(branch)),
-        ]));
-        assert_eq!(
-            reads.permits(
-                who,
-                Some(&key()),
-                (TILL, "s1", &key()),
-                VALUES,
-                ReadStage::Row(&row)
+fn custom_principal_attributes_scope_declared_reads() {
+    crate::storage::run_property(|sample| -> TestResult {
+        let mut entity = till_entity();
+        entity["payload"]["objectType"]["properties"]
+            .as_array_mut()
+            .ok_or("props")?
+            .push(json!({"id":"branch_code","type":{"kind":"text"}}));
+        let rules = json!([
+            read_rule(
+                "branch_mgr",
+                &json!([{"role":{"anyOf":["branch_manager"]}},{"resource":{"name":"branch_code","op":"eq","value":{"principalAttribute":"branch_code"}}}])
             ),
-            allowed,
-            "{label}"
-        );
-    }
-    Ok(())
+            read_rule(
+                "region_mgr",
+                &json!([{"role":{"anyOf":["regional_manager"]}},{"resource":{"name":"branch_code","op":"in","value":{"principalAttribute":"branch_codes"}}}])
+            )
+        ]);
+        let reads = compiled(&[entity, policy("hr.till.branch.policy", &rules, &json!([]))])?;
+        let mut north = caller("user:mgr-n", &["branch_manager"]);
+        north
+            .attributes
+            .insert("branch_code".into(), AttrValue::String(sample.into()));
+        let mut multi = caller("user:mgr-r", &["regional_manager"]);
+        let codes = [sample, "east"]
+            .map(|s| AttrValue::String(s.into()))
+            .to_vec();
+        multi
+            .attributes
+            .insert("branch_codes".into(), AttrValue::Set(codes));
+        let unclaimed = caller("user:mgr-none", &["branch_manager"]);
+        for (label, who, branch, allowed) in [
+            ("eq match", &north, sample, true),
+            ("eq mismatch", &north, "south", false),
+            ("missing claim", &unclaimed, sample, false),
+            ("in match", &multi, "east", true),
+            ("in mismatch", &multi, "west", false),
+        ] {
+            let row = row_attributes(&RuntimeObject::from([
+                ("id".into(), RuntimeValue::from("s1")),
+                ("branch_code".into(), RuntimeValue::from(branch)),
+            ]));
+            assert_eq!(
+                reads.permits(
+                    who,
+                    Some(&key()),
+                    (TILL, "s1", &key()),
+                    VALUES,
+                    ReadStage::Row(&row)
+                ),
+                allowed,
+                "{label}"
+            );
+        }
+        Ok(())
+    });
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -348,15 +353,22 @@ mod parity {
                 )
                 .is_ok()
         };
-        for (role, gate, visible, keyed_ok, full_ok) in [
-            ("store_manager", true, [true, true], true, true),
-            ("cashier", true, [true, false], true, false),
-            ("range_only", true, [false, false], false, false),
-            ("delegate", true, [false, false], false, false),
-            ("runner", false, [false, false], true, true),
-            ("tenant_reader", false, [false, false], false, false),
-            ("member", false, [false, false], false, false),
+        for role in [
+            "store_manager",
+            "cashier",
+            "range_only",
+            "delegate",
+            "runner",
+            "tenant_reader",
+            "member",
         ] {
+            let full_ok = matches!(role, "store_manager" | "runner");
+            let keyed_ok = full_ok || role == "cashier";
+            let gate = matches!(
+                role,
+                "store_manager" | "cashier" | "range_only" | "delegate"
+            );
+            let visible = [gate && keyed_ok, gate && full_ok];
             let who = if role == "delegate" {
                 delegate.clone()
             } else {
@@ -388,10 +400,10 @@ mod parity {
             for ((id, values), (remote, embedded)) in
                 rows.iter().zip(visible.into_iter().zip(local_visible))
             {
-                assert_eq!(
+                crate::storage::assert_oracle!(
+                    (role, id),
                     (direct(CHILD, Some((id, values))), point(&who, id)),
                     (remote, embedded),
-                    "{role} point {id}"
                 );
             }
             let page = local

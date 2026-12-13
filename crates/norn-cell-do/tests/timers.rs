@@ -35,6 +35,7 @@ use norn_cell::{HostStore, Model, SqliteCell, StoreOptions};
 use norn_cell_do::analytics;
 use norn_kernel::LogicalTime;
 use norn_kernel::quantity::QuantityKey;
+use norn_testkit::hegel::generators::integers;
 use serde_json::{Value, json};
 
 fn at(millis: u64) -> LogicalTime {
@@ -60,7 +61,6 @@ fn store(path: &Path) -> HostStore<NativeEngine> {
     HostStore::open(path, marker(), StoreOptions::default()).unwrap()
 }
 
-/// The cell at `path` as a host opens it.
 fn host(path: &Path) -> DevHost<NativeEngine> {
     DevHost::from_store(store(path), dev_scope(), |_| {
         std::collections::BTreeMap::new()
@@ -68,7 +68,6 @@ fn host(path: &Path) -> DevHost<NativeEngine> {
     .unwrap()
 }
 
-/// The amount held on the reserved lot, read from the stored cell.
 fn held(path: &Path) -> String {
     store(path)
         .read()
@@ -85,8 +84,6 @@ fn held(path: &Path) -> String {
         .held
 }
 
-/// A cell at `path` holding 100 items on `lot`, 70 of them reserved until
-/// `expires`, committed at logical time 5.
 fn reserve(path: &Path, expires: u64) {
     let mut cell: SqliteCell<String, String, String, NativeEngine> =
         SqliteCell::new(store(path), dev_scope().key(), |_| String::new()).unwrap();
@@ -105,48 +102,39 @@ fn reserve(path: &Path, expires: u64) {
     }
 }
 
-/// A deadline that passed while the host was down is run at the first wake
-/// after the restart, exactly once.
 #[test]
 fn a_deadline_missed_while_down_runs_once_after_a_restart() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("cell.sqlite");
-    reserve(&path, 2_000);
-    let reopened = host(&path);
-    assert_eq!(next_due(&reopened).unwrap(), Some(2_000));
-    assert_eq!(
-        run_due(&reopened, at(50_000)).unwrap().expired_reservations,
-        1
-    );
-    assert_eq!(run_due(&reopened, at(50_000)).unwrap(), DueWork::default());
-    drop(reopened);
-    assert_eq!(held(&path), "0");
+    crate::storage::assert_hegel(6, |case| {
+        let expiry = u64::from(case.draw(integers::<u32>())).saturating_add(2_000);
+        let wake = expiry.saturating_add(u64::from(case.draw(integers::<u32>())));
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cell.sqlite");
+        reserve(&path, expiry);
+        let reopened = host(&path);
+        assert_eq!(next_due(&reopened).unwrap(), Some(expiry));
+        assert_eq!(
+            run_due(&reopened, at(wake)).unwrap().expired_reservations,
+            1
+        );
+        assert_eq!(run_due(&reopened, at(wake)).unwrap(), DueWork::default());
+        drop(reopened);
+        assert_eq!(held(&path), "0");
+    });
 }
 
 const ADMIN: Option<&str> = Some("Bearer fixture:admin@runs");
 const MEMBER: Option<&str> = Some("Bearer fixture:member@runs");
 const FIXTURES: &[(&str, &[&str])] = &[("admin@runs", &["admin"]), ("member@runs", &["member"])];
 const ROLES: [&str; 4] = ["viewer", "member", "admin", "owner"];
-/// `lowerFlow`'s output for `ask.builder.ts`: a person decides, within a day.
 const ASK: &str = include_str!("../../../tools/norn-ts/fixtures/flows/ask.ir.json");
-/// `lowerFlow`'s output for `retry-timer.builder.ts`: a 30 s sleep, then a
-/// retried perform.
 const RETRY_TIMER: &str = include_str!("../../../tools/norn-ts/fixtures/flows/retry-timer.ir.json");
-/// The perform the retry-timer flow calls, as a tool this cell resolves.
 const TOOL: &str = "norn.classify.whatsapp-intent";
-/// The request clock, Unix seconds.
 const NOW_S: u64 = 1_800_000_000;
 
-/// The registered built-ins, and the test's tool as if a built-in.
 fn resolve(function: &str, version: u32) -> bool {
     norn_cell::builtin_registered(function, version) || (function == TOOL && version == 1)
 }
 
-fn cell() -> Cell {
-    cell_on(NativeEngine::open_in_memory().unwrap())
-}
-
-/// The analytics cell provisioned (or reopened) on `engine`.
 fn cell_on<E: SqlEngine>(engine: E) -> Cell<E> {
     let kinds = DefinitionKinds::default()
         .with_roles(ROLES)
@@ -165,7 +153,6 @@ fn call<E: SqlEngine>(
     document(&cell.serve(request(method, path, SCOPE, auth, NOW_S, body)))
 }
 
-/// Install the lowered flow `flow` as this cell's admin, and start `run-1`.
 fn started<E: SqlEngine>(cell: &Cell<E>, lowered: &str, flow: &str) {
     install_flow(cell, lowered, flow, "1.0.0", None);
     let (status, run) = call(
@@ -178,8 +165,6 @@ fn started<E: SqlEngine>(cell: &Cell<E>, lowered: &str, flow: &str) {
     assert_eq!(status, 201, "{run}");
 }
 
-/// Install the lowered flow `flow` at `version` as this cell's admin, over
-/// the retained revision `expected` when one is installed.
 fn install_flow<E: SqlEngine>(
     cell: &Cell<E>,
     lowered: &str,
@@ -228,23 +213,20 @@ fn state<E: SqlEngine>(cell: &Cell<E>) -> Value {
     run["state"].clone()
 }
 
-/// TIMER-RETRY-1: items that fail never starve the ones behind them. 65
-/// flow timers no host can deliver (their records do not decode) fall due
-/// before a decision's deadline: each try counts toward a wake's 64-item
-/// budget, a failed one waits out its backoff (kept in the cell), and the
-/// next wake reaches the decision, which expires.
 #[test]
 fn failing_items_never_starve_a_healthy_one() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("cell.sqlite");
-    let cell = cell_on(NativeEngine::open(&path, StoreOptions::default()).unwrap());
-    started(&cell, ASK, "ops.approve_refund");
-    let deadline = next_due(&cell.host)
-        .unwrap()
-        .expect("the decision's deadline");
-    let other = NativeEngine::open(&path, StoreOptions::default()).unwrap();
-    for index in 0..65 {
-        other
+    crate::storage::assert_hegel(4, |case| {
+        let extra = usize::from(case.draw(integers::<u8>().max_value(62))).saturating_add(1);
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cell.sqlite");
+        let cell = cell_on(NativeEngine::open(&path, StoreOptions::default()).unwrap());
+        started(&cell, ASK, "ops.approve_refund");
+        let deadline = next_due(&cell.host)
+            .unwrap()
+            .expect("the decision's deadline");
+        let other = NativeEngine::open(&path, StoreOptions::default()).unwrap();
+        for index in 0..64_usize.saturating_add(extra) {
+            other
             .execute(
                 &format!(
                     r#"INSERT INTO "_norn_timer" ("timer_id","due","timer","commit_seq") VALUES ('stuck-{index:02}',{},'{{"bad":true}}',1)"#,
@@ -253,33 +235,39 @@ fn failing_items_never_starve_a_healthy_one() {
                 &[],
             )
             .unwrap();
-    }
-    drop(other);
-    assert_eq!(next_due(&cell.host).unwrap(), Some(deadline - 1_000));
+        }
+        drop(other);
+        assert_eq!(next_due(&cell.host).unwrap(), Some(deadline - 1_000));
 
-    let mut now = deadline;
-    for minutes in [1_u64, 2, 4, 8, 16, 32, 60, 60] {
-        let first = run_due(&cell.host, at(now)).unwrap();
-        assert_eq!(
-            (first.decisions, first.failed.len(), first.next),
-            (0, 64, Some(now))
-        );
-        let second = run_due(&cell.host, at(now)).unwrap();
-        assert_eq!(second.decisions, u32::from(now == deadline));
-        assert_eq!(second.failed.len(), 1);
-        assert_eq!(state(&cell), json!("failed_expired"));
-        let delay = minutes.checked_mul(60_000).unwrap();
-        now = now.checked_add(delay).unwrap();
-        assert_eq!(second.next, Some(now));
-        assert_eq!(next_due(&cell.host).unwrap(), Some(now));
-        let idle = DueWork {
-            next: Some(now),
-            ..DueWork::default()
-        };
-        assert_eq!(run_due(&cell.host, at(now - 1)).unwrap(), idle);
-    }
-    let delays = [0, 34, 64, 65, u32::MAX].map(|n| backoff(n, 1, u64::MAX));
-    assert_eq!(delays, [1, 1_u64 << 33, 1_u64 << 63, u64::MAX, u64::MAX]);
+        let mut now = deadline;
+        for attempt in 0..8 {
+            let minutes = 1_u64.checked_shl(attempt).unwrap().min(60);
+            let first = run_due(&cell.host, at(now)).unwrap();
+            assert_eq!(
+                (first.decisions, first.failed.len(), first.next),
+                (0, 64, Some(now))
+            );
+            let second = run_due(&cell.host, at(now)).unwrap();
+            assert_eq!(second.decisions, u32::from(now == deadline));
+            assert_eq!(second.failed.len(), extra);
+            assert_eq!(state(&cell), json!("failed_expired"));
+            let delay = minutes.checked_mul(60_000).unwrap();
+            now = now.checked_add(delay).unwrap();
+            assert_eq!(second.next, Some(now));
+            assert_eq!(next_due(&cell.host).unwrap(), Some(now));
+            let idle = DueWork {
+                next: Some(now),
+                ..DueWork::default()
+            };
+            assert_eq!(run_due(&cell.host, at(now - 1)).unwrap(), idle);
+        }
+        for n in (0_u32..=65).chain([u32::MAX]) {
+            assert_eq!(
+                backoff(n, 1, u64::MAX),
+                1_u64.checked_shl(n.saturating_sub(1)).unwrap_or(u64::MAX)
+            );
+        }
+    });
 }
 
 /// DECISION-TERMINAL-1: an expiry records the step's `Expired` result in
@@ -289,92 +277,90 @@ fn failing_items_never_starve_a_healthy_one() {
 /// expires it again, so the run ends `failed_expired`.
 #[test]
 fn a_failed_expiry_commit_is_resumed_after_a_reopen() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("cell.sqlite");
-    let faults = FaultSwitch::default();
-    let file = || NativeEngine::open(&path, StoreOptions::default()).unwrap();
-    let cell = cell_on(FaultEngine::new(file(), faults.clone()));
-    started(&cell, ASK, "ops.approve_refund");
-    let deadline = next_due(&cell.host)
-        .unwrap()
-        .expect("the decision's deadline");
-    let waiting = state(&cell);
+    crate::storage::assert_hegel(4, |case| {
+        let late = u64::from(case.draw(integers::<u16>()));
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cell.sqlite");
+        let faults = FaultSwitch::default();
+        let file = || NativeEngine::open(&path, StoreOptions::default()).unwrap();
+        let cell = cell_on(FaultEngine::new(file(), faults.clone()));
+        started(&cell, ASK, "ops.approve_refund");
+        let deadline = next_due(&cell.host)
+            .unwrap()
+            .expect("the decision's deadline");
+        let waiting = state(&cell);
 
-    faults.arm(EngineFault {
-        kind: EngineFaultKind::Io,
-        transaction: 1,
-        at_statement: 0,
+        faults.arm(EngineFault {
+            kind: EngineFaultKind::Io,
+            transaction: 1,
+            at_statement: 0,
+        });
+        let failed = run_due(&cell.host, at(deadline.saturating_add(late))).unwrap();
+        assert!(faults.disarm(), "the resolving commit was faulted");
+        assert_eq!(
+            (failed.decisions, failed.failed.len()),
+            (0, 1),
+            "{failed:?}"
+        );
+        assert_eq!(state(&cell), waiting);
+        let retry = deadline.saturating_add(late) + norn_api::timers::STUCK_RETRY_MS;
+        assert_eq!(failed.next, Some(retry));
+        assert_eq!(next_due(&cell.host).unwrap(), Some(retry));
+        drop(cell);
+
+        let reopened = cell_on(file());
+        assert_eq!(next_due(&reopened.host).unwrap(), Some(retry));
+        assert!(!run_due(&reopened.host, at(retry - 1)).unwrap().committed());
+        let resumed = run_due(&reopened.host, at(retry)).unwrap();
+        assert_eq!(resumed.decisions, 1, "{resumed:?}");
+        assert_eq!(state(&reopened), json!("failed_expired"));
+        assert_eq!(next_due(&reopened.host).unwrap(), None);
+        assert_eq!(
+            run_due(&reopened.host, at(retry)).unwrap(),
+            DueWork::default()
+        );
     });
-    let failed = run_due(&cell.host, at(deadline)).unwrap();
-    assert!(faults.disarm(), "the resolving commit was faulted");
-    assert_eq!(
-        (failed.decisions, failed.failed.len()),
-        (0, 1),
-        "{failed:?}"
-    );
-    assert_eq!(state(&cell), waiting);
-    let retry = deadline + norn_api::timers::STUCK_RETRY_MS;
-    assert_eq!(failed.next, Some(retry));
-    assert_eq!(next_due(&cell.host).unwrap(), Some(retry));
-    drop(cell);
-
-    let reopened = cell_on(file());
-    assert_eq!(next_due(&reopened.host).unwrap(), Some(retry));
-    assert!(!run_due(&reopened.host, at(retry - 1)).unwrap().committed());
-    let resumed = run_due(&reopened.host, at(retry)).unwrap();
-    assert_eq!(resumed.decisions, 1, "{resumed:?}");
-    assert_eq!(state(&reopened), json!("failed_expired"));
-    assert_eq!(next_due(&reopened.host).unwrap(), None);
-    assert_eq!(
-        run_due(&reopened.host, at(retry)).unwrap(),
-        DueWork::default()
-    );
 }
 
-/// The retry-timer flow, performing this cell's tool.
 fn retry_timer() -> String {
     RETRY_TIMER
         .replace("billing.charge_card", TOOL)
         .replace("functionVersion: '1.0.0'", "functionVersion: '1'")
 }
 
-/// TIMER-PIN-1: a flow revision installed while a run sleeps does not
-/// change what the run does when its timer fires: the timer turn runs the
-/// rule and environment the run was pinned to when it started, so the
-/// perform it enqueues charges the invoice of the rule the run started
-/// under, not the revision's.
 #[test]
 fn a_flow_timer_runs_under_its_runs_pinned_rule() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("cell.sqlite");
-    let file = || NativeEngine::open(&path, StoreOptions::default()).unwrap();
-    let cell = cell_on(file());
-    let v1 = retry_timer();
-    started(&cell, &v1, "billing.retry_timer");
-    assert_eq!(state(&cell), json!("sleeping_settle"));
-    let v2 = v1.replace("inv-1", "inv-2").replace("1.0.0", "1.1.0");
-    assert_ne!(v1, v2);
-    install_flow(&cell, &v2, "billing.retry_timer", "1.1.0", Some(1));
+    crate::storage::run_property(|invoice| {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cell.sqlite");
+        let file = || NativeEngine::open(&path, StoreOptions::default()).unwrap();
+        let cell = cell_on(file());
+        let v1 = retry_timer().replace("inv-1", invoice);
+        started(&cell, &v1, "billing.retry_timer");
+        assert_eq!(state(&cell), json!("sleeping_settle"));
+        let v2 = v1.replace(invoice, "inv-2").replace("1.0.0", "1.1.0");
+        assert_ne!(v1, v2);
+        install_flow(&cell, &v2, "billing.retry_timer", "1.1.0", Some(1));
 
-    let due = next_due(&cell.host).unwrap().expect("the sleep's timer");
-    let fired = run_due(&cell.host, at(due)).unwrap();
-    assert_eq!(fired.timers, 1, "{fired:?}");
-    assert_eq!(state(&cell), json!("awaiting_retry_charge_attempt_1"));
-    drop(cell);
+        let due = next_due(&cell.host).unwrap().expect("the sleep's timer");
+        let fired = run_due(&cell.host, at(due)).unwrap();
+        assert_eq!(fired.timers, 1, "{fired:?}");
+        assert_eq!(state(&cell), json!("awaiting_retry_charge_attempt_1"));
+        drop(cell);
 
-    let store = analytics::provision(file(), &analytics::analytics_scope())
-        .unwrap()
-        .store;
-    let head = store.read().head_command().unwrap().expect("the charge");
-    let charged = serde_json::to_value(&head.command.command).unwrap();
-    assert_eq!(
-        charged.pointer("/payload/input/charge/invoiceId"),
-        Some(&json!("inv-1")),
-        "{charged}"
-    );
+        let store = analytics::provision(file(), &analytics::analytics_scope())
+            .unwrap()
+            .store;
+        let head = store.read().head_command().unwrap().expect("the charge");
+        let charged = serde_json::to_value(&head.command.command).unwrap();
+        assert_eq!(
+            charged.pointer("/payload/input/charge/invoiceId"),
+            Some(&json!(invoice)),
+            "{charged}"
+        );
+    });
 }
 
-/// The cell at `path` as a keyed host opens it (the test key).
 fn keyed_store(path: &Path) -> HostStore<NativeEngine> {
     static KEY: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
     let key = *KEY.get_or_init(|| {
@@ -389,58 +375,56 @@ fn keyed_store(path: &Path) -> HostStore<NativeEngine> {
     HostStore::open(path, marker(), options).unwrap()
 }
 
-/// After an open from its checkpoint, the cell's history scrub runs on the
-/// host's due-work clock, as the Durable Object's alarm and the dev host's
-/// loop run it: the cell is due at once while it runs, each wake runs one
-/// bounded step and asks to wake again a moment later, and when it ends the
-/// cell has nothing due.
 #[test]
 fn the_history_scrub_runs_on_the_due_work_clock() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("cell.sqlite");
-    {
-        let mut cell: SqliteCell<String, String, String, NativeEngine> =
-            SqliteCell::new(keyed_store(&path), dev_scope().key(), |_| String::new()).unwrap();
-        cell.advance_to(at(5));
-        let mut requests = vec![("define".to_owned(), quantity_support::define())];
-        requests.extend((1..=300_u64).map(|n| {
-            (
-                format!("post-{n}"),
-                quantity_support::post(n, &format!("p{n}"), "fund", 1),
-            )
-        }));
-        for (key, mut request) in requests {
-            request.balance_versions = cell
-                .owner()
-                .read()
-                .quantity_balance_versions("main", &request)
-                .unwrap();
-            cell.commit_quantity(&request, &key).unwrap();
+    crate::storage::assert_hegel(3, |case| {
+        let history = u64::from(case.draw(integers::<u8>())).saturating_add(300);
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cell.sqlite");
+        {
+            let mut cell: SqliteCell<String, String, String, NativeEngine> =
+                SqliteCell::new(keyed_store(&path), dev_scope().key(), |_| String::new()).unwrap();
+            cell.advance_to(at(5));
+            let mut requests = vec![("define".to_owned(), quantity_support::define())];
+            requests.extend((1..=history).map(|n| {
+                (
+                    format!("post-{n}"),
+                    quantity_support::post(n, &format!("p{n}"), "fund", 1),
+                )
+            }));
+            for (key, mut request) in requests {
+                request.balance_versions = cell
+                    .owner()
+                    .read()
+                    .quantity_balance_versions("main", &request)
+                    .unwrap();
+                cell.commit_quantity(&request, &key).unwrap();
+            }
         }
-    }
-    let host = DevHost::from_store(keyed_store(&path), dev_scope(), |_| {
-        std::collections::BTreeMap::new()
-    })
-    .unwrap();
-    assert_eq!(
-        next_due(&host).unwrap(),
-        Some(0),
-        "the scrub is due at once"
-    );
-    let mut wakes = 0_u32;
-    while next_due(&host).unwrap() == Some(0) {
-        let work = run_due(&host, at(10)).unwrap();
-        assert!(work.failed.is_empty(), "{work:?}");
-        if next_due(&host).unwrap() == Some(0) {
-            assert_eq!(
-                work.next,
-                Some(10 + norn_api::timers::SCRUB_PAUSE_MS),
-                "a step asks for the next wake a moment later"
-            );
+        let host = DevHost::from_store(keyed_store(&path), dev_scope(), |_| {
+            std::collections::BTreeMap::new()
+        })
+        .unwrap();
+        assert_eq!(
+            next_due(&host).unwrap(),
+            Some(0),
+            "the scrub is due at once"
+        );
+        let mut wakes = 0_u32;
+        while next_due(&host).unwrap() == Some(0) {
+            let work = run_due(&host, at(10)).unwrap();
+            assert!(work.failed.is_empty(), "{work:?}");
+            if next_due(&host).unwrap() == Some(0) {
+                assert_eq!(
+                    work.next,
+                    Some(10 + norn_api::timers::SCRUB_PAUSE_MS),
+                    "a step asks for the next wake a moment later"
+                );
+            }
+            wakes += 1;
+            assert!(wakes < 1_000, "the scrub never ended");
         }
-        wakes += 1;
-        assert!(wakes < 1_000, "the scrub never ended");
-    }
-    assert!(wakes > 1, "the scrub ran in bounded steps, not one");
-    assert_eq!(next_due(&host).unwrap(), None, "nothing is due after it");
+        assert!(wakes > 1, "the scrub ran in bounded steps, not one");
+        assert_eq!(next_due(&host).unwrap(), None, "nothing is due after it");
+    });
 }

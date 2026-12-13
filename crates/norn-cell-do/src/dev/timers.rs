@@ -127,31 +127,29 @@ mod tests {
         Model::from_definitions(&[def], &[]).unwrap()
     }
 
-    /// TIMER-RETRY-1: the dev host's loop wakes every second, yet a due item
-    /// that cannot be handled is tried once per backoff, as on the hosted
-    /// cell: the retry eligibility is the cell's, not the loop's.
     #[test]
     fn the_dev_loop_respects_a_failed_items_backoff() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("cell.sqlite");
-        let store = HostStore::open(&path, model(), StoreOptions::default()).unwrap();
-        NativeEngine::open(&path, StoreOptions::default())
+        crate::storage::assert_hegel(5, |case| {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("cell.sqlite");
+            let store = HostStore::open(&path, model(), StoreOptions::default()).unwrap();
+            NativeEngine::open(&path, StoreOptions::default())
             .unwrap()
             .execute(
                 r#"INSERT INTO "_norn_timer" ("timer_id","due","timer","commit_seq") VALUES ('stuck',1000,'{"bad":true}',1)"#,
                 &[],
             )
             .unwrap();
-        let scope = CellScope {
-            org_id: "org_demo".into(),
-            environment_id: "dev".into(),
-        };
-        let host =
-            DevHost::from_store(store, scope, |_| std::collections::BTreeMap::new()).unwrap();
-        let serving = Arc::new(RwLock::new(Some(host)));
-        let attempts = || {
-            let reader = NativeEngine::open(&path, StoreOptions::default()).unwrap();
-            reader
+            let scope = CellScope {
+                org_id: "org_demo".into(),
+                environment_id: "dev".into(),
+            };
+            let host =
+                DevHost::from_store(store, scope, |_| std::collections::BTreeMap::new()).unwrap();
+            let serving = Arc::new(RwLock::new(Some(host)));
+            let attempts = || {
+                let reader = NativeEngine::open(&path, StoreOptions::default()).unwrap();
+                reader
                 .query(
                     r#"SELECT "attempts","eligible_at" FROM "_norn_due_retry" WHERE "item"='timer/stuck'"#,
                     &[],
@@ -163,14 +161,16 @@ mod tests {
                     let row = norn_cell::engine::SqlRow(row);
                     (row.get::<i64>(0).unwrap(), row.get::<i64>(1).unwrap())
                 })
-        };
-        assert_eq!(tick(&serving, 2_000), POLL);
-        assert_eq!(attempts(), Some((1, 62_000)));
-        for now in [3_000, 4_000, 61_999] {
-            tick(&serving, now);
-            assert_eq!(attempts(), Some((1, 62_000)), "at {now}");
-        }
-        tick(&serving, 62_000);
-        assert_eq!(attempts(), Some((2, 182_000)));
+            };
+            assert_eq!(tick(&serving, 2_000), POLL);
+            assert_eq!(attempts(), Some((1, 62_000)));
+            let offset = u64::from(case.draw(norn_testkit::hegel::generators::integers::<u16>()));
+            for now in [3_000, 4_000, 4000 + offset % 57_999, 61_999] {
+                tick(&serving, now);
+                assert_eq!(attempts(), Some((1, 62_000)), "at {now}");
+            }
+            tick(&serving, 62_000);
+            assert_eq!(attempts(), Some((2, 182_000)));
+        });
     }
 }

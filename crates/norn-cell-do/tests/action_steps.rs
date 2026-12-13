@@ -44,33 +44,41 @@ fn melt(cell: &Cell) -> u16 {
 /// authority and the run completes; the decider's own caller is back after.
 #[test]
 fn an_approved_step_runs_as_the_starter() {
-    let cell = cell();
-    let decided = start_and_approve(&cell, OPERATOR, "melt-run-1");
-    assert_eq!(decided["run"]["state"], json!("completed"), "{decided}");
-    assert_eq!(melt(&cell), 200);
-    let (_, run) = call(&cell, "GET", "/v1/runs/melt-run-1", OPERATOR, "");
-    let steps: Vec<(&str, &str, &str)> = run["steps"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|step| {
-            (
-                step["id"].as_str().unwrap(),
-                step["kind"].as_str().unwrap(),
-                step["status"].as_str().unwrap(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        steps,
-        [
-            ("ask_review", "decide", "done"),
-            ("convert", "perform", "done"),
-            ("succeed", "succeed", "done")
-        ],
-        "{run}"
-    );
-    assert_eq!(cell.caller.current(), None);
+    crate::hosted::run_property(|command_id| {
+        let cell = cell();
+        let decided = start_and_approve(&cell, OPERATOR, command_id);
+        assert_eq!(decided["run"]["state"], json!("completed"), "{decided}");
+        assert_eq!(melt(&cell), 200);
+        let (_, run) = call(
+            &cell,
+            "GET",
+            &format!("/v1/runs/{command_id}"),
+            OPERATOR,
+            "",
+        );
+        let steps: Vec<(&str, &str, &str)> = run["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|step| {
+                (
+                    step["id"].as_str().unwrap(),
+                    step["kind"].as_str().unwrap(),
+                    step["status"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            steps,
+            [
+                ("ask_review", "decide", "done"),
+                ("convert", "perform", "done"),
+                ("succeed", "succeed", "done")
+            ],
+            "{run}"
+        );
+        assert_eq!(cell.caller.current(), None);
+    });
 }
 
 /// STEP-NO-LAUNDERING: a starter without the right to
@@ -79,22 +87,24 @@ fn an_approved_step_runs_as_the_starter() {
 /// and nothing is converted.
 #[test]
 fn a_decider_lends_the_run_none_of_its_rights() {
-    let cell = cell();
-    let decided = start_and_approve(&cell, MEMBER, "melt-run-2");
-    assert_eq!(decided["run"]["state"], json!("failed_denied"), "{decided}");
-    assert_eq!(melt(&cell), 404);
-    let (_, run) = call(&cell, "GET", "/v1/runs/melt-run-2", MEMBER, "");
-    assert_eq!(run["terminal"], json!(true));
-    let convert = &run["steps"][1];
-    assert_eq!(
-        (
-            &convert["id"],
-            &convert["status"],
-            &convert["error"]["code"]
-        ),
-        (&json!("convert"), &json!("failed"), &json!("failed_denied")),
-        "{run}"
-    );
+    crate::hosted::run_property(|command_id| {
+        let cell = cell();
+        let decided = start_and_approve(&cell, MEMBER, command_id);
+        assert_eq!(decided["run"]["state"], json!("failed_denied"), "{decided}");
+        assert_eq!(melt(&cell), 404);
+        let (_, run) = call(&cell, "GET", &format!("/v1/runs/{command_id}"), MEMBER, "");
+        assert_eq!(run["terminal"], json!(true));
+        let convert = &run["steps"][1];
+        assert_eq!(
+            (
+                &convert["id"],
+                &convert["status"],
+                &convert["error"]["code"]
+            ),
+            (&json!("convert"), &json!("failed"), &json!("failed_denied")),
+            "{run}"
+        );
+    });
 }
 
 /// STEP-PIN-1 (D2): when the action targeted by a parked flow step changes
@@ -103,37 +113,39 @@ fn a_decider_lends_the_run_none_of_its_rights() {
 /// action definition.
 #[test]
 fn a_parked_step_refuses_when_its_action_definition_changes() {
-    let cell = cell();
-    let (status, opened) = call(
-        &cell,
-        "POST",
-        "/v1/runs",
-        OPERATOR,
-        &json!({ "flow": FLOW_ID, "runId": "melt-run-drifted" }).to_string(),
-    );
-    assert_eq!(status, 201, "{opened}");
-    assert_eq!(opened["state"], json!("awaiting_perform_ask_review"));
+    crate::hosted::run_property(|command_id| {
+        let cell = cell();
+        let (status, opened) = call(
+            &cell,
+            "POST",
+            "/v1/runs",
+            OPERATOR,
+            &json!({ "flow": FLOW_ID, "runId": command_id }).to_string(),
+        );
+        assert_eq!(status, 201, "{opened}");
+        assert_eq!(opened["state"], json!("awaiting_perform_ask_review"));
 
-    revise_action_to_omits_loss(&cell);
+        revise_action_to_omits_loss(&cell);
 
-    let pending = format!("{SCOPE}&state=pending");
-    let (_, page) = call_with(&cell, "GET", "/v1/decisions", &pending, APPROVER, "");
-    assert_eq!(page["total"], json!(1), "{page}");
-    let id = page["items"][0]["id"].as_str().unwrap().to_owned();
-    let (status, decided) = call(
-        &cell,
-        "POST",
-        &format!("/v1/decisions/{id}:decide"),
-        APPROVER,
-        &json!({ "choice": "approve", "idempotencyKey": "k-drift" }).to_string(),
-    );
-    assert_eq!(status, 200, "{decided}");
-    assert_eq!(
-        decided["run"]["state"],
-        json!("failed_refused"),
-        "{decided}"
-    );
-    assert_eq!(melt(&cell), 404, "mutated action must never execute");
+        let pending = format!("{SCOPE}&state=pending");
+        let (_, page) = call_with(&cell, "GET", "/v1/decisions", &pending, APPROVER, "");
+        assert_eq!(page["total"], json!(1), "{page}");
+        let id = page["items"][0]["id"].as_str().unwrap().to_owned();
+        let (status, decided) = call(
+            &cell,
+            "POST",
+            &format!("/v1/decisions/{id}:decide"),
+            APPROVER,
+            &json!({ "choice": "approve", "idempotencyKey": "k-drift" }).to_string(),
+        );
+        assert_eq!(status, 200, "{decided}");
+        assert_eq!(
+            decided["run"]["state"],
+            json!("failed_refused"),
+            "{decided}"
+        );
+        assert_eq!(melt(&cell), 404, "mutated action must never execute");
+    });
 }
 
 fn install_flow_with_pin(cell: &Cell, pin_expr: &str) {
@@ -303,69 +315,83 @@ fn decide_ask_review_without_driving(cell: &Cell, decision_id: &str, key: &str) 
 /// committed outcome and completes the run.
 #[test]
 fn retry_after_commit_and_definition_change_recovers_committed_outcome() {
-    let cell = cell();
-    let (status, opened) = call(
-        &cell,
-        "POST",
-        "/v1/runs",
-        OPERATOR,
-        &json!({ "flow": FLOW_ID, "runId": "melt-run-recover" }).to_string(),
-    );
-    assert_eq!(status, 201, "{opened}");
-    let pending = format!("{SCOPE}&state=pending");
-    let (_, page) = call_with(&cell, "GET", "/v1/decisions", &pending, APPROVER, "");
-    let id = page["items"][0]["id"].as_str().unwrap().to_owned();
+    crate::hosted::run_property(|command_id| {
+        let cell = cell();
+        let (status, opened) = call(
+            &cell,
+            "POST",
+            "/v1/runs",
+            OPERATOR,
+            &json!({ "flow": FLOW_ID, "runId": command_id }).to_string(),
+        );
+        assert_eq!(status, 201, "{opened}");
+        let pending = format!("{SCOPE}&state=pending");
+        let (_, page) = call_with(&cell, "GET", "/v1/decisions", &pending, APPROVER, "");
+        let id = page["items"][0]["id"].as_str().unwrap().to_owned();
 
-    decide_ask_review_without_driving(&cell, &id, "k-recover");
+        decide_ask_review_without_driving(&cell, &id, "k-recover");
 
-    let now_ms = step_cell::NOW.saturating_mul(1000);
-    let no_requester =
-        |_p: &norn_cell::flow_run::RunStarter,
-         _c: &mut dyn FnMut() -> Result<(), norn_api::refusal::Refusal>| None;
-    let crash_after_commit =
-        |starter: &norn_cell::flow_run::RunStarter,
-         dispatch: &mut dyn FnMut() -> Result<(), norn_api::refusal::Refusal>| {
-            cell.caller.record(Some(starter_caller(starter)));
-            let committed = dispatch();
-            cell.caller.record(None);
-            assert!(committed.is_ok(), "action must commit: {committed:?}");
-            Some(Err(norn_api::refusal::Refusal::host("simulated crash")))
-        };
-    assert!(
+        let now_ms = step_cell::NOW.saturating_mul(1000);
+        let no_requester =
+            |_p: &norn_cell::flow_run::RunStarter,
+             _c: &mut dyn FnMut() -> Result<(), norn_api::refusal::Refusal>| None;
+        let crash_after_commit =
+            |starter: &norn_cell::flow_run::RunStarter,
+             dispatch: &mut dyn FnMut() -> Result<(), norn_api::refusal::Refusal>| {
+                cell.caller.record(Some(starter_caller(starter)));
+                let committed = dispatch();
+                cell.caller.record(None);
+                assert!(committed.is_ok(), "action must commit: {committed:?}");
+                Some(Err(norn_api::refusal::Refusal::host("simulated crash")))
+            };
+        assert!(
+            norn_api::flow_driver::drive_run(
+                &cell.host,
+                command_id,
+                &crash_after_commit,
+                &no_requester,
+                &cell.handles,
+                norn_kernel::LogicalTime::from_millis(now_ms),
+            )
+            .is_err()
+        );
+        assert_eq!(melt(&cell), 200, "action side effect is already committed");
+        let (_, mid_run) = call(
+            &cell,
+            "GET",
+            &format!("/v1/runs/{command_id}"),
+            OPERATOR,
+            "",
+        );
+        assert_eq!(mid_run["state"], json!("awaiting_perform_convert"));
+
+        revise_action_to_omits_loss(&cell);
+        let as_starter =
+            |starter: &norn_cell::flow_run::RunStarter,
+             dispatch: &mut dyn FnMut() -> Result<(), norn_api::refusal::Refusal>| {
+                cell.caller.record(Some(starter_caller(starter)));
+                let out = dispatch();
+                cell.caller.record(None);
+                Some(out)
+            };
         norn_api::flow_driver::drive_run(
             &cell.host,
-            "melt-run-recover",
-            &crash_after_commit,
+            command_id,
+            &as_starter,
             &no_requester,
             &cell.handles,
-            norn_kernel::LogicalTime::from_millis(now_ms),
+            norn_kernel::LogicalTime::from_millis(now_ms.saturating_add(2)),
         )
-        .is_err()
-    );
-    assert_eq!(melt(&cell), 200, "action side effect is already committed");
-    let (_, mid_run) = call(&cell, "GET", "/v1/runs/melt-run-recover", OPERATOR, "");
-    assert_eq!(mid_run["state"], json!("awaiting_perform_convert"));
-
-    revise_action_to_omits_loss(&cell);
-    let as_starter =
-        |starter: &norn_cell::flow_run::RunStarter,
-         dispatch: &mut dyn FnMut() -> Result<(), norn_api::refusal::Refusal>| {
-            cell.caller.record(Some(starter_caller(starter)));
-            let out = dispatch();
-            cell.caller.record(None);
-            Some(out)
-        };
-    norn_api::flow_driver::drive_run(
-        &cell.host,
-        "melt-run-recover",
-        &as_starter,
-        &no_requester,
-        &cell.handles,
-        norn_kernel::LogicalTime::from_millis(now_ms.saturating_add(2)),
-    )
-    .expect("retry settles committed step cleanly");
-    let (_, final_run) = call(&cell, "GET", "/v1/runs/melt-run-recover", OPERATOR, "");
-    assert_eq!(final_run["state"], json!("completed"), "{final_run}");
+        .expect("retry settles committed step cleanly");
+        let (_, final_run) = call(
+            &cell,
+            "GET",
+            &format!("/v1/runs/{command_id}"),
+            OPERATOR,
+            "",
+        );
+        assert_eq!(final_run["state"], json!("completed"), "{final_run}");
+    });
 }
 
 /// STEP-PIN-1 through approval dispatch: when a parked step with an explicit
@@ -374,73 +400,82 @@ fn retry_after_commit_and_definition_change_recovers_committed_outcome() {
 /// `action_step.pin_mismatch` rather than `defs.stale`.
 #[test]
 fn an_approved_step_preserves_pin_mismatch_when_definitions_version_drifts() {
-    let cell = step_cell::cell_on(
-        norn_cell::engine::NativeEngine::open_in_memory().unwrap(),
-        false,
-    );
-    install_melt_approval_gate(&cell);
-    let pinned_version = cell
-        .host
-        .active_definitions_version()
-        .unwrap()
-        .unwrap()
-        .saturating_add(1);
-    install_flow_with_pin(
-        &cell,
-        &format!(
-            "{{artifactId: 'constitution.melt.convert.action', version: '1.0.0', definitionsVersion: {pinned_version}}}"
-        ),
-    );
-    assert_eq!(
-        cell.host.active_definitions_version().unwrap(),
-        Some(pinned_version)
-    );
-    let decided_review = start_and_approve(&cell, OPERATOR, "melt-run-approved-pin");
-    assert_eq!(
-        decided_review["run"]["state"],
-        json!("awaiting_perform_convert"),
-        "{decided_review}"
-    );
-    let pending = format!("{SCOPE}&state=pending");
-    let (_, page) = call_with(&cell, "GET", "/v1/decisions", &pending, APPROVER, "");
-    assert_eq!(page["total"], json!(1), "{page}");
-    let approval_id = page["items"][0]["id"].as_str().unwrap().to_owned();
+    crate::hosted::run_property(|command_id| {
+        let cell = step_cell::cell_on(
+            norn_cell::engine::NativeEngine::open_in_memory().unwrap(),
+            false,
+        );
+        install_melt_approval_gate(&cell);
+        let pinned_version = cell
+            .host
+            .active_definitions_version()
+            .unwrap()
+            .unwrap()
+            .saturating_add(1);
+        install_flow_with_pin(
+            &cell,
+            &format!(
+                "{{artifactId: 'constitution.melt.convert.action', version: '1.0.0', definitionsVersion: {pinned_version}}}"
+            ),
+        );
+        assert_eq!(
+            cell.host.active_definitions_version().unwrap(),
+            Some(pinned_version)
+        );
+        let decided_review = start_and_approve(&cell, OPERATOR, command_id);
+        assert_eq!(
+            decided_review["run"]["state"],
+            json!("awaiting_perform_convert"),
+            "{decided_review}"
+        );
+        let pending = format!("{SCOPE}&state=pending");
+        let (_, page) = call_with(&cell, "GET", "/v1/decisions", &pending, APPROVER, "");
+        assert_eq!(page["total"], json!(1), "{page}");
+        let approval_id = page["items"][0]["id"].as_str().unwrap().to_owned();
 
-    revise_action_to_omits_loss(&cell);
+        revise_action_to_omits_loss(&cell);
 
-    let as_requester =
-        |starter: &norn_cell::flow_run::RunStarter,
-         dispatch: &mut dyn FnMut() -> Result<(), norn_api::refusal::Refusal>| {
+        let as_requester = |starter: &norn_cell::flow_run::RunStarter,
+                            dispatch: &mut dyn FnMut()
+            -> Result<(), norn_api::refusal::Refusal>| {
             let previous = cell.caller.replace(Some(starter_caller(starter)), false);
             let out = dispatch();
             cell.caller.replace(previous.0, previous.1);
             Some(out)
         };
-    let now_ms = step_cell::NOW.saturating_mul(1000).saturating_add(2);
-    let decided = decide_as_approver(&cell, &approval_id, "k-approve-pin", now_ms, &as_requester);
-    assert_eq!(
-        decided.call.as_ref().and_then(|c| c.code.as_deref()),
-        Some(norn_api::step_pin::step_pin_codes::PIN_MISMATCH),
-        "{decided:?}"
-    );
-    let no_requester =
-        |_p: &norn_cell::flow_run::RunStarter,
-         _c: &mut dyn FnMut() -> Result<(), norn_api::refusal::Refusal>| None;
-    norn_api::flow_driver::drive_run(
-        &cell.host,
-        "melt-run-approved-pin",
-        &no_requester,
-        &no_requester,
-        &cell.handles,
-        norn_kernel::LogicalTime::from_millis(now_ms.saturating_add(1)),
-    )
-    .expect("drive settles recorded approval refusal");
-    let (_, final_run) = call(&cell, "GET", "/v1/runs/melt-run-approved-pin", OPERATOR, "");
-    assert_eq!(final_run["state"], json!("failed_refused"), "{final_run}");
-    assert_eq!(
-        final_run["steps"][1]["status"],
-        json!("failed"),
-        "{final_run}"
-    );
-    assert_eq!(melt(&cell), 404);
+        let now_ms = step_cell::NOW.saturating_mul(1000).saturating_add(2);
+        let decided =
+            decide_as_approver(&cell, &approval_id, "k-approve-pin", now_ms, &as_requester);
+        assert_eq!(
+            decided.call.as_ref().and_then(|c| c.code.as_deref()),
+            Some(norn_api::step_pin::step_pin_codes::PIN_MISMATCH),
+            "{decided:?}"
+        );
+        let no_requester =
+            |_p: &norn_cell::flow_run::RunStarter,
+             _c: &mut dyn FnMut() -> Result<(), norn_api::refusal::Refusal>| None;
+        norn_api::flow_driver::drive_run(
+            &cell.host,
+            command_id,
+            &no_requester,
+            &no_requester,
+            &cell.handles,
+            norn_kernel::LogicalTime::from_millis(now_ms.saturating_add(1)),
+        )
+        .expect("drive settles recorded approval refusal");
+        let (_, final_run) = call(
+            &cell,
+            "GET",
+            &format!("/v1/runs/{command_id}"),
+            OPERATOR,
+            "",
+        );
+        assert_eq!(final_run["state"], json!("failed_refused"), "{final_run}");
+        assert_eq!(
+            final_run["steps"][1]["status"],
+            json!("failed"),
+            "{final_run}"
+        );
+        assert_eq!(melt(&cell), 404);
+    });
 }

@@ -723,26 +723,28 @@ mod tests {
 
     #[test]
     fn acting_caller_for_wake_accepts_known_tables_and_fails_closed_otherwise() {
-        let table = crate::policy::DEMO_GRANTS.version;
-        assert!(
-            acting_caller_for_wake(
-                &starter("user", norn_api::principal::STUDIO_ROLES.version),
-                table,
-            )
-            .is_some()
-        );
-        assert!(
-            acting_caller_for_wake(&starter("service", crate::principal::FIXTURE_ROLES), table)
+        crate::storage::run_property(|sample| {
+            let table = crate::policy::DEMO_GRANTS.version;
+            assert!(
+                acting_caller_for_wake(
+                    &starter("user", norn_api::principal::STUDIO_ROLES.version),
+                    table,
+                )
                 .is_some()
-        );
-        assert!(acting_caller_for_wake(&starter("user", table), table).is_some());
-        assert!(
-            acting_caller_for_wake(&starter("user", "forged-table/99"), table).is_none(),
-            "unknown role table must fail closed"
-        );
-        assert!(
-            acting_caller_for_wake(&starter("agent", table), table).is_none(),
-            "unknown actor kind must fail closed"
-        );
+            );
+            assert!(
+                acting_caller_for_wake(&starter("service", crate::principal::FIXTURE_ROLES), table)
+                    .is_some()
+            );
+            assert!(acting_caller_for_wake(&starter("user", table), table).is_some());
+            assert!(
+                acting_caller_for_wake(&starter("user", sample), table).is_none(),
+                "unknown role table must fail closed"
+            );
+            assert!(
+                acting_caller_for_wake(&starter(sample, table), table).is_none(),
+                "unknown actor kind must fail closed"
+            );
+        });
     }
 }

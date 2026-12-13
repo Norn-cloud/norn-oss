@@ -4845,6 +4845,7 @@ dependencies = [
  "norn-canonical",
  "oas3",
  "parquet",
+ "proptest",
  "qrcode",
  "quick-xml",
  "rapidfuzz",

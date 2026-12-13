@@ -19,7 +19,13 @@ type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 fn actor(host: &mut Host) -> Result<&mut HostedActor<Engine>> {
     host.federation().ok_or_else(|| "not mounted".into())
 }
-fn both(cell: &mut Cell, host: &mut Host, key: u64, at: u64, cmd: Cmd<'_>) -> Result<ActorReceipt> {
+fn assert_differential(
+    cell: &mut Cell,
+    host: &mut Host,
+    key: u64,
+    at: u64,
+    cmd: Cmd<'_>,
+) -> Result<ActorReceipt> {
     let receipt = cell.submit(key, at, cmd.clone())?;
     assert_eq!(actor(host)?.submit(key, at, cmd)?, receipt);
     Ok(receipt)
@@ -173,15 +179,15 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
         }
         Ok(())
     };
-    both(&mut x, &mut a, 1, 1, Cmd::Install(&genesis))?;
-    both(&mut y, &mut b, 1, 1, Cmd::Install(&genesis))?;
+    assert_differential(&mut x, &mut a, 1, 1, Cmd::Install(&genesis))?;
+    assert_differential(&mut y, &mut b, 1, 1, Cmd::Install(&genesis))?;
     let reserve = |amount| res(&target, budget, amount, 10);
-    let first = both(&mut x, &mut a, 2, 2, reserve(7))?;
+    let first = assert_differential(&mut x, &mut a, 2, 2, reserve(7))?;
     let act = actor(&mut a)?;
     let (r1, r2) = (act.submit(2, 2, reserve(7))?, act.submit(2, 2, reserve(8)));
     assert!(r1 == first && matches!(r2, Err(Fe::ConflictingRetry)));
     let anchored = act.actor().recovery_checkpoint()?;
-    let next = both(&mut x, &mut a, 3, 3, reserve(5))?;
+    let next = assert_differential(&mut x, &mut a, 3, 3, reserve(5))?;
     check("reserve", &x, &mut a, &y, &mut b)?;
     let act = actor(&mut a)?;
     let prepared = act.prepare_dispatch(3, 0)?;
@@ -220,7 +226,7 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
     })?;
     check("duplicate", &x, &mut a, &y, &mut b)?;
     let state = State::Accepted;
-    both(&mut y, &mut b, 2, 5, Cmd::Resolve { id, state })?;
+    assert_differential(&mut y, &mut b, 2, 5, Cmd::Resolve { id, state })?;
     let checkpoint = actor(&mut b)?.actor().recovery_checkpoint()?;
     drop((a, b, x, y));
     database("b")?.backup_to_file(&path("restored"))?;
@@ -265,7 +271,7 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
     assert_eq!(pump(&mut a, &mut b, false)?, 1);
     x.acknowledge(11, front)?;
     check("drain", &x, &mut a, &y, &mut b)?;
-    both(&mut x, &mut a, 4, 12, Cmd::Rotate)?;
+    assert_differential(&mut x, &mut a, 4, 12, Cmd::Rotate)?;
     drop((x, a));
     assert!(open("a", 1).is_err());
     let (mut x, mut a) = dev("a", 1, 1)?;
@@ -282,7 +288,7 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
         Ok(msg.body().to_owned())
     };
     let (stale_msg, live_msg) = (prep(1)?, prep(2)?);
-    both(&mut x, &mut a, 5, 13, Cmd::Fence { destination })?;
+    assert_differential(&mut x, &mut a, 5, 13, Cmd::Fence { destination })?;
     let (act, se) = (actor(&mut a)?, |err: Fe| matches!(err, Fe::StaleOwnership));
     assert!(act.actor().handoff().is_err_and(se) && act.prepare_dispatch(13, 0).is_err_and(se));
     assert!(act.submit(6, 14, Cmd::SnapshotCopied).is_err_and(se));

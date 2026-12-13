@@ -156,119 +156,121 @@ fn provisioned(path: &Path) -> Cell {
 
 #[test]
 fn a_pack_is_planned_and_applied_on_a_running_cell() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("cell.sqlite");
-    let mut cell = provisioned(&path);
-    let base = cell.version();
-    assert_ne!(cell.batches().status, 200);
+    crate::hosted::run_property(|command_id| {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cell.sqlite");
+        let mut cell = provisioned(&path);
+        let base = cell.version();
+        assert_ne!(cell.batches().status, 200);
 
-    let pack = batches_pack();
-    let broken = with_law("self.input_g == self.output_g + self.loss_kg");
-    let planned = cell.change(PLAN_PATH, Some("owner"), &broken, None);
-    let refusal = crate::hosted::expect_document(&planned, 422);
-    assert_eq!(refusal["code"], "defs.refused");
-    let diagnostics = refusal["diagnostics"].as_array().unwrap();
-    assert_ne!(diagnostics.len(), 0, "{refusal}");
-    assert!(
-        diagnostics.iter().any(|d| d["span"]["pointer"]
-            .as_str()
-            .is_some_and(|pointer| pointer.starts_with("/artifacts/2"))),
-        "the finding names the broken law: {refusal}"
-    );
-    let applied = cell.change(APPLY_PATH, Some("owner"), &broken, Some(base));
-    assert_eq!(applied.status, 422);
-    assert_eq!(json_of(&applied)["diagnostics"], refusal["diagnostics"]);
-    assert_eq!(cell.version(), base);
+        let pack = batches_pack();
+        let broken = with_law("self.input_g == self.output_g + self.loss_kg");
+        let planned = cell.change(PLAN_PATH, Some("owner"), &broken, None);
+        let refusal = crate::hosted::expect_document(&planned, 422);
+        assert_eq!(refusal["code"], "defs.refused");
+        let diagnostics = refusal["diagnostics"].as_array().unwrap();
+        assert_ne!(diagnostics.len(), 0, "{refusal}");
+        assert!(
+            diagnostics.iter().any(|d| d["span"]["pointer"]
+                .as_str()
+                .is_some_and(|pointer| pointer.starts_with("/artifacts/2"))),
+            "the finding names the broken law: {refusal}"
+        );
+        let applied = cell.change(APPLY_PATH, Some("owner"), &broken, Some(base));
+        assert_eq!(applied.status, 422);
+        assert_eq!(json_of(&applied)["diagnostics"], refusal["diagnostics"]);
+        assert_eq!(cell.version(), base);
 
-    let denied = cell.change(APPLY_PATH, None, &pack, Some(base));
-    assert_eq!(denied.status, 403);
-    for role in ["member", "viewer"] {
-        for route in [PLAN_PATH, APPLY_PATH] {
-            let response = cell.change(route, Some(role), &pack, Some(base));
-            assert_eq!(response, denied, "{role} {route}");
+        let denied = cell.change(APPLY_PATH, None, &pack, Some(base));
+        assert_eq!(denied.status, 403);
+        for role in ["member", "viewer"] {
+            for route in [PLAN_PATH, APPLY_PATH] {
+                let response = cell.change(route, Some(role), &pack, Some(base));
+                assert_eq!(response, denied, "{role} {route}");
+            }
         }
-    }
-    let other_org = cell.call(
-        "POST",
-        APPLY_PATH,
-        Some(&token("org_b", "owner")),
-        &json!({ "artifacts": pack, "expectedVersion": 1 }).to_string(),
-    );
-    assert_eq!(other_org, denied);
-    assert_eq!(cell.version(), base);
+        let other_org = cell.call(
+            "POST",
+            APPLY_PATH,
+            Some(&token("org_b", "owner")),
+            &json!({ "artifacts": pack, "expectedVersion": 1 }).to_string(),
+        );
+        assert_eq!(other_org, denied);
+        assert_eq!(cell.version(), base);
 
-    let planned = cell.change(PLAN_PATH, Some("owner"), &pack, None);
-    let plan = crate::hosted::expect_document(&planned, 200);
-    assert_eq!(plan["baseVersion"], base);
-    assert_eq!(plan["nextVersion"], base + 1);
-    assert_eq!(plan["unchanged"], false);
-    assert_eq!(plan["added"].as_array().unwrap().len(), 4, "{plan}");
-    assert_eq!(plan["newObjectTypes"], json!([BATCH]));
-    assert_eq!(cell.version(), base, "a plan writes nothing");
+        let planned = cell.change(PLAN_PATH, Some("owner"), &pack, None);
+        let plan = crate::hosted::expect_document(&planned, 200);
+        assert_eq!(plan["baseVersion"], base);
+        assert_eq!(plan["nextVersion"], base + 1);
+        assert_eq!(plan["unchanged"], false);
+        assert_eq!(plan["added"].as_array().unwrap().len(), 4, "{plan}");
+        assert_eq!(plan["newObjectTypes"], json!([BATCH]));
+        assert_eq!(cell.version(), base, "a plan writes nothing");
 
-    let unplanned = cell.change(APPLY_PATH, Some("admin"), &pack, None);
-    assert_eq!(unplanned.status, 400);
-    let stale = cell.change(APPLY_PATH, Some("admin"), &pack, Some(base - 1));
-    assert_eq!(json_of(&stale)["code"], "defs.stale");
-    let applied = cell.change(APPLY_PATH, Some("admin"), &pack, Some(base));
-    let receipt = crate::hosted::expect_document(&applied, 200);
-    assert_eq!(receipt["outcome"], "installed");
-    assert_eq!(receipt["definitionsVersion"], base + 1);
-    assert_eq!(receipt["receiptSha256"], plan["receiptSha256"]);
-    assert_eq!(cell.version(), base + 1);
-    let again = cell.change(APPLY_PATH, Some("admin"), &pack, Some(base + 1));
-    assert_eq!(json_of(&again)["outcome"], "unchanged", "{}", again.body);
-    assert_eq!(cell.version(), base + 1);
+        let unplanned = cell.change(APPLY_PATH, Some("admin"), &pack, None);
+        assert_eq!(unplanned.status, 400);
+        let stale = cell.change(APPLY_PATH, Some("admin"), &pack, Some(base - 1));
+        assert_eq!(json_of(&stale)["code"], "defs.stale");
+        let applied = cell.change(APPLY_PATH, Some("admin"), &pack, Some(base));
+        let receipt = crate::hosted::expect_document(&applied, 200);
+        assert_eq!(receipt["outcome"], "installed");
+        assert_eq!(receipt["definitionsVersion"], base + 1);
+        assert_eq!(receipt["receiptSha256"], plan["receiptSha256"]);
+        assert_eq!(cell.version(), base + 1);
+        let again = cell.change(APPLY_PATH, Some("admin"), &pack, Some(base + 1));
+        assert_eq!(json_of(&again)["outcome"], "unchanged", "{}", again.body);
+        assert_eq!(cell.version(), base + 1);
 
-    assert_eq!(cell.batches().status, 200);
-    let lossy = cell.batch("m1", "100.000", "98.000", "0.000");
-    assert!(lossy.status >= 400, "{}", lossy.body);
-    assert_eq!(
-        json_of(&cell.batches())["records"].as_array().map(Vec::len),
-        Some(0)
-    );
-    let correct = cell.batch("m2", "100.000", "98.000", "2.000");
-    assert_eq!(correct.status, 200, "{}", correct.body);
-    assert_eq!(json_of(&correct)["outcome"], "committed");
-    assert_eq!(
-        json_of(&cell.batches())["records"].as_array().map(Vec::len),
-        Some(1)
-    );
+        assert_eq!(cell.batches().status, 200);
+        let lossy = cell.batch("m1", "100.000", "98.000", "0.000");
+        assert!(lossy.status >= 400, "{}", lossy.body);
+        assert_eq!(
+            json_of(&cell.batches())["records"].as_array().map(Vec::len),
+            Some(0)
+        );
+        let correct = cell.batch(command_id, "100.000", "98.000", "2.000");
+        assert_eq!(correct.status, 200, "{}", correct.body);
+        assert_eq!(json_of(&correct)["outcome"], "committed");
+        assert_eq!(
+            json_of(&cell.batches())["records"].as_array().map(Vec::len),
+            Some(1)
+        );
 
-    drop(cell);
-    let mut cell = Cell::opened(&path);
-    assert_eq!(cell.version(), base + 1);
-    assert_eq!(
-        json_of(&cell.batches())["records"].as_array().map(Vec::len),
-        Some(1)
-    );
-    let lossy = cell.batch("m3", "50.000", "49.000", "0.000");
-    assert!(lossy.status >= 400, "{}", lossy.body);
+        drop(cell);
+        let mut cell = Cell::opened(&path);
+        assert_eq!(cell.version(), base + 1);
+        assert_eq!(
+            json_of(&cell.batches())["records"].as_array().map(Vec::len),
+            Some(1)
+        );
+        let lossy = cell.batch("m3", "50.000", "49.000", "0.000");
+        assert!(lossy.status >= 400, "{}", lossy.body);
 
-    let stricter = with_law("self.input_g == self.output_g");
-    let held = cell.change(PLAN_PATH, Some("owner"), &stricter, None);
-    let held = crate::hosted::expect_document(&held, 409);
-    assert_eq!(held["code"], "defs.live_data_refused");
-    assert_eq!(
-        held["diagnostics"][0]["span"]["pointer"],
-        format!("/objects/{BATCH}/m2"),
-        "{held}"
-    );
-    let applied = cell.change(APPLY_PATH, Some("owner"), &stricter, Some(base + 1));
-    assert_eq!(json_of(&applied)["code"], "defs.live_data_refused");
-    assert_eq!(cell.version(), base + 1);
-    let looser = with_law("self.input_g >= self.output_g + self.loss_g");
-    let refusal = json_of(&cell.change(APPLY_PATH, Some("owner"), &looser, Some(base + 1)));
-    let diagnostic = &refusal["diagnostics"][0];
-    assert_eq!(diagnostic["code"], "verification.upgrade.law_lock");
-    assert_eq!(cell.version(), base + 1);
-    let mut compatible = pack;
-    compatible[2]["payload"]["rationale"] = json!("Account for each recorded gram of loss.");
-    let applied = cell.change(APPLY_PATH, Some("owner"), &compatible, Some(base + 1));
-    let plan = &json_of(&applied)["plan"];
-    assert_eq!((applied.status, &plan["checkedObjects"]), (200, &json!(1)));
-    assert_eq!(plan["changed"].as_array().unwrap().len(), 1);
-    assert_eq!(cell.version(), base + 2);
+        let stricter = with_law("self.input_g == self.output_g");
+        let held = cell.change(PLAN_PATH, Some("owner"), &stricter, None);
+        let held = crate::hosted::expect_document(&held, 409);
+        assert_eq!(held["code"], "defs.live_data_refused");
+        assert_eq!(
+            held["diagnostics"][0]["span"]["pointer"],
+            format!("/objects/{BATCH}/{command_id}"),
+            "{held}"
+        );
+        let applied = cell.change(APPLY_PATH, Some("owner"), &stricter, Some(base + 1));
+        assert_eq!(json_of(&applied)["code"], "defs.live_data_refused");
+        assert_eq!(cell.version(), base + 1);
+        let looser = with_law("self.input_g >= self.output_g + self.loss_g");
+        let refusal = json_of(&cell.change(APPLY_PATH, Some("owner"), &looser, Some(base + 1)));
+        let diagnostic = &refusal["diagnostics"][0];
+        assert_eq!(diagnostic["code"], "verification.upgrade.law_lock");
+        assert_eq!(cell.version(), base + 1);
+        let mut compatible = pack;
+        compatible[2]["payload"]["rationale"] = json!("Account for each recorded gram of loss.");
+        let applied = cell.change(APPLY_PATH, Some("owner"), &compatible, Some(base + 1));
+        let plan = &json_of(&applied)["plan"];
+        assert_eq!((applied.status, &plan["checkedObjects"]), (200, &json!(1)));
+        assert_eq!(plan["changed"].as_array().unwrap().len(), 1);
+        assert_eq!(cell.version(), base + 2);
+    });
 }
 
 /// A reserved artifact or an empty change is refused before admission.
@@ -290,89 +292,89 @@ impl Cell {
     }
 }
 
-/// A pack and its gate publish atomically. Probe the action between each
-/// request, the only points at which the tenant can accept another call.
 #[test]
 fn failed_gate_changes_leave_actions_absent_and_a_valid_apply_gates_every_call() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut cell = provisioned(&dir.path().join("cell.sqlite"));
-    let base = cell.version();
-    let planned = cell.change_with(PLAN_PATH, &[record_gate(&["admin"])], None);
-    let plan = crate::hosted::expect_document(&planned, 200);
-    let approval = &plan["approvals"][0];
-    assert_eq!(approval["id"], "lab.batch.record_approval", "{plan}");
-    assert!(approval["restatement"].as_str().unwrap().contains(RECORD));
-    let sha = approval["restatementSha256"].as_str().unwrap();
-    let signed = |roles: &[&str], sha: &str, expected: Option<u64>| {
-        let mut gate = record_gate(roles);
-        gate["signoff"] = json!({ "restatementSha256": sha });
-        gate["expectedVersion"] = json!(expected);
-        gate
-    };
-    let gate = signed(&["admin"], sha, None);
-    let mut stray = gate.clone();
-    stray["id"] = json!("lab.batch.stray_approval");
-    stray["payload"]["action"] = json!("lab.batch.unknown");
+    crate::hosted::run_property(|command_id| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cell = provisioned(&dir.path().join("cell.sqlite"));
+        let base = cell.version();
+        let planned = cell.change_with(PLAN_PATH, &[record_gate(&["admin"])], None);
+        let plan = crate::hosted::expect_document(&planned, 200);
+        let approval = &plan["approvals"][0];
+        assert_eq!(approval["id"], "lab.batch.record_approval", "{plan}");
+        assert!(approval["restatement"].as_str().unwrap().contains(RECORD));
+        let sha = approval["restatementSha256"].as_str().unwrap();
+        let signed = |roles: &[&str], sha: &str, expected: Option<u64>| {
+            let mut gate = record_gate(roles);
+            gate["signoff"] = json!({ "restatementSha256": sha });
+            gate["expectedVersion"] = json!(expected);
+            gate
+        };
+        let gate = signed(&["admin"], sha, None);
+        let mut stray = gate.clone();
+        stray["id"] = json!("lab.batch.stray_approval");
+        stray["payload"]["action"] = json!("lab.batch.unknown");
 
-    let assert_batch = |cell: &mut Cell, n, installed| {
-        let answer = cell.batch(&format!("b{n}"), "100.000", "98.000", "2.000");
-        let page = cell.batches();
-        if installed {
-            assert_eq!(answer.status, 202, "{}", answer.body);
-            assert_eq!(json_of(&page)["records"].as_array().map(Vec::len), Some(0));
-        } else {
-            assert!(answer.status >= 400, "{}", answer.body);
-            assert_ne!(page.status, 200, "the action's type is absent");
+        let assert_batch = |cell: &mut Cell, n, installed| {
+            let answer = cell.batch(&format!("{command_id}-{n}"), "100.000", "98.000", "2.000");
+            let page = cell.batches();
+            if installed {
+                assert_eq!(answer.status, 202, "{}", answer.body);
+                assert_eq!(json_of(&page)["records"].as_array().map(Vec::len), Some(0));
+            } else {
+                assert!(answer.status >= 400, "{}", answer.body);
+                assert_ne!(page.status, 200, "the action's type is absent");
+            }
+            assert_eq!(cell.version(), base + u64::from(installed));
+        };
+        assert_batch(&mut cell, 0, false);
+        let bad_role = signed(&["auditor"], sha, None);
+        let mismatch = signed(&["admin"], &"0".repeat(64), None);
+        let unsigned = record_gate(&["admin"]);
+        let stale = signed(&["admin"], sha, Some(4));
+        let duplicate = vec![gate.clone(), gate.clone()];
+        let missing = vec![gate.clone(), stray];
+        let wrong = Some("definition.signoff_mismatch");
+        let required = Some("definition.signoff_required");
+        let conflict = Some("definition.version_conflict");
+        let cases = [
+            ("unknown role", vec![bad_role], base, Some(422), None),
+            ("wrong signoff", vec![mismatch], base, None, wrong),
+            ("unsigned", vec![unsigned], base, None, required),
+            ("stale gate", vec![stale], base, None, conflict),
+            ("stale set", vec![gate.clone()], base + 1, None, None),
+            ("duplicate gate", duplicate, base, None, None),
+            ("missing action", missing, base, None, None),
+        ];
+        for (index, (case, approvals, expected, status, code)) in cases.into_iter().enumerate() {
+            let refused = cell.change_with(APPLY_PATH, &approvals, Some(expected));
+            assert!(
+                (400..500).contains(&refused.status),
+                "{case}: {}",
+                refused.body
+            );
+            if let Some(status) = status {
+                assert_eq!(refused.status, status, "{case}: {}", refused.body);
+            }
+            if let Some(code) = code {
+                assert_eq!(json_of(&refused)["code"], code, "{case}: {}", refused.body);
+            }
+            assert_batch(&mut cell, index + 1, false);
         }
-        assert_eq!(cell.version(), base + u64::from(installed));
-    };
-    assert_batch(&mut cell, 0, false);
-    let bad_role = signed(&["auditor"], sha, None);
-    let mismatch = signed(&["admin"], &"0".repeat(64), None);
-    let unsigned = record_gate(&["admin"]);
-    let stale = signed(&["admin"], sha, Some(4));
-    let duplicate = vec![gate.clone(), gate.clone()];
-    let missing = vec![gate.clone(), stray];
-    let wrong = Some("definition.signoff_mismatch");
-    let required = Some("definition.signoff_required");
-    let conflict = Some("definition.version_conflict");
-    let cases = [
-        ("unknown role", vec![bad_role], base, Some(422), None),
-        ("wrong signoff", vec![mismatch], base, None, wrong),
-        ("unsigned", vec![unsigned], base, None, required),
-        ("stale gate", vec![stale], base, None, conflict),
-        ("stale set", vec![gate.clone()], base + 1, None, None),
-        ("duplicate gate", duplicate, base, None, None),
-        ("missing action", missing, base, None, None),
-    ];
-    for (index, (case, approvals, expected, status, code)) in cases.into_iter().enumerate() {
-        let refused = cell.change_with(APPLY_PATH, &approvals, Some(expected));
-        assert!(
-            (400..500).contains(&refused.status),
-            "{case}: {}",
-            refused.body
+
+        let applied = cell.change_with(APPLY_PATH, &[gate], Some(base));
+        assert_eq!(applied.status, 200, "{}", applied.body);
+        assert_eq!(json_of(&applied)["definitionsVersion"], base + 1);
+        for n in 8..11 {
+            assert_batch(&mut cell, n, true);
+        }
+        let again = cell.change_with(
+            APPLY_PATH,
+            &[signed(&["admin"], sha, Some(1))],
+            Some(base + 1),
         );
-        if let Some(status) = status {
-            assert_eq!(refused.status, status, "{case}: {}", refused.body);
-        }
-        if let Some(code) = code {
-            assert_eq!(json_of(&refused)["code"], code, "{case}: {}", refused.body);
-        }
-        assert_batch(&mut cell, index + 1, false);
-    }
-
-    let applied = cell.change_with(APPLY_PATH, &[gate], Some(base));
-    assert_eq!(applied.status, 200, "{}", applied.body);
-    assert_eq!(json_of(&applied)["definitionsVersion"], base + 1);
-    for n in 8..11 {
-        assert_batch(&mut cell, n, true);
-    }
-    let again = cell.change_with(
-        APPLY_PATH,
-        &[signed(&["admin"], sha, Some(1))],
-        Some(base + 1),
-    );
-    assert_eq!(json_of(&again)["outcome"], "unchanged", "{}", again.body);
+        assert_eq!(json_of(&again)["outcome"], "unchanged", "{}", again.body);
+    });
 }
 
 impl Cell {
@@ -389,169 +391,174 @@ impl Cell {
     }
 }
 
-/// "Add batch tracking" from an agent: the pack planned and applied
-/// through MCP answers exactly what the routes answer, only a definition
-/// writer is offered the tools, and the pack's action is a tool afterwards.
 #[test]
 fn an_agent_plans_and_applies_a_pack_through_mcp() {
-    let directory = tempfile::tempdir().unwrap();
-    let mut cell = provisioned(&directory.path().join("cell.sqlite"));
-    let base = cell.version();
-    let plan = "norn_plan_definitions";
-    let apply = "norn_apply_definitions";
-    let listed = cell.mcp("member", "", &json!({}));
-    assert!(!listed.to_string().contains(plan), "{listed}");
-    let pack = json!({"artifacts": batches_pack()});
-    let planned = cell.mcp("owner", plan, &pack);
-    assert_eq!(planned["isError"], false, "{planned}");
-    let route = json_of(&cell.change(PLAN_PATH, Some("owner"), &batches_pack(), None));
-    assert_eq!(planned["structuredContent"], route);
-    assert_eq!(planned["structuredContent"]["baseVersion"], json!(base));
-    let args = json!({"artifacts": batches_pack(), "expectedVersion": base});
-    let denied = cell.mcp("member", apply, &args);
-    assert!(denied.is_null(), "{denied}");
-    let bad = with_law("self.input_g == self.output_g + self.loss_kg");
-    let broken = cell.mcp("owner", plan, &json!({"artifacts": bad}));
-    assert_eq!(
-        broken["structuredContent"]["code"], "defs.refused",
-        "{broken}"
-    );
-    let stale = cell.mcp("owner", apply, &pack);
-    assert_eq!(
-        stale["isError"], true,
-        "expectedVersion is required: {stale}"
-    );
-    let applied = cell.mcp("owner", apply, &args);
-    assert_eq!(applied["isError"], false, "{applied}");
-    assert_eq!(
-        applied["structuredContent"]["outcome"], "installed",
-        "{applied}"
-    );
-    assert!(cell.version() > base);
-    let after = cell.mcp("admin", "", &json!({}));
-    let tools = after["tools"].as_array().unwrap();
-    assert!(
-        tools
-            .iter()
-            .any(|tool| tool["_meta"]["norn/actionId"] == RECORD)
-    );
-    let batch = |id: &str, loss: &str| {
-        json!({"action": RECORD, "input": {"id": id, "material": "copper",
-            "input_g": "100.000", "output_g": "99.000", "loss_g": loss, "loss_reason": "spill"}})
-    };
-    for (id, loss, field, expected) in [
-        ("batch-mcp-1", "0.000", "code", "core.laws.violated"),
-        ("batch-mcp-2", "1.000", "outcome", "committed"),
-    ] {
-        let result = cell.mcp("member", "norn_call_action", &batch(id, loss));
-        assert_eq!(result["structuredContent"][field], expected, "{result}");
-    }
-    let erase = json!({"action": "lab.batch.erase", "input": {}});
-    let unknown = cell.mcp("member", "norn_call_action", &erase);
-    assert_eq!(unknown["isError"], true, "{unknown}");
+    crate::hosted::assert_hegel(5, |case| {
+        let directory = tempfile::tempdir().unwrap();
+        let mut cell = provisioned(&directory.path().join("cell.sqlite"));
+        let base = cell.version();
+        let plan = "norn_plan_definitions";
+        let apply = "norn_apply_definitions";
+        let listed = cell.mcp("member", "", &json!({}));
+        assert!(!listed.to_string().contains(plan), "{listed}");
+        let pack = json!({"artifacts": batches_pack()});
+        let planned = cell.mcp("owner", plan, &pack);
+        assert_eq!(planned["isError"], false, "{planned}");
+        let route = json_of(&cell.change(PLAN_PATH, Some("owner"), &batches_pack(), None));
+        assert_eq!(planned["structuredContent"], route);
+        assert_eq!(planned["structuredContent"]["baseVersion"], json!(base));
+        let args = json!({"artifacts": batches_pack(), "expectedVersion": base});
+        let denied = cell.mcp("member", apply, &args);
+        assert!(denied.is_null(), "{denied}");
+        let bad = with_law("self.input_g == self.output_g + self.loss_kg");
+        let broken = cell.mcp("owner", plan, &json!({"artifacts": bad}));
+        assert_eq!(
+            broken["structuredContent"]["code"], "defs.refused",
+            "{broken}"
+        );
+        let stale = cell.mcp("owner", apply, &pack);
+        assert_eq!(
+            stale["isError"], true,
+            "expectedVersion is required: {stale}"
+        );
+        let applied = cell.mcp("owner", apply, &args);
+        assert_eq!(applied["isError"], false, "{applied}");
+        assert_eq!(
+            applied["structuredContent"]["outcome"], "installed",
+            "{applied}"
+        );
+        assert!(cell.version() > base);
+        let after = cell.mcp("admin", "", &json!({}));
+        let tools = after["tools"].as_array().unwrap();
+        assert!(
+            tools
+                .iter()
+                .any(|tool| tool["_meta"]["norn/actionId"] == RECORD)
+        );
+        let output = case
+            .draw(norn_testkit::hegel::generators::integers::<u8>())
+            .max(1);
+        let input = u16::from(output).saturating_add(1);
+        for loss in 0..=2 {
+            let batch = json!({"action": RECORD, "input":{"id":format!("batch-{loss}"),"material":"copper",
+          "input_g":format!("{input}.000"),"output_g":format!("{output}.000"),"loss_g":format!("{loss}.000"),"loss_reason":"spill"}});
+            let result = cell.mcp("member", "norn_call_action", &batch);
+            if loss == 1 {
+                assert_eq!(
+                    result["structuredContent"]["outcome"], "committed",
+                    "{result}"
+                );
+            } else {
+                assert_eq!(
+                    result["structuredContent"]["code"], "core.laws.violated",
+                    "{result}"
+                );
+            }
+        }
+        let erase = json!({"action": "lab.batch.erase", "input": {}});
+        let unknown = cell.mcp("member", "norn_call_action", &erase);
+        assert_eq!(unknown["isError"], true, "{unknown}");
+    });
 }
 
-/// through MCP: the hosted plan and apply tools carry the pack's
-/// approvals and their sign-offs to the same routes as HTTP. A refused
-/// approval publishes nothing; a signed apply makes the action live already
-/// gated, so its first call waits.
 #[test]
 fn an_agent_applies_a_pack_with_its_gate_through_mcp() {
-    let directory = tempfile::tempdir().unwrap();
-    let mut cell = provisioned(&directory.path().join("cell.sqlite"));
-    let base = cell.version();
-    let planned = cell.mcp(
-        "owner",
-        "norn_plan_definitions",
-        &json!({"artifacts": batches_pack(), "approvals": [record_gate(&["admin"])]}),
-    );
-    assert_eq!(planned["isError"], false, "{planned}");
-    let approval = &planned["structuredContent"]["approvals"][0];
-    assert_eq!(approval["id"], "lab.batch.record_approval", "{planned}");
-    assert_eq!(approval["unchanged"], false, "{planned}");
-    let sha = approval["restatementSha256"].as_str().unwrap().to_owned();
-    let signed = |roles: &[&str]| {
-        let mut gate = record_gate(roles);
-        gate["signoff"] = json!({ "restatementSha256": sha });
-        gate
-    };
+    crate::hosted::run_property(|command_id| {
+        let directory = tempfile::tempdir().unwrap();
+        let mut cell = provisioned(&directory.path().join("cell.sqlite"));
+        let base = cell.version();
+        let planned = cell.mcp(
+            "owner",
+            "norn_plan_definitions",
+            &json!({"artifacts": batches_pack(), "approvals": [record_gate(&["admin"])]}),
+        );
+        assert_eq!(planned["isError"], false, "{planned}");
+        let approval = &planned["structuredContent"]["approvals"][0];
+        assert_eq!(approval["id"], "lab.batch.record_approval", "{planned}");
+        assert_eq!(approval["unchanged"], false, "{planned}");
+        let sha = approval["restatementSha256"].as_str().unwrap().to_owned();
+        let signed = |roles: &[&str]| {
+            let mut gate = record_gate(roles);
+            gate["signoff"] = json!({ "restatementSha256": sha });
+            gate
+        };
 
-    let refused = cell.mcp(
+        let refused = cell.mcp(
         "owner",
         "norn_apply_definitions",
         &json!({"artifacts": batches_pack(), "expectedVersion": base, "approvals": [signed(&["auditor"])]}),
     );
-    assert_eq!(refused["isError"], true, "{refused}");
-    assert_eq!(cell.version(), base, "nothing was published");
-    assert!(
-        cell.batch("m0", "100.000", "98.000", "2.000").status >= 400,
-        "the action is not live"
-    );
+        assert_eq!(refused["isError"], true, "{refused}");
+        assert_eq!(cell.version(), base, "nothing was published");
+        assert!(
+            cell.batch("m0", "100.000", "98.000", "2.000").status >= 400,
+            "the action is not live"
+        );
 
-    let applied = cell.mcp(
+        let applied = cell.mcp(
         "owner",
         "norn_apply_definitions",
         &json!({"artifacts": batches_pack(), "expectedVersion": base, "approvals": [signed(&["admin"])]}),
     );
-    assert_eq!(applied["isError"], false, "{applied}");
-    assert_eq!(
-        cell.version(),
-        base + 1,
-        "one version: the set and its gate"
-    );
-    let first = cell.batch("m1", "100.000", "98.000", "2.000");
-    assert_eq!(first.status, 202, "the first call waits: {}", first.body);
+        assert_eq!(applied["isError"], false, "{applied}");
+        assert_eq!(
+            cell.version(),
+            base + 1,
+            "one version: the set and its gate"
+        );
+        let first = cell.batch(command_id, "100.000", "98.000", "2.000");
+        assert_eq!(first.status, 202, "the first call waits: {}", first.body);
+    });
 }
 
-/// over HTTP: one gate per action is of the change's final set. A
-/// change that moves gate G off the pack's action while a new G' gates it
-/// plans and applies in one version; both revisions are compare-and-set.
 #[test]
 fn a_change_moves_a_gate_and_replaces_it() {
-    const OTHER: &str = "canon.valuation_policy.set";
-    let directory = tempfile::tempdir().unwrap();
-    let mut cell = provisioned(&directory.path().join("cell.sqlite"));
-    let base = cell.version();
-    let gate = |id: &str, action: &str| {
-        json!({ "kind": "approval", "id": id, "payload": {
+    crate::hosted::run_property(|key| {
+        const OTHER: &str = "canon.valuation_policy.set";
+        let directory = tempfile::tempdir().unwrap();
+        let mut cell = provisioned(&directory.path().join("cell.sqlite"));
+        let base = cell.version();
+        let gate = |id: &str, action: &str| {
+            json!({ "kind": "approval", "id": id, "payload": {
             "action": action, "decider": { "roles": ["admin"] },
-            "question": "Record this batch?", "risk": "high" } })
-    };
-    let sign = |cell: &mut Cell, gates: Vec<Value>, expected: u64| {
-        let plan = json_of(&cell.change_with(PLAN_PATH, &gates, None));
-        let approvals = plan["approvals"]
-            .as_array()
-            .unwrap_or_else(|| panic!("{plan}"));
-        let signed: Vec<Value> = gates
-            .into_iter()
-            .zip(approvals)
-            .map(|(mut gate, planned)| {
-                gate["signoff"] = json!({ "restatementSha256": planned["restatementSha256"] });
-                gate["expectedVersion"] = planned["fromRevision"].clone();
-                gate
-            })
-            .collect();
-        cell.change_with(APPLY_PATH, &signed, Some(expected))
-    };
-    let first = sign(&mut cell, vec![gate("lab.g", RECORD)], base);
-    assert_eq!(first.status, 200, "{}", first.body);
-    let moved = sign(
-        &mut cell,
-        vec![gate("lab.g", OTHER), gate("lab.g2", RECORD)],
-        base + 1,
-    );
-    assert_eq!(moved.status, 200, "{}", moved.body);
-    assert_eq!(
-        cell.version(),
-        base + 2,
-        "the move and its replacement: one version"
-    );
-    let twice = cell.change_with(
-        PLAN_PATH,
-        &[gate("lab.g", RECORD), gate("lab.g2", RECORD)],
-        None,
-    );
-    assert_eq!(twice.status, 422, "two gates on one action: {}", twice.body);
+            "question": format!("Record {key}?"), "risk": "high" } })
+        };
+        let sign = |cell: &mut Cell, gates: Vec<Value>, expected: u64| {
+            let plan = json_of(&cell.change_with(PLAN_PATH, &gates, None));
+            let approvals = plan["approvals"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{plan}"));
+            let signed: Vec<Value> = gates
+                .into_iter()
+                .zip(approvals)
+                .map(|(mut gate, planned)| {
+                    gate["signoff"] = json!({ "restatementSha256": planned["restatementSha256"] });
+                    gate["expectedVersion"] = planned["fromRevision"].clone();
+                    gate
+                })
+                .collect();
+            cell.change_with(APPLY_PATH, &signed, Some(expected))
+        };
+        let first = sign(&mut cell, vec![gate("lab.g", RECORD)], base);
+        assert_eq!(first.status, 200, "{}", first.body);
+        let moved = sign(
+            &mut cell,
+            vec![gate("lab.g", OTHER), gate("lab.g2", RECORD)],
+            base + 1,
+        );
+        assert_eq!(moved.status, 200, "{}", moved.body);
+        assert_eq!(
+            cell.version(),
+            base + 2,
+            "the move and its replacement: one version"
+        );
+        let twice = cell.change_with(
+            PLAN_PATH,
+            &[gate("lab.g", RECORD), gate("lab.g2", RECORD)],
+            None,
+        );
+        assert_eq!(twice.status, 422, "two gates on one action: {}", twice.body);
+    });
 }
 
 #[path = "support/review_pack.rs"]
@@ -667,142 +674,132 @@ impl Cell {
     }
 }
 
-/// S1: the call record's `principalInputs` column arrives with the first set
-/// that declares principal inputs and stays under any later set, so a
-/// rollback installs, a restart reopens, and every recorded call replays.
 #[test]
 fn principal_inputs_survive_a_rollback_and_a_restart() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("cell.sqlite");
-    let mut cell = provisioned(&path);
-    let base = cell.version();
-    let calls = norn_kernel::ACTION_CALL_TYPE;
-    let ruled = [
-        approval_rule("0.1.0", true),
-        approve_action("0.2.0", Some("0.1.0")),
-    ];
-    let plain = [approval_rule("0.2.0", false), approve_action("0.1.0", None)];
+    crate::hosted::run_property(|command_id| {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cell.sqlite");
+        let mut cell = provisioned(&path);
+        let base = cell.version();
+        let calls = norn_kernel::ACTION_CALL_TYPE;
+        let ruled = [
+            approval_rule("0.1.0", true),
+            approve_action("0.2.0", Some("0.1.0")),
+        ];
+        let plain = [approval_rule("0.2.0", false), approve_action("0.1.0", None)];
 
-    let mut without = review_base(&admin_role());
-    without.push(approve_action("0.1.0", None));
-    cell.applied(&without, base);
-    assert_eq!(cell.approve("r1", "member", "a1")["outcome"], "committed");
-    assert!(
-        cell.stored(calls, "a1")["values"]
-            .get("principalInputs")
-            .is_none()
-    );
+        let mut without = review_base(&admin_role());
+        without.push(approve_action("0.1.0", None));
+        cell.applied(&without, base);
+        assert_eq!(cell.approve("r1", "member", "a1")["outcome"], "committed");
+        assert!(
+            cell.stored(calls, "a1")["values"]
+                .get("principalInputs")
+                .is_none()
+        );
 
-    cell.applied(&ruled, base + 1);
-    assert_eq!(cell.approve("r2", "admin", "a2")["outcome"], "committed");
-    assert_eq!(cell.approve("r3", "member", "a3")["outcome"], "committed");
-    assert_eq!(cell.stored(DOCUMENT, "r2")["values"]["confirmed"], true);
-    assert_eq!(cell.stored(DOCUMENT, "r3")["values"]["confirmed"], false);
-    let recorded = cell.stored(calls, "a2")["values"]["principalInputs"].clone();
-    assert_eq!(recorded["principal"], "user:admin-of-org_a", "{recorded}");
-    assert_eq!(recorded["values"], json!({ "isAdmin": true }));
-    assert_eq!(
-        recorded["subject"],
-        json!({ "objectType": DOCUMENT, "key": "r2" })
-    );
-    assert!(
-        recorded["policyVersion"]
-            .as_str()
-            .unwrap()
-            .starts_with("roles=studio-roles/1;grants="),
-        "{recorded}"
-    );
-    assert_eq!(
-        cell.stored(calls, "a3")["values"]["principalInputs"]["values"],
-        json!({ "isAdmin": false })
-    );
+        cell.applied(&ruled, base + 1);
+        assert_eq!(
+            cell.approve("r2", "admin", command_id)["outcome"],
+            "committed"
+        );
+        assert_eq!(cell.approve("r3", "member", "a3")["outcome"], "committed");
+        assert_eq!(cell.stored(DOCUMENT, "r2")["values"]["confirmed"], true);
+        assert_eq!(cell.stored(DOCUMENT, "r3")["values"]["confirmed"], false);
+        let recorded = cell.stored(calls, command_id)["values"]["principalInputs"].clone();
+        assert_eq!(recorded["principal"], "user:admin-of-org_a", "{recorded}");
+        assert_eq!(recorded["values"], json!({ "isAdmin": true }));
+        assert_eq!(
+            recorded["subject"],
+            json!({ "objectType": DOCUMENT, "key": "r2" })
+        );
+        assert!(
+            recorded["policyVersion"]
+                .as_str()
+                .unwrap()
+                .starts_with("roles=studio-roles/1;grants="),
+            "{recorded}"
+        );
+        assert_eq!(
+            cell.stored(calls, "a3")["values"]["principalInputs"]["values"],
+            json!({ "isAdmin": false })
+        );
 
-    cell.applied(&plain, base + 2);
-    assert_eq!(cell.approve("r4", "member", "a4")["outcome"], "committed");
-    let replay = |cell: &mut Cell, id: &str, role: &str, key: &str| {
-        let response = cell.act(APPROVE, role, &json!({ "id": id }), key);
-        let body = json_of(&response);
-        assert_eq!(body["outcome"], "replayed", "{body}");
-    };
-    let retained = |cell: &mut Cell| {
-        let call = cell.stored(calls, "a2");
-        assert_eq!(call["values"]["principalInputs"], recorded);
-    };
-    replay(&mut cell, "r1", "member", "a1");
-    retained(&mut cell);
-    drop(cell);
-    let mut cell = Cell::opened(&path);
-    assert_eq!(cell.version(), base + 3);
-    retained(&mut cell);
-    replay(&mut cell, "r4", "member", "a4");
-    cell.applied(&ruled, base + 3);
-    for (id, role, key) in [("r2", "admin", "a2"), ("r3", "member", "a3")] {
-        replay(&mut cell, id, role, key);
-    }
-    retained(&mut cell);
+        cell.applied(&plain, base + 2);
+        assert_eq!(cell.approve("r4", "member", "a4")["outcome"], "committed");
+        let replay = |cell: &mut Cell, id: &str, role: &str, key: &str| {
+            let response = cell.act(APPROVE, role, &json!({ "id": id }), key);
+            let body = json_of(&response);
+            assert_eq!(body["outcome"], "replayed", "{body}");
+        };
+        let retained = |cell: &mut Cell| {
+            let call = cell.stored(calls, command_id);
+            assert_eq!(call["values"]["principalInputs"], recorded);
+        };
+        replay(&mut cell, "r1", "member", "a1");
+        retained(&mut cell);
+        drop(cell);
+        let mut cell = Cell::opened(&path);
+        assert_eq!(cell.version(), base + 3);
+        retained(&mut cell);
+        replay(&mut cell, "r4", "member", "a4");
+        cell.applied(&ruled, base + 3);
+        for (id, role, key) in [("r2", "admin", command_id), ("r3", "member", "a3")] {
+            replay(&mut cell, id, role, key);
+        }
+        retained(&mut cell);
+    });
 }
 
-/// S3: a request never supplies the principal. Both routes that take a
-/// decision or action body refuse a `principal` member at its pointer,
-/// before anything is decoded, looked up or committed.
 #[test]
 fn a_request_body_carrying_principal_is_refused_on_the_action_and_decide_routes() {
-    let directory = tempfile::tempdir().unwrap();
-    let mut cell = provisioned(&directory.path().join("cell.sqlite"));
-    let base = cell.version();
-    let mut pack = review_base(&admin_role());
-    pack.extend([
-        approval_rule("0.1.0", true),
-        approve_action("0.2.0", Some("0.1.0")),
-    ]);
-    cell.applied(&pack, base);
-    assert_eq!(cell.approve("r1", "member", "a1")["outcome"], "committed");
+    crate::hosted::run_property(|command_id| {
+        let directory = tempfile::tempdir().unwrap();
+        let mut cell = provisioned(&directory.path().join("cell.sqlite"));
+        let base = cell.version();
+        let mut pack = review_base(&admin_role());
+        pack.extend([
+            approval_rule("0.1.0", true),
+            approve_action("0.2.0", Some("0.1.0")),
+        ]);
+        cell.applied(&pack, base);
+        assert_eq!(cell.approve("r1", "member", "a1")["outcome"], "committed");
 
-    let member = user("member");
-    let action = format!("/v1/actions/{APPROVE}");
-    for (path, body, pointer) in [
-        (
-            action.as_str(),
-            json!({ "input": { "id": "r9" }, "idempotencyKey": "p1",
-                "principal": { "isAdmin": true } }),
+        let member = user("member");
+        let action = format!("/v1/actions/{APPROVE}");
+        let forgery = json!({"isAdmin": true, "subject": command_id});
+        let mut deny = |path: &str, mut body: Value, pointer: &str| {
+            body["idempotencyKey"] = json!(command_id);
+            let refused = cell.call("POST", path, Some(&member), &body.to_string());
+            assert_eq!(refused.status, 400, "{path}: {}", refused.body);
+            let refusal = json_of(&refused);
+            assert_eq!(refusal["code"], "request.invalid", "{refusal}");
+            let diagnostic = &refusal["diagnostics"][0];
+            assert_eq!(diagnostic["span"]["pointer"], pointer, "{refusal}");
+            assert!(!refused.body.contains("isAdmin"), "{}", refused.body);
+        };
+        let mut request = json!({"input":{"id":"r9"}});
+        request["input"]["principal"] = forgery.clone();
+        deny(&action, request, "/input/principal");
+        deny(
+            &action,
+            json!({"input":{"id":"r9"},"principal":forgery}),
             "/principal",
-        ),
-        (
-            action.as_str(),
-            json!({ "input": { "id": "r9", "principal": { "isAdmin": true } },
-                "idempotencyKey": "p2" }),
-            "/input/principal",
-        ),
-        (
-            "/v1/decisions/unknown:decide",
-            json!({ "choice": "approve", "idempotencyKey": "p3",
-                "principal": { "isAdmin": true } }),
-            "/principal",
-        ),
-    ] {
-        let refused = cell.call("POST", path, Some(&member), &body.to_string());
-        assert_eq!(refused.status, 400, "{path}: {}", refused.body);
-        let refusal = json_of(&refused);
-        assert_eq!(refusal["code"], "request.invalid", "{refusal}");
-        assert_eq!(
-            refusal["diagnostics"][0]["span"]["pointer"], pointer,
-            "{refusal}"
         );
-        assert!(!refused.body.contains("isAdmin"), "{}", refused.body);
-    }
-    for key in ["p1", "p2"] {
+        deny(
+            "/v1/decisions/unknown:decide",
+            json!({"choice":"approve","principal":forgery}),
+            "/principal",
+        );
         let page = cell.call(
             "GET",
             &format!("/v1/objects/{}", norn_kernel::ACTION_CALL_TYPE),
             Some(&user("admin")),
             "",
         );
-        assert!(
-            !page.body.contains(&format!("{APPROVE}/{key}")),
-            "{}",
-            page.body
-        );
-    }
+        assert_eq!(page.status, 200);
+        assert!(!page.body.contains(command_id), "{}", page.body);
+    });
 }
 
 /// `lowerFlow`'s output for the melt flow (a decision, then one
@@ -888,127 +885,121 @@ impl Cell {
     }
 }
 
-/// F2: an approved call is released only on its requester's own request
-/// (`as_present`, APPROVAL-RECOVERY-1), never on the approver's, so its
-/// principal inputs resolve from that request's verified principal. Here an
-/// admin's approval waits for the owner; the owner's decide runs nothing; the
-/// admin's retry commits with `isAdmin` resolved for the admin.
 #[test]
 fn an_approved_call_resolves_principal_inputs_on_its_requesters_own_retry() {
-    let directory = tempfile::tempdir().unwrap();
-    let mut cell = provisioned(&directory.path().join("cell.sqlite"));
-    cell.ruled(&[
-        json!({ "kind": "approval", "id": "review.document.approve_approval", "payload": {
+    crate::hosted::run_property(|command_id| {
+        let directory = tempfile::tempdir().unwrap();
+        let mut cell = provisioned(&directory.path().join("cell.sqlite"));
+        cell.ruled(&[
+            json!({ "kind": "approval", "id": "review.document.approve_approval", "payload": {
         "action": APPROVE, "decider": { "roles": ["owner"] },
         "question": "Approve this document?", "risk": "high" } }),
-    ]);
+        ]);
 
-    let parked = cell.act(APPROVE, "admin", &json!({ "id": "r1" }), "a1");
-    assert_eq!(parked.status, 202, "the call waits: {}", parked.body);
-    let id = json_of(&parked)["decision"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let decided = cell.decided(&id);
-    assert_eq!(
-        cell.stored(DOCUMENT, "r1")["values"]["status"],
-        "draft",
-        "{decided}"
-    );
-    assert_eq!(cell.recorded_principal_inputs(APPROVE), Vec::<Value>::new());
+        let parked = cell.act(APPROVE, "admin", &json!({ "id": "r1" }), command_id);
+        assert_eq!(parked.status, 202, "the call waits: {}", parked.body);
+        let id = json_of(&parked)["decision"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let decided = cell.decided(&id);
+        assert_eq!(
+            cell.stored(DOCUMENT, "r1")["values"]["status"],
+            "draft",
+            "{decided}"
+        );
+        assert_eq!(cell.recorded_principal_inputs(APPROVE), Vec::<Value>::new());
 
-    let released = cell.act(APPROVE, "admin", &json!({ "id": "r1" }), "a1");
-    assert_eq!(released.status, 200, "{}", released.body);
-    assert_eq!(
-        json_of(&released)["outcome"],
-        "committed",
-        "{}",
-        released.body
-    );
-    let document = cell.stored(DOCUMENT, "r1");
-    assert_eq!(document["values"]["status"], "approved", "{document}");
-    assert_eq!(document["values"]["confirmed"], true, "{document}");
-    let recorded = cell.recorded_principal_inputs(APPROVE);
-    assert_eq!(recorded.len(), 1, "{recorded:?}");
-    assert_eq!(
-        recorded[0]["principal"], "user:admin-of-org_a",
-        "{recorded:?}"
-    );
-    assert_eq!(recorded[0]["values"], json!({ "isAdmin": true }));
+        let released = cell.act(APPROVE, "admin", &json!({ "id": "r1" }), command_id);
+        assert_eq!(released.status, 200, "{}", released.body);
+        assert_eq!(
+            json_of(&released)["outcome"],
+            "committed",
+            "{}",
+            released.body
+        );
+        let document = cell.stored(DOCUMENT, "r1");
+        assert_eq!(document["values"]["status"], "approved", "{document}");
+        assert_eq!(document["values"]["confirmed"], true, "{document}");
+        let recorded = cell.recorded_principal_inputs(APPROVE);
+        assert_eq!(recorded.len(), 1, "{recorded:?}");
+        assert_eq!(
+            recorded[0]["principal"], "user:admin-of-org_a",
+            "{recorded:?}"
+        );
+        assert_eq!(recorded[0]["values"], json!({ "isAdmin": true }));
+    });
 }
 
-/// Flow steps fail closed, through the whole wiring: the run's starter is an
-/// admin, the owner's decide drives the `norn.action@1` step, and the step
-/// calls the approval as the recorded starter (`Steps::as_principal`). That
-/// caller carries the roles of an earlier request, so `ReadPolicy` resolves
-/// nothing, the kernel refuses `decision.principal_input_unavailable`, and
-/// nothing is committed, although the starter does hold the role.
 #[test]
 fn a_flow_step_calling_for_its_starter_resolves_no_principal_input() {
-    let directory = tempfile::tempdir().unwrap();
-    let mut cell = provisioned(&directory.path().join("cell.sqlite"));
-    cell.ruled(&[]);
-    let owner = user("owner");
-    let mut flow = approval_flow();
-    let admitted = cell.call(
-        "POST",
-        "/v1/definitions:admit",
-        Some(&owner),
-        &flow.to_string(),
-    );
-    assert_eq!(admitted.status, 200, "{}", admitted.body);
-    flow["signoff"] = json!({ "restatementSha256": json_of(&admitted)["restatementSha256"] });
-    let installed = cell.call(
-        "POST",
-        "/v1/definitions:install",
-        Some(&owner),
-        &flow.to_string(),
-    );
-    assert_eq!(installed.status, 200, "{}", installed.body);
-
-    let admin = user("admin");
-    let started = cell.call(
-        "POST",
-        "/v1/runs",
-        Some(&admin),
-        &json!({ "flow": "ops.approve_melt", "runId": "run-1" }).to_string(),
-    );
-    assert_eq!(started.status, 201, "{}", started.body);
-    let pending = cell.tenant.handle(
-        &cell.tokens,
-        &http_request(
-            "GET",
-            "/v1/decisions",
-            &format!("{QUERY}&state=pending"),
+    crate::hosted::run_property(|command_id| {
+        let directory = tempfile::tempdir().unwrap();
+        let mut cell = provisioned(&directory.path().join("cell.sqlite"));
+        cell.ruled(&[]);
+        let owner = user("owner");
+        let mut flow = approval_flow();
+        let admitted = cell.call(
+            "POST",
+            "/v1/definitions:admit",
             Some(&owner),
-            NOW,
-            "",
-        ),
-    );
-    assert_eq!(pending.status, 200, "{}", pending.body);
-    let id = json_of(&pending)["items"][0]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let decided = cell.decided(&id);
+            &flow.to_string(),
+        );
+        assert_eq!(admitted.status, 200, "{}", admitted.body);
+        flow["signoff"] = json!({ "restatementSha256": json_of(&admitted)["restatementSha256"] });
+        let installed = cell.call(
+            "POST",
+            "/v1/definitions:install",
+            Some(&owner),
+            &flow.to_string(),
+        );
+        assert_eq!(installed.status, 200, "{}", installed.body);
 
-    let run = cell.call("GET", "/v1/runs/run-1", Some(&admin), "");
-    let run = crate::hosted::expect_document(&run, 200);
-    assert_eq!(run["state"], "failed_refused", "{decided}\n{run}");
-    let step = &run["steps"][1];
-    assert_eq!(
-        (&step["id"], &step["status"]),
-        (&json!("convert"), &json!("failed")),
-        "{run}"
-    );
-    let failure = cell.stored("ops.ApproveMeltRun", "run-1")["values"]["slots"]["failure"].clone();
-    assert_eq!(
-        failure,
-        json!({ "_tag": "Refused", "code": "decision.principal_input_unavailable" }),
-        "{decided}"
-    );
-    let document = cell.stored(DOCUMENT, "r1");
-    assert_eq!(document["values"]["status"], "draft", "{document}");
-    assert_eq!(document["values"]["confirmed"], false, "{document}");
-    assert_eq!(cell.recorded_principal_inputs(APPROVE), Vec::<Value>::new());
+        let admin = user("admin");
+        let started = cell.call(
+            "POST",
+            "/v1/runs",
+            Some(&admin),
+            &json!({ "flow": "ops.approve_melt", "runId": command_id }).to_string(),
+        );
+        assert_eq!(started.status, 201, "{}", started.body);
+        let pending = cell.tenant.handle(
+            &cell.tokens,
+            &http_request(
+                "GET",
+                "/v1/decisions",
+                &format!("{QUERY}&state=pending"),
+                Some(&owner),
+                NOW,
+                "",
+            ),
+        );
+        assert_eq!(pending.status, 200, "{}", pending.body);
+        let id = json_of(&pending)["items"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let decided = cell.decided(&id);
+
+        let run = cell.call("GET", &format!("/v1/runs/{command_id}"), Some(&admin), "");
+        let run = crate::hosted::expect_document(&run, 200);
+        assert_eq!(run["state"], "failed_refused", "{decided}\n{run}");
+        let step = &run["steps"][1];
+        assert_eq!(
+            (&step["id"], &step["status"]),
+            (&json!("convert"), &json!("failed")),
+            "{run}"
+        );
+        let failure =
+            cell.stored("ops.ApproveMeltRun", command_id)["values"]["slots"]["failure"].clone();
+        assert_eq!(
+            failure,
+            json!({ "_tag": "Refused", "code": "decision.principal_input_unavailable" }),
+            "{decided}"
+        );
+        let document = cell.stored(DOCUMENT, "r1");
+        assert_eq!(document["values"]["status"], "draft", "{document}");
+        assert_eq!(document["values"]["confirmed"], false, "{document}");
+        assert_eq!(cell.recorded_principal_inputs(APPROVE), Vec::<Value>::new());
+    });
 }

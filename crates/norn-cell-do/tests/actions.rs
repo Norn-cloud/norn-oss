@@ -1,9 +1,3 @@
-//! HOST-ACTION-1 over the cell's fetch dispatch: `POST /v1/actions/{actionId}`
-//! with a verified fixture principal, the kernel's Cedar PDP deciding the call
-//! from that principal alone, and the documents Studio's client parses
-//! (`apps/studio/test/fixtures/action-call.json`, read by
-//! `apps/studio/test/actions.test.ts` and served verbatim, with the status its
-//! `status` member pins, by the Playwright stand-in `apps/studio/e2e/action-cell.ts`).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -16,17 +10,13 @@ use std::sync::Arc;
 
 use norn_api::authz::{AccessRequest, Authorizer, DenyAll, Operation};
 use norn_api::host::DevHost;
-use norn_api::question_routes::{AdHocQuestions, QuestionRuntime, QuestionSnapshot};
 use norn_api::refusal::Refusal;
 use norn_api::scope::CellScope;
+use norn_cell::HostStore;
 use norn_cell::engine::NativeEngine;
-use norn_cell::{HostStore, ObjectRecord};
 use norn_cell_do::policy::CallerSlot;
 use norn_cell_do::principal::FixturePrincipals;
 use norn_cell_do::server::{self, Response};
-use norn_checker::EffectiveCatalog;
-use norn_checker::metric::compute::QuestionPlan;
-use norn_ir::MetricDefinition;
 use norn_kernel::authz::{self, ActorKind, Pdp, PdpActionAuthorizer, PdpDecision, ResourceInput};
 use norn_kernel::{
     ActionAuthorizer, ActionAuthzRequest, ActionDenial, ActionReadAuthzRequest,
@@ -35,7 +25,7 @@ use norn_kernel::{
 use serde_json::{Value, json};
 
 use super::action_cell::{DERIVES_LOSS, MELT, MELT_ACTION, OMITS_LOSS, melt_body, melt_store};
-use super::step_cell::{key, melt_pdp};
+use super::step_cell::{Handles, key, melt_pdp};
 
 const OPERATOR: &str = "Bearer fixture:operator@demo";
 const VIEWER: &str = "Bearer fixture:viewer@demo";
@@ -83,34 +73,37 @@ fn fixture_path() -> std::path::PathBuf {
         .join("../../apps/studio/test/fixtures/action-call.json")
 }
 
-/// Regenerate `apps/studio/test/fixtures/action-call.json` directly from the
-/// live routes when `NORN_BLESS=1` is set, then load it from disk.
-fn load_or_bless_fixture() -> Value {
-    if std::env::var("NORN_BLESS").as_deref() == Ok("1") {
-        let first = cell();
-        let commit_body = melt_body("melt-1", "12", "10", "4b7a2c1e-0000-4000-8000-000000000001");
-        let (commit_status, committed) = post(&first, Some(OPERATOR), &commit_body);
-        assert_eq!(commit_status, 200, "{committed}");
-        let changed = melt_body("melt-1", "12", "9", "4b7a2c1e-0000-4000-8000-000000000001");
-        let refusals = [
-            ("conflict", post(&first, Some(OPERATOR), &changed)),
-            ("invalidKey", post(&first, Some(OPERATOR), INVALID_KEY)),
-        ];
-        let second = cell();
-        let body = melt_body("melt-4", "12", "10", "refusals");
-        let mut document = json!({"committed": normalized(committed), "status": {}});
-        for (name, (status, refusal)) in refusals.into_iter().chain(studio_refusals(&second, &body))
-        {
-            document["status"][name] = json!(status);
-            document[name] = refusal;
-        }
-        let path = fixture_path();
-        let text = format!("{}\n", serde_json::to_string_pretty(&document).unwrap());
-        let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
-        std::fs::write(&tmp, &text).unwrap();
-        std::fs::rename(&tmp, &path).unwrap();
+fn studio_document() -> Value {
+    let first = cell();
+    let body = |out| melt_body("melt-1", "12", out, "4b7a2c1e-0000-4000-8000-000000000001");
+    let (status, committed) = post(&first, Some(OPERATOR), &body("10"));
+    assert_eq!(status, 200, "{committed}");
+    let (status, replay) = post(&first, Some(OPERATOR), &body("10"));
+    assert_eq!(status, 200);
+    assert_eq!(replay["outcome"], "replayed");
+    assert_eq!(replay["receipt"], committed["receipt"]);
+    let refusals = [
+        ("conflict", post(&first, Some(OPERATOR), &body("9"))),
+        ("invalidKey", post(&first, Some(OPERATOR), INVALID_KEY)),
+    ];
+    let second = cell();
+    let body = melt_body("melt-4", "12", "10", "refusals");
+    let mut document = json!({"committed": normalized(committed), "status": {}});
+    for (name, (status, refusal)) in refusals.into_iter().chain(studio_refusals(&second, &body)) {
+        document["status"][name] = json!(status);
+        document[name] = refusal;
     }
-    serde_json::from_str(&std::fs::read_to_string(fixture_path()).unwrap()).unwrap()
+    for (route, scope) in [(UNKNOWN_ACTION, SCOPE), (ROUTE, FOREIGN_SCOPE)] {
+        let (status, doc) = send(&second, "POST", route, scope, Some(OPERATOR), &body);
+        assert_eq!(document["status"]["denied"], status);
+        assert_eq!(document["denied"], doc);
+    }
+    let (status, first) = post(&second, Some(OPERATOR), &body);
+    assert_eq!(
+        (status, first["outcome"].as_str()),
+        (200, Some("committed"))
+    );
+    document
 }
 
 /// Server policy: the kernel's Cedar PDP, compiled from an `AccessIR` rule
@@ -180,65 +173,6 @@ impl Authorizer for CellPolicy {
     }
 }
 
-/// The cell's disclosure runtime: its handle key, and no collection grant,
-/// so every reader sees keyed receipt handles.
-struct Handles(EffectiveCatalog);
-
-impl QuestionRuntime<NativeEngine> for Handles {
-    fn plan(&self, _question: &str) -> Result<QuestionPlan, Refusal> {
-        Err(norn_api::authz::read_denied())
-    }
-    fn snapshot(
-        &self,
-        _store: &HostStore<NativeEngine>,
-        _plan: &QuestionPlan,
-        _actor: &str,
-    ) -> Result<QuestionSnapshot, Refusal> {
-        Err(norn_api::authz::read_denied())
-    }
-    fn access(
-        &self,
-        _scope: &CellScope,
-        _actor: &str,
-        _question: &str,
-        _capability: norn_api::authz::ReadCapability,
-        _row: Option<&ObjectRecord>,
-    ) -> Result<authz::AccessRequest, Refusal> {
-        Err(norn_api::authz::read_denied())
-    }
-    fn min_disclosed_bucket(&self) -> usize {
-        3
-    }
-    fn handle_key(&self) -> &[u8] {
-        &[9; 32]
-    }
-}
-
-impl AdHocQuestions<NativeEngine> for Handles {
-    fn definitions(&self) -> &[MetricDefinition] {
-        &[]
-    }
-    fn catalog(&self) -> &EffectiveCatalog {
-        &self.0
-    }
-    fn max_rows(&self) -> u32 {
-        0
-    }
-    fn max_buckets(&self) -> usize {
-        0
-    }
-    fn admit(
-        &self,
-        question: &norn_ir::QuestionIR,
-        max_rows: u32,
-    ) -> Result<norn_checker::metric::compute::QuestionPlan, Vec<norn_checker::Diagnostic>> {
-        norn_api::question_routes::admit_declared::<NativeEngine>(self, question, max_rows)
-    }
-    fn unit_partition(&self, _metric: &str) -> Vec<String> {
-        Vec::new()
-    }
-}
-
 struct Cell {
     host: DevHost<NativeEngine>,
     principals: FixturePrincipals,
@@ -250,7 +184,11 @@ fn cell() -> Cell {
 }
 
 fn cell_with(writer: &str) -> Cell {
-    let store = melt_store(writer, norn_api::action_admission::prepare_action_model);
+    let store = crate::step_cell::melt_store_on(
+        crate::storage::engine().unwrap(),
+        writer,
+        norn_api::action_admission::prepare_action_model,
+    );
     let policy = CellPolicy::compile(&store);
     let scope = CellScope {
         org_id: "org_demo".into(),
@@ -262,7 +200,7 @@ fn cell_with(writer: &str) -> Cell {
     Cell {
         host,
         principals: FixturePrincipals::new(NAMES, Arc::new(CallerSlot::default())),
-        handles: Handles(EffectiveCatalog::default()),
+        handles: Handles::default(),
     }
 }
 
@@ -300,8 +238,6 @@ fn post(cell: &Cell, authorization: Option<&str>, body: &str) -> (u16, Value) {
     send(cell, "POST", ROUTE, SCOPE, authorization, body)
 }
 
-/// The receipt handle is HMAC output over this run's ledger; the fixture
-/// carries a stand-in, every other member is compared exactly.
 fn normalized(mut receipt: Value) -> Value {
     let handle = receipt["receipt"]["receiptHash"].as_str().unwrap();
     assert!(
@@ -316,66 +252,33 @@ fn normalized(mut receipt: Value) -> Value {
 
 #[test]
 fn studio_call_commits_replays_and_matches_the_client_contract() {
-    let fixture = load_or_bless_fixture();
-    let cell = cell();
-    let body = melt_body("melt-1", "12", "10", "4b7a2c1e-0000-4000-8000-000000000001");
-    let (status, committed) = post(&cell, Some(OPERATOR), &body);
-    assert_eq!(status, 200, "{committed}");
-    assert_eq!(normalized(committed.clone()), fixture["committed"]);
-    let (status, replayed) = post(&cell, Some(OPERATOR), &body);
-    assert_eq!(status, 200);
-    assert_eq!(replayed["outcome"], "replayed");
-    assert_eq!(replayed["receipt"], committed["receipt"]);
-
-    let changed = melt_body("melt-1", "12", "9", "4b7a2c1e-0000-4000-8000-000000000001");
-    served(&fixture, "conflict", &post(&cell, Some(OPERATOR), &changed));
-    served(
-        &fixture,
-        "invalidKey",
-        &post(&cell, Some(OPERATOR), INVALID_KEY),
-    );
-}
-
-/// The served response is the fixture's document `name`, with the status the
-/// fixture's `status` member pins for it.
-fn served(fixture: &Value, name: &str, (status, document): &(u16, Value)) {
-    assert_eq!(
-        Some(u64::from(*status)),
-        fixture["status"][name].as_u64(),
-        "{name}: {document}"
-    );
-    assert_eq!(document, &fixture[name], "{name}");
-}
-
-/// Every refusal Studio's action stand-in serves, as the route serves it to
-/// a caller without the refusal-detail grant. The stand-in imports these
-/// documents, so a change to the route fails here until the fixture follows.
-#[test]
-fn studio_refusals_match_the_client_contract() {
-    let fixture = load_or_bless_fixture();
-    let cell = cell();
-    let body = melt_body("melt-4", "12", "10", "refusals");
-    served(
-        &fixture,
-        "denied",
-        &send(&cell, "POST", UNKNOWN_ACTION, SCOPE, Some(OPERATOR), &body),
-    );
-    served(
-        &fixture,
-        "denied",
-        &send(&cell, "POST", ROUTE, FOREIGN_SCOPE, Some(OPERATOR), &body),
-    );
-    for (name, response) in studio_refusals(&cell, &body) {
-        served(&fixture, name, &response);
+    let actual = studio_document();
+    let path = fixture_path();
+    if std::env::var("NORN_BLESS").as_deref() == Ok("1") {
+        let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
+        std::fs::write(
+            &tmp,
+            format!("{}\n", serde_json::to_string_pretty(&actual).unwrap()),
+        )
+        .unwrap();
+        std::fs::rename(tmp, &path).unwrap();
     }
-    let (status, first) = post(&cell, Some(OPERATOR), &body);
-    assert_eq!(
-        (status, first["outcome"].as_str()),
-        (200, Some("committed"))
-    );
+    let expected: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    crate::storage::assert_oracle!(path, actual, expected);
 }
 
 #[test]
+fn actions_under_sqlite_spill_and_reopen() {
+    crate::storage::assert_laws(&[
+        the_route_refuses_before_any_effect,
+        the_catalog_lists_each_action_as_a_form_reads_it,
+        the_catalog_is_the_call_gate_and_never_a_grant,
+        an_mcp_action_tool_calls_the_same_governed_service,
+        mcp_action_tools_propagate_trace_context,
+        mcp_action_tools_refuse_malformed_or_conflicting_trace,
+    ]);
+}
+
 fn the_route_refuses_before_any_effect() {
     let cell = cell();
     let body = melt_body("melt-2", "12", "10", "refusals");
@@ -491,7 +394,6 @@ fn listed(document: &Value) -> Vec<&str> {
         .collect()
 }
 
-#[test]
 fn the_catalog_lists_each_action_as_a_form_reads_it() {
     let cell = cell();
     let (status, document) = catalog(&cell, Some(OPERATOR), SCOPE);
@@ -521,7 +423,6 @@ fn the_catalog_lists_each_action_as_a_form_reads_it() {
     assert_eq!(listed(&melts), [MELT_ACTION]);
 }
 
-#[test]
 fn the_catalog_is_the_call_gate_and_never_a_grant() {
     let open = cell();
     let (_, viewer) = catalog(&open, Some(VIEWER), SCOPE);
@@ -550,7 +451,7 @@ fn the_catalog_is_the_call_gate_and_never_a_grant() {
             .unwrap()
             .with_authorizer(policy),
         principals: FixturePrincipals::new(NAMES, Arc::new(CallerSlot::default())),
-        handles: Handles(EffectiveCatalog::default()),
+        handles: Handles::default(),
     };
     let (status, viewer) = catalog(&gated, Some(VIEWER), SCOPE);
     assert_eq!(status, 200);
@@ -568,9 +469,6 @@ fn the_catalog_is_the_call_gate_and_never_a_grant() {
     assert_eq!(listed(&operator), [MELT_ACTION]);
 }
 
-/// MCP: the action's projected tool calls the same governed service as
-/// `POST /v1/actions/{id}`: one commit, one receipt, the same refusals.
-#[test]
 fn an_mcp_action_tool_calls_the_same_governed_service() {
     let cell = cell();
     let rpc = |auth: &str, message: &Value| {
@@ -666,7 +564,6 @@ fn melt_mcp_tool_name(cell: &Cell) -> String {
         .to_owned()
 }
 
-#[test]
 fn mcp_action_tools_propagate_trace_context() {
     let cell = cell();
     let name = melt_mcp_tool_name(&cell);
@@ -723,7 +620,6 @@ fn mcp_action_tools_propagate_trace_context() {
     assert_eq!(called2["result"]["structuredContent"]["trace"], trace2);
 }
 
-#[test]
 fn mcp_action_tools_refuse_malformed_or_conflicting_trace() {
     let cell = cell();
     let name = melt_mcp_tool_name(&cell);

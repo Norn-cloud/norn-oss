@@ -417,7 +417,7 @@ fn run(count: usize, name: &str, pattern: &[usize; 8]) -> Run<Value> {
     }))
 }
 
-fn sample(count: usize) -> Run<()> {
+fn assert_differential(count: usize) -> Run<()> {
     for (name, pattern) in TRACES {
         let row = run(count, name, &pattern)?;
         writeln!(std::io::stdout().lock(), "{row}")?;
@@ -426,12 +426,13 @@ fn sample(count: usize) -> Run<()> {
 }
 
 fn main() -> Run<()> {
-    [1, 2, 4].into_iter().try_for_each(sample)
+    [1, 2, 4].into_iter().try_for_each(assert_differential)
 }
 
 #[test]
 fn hosted_scaling_runs() {
     for count in [1, 2, 4] {
-        assert_eq!(sample(count).map_err(|e| e.to_string()), Ok(()));
+        let result = assert_differential(count);
+        assert_eq!(result.map_err(|error| error.to_string()), Ok(()));
     }
 }
