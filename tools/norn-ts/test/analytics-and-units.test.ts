@@ -107,7 +107,7 @@ describe("compute-units and analytics packs", () => {
       { artifactId: "core.units", kind: "entity", required: true, version: "1.0.0" },
     ])
     expect(priceAction.payload.derive).toEqual([
-      { field: "billed_amount", expression: "input.rate_per_token * input.token_quantity", inputRequired: false },
+      { field: "billed_amount", expression: expect.objectContaining({ params: [], body: expect.objectContaining({ lets: expect.arrayContaining([expect.objectContaining({ op: { kind: "bin", fun: "mul", lhs: 0, rhs: 1 } })]) }) }), inputRequired: false },
     ])
     expect(priceAction.payload.inputSchema.properties.rate_per_token.nornType).toEqual({
       kind: "decimal",

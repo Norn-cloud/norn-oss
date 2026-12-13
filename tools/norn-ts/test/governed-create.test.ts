@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { CPWire } from "../src/builder/index.ts"
 import { checkPack, compilePack } from "../src/pack.ts"
 import { TOOL_ROOT } from "../src/profile.ts"
 import { checker } from "./checker.ts"
@@ -24,7 +25,7 @@ test("the governed create fixture is generated from its typed declaration", () =
   expect(invoice.properties.find((p: { id: string }) => p.id === "submitted_by")).toEqual({ id: "submitted_by", protected: true, type: { kind: "text" } })
   expect(invoice.properties.filter((p: { protected?: boolean }) => p.protected === true)).toHaveLength(1)
   const submit = find(pack.artifacts, "ledger.invoice.submit.action").payload
-  expect(submit.derive).toEqual([{ field: "submitted_by", expression: "actor.subjectId", inputRequired: false }])
+  expect(submit.derive).toEqual([{ field: "submitted_by", expression: CPWire.coreActionStamp("actor", "subjectId"), inputRequired: false }])
   expect(submit.effectProgram.writeMode).toEqual({ kind: "create_only" })
   expect(submit.synchronousRule).toEqual({ artifactId: "ledger.invoice.writer.rule", version: "1.0.0" })
   expect(find(pack.artifacts, "ledger.invoice.approve.action").payload.independentOf).toEqual(["submitted_by"])

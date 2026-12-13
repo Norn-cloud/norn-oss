@@ -2,7 +2,19 @@ import { type Json, toJson } from "../canonical.ts"
 import { FLOW_SOURCE_MAP_DRAFT_FORMAT, flowSourceMapGraph, type FlowSourceMapDraft, type FlowSourceMapGraph } from "../flow-source-map.ts"
 import { Diagnostics, type BuildDiagnostic, type SourceLocation } from "./diagnostics.ts"
 import { type EnvelopeOptions, envelope } from "./envelope.ts"
-import { type Binding, type Expr, assignmentError, ExprError, type Scope, render, typeOf, zenJson, zenString } from "./expr.ts"
+import {
+  type Binding,
+  type Expr,
+  ExprError,
+  type Scope,
+  assignmentError,
+  binary,
+  coreEmptyList,
+  lowerCore,
+  resolveBinding,
+  typeOf,
+  valueSchemaToCoreType,
+} from "./expr.ts"
 import { BudgetExceeded, ExpansionBudget, type ExpansionLimits } from "./budget.ts"
 import type { CatchTag, FlowDef, FnRef, Perform, RetryPolicy, Step, TaggedErrorDecl } from "./flow.ts"
 import {
@@ -91,11 +103,11 @@ type Cont = ReadonlyArray<Frame>
 interface Row {
   readonly id: string
   readonly from: string
-  readonly guard: string
+  readonly guard: Expr
   readonly to: string
-  readonly facts: ReadonlyArray<string>
-  readonly commands: ReadonlyArray<string>
-  readonly timers: ReadonlyArray<string>
+  readonly facts: ReadonlyArray<Expr>
+  readonly commands: ReadonlyArray<Expr>
+  readonly timers: ReadonlyArray<Expr>
   readonly description: string
   readonly at: SourceLocation | undefined
 }
@@ -104,15 +116,62 @@ interface Row {
 interface Path {
   readonly from: string
   readonly event: string
-  readonly guards: ReadonlyArray<string>
+  readonly guards: ReadonlyArray<Expr>
   readonly scope: Scope
-  readonly facts: ReadonlyArray<string>
-  readonly key: string
+  readonly facts: ReadonlyArray<Expr>
+  readonly key: Expr
   readonly start: boolean
   /** Structural source nodes that control this path through its next durable boundary. */
   readonly sourceMapContext: ReadonlyArray<string>
   /** Source nodes responsible for the event currently being lowered. */
   readonly sourceMapOwners: ReadonlyArray<string>
+}
+
+const litExpr = (value: string | number | boolean | null): Expr => ({ _tag: "Literal", value })
+const pathExpr = (name: string, ...path: string[]): Expr => ({ _tag: "Input", name, path })
+const dotPathExpr = (dotted: string): Expr => {
+  const [root, ...rest] = dotted.split(".")
+  return { _tag: "Input", name: root!, path: rest }
+}
+const eqExpr = (left: Expr, right: Expr): Expr => ({ _tag: "Compare", op: "==", left, right })
+const notExpr = (operand: Expr): Expr => ({ _tag: "Not", operand })
+const recExpr = (fields: ReadonlyArray<readonly [string, Expr]>): Expr => ({ _tag: "Record", fields })
+const runKeyExpr = (): Expr => pathExpr("slice", "run", "run_id")
+
+function expandFlowExpr(expr: Expr, scope: Scope): Expr {
+  switch (expr._tag) {
+    case "Input": {
+      if (expr.name === "slice" || expr.name === "event") return expr
+      const resolved = resolveBinding(scope.get(expr.name), expr.name, expr.path)
+      if (resolved.kind === "inline") return expandFlowExpr(resolved.expr, resolved.scope)
+      const [first, ...rest] = resolved.segments
+      if (!first) throw new ExprError("NORN-FLOW-EXPRESSION", "empty flow binding path")
+      return { _tag: "Input", name: first, path: rest }
+    }
+    case "Literal":
+    case "Bound":
+      return expr
+    case "Not":
+      return { _tag: "Not", operand: expandFlowExpr(expr.operand, scope) }
+    case "Binary":
+      return { _tag: "Binary", op: expr.op, left: expandFlowExpr(expr.left, scope), right: expandFlowExpr(expr.right, scope) }
+    case "Compare":
+      return { _tag: "Compare", op: expr.op, left: expandFlowExpr(expr.left, scope), right: expandFlowExpr(expr.right, scope) }
+    case "Logical":
+      return { _tag: "Logical", op: expr.op, left: expandFlowExpr(expr.left, scope), right: expandFlowExpr(expr.right, scope) }
+    case "Conditional":
+      return { _tag: "Conditional", condition: expandFlowExpr(expr.condition, scope), yes: expandFlowExpr(expr.yes, scope), no: expandFlowExpr(expr.no, scope) }
+    case "Coalesce":
+      return { _tag: "Coalesce", value: expandFlowExpr(expr.value, scope), fallback: expandFlowExpr(expr.fallback, scope) }
+    case "Call":
+      return { _tag: "Call", fn: expr.fn, args: expr.args.map((a) => expandFlowExpr(a, scope)) }
+    case "Closure":
+      return { _tag: "Closure", fn: expr.fn, list: expandFlowExpr(expr.list, scope), binder: expr.binder, body: expandFlowExpr(expr.body, scope) }
+    case "List":
+      return { _tag: "List", items: expr.items.map((item) => expandFlowExpr(item, scope)) }
+    case "Record":
+      return { _tag: "Record", fields: expr.fields.map(([k, v]) => [k, expandFlowExpr(v, scope)] as const) }
+  }
 }
 
 interface SourceMapLinks {
@@ -205,13 +264,20 @@ class FlowLowering {
         for (const step of graph.steps) this.sourceMapLinks.set(step.id, { states: new Set(), rows: new Set() })
       }
     }
+    const eventRunId = pathExpr("event", "runId")
+    const createFact = recExpr([
+      ["op", litExpr("create")],
+      ["objectType", litExpr(this.runType)],
+      ["key", eventRunId],
+      ["values", recExpr([["run_id", eventRunId], ["status", litExpr("started")]])],
+    ])
     const start: Path = {
       from: "started",
       event: "start",
-      guards: ["slice.run == null", "event.kind == 'start'"],
+      guards: [eqExpr(pathExpr("slice", "run"), litExpr(null)), eqExpr(pathExpr("event", "kind"), litExpr("start"))],
       scope: new Map(),
-      facts: [`{op: 'create', objectType: ${zenString(this.runType)}, key: event.runId, values: {run_id: event.runId, status: 'started'}}`],
-      key: "event.runId",
+      facts: [createFact],
+      key: eventRunId,
       start: true,
       sourceMapContext: [],
       sourceMapOwners: [],
@@ -469,16 +535,24 @@ class FlowLowering {
         return this.wait(path, step.perform, next, step.policy, [step.sourceMap?.id, step.perform.sourceMap?.id].filter((id): id is string => id !== undefined))
       case "Sleep": {
         const state = `sleeping_${step.step}`
-        const timer = `{kind: 'timer', runId: ${path.key}, step: '${step.step}', attempt: 0, timerId: ${this.key(path.key, step.step)}, afterMillis: ${step.millis}}`
+        const timer = recExpr([
+          ["kind", litExpr("timer")],
+          ["runId", path.key],
+          ["step", litExpr(step.step)],
+          ["attempt", litExpr(0)],
+          ["timerId", this.key(path.key, step.step)],
+          ["afterMillis", litExpr(step.millis)],
+        ])
         const owners = step.sourceMap?.id ? [step.sourceMap.id] : []
         this.emit(path, state, [], [timer], `sleep ${step.millis} ms`, step.at, undefined, owners)
-        const timerKey = this.key("slice.run.run_id", step.step)
+        const key = runKeyExpr()
+        const timerKey = this.key(key, step.step)
         this.resume(state, step.at, () => this.proceed(
           this.resumed(state, "timer", [
-            "event.runId == slice.run.run_id",
-            `event.step == '${step.step}'`,
-            "event.attempt == 0",
-            `event.timerId == ${timerKey}`,
+            eqExpr(pathExpr("event", "runId"), key),
+            eqExpr(pathExpr("event", "step"), litExpr(step.step)),
+            eqExpr(pathExpr("event", "attempt"), litExpr(0)),
+            eqExpr(pathExpr("event", "timerId"), timerKey),
           ], names, path.sourceMapContext, owners),
           next,
         ))
@@ -488,12 +562,12 @@ class FlowLowering {
         const context = this.withSourceMap(path.sourceMapContext, step.sourceMap?.id)
         const conds = step.branches.map((b) => this.expr(step.at, () => this.condition(b.when, path.scope)))
         if (conds.some((c) => c === undefined)) return
-        const rendered = conds as string[]
+        const resolved = conds as Expr[]
         step.branches.forEach((branch, i) => {
-          const guards = [...path.guards, ...rendered.slice(0, i).map((c) => `not (${c})`), `(${rendered[i]!})`]
+          const guards = [...path.guards, ...resolved.slice(0, i).map((c) => notExpr(c)), resolved[i]!]
           this.proceed({ ...path, guards, sourceMapContext: context }, [...next, { kind: "rest", steps: branch.then, index: 0, outer: names, sourceMapContext: path.sourceMapContext }])
         })
-        const guards = [...path.guards, ...rendered.map((c) => `not (${c})`)]
+        const guards = [...path.guards, ...resolved.map((c) => notExpr(c))]
         this.proceed({ ...path, guards, sourceMapContext: context }, [...next, { kind: "rest", steps: step.otherwise, index: 0, outer: names, sourceMapContext: path.sourceMapContext }])
         return
       }
@@ -524,22 +598,22 @@ class FlowLowering {
         return this.raise({ ...path, sourceMapOwners: this.withSourceMap(path.sourceMapOwners, step.sourceMap?.id) }, next, step.error.tag, { inline: failure, scope: path.scope, schema }, step.at)
       }
       case "Succeed": {
-        const lowered = this.expr(step.at, () => ({ schema: this.typed(step.value, path.scope), value: this.rendered(step.value, path.scope) }))
+        const lowered = this.expr(step.at, () => ({ schema: this.typed(step.value, path.scope), value: this.expanded(step.value, path.scope) }))
         if (!lowered) return
         const { schema, value } = lowered
         this.result(schema, step.at)
-        this.emit(path, "completed", [], [], "complete", step.at, `{result: ${value}}`, step.sourceMap?.id ? [step.sourceMap.id] : [])
+        this.emit(path, "completed", [], [], "complete", step.at, recExpr([["result", value]]), step.sourceMap?.id ? [step.sourceMap.id] : [])
         this.terminal.add("completed")
         return
       }
     }
   }
 
-  /** A ZEN boolean condition from a typed expression. */
-  private condition(when: Expr, scope: Scope): string {
+  /** A typed boolean condition expression expanded over flow inputs. */
+  private condition(when: Expr, scope: Scope): Expr {
     const t = this.typed(when, scope)
     if (t.type !== "boolean") throw new ExprError("NORN-FLOW-EXPRESSION", `a route condition must be boolean, not ${t.type}`)
-    return this.rendered(when, scope)
+    return this.expanded(when, scope)
   }
 
   private typed(value: Expr, scope: Scope): ValueSchema {
@@ -549,18 +623,18 @@ class FlowLowering {
     return schema
   }
 
-  private rendered(value: Expr, scope: Scope): string {
+  private expanded(value: Expr, scope: Scope): Expr {
     this.budget.assertExpression(value, scope)
-    return render(value, scope)
+    return expandFlowExpr(value, scope)
   }
 
-  private key(runKey: string, step: string): string {
-    return `${runKey} + ':${step}'`
+  private key(runKey: Expr, step: string): Expr {
+    return binary("+", runKey, litExpr(`:${step}`))
   }
 
   /** Retry timers have per-attempt identity; the business idempotency key stays stable. */
-  private retryTimerKey(runKey: string, step: string, attempt: number): string {
-    return `${runKey} + ':${step}:attempt:${attempt}'`
+  private retryTimerKey(runKey: Expr, step: string, attempt: number): Expr {
+    return binary("+", runKey, litExpr(`:${step}:attempt:${attempt}`))
   }
 
   /** Distinct prefixes keep generated one-shot and retry states injective over step ids. */
@@ -580,17 +654,26 @@ class FlowLowering {
       this.budget.assertExpression(node.input, path.scope)
       const problem = assignmentError(node.input, node.fn.input, path.scope)
       if (problem) throw new ExprError("NORN-FLOW-VALUE", `input of ${node.fn.id}: ${problem}`)
-      return this.rendered(node.input, path.scope)
+      return this.expanded(node.input, path.scope)
     })
     if (input === undefined) return
     const state = this.awaitingState(node, 1, policy)
-    this.emit(path, state, [this.command(path.key, node, "1", input)], [], `perform ${node.fn.id}`, node.at, undefined, owners)
+    this.emit(path, state, [this.command(path.key, node, 1, input)], [], `perform ${node.fn.id}`, node.at, undefined, owners)
     const names = new Set(path.scope.keys())
     this.resume(state, node.at, () => this.awaiting(node, next, policy, names, 1, path.sourceMapContext, owners))
   }
 
-  private command(runKey: string, node: Perform, attempt: string, input: string): string {
-    return `{kind: 'perform', runId: ${runKey}, step: '${node.step}', function: ${zenString(node.fn.id)}, functionVersion: ${zenString(node.fn.version)}, idempotencyKey: ${this.key(runKey, node.step)}, attempt: ${attempt}, input: {${node.step}: ${input}}}`
+  private command(runKey: Expr, node: Perform, attempt: number, input: Expr): Expr {
+    return recExpr([
+      ["kind", litExpr("perform")],
+      ["runId", runKey],
+      ["step", litExpr(node.step)],
+      ["function", litExpr(node.fn.id)],
+      ["functionVersion", litExpr(node.fn.version)],
+      ["idempotencyKey", this.key(runKey, node.step)],
+      ["attempt", litExpr(attempt)],
+      ["input", recExpr([[node.step, input]])],
+    ])
   }
 
   /** The rows of one expected attempt's waiting state: result, retry, and failure routes. */
@@ -604,9 +687,9 @@ class FlowLowering {
     owners: ReadonlyArray<string>,
   ): void {
     const state = this.awaitingState(node, attempt, policy)
-    const onStep = `event.step == '${node.step}'`
-    const onRun = "event.runId == slice.run.run_id"
-    const onAttempt = `event.attempt == ${attempt}`
+    const onStep = eqExpr(pathExpr("event", "step"), litExpr(node.step))
+    const onRun = eqExpr(pathExpr("event", "runId"), runKeyExpr())
+    const onAttempt = eqExpr(pathExpr("event", "attempt"), litExpr(attempt))
     // The accepted result binds the next source-level binding.
     const ok = this.resumed(state, "result", [onRun, onStep, onAttempt], names, sourceMapContext, owners)
     const scope = new Map(ok.scope)
@@ -618,22 +701,29 @@ class FlowLowering {
       const nextAttempt = attempt + 1
       const retrying = this.retryingState(node, nextAttempt)
       for (const decl of node.fn.errors) {
-        const path = this.resumed(state, "failure", [onRun, onStep, onAttempt, `event.failure._tag == '${decl.tag}'`], names, sourceMapContext, owners)
-        const timer = `{kind: 'timer', runId: ${path.key}, step: '${node.step}', attempt: ${nextAttempt}, timerId: ${this.retryTimerKey(path.key, node.step, nextAttempt)}, afterMillis: ${retryDelay(policy!, attempt)}}`
+        const path = this.resumed(state, "failure", [onRun, onStep, onAttempt, eqExpr(pathExpr("event", "failure", "_tag"), litExpr(decl.tag))], names, sourceMapContext, owners)
+        const timer = recExpr([
+          ["kind", litExpr("timer")],
+          ["runId", path.key],
+          ["step", litExpr(node.step)],
+          ["attempt", litExpr(nextAttempt)],
+          ["timerId", this.retryTimerKey(path.key, node.step, nextAttempt)],
+          ["afterMillis", litExpr(retryDelay(policy!, attempt))],
+        ])
         this.emit(path, retrying, [], [timer], `retry ${node.step} after attempt ${attempt}`, node.at)
       }
       this.resume(retrying, node.at, () => {
-        const timerKey = this.retryTimerKey("slice.run.run_id", node.step, nextAttempt)
+        const timerKey = this.retryTimerKey(runKeyExpr(), node.step, nextAttempt)
         const path = this.resumed(
           retrying,
           "timer",
-          [onRun, onStep, `event.attempt == ${nextAttempt}`, `event.timerId == ${timerKey}`],
+          [onRun, onStep, eqExpr(pathExpr("event", "attempt"), litExpr(nextAttempt)), eqExpr(pathExpr("event", "timerId"), timerKey)],
           names,
           sourceMapContext,
           owners,
         )
         const state = this.awaitingState(node, nextAttempt, policy)
-        this.emit(path, state, [this.command(path.key, node, String(nextAttempt), this.storedInput(node, path))], [], `perform ${node.fn.id} again`, node.at, undefined, owners)
+        this.emit(path, state, [this.command(path.key, node, nextAttempt, this.storedInput(node, path))], [], `perform ${node.fn.id} again`, node.at, undefined, owners)
         this.resume(state, node.at, () => this.awaiting(node, next, policy, names, nextAttempt, sourceMapContext, owners))
       })
     }
@@ -642,7 +732,7 @@ class FlowLowering {
         const path = this.resumed(
           state,
           "failure",
-          [onRun, onStep, onAttempt, `event.failure._tag == '${decl.tag}'`],
+          [onRun, onStep, onAttempt, eqExpr(pathExpr("event", "failure", "_tag"), litExpr(decl.tag))],
           names,
           sourceMapContext,
           owners,
@@ -652,9 +742,9 @@ class FlowLowering {
     }
   }
 
-  /** The perform input again, for a retry: rendered over the stored bindings. */
-  private storedInput(node: Perform, path: Path): string {
-    return this.expr(node.at, () => this.rendered(node.input, path.scope)) ?? "null"
+  /** The perform input again, for a retry: expanded over the stored bindings. */
+  private storedInput(node: Perform, path: Path): Expr {
+    return this.expr(node.at, () => this.expanded(node.input, path.scope)) ?? litExpr(null)
   }
 
   /** Route a typed failure to the nearest enclosing catchTag, or end the Run in `failed_<tag>`. */
@@ -675,10 +765,10 @@ class FlowLowering {
       return
     }
     const state = `failed_${snake(tag)}`
-    const value = "zen" in failure ? failure.zen : this.expr(at, () => this.rendered(failure.inline, failure.scope))
+    const value = "zen" in failure ? dotPathExpr(failure.zen) : this.expr(at, () => this.expanded(failure.inline, failure.scope))
     if (value === undefined) return
     this.uncaught = this.merge(this.uncaught, failure.schema, at, "uncaught failure")
-    this.emit(path, state, [], [], `fail ${tag}`, at, `{failure: ${value}}`)
+    this.emit(path, state, [], [], `fail ${tag}`, at, recExpr([["failure", value]]))
     this.terminal.add(state)
   }
 
@@ -737,7 +827,7 @@ class FlowLowering {
   private resumed(
     state: string,
     event: string,
-    guards: ReadonlyArray<string>,
+    guards: ReadonlyArray<Expr>,
     names: ReadonlySet<string>,
     sourceMapContext: ReadonlyArray<string> = [],
     sourceMapOwners: ReadonlyArray<string> = [],
@@ -749,10 +839,10 @@ class FlowLowering {
     return {
       from: state,
       event,
-      guards: [`slice.run.status == '${state}'`, `event.kind == '${event}'`, ...guards],
+      guards: [eqExpr(pathExpr("slice", "run", "status"), litExpr(state)), eqExpr(pathExpr("event", "kind"), litExpr(event)), ...guards],
       scope,
       facts: [],
-      key: "slice.run.run_id",
+      key: runKeyExpr(),
       start: false,
       sourceMapContext,
       sourceMapOwners,
@@ -770,11 +860,11 @@ class FlowLowering {
   private emit(
     path: Path,
     to: string,
-    commands: ReadonlyArray<string>,
-    timers: ReadonlyArray<string>,
+    commands: ReadonlyArray<Expr>,
+    timers: ReadonlyArray<Expr>,
     what: string,
     at: SourceLocation | undefined,
-    slots?: string,
+    slots?: Expr,
     sourceMapOwners: ReadonlyArray<string> = [],
   ): void {
     if (this.rows.length >= FLOW_LIMITS.maxRows) {
@@ -790,16 +880,29 @@ class FlowLowering {
     const facts = [...path.facts]
     const stored = slots ?? this.slots(path)
     if (stored !== undefined) {
-      facts.push(`{op: 'set', objectType: ${zenString(this.runType)}, key: ${path.key}, property: 'slots', value: ${stored}}`)
+      facts.push(recExpr([
+        ["op", litExpr("set")],
+        ["objectType", litExpr(this.runType)],
+        ["key", path.key],
+        ["property", litExpr("slots")],
+        ["value", stored],
+      ]))
     }
-    facts.push(`{op: 'transition', objectType: ${zenString(this.runType)}, key: ${path.key}, lifecycle: 'status', transition: 'to_${to}'}`)
+    facts.push(recExpr([
+      ["op", litExpr("transition")],
+      ["objectType", litExpr(this.runType)],
+      ["key", path.key],
+      ["lifecycle", litExpr("status")],
+      ["transition", litExpr(`to_${to}`)],
+    ]))
     const base = `${path.from}/${path.event}`
     const n = (this.rowCounts.get(base) ?? 0) + 1
     this.rowCounts.set(base, n)
-    const row = {
+    const guard = path.guards.reduce<Expr>((acc, next) => ({ _tag: "Logical", op: "and", left: acc, right: next }), path.guards[0] ?? litExpr(true))
+    const row: Row = {
       id: `${base}/${n}`,
       from: path.from,
-      guard: path.guards.join(" and "),
+      guard: path.guards.length > 0 ? path.guards.slice(1).reduce<Expr>((acc, next) => ({ _tag: "Logical", op: "and", left: acc, right: next }), path.guards[0]!) : litExpr(true),
       to,
       facts,
       commands,
@@ -807,8 +910,9 @@ class FlowLowering {
       description: `${path.from} on ${path.event}: ${what} → ${to}`,
       at,
     }
+    void guard
     this.mapRow(row.id, mappedIds)
-    this.budget.addOutput(row)
+    this.budget.addOutput(row.id)
     this.rows.push(row)
   }
 
@@ -825,16 +929,16 @@ class FlowLowering {
   }
 
   /** The result-slot record when the path holds a binding not yet stored, else nothing to write. */
-  private slots(path: Path): string | undefined {
+  private slots(path: Path): Expr | undefined {
     const entries = [...path.scope]
     const fresh = entries.some(([name, b]) => !("zen" in b) || b.zen !== `slice.run.slots.bindings.${name}`)
     if (!fresh) return undefined
     const fields = entries.map(([name, b]) => {
-      const field = `${name}: ${"zen" in b ? b.zen : this.rendered(b.inline, b.scope)}`
-      this.budget.addOutput(field)
-      return field
+      const value = "zen" in b ? dotPathExpr(b.zen) : this.expanded(b.inline, b.scope)
+      this.budget.addOutput(name)
+      return [name, value] as const
     })
-    return `{bindings: {${fields.join(", ")}}}`
+    return recExpr([["bindings", recExpr(fields)]])
   }
 
   // ------------------------------------------------------------- artifacts
@@ -983,17 +1087,35 @@ class FlowLowering {
   }
 
   private rule(): Json {
-    const cells = (items: ReadonlyArray<string>) => `[${items.join(", ")}]`
+    const inputSchema = this.inputSchema()
+    const outputSchema = this.outputSchema()
+    const scope: Scope = new Map(Object.entries(inputSchema.properties).map(([name, schema]) => [name, { zen: name, schema }]))
+    const elemType = (field: "facts" | "commands" | "timers") => {
+      const prop = outputSchema.properties[field]
+      return prop && prop.type === "array" ? valueSchemaToCoreType(prop.items) : ({ kind: "json-ext" } as const)
+    }
+    const factElem = elemType("facts")
+    const cmdElem = elemType("commands")
+    const timerElem = elemType("timers")
+    const lowerList = (items: ReadonlyArray<Expr>, elem: ReturnType<typeof elemType>) =>
+      items.length === 0 ? coreEmptyList(elem) : lowerCore({ _tag: "List", items }, scope)
     const rules = [
       ...this.rows.map((row) => ({
         _id: row.id,
         _description: row.description,
-        c_when: row.guard,
-        o_facts: cells(row.facts),
-        o_commands: cells(row.commands),
-        o_timers: cells(row.timers),
+        c_when: lowerCore(row.guard, scope),
+        o_facts: lowerList(row.facts, factElem),
+        o_commands: lowerList(row.commands, cmdElem),
+        o_timers: lowerList(row.timers, timerElem),
       })),
-      { _id: "otherwise", _description: "any other event (duplicate, stale, or late): no change", c_when: "", o_facts: "[]", o_commands: "[]", o_timers: "[]" },
+      // Wildcard = absent input cell (`c_when` omitted on the `otherwise` fallback row).
+      {
+        _id: "otherwise",
+        _description: "any other event (duplicate, stale, or late): no change",
+        o_facts: coreEmptyList(factElem),
+        o_commands: coreEmptyList(cmdElem),
+        o_timers: coreEmptyList(timerElem),
+      },
     ]
     const graph = {
       contentType: "application/vnd.gorules.decision",
@@ -1025,8 +1147,8 @@ class FlowLowering {
       ruleId: `${this.def.meta.id}.flow`,
       ruleVersion: "2.0",
       contract: "decide",
-      inputSchema: this.inputSchema(),
-      outputSchema: this.outputSchema(),
+      inputSchema,
+      outputSchema,
       scopeRequired: Object.keys(this.options.scope).sort(),
       graph,
     }
@@ -1091,4 +1213,4 @@ export function retryDelay(policy: RetryPolicy, attempt: number): number {
 }
 
 /** Render a JSON value as ZEN (re-exported for builder clients). */
-export { zenJson }
+export { lowerCore }

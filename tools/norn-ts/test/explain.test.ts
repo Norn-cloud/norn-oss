@@ -65,15 +65,14 @@ export const Customer = Norn.type({
 })
 `
 
-// TypeScript accepts this module; the Rust checker refuses the expression on line 8.
+// TypeScript accepts this module; the Rust checker refuses the missing access pin on line 8.
 const refusedByTheChecker = `import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 export const Task = Norn.type({name: "demo.Task", title: "Task", version: "1.0.0", properties: Schema.Struct({id: Schema.String}), identity: [{name: "primary", properties: ["id"]}]})
-export const Rule = Norn.decision({
-  id: "demo.rule.expression", title: "Expression", version: "1.0.0", contract: "decide", scopeRequired: ["orgId", "environmentId"],
-  input: Schema.Struct({slice: Schema.Struct({}), event: Schema.Struct({kind: Schema.String})}),
-  output: Schema.Struct({facts: Schema.Array(Schema.Struct({op: Schema.Literal("delete"), objectType: Schema.Literal("demo.Task"), key: Schema.String})), commands: Schema.Array(Schema.Struct({actionId: Schema.String, value: Schema.Boolean})), timers: Schema.Array(Schema.Struct({id: Schema.String}))}),
-}, (input) => ({facts: [], commands: [{actionId: "probe", value: Norn.unsafeZen<boolean>("(")}], timers: []}))
+const Input = Schema.Struct({id: Schema.String})
+const Output = Schema.Struct({id: Schema.String})
+const MissingPolicy = {artifactId: "demo.missing.policy", version: "1.0.0"} as const
+export const CreateTask = Norn.action({id: "demo.task.create", title: "Create task", version: "1.0.0", scopeRequired: ["orgId", "environmentId"], idempotent: true, ledgered: true, access: MissingPolicy, input: Input, output: Output, writes: [{type: Task, change: "created"}], effect: {kind: "upsert_input_object", type: Task, objectIdField: "id"}})
 `
 
 test.skipIf(!process.env[CHECKER_PKG_ENV])("explain_project_roundtrip: explain, break, see the source line and the fix, repair", () => {

@@ -27,14 +27,14 @@ export const RevenueByRegion = Norn.transform({
   nodes: {
     order: { op: "scan", input: "order" },
     customer: { op: "scan", input: "customer" },
-    paid: { op: "filter", input: "order", predicate: "input.amount > 0" },
+    paid: { op: "filter", input: "order", predicate: (input) => input.amount > 0 },
     joined: { op: "join", left: "paid", right: "customer", on: { link: { column: "id", link: "customer" } }, kind: "left", prefix: "c_" },
     regional: {
       op: "project", input: "joined", columns: [
-        { name: "id", expression: "input.id" },
-        { name: "region", expression: "input.c_region ?? \"unknown\"" },
-        { name: "amount", expression: "input.amount" },
-        { name: "placed_at", expression: "input.placed_at" },
+        { name: "id", expression: (input) => input.id },
+        { name: "region", expression: (input) => input.c_region ?? "unknown" },
+        { name: "amount", expression: (input) => input.amount },
+        { name: "placed_at", expression: (input) => input.placed_at },
       ],
     },
     weekly: {

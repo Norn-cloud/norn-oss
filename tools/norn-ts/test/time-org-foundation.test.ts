@@ -192,9 +192,9 @@ describe("time & org foundation packs", () => {
     const rule = byId.get("time.window.materialize.rule")!
     const tableNode = rule.payload.graph.nodes.find((n: any) => n.type === "decisionTableNode")
     const row = tableNode.content.rules[0]
-    const byKey = Object.fromEntries(tableNode.content.outputs.map((o: any) => [o.field, row[o.id]]))
-    expect(byKey.starts_at).toBe("resolve_local_timestamp(start_local_at, iana_timezone, dst_policy)")
-    expect(byKey.ends_at).toBe("resolve_local_timestamp(end_local_at, iana_timezone, dst_policy)")
+    const byKey = Object.fromEntries(tableNode.content.outputs.map((o: any) => [o.field, JSON.stringify(row[o.id])]))
+    expect(byKey.starts_at).toContain('"kind":"resolve-local-timestamp"')
+    expect(byKey.ends_at).toContain('"kind":"resolve-local-timestamp"')
 
     const action = byId.get("time.window.materialize_interval.action")!.payload
     expect(action.slice).toEqual([

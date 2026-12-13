@@ -90,14 +90,11 @@ impl DefinitionCompiler<'_> {
         if e.kind() == Kind::CallExpression
             && self.call_id(checker, e).as_deref() == Some("@norn/authoring#Norn.unsafeZen")
         {
-            if allow_i64 {
-                return Err(CompileError::new(
-                    "NORN-FLOW-LITERAL",
-                    "a typed Core program cannot import unsafeZen",
-                    e,
-                ));
-            }
-            return self.json_unsafe_zen(checker, expansion, e, depth);
+            return Err(CompileError::new(
+                "NORN-AUTHORING-UNSAFE-ZEN",
+                "unsafeZen is removed; use typed TypeScript authoring or a typed CoreProgram",
+                e,
+            ));
         }
         if is_string_literal_like(e) {
             let text = e.text();
@@ -105,35 +102,6 @@ impl DefinitionCompiler<'_> {
             return Ok(Value::String(text.to_owned()));
         }
         self.json_atom_or_container(checker, expansion, e, depth, allow_i64)
-    }
-
-    fn json_unsafe_zen(
-        &mut self,
-        checker: &mut Checker,
-        expansion: &mut ExpansionBudget,
-        e: P<Node>,
-        depth: usize,
-    ) -> Result<Value, CompileError> {
-        if self.forbid_unsafe_zen {
-            return Err(CompileError::new(
-                "NORN-AUTHORING-UNSAFE-ZEN",
-                "unsafeZen is forbidden (--forbid-unsafe-zen); replace it with a typed TypeScript decision callback",
-                e,
-            ));
-        }
-        self.warnings.push(diagnostic_for_node(
-            e,
-            "NORN-AUTHORING-UNSAFE-ZEN",
-            "unsafeZen imports untyped ZEN/JDM; prefer a plain TypeScript decision callback",
-        ));
-        let Some(&a0) = e.as_call_expression().arguments().nodes().first() else {
-            return Err(CompileError::new(
-                "NORN-FLOW-LITERAL",
-                "unsafeZen requires a literal argument",
-                e,
-            ));
-        };
-        self.json(checker, expansion, a0, depth.saturating_add(1))
     }
 
     fn json_atom_or_container(

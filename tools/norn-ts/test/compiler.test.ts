@@ -303,25 +303,26 @@ test("source-map node ids survive comment and whitespace edits", () => {
 function rows(artifacts: ReadonlyArray<unknown>) {
   const rule = artifacts[1] as { payload: { graph: { nodes: Array<{
     type: string
-    content?: { rules?: Array<{ _id: string; c_when: string; o_facts: string; o_commands: string }> }
+    content?: { rules?: Array<{ _id: string; c_when?: unknown; o_facts: unknown; o_commands: unknown }> }
   }> } } }
   return rule.payload.graph.nodes.find((node) => node.type === "decisionTableNode")?.content?.rules ?? []
 }
 
 test("branch result is stored before perform, restored on resume and visible to a catch handler", () => {
+  const wire = (cell: unknown) => JSON.stringify(cell ?? null)
   for (const name of ["branch-continuation", "caught-continuation"]) {
     const result = compileFile(join(TOOL_ROOT, "fixtures/compiler", `${name}.source.ts`), options(name))
     if (!result.ok) throw new Error(JSON.stringify(result.diagnostics))
     const decisionRows = rows(result.artifacts)
     for (const label of ["overdue", "current"]) {
-      expect(decisionRows.some((row) => row.o_facts.includes(`label: '${label}'`))).toBe(true)
+      expect(decisionRows.some((row) => wire(row.o_facts).includes(`"value":"${label}"`))).toBe(true)
     }
-    const terminalRows = decisionRows.filter((row) => row.o_facts.includes("transition: 'to_completed'"))
+    const terminalRows = decisionRows.filter((row) => wire(row.o_facts).includes('"value":"to_completed"'))
     expect(terminalRows.length).toBeGreaterThan(0)
-    expect(terminalRows.some((row) => row.o_facts.includes("slice.run.slots.bindings.label"))).toBe(true)
+    expect(terminalRows.some((row) => wire(row.o_facts).includes('"alias":"slice","hops":["run","slots","bindings"],"property":"label"'))).toBe(true)
     if (name === "caught-continuation") {
-      const handled = terminalRows.find((row) => row.c_when.includes("event.failure._tag == 'PaymentDeclined'"))
-      expect(handled?.o_facts).toContain("slice.run.slots.bindings.label")
+      const handled = terminalRows.find((row) => wire(row.c_when).includes('"value":"PaymentDeclined"'))
+      expect(wire(handled?.o_facts)).toContain('"alias":"slice","hops":["run","slots","bindings"],"property":"label"')
     }
   }
 })

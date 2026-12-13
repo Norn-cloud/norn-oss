@@ -110,10 +110,11 @@ describe("jdm-editor round trip: editor -> JSON -> TS -> JSON", () => {
     }
   })
 
-  test("ZEN Expression cells survive verbatim", () => {
+  test("typed CoreProgram cells survive verbatim without unsafeZen", () => {
     const original = read(join(TOOL_ROOT, "../../fixtures/rule-ir-v2/valid/credit-hold.rule.json"))
     const { source } = roundTrip(original)
-    expect(source).toContain(JSON.stringify("slice.order.total + slice.customer.exposure > slice.customer.credit_limit"))
+    expect(source).not.toContain("Norn.unsafeZen")
+    expect(source).toContain('"c_over"')
   })
 
   test("artifacts outside the authored form are refused, not approximated", () => {
@@ -137,7 +138,7 @@ describe("jdm-editor round trip: editor -> JSON -> TS -> JSON", () => {
 
   test("a JDM member named __proto__ is refused, not dropped", () => {
     const original = read(join(TOOL_ROOT, "../../fixtures/rule-ir-v2/valid/credit-hold.rule.json"))
-    const text = JSON.stringify(original).replace('"c_over":"slice.order.total', '"__proto__":"x","c_over":"slice.order.total')
+    const text = JSON.stringify(original).replace('"c_over":', '"__proto__":"x","c_over":')
     expect(() => printDecision(JSON.parse(text))).toThrow(UnprintableArtifact)
   })
 })

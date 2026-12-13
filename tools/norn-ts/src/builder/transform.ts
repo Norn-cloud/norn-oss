@@ -1,5 +1,29 @@
 import { type Json, toJson } from "../canonical.ts"
+import { type CoreWireProgram, coreDirectInputColumn } from "./core-program.ts"
 import { type EnvelopeOptions, envelope } from "./envelope.ts"
+
+export { coreDirectInputColumn as directInputColumn }
+
+/** Filter node with a typed boolean `CoreProgram` predicate over `input.<column>`. */
+export interface FilterNode {
+  readonly op: "filter"
+  readonly input: string
+  readonly predicate: CoreWireProgram
+}
+
+/** One output column of a projection; direct passthrough uses `directInputColumn(column)`. */
+export interface ProjectColumn {
+  readonly name: string
+  readonly expression: CoreWireProgram
+  readonly label?: string
+}
+
+/** Project node over `input.<column>` typed `CoreProgram` expressions. */
+export interface ProjectNode {
+  readonly op: "project"
+  readonly input: string
+  readonly columns: ReadonlyArray<ProjectColumn>
+}
 
 /** One declared input: an alias the plan's `scan` nodes read. */
 export interface TransformInput {

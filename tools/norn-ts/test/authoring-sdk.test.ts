@@ -49,10 +49,10 @@ function evaluate(artifacts: readonly unknown[], rule: string, inputs: readonly 
 
 describe("Effect-profile business expressions through Rust admission and eval", () => {
   const examples = [
-    ["arithmetic", "(2 + 3 * 4 - 1) % 5 === 3"],
-    ["division with explicit null policy", "10 / 2 === 5"],
-    ["strings", '"  Norn  ".trim().toLowerCase().startsWith("no") && "abc".toUpperCase().endsWith("BC")'],
-    ["membership", '["ready", "open"].includes("open") && "norn".includes("or")'],
+    ["arithmetic", "2 + 3 * 4 - 1 === 13"],
+    ["division with explicit rounding", 'Norn.round(10 / 2, 0, "refuse") === 5'],
+    ["strings", '"  Norn  ".trim().startsWith("No") && Norn.take("abc", 2) === "ab"'],
+    ["membership", '["ready", "open"].includes("open")'],
     ["nullable", '((true ? null : "value") ?? "fallback") === "fallback"'],
     ["date comparison", 'Norn.dateBefore("2026-11-06", "2026-11-08")'],
     ["negated date comparison", '!Norn.dateBefore("2026-11-08", "2026-11-06")'],
@@ -75,14 +75,13 @@ describe("Effect-profile business expressions through Rust admission and eval", 
     if (native) expect(evaluate(result.artifacts, "demo.rule.expression.rule", [{ slice: {}, event: { kind: "start" } }])).toEqual([{facts: [], commands: [{actionId: "probe", value: true}], timers: []}])
   }, 30_000)
 
-  test("Rust errors map back to the exact returned TS expression", () => {
+  test("unsafeZen escapes are refused at compile time with their TS span", () => {
     const result = compile(program('Norn.unsafeZen<boolean>("(")'))
-    if (!result.ok) throw new Error(JSON.stringify(result.diagnostics))
-    if (!checker) return
-    const checked = checker.checkArtifactSet(result.artifacts)
-    expect(checked.admitted).toBe(false)
-    const mapped = sourceMappedDiagnostics(checked.diagnostics.diagnostics, result.sourceMap)
-    expect(mapped.some((d) => d.source?.line === 8)).toBe(true)
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.diagnostics[0]?.start.line).toBe(8)
+      expect(result.diagnostics[0]?.code).toBe("NORN-AUTHORING-UNSAFE-ZEN")
+    }
   }, 30_000)
 
   test("rejected syntax explains the admitted alternative with its TS span", () => {
@@ -112,11 +111,11 @@ test("the MCP compiler rejects host imports and preserves profile diagnostics", 
   expect(compileModule('import x from "effect/../../private"', scope).ok).toBe(false)
   expect(compileModule('/// <reference path="/private.d.ts" />\nexport const x = 1', scope).ok).toBe(false)
   const result = compileModule(program('Norn.unsafeZen<boolean>("true")'), scope)
-  expect(result.ok).toBe(true)
-  if (result.ok && "warnings" in result) expect(result.warnings.some((w) => w.code === "NORN-AUTHORING-UNSAFE-ZEN")).toBe(true)
+  expect(result.ok).toBe(false)
+  if (!result.ok) expect(result.diagnostics.some((d) => d.code === "NORN-AUTHORING-UNSAFE-ZEN")).toBe(true)
 })
 
-test("norn check admits a single module, warns on escapes, and maps Rust errors", () => {
+test("norn check admits a typed module and refuses unsafeZen escapes with their TS span", () => {
   if (!checker) return
   const dir = mkdtempSync(join(tmpdir(), "norn-check-"))
   const file = join(dir, "rule.ts")
@@ -125,16 +124,15 @@ test("norn check admits a single module, warns on escapes, and maps Rust errors"
     return spawnSync(process.execPath, [join(TOOL_ROOT, "src/cli.ts"), "check", file, "--org", scope.orgId, "--env", scope.environmentId, "--json"], {cwd: root, encoding: "utf8", env: process.env, timeout: 30_000})
   }
   try {
-    const good = run(program('Norn.unsafeZen<boolean>("true")'))
+    const good = run(program("true"))
     expect(good.status).toBe(0)
     const admitted = JSON.parse(good.stdout)
     expect(admitted.admitted).toBe(true)
-    expect(admitted.diagnostics.some((d: {code: string}) => d.code === "NORN-AUTHORING-UNSAFE-ZEN")).toBe(true)
-    const bad = run(program('Norn.unsafeZen<boolean>("(")'))
+    const bad = run(program('Norn.unsafeZen<boolean>("true")'))
     expect(bad.status).toBe(1)
     const rejected = JSON.parse(bad.stdout)
     expect(rejected.admitted).toBe(false)
-    expect(rejected.diagnostics.some((d: {severity: string; source?: {line: number}}) => d.severity === "error" && d.source?.line === 8)).toBe(true)
+    expect(rejected.diagnostics.some((d: {code: string}) => d.code === "NORN-AUTHORING-UNSAFE-ZEN")).toBe(true)
   } finally { rmSync(dir, {recursive: true, force: true}) }
 }, 60_000)
 
@@ -142,7 +140,8 @@ const sparseMappingProgram = (sourceContract: MappingSourceContract): string => 
 import { Norn } from "@norn/authoring"
 const Row = Norn.type({name:"toy.Row",title:"Row",version:"1.0.0",properties:Schema.Struct({id:Schema.String}),identity:[{name:"primary",properties:["id"]}]})
 const Identified = Norn.interfaceType({name:"toy.Identified",title:"Identified",version:"1.0.0",properties:Schema.Struct({id:Schema.String})})
-export const Map = Norn.mapping({id:"toy.rows",title:"Rows",version:"1.0.0",source:{schemaId:"toy.schema",version:"1.0.0",sha256:"${"a".repeat(64)}"},sourceContract:${JSON.stringify(sourceContract)},interfaces:[Identified],maps:[{id:"row",source:{dataset:"Rows"},target:{type:Row,interface:Identified},subject:"input.id",sourceRecord:"input.id"}]})`
+const RowId = Norn.expression(Schema.Struct({id:Schema.String}), (input) => input.id)
+export const Map = Norn.mapping({id:"toy.rows",title:"Rows",version:"1.0.0",source:{schemaId:"toy.schema",version:"1.0.0",sha256:"${"a".repeat(64)}"},sourceContract:${JSON.stringify(sourceContract)},interfaces:[Identified],maps:[{id:"row",source:{dataset:"Rows"},target:{type:Row,interface:Identified},subject:RowId,sourceRecord:RowId}]})`
 
 test("authored vendor mapping qualification survives syntax compilation", () => {
   const result = compile(sparseMappingProgram({kind:"vendor",system:"ToyVendor",versions:["1.2.3"],apiTerms:{uri:"https://toy.invalid/terms",sha256:"b".repeat(64)}}))

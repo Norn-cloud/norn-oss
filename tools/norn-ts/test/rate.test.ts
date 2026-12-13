@@ -45,7 +45,7 @@ test("JEWEL-PRICE native acceptance uses freshly compiled typed declarations", (
  expect(result.warnings).toEqual([])
  const retained = JSON.parse(readFileSync(join(TOOL_ROOT,"fixtures/definitions/jewelry-pricing.ir.json"),"utf8"))
  expect(canonicalJson(result.artifacts)).toBe(canonicalJson(retained))
- expect(result.artifacts).toEqual(expect.arrayContaining([expect.objectContaining({kind:"action",payload:expect.objectContaining({derive:[{field:"amount",expression:"input.price_per_g * input.fine_g",inputRequired:false}]})})]))
+ expect(result.artifacts).toEqual(expect.arrayContaining([expect.objectContaining({kind:"action",payload:expect.objectContaining({derive:[{field:"amount",expression:expect.objectContaining({params:[],body:expect.objectContaining({lets:expect.arrayContaining([expect.objectContaining({op:{kind:"bin",fun:"mul",lhs:0,rhs:1}})])})}),inputRequired:false}]})})]))
 })
 
 test("VAL-EXACT-1 exact callback branches refuse before exceeding expression bounds", () => {
@@ -63,7 +63,7 @@ test("VAL-EXACT-1 exact callback branches refuse before exceeding expression bou
   const result = compileModule(source, scope)
   expect(result.ok).toBe(false)
   if (result.ok) throw new Error("oversized exact callback compiled")
-  expect(result.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({code:"NORN-FLOW-UNBOUNDED",message:expect.stringContaining("norn-expr/4 source bounds")})]))
+  expect(result.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({code:"NORN-FLOW-UNBOUNDED",message:expect.stringContaining("CoreProgram exceeds structural authoring bounds")})]))
  }
 })
 

@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { CPWire } from "../src/builder/index.ts"
 import { compileDefinitions } from "../src/native-compiler.ts"
 
 const SOURCE = `
@@ -125,23 +126,35 @@ test("PR-A authoring lowers origins, immutableAfterCreate, Norn.commitTime(), po
     expect(byId.payslip_id?.immutableAfterCreate).toBe(true)
 
     const create = compiled.artifacts.find((a) => (a as { artifactId: string }).artifactId === "test.payout.create.action") as {
-      payload: { derive: Array<{ field: string; expression: string; inputRequired?: boolean }> }
+      payload: { derive: Array<{ field: string; expression: CPWire.CoreWireProgram; inputRequired?: boolean }> }
     }
     expect(create.payload.derive).toEqual([
-      { field: "created_by", expression: "actor.subjectId", inputRequired: false },
-      { field: "stamped_at", expression: "clock.nowIso", inputRequired: false },
-      { field: "generation", expression: "1", inputRequired: false },
+      { field: "created_by", expression: CPWire.coreActionStamp("actor", "subjectId"), inputRequired: false },
+      { field: "stamped_at", expression: CPWire.coreActionStamp("clock", "nowIso"), inputRequired: false },
+      { field: "generation", expression: CPWire.coreConstInt(1), inputRequired: false },
     ])
 
     const retry = compiled.artifacts.find((a) => (a as { artifactId: string }).artifactId === "test.payout.retry.action") as {
       payload: {
-        derive: Array<{ field: string; expression: string; inputRequired?: boolean }>
+        derive: Array<{ field: string; expression: CPWire.CoreWireProgram; inputRequired?: boolean }>
         effectProgram: { kind: string; setFields?: Record<string, string> }
       }
     }
-    expect(retry.payload.derive).toEqual([
-      { field: "next_generation", expression: "slice.instruction.generation + 1", inputRequired: false },
-    ])
+    expect(retry.payload.derive).toEqual([{
+      field: "next_generation",
+      expression: expect.objectContaining({
+        params: [],
+        body: expect.objectContaining({
+          lets: [
+            expect.objectContaining({ id: 0, op: { kind: "read", path: { alias: "slice", hops: ["instruction"], property: "generation" } } }),
+            expect.objectContaining({ id: 1, op: { kind: "const", value: { kind: "int", value: 1 } } }),
+            expect.objectContaining({ id: 2, op: { kind: "bin", fun: "add", lhs: 0, rhs: 1 } }),
+          ],
+          result: 2,
+        }),
+      }),
+      inputRequired: false,
+    }])
     expect(retry.payload.effectProgram.setFields).toEqual({ generation: "next_generation" })
   } finally {
     rmSync(dir, { recursive: true, force: true })

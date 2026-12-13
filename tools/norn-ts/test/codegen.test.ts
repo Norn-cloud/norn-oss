@@ -3,6 +3,7 @@ import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFile
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { CodegenError, generateTypes, readArtifactSet } from "../src/codegen.ts"
+import { CPWire } from "../src/builder/index.ts"
 import { mayReadActor } from "../src/zen-reads.ts"
 import { admit, compilePack } from "../src/pack.ts"
 import { CHECKER_PKG_ENV, checker } from "./checker.ts"
@@ -251,7 +252,7 @@ test("CODEGEN-TS-6: the caller's input excludes actor-derived fields and makes d
   // Omitted `inputRequired` defaults to `true` (required), while explicit non-booleans fail closed.
   const omittedDefault = structuredClone(compiled("tracking").artifacts) as Array<{ artifactId: string; payload: any }>
   const register = omittedDefault.find((a) => a.artifactId === "tracking.parcel.register.action")!
-  register.payload.derive = register.payload.derive.map((step: { field: string; expression: string }) =>
+  register.payload.derive = register.payload.derive.map((step: { field: string; expression: unknown }) =>
     step.field === "label" ? { field: step.field, expression: step.expression } : step)
   const defaultGenerated = generateTypes(omittedDefault, { base: catalogs() })
   const defaultInput = defaultGenerated.slice(defaultGenerated.indexOf("readonly input: {"), defaultGenerated.indexOf("readonly output: {"))
@@ -268,9 +269,8 @@ test("CODEGEN-TS-6: the caller's input excludes actor-derived fields and makes d
   expect(objects).toContain('readonly "registered_by": string')
   expect(objects).toContain('readonly "label": string')
 
-  // `norn_expr::expression_read_paths` counts the root, closures, sequences and assignments as
-  // possible actor reads; codegen fails closed on each of them lexically.
-  const labelWith = (expression: string) => {
+  // Codegen inspects typed CoreProgram derivations and fails closed on actor reads or malformed programs.
+  const labelWith = (expression: unknown) => {
     const set = structuredClone(compiled("tracking").artifacts) as Array<{ artifactId: string; payload: any }>
     const action = set.find((a) => a.artifactId === "tracking.parcel.register.action")!
     action.payload.derive = action.payload.derive.map((step: { field: string }) => step.field === "label" ? { ...step, expression } : step)
@@ -278,44 +278,38 @@ test("CODEGEN-TS-6: the caller's input excludes actor-derived fields and makes d
     const caller = generated.slice(generated.indexOf("readonly input: {"), generated.indexOf("readonly output: {"))
     return caller.includes('readonly "label"?: string') ? "optional" : caller.includes('"label"') ? "required" : "dropped"
   }
-  // The kernel decides on the parsed ZEN AST (`collect_paths`); codegen parses the same way.
-  // Drops: a literal `actor…` path anywhere (a computed member, an interval bound, a template
-  // expression), `$root`, a closure builtin, an assignment, and anything that does not lex or parse:
-  // ZEN strings have no escapes (`"a\"actor"` is an unterminated string), ZEN has no optional
-  // chaining (`input?.actor`), no bare ranges (`0..10`), no postfix on an object literal, and only
-  // its own builtins and date methods (`factor(…)`, `.notAMethod()` are parse errors).
-  for (const expression of [
-    "actor.subjectId", "actor", "$root.actor.subjectId", "sum(map(input.lines, #))", "count(input.lines, # > 0)",
-    "filter(input.tags, true)", "flatMap(input.lines, [1])", "x = actor; x", "a = 1; a", "input.lines[actor.index]",
-    "input.weight in [0..actor.max_weight]", "input.n in [0..count(input.lines, true)]", "`${actor.subjectId}`", "{[actor.k]: 1}",
-    'input.label ?? "a\\"actor"', 'input.label ?? "unterminated', "input.label ?? @", "input.label +", "(input.label", "[1, 2",
-    "factor(input.id)", "input?.actor", "0..10", "{ a: input.x }.a", "input.d.notAMethod()",
-    // validate_evaluation_source runs first: exact plain-decimal numbers only, and its bounds.
-    "1e2", "input.weight * 1e2", "1_000", "99999999999999999999999999999999", `1.${"0".repeat(29)}`, "take(input.tags, 99999)", "join(input.tags, input.sep)",
-    `input.label ?? "${"x".repeat(4097)}"`, `${"(".repeat(129)}1${")".repeat(129)}`,
-  ]) expect([expression, labelWith(expression)]).toEqual([expression, "dropped"])
-  // Keeps: names inside strings, unquoted object keys (strings to ZEN), members named `actor`, a bare
-  // `$` or top-level `#` (identifiers, not the root or a closure pointer), builtins, date methods,
-  // intervals, slices, conditionals, and operators.
-  for (const expression of [
-    'input.label ?? "actor"', "input.label ?? 'actor'", 'input.label ?? "count("', "input.label ?? '$root #; ='", "`label ${input.parcel_id}`",
-    "{actor: input.label}", "{ actor: { nested: [input.a, input.b] } }", "input.actor", "$.actor", "$", "#", "actor_id",
-    "input.label ?? input.parcel_id", "input.tags.map", "upper(input.label)", "input.d.isBefore(input.e)", "input.weight in [0..10]",
-    "[1, 2][0]", "input.list[1:2]", "(input.a + 1) * 2", "not input.flag", "!input.flag", "input.a ? input.b : input.c",
-    "input.weight >= 1", "input.a == input.b", "input.a != 2", "input.a <= 3", "input.label ?? null", "input.x in ['a', 'b']",
-    "input.label == 'x' and input.y > 2 or not input.z", "input.weight * 100", "1.50", "take(input.tags, 3)", "join(input.tags, ', ')",
-    "`a ${input.parcel_id} b`", `${"(".repeat(100)}input.parcel_id${")".repeat(100)}`,
-  ]) {
-    expect([expression, labelWith(expression)]).toEqual([expression, "optional"])
-  }
+  const actorDirect = CPWire.coreRead("actor", "subjectId")
+  const actorStamp = CPWire.coreActionStamp("actor", "subjectId")
+  const actorExists: CPWire.CoreWireProgram = { params: [], body: { lets: [{ id: 0, ty: { kind: "bool" }, op: { kind: "exists", path: { alias: "actor", property: "subjectId" } } }], result: 0 } }
+  const actorInIf: CPWire.CoreWireProgram = { params: [], body: { lets: [{ id: 0, ty: { kind: "bool" }, op: { kind: "const", value: { kind: "bool", value: true } } }, { id: 1, ty: { kind: "text", maxBytes: 64 }, op: { kind: "if", cond: 0, then: { lets: [{ id: 2, ty: { kind: "text", maxBytes: 64 }, op: { kind: "read", path: { alias: "actor", property: "subjectId" } } }], result: 2 }, otherwise: { lets: [{ id: 3, ty: { kind: "text", maxBytes: 64 }, op: { kind: "const", value: { kind: "text", value: "x" } } }], result: 3 } } }], result: 1 } }
+  const actorInTable: CPWire.CoreWireProgram = { params: [], tables: [{ id: 0, hitPolicy: "first", arms: [{ patterns: [], body: { lets: [{ id: 0, ty: { kind: "text", maxBytes: 64 }, op: { kind: "read", path: { alias: "self", property: "actor" } } }], result: 0 } }] }], body: { lets: [{ id: 0, ty: { kind: "text", maxBytes: 64 }, op: { kind: "match", table: 0, scrutinees: [] } }], result: 0 } }
+  const overlongText = CPWire.coreConstText("x".repeat(4097))
+  for (const [label, expression] of [
+    ["actorStamp", actorStamp], ["actorDirect", actorDirect], ["actorExists", actorExists],
+    ["actorInIf", actorInIf], ["actorInTable", actorInTable], ["overlongText", overlongText],
+    ["malformedNull", { params: [], body: null }],
+  ] as const) expect([label, labelWith(expression)]).toEqual([label, "dropped"])
+  for (const [label, expression] of [
+    ["clockIso", CPWire.coreActionStamp("clock", "nowIso")],
+    ["clockMillis", CPWire.coreActionStamp("clock", "nowMillis")],
+    ["inputLabel", CPWire.coreRead("input", "label")],
+    ["inputActorProp", CPWire.coreRead("input", "actor")],
+    ["constActorText", CPWire.coreConstText("actor")],
+    ["constInt", CPWire.coreConstInt(1)],
+  ] as const) expect([label, labelWith(expression)]).toEqual([label, "optional"])
 })
 
-test("CODEGEN-TS-7: speculative interval parses are memoized, as the ZEN parser memoizes them", () => {
-  // Every bracket is an interval candidate once the source holds `..`; without the parser's
-  // memo the speculation is exponential in the nesting.
-  const nested = `input.weight in ${"(".repeat(120)}[0..1]${")".repeat(120)}`
+test("CODEGEN-TS-7: deep nested CoreProgram blocks stay bounded and fail closed past depth cap", () => {
+  const buildNested = (depth: number): CPWire.CoreWireProgram => {
+    let block: CPWire.CoreWireBlock = { lets: [{ id: 1, ty: { kind: "text", maxBytes: 8 }, op: { kind: "read", path: { alias: "input", property: "parcel_id" } } }], result: 1 }
+    for (let i = 0; i < depth; i++) {
+      block = { lets: [{ id: 0, ty: { kind: "bool" }, op: { kind: "const", value: { kind: "bool", value: true } } }, { id: 1, ty: { kind: "text", maxBytes: 8 }, op: { kind: "if", cond: 0, then: block, otherwise: { lets: [{ id: 2, ty: { kind: "text", maxBytes: 8 }, op: { kind: "const", value: { kind: "text", value: "a" } } }], result: 2 } } }], result: 1 }
+    }
+    return { params: [], body: block }
+  }
   const start = performance.now()
-  expect(mayReadActor(nested)).toBe(false)
+  expect(mayReadActor(buildNested(64))).toBe(false)
+  expect(mayReadActor(buildNested(130))).toBe(true)
   expect(performance.now() - start).toBeLessThan(1000)
 })
 

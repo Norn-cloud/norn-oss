@@ -480,16 +480,21 @@ impl<'a> Core<'a> {
             ("not", [value]) => self.unary(UnOp::Not, *value, call, depth),
             ("isSome", [value]) => self.unary(UnOp::IsSome, *value, call, depth),
             ("len", [value]) => self.unary(UnOp::Len, *value, call, depth),
+            ("trim", [value]) => self.unary(UnOp::Trim, *value, call, depth),
             ("if", [cond, then, otherwise]) => {
                 self.conditional(*cond, *then, *otherwise, call, depth)
             }
             ("div", [num, den, spec]) => self.divide(*num, *den, *spec, call, depth),
+            ("scaledBinary", [fun, lhs, rhs, spec]) => {
+                self.scaled_binary(*fun, *lhs, *rhs, *spec, call, depth)
+            }
             ("round", [value, scale, mode]) => self.round(*value, *scale, *mode, call, depth),
             ("dateAddMonths", [_, _]) => Err(super::expr::missing_overflow_mode(call)),
             ("dateAddMonths", [date, months, mode]) => {
                 self.date_add_months(*date, *months, *mode, call, depth)
             }
             ("record" | "list", [ty, values]) => self.construct(name, *ty, *values, call, depth),
+            ("listConcat", [lhs, rhs]) => self.list_concat(*lhs, *rhs, call, depth),
             ("fold", [list, init, step]) => self.fold(*list, *init, *step, call, depth),
             ("orElse", [value, fallback]) => self.or_else(*value, *fallback, call, depth),
             ("div", [_, _]) => Err(CompileError::new(
@@ -652,6 +657,7 @@ impl<'a> Core<'a> {
                 lo: 0,
                 hi: i64::from(u32::MAX),
             })),
+            UnOp::Trim => matches!(ty, CoreType::Text { .. }).then_some(ty),
         };
         let out = out.ok_or_else(|| ill_typed(at, "a unary operation"))?;
         self.bind(out, Op::Un { fun, arg: value }, at)

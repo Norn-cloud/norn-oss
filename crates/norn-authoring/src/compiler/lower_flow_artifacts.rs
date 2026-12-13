@@ -456,9 +456,9 @@ impl FlowLowering<'_> {
     }
 
     pub(super) fn build_rule(&mut self) -> Result<Value, LowerBreak> {
-        let rules = self.build_rule_rows();
         let input_schema = self.build_input_schema()?;
         let output_schema = self.build_output_schema();
+        let rules = self.build_rule_rows(&input_schema, &output_schema);
         let scope_required: Vec<Value> = self
             .options
             .envelope
@@ -544,44 +544,45 @@ impl FlowLowering<'_> {
         Ok(artifact)
     }
 
-    fn build_rule_rows(&self) -> Vec<Value> {
-        let mut rules: Vec<Value> = self
-            .rows
-            .iter()
-            .map(|row| {
-                let mut m = Map::new();
-                m.insert("_id".to_owned(), Value::String(row.id.clone()));
-                m.insert(
-                    "_description".to_owned(),
-                    Value::String(row.description.clone()),
-                );
-                m.insert("c_when".to_owned(), Value::String(row.guard.clone()));
-                m.insert(
-                    "o_facts".to_owned(),
-                    Value::String(format!("[{}]", row.facts.join(", "))),
-                );
-                m.insert(
-                    "o_commands".to_owned(),
-                    Value::String(format!("[{}]", row.commands.join(", "))),
-                );
-                m.insert(
-                    "o_timers".to_owned(),
-                    Value::String(format!("[{}]", row.timers.join(", "))),
-                );
-                Value::Object(m)
-            })
-            .collect();
-        let mut otherwise = Map::new();
-        otherwise.insert("_id".to_owned(), Value::String("otherwise".to_owned()));
-        otherwise.insert(
-            "_description".to_owned(),
-            Value::String("any other event (duplicate, stale, or late): no change".to_owned()),
-        );
-        otherwise.insert("c_when".to_owned(), Value::String(String::new()));
-        otherwise.insert("o_facts".to_owned(), Value::String("[]".to_owned()));
-        otherwise.insert("o_commands".to_owned(), Value::String("[]".to_owned()));
-        otherwise.insert("o_timers".to_owned(), Value::String("[]".to_owned()));
-        rules.push(Value::Object(otherwise));
+    fn build_rule_rows(
+        &mut self,
+        input_schema: &ObjectSchema,
+        output_schema: &ObjectSchema,
+    ) -> Vec<Value> {
+        let mut scope = super::expr::Scope::new();
+        for (root_name, root_schema) in &input_schema.properties {
+            scope.insert(
+                root_name.clone(),
+                super::expr::Binding::Zen {
+                    zen: root_name.clone(),
+                    schema: root_schema.clone(),
+                },
+            );
+        }
+        let elem_core = |field: &str| {
+            output_schema
+                .properties
+                .get(field)
+                .and_then(|schema| match schema {
+                    ValueSchema::Array { items, .. } => {
+                        Some(super::expr::value_schema_to_core_type(items))
+                    }
+                    _ => None,
+                })
+                .unwrap_or(norn_ir::v2::ty::CoreType::JsonExt)
+        };
+        let fact_elem = elem_core("facts");
+        let cmd_elem = elem_core("commands");
+        let timer_elem = elem_core("timers");
+        let mut rules: Vec<Value> = Vec::with_capacity(self.rows.len().saturating_add(1));
+        for row in &self.rows {
+            rules.push(build_flow_rule_row(
+                row,
+                &scope,
+                (&fact_elem, &cmd_elem, &timer_elem),
+            ));
+        }
+        rules.push(build_flow_otherwise_row(fact_elem, cmd_elem, timer_elem));
         rules
     }
 
@@ -679,4 +680,80 @@ impl FlowLowering<'_> {
         }
         Ok(Some(draft))
     }
+}
+
+fn lower_flow_list_cell(
+    items: &[super::expr::Expr],
+    elem: &norn_ir::v2::ty::CoreType,
+    scope: &super::expr::Scope,
+) -> Value {
+    let program = if items.is_empty() {
+        super::zen_parser::core_empty_list(elem.clone())
+    } else {
+        super::expr::lower_expr_to_core(&super::expr::Expr::List(items.to_vec()), scope)
+            .unwrap_or_else(|_| super::zen_parser::core_empty_list(elem.clone()))
+    };
+    serde_json::to_value(&program).unwrap_or(Value::Null)
+}
+
+fn build_flow_rule_row(
+    row: &super::lower_flow::Row,
+    scope: &super::expr::Scope,
+    elems: (
+        &norn_ir::v2::ty::CoreType,
+        &norn_ir::v2::ty::CoreType,
+        &norn_ir::v2::ty::CoreType,
+    ),
+) -> Value {
+    let (fact_elem, cmd_elem, timer_elem) = elems;
+    let mut m = Map::new();
+    m.insert("_id".to_owned(), Value::String(row.id.clone()));
+    m.insert(
+        "_description".to_owned(),
+        Value::String(row.description.clone()),
+    );
+    let guard_val = super::expr::lower_expr_to_core(&row.guard, scope)
+        .ok()
+        .and_then(|p| serde_json::to_value(&p).ok())
+        .unwrap_or(Value::Null);
+    m.insert("c_when".to_owned(), guard_val);
+    m.insert(
+        "o_facts".to_owned(),
+        lower_flow_list_cell(&row.facts, fact_elem, scope),
+    );
+    m.insert(
+        "o_commands".to_owned(),
+        lower_flow_list_cell(&row.commands, cmd_elem, scope),
+    );
+    m.insert(
+        "o_timers".to_owned(),
+        lower_flow_list_cell(&row.timers, timer_elem, scope),
+    );
+    Value::Object(m)
+}
+
+fn build_flow_otherwise_row(
+    fact_elem: norn_ir::v2::ty::CoreType,
+    cmd_elem: norn_ir::v2::ty::CoreType,
+    timer_elem: norn_ir::v2::ty::CoreType,
+) -> Value {
+    let mut otherwise = Map::new();
+    otherwise.insert("_id".to_owned(), Value::String("otherwise".to_owned()));
+    otherwise.insert(
+        "_description".to_owned(),
+        Value::String("any other event (duplicate, stale, or late): no change".to_owned()),
+    );
+    otherwise.insert(
+        "o_facts".to_owned(),
+        serde_json::to_value(super::zen_parser::core_empty_list(fact_elem)).unwrap_or(Value::Null),
+    );
+    otherwise.insert(
+        "o_commands".to_owned(),
+        serde_json::to_value(super::zen_parser::core_empty_list(cmd_elem)).unwrap_or(Value::Null),
+    );
+    otherwise.insert(
+        "o_timers".to_owned(),
+        serde_json::to_value(super::zen_parser::core_empty_list(timer_elem)).unwrap_or(Value::Null),
+    );
+    Value::Object(otherwise)
 }

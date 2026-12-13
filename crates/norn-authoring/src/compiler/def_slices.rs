@@ -356,7 +356,7 @@ impl DefinitionCompiler<'_> {
         expansion: &mut ExpansionBudget,
         target: ActionExprTarget<'_>,
         inferred_ctx: &mut Option<ObjectSchema>,
-    ) -> Result<String, CompileError> {
+    ) -> Result<Value, CompileError> {
         let deref = self.deref(checker, target.expr_node)?;
         if matches!(deref.kind(), Kind::ArrowFunction | Kind::FunctionExpression) {
             if inferred_ctx.is_none() {
@@ -373,7 +373,25 @@ impl DefinitionCompiler<'_> {
                     pointer: target.pointer.to_owned(),
                     at: self.at(target.expr_node),
                 });
-                return self.context_lambda(
+                if let Some(opt_field) = target.optional_input_field {
+                    let mut adjusted = ctx_schema.clone();
+                    if let Some(ValueSchema::Object(input_obj)) =
+                        adjusted.properties.get_mut("input")
+                        && let Some(prop) = input_obj.properties.get_mut(opt_field)
+                        && !matches!(prop, ValueSchema::Nullable(_))
+                    {
+                        let inner = prop.clone();
+                        *prop = ValueSchema::nullable(inner);
+                    }
+                    return self.context_lambda_core(
+                        checker,
+                        expansion,
+                        target.expr_node,
+                        &adjusted,
+                        target.require_boolean,
+                    );
+                }
+                return self.context_lambda_core(
                     checker,
                     expansion,
                     target.expr_node,
@@ -382,13 +400,14 @@ impl DefinitionCompiler<'_> {
                 );
             }
         }
-        self.zen_at(
+        self.core_expr_at(
             checker,
             expansion,
             target.expr_node,
             target.artifact_id,
             target.pointer,
             target.root,
+            target.require_boolean,
         )
     }
 }
@@ -402,6 +421,7 @@ pub(crate) struct ActionExprTarget<'a> {
     pub(crate) pointer: &'a str,
     pub(crate) root: &'a str,
     pub(crate) require_boolean: bool,
+    pub(crate) optional_input_field: Option<&'a str>,
 }
 
 pub(crate) fn infer_action_writes(

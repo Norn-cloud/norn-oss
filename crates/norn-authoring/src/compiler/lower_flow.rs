@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::canonical::{CanonicalError, is_dotted_lower_id};
-use super::expr::{Scope, zen_string};
+use super::expr::{CompareOp, Expr, Scope};
 use super::flow_source_map::{
     FLOW_MAX_ROWS, FlowDef, FlowSourceMapDraft, FlowSourceMapGraph, FnRef, PerformStep,
     RetryPolicy, SourceLocation, Step, TaggedErrorDecl, flow_source_map_graph,
@@ -107,10 +107,10 @@ pub(super) enum Frame {
 
 pub(super) struct Row {
     pub(super) id: String,
-    pub(super) guard: String,
-    pub(super) facts: Vec<String>,
-    pub(super) commands: Vec<String>,
-    pub(super) timers: Vec<String>,
+    pub(super) guard: Expr,
+    pub(super) facts: Vec<Expr>,
+    pub(super) commands: Vec<Expr>,
+    pub(super) timers: Vec<Expr>,
     pub(super) description: String,
     pub(super) at: Option<SourceLocation>,
 }
@@ -119,10 +119,10 @@ pub(super) struct Row {
 pub(super) struct Path {
     pub(super) from: String,
     pub(super) event: String,
-    pub(super) guards: Vec<String>,
+    pub(super) guards: Vec<Expr>,
     pub(super) scope: Scope,
-    pub(super) facts: Vec<String>,
-    pub(super) key: String,
+    pub(super) facts: Vec<Expr>,
+    pub(super) key: Expr,
     pub(super) source_map_context: Vec<String>,
     pub(super) source_map_owners: Vec<String>,
 }
@@ -419,26 +419,46 @@ impl<'a> FlowLowering<'a> {
             return Ok(LowerFlowOutcome::Err(std::mem::take(&mut self.diagnostics)));
         }
         self.init_source_map();
-        let Ok(run_type_zen) = zen_string(&self.run_type) else {
-            self.report(
-                "NORN-FLOW-EXPRESSION",
-                format!("invalid run type name {}", self.run_type),
-                self.def.at.as_ref(),
-            );
-            return Ok(LowerFlowOutcome::Err(std::mem::take(&mut self.diagnostics)));
-        };
+        let event_run_id = Expr::input("event", vec!["runId".to_owned()]);
+        let create_fact = Expr::Record(vec![
+            (
+                "op".to_owned(),
+                Expr::lit(Value::String("create".to_owned())),
+            ),
+            (
+                "objectType".to_owned(),
+                Expr::lit(Value::String(self.run_type.clone())),
+            ),
+            ("key".to_owned(), event_run_id.clone()),
+            (
+                "values".to_owned(),
+                Expr::Record(vec![
+                    ("run_id".to_owned(), event_run_id.clone()),
+                    (
+                        "status".to_owned(),
+                        Expr::lit(Value::String("started".to_owned())),
+                    ),
+                ]),
+            ),
+        ]);
         let start = Path {
             from: "started".to_owned(),
             event: "start".to_owned(),
             guards: vec![
-                "slice.run == null".to_owned(),
-                "event.kind == 'start'".to_owned(),
+                Expr::compare(
+                    CompareOp::Eq,
+                    Expr::input("slice", vec!["run".to_owned()]),
+                    Expr::lit(Value::Null),
+                ),
+                Expr::compare(
+                    CompareOp::Eq,
+                    Expr::input("event", vec!["kind".to_owned()]),
+                    Expr::lit(Value::String("start".to_owned())),
+                ),
             ],
             scope: BTreeMap::new(),
-            facts: vec![format!(
-                "{{op: 'create', objectType: {run_type_zen}, key: event.runId, values: {{run_id: event.runId, status: 'started'}}}}"
-            )],
-            key: "event.runId".to_owned(),
+            facts: vec![create_fact],
+            key: event_run_id,
             source_map_context: Vec::new(),
             source_map_owners: Vec::new(),
         };

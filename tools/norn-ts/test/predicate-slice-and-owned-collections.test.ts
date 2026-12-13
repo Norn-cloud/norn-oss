@@ -329,8 +329,8 @@ export const SaveOrderWithLines = Norn.action({
       collections: [
         {
           id: "lines",
-          preconditions: ["self.qty > 0"],
-          derive: { line_total: "self.qty * self.unit_price" },
+          preconditions: [expect.objectContaining({ params: [], body: expect.objectContaining({ lets: expect.arrayContaining([expect.objectContaining({ op: { kind: "read", path: { alias: "self", property: "qty" } } }), expect.objectContaining({ op: { kind: "bin", fun: "gt", lhs: 0, rhs: 1 } })]) }) })],
+          derive: { line_total: expect.objectContaining({ params: [], body: expect.objectContaining({ lets: expect.arrayContaining([expect.objectContaining({ op: { kind: "bin", fun: "mul", lhs: 0, rhs: 1 } })]) }) }) },
         },
       ],
     })

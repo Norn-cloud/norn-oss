@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { compileModule } from "../src/native-compiler.ts"
 import { checkPack } from "../src/pack.ts"
-import { W } from "../src/builder/index.ts"
+import { CPWire, W } from "../src/builder/index.ts"
 import { checker } from "./checker.ts"
 
 const scope = { orgId: "o", environmentId: "e" }
@@ -104,7 +104,7 @@ test("widget helpers preserve the artifact and check machine references", () => 
   const spec = { id: "demo.widget", version: "1.0.0", title: "Demo" }
   const page = { pageId: "one", name: "One", machine }
   const literal = W.uiSdk("layer", "alert-dialog", { props: { pendingAnnouncement: W.literal("Sending") }, heldIn: ["pending"] })
-  const manual = W.uiSdk("layer", "alert-dialog", { props: { pendingAnnouncement: '"Sending"' }, heldIn: ["pending"] })
+  const manual = W.uiSdk("layer", "alert-dialog", { props: { pendingAnnouncement: CPWire.coreConstText("Sending") }, heldIn: ["pending"] })
   const options = { scope, sourcePath: "widget.ts" }
   expect(JSON.stringify(W.lowerWidget(W.widget({ ...spec, pages: [W.page({ ...page, root: literal })] }), options)))
     .toBe(JSON.stringify(W.lowerWidget(W.widget({ ...spec, pages: [{ ...page, root: manual }] }), options)))

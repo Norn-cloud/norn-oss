@@ -488,15 +488,26 @@ pub(super) fn apply_measure_action_input(
 }
 
 pub(super) fn append_measure_derives(measure: &MeasureSpec, derives: &mut Vec<Value>) {
-    let escaped_code = measure.code.replace('\\', "\\\\").replace('\'', "\\'");
-    let entries: [(&str, String); 4] = [
-        ("unit_system", format!("'{}'", measure.system)),
-        ("unit_code", format!("'{escaped_code}'")),
-        ("unit_precision", measure.precision.to_string()),
+    let system_prog = super::zen_parser::core_const_enum(&measure.system, &["ucum", "qudt"]);
+    let code_prog = super::zen_parser::core_const_text(&measure.code);
+    let precision_i64 = i64::try_from(measure.precision).unwrap_or(0);
+    let precision_prog = super::zen_parser::core_const_int(precision_i64);
+    let unscaled_prog =
+        super::def_ledger_post::decimal_to_unscaled(&measure.field_name, measure.precision);
+    let entries: [(&str, Value); 4] = [
         (
-            "amount_unscaled",
-            super::def_ledger_post::decimal_to_unscaled(&measure.field_name, measure.precision),
+            "unit_system",
+            serde_json::to_value(&system_prog).unwrap_or(Value::Null),
         ),
+        (
+            "unit_code",
+            serde_json::to_value(&code_prog).unwrap_or(Value::Null),
+        ),
+        (
+            "unit_precision",
+            serde_json::to_value(&precision_prog).unwrap_or(Value::Null),
+        ),
+        ("amount_unscaled", unscaled_prog),
     ];
     let existing: BTreeMap<String, bool> = derives
         .iter()

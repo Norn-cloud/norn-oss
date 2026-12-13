@@ -24,7 +24,7 @@ function confirmPage(heldIn: ReadonlyArray<string>, cancel: boolean): W.WidgetDe
           control("open-node", "Send", "إرسال"),
           W.uiSdk("confirm-layer", "alert-dialog", {
             heldIn,
-            props: { pendingAnnouncement: '"Sending"' },
+            props: { pendingAnnouncement: W.literal("Sending") },
             children: [control("confirm-node", "Confirm", "تأكيد"), ...(cancel ? [control("cancel-node", "Cancel", "إلغاء")] : [])],
           }),
         ],
@@ -69,17 +69,17 @@ test("a typed page lowers to the widget artifact the checker reads", () => {
   expect(artifact.kind).toBe("widget")
   expect(artifact.payload.ux.pages[0]!.machine.machineVersion).toBe("0.1")
   expect(artifact.payload.ux.pages[0]!.root.children[1]!.component).toEqual({
-    kind: "catalog", entry: { entryId: "ui-sdk:alert-dialog" }, props: { pendingAnnouncement: '"Sending"' }, heldIn: ["confirming", "sending"],
+    kind: "catalog", entry: { entryId: "ui-sdk:alert-dialog" }, props: { pendingAnnouncement: W.literal("Sending") }, heldIn: ["confirming", "sending"],
   })
   expect(W.UI_SDK_VERSION).toMatch(/^\d+\.\d+\.\d+/)
   // Typed from the catalog: an unknown option, a callback as a prop, and an unknown primitive do not compile.
   // @ts-expect-error not an option of alert-dialog
-  W.uiSdk("x", "alert-dialog", { props: { sideways: "true" } })
+  W.uiSdk("x", "alert-dialog", { props: { sideways: W.literal(true) } })
   // @ts-expect-error a callback is raised as an event, never bound
-  W.uiSdk("x", "dialog", { props: { onOpenChange: "true" } })
+  W.uiSdk("x", "dialog", { props: { onOpenChange: W.literal(true) } })
   // @ts-expect-error a layer with dismissal attempts is open in its `heldIn` states, never by `open`
-  W.uiSdk("x", "dialog", { props: { open: "true" } })
-  W.uiSdk("x", "collapsible", { props: { open: "true" } })
+  W.uiSdk("x", "dialog", { props: { open: W.literal(true) } })
+  W.uiSdk("x", "collapsible", { props: { open: W.literal(true) } })
   // @ts-expect-error not a UI SDK primitive
   W.uiSdk("x", "no-such-primitive")
   expect(W.fromUiSdk("ask", "confirm-layer", "dialog", "onDismissAttempt").source).toEqual({ kind: "user", nodeId: "confirm-layer", emits: "onDismissAttempt" })

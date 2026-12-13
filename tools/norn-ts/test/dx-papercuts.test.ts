@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
 import type { Norn } from "@norn/authoring"
 import { parseAuthoring } from "../src/authoring-parser.ts"
-import { A, E, S } from "../src/builder/index.ts"
+import { A, CPWire, E, S } from "../src/builder/index.ts"
 
 const scope = { orgId: "org_demo", environmentId: "dev" }
 
@@ -30,11 +30,12 @@ describe("RC1-2D DX papercuts", () => {
 
   test("A.action supports ExtensionDef targets, setFields, derive, and distinctFrom waivers", () => {
     const ext = E.extendType("stock.Event", { namespace: "warehouse", title: "Warehouse aisle", version: "1.0.0", targetVersion: "0.2.0" })
+    const trimAisle: CPWire.CoreWireProgram = { params: [], body: { lets: [{ id: 0, ty: { kind: "text", maxBytes: CPWire.DEFAULT_TEXT_MAX_BYTES }, op: { kind: "read", path: { alias: "input", property: "warehouse__aisle" } } }, { id: 1, ty: { kind: "text", maxBytes: CPWire.DEFAULT_TEXT_MAX_BYTES }, op: { kind: "un", fun: "trim", arg: 0 } }], result: 1 } }
     const act = A.action({
       id: "warehouse.event.record", title: "Record event", version: "1.0.0",
       scopeRequired: ["orgId", "environmentId"], idempotent: true, ledgered: true,
       input: S.record({ event_id: S.text(), warehouse__aisle: S.text() }), output: S.record({ event_id: S.text() }),
-      derive: [{ field: "warehouse__aisle", expression: "upper(input.warehouse__aisle)" }],
+      derive: [{ field: "warehouse__aisle", expression: trimAisle }],
       writes: [{ entityKind: "stock.Event", change: "modified" }],
       effect: A.fireTransition(ext, "event_id", "status", "confirm", undefined, { warehouse__aisle: "warehouse__aisle" }),
       distinctFrom: [{ target: "warehouse.event.backfill", reason: "Interactive scan differs from backfill." }],
@@ -45,7 +46,7 @@ describe("RC1-2D DX papercuts", () => {
     expect(lowered.artifact).toMatchObject({
       payload: {
         effectProgram: { kind: "fire_transition", objectKind: "stock.Event", entityArtifactId: "stock.Event.entity", entityArtifactVersion: "0.2.0", setFields: { warehouse__aisle: "warehouse__aisle" } },
-        derive: [{ field: "warehouse__aisle", expression: "upper(input.warehouse__aisle)" }],
+        derive: [{ field: "warehouse__aisle", expression: trimAisle }],
         extensions: { "norn.structural/1": { distinctFrom: [{ target: "warehouse.event.backfill", reason: "Interactive scan differs from backfill." }] } },
       },
     })
