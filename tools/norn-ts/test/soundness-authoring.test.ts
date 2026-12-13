@@ -67,20 +67,24 @@ export const creditLimit = Norn.law("credit_limit", {
 `
 const scope = { orgId: "org_demo", environmentId: "dev" }
 
-const compile = (source: string) => {
+const compile = (source: string, modules: Record<string, string> = {}) => {
   const dir = mkdtempSync(join(tmpdir(), "norn-sound-"))
   try {
-    const file = join(dir, "shop.ts")
-    writeFileSync(file, source)
-    return compileDefinitions(file, { scope, sourcePath: "shop.ts" })
+    for (const [name, text] of Object.entries({ ...modules, "shop.ts": source })) writeFileSync(join(dir, name), text)
+    return compileDefinitions(join(dir, "shop.ts"), { scope, sourcePath: "shop.ts" })
   } finally { rmSync(dir, { recursive: true, force: true }) }
 }
-type Artifact = { kind: string; artifactId: string; payload: Record<string, any> }
-const artifacts = (source: string): Artifact[] => {
+const compiled = (source: string) => {
   const result = compile(source)
   if (!result.ok) throw new Error(JSON.stringify(result.diagnostics))
-  return result.artifacts as unknown as Artifact[]
+  return result
 }
+const refusal = (result: ReturnType<typeof compile>) => {
+  if (result.ok) throw new Error("expected a compile refusal")
+  return result.diagnostics
+}
+type Artifact = { kind: string; artifactId: string; payload: Record<string, any> }
+const artifacts = (source: string): Artifact[] => compiled(source).artifacts as unknown as Artifact[]
 const codes = (list: Artifact[]): string[][] => {
   if (!checker) return []
   return checker.checkArtifactSet(list).diagnostics.diagnostics.map((d: { code: string; severity: string }) => [d.code, d.severity])
@@ -110,12 +114,18 @@ test("a machine lowers to one transition per event, with endings, triggers, mode
   }])
 })
 
+const readBool = (property: string) => ({ params: [], body: { lets: [{ id: 0, ty: { kind: "bool" }, op: { kind: "read", path: { alias: "self", property } } }], result: 0 } })
+const cmpCore = (lhsTy: Record<string, unknown>, property: string, fun: string, rhsTy: Record<string, unknown>, value: Record<string, unknown>) => ({
+  params: [],
+  body: { lets: [{ id: 0, ty: lhsTy, op: { kind: "read", path: { alias: "self", property } } }, { id: 1, ty: rhsTy, op: { kind: "const", value } }, { id: 2, ty: { kind: "bool" }, op: { kind: "bin", fun, lhs: 0, rhs: 1 } }], result: 2 },
+})
+
 test("unless lowers to a labelled exception tree whose sources are its own slots", () => {
   const law = artifacts(SOURCE).find((a) => a.artifactId === "shop.Order.credit_limit.law")!
   expect(law.payload.exceptions).toEqual([
-    { id: "vip", overrides: "shop.Order.credit_limit", condition: "self.tier == 'vip'", rationale: "Board resolution 12", source: { artifactId: "shop.Order.credit_limit.law", pointer: "/payload/exceptions/0" } },
-    { id: "huge", overrides: "vip", condition: "self.total > 1000000", rationale: "No exception covers a single order this large", source: { artifactId: "shop.Order.credit_limit.law", pointer: "/payload/exceptions/1" } },
-    { id: "prepaid", overrides: "shop.Order.credit_limit", condition: "self.prepaid", rationale: "No credit risk", source: { artifactId: "shop.Order.credit_limit.law", pointer: "/payload/exceptions/2" } },
+    { id: "vip", overrides: "shop.Order.credit_limit", condition: cmpCore({ kind: "enum", values: ["standard", "vip"] }, "tier", "eq", { kind: "enum", values: ["vip"] }, { kind: "enum", value: "vip" }), rationale: "Board resolution 12", source: { artifactId: "shop.Order.credit_limit.law", pointer: "/payload/exceptions/0" } },
+    { id: "huge", overrides: "vip", condition: cmpCore({ kind: "int", lo: "-9223372036854775808", hi: "9223372036854775807" }, "total", "gt", { kind: "int", lo: 1000000, hi: 1000000 }, { kind: "int", value: 1000000 }), rationale: "No exception covers a single order this large", source: { artifactId: "shop.Order.credit_limit.law", pointer: "/payload/exceptions/1" } },
+    { id: "prepaid", overrides: "shop.Order.credit_limit", condition: readBool("prepaid"), rationale: "No credit risk", source: { artifactId: "shop.Order.credit_limit.law", pointer: "/payload/exceptions/2" } },
   ])
 })
 
@@ -129,35 +139,28 @@ test("the checker admits the sound machine and its exception tree", () => {
 
 test("planted dead ends come back with the checker's codes", () => {
   if (!checker) return
-  // refunding and expired only lead to each other: both have an exit, neither completes.
-  const trap = SOURCE
-    .replace(`refunding: { on: { refund: "refunded" } }`, `refunding: { on: { hold: "expired" } }`)
-    .replace(`expired: { on: { refund: "refunded" } }`, `expired: { on: { resume: "refunding" } }`)
-  const trapped = codes(artifacts(trap)).map(([code]) => code)
-  expect(trapped).toContain("lifecycle.soundness.trap")
-  // confirm dispatches an effect; a lost carrier cancels without the refund.
-  const skip = SOURCE.replace(`confirm: { to: "confirmed",`, `confirm: { to: "confirmed", compensatedBy: "refund",`)
-  expect(codes(artifacts(skip)).map(([code]) => code)).toContain("lifecycle.soundness.compensation_not_closed")
-  // an event nobody handles in a live state.
-  const unhandled = SOURCE.replace(`carrier_ping: { ignore: "telemetry only" }`, `carrier_ping: {}`)
-  expect(codes(artifacts(unhandled)).map(([code]) => code)).toContain("lifecycle.soundness.unhandled_event")
-  // a guarded fact could be refused.
-  const guardedFact = SOURCE.replace(`ship: { to: "shipped", mode: "fact" }`, `ship: { to: "shipped", mode: "fact", guards: [PositiveTotalGuard] }`)
-  expect(codes(artifacts(guardedFact)).map(([code]) => code)).toContain("lifecycle.soundness.fact_guarded")
+  for (const [planted, code] of [
+    // refunding and expired only lead to each other: both have an exit, neither completes.
+    [SOURCE
+      .replace(`refunding: { on: { refund: "refunded" } }`, `refunding: { on: { hold: "expired" } }`)
+      .replace(`expired: { on: { refund: "refunded" } }`, `expired: { on: { resume: "refunding" } }`), "lifecycle.soundness.trap"],
+    // confirm dispatches an effect; a lost carrier cancels without the refund.
+    [SOURCE.replace(`confirm: { to: "confirmed",`, `confirm: { to: "confirmed", compensatedBy: "refund",`), "lifecycle.soundness.compensation_not_closed"],
+    // an event nobody handles in a live state.
+    [SOURCE.replace(`carrier_ping: { ignore: "telemetry only" }`, `carrier_ping: {}`), "lifecycle.soundness.unhandled_event"],
+    // a guarded fact could be refused.
+    [SOURCE.replace(`ship: { to: "shipped", mode: "fact" }`, `ship: { to: "shipped", mode: "fact", guards: [PositiveTotalGuard] }`), "lifecycle.soundness.fact_guarded"],
+  ] as const) expect(codes(artifacts(planted)).map(([c]) => c)).toContain(code)
 }, 30_000)
 
 test("one event that moves differently from two states is refused at compile time", () => {
   const conflict = SOURCE.replace(`refunding: { on: { refund: "refunded" } }`, `refunding: { on: { refund: "refunded", cancel: "cancelled" } }`)
-  const result = compile(conflict)
-  expect(result.ok).toBe(false)
-  if (!result.ok) expect(result.diagnostics.map((d) => d.code)).toContain("NORN-MACHINE-EVENT-CONFLICT")
+  expect(refusal(compile(conflict)).map((d) => d.code)).toContain("NORN-MACHINE-EVENT-CONFLICT")
 })
 
 test("exception labels are unique across the tree", () => {
   const twice = SOURCE.replace(`unless: { huge:`, `unless: { prepaid:`)
-  const result = compile(twice)
-  expect(result.ok).toBe(false)
-  if (!result.ok) expect(result.diagnostics.map((d) => d.message).join("\n")).toContain("used twice")
+  expect(refusal(compile(twice)).map((d) => d.message).join("\n")).toContain("used twice")
 })
 
 const NORMS = `import { Schema } from "effect"
@@ -204,10 +207,10 @@ test("norms lower into the subject's normative slot with cited authority, preced
     ["prohibition", "shop.Sale.no_cash_over_limit", "never", "credit_policy", "2026", "/payload/extensions/norn.normative~11.0.0/1", ["shop.Sale.regulator_exemption"]],
     ["obligation", "shop.Sale.report_large", "always", "credit_policy", "2026", "/payload/extensions/norn.normative~11.0.0/2", []],
   ])
-  expect(rules[0]!.law.condition).toBe("self.exempt")
-  expect(rules.map((r) => r.law.response.expression)).toEqual(["self.cash", "self.cash", "self.reported"])
-  expect(rules[2]!.law.condition).toBe("self.large")
-  expect(rules[2]!.law.exceptions).toEqual([{ id: "exempt", overrides: "shop.Sale.report_large", condition: "self.exempt", rationale: "Exempt merchants report yearly", source: { artifactId: "shop.Sale.entity", pointer: "/payload/extensions/norn.normative~11.0.0/2/law/exceptions/0" } }])
+  expect(rules[0]!.law.condition).toEqual(readBool("exempt"))
+  expect(rules.map((r) => r.law.response.expression)).toEqual([readBool("cash"), readBool("cash"), readBool("reported")])
+  expect(rules[2]!.law.condition).toEqual(readBool("large"))
+  expect(rules[2]!.law.exceptions).toEqual([{ id: "exempt", overrides: "shop.Sale.report_large", condition: readBool("exempt"), rationale: "Exempt merchants report yearly", source: { artifactId: "shop.Sale.entity", pointer: "/payload/extensions/norn.normative~11.0.0/2/law/exceptions/0" } }])
   for (const rule of rules) expect(rule.law.scope).toEqual({ root: { kind: "entity", id: "shop.Sale" }, objectTypes: ["shop.Sale"] })
   // No norm becomes an artifact of its own.
   expect(artifacts(NORMS).map((a) => a.artifactId)).toEqual(["shop.Sale.entity"])
@@ -231,17 +234,12 @@ test("the checker admits a prohibition that yields to a permission, and names it
 }, 30_000)
 
 test("a norm over a type from another module is refused", () => {
-  const dir = mkdtempSync(join(tmpdir(), "norn-norm-"))
-  try {
-    writeFileSync(join(dir, "types.ts"), NORMS.slice(0, NORMS.indexOf("export const regulatorExemption")))
-    writeFileSync(join(dir, "norms.ts"), `import { Norn } from "@norn/authoring"
+  const norms = `import { Norn } from "@norn/authoring"
 import { Sale } from "./types.ts"
 export const big = Norn.obligation("big", { on: Sale, must: (s) => s.reported, cite: { authority: "a", version: "1" }, because: "x" })
-`)
-    const result = compileDefinitions(join(dir, "norms.ts"), { scope, sourcePath: "norms.ts" })
-    expect(result.ok).toBe(false)
-    if (!result.ok) expect(result.diagnostics.map((d) => d.code)).toContain("NORN-FLOW-MODULE")
-  } finally { rmSync(dir, { recursive: true, force: true }) }
+`
+  const types = NORMS.slice(0, NORMS.indexOf("export const regulatorExemption"))
+  expect(refusal(compile(norms, { "types.ts": types })).map((d) => d.code)).toContain("NORN-FLOW-MODULE")
 })
 
 const table = (rows: string, input = `Schema.Struct({ tier: Schema.Literals(["a", "b", "c"]), vip: Schema.Boolean })`, hit = "unique") => `import { Schema } from "effect"
@@ -253,6 +251,8 @@ ${rows}
 `
 const tableOf = (list: Artifact[]): Record<string, any> =>
   (list[0]!.payload.graph.nodes as Array<Record<string, any>>).find((n) => n.type === "decisionTableNode")!.content
+const OVERLAPPING = `  { when: (i) => i.tier === "a", then: (i) => ({ r: "x" }) },
+  { when: (i) => i.vip, then: (i) => ({ r: "y" }) },`
 const DISJOINT = `  { when: (i) => i.tier === "a", then: (i) => ({ r: "x" }) },
   { when: (i) => i.tier === "b", then: (i) => ({ r: "y" }) },
   { when: (i) => i.tier === "c", then: (i) => ({ r: "z" }) },`
@@ -268,14 +268,12 @@ test("a unique table's rows stand alone and are admitted when disjoint", () => {
 
 test("overlapping unique rows are refused with a witness; an undecidable table is Unknown, refused", () => {
   if (!checker) return
-  const overlapping = checker.checkArtifactSet(artifacts(table(`  { when: (i) => i.tier === "a", then: (i) => ({ r: "x" }) },
-  { when: (i) => i.vip, then: (i) => ({ r: "y" }) },`))).diagnostics.diagnostics as ReadonlyArray<{ readonly code: string; readonly message: string }>
+  const overlapping = checker.checkArtifactSet(artifacts(table(OVERLAPPING))).diagnostics.diagnostics as ReadonlyArray<{ readonly code: string; readonly message: string }>
   const overlap = overlapping.find((d) => d.code === "rule.validation.jdm_unique_overlap")
   expect(overlap?.message ?? JSON.stringify(overlapping)).toContain("row_0")
   expect(overlap?.message ?? "").toContain("\"vip\":true")
   // The same rows under first are ordered, not refused.
-  expect(codes(artifacts(table(`  { when: (i) => i.tier === "a", then: (i) => ({ r: "x" }) },
-  { when: (i) => i.vip, then: (i) => ({ r: "y" }) },`, undefined, "first"))).map(([code]) => code)).not.toContain("rule.validation.jdm_unique_overlap")
+  expect(codes(artifacts(table(OVERLAPPING, undefined, "first"))).map(([code]) => code)).not.toContain("rule.validation.jdm_unique_overlap")
   const unbounded = codes(artifacts(table(`  { when: (i) => i.amount > 100, then: (i) => ({ r: "x" }) },
   { when: (i) => i.amount <= 100, then: (i) => ({ r: "y" }) },`, `Schema.Struct({ amount: Schema.Int })`))).map(([code]) => code)
   expect(unbounded).toContain("rule.validation.jdm_unique_unproved")
@@ -309,8 +307,7 @@ export const draftIgnored = Norn.example("a draft is not governed", {
 `
 
 test("examples compile to the law they name and pass with the checker's verdicts", async () => {
-  const result = compile(SOURCE + EXAMPLES)
-  if (!result.ok) throw new Error(JSON.stringify(result.diagnostics))
+  const result = compiled(SOURCE + EXAMPLES)
   expect(result.examples.map((e) => [e.name, e.artifactId, e.pointer])).toEqual([
     ["vip over limit is excepted", "shop.Order.credit_limit.law", "/payload"],
     ["a huge vip order is not excepted", "shop.Order.credit_limit.law", "/payload"],
@@ -320,8 +317,7 @@ test("examples compile to the law they name and pass with the checker's verdicts
   const { runExamples } = await import("../src/examples.ts")
   expect(runExamples(checker, result.artifacts, result.examples)).toEqual([])
   // A planted wrong expectation is reported with the checker's code and the example's line.
-  const wrong = compile(SOURCE + EXAMPLES.replace(`expect: "violated",`, `expect: "holds",`))
-  if (!wrong.ok) throw new Error(JSON.stringify(wrong.diagnostics))
+  const wrong = compiled(SOURCE + EXAMPLES.replace(`expect: "violated",`, `expect: "holds",`))
   const failed = runExamples(checker, wrong.artifacts, wrong.examples)
   expect(failed.map((d) => d.code)).toEqual(["law.example.mismatch"])
   expect(failed[0]!.message).toContain("expected holds, the checker says violated")
@@ -333,8 +329,7 @@ test("an example of a norm reads the norm's slot in its subject's artifact", asy
 export const exemptCash = Norn.example("exempt cash is permitted", { of: regulatorExemption, given: { cash: true, large: false, exempt: true, reported: false }, expect: "holds" })
 export const unreported = Norn.example("a large sale is reported", { of: reportLarge, given: { cash: false, large: true, exempt: false, reported: false }, expect: "violated" })
 `
-  const result = compile(source)
-  if (!result.ok) throw new Error(JSON.stringify(result.diagnostics))
+  const result = compiled(source)
   expect(result.examples.map((e) => e.pointer)).toEqual([
     "/payload/extensions/norn.normative~11.0.0/0/law",
     "/payload/extensions/norn.normative~11.0.0/2/law",
