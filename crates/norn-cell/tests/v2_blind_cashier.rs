@@ -134,6 +134,9 @@ fn conflicted<T>(result: Result<T, CommitError<CellError>>, expected: u64, curre
 #[test]
 #[rustfmt::skip]
 fn blind_cashier_reconciles_without_spill_and_consumes_the_shift_once() -> Result<(), Box<dyn std::error::Error>> {
+norn_testkit::check_property(&norn_testkit::Settings::new(file!()).cases(6), &("turn-[a-z]{1,12}"), |turn| {
+let run = || -> Result<(), Box<dyn std::error::Error>> { 
+
     let mut cell = cell()?;
     let catalog = LabelCatalog::new([&from_value(marking())?]);
     let treasury = catalog.label([&MarkingId(TREASURY.into())]).map_err(|err| format!("{err:?}"))?;
@@ -159,7 +162,7 @@ fn blind_cashier_reconciles_without_spill_and_consumes_the_shift_once() -> Resul
         })
     };
     let live = [ClaimRead { claim: claim.clone(), state: St::Live, version: 1 }];
-    let first = record("turn-1", &consume);
+    let first = record(turn.as_str(), &consume);
     assert!(cell.supports_v2_commit());
 
     let roles = BTreeMap::from([(DisclosureRole::Read, BTreeSet::from([SCOPE.to_owned()]))]);
@@ -189,11 +192,11 @@ fn blind_cashier_reconciles_without_spill_and_consumes_the_shift_once() -> Resul
     assert_eq!(before, ["counted", "status"]);
     assert!(!after.iter().any(|f| f == "expected_balance" || f == "variance"), "{after:?}");
 
-    let stored = cell.load(&FactKey::new(ACTION_CALL_TYPE, "till.reconcile/turn-1"))?.values.ok_or("record")?;
+    let stored = cell.load(&FactKey::new(ACTION_CALL_TYPE, format!("till.reconcile/{turn}")))?.values.ok_or("record")?;
     let recorded = ActionCallRecord::from_values(&stored).ok_or("decodes")?;
     assert_eq!(recorded.claim_binding, first.claim_binding);
     let consumed = [ClaimRead { claim: claim.clone(), state: St::Consumed, version: 2 }];
-    let (mismatch_rec, second) = (record("turn-1", &pin), record("turn-2", &consume));
+    let (mismatch_rec, second) = (record(turn.as_str(), &pin), record("turn-2", &consume));
     for (rec_opt, rec, delta, tag) in [
         (Some(&recorded), &first, &consume, "replayed"),
         (Some(&recorded), &mismatch_rec, &pin, "mismatch"),
@@ -216,4 +219,8 @@ fn blind_cashier_reconciles_without_spill_and_consumes_the_shift_once() -> Resul
     assert!(matches!(reborn, Err(V2Stop::Claims(_))), "{reborn:?}");
     assert!(conflicted(cell.commit_v2(commit(&record("turn-5", &produce), Some(FactVersion(0))), &blind, None, None, None), 0, 3));
     Ok(())
+ }; let result = run();
+result.map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
+});
+Ok(())
 }
