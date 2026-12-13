@@ -373,7 +373,7 @@ fn check_changed(
         let stage = Instant::now();
         (report.warnings, report.violations) = lint::rust(root, &rust, cache, args.jobs)?
             .into_iter()
-            .partition(|hit| hit.rule == "similar-binding");
+            .partition(lint::is_advisory);
         report.timings.insert("lint", stage.elapsed().as_millis());
     }
     let stage = Instant::now();

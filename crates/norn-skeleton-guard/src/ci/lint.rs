@@ -17,6 +17,7 @@ use crate::{Violation, violation};
 #[serde(rename_all = "kebab-case")]
 enum Rule {
     SimilarBinding,
+    AssertEmpty,
     GateFunctionLength,
     AllowWithoutReason,
     UnsafeCode,
@@ -32,6 +33,7 @@ impl Rule {
     const fn label(self) -> &'static str {
         match self {
             Self::SimilarBinding => "similar-binding",
+            Self::AssertEmpty => "assert-empty",
             Self::GateFunctionLength => "guard-function-length",
             Self::AllowWithoutReason => "allow-without-reason",
             Self::UnsafeCode => "unsafe-code",
@@ -46,6 +48,9 @@ impl Rule {
 
     const fn detail(self) -> &'static str {
         match self {
+            Self::AssertEmpty => {
+                "consider assert_eq!(value, []) for comparable vectors or slices to show unexpected entries"
+            }
             Self::SimilarBinding => {
                 "local name differs from a parameter by one letter. Check clippy::similar_names"
             }
@@ -273,6 +278,22 @@ impl<'ast> Visit<'ast> for Lints<'_> {
     }
 
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        if mac.path.is_ident("assert")
+            && mac
+                .tokens
+                .clone()
+                .into_iter()
+                .any(|token| matches!(token, TokenTree::Ident(id) if id == "is_empty"))
+            && let Ok(args) = mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated)
+            && args.len() == 1
+            && let Some(Expr::MethodCall(call)) = args.first()
+            && call.method == "is_empty"
+            && call.args.is_empty()
+            && call.turbofish.is_none()
+        {
+            self.hits
+                .push(Hit::new(Rule::AssertEmpty, call.method.span()));
+        }
         let mut proof = ProductionLints::default();
         proof.visit_macro(mac);
         self.hits.append(&mut proof.escapes);
@@ -437,6 +458,12 @@ pub(crate) fn summarize(source: &str, syntax: &syn::File, gate: bool) -> Vec<Hit
         }
     }
     lints.hits
+}
+
+/// Syntax alone cannot establish these Clippy findings. Keep them advisory in both modes.
+#[must_use]
+pub fn is_advisory(hit: &Violation) -> bool {
+    matches!(hit.rule, "similar-binding" | "assert-empty")
 }
 
 /// Check the cached syntactic lints for the provided workspace-relative Rust paths.

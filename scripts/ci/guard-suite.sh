@@ -290,13 +290,21 @@ if any(run(0).values()):
 subprocess.run(["git", "-C", str(root), "-c", "user.name=Replay", "-c",
                 "user.email=replay@example.invalid", "commit", "-q", "--allow-empty", "-m", "base"],
                check=True)
-for local, expected in [("score", 1), ("assessment", 0)]:
-    placement.write_text(f"fn evaluate(scope: u64) {{ let {local} = scope; }}")
+for rule, body, expected in [
+    ("similar-binding", "let score = scope;", 1),
+    ("similar-binding", "let assessment = scope;", 0),
+    ("assert-empty", 'assert!(closed_fact_records("[]").expect("empty list").is_empty());', 1),
+    ("assert-empty", 'assert!(items.is_empty(),);', 1),
+    ("assert-empty", 'assert!(!items.is_empty()); assert!(items.is_empty(), "details"); '
+                     'assert!(ready && items.is_empty()); assert_eq!(items, []); '
+                     'debug_assert!(items.is_empty()); assert!(items.is_empty(1));', 0),
+]:
+    placement.write_text(f"fn evaluate(scope: u64) {{ {body} }}")
     # The outer CI base belongs to a different repository. Diff against the fixture's empty commit.
     report = json.loads(subprocess.check_output([binary, "lint", "--root", str(root), "--base", "HEAD", "--json"]))
-    hits = [w for w in report["warnings"] if w["rule"] == "similar-binding"]
+    hits = [w for w in report["warnings"] if w["rule"] == rule]
     if len(hits) != expected or not report["ok"]:
-        raise SystemExit(f"unexpected binding advisory for {local}: {report}")
+        raise SystemExit(f"unexpected {rule} advisory for {body}: {report}")
 for rule, expression, expected in [
     ("string-index-write", 'mixed["body"] = body', 1),
     ("string-index-write", 'outer["nested"][r"key"] = value', 1),

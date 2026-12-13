@@ -703,7 +703,8 @@ impl Workspace<'_> {
                         .iter()
                         .map(|hit| hit.violation(path))
                         .filter(|finding| {
-                            !matches!(finding.rule, "similar-binding" | "guard-function-length")
+                            finding.rule != "guard-function-length"
+                                && !crate::ci::lint::is_advisory(finding)
                         }),
                 );
             }
