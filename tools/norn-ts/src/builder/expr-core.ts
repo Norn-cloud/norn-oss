@@ -13,6 +13,8 @@ import {
   type CoreWireLiteral,
   type CoreWireOp,
   type CoreWireProgram,
+  type CoreWireScaledOp,
+  type CoreWireScaledProfile,
   DEFAULT_LIST_MAX_LEN,
   DEFAULT_TEXT_MAX_BYTES,
   I64_MAX_TEXT,
@@ -145,6 +147,11 @@ class CoreLowerer {
   private lets: CoreWireLet[] = []
   private next = 0
   private readonly binders: Array<{ readonly id: number; readonly valId: number; readonly ty: CoreType }> = []
+  private readonly scaled: CoreWireScaledProfile | undefined
+
+  constructor(scaled?: CoreWireScaledProfile) {
+    this.scaled = scaled
+  }
 
   private fresh(): number {
     const id = this.next
@@ -353,11 +360,38 @@ class CoreLowerer {
       }
       throw new ExprError("NORN-FLOW-TYPE", "membership requires a list")
     }
-    if (op === "/" || op === "%") throw new ExprError("NORN-FLOW-EXPRESSION", `${op} requires explicit rounding in typed CoreProgram`)
+    if (op === "%") throw new ExprError("NORN-FLOW-EXPRESSION", `${op} is not supported in typed CoreProgram`)
+    if (op === "/") {
+      if (!this.scaled) throw new ExprError("NORN-FLOW-EXPRESSION", "/ requires explicit rounding in typed CoreProgram")
+      const [lhsId, lhsTy] = this.lower(left, scope, depth)
+      const [rhsId, rhsTy] = this.lower(right, scope, depth)
+      if (!isNumericCoreTy(lhsTy) || !isNumericCoreTy(rhsTy)) {
+        throw new ExprError("NORN-FLOW-TYPE", "scaled division requires numeric operands")
+      }
+      return this.bind({ kind: "decimal", ...widestDecimal(this.scaled.scale) }, {
+        kind: "scaled-binary",
+        fun: "divide",
+        lhs: lhsId,
+        rhs: rhsId,
+        scale: this.scaled.scale,
+        rounding: this.scaled.rounding,
+      })
+    }
     const [lhsId, lhsTy] = this.lower(left, scope, depth)
     const [rhsId, rhsTy] = this.lower(right, scope, depth)
     if (op === "+" && lhsTy.kind === "text" && rhsTy.kind === "text") {
       return this.bind({ kind: "text", maxBytes: lhsTy.maxBytes + rhsTy.maxBytes }, { kind: "bin", fun: "add", lhs: lhsId, rhs: rhsId })
+    }
+    if (this.scaled && !(lhsTy.kind === "int" && rhsTy.kind === "int") && isNumericCoreTy(lhsTy) && isNumericCoreTy(rhsTy)) {
+      const scaledFun: CoreWireScaledOp = op === "+" ? "add" : op === "-" ? "subtract" : "multiply"
+      return this.bind({ kind: "decimal", ...widestDecimal(this.scaled.scale) }, {
+        kind: "scaled-binary",
+        fun: scaledFun,
+        lhs: lhsId,
+        rhs: rhsId,
+        scale: this.scaled.scale,
+        rounding: this.scaled.rounding,
+      })
     }
     const fun: CoreWireBinOp = op === "+" ? "add" : op === "-" ? "sub" : "mul"
     const ty: CoreType = lhsTy.kind === "int" && rhsTy.kind === "int" ? { kind: "int", lo: I64_MIN_TEXT, hi: I64_MAX_TEXT } : lhsTy
@@ -464,7 +498,20 @@ class CoreLowerer {
       case "dateBefore":
       case "timestampBefore": return this.lowerCompare("<", args[0]!, args[1]!, scope, depth)
       case "timestampAtOrBefore": return this.lowerCompare("<=", args[0]!, args[1]!, scope, depth)
-      case "concat": return this.lowerBinary("+", args[0]!, args[1]!, scope, depth)
+      case "concat": {
+        const [lhsId, lhsTy] = this.lower(args[0]!, scope, depth)
+        const [rhsId, rhsTy] = this.lower(args[1]!, scope, depth)
+        if (lhsTy.kind !== "list" || rhsTy.kind !== "list") {
+          throw new ExprError("NORN-FLOW-TYPE", "concat requires two list operands")
+        }
+        const elem = lhsTy.elem.kind === "json-ext" && lhsTy.maxLen === 0
+          ? rhsTy.elem
+          : rhsTy.elem.kind === "json-ext" && rhsTy.maxLen === 0
+            ? lhsTy.elem
+            : (joinCoreTypes(lhsTy.elem, rhsTy.elem) ?? { kind: "json-ext" })
+        const maxLen = Math.min(lhsTy.maxLen + rhsTy.maxLen, 10_000)
+        return this.bind({ kind: "list", elem, maxLen }, { kind: "list-concat", lhs: lhsId, rhs: rhsId })
+      }
       default:
         throw new ExprError("NORN-FLOW-EXPRESSION", `${expr.fn} has no typed CoreProgram operation yet`)
     }
@@ -475,9 +522,13 @@ class CoreLowerer {
   }
 }
 
+function isNumericCoreTy(ty: CoreType): boolean {
+  return ty.kind === "int" || ty.kind === "decimal" || ty.kind === "quantity"
+}
+
 /** Lower a type-checked `Expr` in `scope` directly to a parameter-free `CoreProgram`. */
-export function lowerCore(expr: Expr, scope: Scope): CoreWireProgram {
-  const lowerer = new CoreLowerer()
+export function lowerCore(expr: Expr, scope: Scope, scaled?: CoreWireScaledProfile): CoreWireProgram {
+  const lowerer = new CoreLowerer(scaled)
   const [result] = lowerer.lower(expr, scope, 0)
   return lowerer.finish(result)
 }

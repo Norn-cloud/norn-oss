@@ -14,6 +14,13 @@ export type CoreWireBinOp =
   | "eq" | "ne" | "lt" | "le" | "gt" | "ge"
   | "and" | "or"
 
+export type CoreWireScaledOp = "add" | "subtract" | "multiply" | "divide"
+
+export interface CoreWireScaledProfile {
+  readonly scale: number
+  readonly rounding: CoreRounding
+}
+
 export type CoreWireLiteral =
   | { readonly kind: "bool"; readonly value: boolean }
   | { readonly kind: "int"; readonly value: number | `${bigint}` }
@@ -47,6 +54,8 @@ export type CoreWireOp =
   | { readonly kind: "add-days"; readonly date: number; readonly days: number }
   | { readonly kind: "add-seconds"; readonly instant: number; readonly seconds: number }
   | { readonly kind: "resolve-local-timestamp"; readonly local: number; readonly zone: number; readonly policy: number }
+  | { readonly kind: "list-concat"; readonly lhs: number; readonly rhs: number }
+  | { readonly kind: "scaled-binary"; readonly fun: CoreWireScaledOp; readonly lhs: number; readonly rhs: number; readonly scale: number; readonly rounding: CoreRounding }
   | { readonly kind: "if"; readonly cond: number; readonly then: CoreWireBlock; readonly otherwise: CoreWireBlock }
   | { readonly kind: "match"; readonly table: number; readonly scrutinees: ReadonlyArray<number> }
   | { readonly kind: "fold"; readonly list: number; readonly init: number; readonly acc: number; readonly elem: number; readonly step: CoreWireBlock }

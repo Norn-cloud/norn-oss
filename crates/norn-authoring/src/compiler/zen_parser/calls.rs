@@ -1,19 +1,17 @@
-//! Builtin call lowering, operand alignment, literal retyping, type joins, and
-//! constant/ledger [`CoreProgram`] builders split out of [`super`].
+//! Builtin call lowering, operand alignment, literal retyping, and type joins
+//! split out of [`super`].
 
 use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 
-use norn_ir::v2::core::{BinOp, Block, CoreProgram, Let, Literal, Op, ReadPath, UnOp};
-use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
+use norn_ir::v2::core::{BinOp, Block, Let, Literal, Op, UnOp};
+use norn_ir::v2::idx::ValueId;
 use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange, QuantityTy};
-use norn_ir::{DecimalLiteral, PropertyId, Rounding};
+use norn_ir::{DecimalLiteral, Rounding};
 use serde_json::Value;
 
 use super::super::expr::{BinaryOp, CallFn, ClosureFn, CompareOp, Expr, ExprError, Scope};
 use super::super::expr_render::{
-    CoreLowerer, Lowered, default_text_max_bytes, parse_decimal_literal, untyped_none,
-    widest_decimal,
+    CoreLowerer, Lowered, parse_decimal_literal, untyped_none, widest_decimal,
 };
 
 const MAX_TAKE_COUNT: u32 = 16_384;
@@ -224,7 +222,7 @@ impl CoreLowerer {
             (CallFn::Round, [value, scale_expr, mode_expr]) => {
                 self.lower_round(value, scale_expr, mode_expr, scope, depth)
             }
-            (CallFn::Concat, [a, b]) => self.lower_binary(BinaryOp::Add, a, b, scope, depth),
+            (CallFn::Concat, [a, b]) => self.lower_list_concat(a, b, scope, depth),
             (
                 CallFn::SecondsBetween
                 | CallFn::EndsWith
@@ -247,6 +245,79 @@ impl CoreLowerer {
                 format!("unexpected arity for {}", func.wire_str()),
             )),
         }
+    }
+
+    fn lower_list_concat(
+        &mut self,
+        left: &Expr,
+        right: &Expr,
+        scope: &Scope,
+        depth: usize,
+    ) -> Result<Lowered, ExprError> {
+        let (lhs_id, lhs_ty) = self.lower(left, scope, depth)?;
+        let (rhs_id, rhs_ty) = self.lower(right, scope, depth)?;
+        let (
+            CoreType::List {
+                elem: lhs_elem,
+                max_len: lhs_max,
+            },
+            CoreType::List {
+                elem: rhs_elem,
+                max_len: rhs_max,
+            },
+        ) = (lhs_ty, rhs_ty)
+        else {
+            return Err(ExprError::new(
+                "NORN-FLOW-TYPE",
+                "concat requires two list operands",
+            ));
+        };
+        let elem = match (lhs_elem.as_ref(), rhs_elem.as_ref()) {
+            (CoreType::JsonExt, other) if lhs_max == 0 => {
+                if let Some(binding) = self.lets.iter_mut().find(|b| b.id == lhs_id) {
+                    binding.ty = CoreType::List {
+                        elem: Box::new(other.clone()),
+                        max_len: 0,
+                    };
+                }
+                other.clone()
+            }
+            (other, CoreType::JsonExt) if rhs_max == 0 => {
+                if let Some(binding) = self.lets.iter_mut().find(|b| b.id == rhs_id) {
+                    binding.ty = CoreType::List {
+                        elem: Box::new(other.clone()),
+                        max_len: 0,
+                    };
+                }
+                other.clone()
+            }
+            (a, b) => join_core_types(a, b).ok_or_else(|| {
+                ExprError::new(
+                    "NORN-FLOW-TYPE",
+                    "concat list operands must have compatible element types",
+                )
+            })?,
+        };
+        let hard = norn_ir::ValueLimits::DEFAULT.hard_collection_max_items;
+        let max_len = lhs_max
+            .checked_add(rhs_max)
+            .filter(|len| *len <= hard)
+            .ok_or_else(|| {
+                ExprError::new(
+                    "NORN-FLOW-UNBOUNDED",
+                    "concat list length exceeds collection item limit",
+                )
+            })?;
+        self.bind(
+            CoreType::List {
+                elem: Box::new(elem),
+                max_len,
+            },
+            Op::ListConcat {
+                lhs: lhs_id,
+                rhs: rhs_id,
+            },
+        )
     }
 
     fn lower_dst_policy(
@@ -840,147 +911,4 @@ pub(super) fn join_blocks(
         "NORN-FLOW-TYPE",
         "conditional branches must produce compatible CoreTypes",
     ))
-}
-
-/// Builds a parameter-free constant text [`CoreProgram`].
-#[must_use]
-pub(crate) fn core_const_text(text: &str) -> CoreProgram {
-    let max_bytes = u32::try_from(text.len()).unwrap_or_else(|_| default_text_max_bytes());
-    CoreProgram {
-        params: IdxVec::new(),
-        tables: IdxVec::new(),
-        body: Block {
-            lets: vec![Let {
-                id: ValueId::new(0),
-                ty: CoreType::Text { max_bytes },
-                op: Op::Const {
-                    value: Literal::Text(text.to_owned()),
-                },
-            }],
-            result: ValueId::new(0),
-        },
-    }
-}
-
-/// Builds a parameter-free constant enum [`CoreProgram`].
-#[must_use]
-pub(crate) fn core_const_enum(value: &str, allowed: &[&str]) -> CoreProgram {
-    let values: BTreeSet<String> = allowed.iter().map(|s| (*s).to_owned()).collect();
-    CoreProgram {
-        params: IdxVec::new(),
-        tables: IdxVec::new(),
-        body: Block {
-            lets: vec![Let {
-                id: ValueId::new(0),
-                ty: CoreType::Enum { values },
-                op: Op::Const {
-                    value: Literal::Enum(value.to_owned()),
-                },
-            }],
-            result: ValueId::new(0),
-        },
-    }
-}
-
-/// Builds a parameter-free constant integer [`CoreProgram`].
-#[must_use]
-pub(crate) fn core_const_int(value: i64) -> CoreProgram {
-    CoreProgram {
-        params: IdxVec::new(),
-        tables: IdxVec::new(),
-        body: Block {
-            lets: vec![Let {
-                id: ValueId::new(0),
-                ty: CoreType::Int(IntRange {
-                    lo: value,
-                    hi: value,
-                }),
-                op: Op::Const {
-                    value: Literal::Int(value),
-                },
-            }],
-            result: ValueId::new(0),
-        },
-    }
-}
-
-/// Builds a parameter-free empty list [`CoreProgram`] with element type `elem`.
-#[must_use]
-pub(crate) fn core_empty_list(elem: CoreType) -> CoreProgram {
-    CoreProgram {
-        params: IdxVec::new(),
-        tables: IdxVec::new(),
-        body: Block {
-            lets: vec![Let {
-                id: ValueId::new(0),
-                ty: CoreType::List {
-                    elem: Box::new(elem),
-                    max_len: 0,
-                },
-                op: Op::List { items: Vec::new() },
-            }],
-            result: ValueId::new(0),
-        },
-    }
-}
-
-/// Lowers an exact decimal input field `input.<field>` at `scale` to an exact
-/// scale-0 unscaled decimal [`CoreProgram`], trapping with `RoundingRequired`
-/// if fractional digits exceed `scale`.
-#[must_use]
-pub(crate) fn decimal_to_unscaled_core(field: &str, scale: usize) -> CoreProgram {
-    let scale_u8 = u8::try_from(scale).unwrap_or(18).min(18);
-    let mut in_dec = widest_decimal(scale_u8);
-    in_dec.rounding = Some(Rounding::Refuse);
-    let read_let = Let {
-        id: ValueId::new(0),
-        ty: CoreType::Decimal(Box::new(in_dec)),
-        op: Op::Read {
-            path: ReadPath {
-                alias: "input".to_owned(),
-                hops: Vec::new(),
-                property: PropertyId(field.to_owned()),
-            },
-        },
-    };
-    let unit_step = if scale_u8 == 0 {
-        DecimalLiteral("1".to_owned())
-    } else {
-        DecimalLiteral(format!(
-            "0.{}1",
-            "0".repeat(usize::from(scale_u8.saturating_sub(1)))
-        ))
-    };
-    let den_let = Let {
-        id: ValueId::new(1),
-        ty: CoreType::Decimal(Box::new(DecimalTy {
-            scale: scale_u8,
-            lo: unit_step.clone(),
-            hi: unit_step.clone(),
-            rounding: None,
-        })),
-        op: Op::Const {
-            value: Literal::Decimal(unit_step),
-        },
-    };
-    let mut out_dec = widest_decimal(0);
-    out_dec.rounding = Some(Rounding::Refuse);
-    let div_let = Let {
-        id: ValueId::new(2),
-        ty: CoreType::Decimal(Box::new(out_dec)),
-        op: Op::Div {
-            num: ValueId::new(0),
-            den: ValueId::new(1),
-            rounding: Rounding::Refuse,
-            scale: 0,
-        },
-    };
-    CoreProgram {
-        params: IdxVec::new(),
-        tables: IdxVec::new(),
-        body: Block {
-            lets: vec![read_let, den_let, div_let],
-            result: ValueId::new(2),
-        },
-    }
 }

@@ -748,11 +748,20 @@ pub(super) fn reads(block: &Block, visit: &mut impl FnMut(&ReadPath)) {
             | Op::Un { .. }
             | Op::Bin { .. }
             | Op::Div { .. }
+            | Op::ScaledBinary { .. }
             | Op::DateAddMonths { .. }
+            | Op::IntervalsOverlap { .. }
+            | Op::StartsWith { .. }
+            | Op::Take { .. }
+            | Op::DaysBetween { .. }
+            | Op::AddDays { .. }
+            | Op::AddSeconds { .. }
+            | Op::ResolveLocalTimestamp { .. }
             | Op::Match { .. }
             | Op::Unwrap { .. }
             | Op::Record { .. }
             | Op::List { .. }
+            | Op::ListConcat { .. }
             | Op::Field { .. }
             | Op::Declassify { .. }
             | Op::Endorse { .. }

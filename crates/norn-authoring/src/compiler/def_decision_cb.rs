@@ -1,6 +1,7 @@
 //! Decision callback lowering, sub-decision `Norn.evaluate`, `Norn.orderedFold`,
 //! and exact numeric `expressionNode` lowering split out of [`super::def_decisions`].
 
+use norn_ir::Rounding;
 use serde_json::{Map, Value};
 use tsrs_ast::{Kind, Node, get_source_file_of_node};
 use tsrs_checker::Checker;
@@ -10,8 +11,9 @@ use super::canonical::to_canonical_json;
 use super::def_decisions::{build_decision_table_graph, build_exact_expression_graph};
 use super::def_helpers::{DECISIONS, DefinitionCompiler, DefinitionSource, Members};
 use super::expr::{
-    Binding, Expr, Scope, assignment_error, lower_core_if_chain_json, lower_expr_to_core_bool_json,
-    lower_expr_to_core_json, type_of,
+    Binding, Expr, ScaledProfile, Scope, assignment_error, lower_core_if_chain_scaled_json,
+    lower_expr_to_core_bool_scaled_json, lower_expr_to_core_json, lower_expr_to_core_scaled_json,
+    type_of,
 };
 use super::expr_type::{ResolvedBinding, resolve_binding};
 use super::flow_syntax::{DecisionHooks, DecisionRow, SyntaxCompiler};
@@ -26,6 +28,7 @@ pub(super) struct CallbackGraphSpec<'a> {
     pub(super) artifact_id: &'a str,
     pub(super) input_schema: &'a ObjectSchema,
     pub(super) output_schema: &'a ObjectSchema,
+    pub(super) step_scaled: Option<ScaledProfile>,
     pub(super) call: P<Node>,
 }
 
@@ -44,6 +47,8 @@ struct CallbackDecisionHooks<'c, 'a> {
     scope: &'c mut Scope,
     calls: &'c mut Vec<Value>,
     called_deps: &'c mut Vec<DependencyPin>,
+    fold_scaled: Option<ScaledProfile>,
+    fold_scaled_conflict: bool,
 }
 
 impl DecisionHooks for CallbackDecisionHooks<'_, '_> {
@@ -301,6 +306,15 @@ impl CallbackDecisionHooks<'_, '_> {
             ));
         }
         let policy = self.validate_ordered_fold_policy(checker, policy_arg)?;
+        let arith_node = DefinitionCompiler::member(&policy, "arithmetic", policy_arg)?;
+        let profile = self
+            .compiler
+            .parse_ordered_fold_arithmetic(checker, expansion, arith_node)?;
+        match self.fold_scaled {
+            None => self.fold_scaled = Some(profile),
+            Some(prev) if prev != profile => self.fold_scaled_conflict = true,
+            Some(_) => {}
+        }
         let item_schema =
             self.validate_ordered_fold_schemas(target, items, initial, checker, expansion)?;
         let items_path = self.resolve_or_stage_input_field(items, name, target.site)?;
@@ -492,6 +506,8 @@ impl DefinitionCompiler<'_> {
         );
         let mut calls: Vec<Value> = Vec::new();
         let mut syntax = self.syntax_compiler(sf);
+        let mut fold_scaled: Option<ScaledProfile> = None;
+        let mut fold_scaled_conflict = false;
         let rows = {
             let mut hooks = CallbackDecisionHooks {
                 compiler: self,
@@ -500,9 +516,17 @@ impl DefinitionCompiler<'_> {
                 scope: &mut scope,
                 calls: &mut calls,
                 called_deps,
+                fold_scaled: None,
+                fold_scaled_conflict: false,
             };
-            syntax.decision_rows(spec.body, checker, expansion, Some(&mut hooks))?
+            let rows = syntax.decision_rows(spec.body, checker, expansion, Some(&mut hooks))?;
+            fold_scaled = hooks.fold_scaled;
+            fold_scaled_conflict = hooks.fold_scaled_conflict;
+            rows
         };
+        let effective_scaled = spec
+            .step_scaled
+            .or_else(|| (!fold_scaled_conflict).then_some(fold_scaled).flatten());
         self.warnings.append(&mut syntax.warnings);
 
         let exact = ValueSchema::object(spec.input_schema.clone()).has_exact()
@@ -524,15 +548,75 @@ impl DefinitionCompiler<'_> {
             ));
         }
         if exact {
-            return self.lower_exact_callback(&rows, &scope, &outputs, spec.artifact_id, spec.body);
+            return self.lower_exact_callback(
+                &rows,
+                &scope,
+                &outputs,
+                spec.artifact_id,
+                effective_scaled,
+                spec.body,
+            );
         }
-        let rules = self.render_callback_rows(&syntax, &rows, &scope, &outputs, spec, table_idx)?;
+        let rules = self.render_callback_rows(
+            &syntax,
+            &rows,
+            &scope,
+            &outputs,
+            spec,
+            table_idx,
+            effective_scaled,
+        )?;
         let rule_vals = rules.into_iter().map(Value::Object).collect();
         Ok(build_decision_table_graph(
             spec.hit, &outputs, calls, rule_vals,
         ))
     }
 
+    pub(super) fn parse_ordered_fold_arithmetic(
+        &self,
+        checker: &mut Checker,
+        expansion: &mut ExpansionBudget,
+        arith_node: P<Node>,
+    ) -> Result<ScaledProfile, CompileError> {
+        let arith = self.closed_record(
+            checker,
+            arith_node,
+            &["scale", "rounding"],
+            &["scale", "rounding"],
+        )?;
+        let scale_node = Self::member(&arith, "scale", arith_node)?;
+        let scale_val = self.json(checker, expansion, scale_node, 0)?;
+        let scale = scale_val
+            .as_u64()
+            .and_then(|n| u8::try_from(n).ok())
+            .filter(|&s| s <= 18)
+            .ok_or_else(|| {
+                CompileError::new(
+                    "NORN-FLOW-LITERAL",
+                    "orderedFold arithmetic.scale must be an integer in 0..=18",
+                    scale_node,
+                )
+            })?;
+        let rounding_node = Self::member(&arith, "rounding", arith_node)?;
+        let rounding_name = self.string(checker, rounding_node)?;
+        let rounding = match rounding_name.as_str() {
+            "refuse" => Rounding::Refuse,
+            "toward_zero" => Rounding::TowardZero,
+            "half_even" => Rounding::HalfEven,
+            "half_away_from_zero" => Rounding::HalfAwayFromZero,
+            "floor" => Rounding::Floor,
+            _ => {
+                return Err(CompileError::new(
+                    "NORN-FLOW-LITERAL",
+                    format!("unknown orderedFold arithmetic.rounding {rounding_name:?}"),
+                    rounding_node,
+                ));
+            }
+        };
+        Ok(ScaledProfile { scale, rounding })
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "Internal row lowering helper")]
     fn render_callback_rows(
         &mut self,
         syntax: &SyntaxCompiler<'_>,
@@ -541,6 +625,7 @@ impl DefinitionCompiler<'_> {
         outputs: &[&str],
         spec: &CallbackGraphSpec<'_>,
         table_idx: usize,
+        scaled: Option<ScaledProfile>,
     ) -> Result<Vec<Map<String, Value>>, CompileError> {
         let mut rules: Vec<Map<String, Value>> = Vec::with_capacity(rows.len());
         for (i, row) in rows.iter().enumerate() {
@@ -566,7 +651,7 @@ impl DefinitionCompiler<'_> {
                 });
                 cells.insert(
                     "condition".to_owned(),
-                    lower_expr_to_core_bool_json(cond, scope, spec.body)?,
+                    lower_expr_to_core_bool_scaled_json(cond, scope, scaled, spec.body)?,
                 );
             }
             for &field in outputs {
@@ -588,7 +673,7 @@ impl DefinitionCompiler<'_> {
                     ),
                     at: self.at(node),
                 });
-                let lowered = lower_expr_to_core_json(&projected, scope, spec.body)?;
+                let lowered = lower_expr_to_core_scaled_json(&projected, scope, scaled, spec.body)?;
                 cells.insert(format!("out_{field}"), lowered);
             }
             rules.push(cells);
@@ -602,6 +687,7 @@ impl DefinitionCompiler<'_> {
         scope: &Scope,
         outputs: &[&str],
         artifact_id: &str,
+        scaled: Option<ScaledProfile>,
         body: P<Node>,
     ) -> Result<Value, CompileError> {
         for row in rows {
@@ -630,7 +716,7 @@ impl DefinitionCompiler<'_> {
                 };
                 chain.push((row.condition.clone(), projected));
             }
-            let value = lower_core_if_chain_json(&chain, scope, body)?;
+            let value = lower_core_if_chain_scaled_json(&chain, scope, scaled, body)?;
             let _ = validate_core_program_value(&value, body, false)?;
             self.source_map.push(DefinitionSource {
                 artifact_id: artifact_id.to_owned(),

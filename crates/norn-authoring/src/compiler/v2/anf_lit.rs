@@ -165,14 +165,17 @@ pub(super) fn boolean(ty: &CoreType, at: P<Node>) -> Result<(), CompileError> {
     }
 }
 
-/// The operand of `!` is a boolean and the operand of `E.isSome` an option.
+/// The operand of `!` is a boolean, `E.isSome` an option, and `E.trim` text.
 pub(super) fn unary_operand(fun: UnOp, ty: &CoreType, at: P<Node>) -> Result<(), CompileError> {
     match fun {
         UnOp::Not => boolean(ty, at),
         UnOp::IsSome if !matches!(ty, CoreType::Option { .. } | CoreType::JsonExt) => Err(
             CompileError::new("NORN-V2-TYPE", "E.isSome tests a T.option value", at),
         ),
-        UnOp::IsSome | UnOp::Neg | UnOp::Abs | UnOp::Len => Ok(()),
+        UnOp::Trim if !matches!(ty, CoreType::Text { .. } | CoreType::JsonExt) => Err(
+            CompileError::new("NORN-V2-TYPE", "E.trim takes a text value", at),
+        ),
+        UnOp::IsSome | UnOp::Neg | UnOp::Abs | UnOp::Len | UnOp::Trim => Ok(()),
     }
 }
 
@@ -228,12 +231,21 @@ fn retype_in(lets: &mut [Let], id: ValueId, hint: &CoreType) -> Option<CoreType>
         | Op::Un { .. }
         | Op::Bin { .. }
         | Op::Div { .. }
+        | Op::ScaledBinary { .. }
         | Op::DateAddMonths { .. }
+        | Op::IntervalsOverlap { .. }
+        | Op::StartsWith { .. }
+        | Op::Take { .. }
+        | Op::DaysBetween { .. }
+        | Op::AddDays { .. }
+        | Op::AddSeconds { .. }
+        | Op::ResolveLocalTimestamp { .. }
         | Op::Match { .. }
         | Op::Fold { .. }
         | Op::Unwrap { .. }
         | Op::Record { .. }
         | Op::List { .. }
+        | Op::ListConcat { .. }
         | Op::Field { .. }
         | Op::Declassify { .. }
         | Op::Endorse { .. }

@@ -4,18 +4,21 @@
 //! Split out of [`super::expr_render`] to keep every module under 800 LOC.
 //! No ZEN lexer or parser remains in this module.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::v2::core::{BinOp, Block, Let, Literal, Op, UnOp};
-use norn_ir::v2::idx::ValueId;
-use norn_ir::v2::ty::{CoreType, IntRange};
+use norn_ir::v2::core::{BinOp, Block, CoreProgram, Let, Literal, Op, ReadPath, ScaledOp, UnOp};
+use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
+use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange};
+use norn_ir::{DecimalLiteral, PropertyId, Rounding};
 use serde_json::Value;
 
 use self::calls::{
     arith_result_type, join_blocks, join_core_types, retype_in, sum_accumulator_shape,
 };
 use super::expr::{BinaryOp, BinderId, ClosureFn, CompareOp, Expr, ExprError, LogicalOp, Scope};
-use super::expr_render::{CoreLowerer, Lowered, branch_scope};
+use super::expr_render::{
+    CoreLowerer, Lowered, branch_scope, default_text_max_bytes, widest_decimal,
+};
 
 pub(super) fn expect_bool(ty: &CoreType) -> Result<(), ExprError> {
     if *ty == CoreType::Bool {
@@ -149,10 +152,34 @@ impl CoreLowerer {
     ) -> Result<Lowered, ExprError> {
         match op {
             BinaryOp::In => self.lower_in(left, right, scope, depth),
-            BinaryOp::Div => Err(ExprError::new(
-                "NORN-FLOW-EXPRESSION",
-                "division in typed CoreProgram requires explicit scale and rounding (Norn.round)",
-            )),
+            BinaryOp::Div => {
+                let Some(profile) = self.scaled else {
+                    return Err(ExprError::new(
+                        "NORN-FLOW-EXPRESSION",
+                        "division in typed CoreProgram requires explicit scale and rounding (Norn.round)",
+                    ));
+                };
+                let (lhs_id, lhs_ty) = self.lower(left, scope, depth)?;
+                let (rhs_id, rhs_ty) = self.lower(right, scope, depth)?;
+                let (lhs, rhs) = self.align_operands((lhs_id, lhs_ty), (rhs_id, rhs_ty))?;
+                if !is_numeric_core_ty(&lhs.1) || !is_numeric_core_ty(&rhs.1) {
+                    return Err(ExprError::new(
+                        "NORN-FLOW-TYPE",
+                        "scaled division requires numeric operands",
+                    ));
+                }
+                let out_ty = CoreType::Decimal(Box::new(widest_decimal(profile.scale)));
+                self.bind(
+                    out_ty,
+                    Op::ScaledBinary {
+                        fun: ScaledOp::Divide,
+                        lhs: lhs.0,
+                        rhs: rhs.0,
+                        scale: profile.scale,
+                        rounding: profile.rounding,
+                    },
+                )
+            }
             BinaryOp::Rem => Err(ExprError::new(
                 "NORN-FLOW-EXPRESSION",
                 "remainder (%) is not supported in typed CoreProgram",
@@ -161,24 +188,51 @@ impl CoreLowerer {
                 let (lhs_id, lhs_ty) = self.lower(left, scope, depth)?;
                 let (rhs_id, rhs_ty) = self.lower(right, scope, depth)?;
                 let (lhs, rhs) = self.align_operands((lhs_id, lhs_ty), (rhs_id, rhs_ty))?;
-                let fun = match op {
-                    BinaryOp::Add => {
-                        if let (CoreType::Text { max_bytes: a }, CoreType::Text { max_bytes: b }) =
-                            (&lhs.1, &rhs.1)
-                        {
-                            return self.bind(
-                                CoreType::Text {
-                                    max_bytes: a.saturating_add(*b),
-                                },
-                                Op::Bin {
-                                    fun: BinOp::Add,
-                                    lhs: lhs.0,
-                                    rhs: rhs.0,
-                                },
-                            );
+                if op == BinaryOp::Add
+                    && let (CoreType::Text { max_bytes: a }, CoreType::Text { max_bytes: b }) =
+                        (&lhs.1, &rhs.1)
+                {
+                    return self.bind(
+                        CoreType::Text {
+                            max_bytes: a.saturating_add(*b),
+                        },
+                        Op::Bin {
+                            fun: BinOp::Add,
+                            lhs: lhs.0,
+                            rhs: rhs.0,
+                        },
+                    );
+                }
+                if let Some(profile) = self.scaled
+                    && !matches!((&lhs.1, &rhs.1), (CoreType::Int(_), CoreType::Int(_)))
+                    && is_numeric_core_ty(&lhs.1)
+                    && is_numeric_core_ty(&rhs.1)
+                {
+                    let fun = match op {
+                        BinaryOp::Add => ScaledOp::Add,
+                        BinaryOp::Sub => ScaledOp::Subtract,
+                        BinaryOp::Mul => ScaledOp::Multiply,
+                        BinaryOp::Div | BinaryOp::Rem | BinaryOp::In => {
+                            return Err(ExprError::new(
+                                "NORN-FLOW-EXPRESSION",
+                                "unsupported scaled binary operator",
+                            ));
                         }
-                        BinOp::Add
-                    }
+                    };
+                    let out_ty = CoreType::Decimal(Box::new(widest_decimal(profile.scale)));
+                    return self.bind(
+                        out_ty,
+                        Op::ScaledBinary {
+                            fun,
+                            lhs: lhs.0,
+                            rhs: rhs.0,
+                            scale: profile.scale,
+                            rounding: profile.rounding,
+                        },
+                    );
+                }
+                let fun = match op {
+                    BinaryOp::Add => BinOp::Add,
                     BinaryOp::Sub => BinOp::Sub,
                     BinaryOp::Mul => BinOp::Mul,
                     BinaryOp::Div | BinaryOp::Rem | BinaryOp::In => {
@@ -664,7 +718,154 @@ impl CoreLowerer {
     }
 }
 
+fn is_numeric_core_ty(ty: &CoreType) -> bool {
+    matches!(
+        ty,
+        CoreType::Int(_) | CoreType::Decimal(_) | CoreType::Quantity(_)
+    )
+}
+
+/// Builds a parameter-free constant text [`CoreProgram`].
+#[must_use]
+pub(crate) fn core_const_text(text: &str) -> CoreProgram {
+    let max_bytes = u32::try_from(text.len()).unwrap_or_else(|_| default_text_max_bytes());
+    CoreProgram {
+        params: IdxVec::new(),
+        tables: IdxVec::new(),
+        body: Block {
+            lets: vec![Let {
+                id: ValueId::new(0),
+                ty: CoreType::Text { max_bytes },
+                op: Op::Const {
+                    value: Literal::Text(text.to_owned()),
+                },
+            }],
+            result: ValueId::new(0),
+        },
+    }
+}
+
+/// Builds a parameter-free constant enum [`CoreProgram`].
+#[must_use]
+pub(crate) fn core_const_enum(value: &str, allowed: &[&str]) -> CoreProgram {
+    let values: BTreeSet<String> = allowed.iter().map(|s| (*s).to_owned()).collect();
+    CoreProgram {
+        params: IdxVec::new(),
+        tables: IdxVec::new(),
+        body: Block {
+            lets: vec![Let {
+                id: ValueId::new(0),
+                ty: CoreType::Enum { values },
+                op: Op::Const {
+                    value: Literal::Enum(value.to_owned()),
+                },
+            }],
+            result: ValueId::new(0),
+        },
+    }
+}
+
+/// Builds a parameter-free constant integer [`CoreProgram`].
+#[must_use]
+pub(crate) fn core_const_int(value: i64) -> CoreProgram {
+    CoreProgram {
+        params: IdxVec::new(),
+        tables: IdxVec::new(),
+        body: Block {
+            lets: vec![Let {
+                id: ValueId::new(0),
+                ty: CoreType::Int(IntRange {
+                    lo: value,
+                    hi: value,
+                }),
+                op: Op::Const {
+                    value: Literal::Int(value),
+                },
+            }],
+            result: ValueId::new(0),
+        },
+    }
+}
+
+/// Builds a parameter-free empty list [`CoreProgram`] with element type `elem`.
+#[must_use]
+pub(crate) fn core_empty_list(elem: CoreType) -> CoreProgram {
+    CoreProgram {
+        params: IdxVec::new(),
+        tables: IdxVec::new(),
+        body: Block {
+            lets: vec![Let {
+                id: ValueId::new(0),
+                ty: CoreType::List {
+                    elem: Box::new(elem),
+                    max_len: 0,
+                },
+                op: Op::List { items: Vec::new() },
+            }],
+            result: ValueId::new(0),
+        },
+    }
+}
+
+/// Lowers an exact decimal input field `input.<field>` at `scale` to an exact
+/// scale-0 unscaled decimal [`CoreProgram`], trapping with `RoundingRequired`
+/// if fractional digits exceed `scale`.
+#[must_use]
+pub(crate) fn decimal_to_unscaled_core(field: &str, scale: usize) -> CoreProgram {
+    let scale_u8 = u8::try_from(scale).unwrap_or(18).min(18);
+    let mut in_dec = widest_decimal(scale_u8);
+    in_dec.rounding = Some(Rounding::Refuse);
+    let read_let = Let {
+        id: ValueId::new(0),
+        ty: CoreType::Decimal(Box::new(in_dec)),
+        op: Op::Read {
+            path: ReadPath {
+                alias: "input".to_owned(),
+                hops: Vec::new(),
+                property: PropertyId(field.to_owned()),
+            },
+        },
+    };
+    let unit_step = if scale_u8 == 0 {
+        DecimalLiteral("1".to_owned())
+    } else {
+        DecimalLiteral(format!(
+            "0.{}1",
+            "0".repeat(usize::from(scale_u8.saturating_sub(1)))
+        ))
+    };
+    let den_let = Let {
+        id: ValueId::new(1),
+        ty: CoreType::Decimal(Box::new(DecimalTy {
+            scale: scale_u8,
+            lo: unit_step.clone(),
+            hi: unit_step.clone(),
+            rounding: None,
+        })),
+        op: Op::Const {
+            value: Literal::Decimal(unit_step),
+        },
+    };
+    let mut out_dec = widest_decimal(0);
+    out_dec.rounding = Some(Rounding::Refuse);
+    let div_let = Let {
+        id: ValueId::new(2),
+        ty: CoreType::Decimal(Box::new(out_dec)),
+        op: Op::Div {
+            num: ValueId::new(0),
+            den: ValueId::new(1),
+            rounding: Rounding::Refuse,
+            scale: 0,
+        },
+    };
+    CoreProgram {
+        params: IdxVec::new(),
+        tables: IdxVec::new(),
+        body: Block {
+            lets: vec![read_let, den_let, div_let],
+            result: ValueId::new(2),
+        },
+    }
+}
+
 mod calls;
-pub(crate) use self::calls::{
-    core_const_enum, core_const_int, core_const_text, core_empty_list, decimal_to_unscaled_core,
-};

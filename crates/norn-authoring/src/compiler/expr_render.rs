@@ -281,6 +281,16 @@ pub(crate) fn core_program_to_json(
     })
 }
 
+/// Explicit scaled decimal arithmetic profile for ordered-fold steps and
+/// scaled decision helpers (`Op::ScaledBinary`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ScaledProfile {
+    /// Fixed decimal fraction digits (`0..=18`).
+    pub(crate) scale: u8,
+    /// Rounding mode applied on quantization.
+    pub(crate) rounding: Rounding,
+}
+
 /// Typed `CoreProgram` lowerer over a closed authoring [`Scope`].
 pub(super) struct CoreLowerer {
     pub(super) lets: Vec<Let>,
@@ -288,16 +298,22 @@ pub(super) struct CoreLowerer {
     pub(super) params: Vec<Param>,
     pub(super) binders: Vec<(BinderId, ValueId, CoreType)>,
     pub(super) unary_param: Option<(String, ParamId, CoreType)>,
+    pub(super) scaled: Option<ScaledProfile>,
 }
 
 impl CoreLowerer {
     pub(super) fn new() -> Self {
+        Self::new_with_scaled(None)
+    }
+
+    pub(super) fn new_with_scaled(scaled: Option<ScaledProfile>) -> Self {
         Self {
             lets: Vec::new(),
             next: 0,
             params: Vec::new(),
             binders: Vec::new(),
             unary_param: None,
+            scaled,
         }
     }
 
@@ -636,7 +652,20 @@ impl CoreLowerer {
 ///
 /// Returns [`ExprError`] if the expression cannot be lowered to typed Core.
 pub(crate) fn lower_expr_to_core(expr: &Expr, scope: &Scope) -> Result<CoreProgram, ExprError> {
-    let mut lowerer = CoreLowerer::new();
+    lower_expr_to_core_scaled(expr, scope, None)
+}
+
+/// Lowers a type-checked [`Expr`] in `scope` under an optional [`ScaledProfile`].
+///
+/// # Errors
+///
+/// Returns [`ExprError`] if the expression cannot be lowered to typed Core.
+pub(crate) fn lower_expr_to_core_scaled(
+    expr: &Expr,
+    scope: &Scope,
+    scaled: Option<ScaledProfile>,
+) -> Result<CoreProgram, ExprError> {
+    let mut lowerer = CoreLowerer::new_with_scaled(scaled);
     let (result, _) = lowerer.lower(expr, scope, 0)?;
     Ok(lowerer.finish(result))
 }
@@ -651,7 +680,21 @@ pub(crate) fn lower_expr_to_core_json(
     scope: &Scope,
     at: P<Node>,
 ) -> Result<Value, CompileError> {
-    let program = lower_expr_to_core(expr, scope)
+    lower_expr_to_core_scaled_json(expr, scope, None, at)
+}
+
+/// Lowers a type-checked [`Expr`] under an optional [`ScaledProfile`] to canonical JSON.
+///
+/// # Errors
+///
+/// Returns [`CompileError`] if lowering or serialization fails.
+pub(crate) fn lower_expr_to_core_scaled_json(
+    expr: &Expr,
+    scope: &Scope,
+    scaled: Option<ScaledProfile>,
+    at: P<Node>,
+) -> Result<Value, CompileError> {
+    let program = lower_expr_to_core_scaled(expr, scope, scaled)
         .map_err(|err| CompileError::new(err.code, err.message, at))?;
     core_program_to_json(&program, at)
 }
@@ -666,7 +709,21 @@ pub(crate) fn lower_expr_to_core_bool_json(
     scope: &Scope,
     at: P<Node>,
 ) -> Result<Value, CompileError> {
-    let mut lowerer = CoreLowerer::new();
+    lower_expr_to_core_bool_scaled_json(expr, scope, None, at)
+}
+
+/// Lowers a boolean [`Expr`] under an optional [`ScaledProfile`] to canonical JSON.
+///
+/// # Errors
+///
+/// Returns [`CompileError`] if the expression is not boolean or lowering fails.
+pub(crate) fn lower_expr_to_core_bool_scaled_json(
+    expr: &Expr,
+    scope: &Scope,
+    scaled: Option<ScaledProfile>,
+    at: P<Node>,
+) -> Result<Value, CompileError> {
+    let mut lowerer = CoreLowerer::new_with_scaled(scaled);
     let (result, ty) = lowerer
         .lower(expr, scope, 0)
         .map_err(|err| CompileError::new(err.code, err.message, at))?;
@@ -692,6 +749,21 @@ pub(crate) fn lower_core_if_chain_json(
     scope: &Scope,
     at: P<Node>,
 ) -> Result<Value, CompileError> {
+    lower_core_if_chain_scaled_json(rows, scope, None, at)
+}
+
+/// Lowers an ordered chain of `(Option<condition>, value)` rows under an optional
+/// [`ScaledProfile`].
+///
+/// # Errors
+///
+/// Returns [`CompileError`] if any row fails lowering or branch types disagree.
+pub(crate) fn lower_core_if_chain_scaled_json(
+    rows: &[(Option<Expr>, Expr)],
+    scope: &Scope,
+    scaled: Option<ScaledProfile>,
+    at: P<Node>,
+) -> Result<Value, CompileError> {
     let Some((_, last_val)) = rows.last() else {
         return Err(CompileError::new(
             "NORN-FLOW-EXPRESSION",
@@ -706,7 +778,7 @@ pub(crate) fn lower_core_if_chain_json(
             None => val.clone(),
         };
     }
-    lower_expr_to_core_json(&combined, scope, at)
+    lower_expr_to_core_scaled_json(&combined, scope, scaled, at)
 }
 
 /// Lowers a unary JDM input cell expression where `"$"` is `Op::Param(0)`.
