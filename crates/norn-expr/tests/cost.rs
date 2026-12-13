@@ -353,20 +353,20 @@ fn fifteen_and_thirty_three_conjunct_exact_preconditions_need_tight_root_bounds(
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn conjunction_invariance_holds_under_bounded_root_bounds() {
-    use norn_testkit::proptest::{prelude::*, test_runner::Config};
+    use norn_testkit::hegel::{Hegel, Settings, generators as gs};
     let (lim, bud, env) = (limits(), EvaluationBudget::decide(&limits()), exact_env(10));
     let (bounds, parts) = (action_expression_root_bounds(&env, &lim), exact_parts(15));
     let conj = Expression::compile(&parts.join(" and ")).expect("c");
     let cprep = conj.prepare_admitted_with_bounds(&env, &Type::Bool, &lim, &bounds);
     let singles: Vec<_> = parts.iter().map(|s| { let e = Expression::compile(s).expect("s"); let p = e.prepare_admitted_with_bounds(&env, &Type::Bool, &lim, &bounds); (e, p) }).collect();
-    let strat = (prop::sample::select(vec!["v0", "x1", "x2", "other"]), prop::collection::vec(any::<bool>(), 9..=9), prop::sample::select(vec!["v0", "other"]), -50_000_i64..=50_000_i64);
-    norn_testkit::proptest::test_runner::TestRunner::new(Config::with_cases(64)).run(&strat, |(f0, rest, code, d)| {
+    Hegel::new(|tc| {
+        let (f0, rest) = (tc.draw(gs::sampled_from(vec!["v0", "x1", "x2", "other"])), tc.draw(gs::vecs(gs::booleans()).min_size(9).max_size(9)));
+        let (code, d) = (tc.draw(gs::sampled_from(vec!["v0", "other"])), tc.draw(gs::integers::<i64>().min_value(-50_000).max_value(50_000)));
         let m = d.unsigned_abs();
         let ctx = exact_ctx(10, f0, &rest, code, &format!("{}{}.{:04}", if d < 0 { "-" } else { "" }, m / 10_000, m % 10_000));
         let ev = |e: &Expression, p: &norn_expr::PreparedAdmission| e.evaluate_prepared_with_bounds(p, &ctx, bud, &env, &Type::Bool, (&lim, &bounds)).result.expect("ev");
         let all = singles.iter().all(|(e, p)| ev(e, p).value() == &Value::Bool(true));
         let out = ev(&conj, &cprep);
-        prop_assert_eq!(out.value(), &Value::Bool(all));
-        Ok(())
-    }).expect("conjunction invariance");
+        assert_eq!(out.value(), &Value::Bool(all));
+    }).settings(Settings::new().test_cases(64).derandomize(true).database(None)).run();
 }
