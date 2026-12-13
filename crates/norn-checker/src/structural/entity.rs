@@ -366,7 +366,7 @@ fn behavior(
     lifecycles: &[Lifecycle],
 ) {
     for invariant in invariants {
-        let mut data = shape(json!(invariant), &["id", "description", "message"]);
+        let mut data = json!({"classification": &invariant.classification});
         let norm = CanonicalNormalizer::program(&invariant.rule.program);
         if let Some(fields) = data.as_object_mut() {
             fields.insert(

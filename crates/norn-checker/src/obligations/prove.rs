@@ -775,8 +775,24 @@ mod cert_tests {
     #[test]
     fn derivation_bounds_prove_or_refute_by_replay_else_stay_unknown_and_elision_matches_checked_runs() {
         use crate::derivation_bounds::{BoundVerdict as V, check_bound, replay}; use norn_ir::v2::core::DerivationBound::{Bounded, NonNegative};
-        let int = |lo: i64, hi: i64| json!({ "kind": "int", "lo": lo, "hi": hi }); let x = |ty: &Json| json!({ "id": 0, "ty": ty, "op": { "kind": "param", "param": 0 } });
-        let (small, wide, k) = (int(-50, 50), int(-1_000_000_000, 1_000_000_000), |id: u32, v: i64| json!({ "id": id, "ty": int(v, v), "op": { "kind": "const", "value": { "kind": "int", "value": v } } }));
+        let wire_int = |value: i64| {
+            if value.unsigned_abs() > 9_007_199_254_740_991 {
+                json!(value.to_string())
+            } else {
+                json!(value)
+            }
+        };
+        let int = |lo: i64, hi: i64| {
+            json!({ "kind": "int", "lo": wire_int(lo), "hi": wire_int(hi) })
+        };
+        let x = |ty: &Json| json!({ "id": 0, "ty": ty, "op": { "kind": "param", "param": 0 } });
+        let (small, wide, k) = (
+            int(-50, 50),
+            int(-1_000_000_000, 1_000_000_000),
+            |id: u32, v: i64| {
+                json!({ "id": id, "ty": int(v, v), "op": { "kind": "const", "value": { "kind": "int", "value": wire_int(v) } } })
+            },
+        );
         let bin = |id: u32, ty: Json, fun: &str, lhs: u32, rhs: u32| json!({ "id": id, "ty": ty, "op": { "kind": "bin", "fun": fun, "lhs": lhs, "rhs": rhs } });
         let cases = [(&small, json!([x(&small), k(1, 0), bin(2, int(0, 50), "max", 0, 1)]), 2, NonNegative, "Interval 0..=50"),
             (&small, json!([x(&small), k(1, 1), bin(2, int(-51, 49), "sub", 0, 1), bin(3, int(-200, 200), "sub", 0, 2)]), 3, Bounded { lo: 1, hi: 1 }, "Octagon 1..=1"),
