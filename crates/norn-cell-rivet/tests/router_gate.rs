@@ -6,7 +6,7 @@ use http::StatusCode;
 use norn_api::route_table::{self as rt, ScenarioExchange as Ex};
 use norn_api::web_fetch::{WebFetchPolicy as P, WebFetchReach};
 use norn_cell_do::federation::DELIVER_PATH;
-use norn_cell_rivet::{actor, config, gate, router, session, telemetry, web_fetch::WebFetcher};
+use norn_cell_rivet::{actor, config, gate, router, session, telemetry, web_fetch};
 use rivetkit::client::{Client, ClientConfig};
 use serde_json::{Value, json};
 use session::crdt::{CrdtDriver as _, LoroWireDriver};
@@ -105,48 +105,48 @@ async fn standard_http_and_websocket_gate_verify_before_contacting_the_engine() 
         ("other org", Some(ujwt("org_b", 10, 3))),
         ("expired", Some(ujwt("org_a", 3600, 3))),
     ] {
-        let a = auth.as_deref();
-        for p in [SCOPED, deliv.as_str()] {
-            let got = refusal(req(&h, p, a, Some(&big), None).await).await;
+        let hdr = auth.as_deref();
+        for path in [SCOPED, deliv.as_str()] {
+            let got = refusal(req(&h, path, hdr, Some(&big), None).await).await;
             assert_eq!(got, (403, "authz.denied".into()), "{case}");
         }
         if case != "not bearer" {
-            let exp = a.map_or((401, "authn.required"), |_| (403, "authz.denied"));
-            let (s1, c1) = refusal(req(&h, sub, a, None, Some("norn.live.v1")).await).await;
-            let (s2, c2) = refusal(req(&h, sess, a, None, Some("norn.session.v1")).await).await;
+            let exp = hdr.map_or((401, "authn.required"), |_| (403, "authz.denied"));
+            let (s1, c1) = refusal(req(&h, sub, hdr, None, Some("norn.live.v1")).await).await;
+            let (s2, c2) = refusal(req(&h, sess, hdr, None, Some("norn.session.v1")).await).await;
             assert_eq!(((s1, c1.as_str()), (s2, c2.as_str())), (exp, exp));
         }
     }
     let tok = ujwt("org_a", 10, 3);
     let over = "x".repeat(actor::MAX_BODY.saturating_add(1));
-    let (t, post) = (Some(tok.as_str()), Some("{}"));
-    for (p, a, b) in [
+    let (bearer, post) = (Some(tok.as_str()), Some("{}"));
+    for (path, auth, body) in [
         (ME_DEV, None, None),
-        ("/v1/me", t, None),
-        (DELIVER_PATH, t, post),
+        ("/v1/me", bearer, None),
+        (DELIVER_PATH, bearer, post),
     ] {
-        assert_eq!(req(&h, p, a, b, None).await.status(), 403);
+        assert_eq!(req(&h, path, auth, body, None).await.status(), 403);
     }
-    let tl = refusal(req(&h, &deliv, t, Some(&over), None).await).await;
+    let tl = refusal(req(&h, &deliv, bearer, Some(&over), None).await).await;
     assert!(tl == (413, "request.too_large".into()) && n(&h.1.0) == 0);
-    let up = req(&h, sub, t, None, Some("norn.live.v1")).await;
+    let up = req(&h, sub, bearer, None, Some("norn.live.v1")).await;
     let hit = tokio::time::timeout(Duration::from_secs(5), h.1.1.notified()).await;
     let before = n(&h.1.0);
-    let res = req(&h, SCOPED, t, Some("{}"), None).await;
+    let res = req(&h, SCOPED, bearer, Some("{}"), None).await;
     assert!(up.status() == 101 && hit.is_ok() && res.status() == 503 && n(&h.1.0) > before);
-    let u = format!("http://localhost:{}/jwks", h.4);
+    let url = format!("http://localhost:{}/jwks", h.4);
     let local = P::with_reach(P::new(["localhost"]).unwrap(), WebFetchReach::LocalStub);
-    let wf = |cap| WebFetcher::new(local.clone().with_caps(cap, 1_000)).unwrap();
+    let wf = |cap| web_fetch::WebFetcher::new(local.clone().with_caps(cap, 1_000)).unwrap();
     let sha = |text: &str| norn_api::uploads::sha256_hex(text.as_bytes());
     for (cap, want) in [(8, "\"too_large\""), (65_536, "\"untrusted\"")] {
-        let r = norn_cell_rivet::web_fetch::answer(&json!(4), Some(&u), Some(&wf(cap)), 9).await;
-        let (out, text) = (&r["result"]["structuredContent"], r.to_string());
+        let reply = web_fetch::answer(&json!(4), Some(&url), Some(&wf(cap)), 9).await;
+        let (out, text) = (&reply["result"]["structuredContent"], reply.to_string());
         let ok = out["text"].as_str().map(sha).as_deref() == out["sha256"].as_str();
         assert!(ok && text.contains(want), "{text}");
     }
     let srv = host(config::HostProfile::Standard, false, "dev").await;
     srv.3.1.store(false, Ordering::SeqCst);
-    let send = || req(&srv, SCOPED, t, Some("{}"), None);
+    let send = || req(&srv, SCOPED, bearer, Some("{}"), None);
     let (r1, r2, r3, r4, r5) = tokio::join!(send(), send(), send(), send(), send());
     assert!([r1, r2, r3, r4, r5].iter().all(|r| r.status() == 503));
     assert_eq!((n(&srv.3.0), n(&srv.1.0)), (1, 0));
@@ -157,29 +157,29 @@ async fn standard_http_and_websocket_gate_verify_before_contacting_the_engine() 
     tokio::time::resume();
     assert!(send().await.status().as_u16() == 503 && n(&srv.3.0) == 2 && n(&srv.1.0) > 0);
     let cz_h = host(config::HostProfile::CellZero, false, "prod").await;
-    let (c, svc, rr) = (config::CELL_ZERO_ORG, "service", "cloud.reconciler");
-    let cz = format!("/v1/me?orgId={c}&environmentId=prod");
-    let rec = Some((c, svc, rr, "api_key"));
+    let (org, svc, rr) = (config::CELL_ZERO_ORG, "service", "cloud.reconciler");
+    let cz = format!("/v1/me?orgId={org}&environmentId=prod");
+    let rec = Some((org, svc, rr, "api_key"));
     for (path, claims) in [
         (cz.as_str(), None),
-        (cz.as_str(), Some((c, "user", "owner", "password"))),
-        (cz.as_str(), Some((c, svc, "cloud.admin", "api_key"))),
+        (cz.as_str(), Some((org, "user", "owner", "password"))),
+        (cz.as_str(), Some((org, svc, "cloud.admin", "api_key"))),
         (cz.as_str(), Some(("org_a", svc, rr, "api_key"))),
         ("/v1/me?orgId=org_a&environmentId=prod", rec),
         ("/v1/me", rec),
     ] {
-        let auth = claims.map(|(o, k, r, a)| jwt(o, k, r, a, 10, 3));
+        let auth = claims.map(|(org_id, kind, role, amr)| jwt(org_id, kind, role, amr, 10, 3));
         let got = refusal(req(&cz_h, path, auth.as_deref(), None, None).await).await;
         assert_eq!(got, (403, "authz.denied".into()));
     }
     assert_eq!(n(&cz_h.1.0), 0);
-    for (k, r, a) in [(svc, rr, "api_key"), ("user", "cloud.viewer", "password")] {
-        let (before, auth) = (n(&cz_h.1.0), jwt(c, k, r, a, 10, 3));
+    for (kind, role, amr) in [(svc, rr, "api_key"), ("user", "cloud.viewer", "password")] {
+        let (before, auth) = (n(&cz_h.1.0), jwt(org, kind, role, amr, 10, 3));
         let st = req(&cz_h, &cz, Some(&auth), None, None).await.status();
         assert!(st == 503 && n(&cz_h.1.0) > before);
     }
     let bad = host(config::HostProfile::Standard, true, "dev").await;
-    let got = refusal(req(&bad, ME_DEV, t, None, None).await).await;
+    let got = refusal(req(&bad, ME_DEV, bearer, None, None).await).await;
     let mb = |path| rt::max_body_bytes("POST", path);
     let sx = |path| rt::scenario_exchange("POST", path);
     assert!(got == (503, "host.unavailable".into()) && (n(&bad.1.0), n(&bad.3.0)) == (0, 0));
