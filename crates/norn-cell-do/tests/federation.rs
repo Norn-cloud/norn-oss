@@ -82,7 +82,7 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
     let cause = |err: Option<Box<dyn std::error::Error>>| err?.downcast::<Fe>().ok().map(|fe| *fe);
     let dev = |file: &str, seed, gen_a| mount(file, seed, gen_a, "dev", Src::Current);
     let open = |file: &str, seed| dev(file, seed, 0);
-    let mk = |file, seed, env| mount(file, seed, 0, env, Src::Current);
+    let mk = |file: &str, seed, env: &str| mount(file, seed, 0, env, Src::Current);
     let c1 = actor(&mut mk("nfc", 1, "caf\u{e9}")?.1)?.dispatch_cursor_identity()?;
     let c2 = actor(&mut mk("nfd", 1, "cafe\u{301}")?.1)?.dispatch_cursor_identity()?;
     assert!(c1 != c2 && mk("large", 1, &"\\ ".repeat(6000)).is_err());
