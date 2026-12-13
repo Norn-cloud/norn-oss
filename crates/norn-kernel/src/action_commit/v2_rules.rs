@@ -178,7 +178,7 @@ fn reject_extension_invariants<'de, D: serde::Deserializer<'de>>(_: D) -> Result
 #[derive(Deserialize)]
 struct ObjectExt {
     /// Reject the superseded unclassified extension form; invariants now live
-    /// on EntityIR object/interface declarations as classified wrappers.
+    /// on `EntityIR` object/interface declarations as classified wrappers.
     #[serde(
         default,
         rename = "invariants",

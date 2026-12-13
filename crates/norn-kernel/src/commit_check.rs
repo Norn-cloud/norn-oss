@@ -725,7 +725,7 @@ fn evaluate_invariants_for_class(
                     outcome: DataQualityOutcome::EvaluationFailed { reason },
                     classification: effective.invariant.classification,
                     finding_outcome: None,
-                })
+                });
             }
             core_invariant::CoreInvariantOutcome::BudgetExceeded => {
                 return Err(InvariantEvaluationError::BudgetExceeded);
