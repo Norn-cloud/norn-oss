@@ -581,10 +581,10 @@
               "type": "string"
             },
             "assignments": {
-              "description": "Total executable map from target property id to ZEN over the source.",
+              "description": "Total executable map from target property id to Core over the source snapshot.",
               "type": "object",
               "additionalProperties": {
-                "$ref": "#/$defs/ZenExpression"
+                "$ref": "#/$defs/CoreProgram"
               }
             },
             "observation": {
@@ -599,305 +599,6 @@
             "assignments",
             "observation"
           ]
-        }
-      ]
-    },
-    "TranslationObservation": {
-      "description": "One named observation, read on each side of a translation and compared exactly.",
-      "type": "object",
-      "properties": {
-        "id": {
-          "description": "Stable observation identity.",
-          "type": "string"
-        },
-        "source": {
-          "description": "ZEN over the source record.",
-          "$ref": "#/$defs/ZenExpression"
-        },
-        "target": {
-          "description": "ZEN over the translated target record.",
-          "$ref": "#/$defs/ZenExpression"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "id",
-        "source",
-        "target"
-      ]
-    },
-    "LawException": {
-      "description": "One declared exception. When its condition holds and no exception that\noverrides it applies, the node it overrides does not apply. It has no other\nconsequence: lifting is its only effect.",
-      "type": "object",
-      "properties": {
-        "id": {
-          "description": "Stable identity, unique within the tree and distinct from the law id.",
-          "type": "string"
-        },
-        "overrides": {
-          "description": "The law's own id, or the id of another exception in the same tree.",
-          "type": "string"
-        },
-        "condition": {
-          "description": "Boolean ZEN predicate over the law subject's `self` environment.",
-          "$ref": "#/$defs/ZenExpression"
-        },
-        "rationale": {
-          "description": "Reviewed explanation.",
-          "type": "string"
-        },
-        "source": {
-          "description": "Source location of the declaration.",
-          "$ref": "#/$defs/RuleSourceSpan"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "id",
-        "overrides",
-        "condition",
-        "rationale",
-        "source"
-      ]
-    },
-    "RuleSourceSpan": {
-      "description": "Source JSON pointer plus an optional half-open UTF-8 byte range.",
-      "type": "object",
-      "properties": {
-        "artifactId": {
-          "type": "string"
-        },
-        "pointer": {
-          "type": "string"
-        },
-        "bytes": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/RuleByteRange"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "artifactId",
-        "pointer"
-      ]
-    },
-    "RuleByteRange": {
-      "type": "object",
-      "properties": {
-        "start": {
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0
-        },
-        "end": {
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "start",
-        "end"
-      ]
-    },
-    "LawSettingBinding": {
-      "description": "One effective-dated `Norn.setting` binding exposed as `settings.<alias>`\ninside a governing law's predicates and exceptions.",
-      "type": "object",
-      "properties": {
-        "alias": {
-          "description": "Local identifier bound under `settings.<alias>`.",
-          "type": "string"
-        },
-        "settingKey": {
-          "description": "Stable setting key resolved via effective-dated parameter resolution.",
-          "type": "string"
-        },
-        "valueType": {
-          "description": "Expected typed value kind of the resolved setting.",
-          "$ref": "#/$defs/SettingValueType"
-        },
-        "effectiveAt": {
-          "description": "Effective instant selector on the governed subject.",
-          "$ref": "#/$defs/LawEffectiveAt"
-        },
-        "precedence": {
-          "description": "Explicit scope precedence order (highest precedence first).",
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "orgId": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "tenantId": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "workspaceId": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "environmentId": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "businessUnitId": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            },
-            "additionalProperties": false
-          }
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "alias",
-        "settingKey",
-        "valueType",
-        "effectiveAt",
-        "precedence"
-      ]
-    },
-    "SettingValueType": {
-      "description": "The setting value kind; numbers use exact decimal-string literals.",
-      "type": "string",
-      "enum": [
-        "text",
-        "number",
-        "boolean",
-        "json"
-      ]
-    },
-    "LawEffectiveAt": {
-      "description": "How a governing law selects the effective instant for a bound `Norn.setting`.",
-      "oneOf": [
-        {
-          "description": "Read a required stored `Date` or `Timestamp` property from `self`.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "property"
-            },
-            "property": {
-              "description": "Property name on `self`.",
-              "type": "string"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "property"
-          ]
-        }
-      ]
-    },
-    "DeonticModality": {
-      "description": "The normative grade is separate from the temporal wrapper in `law`.",
-      "type": "string",
-      "enum": [
-        "obligation",
-        "permission",
-        "prohibition"
-      ]
-    },
-    "RequirementTiming": {
-      "description": "Closed safety fragment plus one event-activated deadline form. No fairness,\nunbounded progress or wall-clock reads.",
-      "oneOf": [
-        {
-          "description": "Condition and response are evaluated at every applicable committed state.",
-          "type": "string",
-          "const": "every_committed_state"
-        },
-        {
-          "description": "Condition and response refer to the same proposed commit's state.\nThis is not an edge trigger or a promise to respond in a later commit.",
-          "type": "string",
-          "const": "same_commit"
-        },
-        {
-          "description": "LAW-WITHIN-1: a committed trigger transition opens an activation that a\nlater satisfying commit must discharge before `law.timing`'s deadline.",
-          "type": "object",
-          "properties": {
-            "within": {
-              "$ref": "#/$defs/WithinTiming"
-            }
-          },
-          "required": [
-            "within"
-          ],
-          "additionalProperties": false
-        }
-      ]
-    },
-    "WithinTiming": {
-      "description": "Activation policy for `within`; the duration stays in `law.timing`.",
-      "type": "object",
-      "properties": {
-        "trigger": {
-          "description": "Lifecycle transition identity on the subject that opens an activation.\nAdmission (norn-checker) checks it is nonblank; resolving it against the\nsubject's lifecycle is catalog admission (TARGET).",
-          "type": "string"
-        },
-        "retrigger": {
-          "description": "What a trigger does while an activation is already open.",
-          "$ref": "#/$defs/RetriggerPolicy"
-        },
-        "cancel": {
-          "description": "A total Boolean program over the committed input snapshot bound as `self`.\nWhen true it closes an open activation unpaid.",
-          "$ref": "#/$defs/CoreProgram"
-        },
-        "accountable": {
-          "description": "Principal or role answerable for discharge; grants no authority.",
-          "type": "string"
-        },
-        "calendar": {
-          "description": "Business calendar for the deadline. No calendar is admitted yet: refuses.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/CalendarPin"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "trigger",
-        "retrigger",
-        "accountable"
-      ]
-    },
-    "RetriggerPolicy": {
-      "oneOf": [
-        {
-          "description": "A trigger while open is recorded as ignored; the first deadline stands.",
-          "type": "string",
-          "const": "keep_first"
-        },
-        {
-          "description": "A trigger while open restarts the window from the triggering commit.",
-          "type": "string",
-          "const": "restart"
         }
       ]
     },
@@ -2205,6 +1906,305 @@
       "type": "integer",
       "format": "uint32",
       "minimum": 0
+    },
+    "TranslationObservation": {
+      "description": "One named observation, read on each side of a translation and compared exactly.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Stable observation identity.",
+          "type": "string"
+        },
+        "source": {
+          "description": "Total Core program over the source snapshot.",
+          "$ref": "#/$defs/CoreProgram"
+        },
+        "target": {
+          "description": "Total Core program over the target snapshot.",
+          "$ref": "#/$defs/CoreProgram"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "source",
+        "target"
+      ]
+    },
+    "LawException": {
+      "description": "One declared exception. When its condition holds and no exception that\noverrides it applies, the node it overrides does not apply. It has no other\nconsequence: lifting is its only effect.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Stable identity, unique within the tree and distinct from the law id.",
+          "type": "string"
+        },
+        "overrides": {
+          "description": "The law's own id, or the id of another exception in the same tree.",
+          "type": "string"
+        },
+        "condition": {
+          "description": "Boolean ZEN predicate over the law subject's `self` environment.",
+          "$ref": "#/$defs/ZenExpression"
+        },
+        "rationale": {
+          "description": "Reviewed explanation.",
+          "type": "string"
+        },
+        "source": {
+          "description": "Source location of the declaration.",
+          "$ref": "#/$defs/RuleSourceSpan"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "overrides",
+        "condition",
+        "rationale",
+        "source"
+      ]
+    },
+    "RuleSourceSpan": {
+      "description": "Source JSON pointer plus an optional half-open UTF-8 byte range.",
+      "type": "object",
+      "properties": {
+        "artifactId": {
+          "type": "string"
+        },
+        "pointer": {
+          "type": "string"
+        },
+        "bytes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuleByteRange"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "artifactId",
+        "pointer"
+      ]
+    },
+    "RuleByteRange": {
+      "type": "object",
+      "properties": {
+        "start": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "end": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "start",
+        "end"
+      ]
+    },
+    "LawSettingBinding": {
+      "description": "One effective-dated `Norn.setting` binding exposed as `settings.<alias>`\ninside a governing law's predicates and exceptions.",
+      "type": "object",
+      "properties": {
+        "alias": {
+          "description": "Local identifier bound under `settings.<alias>`.",
+          "type": "string"
+        },
+        "settingKey": {
+          "description": "Stable setting key resolved via effective-dated parameter resolution.",
+          "type": "string"
+        },
+        "valueType": {
+          "description": "Expected typed value kind of the resolved setting.",
+          "$ref": "#/$defs/SettingValueType"
+        },
+        "effectiveAt": {
+          "description": "Effective instant selector on the governed subject.",
+          "$ref": "#/$defs/LawEffectiveAt"
+        },
+        "precedence": {
+          "description": "Explicit scope precedence order (highest precedence first).",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "orgId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tenantId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "workspaceId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "environmentId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "businessUnitId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "alias",
+        "settingKey",
+        "valueType",
+        "effectiveAt",
+        "precedence"
+      ]
+    },
+    "SettingValueType": {
+      "description": "The setting value kind; numbers use exact decimal-string literals.",
+      "type": "string",
+      "enum": [
+        "text",
+        "number",
+        "boolean",
+        "json"
+      ]
+    },
+    "LawEffectiveAt": {
+      "description": "How a governing law selects the effective instant for a bound `Norn.setting`.",
+      "oneOf": [
+        {
+          "description": "Read a required stored `Date` or `Timestamp` property from `self`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "property"
+            },
+            "property": {
+              "description": "Property name on `self`.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "property"
+          ]
+        }
+      ]
+    },
+    "DeonticModality": {
+      "description": "The normative grade is separate from the temporal wrapper in `law`.",
+      "type": "string",
+      "enum": [
+        "obligation",
+        "permission",
+        "prohibition"
+      ]
+    },
+    "RequirementTiming": {
+      "description": "Closed safety fragment plus one event-activated deadline form. No fairness,\nunbounded progress or wall-clock reads.",
+      "oneOf": [
+        {
+          "description": "Condition and response are evaluated at every applicable committed state.",
+          "type": "string",
+          "const": "every_committed_state"
+        },
+        {
+          "description": "Condition and response refer to the same proposed commit's state.\nThis is not an edge trigger or a promise to respond in a later commit.",
+          "type": "string",
+          "const": "same_commit"
+        },
+        {
+          "description": "LAW-WITHIN-1: a committed trigger transition opens an activation that a\nlater satisfying commit must discharge before `law.timing`'s deadline.",
+          "type": "object",
+          "properties": {
+            "within": {
+              "$ref": "#/$defs/WithinTiming"
+            }
+          },
+          "required": [
+            "within"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "WithinTiming": {
+      "description": "Activation policy for `within`; the duration stays in `law.timing`.",
+      "type": "object",
+      "properties": {
+        "trigger": {
+          "description": "Lifecycle transition identity on the subject that opens an activation.\nAdmission (norn-checker) checks it is nonblank; resolving it against the\nsubject's lifecycle is catalog admission (TARGET).",
+          "type": "string"
+        },
+        "retrigger": {
+          "description": "What a trigger does while an activation is already open.",
+          "$ref": "#/$defs/RetriggerPolicy"
+        },
+        "cancel": {
+          "description": "A total Boolean program over the committed input snapshot bound as `self`.\nWhen true it closes an open activation unpaid.",
+          "$ref": "#/$defs/CoreProgram"
+        },
+        "accountable": {
+          "description": "Principal or role answerable for discharge; grants no authority.",
+          "type": "string"
+        },
+        "calendar": {
+          "description": "Business calendar for the deadline. No calendar is admitted yet: refuses.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CalendarPin"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "trigger",
+        "retrigger",
+        "accountable"
+      ]
+    },
+    "RetriggerPolicy": {
+      "oneOf": [
+        {
+          "description": "A trigger while open is recorded as ignored; the first deadline stands.",
+          "type": "string",
+          "const": "keep_first"
+        },
+        {
+          "description": "A trigger while open restarts the window from the triggering commit.",
+          "type": "string",
+          "const": "restart"
+        }
+      ]
     },
     "CalendarPin": {
       "description": "Exact pinned calendar identity.",

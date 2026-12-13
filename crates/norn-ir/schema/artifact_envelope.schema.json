@@ -18441,10 +18441,10 @@
               "type": "string"
             },
             "assignments": {
-              "description": "Total executable map from target property id to ZEN over the source.",
+              "description": "Total executable map from target property id to Core over the source snapshot.",
               "type": "object",
               "additionalProperties": {
-                "$ref": "#/$defs/ZenExpression"
+                "$ref": "#/$defs/CoreProgram"
               }
             },
             "observation": {
@@ -18471,12 +18471,12 @@
           "type": "string"
         },
         "source": {
-          "description": "ZEN over the source record.",
-          "$ref": "#/$defs/ZenExpression"
+          "description": "Total Core program over the source snapshot.",
+          "$ref": "#/$defs/CoreProgram"
         },
         "target": {
-          "description": "ZEN over the translated target record.",
-          "$ref": "#/$defs/ZenExpression"
+          "description": "Total Core program over the target snapshot.",
+          "$ref": "#/$defs/CoreProgram"
         }
       },
       "additionalProperties": false,
