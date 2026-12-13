@@ -378,20 +378,7 @@ impl<'a> Machine<'a> {
                 elem,
                 step,
             } => self.fold(binding, (*list, *init), (*acc, *elem), step),
-            Op::Unwrap { value } => match self.get(*value)? {
-                Value::Some(inner) => Ok((**inner).clone()),
-                Value::None => Err(lift(Fault::Trap(TrapKind::UnwrapNone))),
-                Value::Bool(_)
-                | Value::Int(_)
-                | Value::Dec(_)
-                | Value::Text(_)
-                | Value::Date(_)
-                | Value::Instant(_)
-                | Value::Duration(_)
-                | Value::List(_)
-                | Value::Record(_)
-                | Value::Json(_) => Err(Stop::Internal("unwrap")),
-            },
+            Op::Unwrap { value } => self.unwrap_value(at, *value),
             Op::Record { fields } => {
                 let mut out = BTreeMap::new();
                 for (name, id) in fields {
@@ -414,6 +401,23 @@ impl<'a> Machine<'a> {
             }
             Op::Declassify { value, .. } | Op::Endorse { value, .. } => self.get(*value).cloned(),
             Op::ReadSetting { key, as_of } => self.setting(binding, key, *as_of),
+        }
+    }
+
+    fn unwrap_value(&self, at: ValueId, value: ValueId) -> Result<Value, Stop> {
+        match self.get(value)? {
+            Value::Some(inner) => Ok((**inner).clone()),
+            Value::None => Err(fault(at, Fault::Trap(TrapKind::UnwrapNone))),
+            Value::Bool(_)
+            | Value::Int(_)
+            | Value::Dec(_)
+            | Value::Text(_)
+            | Value::Date(_)
+            | Value::Instant(_)
+            | Value::Duration(_)
+            | Value::List(_)
+            | Value::Record(_)
+            | Value::Json(_) => Err(Stop::Internal("unwrap")),
         }
     }
 
