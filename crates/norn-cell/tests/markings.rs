@@ -489,14 +489,16 @@ fn assert_operand_history(s: &mut HostStore) {
         tb.marking_events.push(ev.seq);
         s.commit(&tb).expect("trig");
         assert_eq!(labels(s, OUTPUT, &trig, Some(1), "value"), lbls);
-        let expected: &[&str] = if full || source.version == 2 {
+        let expected: &[&str] = if full || source.expected.0 == 2 {
             &[CONTACT, HEALTH]
-        } else if source.version == 0 || source.key == "missing" || fields == Some(&["missing"][..])
+        } else if source.expected.0 == 0
+            || source.key.key == "missing"
+            || fields == Some(&["missing"][..])
         {
             &[UNKNOWN]
-        } else if source.object_type.as_str() == PRIV_ID {
+        } else if source.key.object_type.as_str() == PRIV_ID {
             &[CONTACT]
-        } else if source.object_type.as_str() == PRIV_REF || fields == Some(&["amount"][..]) {
+        } else if source.key.object_type.as_str() == PRIV_REF || fields == Some(&["amount"][..]) {
             &[HEALTH]
         } else {
             &[]
