@@ -55,52 +55,55 @@ fn dump(
     host.owner().read().dump().expect("dump")
 }
 
-#[test]
-fn cell_local_read_envelope_captures_local_frontier_and_existing_authority_pins() {
-    let mut host = host();
-    let key = FactKey::new("demo.Item", "item");
-    let authority = binding();
-    assert!(host.read_envelope(&key, &authority).is_err());
-    let key = norn_testkit::cell_host::law_key(1);
-    let authority = CommitBinding {
-        resource_kind: key.object_type.0.clone(),
-        resource_id: key.key.clone(),
-        ..authority
-    };
-    let envelope = host
-        .read_envelope(&key, &authority)
-        .expect("local point read");
-    assert_eq!(envelope.token.context.frontier.world, "main");
-    assert_eq!(envelope.token.context.frontier.revision, 0);
-    assert_eq!(
-        envelope.token.context.authority_pin.authorization_epoch,
-        authority.authorization_epoch
-    );
-    assert_eq!(envelope.token.context.definition_pin.version, 0);
-    assert_eq!(envelope.token.completeness, Completeness::Complete);
-    assert_eq!(envelope.token.semantics, ReadSemantics::Exact);
-    envelope
-        .token
-        .validate(&envelope.token.context, ReadRequirement::Exact)
-        .expect("matching context");
-    let mut wrong_resource = authority;
-    wrong_resource.resource_id = "other".into();
-    assert!(host.read_envelope(&key, &wrong_resource).is_err());
-    let wire = serde_json::to_value(&envelope).expect("wire");
-    assert_eq!(wire["token"]["format"], "norn.cell.read/v1");
-    assert!(wire["token"]["context"]["frontier"].is_object());
-    host.commit(norn_kernel::CellCommit::empty())
-        .expect("commit");
-    let fresh = host
-        .read_envelope(&key, &binding_for(&key))
-        .expect("new snapshot");
-    assert_eq!(fresh.token.context.frontier.revision, 1);
-    assert!(
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn cell_local_read_envelope_captures_local_frontier_and_existing_authority_pins(id in proptest::num::u8::ANY) {
+        let mut host = host();
+        let key = FactKey::new("demo.Item", "item");
+        let authority = binding();
+        assert!(host.read_envelope(&key, &authority).is_err());
+        let key = norn_testkit::cell_host::law_key(id);
+        let authority = CommitBinding {
+            resource_kind: key.object_type.0.clone(),
+            resource_id: key.key.clone(),
+            ..authority
+        };
+        let envelope = host
+            .read_envelope(&key, &authority)
+            .expect("local point read");
+        assert_eq!(envelope.token.context.frontier.world, "main");
+        assert_eq!(envelope.token.context.frontier.revision, 0);
+        assert_eq!(
+            envelope.token.context.authority_pin.authorization_epoch,
+            authority.authorization_epoch
+        );
+        assert_eq!(envelope.token.context.definition_pin.version, 0);
+        assert_eq!(envelope.token.completeness, Completeness::Complete);
+        assert_eq!(envelope.token.semantics, ReadSemantics::Exact);
         envelope
             .token
-            .validate(&fresh.token.context, ReadRequirement::Exact)
-            .is_err()
-    );
+            .validate(&envelope.token.context, ReadRequirement::Exact)
+            .expect("matching context");
+        let mut wrong_resource = authority;
+        wrong_resource.resource_id = "other".into();
+        assert!(host.read_envelope(&key, &wrong_resource).is_err());
+        let wire = serde_json::to_value(&envelope).expect("wire");
+        assert_eq!(wire["token"]["format"], "norn.cell.read/v1");
+        assert!(wire["token"]["context"]["frontier"].is_object());
+        host.commit(norn_kernel::CellCommit::empty())
+            .expect("commit");
+        let fresh = host
+            .read_envelope(&key, &binding_for(&key))
+            .expect("new snapshot");
+        assert_eq!(fresh.token.context.frontier.revision, 1);
+        assert!(
+            envelope
+                .token
+                .validate(&fresh.token.context, ReadRequirement::Exact)
+                .is_err()
+        );
+    }
 }
 
 proptest! {
@@ -134,63 +137,86 @@ proptest! {
     }
 }
 
-#[test]
-fn cell_local_read_envelope_stale_and_partial_keep_their_frontier_but_never_satisfy_exact() {
-    let host = host();
-    let key = norn_testkit::cell_host::law_key(1);
-    let authority = binding_for(&key);
-    let mut token = host.read_envelope(&key, &authority).expect("read").token;
-    let context = token.context.clone();
-    token.semantics = ReadSemantics::Stale;
-    assert!(token.validate(&context, ReadRequirement::Exact).is_err());
-    token
-        .validate(&context, ReadRequirement::AllowStale)
-        .expect("explicit stale");
-    assert_eq!(token.context.frontier, context.frontier);
-    token.semantics = ReadSemantics::Exact;
-    token.completeness = Completeness::Partial;
-    assert!(token.validate(&context, ReadRequirement::Exact).is_err());
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn cell_local_read_envelope_stale_and_partial_keep_their_frontier_but_never_satisfy_exact(id in proptest::num::u8::ANY) {
+        let host = host();
+        let key = norn_testkit::cell_host::law_key(id);
+        let authority = binding_for(&key);
+        let mut token = host.read_envelope(&key, &authority).expect("read").token;
+        let context = token.context.clone();
+        token.semantics = ReadSemantics::Stale;
+        assert!(token.validate(&context, ReadRequirement::Exact).is_err());
+        token
+            .validate(&context, ReadRequirement::AllowStale)
+            .expect("explicit stale");
+        assert_eq!(token.context.frontier, context.frontier);
+        token.semantics = ReadSemantics::Exact;
+        token.completeness = Completeness::Partial;
+        assert!(token.validate(&context, ReadRequirement::Exact).is_err());
+    }
 }
 
 /// Refused envelopes (unknown type, another resource kind or id, unqualified
 /// legacy history) issue nothing and leave the complete store state unchanged.
-#[test]
-fn cell_local_read_envelope_refusals_leave_complete_state_unchanged() {
-    use norn_cell::engine::SqlEngine as _;
-    let host = host();
-    let key = norn_testkit::cell_host::law_key(1);
-    let before = dump(&host);
-    let unknown = FactKey::new("demo.Item", "item");
-    assert!(host.read_envelope(&unknown, &binding()).is_err());
-    let mut other_id = binding_for(&key);
-    other_id.resource_id.push_str("-other");
-    assert!(host.read_envelope(&key, &other_id).is_err());
-    let mut other_kind = binding_for(&key);
-    other_kind.resource_kind.push_str("-other");
-    assert!(host.read_envelope(&key, &other_kind).is_err());
-    assert_eq!(dump(&host), before);
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn cell_local_read_envelope_refusals_leave_complete_state_unchanged(id in proptest::num::u8::ANY) {
+        use norn_cell::engine::SqlEngine as _;
+        let host = host();
+        let key = norn_testkit::cell_host::law_key(id);
+        let before = dump(&host);
+        let unknown = FactKey::new("demo.Item", "item");
+        assert!(host.read_envelope(&unknown, &binding()).is_err());
+        let mut other_id = binding_for(&key);
+        other_id.resource_id.push_str("-other");
+        assert!(host.read_envelope(&key, &other_id).is_err());
+        let mut other_kind = binding_for(&key);
+        other_kind.resource_kind.push_str("-other");
+        assert!(host.read_envelope(&key, &other_kind).is_err());
+        assert_eq!(dump(&host), before);
 
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("legacy.sqlite");
-    drop(HostStore::open(&path, model(), StoreOptions::default()).expect("empty store"));
-    let engine = NativeEngine::open(&path, StoreOptions::default()).expect("engine");
-    engine
-        .execute(
-            "DELETE FROM _norn_meta WHERE key IN ('binding:cell_id', 'binding:cell_identity_format')",
-            &[],
-        )
-        .expect("legacy fixture");
-    let legacy = host_over(HostStore::from_engine(engine, model()).expect("legacy local open"));
-    let before = dump(&legacy);
-    assert!(legacy.read_envelope(&key, &binding_for(&key)).is_err());
-    assert_eq!(dump(&legacy), before);
+        let dir = tempfile::tempdir().expect("directory");
+        let path = dir.path().join("legacy.sqlite");
+        drop(HostStore::open(&path, model(), StoreOptions::default()).expect("empty store"));
+        let engine = NativeEngine::open(&path, StoreOptions::default()).expect("engine");
+        engine
+            .execute(
+                "DELETE FROM _norn_meta WHERE key IN ('binding:cell_id', 'binding:cell_identity_format')",
+                &[],
+            )
+            .expect("legacy fixture");
+        let legacy = host_over(HostStore::from_engine(engine, model()).expect("legacy local open"));
+        let before = dump(&legacy);
+        assert!(legacy.read_envelope(&key, &binding_for(&key)).is_err());
+        assert_eq!(dump(&legacy), before);
+    }
 }
 
 /// A token never crosses into a same-scope sibling cell, even at the same
 /// revision under the same authority; restoring the cell from its export keeps
 /// the same logical identity, so the restored cell reproduces the same context.
-#[tokio::test]
-async fn cell_local_read_envelope_tokens_do_not_cross_cells_and_survive_restore() {
+#[test]
+fn read_authority_survives_only_its_source_cell_restore() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(4),
+        &(proptest::num::u8::ANY),
+        |id| {
+            runtime.block_on(
+                cell_local_read_envelope_tokens_do_not_cross_cells_and_survive_restore(id),
+            );
+            Ok(())
+        },
+    );
+}
+
+async fn cell_local_read_envelope_tokens_do_not_cross_cells_and_survive_restore(id: u8) {
     let dir = tempfile::tempdir().expect("directory");
     let source_path = dir.path().join("source.sqlite");
     let source_id = CellId::try_from("00000000000000000000000000000001".to_owned()).expect("id");
@@ -199,7 +225,7 @@ async fn cell_local_read_envelope_tokens_do_not_cross_cells_and_survive_restore(
             .expect("source"),
     );
     let mut sibling = host_over(HostStore::open_in_memory(model()).expect("sibling"));
-    let key = norn_testkit::cell_host::law_key(1);
+    let key = norn_testkit::cell_host::law_key(id);
     let authority = binding_for(&key);
     source
         .commit(norn_kernel::CellCommit::empty())
@@ -278,24 +304,27 @@ async fn cell_local_read_envelope_tokens_do_not_cross_cells_and_survive_restore(
 
 /// P5: a fork never issues a token labelled with the main world; the
 /// `Main` snapshot the read takes is refused on a fork store.
-#[test]
-fn a_fork_never_issues_a_main_read_token() {
-    let host = host();
-    let base = host.owner().verified_head().expect("head");
-    let fork = host_over(host.owner().fork("what-if", &base).expect("fork"));
-    let key = norn_testkit::cell_host::law_key(1);
-    let refused = fork
-        .read_envelope(&key, &binding_for(&key))
-        .expect_err("a fork store is refused");
-    assert!(
-        matches!(
-            refused,
-            norn_cell::CellError::SnapshotWorldMismatch {
-                expected: "main",
-                ..
-            }
-        ),
-        "{refused}"
-    );
-    assert!(host.read_envelope(&key, &binding_for(&key)).is_ok());
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn a_fork_never_issues_a_main_read_token(branch in "branch-[a-z]{1,14}") {
+        let host = host();
+        let base = host.owner().verified_head().expect("head");
+        let fork = host_over(host.owner().fork(&branch, &base).expect("fork"));
+        let key = norn_testkit::cell_host::law_key(1);
+        let refused = fork
+            .read_envelope(&key, &binding_for(&key))
+            .expect_err("a fork store is refused");
+        assert!(
+            matches!(
+                refused,
+                norn_cell::CellError::SnapshotWorldMismatch {
+                    expected: "main",
+                    ..
+                }
+            ),
+            "{refused}"
+        );
+        assert!(host.read_envelope(&key, &binding_for(&key)).is_ok());
+    }
 }
