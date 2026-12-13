@@ -213,29 +213,33 @@ fn intervals_overlap_matches_1296_point_oracle_and_is_conservatively_fallible() 
 }
 #[test]
 fn checked_arithmetic_traps_where_the_analysis_says() {
-    crate::check_property(["checkedArith"], |name| assert_conformance(name));
+    let n = crate::check_property(["checkedArith"], assert_conformance);
+    assert_eq!(n, 1);
 }
 #[test]
 fn division_rounds_explicitly_and_traps_on_min_over_minus_one_and_zero() {
-    crate::check_property(["division"], |name| assert_conformance(name));
+    let n = crate::check_property(["division"], assert_conformance);
+    assert_eq!(n, 1);
 }
 #[test]
 fn branch_conditions_narrow_divisors() {
-    crate::check_property(["branchNarrowing"], |name| assert_conformance(name));
+    let n = crate::check_property(["branchNarrowing"], assert_conformance);
+    assert_eq!(n, 1);
 }
 #[test]
 fn is_some_guards_narrow_options() {
-    crate::check_property(["optionNarrowing"], |name| assert_conformance(name));
+    let n = crate::check_property(["optionNarrowing"], assert_conformance);
+    assert_eq!(n, 1);
 }
 #[test]
 fn fold_fuel_is_bounded_by_list_length_and_budget() {
-    crate::check_property(["foldFuel"], |name| assert_conformance(name));
+    let n = crate::check_property(["foldFuel"], assert_conformance);
+    assert_eq!(n, 1);
 }
 #[test]
 fn admission_refuses_ill_formed_programs() {
-    crate::check_property(["illFormed", "admissionTables"], |name| {
-        assert_conformance(name);
-    });
+    let n = crate::check_property(["illFormed", "admissionTables"], assert_conformance);
+    assert_eq!(n, 2);
     for wire in rows(&root()["wires"]) {
         let parsed = serde_json::from_str::<CoreProgram>(text(&wire[0]));
         assert_eq!(parsed.is_ok(), wire[1] == true, "{wire}");

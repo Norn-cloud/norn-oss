@@ -49,9 +49,12 @@ mod scaled;
 )]
 #[path = "soundness.rs"]
 mod soundness;
-
-fn check_property<T>(domain: impl IntoIterator<Item = T>, law: impl FnMut(T)) {
-    let mut cases = domain.into_iter().peekable();
-    assert!(cases.peek().is_some(), "empty property domain");
-    cases.for_each(law);
+fn check_property<T>(domain: impl IntoIterator<Item = T>, mut law: impl FnMut(T)) -> usize {
+    let mut ran = 0_usize;
+    for item in domain {
+        law(item);
+        ran = ran.saturating_add(1);
+    }
+    assert!(ran > 0, "empty property domain");
+    ran
 }
