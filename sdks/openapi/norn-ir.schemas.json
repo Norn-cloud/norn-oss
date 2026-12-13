@@ -17096,7 +17096,7 @@
       ]
     },
     "EntitlementMap": {
-      "description": "A checked, declarative projection of source permission rows into the\ncanonical entitlement record. It contains no source-specific Rust logic:\nthe source's joins, supported action meanings, identity bindings, and\nunsupported-row coverage are all data.",
+      "description": "A checked, declarative projection of source permission rows into the\ncanonical entitlement record. It contains no source-specific Rust logic:\nthe source's joins, supported action meanings, identity bindings, and\nunsupported-row coverage are all data.\nEligibility and action predicates return Boolean. Scope programs return\ntext. All three are total Core programs over a single joined snapshot.\nRead each field as `self.<alias>_<field>` including the primary alias.\nAnti-join rows are never readable. There is no expression source form.",
       "type": "object",
       "properties": {
         "id": {
@@ -17137,7 +17137,7 @@
           "description": "All predicates that must hold for this source row to be representable.\nFalse predicates produce no entitlement, never a widened one.",
           "type": "array",
           "items": {
-            "$ref": "#/$defs/ZenExpression"
+            "$ref": "#/$defs/CoreProgram"
           }
         },
         "actions": {
@@ -17151,7 +17151,7 @@
           "description": "Exact scalar resource attributes. Each value is a checked expression\nover the joined row; an empty map means no additional scope constraint.",
           "type": "object",
           "additionalProperties": {
-            "$ref": "#/$defs/ZenExpression"
+            "$ref": "#/$defs/CoreProgram"
           }
         },
         "condition": {
@@ -17356,7 +17356,7 @@
         },
         "when": {
           "description": "Boolean predicate over the joined source row.",
-          "$ref": "#/$defs/ZenExpression"
+          "$ref": "#/$defs/CoreProgram"
         }
       },
       "additionalProperties": false,
