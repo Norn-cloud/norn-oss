@@ -136,7 +136,7 @@ fn describe_limit_from_json(
 }
 
 fn unavailable_summary(reason: &str) -> String {
-    json!({
+    crate::abi_json(json!({
         "format": OBLIGATIONS_SUMMARY_FORMAT,
         "generatorProfile": GENERATOR_PROFILE,
         "status": "unavailable",
@@ -145,8 +145,7 @@ fn unavailable_summary(reason: &str) -> String {
         "byKind": {},
         "goals": [],
         "truncated": false,
-    })
-    .to_string()
+    }))
 }
 
 fn summarize_challenge_body(body: &Value) -> String {
@@ -185,7 +184,7 @@ fn summarize_challenge_body(body: &Value) -> String {
 
     let total_goals = raw_goals.len();
     let truncated = total_goals > MAX_SUMMARY_GOALS;
-    json!({
+    crate::abi_json(json!({
         "format": OBLIGATIONS_SUMMARY_FORMAT,
         "generatorProfile": GENERATOR_PROFILE,
         "status": "generated_unproved",
@@ -193,8 +192,7 @@ fn summarize_challenge_body(body: &Value) -> String {
         "byKind": by_kind,
         "goals": goals,
         "truncated": truncated,
-    })
-    .to_string()
+    }))
 }
 
 fn project_goal(

@@ -28,14 +28,13 @@ pub const CORE_EVALUATION_FORMAT: &str = "norn-checker-abi/core-evaluation@1";
 /// Returns an error when the supplied program exceeds limits or fails admission.
 pub fn check_core_program_json(program_json: &str) -> Result<String, AbiError> {
     let admitted = admit(program_json)?;
-    Ok(json!({
+    Ok(crate::abi_json(json!({
         "format": CORE_PROGRAM_FORMAT,
         "ok": true,
         "total": matches!(admitted.totality(), norn_core::Totality::Total),
         "costBound": admitted.report().cost_bound,
         "traps": admitted.report().traps,
-    })
-    .to_string())
+    })))
 }
 
 /// Evaluate a typed Core program on explicitly typed positional parameters and reads.
@@ -164,7 +163,7 @@ fn render_report(report: norn_core::EvalReport) -> String {
         ),
         EvalExit::OutOfFuel => ("out_of_fuel", None, None),
     };
-    json!({
+    crate::abi_json(json!({
         "format": CORE_EVALUATION_FORMAT,
         "ok": true,
         "exit": exit,
@@ -172,8 +171,7 @@ fn render_report(report: norn_core::EvalReport) -> String {
         "trap": trap,
         "fuelUsed": report.fuel_used,
         "executedReads": report.executed_reads,
-    })
-    .to_string()
+    }))
 }
 
 fn core_env(program: &CoreProgram) -> CoreEnv {

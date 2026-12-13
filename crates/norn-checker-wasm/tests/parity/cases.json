@@ -138,55 +138,8 @@
       "expectedAdmission": {
         "admitted": false
       },
-      "predicate": {
-        "body": {
-          "lets": [
-            {
-              "id": 0,
-              "op": {
-                "kind": "read",
-                "path": {
-                  "alias": "self",
-                  "property": "missing"
-                }
-              },
-              "ty": {
-                "hi": "9223372036854775807",
-                "kind": "int",
-                "lo": "-9223372036854775808"
-              }
-            },
-            {
-              "id": 1,
-              "op": {
-                "kind": "const",
-                "value": {
-                  "kind": "int",
-                  "value": "1"
-                }
-              },
-              "ty": {
-                "hi": "9223372036854775807",
-                "kind": "int",
-                "lo": "-9223372036854775808"
-              }
-            },
-            {
-              "id": 2,
-              "op": {
-                "fun": "eq",
-                "kind": "bin",
-                "lhs": 0,
-                "rhs": 1
-              },
-              "ty": {
-                "kind": "bool"
-              }
-            }
-          ],
-          "result": 2
-        },
-        "params": []
+      "mutations": {
+        "/lets/0/op/path/property": "missing"
       },
       "expectedDiagnostic": "law.model.predicate_type"
     },
@@ -196,28 +149,8 @@
       "expectedAdmission": {
         "admitted": false
       },
-      "predicate": {
-        "body": {
-          "lets": [
-            {
-              "id": 0,
-              "op": {
-                "kind": "read",
-                "path": {
-                  "alias": "self",
-                  "property": "amount"
-                }
-              },
-              "ty": {
-                "hi": "9223372036854775807",
-                "kind": "int",
-                "lo": "-9223372036854775808"
-              }
-            }
-          ],
-          "result": 0
-        },
-        "params": []
+      "mutations": {
+        "/result": 0
       },
       "expectedDiagnostic": "law.model.predicate_type"
     },
@@ -227,54 +160,19 @@
       "expectedAdmission": {
         "admitted": false
       },
-      "predicate": {
-        "body": {
-          "lets": [
-            {
-              "id": 0,
-              "op": {
-                "kind": "read",
-                "path": {
-                  "alias": "self",
-                  "property": "amount"
-                }
-              },
-              "ty": {
-                "hi": "9223372036854775807",
-                "kind": "int",
-                "lo": "-9223372036854775808"
-              }
-            },
-            {
-              "id": 1,
-              "op": {
-                "kind": "const",
-                "value": {
-                  "kind": "text",
-                  "value": "wrong"
-                }
-              },
-              "ty": {
-                "kind": "text",
-                "maxBytes": 5
-              }
-            },
-            {
-              "id": 2,
-              "op": {
-                "fun": "eq",
-                "kind": "bin",
-                "lhs": 0,
-                "rhs": 1
-              },
-              "ty": {
-                "kind": "bool"
-              }
-            }
-          ],
-          "result": 2
+      "mutations": {
+        "/lets/1/op": {
+          "kind": "const",
+          "value": {
+            "kind": "text",
+            "value": "wrong"
+          }
         },
-        "params": []
+        "/lets/1/ty": {
+          "kind": "text",
+          "maxBytes": 5
+        },
+        "/lets/2/op/fun": "eq"
       },
       "expectedDiagnostic": "law.model.predicate_type"
     },
@@ -284,56 +182,21 @@
       "expectedAdmission": {
         "admitted": false
       },
-      "predicate": {
-        "body": {
-          "lets": [
-            {
-              "id": 0,
-              "op": {
-                "kind": "read",
-                "path": {
-                  "alias": "self",
-                  "property": "amount"
-                }
-              },
-              "ty": {
-                "hi": "9223372036854775807",
-                "kind": "int",
-                "lo": "-9223372036854775808"
-              }
-            },
-            {
-              "id": 1,
-              "op": {
-                "kind": "const",
-                "value": {
-                  "kind": "decimal",
-                  "value": "9007199254740993.00000000000000000000000000001"
-                }
-              },
-              "ty": {
-                "kind": "decimal",
-                "scale": 0,
-                "lo": "0",
-                "hi": "9223372036854775807"
-              }
-            },
-            {
-              "id": 2,
-              "op": {
-                "fun": "eq",
-                "kind": "bin",
-                "lhs": 0,
-                "rhs": 1
-              },
-              "ty": {
-                "kind": "bool"
-              }
-            }
-          ],
-          "result": 2
+      "mutations": {
+        "/lets/1/op": {
+          "kind": "const",
+          "value": {
+            "kind": "decimal",
+            "value": "9007199254740993.00000000000000000000000000001"
+          }
         },
-        "params": []
+        "/lets/1/ty": {
+          "kind": "decimal",
+          "scale": 0,
+          "lo": "0",
+          "hi": "9223372036854775807"
+        },
+        "/lets/2/op/fun": "eq"
       },
       "expectedDiagnostic": "law.model.predicate_type"
     },

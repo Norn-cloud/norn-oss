@@ -215,7 +215,7 @@ pub fn lifecycle_diagrams_json(artifacts_json: &str) -> Result<String, AbiError>
             })
         })
         .collect();
-    Ok(Value::Array(diagrams).to_string())
+    Ok(crate::abi_json(Value::Array(diagrams)))
 }
 
 /// LAW-EXAMPLE-1: the checker's verdict of one law (`LawIR` JSON) on one subject value
@@ -240,7 +240,7 @@ pub fn evaluate_law_json(law_json: &str, subject_json: &str) -> String {
         },
         (Err(error), _) | (_, Err(error)) => refused(error),
     };
-    result.to_string()
+    crate::abi_json(result)
 }
 
 /// The exact runtime value (`norn_ir::RuntimeValue`) of one JSON
@@ -265,12 +265,11 @@ pub fn canonical_runtime_value_json(text: &str) -> Result<String, AbiError> {
         .map_err(|error| invalid(error.to_string()))?;
     let sha256 = norn_ir::canonical::HashProfile::Norn1.hash_canonical_bytes(&canonical);
     let canonical = String::from_utf8(canonical).map_err(|error| invalid(error.to_string()))?;
-    Ok(json!({
+    Ok(crate::abi_json(json!({
         "format": RUNTIME_VALUE_FORMAT,
         "canonical": canonical,
         "sha256": sha256,
-    })
-    .to_string())
+    })))
 }
 
 /// Prefix every finding's pointer with the record it was found in.
@@ -383,15 +382,14 @@ pub fn function_contract_json(
             &mut findings,
         );
     }
-    Ok(json!({
+    Ok(crate::abi_json(json!({
         "format": FUNCTION_FORMAT,
         "admitted": admitted.is_some() && !has_errors(&findings),
         "manifest": manifest_doc,
         "invocation": invocation_doc,
         "receipt": receipt_doc,
         "diagnostics": diagnostics_to_json(&findings),
-    })
-    .to_string())
+    })))
 }
 
 /// The `context` argument of [`check_agent_json`].
@@ -462,12 +460,11 @@ pub fn check_agent_json(agent_json: &str, context_json: &str) -> Result<String, 
     )
     .map_err(|detail| invalid("context", detail))?;
     let findings = check_agent(agent_json, &context);
-    Ok(json!({
+    Ok(crate::abi_json(json!({
         "format": AGENT_FORMAT,
         "admitted": !has_errors(&findings),
         "diagnostics": diagnostics_to_json(&findings),
-    })
-    .to_string())
+    })))
 }
 
 fn unsupported_json(unsupported: &norn_checker::tool_ports::Unsupported) -> Value {
@@ -494,7 +491,7 @@ pub fn tool_port_json(schema_json: &str) -> Result<String, AbiError> {
             json!({"format": TOOL_PORT_FORMAT, "ok": false, "refusal": unsupported_json(&unsupported)})
         }
     };
-    Ok(body.to_string())
+    Ok(crate::abi_json(body))
 }
 
 /// Whether an edge from a port of `sourceSchemaJson` into a port of
@@ -534,7 +531,7 @@ pub fn tool_edge_json(
             }}),
         },
     };
-    Ok(body.to_string())
+    Ok(crate::abi_json(body))
 }
 
 const TOOL_PORT_FORMAT: &str = "norn-checker-abi/tool-port@1";
@@ -564,24 +561,25 @@ pub fn rule_closure_json(artifacts_json: &str, artifact_id: &str) -> Result<Stri
                 .join("; "),
         )
     })?;
-    Ok(match norn_checker::rule_closure(&envelopes, &[], artifact_id) {
-        Ok(closure) => json!({
-            "resolved": true,
-            "closureDigest": closure.digest,
-            "subDecisions": closure
-                .sub_decisions
-                .iter()
-                .map(|(key, artifact)| {
-                    (
-                        (*key).to_owned(),
-                        json!({ "artifactId": artifact.artifact_id, "version": artifact.version }),
-                    )
-                })
-                .collect::<serde_json::Map<_, _>>(),
-        }),
-        Err(refusal) => json!({ "resolved": false, "refusal": refusal.to_string() }),
-    }
-    .to_string())
+    Ok(crate::abi_json(
+        match norn_checker::rule_closure(&envelopes, &[], artifact_id) {
+            Ok(closure) => json!({
+                "resolved": true,
+                "closureDigest": closure.digest,
+                "subDecisions": closure
+                    .sub_decisions
+                    .iter()
+                    .map(|(key, artifact)| {
+                        (
+                            (*key).to_owned(),
+                            json!({ "artifactId": artifact.artifact_id, "version": artifact.version }),
+                        )
+                    })
+                    .collect::<serde_json::Map<_, _>>(),
+            }),
+            Err(refusal) => json!({ "resolved": false, "refusal": refusal.to_string() }),
+        },
+    ))
 }
 
 /// The ABI and the formats and profiles it speaks, as JSON:
@@ -589,15 +587,14 @@ pub fn rule_closure_json(artifacts_json: &str, artifact_id: &str) -> Result<Stri
 /// "receiptFormat", "exprProfile"}`.
 #[must_use]
 pub fn version_json() -> String {
-    json!({
+    crate::abi_json(json!({
         "abi": ABI_VERSION,
         "crateVersion": env!("CARGO_PKG_VERSION"),
         "checkerVersion": CHECKER_VERSION,
         "diagnosticsFormat": DIAGNOSTICS_FORMAT,
         "receiptFormat": RECEIPT_FORMAT,
         "exprProfile": EXPR_PROFILE,
-    })
-    .to_string()
+    }))
 }
 
 /// Read-only explain projection for native CLI, MCP and editor consumers.
@@ -725,7 +722,9 @@ pub fn admit_question_json(
 ) -> Result<String, AbiError> {
     let artifacts = parse_array("artifacts", artifacts_json)?;
     let refused = |findings: &[Diagnostic]| {
-        json!({ "format": QUESTION_FORMAT, "admitted": false, "diagnostics": diagnostics_to_json(findings), "plan": null }).to_string()
+        crate::abi_json(
+            json!({ "format": QUESTION_FORMAT, "admitted": false, "diagnostics": diagnostics_to_json(findings), "plan": null }),
+        )
     };
     let envelopes = match decode_envelopes(&artifacts) {
         Ok(envelopes) => envelopes,
@@ -762,7 +761,7 @@ pub fn admit_question_json(
                     "metrics": plan.definitions(),
                 },
             });
-            Ok(output.to_string())
+            Ok(crate::abi_json(output))
         }
     }
 }
@@ -773,7 +772,7 @@ fn metric_declarations(metrics_json: &str) -> Result<Vec<norn_ir::MetricDefiniti
 
 fn restatement_document(text: &str) -> String {
     let sha256 = norn_checker::metric::restate::restatement_sha256(text);
-    json!({ "format": RESTATEMENT_FORMAT, "text": text, "sha256": sha256 }).to_string()
+    crate::abi_json(json!({ "format": RESTATEMENT_FORMAT, "text": text, "sha256": sha256 }))
 }
 
 /// A question in plain words, for sign-off

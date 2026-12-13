@@ -99,7 +99,7 @@ pub fn check_artifact_set_json(
             );
         }
     }
-    Ok(output.to_string())
+    Ok(crate::abi_json(output))
 }
 
 struct Request {
@@ -114,14 +114,13 @@ fn receipt_error(error: impl std::fmt::Display) -> AbiError {
 }
 
 fn refused(findings: &[Diagnostic]) -> String {
-    json!({
+    crate::abi_json(json!({
         "format": CHECK_FORMAT,
         "admitted": false,
         "diagnostics": diagnostics_to_json(findings),
         "receipt": null,
         "receiptSha256": null,
-    })
-    .to_string()
+    }))
 }
 
 fn legacy_request(

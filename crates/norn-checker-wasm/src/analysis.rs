@@ -454,5 +454,5 @@ pub fn explain_code_json(code: &str) -> String {
             "error": format!("unknown diagnostic code `{code}`"),
         }),
     };
-    document.to_string()
+    crate::abi_json(document)
 }

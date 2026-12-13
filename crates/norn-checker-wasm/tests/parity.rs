@@ -52,6 +52,7 @@ fn run(case: &Value) -> String {
     let program = || file.as_deref().unwrap_or_else(|| s("programJson"));
     let raw = case["artifactsText"].as_str();
     let arts = || raw.map_or_else(|| array_text(case, "artifacts"), str::to_owned);
+    let context = || context_text(case);
     let res = match s("call") {
         "checkPolicyOverlay" => {
             let mut base = read("crates/norn-checker/tests/fixtures/v2/treasury.json");
@@ -71,21 +72,20 @@ fn run(case: &Value) -> String {
             let mut set: Vec<Value> = serde_json::from_str(&raw).expect("laws");
             let matches = |law: &&mut Value| law["artifactId"] == "erpnext.approved_amount.law";
             let mut found = set.iter_mut().filter(matches);
-            let response = &mut found.next().expect("approval")["payload"]["response"];
-            assert!(found.next().is_none() && response["expression"]["body"].is_object());
-            if let Some(op) = case.get("predicate") {
-                response["expression"].clone_from(op);
+            let body =
+                &mut found.next().expect("approval")["payload"]["response"]["expression"]["body"];
+            assert!(found.next().is_none() && body.is_object());
+            for (path, value) in case["mutations"].as_object().into_iter().flatten() {
+                body.pointer_mut(path).expect(path).clone_from(value);
             }
             let laws = serde_json::to_string(&set).expect("laws");
             let base = read("fixtures/law-ir/entities.json");
             w::check_artifact_set_json(&laws, &format!(r#"{{"base":{base}}}"#))
         }
-        "checkArtifactSet" => w::check_artifact_set_json(&arts(), &context_text(case)),
+        "checkArtifactSet" => w::check_artifact_set_json(&arts(), &context()),
         "lifecycleDiagrams" => w::lifecycle_diagrams_json(&arts()),
         "ruleGrades" => w::rule_grades_json(&arts()),
-        "analyzeStructural" => {
-            w::analyze_structural_with_context_json(&arts(), &context_text(case))
-        }
+        "analyzeStructural" => w::analyze_structural_with_context_json(&arts(), &context()),
         "checkCoreProgram" => w::check_core_program_json(program()),
         "evaluateCoreProgram" => {
             w::evaluate_core_program_json(program(), case["inputsJson"].as_str().unwrap_or("{}"))
@@ -147,18 +147,18 @@ fn assert_matches_the_direct_checker(case: &Value) {
     let direct =
         check_artifact_set_with_flow_source_map(&srcs, &ctx, &lim, fsm.as_ref()).expect("r");
     let abi: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{out}: {e}"));
-    let diag = norn_checker::diagnostics_to_json(&direct.diagnostics).to_string();
+    let mut diag = norn_checker::diagnostics_to_json(&direct.diagnostics);
+    diag.sort_all_objects();
     let rcpt = String::from_utf8(direct.receipt.canonical_json().expect("c")).expect("utf-8");
-    assert_eq!(abi["diagnostics"].to_string(), diag, "diagnostics");
+    assert_eq!(abi["diagnostics"].to_string(), diag.to_string(),);
     assert_eq!(abi["receipt"].to_string(), rcpt, "receipt");
     assert_eq!(abi["admitted"], direct.receipt.admitted, "admitted");
 }
 #[test]
 fn writes_native_outputs_for_the_wasm_parity_run() {
     let dir = std::env::var_os(OUT_ENV).map(PathBuf::from);
-    let mut manifest: Value =
-        serde_json::from_str(include_str!("parity/cases.json")).expect("cases");
-    let checked = manifest["cases"].as_array_mut().expect("cases");
+    let mut data: Value = serde_json::from_str(include_str!("parity/cases.json")).expect("cases");
+    let checked = data["cases"].as_array_mut().expect("cases");
     for case in checked.iter() {
         let actual = run(case);
         if let Some(path) = &dir {

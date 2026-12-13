@@ -20,6 +20,12 @@
 //! *artifacts* are findings in the output, never an error.
 
 #[cfg(feature = "checker")]
+fn abi_json(mut value: serde_json::Value) -> String {
+    value.sort_all_objects();
+    value.to_string()
+}
+
+#[cfg(feature = "checker")]
 mod analysis;
 #[cfg(feature = "checker")]
 pub use analysis::{

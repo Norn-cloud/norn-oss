@@ -64,7 +64,13 @@ const calls = {
     assert.equal(targets.length, 1);
     const response = targets[0].payload.response;
     assert.ok(response.expression.body);
-    if (c.predicate !== undefined) response.expression = c.predicate;
+    for (const [path, value] of Object.entries(c.mutations ?? {})) {
+      const keys = path.slice(1).split("/");
+      const key = keys.pop();
+      const parent = keys.reduce((node, part) => node[part], response.expression.body);
+      assert.ok(Object.hasOwn(parent, key), path);
+      parent[key] = value;
+    }
     const laws = JSON.stringify(artifacts);
     const base = read("fixtures/law-ir/entities.json");
     return abi.checkArtifactSet(laws, `{"base":${base}}`);
@@ -126,7 +132,7 @@ for (const c of cases) {
       assert.equal(report.admitted, c.expectedAdmission.admitted, c.name);
       if (!report.admitted) {
         assert.ok(report.diagnostics.diagnostics.some((d) =>
-          d.code === c.expectedDiagnostic && d.severity === "error"), c.name);
+          d.code === c.expectedDiagnostic && d.severity === "error"), c.name + " " + JSON.stringify(report.diagnostics));
       }
     }
   }
