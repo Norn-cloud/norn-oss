@@ -1,12 +1,16 @@
 //! Direct `norn-core` domain-typing alignment and metered evaluation against
 //! [`ZenTypeEnv`] and [`EvaluationBudget`].
 
-use norn_core::{AdmittedCore, EvalExit, ValidatedInputs, eval_with_budget};
+use norn_core::{
+    AdmittedCore, ContractError, EvalExit, EvalReport, ValidatedInputs, eval_with_budget,
+    eval_with_budget_in,
+};
 use norn_ir::v2::core::ReadPath;
 use norn_ir::v2::ty::CoreType;
 
 use crate::convert::from_core_value;
 use crate::env::{FieldSource, Type, ZenTypeEnv};
+use crate::temporal::TzdbBundle;
 use crate::{Evaluation, EvaluationAttempt, EvaluationBudget, ExprError};
 
 /// The expression checker profile identifier after the typed Core cutover.
@@ -122,9 +126,9 @@ pub fn check_core_reads(
 }
 
 /// Evaluates an [`AdmittedCore`] on [`ValidatedInputs`] via
-/// [`norn_core::eval_with_budget`] under an explicit [`EvaluationBudget`],
-/// returning an [`EvaluationAttempt`] compatible with
-/// [`TurnFuel::spend`](crate::TurnFuel::spend).
+/// [`norn_core::eval_with_budget`] under an explicit [`EvaluationBudget`] and
+/// the pinned `2025b` tzdb default, returning an [`EvaluationAttempt`]
+/// compatible with [`TurnFuel::spend`](crate::TurnFuel::spend).
 ///
 /// Exhaustion drains the full lent budget (`units_used == budget.units()`) so
 /// subsequent calls on the same [`TurnFuel`](crate::TurnFuel) observe zero
@@ -142,7 +146,36 @@ pub fn evaluate_core_metered(
             units_used: 0,
         };
     }
-    let report = match eval_with_budget(core, inputs, limit) {
+    finish_metered_eval(core, limit, eval_with_budget(core, inputs, limit))
+}
+
+/// Evaluates an [`AdmittedCore`] on [`ValidatedInputs`] via
+/// [`norn_core::eval_with_budget_in`] under an explicit [`EvaluationBudget`]
+/// and an explicit validated [`TzdbBundle`], returning an [`EvaluationAttempt`]
+/// compatible with [`TurnFuel::spend`](crate::TurnFuel::spend).
+#[must_use]
+pub fn evaluate_core_metered_in(
+    core: &AdmittedCore,
+    inputs: &ValidatedInputs,
+    budget: EvaluationBudget,
+    tzdb: &TzdbBundle,
+) -> EvaluationAttempt {
+    let limit = budget.units();
+    if limit == 0 && !core.program().body.lets.is_empty() {
+        return EvaluationAttempt {
+            result: Err(ExprError::BudgetExhausted { limit: 0, used: 1 }),
+            units_used: 0,
+        };
+    }
+    finish_metered_eval(core, limit, eval_with_budget_in(core, inputs, limit, tzdb))
+}
+
+fn finish_metered_eval(
+    core: &AdmittedCore,
+    limit: u64,
+    outcome: Result<EvalReport, ContractError>,
+) -> EvaluationAttempt {
+    let report = match outcome {
         Ok(report) => report,
         Err(error) => {
             return EvaluationAttempt {

@@ -20,6 +20,7 @@ use std::sync::Arc;
 use norn_core::AdmittedCore;
 
 use crate::Value;
+use crate::temporal::TzdbBundle;
 
 use super::core_eval::{
     BudgetExhausted, DecisionMeter, FieldPath, NODE_VISIT_COST, clean_nodes_member, dot_insert,
@@ -191,20 +192,23 @@ impl Decision {
         }
     }
 
-    /// Evaluates the graph once on `context` under `meter`, sub-decisions at
-    /// most `max_depth` deep, pushing matched table rows to `rows` if given.
+    /// Evaluates the graph once on `context` under `meter` and `tzdb`,
+    /// sub-decisions at most `max_depth` deep, pushing matched table rows to
+    /// `rows` if given.
     pub(crate) fn evaluate(
         &self,
         context: &Value,
         meter: DecisionMeter,
         max_depth: u8,
         rows: Option<Rc<RefCell<Vec<MatchedRow>>>>,
+        tzdb: &TzdbBundle,
     ) -> Result<Value, Box<EvaluationError>> {
         let extensions = Extensions {
             loader: Arc::clone(&self.loader),
             contracts: Arc::clone(&self.contracts),
             meter,
             rows,
+            tzdb: tzdb.clone(),
         };
         DecisionGraph::try_new(&self.graph, extensions, 0, max_depth)?.evaluate(context)
     }
@@ -217,6 +221,7 @@ pub(crate) struct Extensions {
     contracts: Arc<StepContracts>,
     meter: DecisionMeter,
     rows: Option<Rc<RefCell<Vec<MatchedRow>>>>,
+    tzdb: TzdbBundle,
 }
 
 /// Where a [`StrictEvaluationError`] was raised.
@@ -388,7 +393,7 @@ impl DecisionGraph {
             return Err(Box::new(EvaluationError::DepthLimitExceeded));
         }
         let meter = self.extensions.meter.clone();
-        let mut walker = GraphWalker::new(&self.graph, meter.clone());
+        let mut walker = GraphWalker::new(&self.graph, meter.clone(), self.extensions.tzdb.clone());
         let exhausted =
             |meter: &DecisionMeter| meter.exhausted().map(EvaluationError::BudgetExhausted);
         while let Some(index) = walker.next(&mut self.graph) {

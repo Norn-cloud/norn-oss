@@ -316,7 +316,7 @@ fn evaluate_with(
     let outcome =
         decision
             .decision()
-            .evaluate(&input, meter.clone(), ENGINE_MAX_DEPTH, rows.clone());
+            .evaluate(&input, meter.clone(), ENGINE_MAX_DEPTH, rows.clone(), tzdb);
     if let Some(exhausted) = meter.exhausted() {
         return Err(DecisionError::BudgetExhausted {
             limit: exhausted.limit,

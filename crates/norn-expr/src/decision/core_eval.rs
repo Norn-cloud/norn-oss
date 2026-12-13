@@ -16,6 +16,7 @@ use norn_ir::v2::core::{CoreProgram, ReadPath, ReadSource};
 use norn_ir::v2::idx::{Idx, ParamId};
 use norn_ir::v2::ty::CoreType;
 
+use crate::temporal::TzdbBundle;
 use crate::{EvaluationBudget, ExprError, Value};
 
 use super::admit::{ENGINE_TAG, FuelBound};
@@ -495,13 +496,15 @@ pub(crate) struct EvalContext<'a> {
     pub(crate) nodes: &'a Value,
 }
 
-/// Evaluates `admitted` against `ctx` under the shared `meter`, delegating
-/// metered Core execution to [`crate::evaluate_core_metered`] with no post-hoc
-/// budget check and sticky drain on exhaustion.
+/// Evaluates `admitted` against `ctx` under the shared `meter` and validated
+/// `tzdb` bundle, delegating metered Core execution to
+/// [`crate::evaluate_core_metered_in`] with no post-hoc budget check and sticky
+/// drain on exhaustion.
 pub(crate) fn eval_core_program(
     admitted: &AdmittedCore,
     ctx: &EvalContext<'_>,
     meter: &DecisionMeter,
+    tzdb: &TzdbBundle,
 ) -> Result<Value, CoreEvalError> {
     if let Some(exhausted) = meter.exhausted() {
         return Err(CoreEvalError::Budget(exhausted));
@@ -511,8 +514,12 @@ pub(crate) fn eval_core_program(
     let params = bind_params(admitted, ctx)?;
     let reads = bind_reads(admitted, ctx)?;
     let validated = ValidatedInputs::new(admitted, params, reads).map_err(map_contract_error)?;
-    let attempt =
-        crate::evaluate_core_metered(admitted, &validated, EvaluationBudget::new(remaining));
+    let attempt = crate::evaluate_core_metered_in(
+        admitted,
+        &validated,
+        EvaluationBudget::new(remaining),
+        tzdb,
+    );
 
     match attempt.result {
         Ok(evaluation) => {

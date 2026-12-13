@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::Value;
+use crate::temporal::TzdbBundle;
 
 use super::super::core_eval::{DecisionMeter, EvalContext, eval_core_program, merge_values};
 use super::{
@@ -220,12 +221,13 @@ pub(super) struct GraphWalker {
     visited_switches: BTreeSet<usize>,
     error: Option<(usize, StrictEvaluationError)>,
     meter: DecisionMeter,
+    tzdb: TzdbBundle,
 }
 
 const MAX_RESTARTS: usize = 1_000;
 
 impl GraphWalker {
-    pub(super) fn new(graph: &Topology, meter: DecisionMeter) -> Self {
+    pub(super) fn new(graph: &Topology, meter: DecisionMeter, tzdb: TzdbBundle) -> Self {
         let mut walker = Self {
             restarts: 0,
             node_data: BTreeMap::new(),
@@ -234,6 +236,7 @@ impl GraphWalker {
             visited_switches: BTreeSet::new(),
             error: None,
             meter,
+            tzdb,
         };
         walker.push_inputs(graph);
         walker
@@ -386,7 +389,7 @@ impl GraphWalker {
         let nodes = self.nodes_context();
         let mut selected = BTreeSet::new();
         for statement in statements {
-            if holds(&input, &nodes, &self.meter, statement)? {
+            if holds(&input, &nodes, &self.meter, &self.tzdb, statement)? {
                 selected.insert(Arc::clone(&statement.id));
                 if !collect {
                     break;
@@ -403,6 +406,7 @@ fn holds(
     input: &Value,
     nodes: &Value,
     meter: &DecisionMeter,
+    tzdb: &TzdbBundle,
     statement: &Statement,
 ) -> Result<bool, StrictEvaluationError> {
     if statement.is_default {
@@ -423,7 +427,7 @@ fn holds(
         unary_subject: None,
         nodes,
     };
-    let value = eval_core_program(&statement.condition.core, &eval_ctx, meter)
+    let value = eval_core_program(&statement.condition.core, &eval_ctx, meter, tzdb)
         .map_err(|err| error(err.to_string()))?;
     match value {
         Value::Bool(flag) => Ok(flag),

@@ -55,7 +55,10 @@ mod tzdb;
 mod units;
 mod value;
 
-pub use check::{CHECKER_PROFILE, check_core_reads, core_type_matches, evaluate_core_metered};
+pub use check::{
+    CHECKER_PROFILE, check_core_reads, core_type_matches, evaluate_core_metered,
+    evaluate_core_metered_in,
+};
 pub use convert::{from_core_value, rescale_decimal, to_core_value};
 /// Closed server commit clock operand (`ACTION-CLOCK-1`).
 pub const CLOCK_VARIABLE: &str = "clock";

@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Value;
 use crate::schema::{Schema, fold_step_schemas};
+use crate::temporal::TzdbBundle;
 use norn_ir::{
     JsonValue,
     jdm::{FoldOrderKind, OrderedFold},
@@ -123,10 +124,11 @@ impl StepContracts {
         input: &Value,
         nodes: &Value,
         meter: &DecisionMeter,
+        tzdb: &TzdbBundle,
     ) -> Option<Result<Value, Box<dyn std::error::Error>>> {
         self.folds
             .get(key)
-            .map(|plan| plan.run(input, nodes, meter, self))
+            .map(|plan| plan.run(input, nodes, meter, self, tzdb))
     }
 
     /// An ordinary invocation: the helper receives its caller's whole merged

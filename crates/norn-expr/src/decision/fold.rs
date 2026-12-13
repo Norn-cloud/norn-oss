@@ -11,6 +11,7 @@ use norn_ir::jdm::{FoldOrderKind, OrderedFold};
 
 use crate::Value;
 use crate::schema::Schema;
+use crate::temporal::TzdbBundle;
 
 use super::admit::ENGINE_MAX_DEPTH;
 use super::convert::value_to_canonical;
@@ -38,6 +39,7 @@ impl FoldPlan {
         nodes: &Value,
         meter: &DecisionMeter,
         contracts: &StepContracts,
+        tzdb: &TzdbBundle,
     ) -> Result<Value, Failure> {
         let f = &self.declaration;
         let scale = u8::try_from(f.arithmetic.scale)?;
@@ -56,7 +58,7 @@ impl FoldPlan {
             unary_subject: None,
             nodes,
         };
-        let mut state = eval_core_program(&self.initial, &init_ctx, meter)?;
+        let mut state = eval_core_program(&self.initial, &init_ctx, meter, tzdb)?;
         state = check_state(
             &state,
             &self.state_schema,
@@ -75,7 +77,7 @@ impl FoldPlan {
             contracts.check_exact(&self.key, &step, true, Some(meter))?;
             state = self
                 .helper
-                .evaluate(&step, meter.clone(), ENGINE_MAX_DEPTH, None)?;
+                .evaluate(&step, meter.clone(), ENGINE_MAX_DEPTH, None, tzdb)?;
             contracts.check_exact(&self.key, &state, false, Some(meter))?;
             state = check_state(
                 &state,

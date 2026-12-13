@@ -125,8 +125,13 @@ pub(super) fn expression(ctx: &Ctx<'_>, input: &Value, assignments: &[Assignment
             unary_subject: None,
             nodes: &ctx.nodes,
         };
-        let value = eval_core_program(&assignment.program.core, &eval_ctx, &ctx.extensions.meter)
-            .map_err(|error| ctx.error(error))?;
+        let value = eval_core_program(
+            &assignment.program.core,
+            &eval_ctx,
+            &ctx.extensions.meter,
+            &ctx.extensions.tzdb,
+        )
+        .map_err(|error| ctx.error(error))?;
         dot_insert(&mut result, &assignment.key, value);
     }
     Ok(result)
@@ -215,8 +220,13 @@ fn evaluate_cell(
                 unary_subject: None,
                 nodes: &ctx.nodes,
             };
-            eval_core_program(&cell.core, &eval_ctx, &ctx.extensions.meter)
-                .map_err(|err| error(&cell.digest, err.to_string()))?
+            eval_core_program(
+                &cell.core,
+                &eval_ctx,
+                &ctx.extensions.meter,
+                &ctx.extensions.tzdb,
+            )
+            .map_err(|err| error(&cell.digest, err.to_string()))?
         }
         Some(path) => {
             ctx.extensions
@@ -233,8 +243,13 @@ fn evaluate_cell(
                 unary_subject: Some(&subject),
                 nodes: &ctx.nodes,
             };
-            eval_core_program(&cell.core, &eval_ctx, &ctx.extensions.meter)
-                .map_err(|err| error(&cell.digest, err.to_string()))?
+            eval_core_program(
+                &cell.core,
+                &eval_ctx,
+                &ctx.extensions.meter,
+                &ctx.extensions.tzdb,
+            )
+            .map_err(|err| error(&cell.digest, err.to_string()))?
         }
     };
     match result {
@@ -293,7 +308,13 @@ fn evaluate_output(
         unary_subject: None,
         nodes: &ctx.nodes,
     };
-    eval_core_program(&cell.core, &eval_ctx, &ctx.extensions.meter).map_err(|err| {
+    eval_core_program(
+        &cell.core,
+        &eval_ctx,
+        &ctx.extensions.meter,
+        &ctx.extensions.tzdb,
+    )
+    .map_err(|err| {
         StrictEvaluationError::new(
             StrictErrorSite::DecisionTableOutput,
             &output.id,
@@ -374,7 +395,9 @@ pub(super) fn sub_decision(
 ) -> NodeResult {
     let extensions = ctx.extensions;
     let contracts = &extensions.contracts;
-    if let Some(result) = contracts.derive(key, &input, &ctx.nodes, &extensions.meter) {
+    if let Some(result) =
+        contracts.derive(key, &input, &ctx.nodes, &extensions.meter, &extensions.tzdb)
+    {
         return result.map_err(|error| ctx.error(error));
     }
     let shaped = contracts
