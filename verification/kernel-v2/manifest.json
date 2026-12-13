@@ -125,14 +125,14 @@
       "verification/kernel-v2/models/approval.spock": "6373db897acc296de062137b768c4f4cdcad56095fb4830acb2ce3667a262d24",
       "verification/kernel-v2/models/overlay.spock": "26efdaece3bc47424541ac4e504ab467047b2ba030c12190c802afed9a8482a1",
       "verification/kernel-v2/models/timers.spock": "bdc105f2978407a887f3c0898003a7adefd58dc4be780226a18729de5647859e",
-      "verification/kernel-v2/conformance.mjs": "b062147ec9519420850809127ce17fd05e060313657ca4679e86a9ef48d6ac0b",
-      "verification/kernel-v2/drivers/approval.rs": "5a11572553b73487057bf3cc6606d08eeb9109e8eda714e5ced3ed20988fbec5",
+      "verification/kernel-v2/conformance.mjs": "eaaf9f9316debda197031e1197665a7025f30c827e147fea48816cb5942f1e9f",
+      "verification/kernel-v2/drivers/approval.rs": "92c80627e8cba6fc40272ac96975a91ebcd7bb9a0a905e8b0390321923ee5780",
       "verification/kernel-v2/drivers/migration.rs": "e61a3ec1bf6af12aa0927044c37084e1fbc66de83856e007eafbef28922a14d4",
-      "verification/kernel-v2/drivers/outbox.rs": "d254ee6d1424dc7cb10f7fe00ec53bf0f96f2b2bc6f43484f9a1e55bb931eab0",
+      "verification/kernel-v2/drivers/outbox.rs": "b77d58790013aaa694480877de1a55fa214390bc52071c507e24d586d6f7608a",
       "verification/kernel-v2/drivers/overlay.rs": "25a2456465e19fb7877f74636cc437fb745a920cef74637505f4943835c58aeb",
-      "verification/kernel-v2/drivers/stream.rs": "b10866b9bc712099cb60a9918643b8169e1d87d90187420d23f9e95655d2da5c",
+      "verification/kernel-v2/drivers/stream.rs": "2449c72d69ebf4d12ea98b309d4fc7126e37e157ffe1156f54551005658749c7",
       "verification/kernel-v2/drivers/timers.rs": "b5aa23246a91d9d50fe2917105a0298e4c06b67e0e19e7e949ae1fe5bad73ad6",
-      "verification/kernel-v2/drivers/visibility.rs": "0b5fe6adbb7b65a3f44014631549ff9c4611c85a60d4dbb04bc4f584a66b1d56"
+      "verification/kernel-v2/drivers/visibility.rs": "d7474f9acd67224691a26769686cf73299ada918d9dc23e5f668e61756d25f5e"
     }
   },
   "commitAdmissionCorrespondence": {

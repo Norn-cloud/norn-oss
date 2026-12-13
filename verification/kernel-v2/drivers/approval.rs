@@ -45,7 +45,8 @@ fn trace_approval() -> stream::Result {
             }
             "rewrite" => {
                 let row = fact_values(&cell, &key);
-                cell.commit(put_commit(key.clone(), version, row)).unwrap();
+                cell.commit(put_commit(key.clone(), version, row))
+                    .map_err(|e| format!("{e:?}"))?;
                 version = cell.load(&key)?.version;
                 "Changed"
             }

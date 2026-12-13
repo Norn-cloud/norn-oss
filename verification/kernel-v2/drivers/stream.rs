@@ -8,8 +8,11 @@ pub(super) fn record(mut apply: impl FnMut(&str, &Value) -> Result<Value>) -> Re
     for line in io::stdin().lines() {
         let input: Value = serde_json::from_str(&line?)?;
         let state = apply(
-            input["action"].as_str().ok_or("missing action")?,
-            &input["args"],
+            input
+                .get("action")
+                .and_then(Value::as_str)
+                .ok_or("missing action")?,
+            input.get("args").ok_or("missing args")?,
         )?;
         writeln!(output, "\n{state}")?;
     }

@@ -1,4 +1,5 @@
 use super::*;
+use norn_kernel::world::outbox_ledger::GenerationRecord;
 use serde_json::{Value, json};
 #[path = "stream.rs"]
 mod stream;
@@ -8,10 +9,10 @@ fn entry(ledger: &OperationLedger, g: u64) -> Value {
     json!({
         "payload":r.map_or(0, |v| v.payload_digest.as_bytes()[0]),
         "dedup":r.is_some_and(|v| v.dedup_contract == Dedup::OperationKeyIdempotent),
-        "proof":r.and_then(|v| v.dispatch()).map_or(0, |p| p.claim_commit_seq),
-        "result":r.and_then(|v| v.outcome()).map_or(0_i32, |o| if o.ok {1} else {2}),
-        "consumed":r.and_then(|v| v.consumed_commit_seq()).unwrap_or_default(),
-        "crashed":r.is_some_and(|v| v.is_outcome_unknown())
+        "proof":r.and_then(GenerationRecord::dispatch).map_or(0, |p| p.claim_commit_seq),
+        "result":r.and_then(GenerationRecord::outcome).map_or(0_i32, |o| if o.ok {1} else {2}),
+        "consumed":r.and_then(GenerationRecord::consumed_commit_seq).unwrap_or_default(),
+        "crashed":r.is_some_and(GenerationRecord::is_outcome_unknown)
     })
 }
 

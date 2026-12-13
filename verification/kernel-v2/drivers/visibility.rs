@@ -59,7 +59,7 @@ fn trace_visibility() -> TestResult {
                 );
                 rows = rows.saturating_add(1);
             }
-            "link" if args[0] == true => {
+            "link" if args.get(0) == Some(&json!(true)) => {
                 seed("child")?;
                 call_in(
                     &cell,

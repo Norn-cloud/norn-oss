@@ -19,7 +19,7 @@ const binaries = new Map();
 function driver(pkg, target, test, input) {
   const key = pkg + target;
   if (!binaries.has(key)) {
-    const args = ["test", "--locked", "--no-run", "--message-format=json-render-diagnostics", "-p", pkg,
+    const args = ["test", "--profile", "dev", "--locked", "--no-run", "--message-format=json-render-diagnostics", "-p", pkg,
       ...target === "lib" ? ["--lib"] : ["--test", target]];
     if (pkg === "norn-api") args.push("--features", "native");
     const messages = run("cargo", args).split("\n").map(line => JSON.parse(line));
@@ -103,18 +103,34 @@ for (const [model, extra] of Object.entries(paths)) {
     return [...replay.prefix, replay.trigger].map(s => step(s.action.split("::").at(-1), ...s.args));
   });
   const seen = new Set();
-  const start = performance.now();
+  let elapsed = 0;
   for (const path of [...tests, ...extra]) {
     const steps = path.map(s => typeof s === "string" ? step(s) : s);
+    const start = performance.now();
     const states = observe(model, steps);
+    for (const [i, { action, args }] of steps.entries()) {
+      const after = states[i + 1];
+      if (model === "approval" && action === "retry") {
+        assert.equal(after.phase, states[i].phase === "Changed" ? "Refused" : "Executed");
+      }
+      if (model === "outbox" && action === "apply" && args[0] === "Dispatch" && states[i].data.fence >= args[1]) {
+        assert.equal(after.applied, false);
+        assert.deepEqual(after.data, states[i].data);
+      }
+      if (model === "overlay" && action === "finish" && args[0]) {
+        assert.equal(after.event, "Abort");
+        assert.deepEqual(after.base, states[i].base);
+      }
+    }
     const lines = states.map((state, i) => JSON.stringify({ ...steps[i - 1], state }));
     const required = [...new Set(steps.map(s => s.action))].join(",");
     const report = JSON.parse(run(spock, ["trace", spec, "-", ...args, "--require-all-fields", "--require-actions", required], lines.join("\n") + "\n"));
+    elapsed += performance.now() - start;
     assert.equal(report.outcome.kind, "matches");
     assert.equal(report.matched, lines.length);
     for (const action of report.coverage.actions) seen.add(action);
     assert.deepEqual(new Set(report.coverage.leaf_actions), new Set(generated.actions.map(a => a.action)));
   }
   assert.deepEqual(seen, new Set(generated.actions.map(a => a.action)));
-  console.log(model, seen.size, "actions", Math.round(performance.now() - start), "ms");
+  console.log(model, seen.size, "actions", Math.round(elapsed), "ms");
 }
