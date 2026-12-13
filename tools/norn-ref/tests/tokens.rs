@@ -35,7 +35,7 @@ fn request(tail: &[Value], result: u32, input: Value, fuel: u64) -> Value {
 #[test]
 fn maximal_ascii_alphanumeric_runs_in_order_truncated_once_and_fuelled() {
     let wide = list(&text(256), 256);
-    let cases: [(&str, (u32, u32), &Value, Result<Value, &str>); 14] = [
+    let cases = [
         (
             "héllo wörld_42-x9",
             (8, 8),
@@ -113,7 +113,7 @@ fn refuses_caps_operands_outputs_and_wire_shapes_in_live_and_dormant_branches() 
         body["params"] = json!([{"name":"s","ty":text(64)},{"name":"n","ty":int()}]);
         run(&json!({"program":body,"input":{"s":"ab cd","n":1}}))
     };
-    let cases: [(&Value, u32, (u32, u32), Result<Value, &str>); 9] = [
+    let cases = [
         (&out, 0, (256, 256), Ok(json!(["ab", "cd"]))),
         (&out, 0, (257, 0), Err("type")),
         (&out, 0, (0, 257), Err("type")),
