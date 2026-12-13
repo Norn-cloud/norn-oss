@@ -121,13 +121,60 @@ fn assessment(kind: &str, status: &str, reason: &str) -> (GuaranteeVerdict, Guar
     (verdict, level)
 }
 
+/// The emitted one-create model starts absent with all coefficients zero.
+/// Both invariants hold while absent, so only a write can witness a violation.
+fn check_creation_trace(output: &Value, job: &Value) -> Result<()> {
+    let steps = output
+        .get("trace")
+        .and_then(Value::as_array)
+        .ok_or("missing trace")?;
+    let [init, write] = steps.as_slice() else {
+        return Err("expected exactly one creation step".into());
+    };
+    let fields = job
+        .pointer("/profile/interpretation")
+        .and_then(Value::as_object)
+        .ok_or("missing trace interpretation")?;
+    for (frame, present) in [(init, false), (write, true)] {
+        let state = frame
+            .get("state")
+            .and_then(Value::as_object)
+            .ok_or("missing state")?;
+        if state.get("present").and_then(Value::as_bool) != Some(present)
+            || state.len() != fields.len().saturating_add(1)
+            || fields.keys().any(|key| {
+                state
+                    .get(key)
+                    .and_then(Value::as_i64)
+                    .is_none_or(|value| !present && value != 0)
+            })
+        {
+            return Err("invalid one-create state".into());
+        }
+    }
+    Ok(())
+}
+
+fn job_spec(kind: &str) -> Result<(&'static str, &'static str)> {
+    match kind {
+        "initialization" => Ok(("law", "idle")),
+        "non_vacuity" => Ok(("unreachable", "step")),
+        "preservation" => Ok(("law", "step")),
+        _ => Err("unsupported bounded goal".into()),
+    }
+}
+
 /// A digest of a result file alone cannot distinguish swapped job outputs.
 /// Cross-check the backend's own report against the independently pinned job.
-fn check_result(output: &Value, status: &str, bounds_json: &str) -> Result<()> {
+fn check_result(output: &Value, kind: &str, status: &str, bounds_json: &str) -> Result<()> {
     if !matches!(status, "ok" | "violation") {
         return Ok(());
     }
     let job: Value = serde_json::from_str(bounds_json)?;
+    let (invariant, step) = job_spec(kind)?;
+    if field(&job, "invariant")? != invariant || field(&job, "step")? != step {
+        return Err("result bound to the wrong proof obligation".into());
+    }
     let checker = output.get("checker").ok_or("missing backend report")?;
     let code = output
         .get("exitCode")
@@ -145,9 +192,10 @@ fn check_result(output: &Value, status: &str, bounds_json: &str) -> Result<()> {
         return Err("result disagrees with checked model or backend status".into());
     }
     if status == "violation" {
-        if code == 0 || checker.get("violated") != Some(&json!([field(&job, "invariant")?])) {
-            return Err("wrong violated invariant or exit code".into());
+        if code <= 0 || step != "step" || checker.get("violated") != Some(&json!([invariant])) {
+            return Err("wrong violated invariant, step or exit code".into());
         }
+        check_creation_trace(output, &job)?;
     } else {
         let expected = match field(&job, "step")? {
             "idle" => 1,
@@ -191,15 +239,7 @@ fn supported_goal(
     let (verdict, level) = if status == "violation" && reconstructed.is_none() {
         assessment(kind, "unknown", "backend violation omitted required trace")
     } else {
-        check_result(&output, status, &record.pins.bounds_json)?;
-        if status == "violation"
-            && kind == "initialization"
-            && reconstructed
-                .as_ref()
-                .is_some_and(|s| s.states.iter().any(|state| state.exists))
-        {
-            return Err("idle initialization trace contains a created object".into());
-        }
+        check_result(&output, kind, status, &record.pins.bounds_json)?;
         assessment(kind, status, reason)
     };
     Ok(GoalGuarantee {
@@ -421,16 +461,7 @@ pub fn run(request: &DriverRequest<'_>) -> Result<()> {
             let path = Path::new(work).join(format!("{label}-{index}.qnt"));
             let result = Path::new(work).join(format!("{label}-{index}.json"));
             let key = format!("{label}-{index}");
-            let invariant = if kind == "non_vacuity" {
-                "unreachable"
-            } else {
-                "law"
-            };
-            let step = if kind == "initialization" {
-                "idle"
-            } else {
-                "step"
-            };
+            let (invariant, step) = job_spec(kind)?;
             let model_sha = format!("{:x}", Sha256::digest(model.as_bytes()));
             if mode == DriverMode::Prepare {
                 std::fs::write(&path, model)?;
@@ -574,29 +605,20 @@ mod tests {
             json!({"coefficient":"125","scale":2,"unit":{"system":"ucum","code":"g"}})
         );
         for bad in [json!(1.25), json!("125"), json!(null)] {
-            assert!(
-                scenario(
-                    &json!([{"state":{"present":true,"v0":bad}}]),
-                    &bounds,
-                    "preservation"
-                )
-                .is_err()
-            );
+            let mut altered = trace.clone();
+            altered[1]["state"]["v0"] = bad;
+            assert!(scenario(&altered, &bounds, "preservation").is_err());
         }
     }
     #[test]
     fn missing_witness_and_unsupported_goals_keep_unknown_assurance() {
         use GuaranteeLevel::ExhaustiveFiniteBounded as Bounded;
         use GuaranteeVerdict::{BoundedPass as Pass, Refuted};
-        let reason = "missing witness";
-        let unknown = (
-            GuaranteeVerdict::Unknown {
-                reason: reason.into(),
-            },
-            GuaranteeLevel::Unknown {
-                reason: reason.into(),
-            },
-        );
+        let message = "missing witness";
+        let reason = message.into();
+        let verdict = GuaranteeVerdict::Unknown { reason };
+        let reason = message.into();
+        let unknown = (verdict, GuaranteeLevel::Unknown { reason });
         let pass = (Pass {}, Bounded {});
         let refuted = (Refuted {}, Bounded {});
         for (kind, status, expected) in [
@@ -608,19 +630,15 @@ mod tests {
             ("preservation", "ok", &pass),
             ("preservation", "violation", &refuted),
         ] {
-            assert_eq!(assessment(kind, status, reason), *expected);
+            assert_eq!(assessment(kind, status, message), *expected);
         }
     }
     #[test]
     fn qualifying_violations_require_a_nonempty_reconstructed_scenario() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let document: super::GuaranteesDocument = serde_json::from_str(
-            &std::fs::read_to_string(
-                root.join("fixtures/demo/guarantees/constitution.original.guarantees.json"),
-            )
-            .expect("real recording"),
-        )
-        .expect("typed document");
+        let text = include_str!(
+            "../../../../../fixtures/demo/guarantees/constitution.original.guarantees.json"
+        );
+        let document: super::GuaranteesDocument = serde_json::from_str(text).expect("recording");
         let record = document.goals[0].evidence.clone().expect("bound record");
         let bounds: serde_json::Value =
             serde_json::from_str(&record.pins.bounds_json).expect("bounds");
@@ -648,11 +666,24 @@ mod tests {
             let bound = check(item.clone()).expect("qualified result");
             assert!(matches!(bound.verdict, GuaranteeVerdict::BoundedPass {}));
             assert_eq!(bound.scenario.is_none(), output["status"] == "ok");
+            let kinds = ["initialization", "non_vacuity", "preservation"];
+            for wrong in kinds.into_iter().filter(|k| *k != goal.goal_kind) {
+                assert!(super::supported_goal(goal.index, wrong, item.clone(), profile).is_err());
+            }
             let mut swapped = output.clone();
             swapped["modelSha256"] = json!("foreign");
             if output["status"] == "ok" {
                 output["checker"]["exploredStates"] = json!(0);
             } else {
+                let (a, b) = (&output["trace"][0], &output["trace"][1]);
+                let mut dirty = a.clone();
+                dirty["state"]["v1"] = json!(1);
+                for trace in [json!([a]), json!([b, a]), json!([a, a]), json!([dirty, b])] {
+                    let mut bad = output.clone();
+                    bad["trace"] = trace;
+                    item.result_json = bad.to_string();
+                    assert!(check(item.clone()).is_err());
+                }
                 output["checker"]["violated"] = json!(["wrong"]);
             }
             for bad in [swapped, output] {
