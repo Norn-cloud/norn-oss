@@ -8,8 +8,7 @@ use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use walkdir::WalkDir;
-
+use crate::workspace_files::Entry;
 use crate::{Violation, violation};
 
 mod budgets;
@@ -438,10 +437,11 @@ mod tests {
             ));
             let dir_sizes = tc.draw(gs::vecs(gs::integers::<usize>().max_value(10)).max_size(3));
             let dir = tempfile::tempdir().unwrap();
-            let (root, manifest) = (dir.path(), dir.path().join("b.toml"));
-            let dir_toml = format!("[[directory]]\nname = \"fx\"\nmax_bytes = {dir_cap}\npaths = [\"crates/*/fx\"]\n");
-            let sample = format!("[[artifact]]\nname = \"norn\"\nmax_bytes = {bin_cap}\npaths = [\"target/norn\", \"alt/norn\"]\n{dir_toml}");
-            std::fs::write(&manifest, &sample).unwrap();
+            let root = dir.path();
+            crate::baseline_shrink::git(root, &["init", "-q"]).unwrap();
+            let dir_decl = format!("const DIRECTORIES: &[Budget] = &[Budget {{ name: \"fx\", max_bytes: {dir_cap}, paths: &[\"crates/*/fx\"] }}];\n");
+            let sample = format!("const ARTIFACTS: &[Budget] = &[Budget {{ name: \"norn\", max_bytes: {bin_cap}, paths: &[\"target/norn\", \"alt/norn\"] }}];\n{dir_decl}");
+            let manifest = parse_manifest(&sample, "sample").unwrap();
             std::fs::create_dir_all(root.join("crates/a/fx")).unwrap();
             for (i, &n) in dir_sizes.iter().enumerate() {
                 std::fs::write(root.join(format!("crates/a/fx/f{i}")), vec![b'y'; n]).unwrap();
@@ -466,8 +466,8 @@ mod tests {
             assert_eq!((p.len(), f.len()), want);
             let rel = format!("{}target/norn", if slash { "x/" } else { "x-" });
             assert_eq!(matches_rel_path(&rel, "target/norn"), slash);
-            let paths = if drop_alt { "[\"target/norn\"]" } else { "[\"target/norn\", \"alt/norn\"]" };
-            let next = format!("[[artifact]]\nname = \"norn\"\nmax_bytes = {next_cap}\npaths = {paths}\n{}", if drop_dir { "" } else { &dir_toml });
+            let paths = if drop_alt { "&[\"target/norn\"]" } else { "&[\"target/norn\", \"alt/norn\"]" };
+            let next = format!("const ARTIFACTS: &[Budget] = &[Budget {{ name: \"norn\", max_bytes: {next_cap}, paths: {paths} }}];\n{}", if drop_dir { "const DIRECTORIES: &[Budget] = &[];\n" } else { &dir_decl });
             let rules: Vec<&str> = monotonic(&sample, &next).unwrap().into_iter().map(|v| v.rule).collect();
             let want_rules: Vec<&str> = [
                 (next_cap > bin_cap, "baseline-raised-count"),

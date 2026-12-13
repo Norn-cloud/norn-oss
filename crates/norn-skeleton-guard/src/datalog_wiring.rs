@@ -981,8 +981,8 @@ mod tests {
 
     #[test]
     fn wiring_facts_and_waiver_monotonicity_match_reference_model() {
-        let base = include_str!("../../../LAWS.toml");
-        let laws: crate::laws::Manifest = toml::from_str(base).expect("laws");
+        let base = include_str!("laws/registry.rs");
+        let laws = crate::laws::load();
         Hegel::new(|tc| {
             let id = tc.draw(gs::from_regex("[a-z]{2,4}"));
             let sys = tc.draw(gs::from_regex("[A-Z][a-z]{2,4}"));

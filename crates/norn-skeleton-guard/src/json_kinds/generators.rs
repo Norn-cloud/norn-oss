@@ -40,7 +40,6 @@ pub(crate) struct Generator {
     pub(crate) exactness: Exactness,
 }
 
-const IR_TESTS: &str = "crates/norn-ir/tests/";
 const CONSTITUTION_TEST: &str = "crates/norn-cell/tests/constitution.rs";
 const CONSTITUTION: &str = "registry/core/src/constitution.rs";
 const CLIENTS: &str = "scripts/ci/clients.sh";

@@ -6,6 +6,7 @@ use norn_skeleton_guard::test_loc::{
     TS_PACKAGE_PARENTS, TestLoc, check_test_loc, is_ts_test_file, test_loc_baseline_json,
     ts_test_loc,
 };
+use serde_json::json;
 
 const DIRS: [&str; 9] = [
     "src",

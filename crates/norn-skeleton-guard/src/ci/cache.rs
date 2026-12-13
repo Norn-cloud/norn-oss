@@ -790,7 +790,7 @@ pub(crate) fn scan_listed_files<T: DeserializeOwned + Serialize + Send>(
     load_files(
         root,
         &paths,
-        cache_dir,
+        cache_dir.map(|dir| (dir, "")),
         &summarize,
         &valid,
         &|_| namespace.to_owned(),

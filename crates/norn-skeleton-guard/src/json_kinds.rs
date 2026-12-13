@@ -285,7 +285,7 @@ pub(crate) fn check(
     let mut findings = Vec::new();
     let mut counts = BTreeMap::new();
     let mut files = Vec::new();
-    let mut owned = BTreeMap::new();
+    let mut owned: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
     for entry in entries {
         let path = entry.path.as_str();
         if !json(path) || !present(root, path)? {

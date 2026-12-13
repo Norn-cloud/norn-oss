@@ -744,6 +744,71 @@ fn scanner_arity(name: &str) -> Option<usize> {
 /// A law must never shadow or augment scanned facts, even indirectly via
 /// rule heads. Only negated shrink-only waivers may have zero definitions.
 /// Reject ambiguity before delegating to the engine.
+fn evaluate_one(
+    law_id: &str,
+    law_rule: &str,
+    law_predicate: &str,
+    law_program: &str,
+    scanned: &BTreeSet<&str>,
+    storage: &InMemoryStorage,
+    violations: &mut Vec<Violation>,
+) -> Result<(), String> {
+    let program = parse_program(law_program)
+        .map_err(|err| format!("{MANIFEST}: datalog_law `{law_id}` parse error: {err}"))?;
+    let defined = program.defined();
+    if let Some(name) = defined
+        .iter()
+        .copied()
+        .find(|name| scanned.contains(name) || scanner_arity(name).is_some())
+    {
+        return Err(format!(
+            "{MANIFEST}: datalog_law `{law_id}` defines scanned predicate `{name}`"
+        ));
+    }
+    if !program
+        .rules
+        .iter()
+        .any(|rule| rule.head.predicate == law_predicate)
+    {
+        return Err(format!(
+            "{MANIFEST}: datalog_law {law_id} has no rule for output {law_predicate}"
+        ));
+    }
+    let arities = program
+        .arities()
+        .map_err(|err| format!("{MANIFEST}: datalog_law {law_id}: {err}"))?;
+    for (name, arity) in arities {
+        if let Some(expected) = scanner_arity(&name) {
+            if expected != arity {
+                return Err(format!(
+                    "{MANIFEST}: datalog_law {law_id} reads {name} with arity {arity}, expected {expected}"
+                ));
+            }
+        } else if !defined.contains(name.as_str())
+            && !scanned.contains(name.as_str())
+            && (!name.ends_with("_waived")
+                || program.rules.iter().flat_map(|rule| &rule.body).any(|clause| {
+                    matches!(clause, datafox::Clause::Atom(atom) if atom.predicate == name)
+                }))
+        {
+            return Err(format!(
+                "{MANIFEST}: datalog_law {law_id} reads unknown input {name}"
+            ));
+        }
+    }
+    let wanted = [law_predicate];
+    let derived = datafox::evaluate(&program, storage, Some(&wanted))
+        .map_err(|err| format!("{MANIFEST}: datalog_law `{law_id}` eval error: {err}"))?;
+    let rule = leak_rule_name(law_rule);
+    for tuple in derived.tuples(law_predicate) {
+        violations.push(violation(
+            rule,
+            format!("{MANIFEST}: `{law_id}` violated by {}", format_tuple(tuple)),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn evaluate(
     manifest: &Manifest,
     storage: &InMemoryStorage,
@@ -751,62 +816,15 @@ pub(crate) fn evaluate(
     let scanned: BTreeSet<_> = storage.predicates().collect();
     let mut violations = Vec::new();
     for law in &manifest.datalog_law {
-        let program = parse_program(law.program)
-            .map_err(|err| format!("{MANIFEST}: datalog_law `{}` parse error: {err}", law.id))?;
-        let defined = program.defined();
-        if let Some(name) = defined
-            .iter()
-            .copied()
-            .find(|name| scanned.contains(name) || scanner_arity(name).is_some())
-        {
-            return Err(format!(
-                "{MANIFEST}: datalog_law `{}` defines scanned predicate `{name}`",
-                law.id
-            ));
-        }
-        if !program
-            .rules
-            .iter()
-            .any(|rule| rule.head.predicate == law.predicate)
-        {
-            return Err(format!(
-                "{MANIFEST}: datalog_law {} has no rule for output {}",
-                law.id, law.predicate
-            ));
-        }
-        let arities = program
-            .arities()
-            .map_err(|err| format!("{MANIFEST}: datalog_law {}: {err}", law.id))?;
-        for (name, arity) in arities {
-            if let Some(expected) = scanner_arity(&name) {
-                if expected != arity {
-                    return Err(format!(
-                        "{MANIFEST}: datalog_law {} reads {name} with arity {arity}, expected {expected}",
-                        law.id
-                    ));
-                }
-            } else if !defined.contains(name.as_str())
-                && !scanned.contains(name.as_str())
-                && (!name.ends_with("_waived") || program.rules.iter().flat_map(|rule| &rule.body)
-                    .any(|clause| matches!(clause, datafox::Clause::Atom(atom) if atom.predicate == name)))
-            {
-                return Err(format!("{MANIFEST}: datalog_law {} reads unknown input {name}", law.id));
-            }
-        }
-        let wanted = [law.predicate];
-        let derived = datafox::evaluate(&program, storage, Some(&wanted))
-            .map_err(|err| format!("{MANIFEST}: datalog_law `{}` eval error: {err}", law.id))?;
-        let rule = leak_rule_name(law.rule);
-        for tuple in derived.tuples(law.predicate) {
-            violations.push(violation(
-                rule,
-                format!(
-                    "{MANIFEST}: `{}` violated by {}",
-                    law.id,
-                    format_tuple(tuple)
-                ),
-            ));
-        }
+        evaluate_one(
+            law.id,
+            law.rule,
+            law.predicate,
+            law.program,
+            &scanned,
+            storage,
+            &mut violations,
+        )?;
     }
     Ok(violations)
 }
@@ -818,7 +836,7 @@ mod tests {
 
     #[test]
     fn datalog_inputs_and_ambient_env_match_reference_model() {
-        let base = include_str!("../../../LAWS.toml");
+        let base_laws = crate::laws::load();
         Hegel::new(|tc| {
             let kind = tc.draw(gs::integers::<u8>().max_value(6));
             let with_fact = tc.draw(gs::booleans());
@@ -843,13 +861,6 @@ mod tests {
                 format!("unknown input {id}_waived"),
             ];
             let idx = usize::from(kind);
-            let hdr =
-                "law=[]\n[[datalog_law]]\nid=\"t\"\nrule=\"r\"\npredicate=\"out\"\nstatement=\"s\"";
-            let text = progs.get(idx).map_or_else(
-                || base.to_owned(),
-                |prog| format!("{hdr}\nprogram='''{prog}'''"),
-            );
-            let laws: Manifest = toml::from_str(&text).expect("laws");
             let mut storage = InMemoryStorage::new();
             if with_fact {
                 storage.insert(
@@ -857,7 +868,15 @@ mod tests {
                     vec![Value::string("a"), Value::string(id.as_str())],
                 );
             }
-            let res = evaluate(&laws, &storage);
+            let res = match progs.get(idx) {
+                Some(prog) => {
+                    let scanned: BTreeSet<_> = storage.predicates().collect();
+                    let mut violations = Vec::new();
+                    evaluate_one("t", "r", "out", prog, &scanned, &storage, &mut violations)
+                        .map(|()| violations)
+                }
+                None => evaluate(&base_laws, &storage),
+            };
             match diags.get(idx) {
                 Some(want) => assert!(res.is_err_and(|e| e.contains(want.as_str()))),
                 None => assert!(res.is_ok()),

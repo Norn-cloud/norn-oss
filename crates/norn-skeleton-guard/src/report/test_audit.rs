@@ -404,8 +404,8 @@ mod tests {
     fn detects_markers_and_preserves_shared_scan_paradigms() {
         Hegel::new(|tc| {
             let flags = tc.draw(gs::vecs(gs::booleans()).min_size(6).max_size(6));
-            let (shadowed, add_verus, add_prop, strict, deny) = tc.draw(hegel::tuples!(
-                gs::booleans(), gs::booleans(), gs::booleans(), gs::booleans(), gs::booleans()
+            let (shadowed, add_verus, add_prop) = tc.draw(hegel::tuples!(
+                gs::booleans(), gs::booleans(), gs::booleans()
             ));
             let snippets = [
                 "hegel::Hegel::new(f).run();",
@@ -446,7 +446,7 @@ mod tests {
             assert_eq!((audit.plain_examples, audit.disallowed_tests.len()), (plain, plain));
             assert_eq!(audit.by_paradigm.get(&Paradigm::Verus).copied(), Some(usize::from(flags[4]).saturating_add(usize::from(add_verus))));
             assert_eq!(audit.by_paradigm.get(&Paradigm::Proptest).copied(), Some(usize::from(flags[1]).saturating_add(usize::from(add_prop))));
-            assert_eq!(audit.fails(strict, if deny { TestMode::Deny } else { TestMode::Advisory }), (strict || deny) && plain > 0);
+            assert_eq!(audit.fails(), plain > 0);
         })
         .settings(
             Settings::new()
