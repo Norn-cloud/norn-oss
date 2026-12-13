@@ -73,6 +73,7 @@ mod inheritance;
 pub mod interfaces;
 pub mod jdm_profile;
 pub mod labels;
+pub(crate) mod law_core;
 mod law_settings;
 pub mod layout;
 /// Typed Core admission and facts for lifecycle transition guards.

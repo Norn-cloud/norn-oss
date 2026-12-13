@@ -75,14 +75,14 @@ fn authored_law(artifacts: &[ArtifactEnvelope]) -> DemoResult<LawIR> {
 
 fn refusal_probe(
     artifacts: &[ArtifactEnvelope],
-    predicate: &str,
+    predicate: norn_ir::v2::core::CoreProgram,
 ) -> DemoResult<Vec<ArtifactEnvelope>> {
     let mut edited = artifacts.to_vec();
     let mut law = authored_law(artifacts)?;
     let LawResponse::Predicate { expression } = &mut law.response else {
         return Err("refusal probe requires the authored predicate law".into());
     };
-    expression.0 = predicate.into();
+    *expression = predicate;
     let envelope = edited
         .iter_mut()
         .find(|a| a.artifact_id == "demo.fine_mass_conservation.law")
@@ -164,7 +164,9 @@ fn rehearse(input: &str, mut stdout: impl std::io::Write) -> DemoResult<()> {
         "{}",
         serde_json::to_string_pretty(challenge.body())?
     )?;
-    let edited = source(&refusal_probe(&artifacts, "true")?)?;
+    #[rustfmt::skip]
+    let always_true: norn_ir::v2::core::CoreProgram = serde_json::from_value(json!({"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":true}}}],"result":0}}))?;
+    let edited = source(&refusal_probe(&artifacts, always_true)?)?;
     if authority.challenge(&edited, &registry).err() != Some(ChallengeError::LawChanged) {
         return Err("protected-law edit did not refuse".into());
     }
@@ -172,7 +174,9 @@ fn rehearse(input: &str, mut stdout: impl std::io::Write) -> DemoResult<()> {
         stdout,
         "CURRENT: protected-law edit refused: LawChanged (challenge boundary only)"
     )?;
-    let refused = check_artifact_set(&refusal_probe(&artifacts, "self.missing == 1")?, &context);
+    #[rustfmt::skip]
+    let missing_prop: norn_ir::v2::core::CoreProgram = serde_json::from_value(json!({"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"read","path":{"alias":"self","property":"missing"}}},{"id":1,"ty":{"kind":"int","lo":1,"hi":1},"op":{"kind":"const","value":{"kind":"int","value":1}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":1}}],"result":2}}))?;
+    let refused = check_artifact_set(&refusal_probe(&artifacts, missing_prop)?, &context);
     if !refused.iter().any(norn_checker::Diagnostic::is_error) {
         return Err("invalid property binding was admitted".into());
     }

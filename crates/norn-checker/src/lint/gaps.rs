@@ -438,24 +438,21 @@ fn check_law_magic_constants(set: &LintSet<'_>, out: &mut Vec<Diagnostic>) {
         let Ok(law) = artifact.payload.to_json_value().decode::<norn_ir::LawIR>() else {
             continue;
         };
-        let mut expressions: Vec<(String, &str)> = Vec::new();
+        let mut programs: Vec<(String, &norn_ir::v2::core::CoreProgram)> = Vec::new();
         if let Some(cond) = &law.condition {
-            expressions.push(("/payload/condition".to_owned(), cond.as_str()));
+            programs.push(("/payload/condition".to_owned(), cond));
         }
         if let norn_ir::LawResponse::Predicate { expression } = &law.response {
-            expressions.push((
-                "/payload/response/expression".to_owned(),
-                expression.as_str(),
-            ));
+            programs.push(("/payload/response/expression".to_owned(), expression));
         }
         for (index, exc) in law.exceptions.iter().enumerate() {
-            expressions.push((
+            programs.push((
                 format!("/payload/exceptions/{index}/condition"),
-                exc.condition.as_str(),
+                &exc.condition,
             ));
         }
-        for (pointer, expr) in expressions {
-            for literal in extract_magic_numeric_literals(expr) {
+        for (pointer, program) in programs {
+            for literal in crate::law_core::extract_magic_numeric_literals(program) {
                 out.push(finding(
                     codes::LAW_MAGIC_CONSTANT,
                     format!(
@@ -468,129 +465,4 @@ fn check_law_magic_constants(set: &LintSet<'_>, out: &mut Vec<Diagnostic>) {
             }
         }
     }
-}
-
-fn extract_magic_numeric_literals(expr: &str) -> Vec<String> {
-    let bytes = expr.as_bytes();
-    let mut index = 0_usize;
-    let mut out = Vec::new();
-    let mut prev_non_ws: Option<u8> = None;
-    while index < bytes.len() {
-        let Some(&b) = bytes.get(index) else {
-            break;
-        };
-        if b == b'\'' || b == b'"' {
-            let quote = b;
-            index = index.saturating_add(1);
-            while let Some(&c) = bytes.get(index) {
-                index = index.saturating_add(1);
-                if c == b'\\' {
-                    index = index.saturating_add(1);
-                } else if c == quote {
-                    break;
-                }
-            }
-            prev_non_ws = Some(quote);
-            continue;
-        }
-        if b.is_ascii_whitespace() {
-            index = index.saturating_add(1);
-            continue;
-        }
-        if b.is_ascii_alphabetic() || b == b'_' {
-            while bytes
-                .get(index)
-                .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
-            {
-                index = index.saturating_add(1);
-            }
-            prev_non_ws = Some(b'a');
-            continue;
-        }
-        let unary_minus = b == b'-'
-            && bytes
-                .get(index.saturating_add(1))
-                .is_some_and(u8::is_ascii_digit)
-            && !matches!(prev_non_ws, Some(b'a' | b'0' | b')' | b']' | b'\'' | b'"'));
-        if b.is_ascii_digit() || unary_minus {
-            let start = index;
-            if unary_minus {
-                index = index.saturating_add(1);
-            }
-            while bytes.get(index).is_some_and(u8::is_ascii_digit) {
-                index = index.saturating_add(1);
-            }
-            if bytes.get(index) == Some(&b'.')
-                && bytes
-                    .get(index.saturating_add(1))
-                    .is_some_and(u8::is_ascii_digit)
-            {
-                index = index.saturating_add(1);
-                while bytes.get(index).is_some_and(u8::is_ascii_digit) {
-                    index = index.saturating_add(1);
-                }
-            }
-            if let Some(raw) = expr.get(start..index)
-                && !is_trivial_numeric_literal(raw)
-                && !(is_calendar_scaling_constant(raw)
-                    && is_scaling_operator_context(prev_non_ws, next_non_ws_byte(bytes, index)))
-            {
-                out.push(raw.to_owned());
-            }
-            prev_non_ws = Some(b'0');
-            continue;
-        }
-        prev_non_ws = Some(b);
-        index = index.saturating_add(1);
-    }
-    out
-}
-
-fn next_non_ws_byte(bytes: &[u8], mut index: usize) -> Option<u8> {
-    while let Some(&byte) = bytes.get(index) {
-        if !byte.is_ascii_whitespace() {
-            return Some(byte);
-        }
-        index = index.saturating_add(1);
-    }
-    None
-}
-
-fn is_calendar_scaling_constant(raw: &str) -> bool {
-    if raw.starts_with('-') {
-        return false;
-    }
-    let (int_part, frac_part) = match raw.split_once('.') {
-        Some((i, f)) => (i, f),
-        None => (raw, ""),
-    };
-    let int_trimmed = int_part.trim_start_matches('0');
-    let frac_trimmed = frac_part.trim_end_matches('0');
-    matches!(
-        (int_trimmed, frac_trimmed),
-        ("12" | "24" | "60" | "365", "") | ("365", "25")
-    )
-}
-
-const fn is_scaling_operator_context(prev_non_ws: Option<u8>, next_non_ws: Option<u8>) -> bool {
-    matches!(prev_non_ws, Some(b'*' | b'/')) || matches!(next_non_ws, Some(b'*'))
-}
-
-fn is_trivial_numeric_literal(raw: &str) -> bool {
-    let (neg, body) = match raw.strip_prefix('-') {
-        Some(rest) => (true, rest),
-        None => (false, raw),
-    };
-    let (int_part, frac_part) = match body.split_once('.') {
-        Some((i, f)) => (i, f),
-        None => (body, ""),
-    };
-    if frac_part.bytes().any(|b| b != b'0') {
-        return false;
-    }
-    let trimmed = int_part.trim_start_matches('0');
-    if trimmed.is_empty() {
-        return true;
-    }
-    matches!((neg, trimmed), (_, "1") | (false, "100"))
 }
