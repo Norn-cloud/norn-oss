@@ -52,17 +52,17 @@ jobs:
         run: |
           set -euo pipefail
           python3 -I scripts/ci/moon_crates.py --check-locks
-          head_sha=$(git rev-parse --verify HEAD^{commit})
+          head_sha=$(git rev-parse --verify "HEAD^{commit}")
           base_sha=""
           if [[ $EVENT_NAME == push && $REF_NAME == refs/heads/staging ]]; then
             # Always diff staging against the last green main commit, never event.before.
-            main_sha=$(git rev-parse --verify refs/remotes/origin/main^{commit})
+            main_sha=$(git rev-parse --verify "refs/remotes/origin/main^{commit}")
             if ! git merge-base --is-ancestor "$main_sha" "$head_sha"; then
               echo "::error::staging ($head_sha) does not contain origin/main ($main_sha); rebase or merge main first"
               exit 1
             fi
             if [[ $main_sha == "$head_sha" ]]; then
-              base_sha=$(git rev-parse --verify HEAD^^{commit} 2>/dev/null || printf '%s' "$main_sha")
+              base_sha=$(git rev-parse --verify "HEAD^^{commit}" 2>/dev/null || printf '%s' "$main_sha")
             else
               base_sha=$main_sha
             fi
@@ -71,7 +71,7 @@ jobs:
               base_sha=$(git rev-parse --verify "${NORN_CI_BASE}^{commit}" 2>/dev/null || true)
             fi
             if [[ -z $base_sha ]]; then
-              base_sha=$(git rev-parse --verify HEAD^^{commit})
+              base_sha=$(git rev-parse --verify "HEAD^^{commit}")
             fi
           fi
           export NORN_CI_BASE="$base_sha"
@@ -94,9 +94,11 @@ jobs:
           echo "promoted_run_id=$promoted_run_id" >> "$GITHUB_OUTPUT"
 
           if [[ -n $promoted_run_id ]]; then
-            echo "is_writer=false" >> "$GITHUB_OUTPUT"
-            echo "groups=[]" >> "$GITHUB_OUTPUT"
-            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "is_writer=false"
+              echo "groups=[]"
+              echo "docs_only=false"
+            } >> "$GITHUB_OUTPUT"
             echo "Promoted exact commit \`$head_sha\` from passing staging CI run #$promoted_run_id; skipping duplicate validation." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
@@ -247,7 +249,7 @@ jobs:
             echo 'Check that the digest below matches the extracted checksum file.'
             echo '```sh'
             sed "s/^/# /" norn-gate.sha256
-            echo 'sha256sum -c norn-gate.sha256 && install -Dm755 norn-gate "$HOME/.local/bin/norn-gate"'
+            echo "sha256sum -c norn-gate.sha256 && install -Dm755 norn-gate \"\$HOME/.local/bin/norn-gate\""
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Publish the tested Linux x86-64 gate
@@ -284,7 +286,7 @@ jobs:
           set -euo pipefail
           bash scripts/ci/secret-scan.sh
           base_sha="$(git rev-parse --verify "${NORN_CI_BASE}^{commit}")"
-          head_sha="$(git rev-parse --verify HEAD^{commit})"
+          head_sha="$(git rev-parse --verify "HEAD^{commit}")"
           if [[ $base_sha == "$head_sha" ]]; then
             printf 'docs-only: comparison base %s resolves to HEAD (%s); refusing self-comparison\n' "$NORN_CI_BASE" "$head_sha" >&2
             exit 1
@@ -506,10 +508,10 @@ jobs:
             echo "Confirm the tested commit $GITHUB_SHA matches the intended change. Treat the download as untrusted data."
             echo 'Download into a fresh directory, check the digest and review every difference.'
             echo '```bash'
-            echo 'dir=$(mktemp -d) &&'
+            echo "dir=\$(mktemp -d) &&"
             echo "gh run download $GITHUB_RUN_ID -R $GITHUB_REPOSITORY -n cli-contract-$GITHUB_SHA-$GITHUB_RUN_ATTEMPT -D \"\$dir\" &&"
             echo "echo \"$DIGEST  \$dir/cli.contract.json\" | sha256sum -c - &&"
-            echo 'git diff --no-index -- crates/norn-cli/cli.contract.json "$dir/cli.contract.json"'
+            echo "git diff --no-index -- crates/norn-cli/cli.contract.json \"\$dir/cli.contract.json\""
             echo '```'
             echo 'Only after confirming the digest and intended additive changes, copy the JSON into crates/norn-cli/cli.contract.json and rerun CI.'
           } >> "$GITHUB_STEP_SUMMARY"
@@ -627,12 +629,12 @@ jobs:
             echo 'Use a clean checkout of this exact merge. Treat the patch as untrusted. Download within one day.'
             echo '```bash'
             echo "test \"\$(git rev-parse HEAD)\" = $GITHUB_SHA &&"
-            echo 'dir=$(mktemp -d) &&'
+            echo "dir=\$(mktemp -d) &&"
             echo "gh run download $GITHUB_RUN_ID -R $GITHUB_REPOSITORY -n core-fixtures-$NORN_CI_TASK-$GITHUB_SHA-$GITHUB_RUN_ATTEMPT -D \"\$dir\" &&"
             echo "echo \"$DIGEST  \$dir/fixtures.patch\" | sha256sum -c - &&"
-            echo 'git apply --stat --check "$dir/fixtures.patch" && sed -n l "$dir/fixtures.patch"'
+            echo "git apply --stat --check \"\$dir/fixtures.patch\" && sed -n l \"\$dir/fixtures.patch\""
             echo '```'
-            echo 'Review every path and JSON change. Only after approval, run `git apply "$dir/fixtures.patch"` and rerun strict CI. This does not clear the original failure.'
+            echo "Review every path and JSON change. Only after approval, run \`git apply \"\$dir/fixtures.patch\"\` and rerun strict CI. This does not clear the original failure."
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Pack the Moon task cache for the cache job
         env:

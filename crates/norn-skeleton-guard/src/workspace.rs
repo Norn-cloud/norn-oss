@@ -119,6 +119,7 @@ guards! {
     NornStyle, crate::norn_style::GUARD, FullScan;
     HegelOnlyProperties, crate::property_tools::GUARD, WorkspaceFiles;
     RustFormat, crate::rust_format::GUARD;
+    YamlPolicy, crate::yaml_policy::GUARD, WorkspaceFiles;
 }
 
 /// Input and scope for a workspace check.
@@ -636,6 +637,12 @@ impl Workspace<'_> {
                 Guard::ScriptHygiene | Guard::BaselineShrink | Guard::RustFormat => {
                     record(self.check_repo_guard(spec.id, inputs.files)?)
                 }
+                Guard::YamlPolicy => record(crate::yaml_policy::check(
+                    root,
+                    self.options.base,
+                    self.options.cache,
+                    inputs.files,
+                )?),
                 Guard::SkeletonDependencies | Guard::AscentNoClock | Guard::Ring0Io => {
                     record(check_dependencies(spec.id, inputs.metadata, root)?)
                 }

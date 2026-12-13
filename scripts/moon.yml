@@ -11,12 +11,6 @@ tasks:
     options:
       cache: false
       runFromWorkspaceRoot: true
-  workflow:
-    command: "bash scripts/ci/workflow-checks.sh"
-    inputs: []
-    options:
-      cache: false
-      runFromWorkspaceRoot: true
   guard-suite:
     command: "bash scripts/ci/guard-suite.sh"
     inputs: []
@@ -83,7 +77,6 @@ tasks:
     command: "noop"
     deps:
       - "~:python"
-      - "~:workflow"
       - "~:guard-suite"
     options:
       cache: false
