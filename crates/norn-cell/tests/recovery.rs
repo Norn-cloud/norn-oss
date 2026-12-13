@@ -377,7 +377,5 @@ mod sigkill {
             for (view, after, expected) in [("ledger head", head(&recovered), head(&reference)), ("conserved state", state(&recovered), state(&reference))] { assert_eq!(after, expected, "{view}"); }
             Ok(())
         });
-
-
-}
+    }
 }

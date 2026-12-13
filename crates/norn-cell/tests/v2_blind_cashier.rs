@@ -134,93 +134,92 @@ fn conflicted<T>(result: Result<T, CommitError<CellError>>, expected: u64, curre
 #[test]
 #[rustfmt::skip]
 fn blind_cashier_reconciles_without_spill_and_consumes_the_shift_once() -> Result<(), Box<dyn std::error::Error>> {
-norn_testkit::check_property(&norn_testkit::Settings::new(file!()).cases(6), &("turn-[a-z]{1,12}"), |turn| {
-let run = || -> Result<(), Box<dyn std::error::Error>> { 
+    norn_testkit::check_property(&norn_testkit::Settings::new(file!()).cases(6), &("turn-[a-z]{1,12}"), |turn| {
+        let run = || -> Result<(), Box<dyn std::error::Error>> {
+            let mut cell = cell()?;
+            let catalog = LabelCatalog::new([&from_value(marking())?]);
+            let treasury = catalog.label([&MarkingId(TREASURY.into())]).map_err(|err| format!("{err:?}"))?;
+            let (public, sinks) = (LabelSet::default(), [LabelSet::default(), treasury, LabelSet::default()]);
+            let sink_map: BTreeMap<_, _> = ["counted", "variance", "status"]
+                .map(|p| (ObjectTypeName(SHIFT.into()), PropertyId(p.into())))
+                .into_iter()
+                .zip(sinks.clone())
+                .collect();
+            let s1 = FactKey::new(SHIFT, "s1");
+            let claim = ClaimRef { object_type: ObjectTypeName(SHIFT.into()), object_id: "s1".into() };
+            let consume = ClaimDelta { consume: BTreeSet::from([claim.clone()]), ..ClaimDelta::default() };
+            let pin = ClaimDelta { pin: BTreeSet::from([claim.clone()]), ..ClaimDelta::default() };
+            let expected_path: ReadPath = from_value(json!({"alias": "till", "property": "expected_balance"}))?;
+            let read_at = |version| BTreeMap::from([(expected_path.clone(), (s1.clone(), FactVersion(version)))]);
+            let allow = |_: &ActionCallRecord| -> Result<(), String> { Ok(()) };
+            let (total, fallible) = (reconcile(&catalog, &sinks, 1_000_000), reconcile(&catalog, &sinks, 9));
+            let links = BTreeMap::new();
+            let check = |cell: &Cell, summary: &IfcSummary, recorded: Option<&ActionCallRecord>, record: &ActionCallRecord, delta: &ClaimDelta, reads: &[ClaimRead], version: u64| {
+                check_v2_commit(&V2CommitPlan {
+                    host: cell, recorded, record, authorize: &allow, summary, catalog: &catalog, clearance: &public, sinks: &sink_map,
+                    rows: &read_at(version), links: &links, delta, claim_reads: reads, laws: &[], now_ms: 10,
+                })
+            };
+            let live = [ClaimRead { claim: claim.clone(), state: St::Live, version: 1 }];
+            let first = record(turn.as_str(), &consume);
+            assert!(cell.supports_v2_commit());
 
-    let mut cell = cell()?;
-    let catalog = LabelCatalog::new([&from_value(marking())?]);
-    let treasury = catalog.label([&MarkingId(TREASURY.into())]).map_err(|err| format!("{err:?}"))?;
-    let (public, sinks) = (LabelSet::default(), [LabelSet::default(), treasury, LabelSet::default()]);
-    let sink_map: BTreeMap<_, _> = ["counted", "variance", "status"]
-        .map(|p| (ObjectTypeName(SHIFT.into()), PropertyId(p.into())))
-        .into_iter()
-        .zip(sinks.clone())
-        .collect();
-    let s1 = FactKey::new(SHIFT, "s1");
-    let claim = ClaimRef { object_type: ObjectTypeName(SHIFT.into()), object_id: "s1".into() };
-    let consume = ClaimDelta { consume: BTreeSet::from([claim.clone()]), ..ClaimDelta::default() };
-    let pin = ClaimDelta { pin: BTreeSet::from([claim.clone()]), ..ClaimDelta::default() };
-    let expected_path: ReadPath = from_value(json!({"alias": "till", "property": "expected_balance"}))?;
-    let read_at = |version| BTreeMap::from([(expected_path.clone(), (s1.clone(), FactVersion(version)))]);
-    let allow = |_: &ActionCallRecord| -> Result<(), String> { Ok(()) };
-    let (total, fallible) = (reconcile(&catalog, &sinks, 1_000_000), reconcile(&catalog, &sinks, 9));
-    let links = BTreeMap::new();
-    let check = |cell: &Cell, summary: &IfcSummary, recorded: Option<&ActionCallRecord>, record: &ActionCallRecord, delta: &ClaimDelta, reads: &[ClaimRead], version: u64| {
-        check_v2_commit(&V2CommitPlan {
-            host: cell, recorded, record, authorize: &allow, summary, catalog: &catalog, clearance: &public, sinks: &sink_map,
-            rows: &read_at(version), links: &links, delta, claim_reads: reads, laws: &[], now_ms: 10,
-        })
-    };
-    let live = [ClaimRead { claim: claim.clone(), state: St::Live, version: 1 }];
-    let first = record(turn.as_str(), &consume);
-    assert!(cell.supports_v2_commit());
+            let roles = BTreeMap::from([(DisclosureRole::Read, BTreeSet::from([SCOPE.to_owned()]))]);
+            let grants = AuthorityGrants { principal: "cashier".into(), clearance: ClassificationLabel::default(), roles, declassifications: BTreeSet::new() };
+            let cashier = cell.owner().issue_caller_authority(grants);
+            let seen = |cell: &Cell| -> Result<Vec<String>, Box<dyn std::error::Error>> {
+                let shown = cell.store().read(&cashier).object(SHIFT, "s1")?.ok_or("shift")?;
+                Ok(shown.row().fields().keys().cloned().collect())
+            };
+            let before = seen(&cell)?;
 
-    let roles = BTreeMap::from([(DisclosureRole::Read, BTreeSet::from([SCOPE.to_owned()]))]);
-    let grants = AuthorityGrants { principal: "cashier".into(), clearance: ClassificationLabel::default(), roles, declassifications: BTreeSet::new() };
-    let cashier = cell.owner().issue_caller_authority(grants);
-    let seen = |cell: &Cell| -> Result<Vec<String>, Box<dyn std::error::Error>> {
-        let shown = cell.store().read(&cashier).object(SHIFT, "s1")?.ok_or("shift")?;
-        Ok(shown.row().fields().keys().cloned().collect())
-    };
-    let before = seen(&cell)?;
+            let refused = check(&cell, &fallible, None, &first, &consume, &live, 1);
+            let at_commit_pc = |r: &LabelRefusal<CellError>| matches!(r, LabelRefusal::Uncleared { stage: ClearanceStage::CommitPc, .. });
+            assert!(matches!(&refused, Err(V2Stop::Labels(r)) if at_commit_pc(r)), "{refused:?}");
 
-    let refused = check(&cell, &fallible, None, &first, &consume, &live, 1);
-    let at_commit_pc = |r: &LabelRefusal<CellError>| matches!(r, LabelRefusal::Uncleared { stage: ClearanceStage::CommitPc, .. });
-    assert!(matches!(&refused, Err(V2Stop::Labels(r)) if at_commit_pc(r)), "{refused:?}");
+            let produce = ClaimDelta { produce: BTreeSet::from([claim.clone()]), ..ClaimDelta::default() };
+            let absent = [ClaimRead { claim: claim.clone(), state: St::Absent, version: 0 }];
+            let admitted = check(&cell, &total, None, &first, &consume, &live, 1).map_err(|stop| format!("{stop:?}"))?;
+            let stale_pin = check(&cell, &total, None, &record("turn-3", &pin), &pin, &live, 1).map_err(|stop| format!("{stop:?}"))?;
+            let blind = check(&cell, &total, None, &record("turn-5", &produce), &produce, &absent, 1).map_err(|stop| format!("{stop:?}"))?;
+            assert_eq!((&admitted.labels().commit_pc, &admitted.labels().writes), (&public, &sinks.to_vec()));
+            assert_eq!(admitted.fences(), [ClaimFence { claim: claim.clone(), mode: BindingMode::Consume, expected_version: 1 }]);
+            assert_ne!(admitted.contract_digest(), stale_pin.contract_digest());
+            cell.commit_v2(commit(&first, Some(FactVersion(1))), &admitted, None, None, None)?;
 
-    let produce = ClaimDelta { produce: BTreeSet::from([claim.clone()]), ..ClaimDelta::default() };
-    let absent = [ClaimRead { claim: claim.clone(), state: St::Absent, version: 0 }];
-    let admitted = check(&cell, &total, None, &first, &consume, &live, 1).map_err(|stop| format!("{stop:?}"))?;
-    let stale_pin = check(&cell, &total, None, &record("turn-3", &pin), &pin, &live, 1).map_err(|stop| format!("{stop:?}"))?;
-    let blind = check(&cell, &total, None, &record("turn-5", &produce), &produce, &absent, 1).map_err(|stop| format!("{stop:?}"))?;
-    assert_eq!((&admitted.labels().commit_pc, &admitted.labels().writes), (&public, &sinks.to_vec()));
-    assert_eq!(admitted.fences(), [ClaimFence { claim: claim.clone(), mode: BindingMode::Consume, expected_version: 1 }]);
-    assert_ne!(admitted.contract_digest(), stale_pin.contract_digest());
-    cell.commit_v2(commit(&first, Some(FactVersion(1))), &admitted, None, None, None)?;
+            let after = seen(&cell)?;
+            assert_eq!(before, ["counted", "status"]);
+            assert!(!after.iter().any(|f| f == "expected_balance" || f == "variance"), "{after:?}");
 
-    let after = seen(&cell)?;
-    assert_eq!(before, ["counted", "status"]);
-    assert!(!after.iter().any(|f| f == "expected_balance" || f == "variance"), "{after:?}");
+            let stored = cell.load(&FactKey::new(ACTION_CALL_TYPE, format!("till.reconcile/{turn}")))?.values.ok_or("record")?;
+            let recorded = ActionCallRecord::from_values(&stored).ok_or("decodes")?;
+            assert_eq!(recorded.claim_binding, first.claim_binding);
+            let consumed = [ClaimRead { claim: claim.clone(), state: St::Consumed, version: 2 }];
+            let (mismatch_rec, second) = (record(turn.as_str(), &pin), record("turn-2", &consume));
+            for (rec_opt, rec, delta, tag) in [
+                (Some(&recorded), &first, &consume, "replayed"),
+                (Some(&recorded), &mismatch_rec, &pin, "mismatch"),
+                (None, &second, &consume, "claims"),
+            ] {
+                let got = check(&cell, &total, rec_opt, rec, delta, &consumed, 2);
+                let ok = match tag {
+                    "replayed" => matches!(got, Err(V2Stop::Replayed(_))),
+                    "mismatch" => matches!(got, Err(V2Stop::ReplayMismatch)),
+                    _ => matches!(got, Err(V2Stop::Claims(_))),
+                };
+                assert!(ok, "{tag}: {got:?}");
+            }
+            assert!(conflicted(cell.commit_v2(commit(&second, Some(FactVersion(1))), &admitted, None, None, None), 1, 2));
+            assert!(conflicted(cell.commit_v2(commit(&record("turn-3", &pin), None), &stale_pin, None, None, None), 1, 2));
 
-    let stored = cell.load(&FactKey::new(ACTION_CALL_TYPE, format!("till.reconcile/{turn}")))?.values.ok_or("record")?;
-    let recorded = ActionCallRecord::from_values(&stored).ok_or("decodes")?;
-    assert_eq!(recorded.claim_binding, first.claim_binding);
-    let consumed = [ClaimRead { claim: claim.clone(), state: St::Consumed, version: 2 }];
-    let (mismatch_rec, second) = (record(turn.as_str(), &pin), record("turn-2", &consume));
-    for (rec_opt, rec, delta, tag) in [
-        (Some(&recorded), &first, &consume, "replayed"),
-        (Some(&recorded), &mismatch_rec, &pin, "mismatch"),
-        (None, &second, &consume, "claims"),
-    ] {
-        let got = check(&cell, &total, rec_opt, rec, delta, &consumed, 2);
-        let ok = match tag {
-            "replayed" => matches!(got, Err(V2Stop::Replayed(_))),
-            "mismatch" => matches!(got, Err(V2Stop::ReplayMismatch)),
-            _ => matches!(got, Err(V2Stop::Claims(_))),
+            cell.commit(CellCommit { writes: vec![FactWrite { key: s1.clone(), expected: FactVersion(2), mutation: FactMutation::Delete }], ..CellCommit::empty() })?;
+            let tombstone = [ClaimRead::tombstone(claim, 3)];
+            let reborn = check(&cell, &total, None, &record("turn-4", &produce), &produce, &tombstone, 2);
+            assert!(matches!(reborn, Err(V2Stop::Claims(_))), "{reborn:?}");
+            assert!(conflicted(cell.commit_v2(commit(&record("turn-5", &produce), Some(FactVersion(0))), &blind, None, None, None), 0, 3));
+            Ok(())
         };
-        assert!(ok, "{tag}: {got:?}");
-    }
-    assert!(conflicted(cell.commit_v2(commit(&second, Some(FactVersion(1))), &admitted, None, None, None), 1, 2));
-    assert!(conflicted(cell.commit_v2(commit(&record("turn-3", &pin), None), &stale_pin, None, None, None), 1, 2));
-
-    cell.commit(CellCommit { writes: vec![FactWrite { key: s1.clone(), expected: FactVersion(2), mutation: FactMutation::Delete }], ..CellCommit::empty() })?;
-    let tombstone = [ClaimRead::tombstone(claim, 3)];
-    let reborn = check(&cell, &total, None, &record("turn-4", &produce), &produce, &tombstone, 2);
-    assert!(matches!(reborn, Err(V2Stop::Claims(_))), "{reborn:?}");
-    assert!(conflicted(cell.commit_v2(commit(&record("turn-5", &produce), Some(FactVersion(0))), &blind, None, None, None), 0, 3));
+        run().map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
+    });
     Ok(())
- }; let result = run();
-result.map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
-});
-Ok(())
 }
