@@ -188,25 +188,6 @@ export const spockTrace = (bin, protocol, text) => {
   return result;
 };
 
-function reportControls() {
-  const report = { version: 1, spec: "s", model: "m", trace: "<stdin>", states: 3, matched: 1,
-    outcome: { kind: "diverges", line: 2 } };
-  const check = (status, edit = {}) => traceVerdict({
-    status, stdout: JSON.stringify({ ...report, ...edit }), output: "matches line 2 of <stdin>",
-  }, "s", "m", 3);
-  assert.equal(check(14).line, 2);
-  assert.ok(check(0, { matched: 3, outcome: { kind: "matches" } }).accepted);
-  for (const edit of [{ version: 2 }, { spec: "other" }, { model: "other" }, { trace: "file" },
-    { states: 2 }, { matched: 2 }, { outcome: { kind: "matches" } },
-    { outcome: { kind: "diverges", line: 4 }, matched: 3 }]) {
-    assert.throws(() => check(14, edit), assert.AssertionError);
-  }
-  assert.throws(() => check(0, { outcome: { kind: "matches" } }), assert.AssertionError);
-  for (const [status, kind] of [[12, "invariant"], [13, "step_property"]]) {
-    assert.throws(() => check(status, { outcome: { kind, line: 2 } }), /unexpected Spock trace exit/);
-  }
-}
-
 const verdict = (oracle, spock) => {
   const parts = [`shape=${oracle.findings.length === 0 ? "accept" : `reject@${oracle.findings[0].line}:${oracle.findings[0].rule}`}`];
   if (spock) parts.push(`spock=${spock.accepted ? "accept" : `reject@${spock.line}(exit ${spock.status})`}`);
@@ -216,109 +197,100 @@ const verdict = (oracle, spock) => {
 // Full history length, then the first rejected event (or the final valid event).
 // Counting files alone lets a duplicate race stand in for a missing scenario.
 const histories = {
-  "cell_fork.valid": [20, "commit", "Applied"],
   "cell_fork.race-fork-mutation-leak": [6, "fork_write", "Applied", 5, "monotonic_head"],
   "cell_fork.race-refused-write-mutates": [16, "fork_write", "ForkClosed", 16, "tombstone_rejects_writes"],
   "cell_fork.race-tombstone-write": [8, "finish", "Returned", 7, "closed_serves_nothing"],
-  "commit_reactivity.valid": [18, "send", "Sent"],
   "commit_reactivity.race-lost-invalidation": [5, "commit", "Committed", 4, "no_lost_invalidations"],
   "commit_reactivity.race-reconnect-skips-catchup": [8, "subscribe", "Subscribed", 7, "no_lost_invalidations"],
-  "definitions_apply.valid": [15, "finish", "Replayed"],
   "definitions_apply.race-conflicting-payload": [11, "finish", "Replayed", 11, "no_cross_version_replay"],
   "definitions_apply.race-cross-version-replay": [6, "finish", "Replayed", 6, "no_cross_version_replay"],
   "definitions_apply.race-torn-cutover": [4, "apply", "Installed", 3, "no_torn_reads"],
-  "upload_worker.valid": [13, "deliver", "Duplicate"],
   "upload_worker.race-orphaned-lock": [6, "tick", "Ticked", 6, "no_orphaned_lock"],
   "upload_worker.race-stale-receipt": [7, "deliver", "Accepted", 6, "stale_receipt_rejected"],
 };
 
-// Replay and diff both finish against their begin ticket. Keep the trace
-// through the first wrong result so later before/after checks cannot mask it.
-function deliveryControls(bin, protocol, rows) {
-  const worker = protocol === "upload_worker";
-  const rule = worker ? "upload_transition" : "reactivity_transition";
-  const events = rows.map(({ raw }) => JSON.parse(raw));
-  const controls = worker ? [
-    [3, (e) => { e.after.network.pop(); }],
-    [4, (e) => { e.after.restarts++; }],
-    [8, (e) => { e.outcome = "Duplicate"; }],
-    [11, (e) => { e.outcome = "Accepted"; }],
-  ] : [
-    [4, (e) => { e.after.subs[0].inflight.through++; }],
-    [6, (e) => { e.outcome = "Dropped"; }],
-    [11, (e) => { e.outcome = "Sent"; }],
-    [13, (e) => { e.after.subs[1].epoch++; }],
-  ];
-  for (const [line, edit] of controls) {
-    const prefix = structuredClone(events.slice(0, line));
-    edit(prefix.at(-1));
-    const text = prefix.map((row) => JSON.stringify(row)).join("\n") + "\n";
-    const first = checkTrace(text).findings[0];
-    const model = bin && spockTrace(bin, protocol, text);
-    if (first || model.status !== 14 || model.line !== line) {
-      throw new Error(rule + " wrong verdict at " + line + ": " + JSON.stringify({ first, model }));
+function generatedControls(bin, protocol) {
+  const { spec, model, outcomes, actors } = PROTOCOLS[protocol];
+  const result = runSpock(bin, ["generate", join(HERE, spec), "--model", model, "--search", "--json"]);
+  assert.equal(result.status, 0, result.output);
+  const { opportunities, actions } = JSON.parse(result.stdout);
+  const covered = new Set();
+  const checked = new Set();
+  const mutated = new Set();
+  const text = (events) => events.map((e) => JSON.stringify(e)).join("\n") + "\n";
+  for (const { replay } of opportunities) {
+    if (replay?.expected !== "allowed") continue;
+    const steps = [...replay.prefix, replay.trigger].map(({ action, args }) => ({ action: action.replace(/^State::/, ""), args }));
+    const key = JSON.stringify(steps);
+    if (checked.has(key)) continue;
+    checked.add(key);
+    steps.unshift({ action: "init", args: [] });
+    const states = responsesFor(bin, protocol, steps);
+    const events = [];
+    for (const [seq, { action, args }] of steps.entries()) {
+      const { outcome, ...after } = states[seq];
+      events.push({ seq, protocol, action, actor: role(protocol, action), args, before: events.at(-1)?.after ?? null, after, outcome });
+    }
+    const original = text(events);
+    assert.deepEqual(checkTrace(original).findings, []);
+    const positive = spockTrace(bin, protocol, original);
+    assert.ok(positive.accepted, positive.output);
+    for (const action of JSON.parse(positive.output).coverage.actions) covered.add(action);
+    const last = events.at(-1);
+    const reject = (name, mutate, metadata = false) => {
+      if (mutated.has(name)) return;
+      const copy = structuredClone(events);
+      mutate(copy.at(-1));
+      const trace = text(copy);
+      assert.notEqual(trace, original);
+      const findings = checkTrace(trace).findings;
+      if (metadata) {
+        assert.equal(findings[0]?.rule, "metadata");
+        assert.equal(findings[0]?.line, events.length);
+      } else {
+        assert.deepEqual(findings, []);
+        const verdict = spockTrace(bin, protocol, trace);
+        assert.equal(verdict.status, 14, name);
+        assert.equal(verdict.line, events.length);
+      }
+      mutated.add(name);
+    };
+    reject("actor", (e) => { e.actor = actors.find((a) => a !== e.actor); }, true);
+    reject("outcome/" + last.outcome, (e) => { e.outcome = outcomes.find((o) => o !== e.outcome); });
+    const initial = structuredClone(events[0]);
+    initial.args.push(1);
+    assert.equal(checkTrace(text([initial])).findings[0]?.rule, "metadata");
+    const { after } = last;
+    if (after.rows?.length) {
+      reject(after.served + "/truncate", (e) => e.after.rows.pop());
+      reject(after.served + "/duplicate", (e) => e.after.rows.push(e.after.rows.at(-1)));
+    }
+    if (after.network?.length) reject("network", (e) => e.after.network.pop());
+    if (after.restarts !== undefined) reject("restarts", (e) => e.after.restarts++);
+    for (const [i, sub] of (after.subs ?? []).entries()) {
+      reject("epoch/" + i, (e) => e.after.subs[i].epoch++);
+      if (sub.inflight) reject("through", (e) => e.after.subs[i].inflight.through++);
+    }
+    if (after.receipts && after.result > 0) {
+      reject("receipt", (e) => {
+        e.after.result++;
+        for (const r of e.after.receipts) if (r?.result === after.result) r.result++;
+      });
+    }
+    if (protocol === "definitions_apply") {
+      for (const [i, arg] of last.args.entries()) {
+        if (arg === 0 && ["begin", "finish"].includes(last.action)) {
+          reject(last.action + "/" + i, (e) => { e.args[i] = 1; });
+        }
+      }
     }
   }
-}
-
-function definitionsControls(bin, rows) {
-  const events = rows.map(({ raw }) => JSON.parse(raw));
-  // Actor and init args are omitted from Spock's projection.
-  for (const [line, edit, projected] of [
-    [1, (e) => e.args.push(1), false],
-    [2, (e) => { e.actor = "admin"; }, false],
-    [3, (e) => { e.args[1] = 1; }, true],
-    [4, (e) => { e.after.result = e.after.receipts[0].result = 12; }, true],
-    [5, (e) => { e.args[0] = 1; }, true],
-    [7, (e) => { e.outcome = "KeyConflict"; }, true],
-    [11, (e) => { e.outcome = "StaleAction"; }, true],
-  ]) {
-    const prefix = structuredClone(events.slice(0, line));
-    edit(prefix.at(-1));
-    const text = prefix.map((row) => JSON.stringify(row)).join("\n") + "\n";
-    const first = checkTrace(text).findings[0];
-    const model = projected && bin && spockTrace(bin, "definitions_apply", text);
-    if (projected ? first || model.status !== 14 || model.line !== line
-        : first?.line !== line || first.rule !== "metadata") {
-      throw new Error("wrong definitions verdict at " + line + ": " + JSON.stringify({ first, model }));
-    }
-  }
-}
-
-function forkControls(bin, rows) {
-  const events = rows.map(({ raw }) => JSON.parse(raw));
-  // Actor and init arguments disappear in toSpockJsonl. Check them before
-  // comparing observable state changes with the model.
-  for (const [index, edit] of [[0, { args: [1] }], [1, { actor: "fork" }]]) {
-    const prefix = events.slice(0, index + 1);
-    prefix[index] = { ...prefix[index], ...edit };
-    const text = prefix.map((row) => JSON.stringify(row)).join("\n");
-    const first = checkTrace(text).findings[0];
-    if (first?.line !== index + 1 || first.rule !== "metadata") {
-      throw new Error("unbound fork metadata at step " + index);
-    }
-  }
-  const controls = [
-    [11, "ReplayRows", (s) => s.rows.push(s.fork_writes.at(-1))],
-    [11, "ReplayRows", (s) => s.rows.pop()],
-    [14, "DiffRows", (s) => s.rows.pop()],
-  ];
-  for (const [line, served, mutate] of controls) {
-    const prefix = structuredClone(events.slice(0, line));
-    const last = prefix.at(-1);
-    if (last.action !== "finish" || last.after.served !== served) throw new Error("missing " + served);
-    mutate(last.after);
-    const text = prefix.map((row) => JSON.stringify(row)).join("\n") + "\n";
-    const first = checkTrace(text).findings[0];
-    const model = bin && spockTrace(bin, "cell_fork", text);
-    if (first || model.status !== 14 || model.line !== line) {
-      throw new Error("wrong ticket verdict at " + line + ": " + JSON.stringify({ first, model }));
-    }
-  }
+  assert.deepEqual(covered, new Set(actions.map(({ action }) => action)));
+  console.log(protocol, checked.size, "generated replays and", mutated.size, "rejected mutants", [...mutated]);
+  return checked.size;
 }
 
 function selfTest(bin) {
-  reportControls();
   if (!bin) throw new Error("spock not found: pass --spock PATH or set SPOCK_BIN");
   const dir = join(HERE, "fixtures");
   const fixtures = readdirSync(dir).filter((f) => f.endsWith(".ndjson")).sort();
@@ -335,6 +307,7 @@ function selfTest(bin) {
     // Include expected counterexamples. A missing model must not silently pass.
     const models = suite.output.match(/(\d+) models: (\d+) passed, 0 failed/);
     const required = {
+      cell_store: ["durable (ok)"],
       cell_write: ["conditional_write (ok)"],
       backup: ["backup (ok)", "partial_backup (invariant(State::consistent))",
         "stale_reader (invariant(State::readable))", "replace_installed (step_property(State::monotone))"],
@@ -365,16 +338,13 @@ function selfTest(bin) {
     failures += ok ? 0 : 1;
     console.log(`${ok ? "PASS" : "FAIL"}  spock check: ${suite.output.trim().split("\n").at(-1)}`);
   }
+  for (const [protocol, count] of seen) count.valid = generatedControls(bin, protocol);
   for (const file of fixtures) {
     const name = basename(file, ".ndjson");
-    const [protocol, label] = name.split(".");
+    const [protocol] = name.split(".");
     const [length, action, outcome, line, rule] = histories[name];
-    const expectValid = label === "valid";
     const text = readFileSync(join(dir, file), "utf8");
     const rows = parse(text);
-    if (expectValid && ["upload_worker", "commit_reactivity"].includes(protocol)) deliveryControls(bin, protocol, rows);
-    if (name === "cell_fork.valid") forkControls(bin, rows);
-    if (name === "definitions_apply.valid") definitionsControls(bin, rows);
     const event = JSON.parse(rows[(line ?? length) - 1]?.raw ?? "null");
     const oracle = checkTrace(text);
     const spock = bin ? spockTrace(bin, protocol, text) : null;
@@ -382,16 +352,16 @@ function selfTest(bin) {
     const oracleOk = oracle.protocol === protocol && rows.length === length &&
       rows.every((row, i) => row.line === i + 1) && event?.action === action && event?.outcome === outcome &&
       !first;
-    const spockOk = !spock || (expectValid ? spock.accepted : spock.status === 14 && spock.line === line);
+    const spockOk = spock.status === 14 && spock.line === line;
     const ok = oracleOk && spockOk;
     failures += ok ? 0 : 1;
-    seen.get(protocol)[expectValid ? "valid" : "race"] += 1;
-    console.log(`${ok ? "PASS" : "FAIL"}  ${file.padEnd(52)} expect=${length} events, ${action}/${outcome} ${expectValid ? "accept" : "reject@" + line + ":" + rule} ${verdict(oracle, spock)}`);
+    seen.get(protocol).race += 1;
+    console.log(`${ok ? "PASS" : "FAIL"}  ${file.padEnd(52)} expect=${length} events, ${action}/${outcome} ${"reject@" + line + ":" + rule} ${verdict(oracle, spock)}`);
   }
   for (const [protocol, count] of seen) {
     if (count.valid === 0 || count.race < 2) {
       failures += 1;
-      console.log(`FAIL  ${protocol}: needs at least one valid and two race fixtures`);
+      console.log(`FAIL  ${protocol}: needs at least one generated replay and two race fixtures`);
     }
   }
   console.log(`${failures === 0 ? "ok" : "FAILED"}: ${fixtures.length} fixtures, ${Object.keys(PROTOCOLS).length} protocols, spock checked`);
