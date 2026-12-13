@@ -236,13 +236,13 @@ const PaymentFacts = Schema.Struct({
   message_profile: Schema.Literals(["pacs.008.001.10"]),
   quantity: Norn.ref("core.quantity"),
   amount_minor: Schema.String,
-  unit: Schema.NullOr(Norn.ref("ucum.unit_code")),
-  currency: Schema.NullOr(Norn.ref("core.code")),
+  unit: Schema.NullOr(Schema.String),
+  currency: Schema.NullOr(Schema.String),
   status: PaymentStatus,
   screening_digest: Schema.NullOr(Schema.String),
   screening_decision: Schema.NullOr(Schema.Literals(["clear", "hit", "error"])),
 })
-const EntryCurrency = Schema.Struct({ currency: Norn.ref("core.code") })
+const EntryCurrency = Schema.Struct({ currency: Schema.String })
 
 export const SingleCurrencyUsdPayment = Norn.law({
   id: "clearing.payment.single_currency_usd.law",
@@ -260,7 +260,7 @@ export const SingleCurrencyUsdPayment = Norn.law({
     },
     scope: { root: { kind: "entity", id: "clearing.PaymentInstruction" }, objectTypes: ["clearing.PaymentInstruction"] },
     subject: "clearing.PaymentInstruction",
-    condition: Norn.expression(PaymentFacts, () => true),
+    condition: Norn.expression(PaymentFacts, _self => true),
     modality: { kind: "always" },
     response: {
       kind: "predicate",
@@ -287,7 +287,7 @@ export const SettledRequiresClearScreening = Norn.law({
     },
     scope: { root: { kind: "entity", id: "clearing.PaymentInstruction" }, objectTypes: ["clearing.PaymentInstruction"] },
     subject: "clearing.PaymentInstruction",
-    condition: Norn.expression(PaymentFacts, () => true),
+    condition: Norn.expression(PaymentFacts, _self => true),
     modality: { kind: "always" },
     response: {
       kind: "predicate",
@@ -314,7 +314,7 @@ export const SingleCurrencyUsdEntry = Norn.law({
     },
     scope: { root: { kind: "entity", id: "clearing.ClearingEntry" }, objectTypes: ["clearing.ClearingEntry"] },
     subject: "clearing.ClearingEntry",
-    condition: Norn.expression(EntryCurrency, () => true),
+    condition: Norn.expression(EntryCurrency, _self => true),
     modality: { kind: "always" },
     response: { kind: "predicate", expression: Norn.expression(EntryCurrency, self => self.currency === "USD") },
   },

@@ -9,7 +9,7 @@ use norn_core::{
     AdmittedCore, CoreEnv, Dec, EvalExit, ValidatedInputs, Value as CoreValue, admit_core, eval,
 };
 use norn_ir::v2::core::{BinOp, CoreProgram, Let, Literal, Op, ReadSource, UnOp};
-use norn_ir::v2::idx::ValueId;
+use norn_ir::v2::idx::{Idx, ValueId};
 use norn_ir::v2::ty::{CoreType, IntRange};
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -28,7 +28,7 @@ fn d2(wide: bool) -> CoreType {
 struct CoreBuilder(Vec<Let>);
 impl CoreBuilder {
     fn bind(&mut self, ty: CoreType, op: Op) -> ValueId {
-        let id = ValueId::from(u32::try_from(self.0.len()).expect("core id"));
+        let id = ValueId::from_raw(u32::try_from(self.0.len()).expect("core id"));
         self.0.push(Let { id, ty, op });
         id
     }

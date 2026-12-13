@@ -133,7 +133,7 @@ fn conflicted<T>(result: Result<T, CommitError<CellError>>, expected: u64, curre
 
 #[test]
 #[rustfmt::skip]
-fn blind_cashier_reconciles_without_spill_and_consumes_the_shift_once() -> Result<(), Box<dyn std::error::Error>> {
+fn blind_cashier_reconciles_without_spill_and_consumes_the_shift_once() {
     norn_testkit::check_property(&norn_testkit::Settings::new(file!()).cases(6), &("turn-[a-z]{1,12}"), |turn| {
         let run = || -> Result<(), Box<dyn std::error::Error>> {
             let mut cell = cell()?;
@@ -221,5 +221,4 @@ fn blind_cashier_reconciles_without_spill_and_consumes_the_shift_once() -> Resul
         };
         run().map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
     });
-    Ok(())
 }

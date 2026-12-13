@@ -39,7 +39,7 @@ export const MassConserved = Norn.law({
     provenance: { source: "authoring_sdk", sourcePath: "fixtures/packs/batches/batches.ts" },
     scope: { root: { kind: "entity", id: "lab.Batch" }, objectTypes: ["lab.Batch"] },
     subject: "lab.Batch",
-    condition: Norn.expression(BatchMass, () => true),
+    condition: Norn.expression(BatchMass, _self => true),
     modality: { kind: "always" },
     response: { kind: "predicate", expression: Norn.expression(BatchMass, self => self.input_g === self.output_g + self.loss_g) },
   },

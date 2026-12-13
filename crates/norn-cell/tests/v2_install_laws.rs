@@ -10,8 +10,7 @@ use crate::builders::{install_input, put_row, writes_batch};
 use crate::query_support::governed::GovernedCommit as _;
 
 #[test]
-fn an_install_adding_a_v2_law_a_live_row_breaks_is_refused()
--> Result<(), Box<dyn std::error::Error>> {
+fn an_install_adding_a_v2_law_a_live_row_breaks_is_refused() {
     norn_testkit::check_property(
         &norn_testkit::Settings::new(file!()).cases(6),
         &("bin-[a-z]{1,16}"),
@@ -99,5 +98,4 @@ fn an_install_adding_a_v2_law_a_live_row_breaks_is_refused()
             result.map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
         },
     );
-    Ok(())
 }

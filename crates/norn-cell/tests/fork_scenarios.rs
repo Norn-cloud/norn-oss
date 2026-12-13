@@ -381,13 +381,13 @@ fn assert_main_cell_refuses_fork_scenario_and_guards_clocks_scopes_and_fixtures(
     assert_eq!(fork_dispatches.load(Ordering::SeqCst), 0);
 
     let mut bad_scope = query_context_with_heartbeat(CLOCK);
-    bad_scope.scope = "other_org/prod".to_owned();
+    "other_org/prod".clone_into(&mut bad_scope.scope);
     assert!(matches!(
         scenario.evaluate_question(&plan, bad_scope, |_| Ok(true)),
         Err(CellError::ComputeRefused("core.compute.stale_input"))
     ));
     let mut bad_world = query_context_with_heartbeat(CLOCK);
-    bad_world.world = "sibling-fork".to_owned();
+    "sibling-fork".clone_into(&mut bad_world.world);
     assert!(matches!(
         scenario.evaluate_question(&plan, bad_world, |_| Ok(true)),
         Err(CellError::ForkInvalidWorld)

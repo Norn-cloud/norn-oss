@@ -93,7 +93,7 @@ fn commit_sale(store: &mut HostStore, ts: u64, m: &DatasetManifest) -> Result<St
 }
 
 #[test]
-fn parquet_manifest_backward_compatibility_and_vortex_cache_id_isolation() -> TestResult {
+fn parquet_manifest_backward_compatibility_and_vortex_cache_id_isolation() {
     norn_testkit::check_property(
         &norn_testkit::Settings::new(file!()).cases(6),
         &(1_000u64..100_000),
@@ -157,11 +157,10 @@ fn parquet_manifest_backward_compatibility_and_vortex_cache_id_isolation() -> Te
             result.map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
         },
     );
-    Ok(())
 }
 
 #[test]
-fn vortex_container_adaptive_encodings_projection_and_fail_closed_verification() -> TestResult {
+fn vortex_container_adaptive_encodings_projection_and_fail_closed_verification() {
     norn_testkit::check_property(
         &norn_testkit::Settings::new(file!()).cases(6),
         &("pin-[a-z]{1,14}"),
@@ -246,7 +245,6 @@ fn vortex_container_adaptive_encodings_projection_and_fail_closed_verification()
             result.map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
         },
     );
-    Ok(())
 }
 
 type SaleFixture = (DatasetManifest, String, ManifestFile, Vec<ValidRange>);
@@ -261,7 +259,7 @@ fn committed_vortex_sale_manifest(store: &mut HostStore) -> TestResult<SaleFixtu
 }
 
 #[test]
-fn iceberg_v2_export_and_import_round_trip() -> TestResult {
+fn iceberg_v2_export_and_import_round_trip() {
     norn_testkit::check_property(
         &norn_testkit::Settings::new(file!()).cases(6),
         &(1_770_000_000_000i64..1_770_000_100_000),
@@ -321,11 +319,10 @@ fn iceberg_v2_export_and_import_round_trip() -> TestResult {
             result.map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
         },
     );
-    Ok(())
 }
 
 #[test]
-fn iceberg_v2_import_fails_closed_on_drift_and_bad_inputs() -> TestResult {
+fn iceberg_v2_import_fails_closed_on_drift_and_bad_inputs() {
     norn_testkit::check_property(
         &norn_testkit::Settings::new(file!()).cases(6),
         &(1_770_000_000_000i64..1_770_000_100_000),
@@ -417,5 +414,4 @@ fn iceberg_v2_import_fails_closed_on_drift_and_bad_inputs() -> TestResult {
             result.map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
         },
     );
-    Ok(())
 }

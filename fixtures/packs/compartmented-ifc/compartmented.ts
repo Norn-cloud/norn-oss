@@ -151,7 +151,7 @@ export const DossierCodeNonEmpty = Norn.law({
     },
     scope: { root: { kind: "entity", id: "intel.Dossier" }, objectTypes: ["intel.Dossier"] },
     subject: "intel.Dossier",
-    condition: Norn.expression(DossierCode, () => true),
+    condition: Norn.expression(DossierCode, _self => true),
     modality: { kind: "always" },
     response: { kind: "predicate", expression: Norn.expression(DossierCode, self => self.code !== "") },
   },

@@ -28,7 +28,7 @@ fn obligation() -> DeonticRule {
 
 #[rustfmt::skip]
 #[allow(clippy::expect_used, reason = "fixed deontic fixtures must parse and lower")]
-fn law_exc(id: &str, ov: &str, c: CoreProgram) -> LawException {
+fn law_exc(id: &str, ov: &str, c: &CoreProgram) -> LawException {
     serde_json::from_value(json!({"id":id,"overrides":ov,"condition":c,"rationale":format!("{id} is exempt"),"source":{"artifactId":"sales.rules","pointer":"/rules/0/law/exceptions"}})).expect("exc")
 }
 
@@ -66,7 +66,7 @@ fn lowering_fragment_defeat_source_and_property() {
             assert_eq!(lower_theorem_candidate(&r), rp.map_or(Ok(exp), Err));
         }
     }
-    let exc = law_exc("emergency", "sales.approve", core_read_bool("emergency"));
+    let exc = law_exc("emergency", "sales.approve", &core_read_bool("emergency"));
     for (pr, or, ol, rk) in [
         (true, false, false, Llr::Defeasible), (false, true, false, Llr::Defeasible),
         (false, false, true, Llr::Defeasible), (true, true, false, Llr::Defeasible),

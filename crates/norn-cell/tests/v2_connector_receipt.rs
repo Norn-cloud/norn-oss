@@ -236,7 +236,7 @@ fn make_receipt(d: &DispatchedCommand, charge_id: &str) -> Result<FunctionReceip
 
 #[test]
 #[rustfmt::skip]
-fn connector_function_crash_recovery_dedup_and_single_use_commit() -> TestResult {
+fn connector_function_crash_recovery_dedup_and_single_use_commit() {
     norn_testkit::check_property(&norn_testkit::Settings::new(file!()).cases(3), &("key-[a-z]{1,14}"), |key| {
         let run = || -> TestResult {
             let (pack, provider, dir) = (build_pack()?, HttpProvider::start()?, tempfile::tempdir()?);
@@ -302,12 +302,11 @@ fn connector_function_crash_recovery_dedup_and_single_use_commit() -> TestResult
         };
         run().map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
     });
-    Ok(())
 }
 
 #[test]
 #[rustfmt::skip]
-fn connector_function_refuses_mismatches_and_fences_unqualified_unknown_outcomes() -> TestResult {
+fn connector_function_refuses_mismatches_and_fences_unqualified_unknown_outcomes() {
     norn_testkit::check_property(&norn_testkit::Settings::new(file!()).cases(3), &("key-[a-z]{1,14}"), |key| {
         let run = || -> TestResult {
             let (pack, provider, dir) = (build_pack()?, HttpProvider::start()?, tempfile::tempdir()?);
@@ -357,5 +356,4 @@ fn connector_function_refuses_mismatches_and_fences_unqualified_unknown_outcomes
         };
         run().map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
     });
-    Ok(())
 }

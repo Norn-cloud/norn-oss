@@ -410,7 +410,7 @@ fn assert_simulated_decision_card_evidence_refuses_tampering_and_missing_tip(
     ));
 
     let mut wrong_digest = bundle.clone();
-    wrong_digest.evidence_digest = "tampered".to_owned();
+    "tampered".clone_into(&mut wrong_digest.evidence_digest);
     assert!(matches!(
         wrong_digest.verify(&sc.cell_id),
         Err(CellError::ForkEvidenceForbidden)

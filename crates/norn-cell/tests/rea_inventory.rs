@@ -856,7 +856,7 @@ proptest::proptest! {
                 "principal:operator",
                 "cross-scope",
                 BTreeMap::from([
-                    ("orgId".into(), foreign.into()),
+                    ("orgId".into(), foreign),
                     ("environmentId".into(), "dev".into()),
                 ]),
             )

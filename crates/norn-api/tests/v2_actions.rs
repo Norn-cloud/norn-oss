@@ -90,7 +90,7 @@ proptest::proptest! {
             action["linkWrites"] = json!([{"alias":"bin","link":"peer","targetBinding":"peer"}]);
             payload["extensions"][ext]["quantityEffects"] = json!([]);
             let action: ActionRoot = serde_json::from_value(payload.clone())?;
-            for (coverage, expected) in [(json!({"completeFor":{"asOf":now-5,"maxLagMs":5}}), Some("ok")), (json!({"completeFor":{"asOf":now-6,"maxLagMs":5}}), None), (json!({"coverage":"partial"}), None)] {
+            for (coverage, expected) in [(json!({"completeFor":{"asOf":now.saturating_sub(5),"maxLagMs":5}}), Some("ok")), (json!({"completeFor":{"asOf":now.saturating_sub(6),"maxLagMs":5}}), None), (json!({"coverage":"partial"}), None)] {
                 let mut docs = docs.clone();
                 let mut connector: Value = serde_json::from_str(include_str!("../../../fixtures/ir/retail-inventory.connector.json"))?;
                 let mapping = &mut connector["payload"]["mappings"][0];

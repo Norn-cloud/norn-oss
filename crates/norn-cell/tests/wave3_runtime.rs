@@ -44,7 +44,7 @@ fn open(m: Model) -> Result<Cell, Box<dyn std::error::Error>> {
 }
 
 #[test]
-fn wave3_spec_eq_app_runtime_end_to_end() -> TestResult {
+fn wave3_spec_eq_app_runtime_end_to_end() {
     norn_testkit::check_property(
         &norn_testkit::Settings::new(file!()).cases(6),
         &("ambig-[a-z]{1,16}"),
@@ -199,5 +199,4 @@ fn wave3_spec_eq_app_runtime_end_to_end() -> TestResult {
             result.map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
         },
     );
-    Ok(())
 }

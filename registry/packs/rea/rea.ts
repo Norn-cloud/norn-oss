@@ -555,23 +555,23 @@ const EventAction = Schema.Literals(["transfer_ownership", "transfer_custody", "
 const EventFacts = Schema.Struct({
   quantity: Norn.ref("core.quantity"),
   action: EventAction,
-  unit: Schema.NullOr(Norn.ref("ucum.unit_code")),
-  currency: Schema.NullOr(Norn.ref("core.code")),
+  unit: Schema.NullOr(Schema.String),
+  currency: Schema.NullOr(Schema.String),
 })
 const HoldMeasure = Schema.Struct({
-  unit: Schema.NullOr(Norn.ref("ucum.unit_code")),
-  currency: Schema.NullOr(Norn.ref("core.code")),
+  unit: Schema.NullOr(Schema.String),
+  currency: Schema.NullOr(Schema.String),
   resource: Schema.Struct({
-    unit: Schema.NullOr(Norn.ref("ucum.unit_code")),
-    currency: Schema.NullOr(Norn.ref("core.code")),
+    unit: Schema.NullOr(Schema.String),
+    currency: Schema.NullOr(Schema.String),
   }),
 })
 const EventReversal = Schema.Struct({ reverses: Schema.NullOr(EventFacts) })
 const EventWithOriginal = Schema.Struct({
   quantity: Norn.ref("core.quantity"),
   action: EventAction,
-  unit: Schema.NullOr(Norn.ref("ucum.unit_code")),
-  currency: Schema.NullOr(Norn.ref("core.code")),
+  unit: Schema.NullOr(Schema.String),
+  currency: Schema.NullOr(Schema.String),
   reverses: EventFacts,
 })
 const ReversibleFlag = Schema.Struct({ is_reversal: Schema.Boolean, reverses: Schema.NullOr(Schema.Struct({ is_reversal: Schema.Boolean })) })
@@ -581,12 +581,12 @@ const HoldableBalance = Schema.Struct({
   holds: Schema.Array(Schema.Struct({ status: Schema.Literals(["open", "released", "consumed", "expired"]), quantity: Norn.ref("core.quantity") })),
 })
 const ValuedEffects = Schema.Struct({ effects: Schema.Array(Schema.Struct({ amount: Norn.ref("core.money_amount") })) })
-const ValuedLeg = Schema.Struct({ currency: Norn.ref("core.code"), event: Schema.Struct({ valuation_currency: Norn.ref("core.code") }) })
+const ValuedLeg = Schema.Struct({ currency: Schema.String, event: Schema.Struct({ valuation_currency: Schema.String }) })
 const ExchangeLegs = Schema.Struct({
   give_event: Schema.Struct({ action: EventAction }),
   take_event: Schema.Struct({ action: EventAction }),
-  inside_agent: Schema.Struct({ display_name: Norn.ref("core.display_name") }),
-  outside_agent: Schema.Struct({ display_name: Norn.ref("core.display_name") }),
+  inside_agent: Schema.Struct({ display_name: Schema.String }),
+  outside_agent: Schema.Struct({ display_name: Schema.String }),
 })
 const ConversionLegs = Schema.Struct({ input_event: Schema.Struct({ action: EventAction }), output_event: Schema.Struct({ action: EventAction }) })
 

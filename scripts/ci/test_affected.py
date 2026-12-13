@@ -605,7 +605,7 @@ class WorkflowTests(unittest.TestCase):
         wasm = yaml.safe_load((affected.REPO / "crates/norn-checker-wasm/moon.yml").read_text())["tasks"]
         for target in affected.ARCHIVE_SUBSETS["cell"]:
             for dep in wasm[target.split(":")[1]]["deps"]:
-                if dep != "rust:refresh":
+                if dep not in {"rust:refresh", "authoring:install"}:
                     self.assertIn(dep.replace("~:", "wasm:"), affected.ARCHIVE_SUBSETS["cell"])
         self.assertIn("matrix.task == 'checks-lint' && 'lint'", self.jobs["test"]["env"]["NORN_CACHE_GROUP"])
         with tempfile.TemporaryDirectory() as tmp:
@@ -938,8 +938,8 @@ cargo() {
         release_tests = native_tests | {"features", "runnable-status"}
         binary_users = native_tests | {"fixtures", "smoke", "clients"}
         cases = {
-            "tools/norn-ts/bun.lock": dependencies,
-            "tools/norn-ts/package.json": dependencies | {"demo"},
+            "tools/norn-ts/bun.lock": dependencies | {"demo", *comparisons},
+            "tools/norn-ts/package.json": dependencies | {"demo", *comparisons},
             "tools/norn-ts/tsconfig.json": source | {"demo"},
             "tools/norn-ts/src/v2/brand.ts": ts_source | {"demo"},
             "tools/norn-ts/src/v2/hooks.ts": ts_source | {"demo"},
@@ -1550,9 +1550,9 @@ show
         for task in ("checker", "cell", "cell-conformance"):
             self.assertIn("/crates/norn-checker-wasm/scripts/build-pkg.sh", tasks[task]["inputs"])
         consumers = {
-            "demo": {"~:cell", "~:cell-oracle", "~:demo-build"},
-            "compare-checker": {"~:checker", "~:checker-oracle"},
-            "compare-cell": {"~:cell", "~:cell-conformance", "~:cell-oracle"},
+            "demo": {"authoring:install", "~:cell", "~:cell-oracle", "~:demo-build"},
+            "compare-checker": {"authoring:install", "~:checker", "~:checker-oracle"},
+            "compare-cell": {"authoring:install", "~:cell", "~:cell-conformance", "~:cell-oracle"},
         }
         self.assertEqual(set(tasks["parity"]["deps"]), {f"~:{name}" for name in consumers})
         for name, deps in consumers.items():
@@ -2054,7 +2054,11 @@ script=${1:-}; script=${script#./}
         require_active(proto, "spock-protocols", main_ifs)
         proto_steps = proto.get("steps", [])
         proto_spock_idx, proto_spock_step = only_step(
-            proto_steps, lambda s: "spock" in s.get("run", "") and "validate_traces.mjs" not in s.get("run", "") and "prove" not in s.get("run", ""),
+            proto_steps,
+            lambda s: "spock" in s.get("run", "")
+            and "validate_traces.mjs" not in s.get("run", "")
+            and "conformance.mjs" not in s.get("run", "")
+            and "prove" not in s.get("run", ""),
             "spock-protocols spock install",
         )
         require_active(proto_spock_step, "spock-protocols spock install")

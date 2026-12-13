@@ -320,9 +320,10 @@ impl Gen {
         let zero = self.make(int(0, 0), zero_op());
         let cmp = self.src.choose(&[Ne, Gt, Lt]);
         let cond = self.make(CoreType::Bool, bin(cmp, den, zero.id));
+        let cond_id = cond.id;
         let then = leaf(self.make(ty.clone(), div));
         let other = leaf(self.make(ty.clone(), zero_op()));
-        vec![zero, cond, self.make(ty, ite(cond.id, then, other))]
+        vec![zero, cond, self.make(ty, ite(cond_id, then, other))]
     }
     fn matching(&mut self, scope: &Scope, depth: u8, x: ValueId, ty: CoreType) -> Option<Vec<Let>> {
         let mut arms = IdxVec::new();
@@ -356,7 +357,8 @@ impl Gen {
             scrutinees: vec![x],
         };
         if collect {
-            let list = self.make(list_of(wide, self.src.choose(&[1, 5])), op);
+            let max_len = self.src.choose(&[1, 5]);
+            let list = self.make(list_of(wide, max_len), op);
             let len = self.make(ty, un(UnOp::Len, list.id));
             return Some(vec![list, len]);
         }
@@ -416,7 +418,8 @@ impl Gen {
     }
     fn dec_binding(&mut self, scope: &Scope, choice: usize) -> Option<Vec<Let>> {
         let (ty, lhs) = (self.dec_ty(), self.var(scope, Dec)?);
-        let rhs = self.var(scope, self.src.choose(&[Dec, Int]))?;
+        let rhs_kind = self.src.choose(&[Dec, Int]);
+        let rhs = self.var(scope, rhs_kind)?;
         let op = match choice {
             0..=2 => bin(self.src.choose(&ARITH), lhs, rhs),
             3 | 4 => {

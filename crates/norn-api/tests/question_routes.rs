@@ -381,8 +381,8 @@ fn cfg_with_skew(mode: Mode, skew: u64) -> Fx {
             cutoff = (!matches!(mode, Mode::MissingCut)).then_some(point);
             cev(&mut store, &scope, CLOCK + 1000, vec![correction()], vec![]);
         }
-        Mode::Fresh => context.now_ms = context.now_ms.checked_add(1000).unwrap(),
-        Mode::Stale => context.now_ms = context.now_ms.checked_add(6000).unwrap(),
+        Mode::Fresh => context.now_ms = context.now_ms.checked_add(1000).expect("fresh clock"),
+        Mode::Stale => context.now_ms = context.now_ms.checked_add(6000).expect("stale clock"),
         Mode::Incomplete => {
             for watermark in context
                 .watermarks
@@ -404,7 +404,7 @@ fn cfg_with_skew(mode: Mode, skew: u64) -> Fx {
                         && values["metal"].as_str() == Some("gold")
                         && values["occurred_at"]
                             .as_str()
-                            .unwrap()
+                            .expect("occurred_at")
                             .starts_with("2026-10-23") =>
                     {
                         values.insert("occurred_at".into(), "2026-10-14T12:00:00Z".into());

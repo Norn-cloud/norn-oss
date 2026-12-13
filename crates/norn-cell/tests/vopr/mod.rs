@@ -225,7 +225,7 @@ fn vopr_seeded_simulation_meets_all_floors() -> VoprResult {
 }
 
 #[test]
-fn vopr_sabotage_self_test_kills_every_mutant() -> VoprResult {
+fn vopr_sabotage_self_test_kills_every_mutant() {
     norn_testkit::check_property(
         &norn_testkit::Settings::new(file!()).cases(3),
         &(proptest::num::u64::ANY),
@@ -253,11 +253,10 @@ fn vopr_sabotage_self_test_kills_every_mutant() -> VoprResult {
             result.map_err(proptest::test_runner::TestCaseError::fail)
         },
     );
-    Ok(())
 }
 
 #[test]
-fn vopr_ddmin_shrinker_produces_deterministic_1_minimal_trace() -> VoprResult {
+fn vopr_ddmin_shrinker_produces_deterministic_1_minimal_trace() {
     norn_testkit::check_property(
         &norn_testkit::Settings::new(file!()).cases(3),
         &(proptest::num::u64::ANY),
@@ -291,7 +290,6 @@ fn vopr_ddmin_shrinker_produces_deterministic_1_minimal_trace() -> VoprResult {
             result.map_err(proptest::test_runner::TestCaseError::fail)
         },
     );
-    Ok(())
 }
 
 #[test]
