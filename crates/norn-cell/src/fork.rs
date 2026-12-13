@@ -783,7 +783,24 @@ mod tests {
     /// FORK-PIN-1: a commit that lands between the head check and
     /// the copy refuses the fork; it never pins a base the copy does not hold.
     #[test]
-    fn a_commit_racing_the_copy_refuses_the_fork() -> Result<(), CellError> {
+    fn fork_copy_and_checkpoint_integrity_by_world() {
+        norn_testkit::check_property(
+            &norn_testkit::Settings::new(file!()).cases(5),
+            &("branch-[a-z0-9]{1,28}"),
+            |world| {
+                let run = || -> Result<(), CellError> {
+                    a_commit_racing_the_copy_refuses_the_fork(&world)?;
+                    an_adopted_platform_copy_matches_the_copying_fork(&world)?;
+                    a_fork_exports_under_its_parents_cell_binding(&world)?;
+                    keyed_fork_checkpoint_cannot_admit_tampered_main(&world)?;
+                    Ok(())
+                };
+                run().map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
+            },
+        );
+    }
+
+    fn a_commit_racing_the_copy_refuses_the_fork(world: &str) -> Result<(), CellError> {
         let model = Model::new(&SqliteDdlInput {
             object_types: &[],
             property_types: &[],
@@ -805,7 +822,7 @@ mod tests {
         )?;
         let base = store.verified_head()?;
         assert!(matches!(
-            store.fork("raced", &base),
+            store.fork(world, &base),
             Err(CellError::ForkStaleBase {
                 expected: 0,
                 head: 1
@@ -819,8 +836,7 @@ mod tests {
     /// binding, refuses its own commits before any binding check, still
     /// refuses a record bound to another cell, and its exportable prefix
     /// rebuilds a main store (no pin) under the parent's identity.
-    #[test]
-    fn an_adopted_platform_copy_matches_the_copying_fork() -> Result<(), CellError> {
+    fn an_adopted_platform_copy_matches_the_copying_fork(world: &str) -> Result<(), CellError> {
         let model = Model::new(&SqliteDdlInput {
             object_types: &[],
             property_types: &[],
@@ -833,8 +849,8 @@ mod tests {
         let mut main = HostStore::open_in_memory(model.clone())?;
         main.commit(&empty())?;
         let base = main.verified_head()?;
-        let oracle = main.fork("what-if", &base)?;
-        let pin = main.fork_pin_for("what-if", &base)?;
+        let oracle = main.fork(world, &base)?;
+        let pin = main.fork_pin_for(world, &base)?;
         let copy = main.conn.fork_engine()?;
         super::adopt_fork(&copy, &pin)?;
         let adopted = HostStore::from_engine(copy, model)?;
@@ -849,8 +865,7 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn a_fork_exports_under_its_parents_cell_binding() -> Result<(), CellError> {
+    fn a_fork_exports_under_its_parents_cell_binding(world: &str) -> Result<(), CellError> {
         let model = Model::new(&SqliteDdlInput {
             object_types: &[],
             property_types: &[],
@@ -866,7 +881,7 @@ mod tests {
         main.commit(&empty())?;
         let id = main.cell_id()?.ok_or_else(missing)?;
         let base = main.verified_head()?;
-        let mut fork = main.fork("what-if", &base)?;
+        let mut fork = main.fork(world, &base)?;
         assert_eq!(fork.cell_id()?, Some(id.clone()));
         fork.require_cell_id(&id)?;
 
@@ -913,8 +928,7 @@ mod tests {
     /// records a fork-pin-bound checkpoint MAC. Stripping `fork:*` metadata to
     /// open that file as `main` with the same key must reject the checkpoint
     /// and refuse `ForkEvidenceForbidden` during genesis verification.
-    #[test]
-    fn keyed_fork_checkpoint_cannot_admit_tampered_main() -> Result<(), CellError> {
+    fn keyed_fork_checkpoint_cannot_admit_tampered_main(world: &str) -> Result<(), CellError> {
         let model = Model::new(&SqliteDdlInput {
             object_types: &[],
             property_types: &[],
@@ -938,7 +952,7 @@ mod tests {
             .cell_id()?
             .ok_or_else(|| CellError::Engine("main is bound".to_owned()))?;
         let base = main.verified_head()?;
-        let mut fork = main.fork("decision-1", &base)?;
+        let mut fork = main.fork(world, &base)?;
         fork.commit(&with_event())?;
         let fork_path = dir.path().join("fork.sqlite");
         fork.conn.backup_to_file(&fork_path)?;
