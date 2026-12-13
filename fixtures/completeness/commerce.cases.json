@@ -44,5 +44,48 @@
     "trigger": "instance-9",
     "verdict": "proven_absence",
     "reason": "complete_window"
+  },
+  "settlement retry moves receipt past deadline": {
+    "assertion": "settlement",
+    "trigger": "instance-5",
+    "verdict": "missing_evidence",
+    "reason": "unlinked_effect",
+    "replay": 6,
+    "set": {
+      "/evidence/0/observations/10/instanceRef": "late-row",
+      "/evidence/0/observations/10/commitSeq": 11,
+      "/evidence/0/observations/10/versionRefs": [
+        "other-row"
+      ]
+    }
+  },
+  "balance relies on settlement with conflicting position": {
+    "assertion": "measure",
+    "trigger": "instance-7",
+    "verdict": "missing_evidence",
+    "reason": "unlinked_effect",
+    "replay": 6,
+    "set": {
+      "/evidence/0/observations/10/instanceRef": "late-row",
+      "/evidence/0/observations/10/commitSeq": 11,
+      "/evidence/0/observations/10/versionRefs": [
+        "other-row"
+      ]
+    }
+  },
+  "distinct late settlement leaves original intact": {
+    "assertion": "settlement",
+    "trigger": "instance-5",
+    "verdict": "satisfied",
+    "reason": "matched",
+    "replay": 6,
+    "set": {
+      "/evidence/0/observations/10/instanceRef": "late-row",
+      "/evidence/0/observations/10/commitSeq": 11,
+      "/evidence/0/observations/10/versionRefs": [
+        "other-row"
+      ],
+      "/evidence/0/observations/10/commitRef": "late-commit"
+    }
   }
 }

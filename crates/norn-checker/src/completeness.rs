@@ -491,7 +491,7 @@ struct Observations<'a> {
     /// A receipt must have a single resolved parent across all deliveries, even late retries.
     decision_parents: BTreeMap<DecisionReceipt<'a>, Option<&'a str>>,
     /// Different versions can share a commit, but never move its original position.
-    decision_positions: BTreeMap<&'a str, Option<u64>>,
+    commit_positions: BTreeMap<&'a str, Option<u64>>,
     by_action: BTreeMap<&'a str, Vec<&'a Observation>>,
     effects: BTreeMap<&'a str, Vec<&'a Observation>>,
     instances: BTreeMap<&'a str, &'a Observation>,
@@ -507,6 +507,10 @@ fn relevant(a: &Assertion, e: &Observation, expected: Kind) -> bool {
 }
 
 impl Observations<'_> {
+    fn conflicting_position(&self, event: &Observation) -> bool {
+        self.commit_positions.get(event.commit_ref.as_str()) == Some(&None)
+    }
+
     /// Only triggers at or before an unresolved candidate lose coverage.
     fn last_unlinked(&self, a: &Assertion) -> Option<u64> {
         let kind = effect_kind(a.analysis)?;
@@ -575,14 +579,16 @@ fn observations<'a>(
     let canonical = |id| aliases.get(&id).copied().unwrap_or(id);
     let parent = |e: &'a Observation| e.trigger_ref.as_deref().map(canonical);
     for (&id, &e) in &index.instances {
-        if e.kind == Kind::Decision {
+        if matches!(e.kind, Kind::Decision | Kind::Original) {
             let position = index
-                .decision_positions
+                .commit_positions
                 .entry(&e.commit_ref)
                 .or_insert(Some(e.commit_seq));
             if *position != Some(e.commit_seq) {
                 *position = None;
             }
+        }
+        if e.kind == Kind::Decision {
             let request = parent(e);
             let owner = index.decision_parents.entry(receipt(e)).or_insert(request);
             if *owner != request {
@@ -702,7 +708,11 @@ fn evaluate(
     complete: bool,
     separation: Option<&ActorSeparation>,
 ) -> Finding {
-    if f.binding_status != BindingStatus::Complete || !linked(a, t) || t.grade == Grade::Unknown {
+    if f.binding_status != BindingStatus::Complete
+        || !linked(a, t)
+        || t.grade == Grade::Unknown
+        || events.conflicting_position(t)
+    {
         return result(f, Verdict::MissingEvidence, Reason::UnlinkedEffect);
     }
     let Some(expected) = effect_kind(a.analysis) else {
@@ -710,7 +720,7 @@ fn evaluate(
     };
     let mut commits = BTreeSet::new();
     let mut decisions = BTreeMap::new();
-    let mut conflicting_decision = false;
+    let mut conflicting_receipt = false;
     let mut uncertain = false;
     let effects = events
         .effects
@@ -720,18 +730,21 @@ fn evaluate(
         .copied();
     for e in effects.filter(|e| e.action == a.effect) {
         if expected == Kind::Decision && e.kind == Kind::Decision {
-            conflicting_decision |= e.commit_seq <= a.deadline_commit
-                && (events.decision_parents.get(&receipt(e)) == Some(&None)
-                    || events.decision_positions.get(e.commit_ref.as_str()) == Some(&None));
+            conflicting_receipt |= e.commit_seq <= a.deadline_commit
+                && events.decision_parents.get(&receipt(e)) == Some(&None);
             let identity = (e.commit_seq, &e.version_refs, &e.keys, e.grade);
             if let Some(prior) = decisions.insert(&e.commit_ref, identity)
                 && prior != identity
                 && prior.0.min(e.commit_seq) <= a.deadline_commit
             {
-                conflicting_decision = true;
+                conflicting_receipt = true;
             }
         }
         if !relevant(a, e, expected) {
+            continue;
+        }
+        if matches!(e.kind, Kind::Decision | Kind::Original) && events.conflicting_position(e) {
+            conflicting_receipt = true;
             continue;
         }
         if e.kind == Kind::Collector || e.grade == Grade::Unknown || !follows(t, e) || !linked(a, e)
@@ -768,7 +781,7 @@ fn evaluate(
         return result(f, Verdict::Counterexample, Reason::DuplicateCommit);
     }
     let needs_window = a.analysis == Analysis::Interval || a.cardinality == Cardinality::ExactlyOne;
-    if conflicting_decision {
+    if conflicting_receipt {
         return result(f, Verdict::MissingEvidence, Reason::UnlinkedEffect);
     }
     if !commits.is_empty() && needs_window && !complete {
