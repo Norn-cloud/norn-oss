@@ -1,7 +1,3 @@
-//! A cell with one object type, a source schema and mapping that read it
-//! field by field, and the given laws: the per-row path (observations
-//! mapped and committed one at a time) and the dataset path over the same
-//! definitions.
 #![allow(
     clippy::expect_used,
     clippy::indexing_slicing,
@@ -17,17 +13,12 @@ use norn_checker::{ArtifactRef, EntityArtifactSetContext};
 use norn_ir::{ArtifactEnvelope, ResourceLimitProfile, RuntimeValue as Value};
 use serde_json::json;
 
-/// One property and the source field of the same name it is mapped from.
 pub struct Field {
-    /// The property and field id.
     pub id: &'static str,
-    /// The property type (`{"kind": ...}`).
     pub kind: serde_json::Value,
-    /// Whether the field is required; an optional one is a nullable property.
     pub required: bool,
 }
 
-/// The per-row cell.
 pub type Cell =
     SqliteCell<norn_kernel::ObservationEvent, BTreeMap<String, Value>, BTreeMap<String, Value>>;
 
@@ -37,8 +28,6 @@ fn registry(path: &str) -> serde_json::Value {
         .expect("artifact JSON")
 }
 
-/// The type `name` with `fields` (the first is its identity), its source and
-/// mapping (`bench.dataset.mapping`), and `laws` (`(id, severity, core_program_json)`).
 pub fn artifacts(
     name: &str,
     fields: &[Field],
@@ -47,7 +36,6 @@ pub fn artifacts(
     artifacts_with(name, fields, laws, &[], &[])
 }
 
-/// [`artifacts`] with invariants and explicit text bounds for selected fields.
 pub fn artifacts_with(
     name: &str,
     fields: &[Field],
@@ -179,7 +167,6 @@ pub fn artifacts_with(
     (candidate, base)
 }
 
-/// A cell with [`artifacts`] admitted by the checker and installed.
 pub fn cell(
     name: &str,
     fields: &[Field],
@@ -189,7 +176,6 @@ pub fn cell(
     cell_from_artifacts(&artifacts, &base)
 }
 
-/// Admit and install an explicit `(artifacts, base)` set into a test cell.
 pub fn cell_from_artifacts(
     artifacts: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],

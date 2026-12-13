@@ -1,11 +1,3 @@
-//! `norn-cell`'s integration tests, built as one test binary.
-//!
-//! Each `tests/<name>.rs` is the module `<name>` here, so nextest names a test
-//! `binary_id(norn-cell::suites)` and `test(=<name>::<test>)`, and
-//! `cargo test -p norn-cell --test suites <name>::` runs one former binary.
-//! A `#[path]` module owns its directory as a crate root does, so each suite's
-//! own `mod` and `#[path]` helpers resolve as they did when it was a binary.
-//! Register each new suite here and use its module path in test filters.
 #![allow(
     dead_code,
     unreachable_pub,
@@ -18,6 +10,8 @@ mod common;
 #[cfg(all(feature = "duckdb", feature = "native"))]
 #[path = "support/dataset_cell.rs"]
 mod dataset_cell;
+#[path = "support/hegel.rs"]
+mod hegel_support;
 mod quantity_support;
 mod query_support;
 
@@ -46,9 +40,6 @@ mod definition_scope;
 mod dirty_data_wedge;
 #[path = "dpor_cell_interleavings.rs"]
 mod dpor_cell_interleavings;
-#[cfg(feature = "native")]
-#[path = "dst_protocols.rs"]
-mod dst_protocols;
 #[path = "fork_evidence.rs"]
 mod fork_evidence;
 #[path = "fork_merge.rs"]
@@ -79,12 +70,6 @@ mod mapping_links;
 mod mcp_kernel_parity;
 #[path = "model_interfaces.rs"]
 mod model_interfaces;
-#[cfg(feature = "native")]
-#[path = "outbox_generations.rs"]
-mod outbox_generations;
-#[cfg(feature = "native")]
-#[path = "outbox_generations_restore.rs"]
-mod outbox_generations_restore;
 #[path = "parent_rows.rs"]
 mod parent_rows;
 #[path = "path_equations.rs"]

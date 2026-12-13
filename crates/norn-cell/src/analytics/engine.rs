@@ -4340,135 +4340,149 @@ fn outliers(
 #[allow(clippy::expect_used, reason = "a test of the residue page's queries")]
 mod tests {
     use super::*;
+    use crate::hegel_support::{TestCase, cases, draw};
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-        #[test]
-            fn an_unversioned_store_receipt_replays_its_original_bytes(scope in "[a-f0-9]{64}") {
-            let tenant_hex = scope.as_str();
-            const COUNTS: &str =
-                r#"{"load":"load-1","rows":1,"rejected":0,"reasons":{},"bytes":40,"millis":1}"#;
-            const FILES: &str = concat!(
-                r#""data":{"sha256":"data-digest","rows":1,"bytes":60},"#,
-                r#""held":{"sha256":"held-digest","rows":0,"bytes":20},"validTime":[]"#,
-            );
-            let landed =
-                format!(r#""landing":"landing-1","attempt":"aOld","load":{COUNTS},{FILES}"#);
-            let answer = format!(r#"{{{landed},"stored":"old-cache"}}"#);
-            let original = format!(
-                r#"{{
-                            "land":{{"load":{{"tenant":"{tenant_hex}",
-                                "table":{{"name":"t.Row","columns":[],"pin":"table-pin"}},"load":"load-1",
-                                "file":{{"url":"","uri":"s3://synthetic/source","sha256":"source-digest","format":"csv"}},
-                                "headers":{{}}}},
-                                "pins":{{"definitionsVersion":1,"modelHash":"model","binding":"binding",
-                                    "mapping":"mapping","laws":"laws"}},
-                                "landing":"landing-1","attempt":"aOld"}},
-                            "landed":{{{landed}}},
-                            "data":{{"uri":"s3://synthetic/data","url":""}},
-                            "held":{{"uri":"s3://synthetic/held","url":""}}
-                        }}"#
-            );
-            let receipt = format!(r#"{{"request":{original},"response":{answer}}}"#);
-            let dir = tempfile::tempdir().expect("engine directory");
-            let settings = || Settings {
-                root: dir.path().to_path_buf(),
-                memory_limit: "128MB".into(),
-                threads: 1,
-            };
-            let tenant = TenantId::try_from(tenant_hex.to_owned()).expect("tenant");
-            let key = receipt_key("aOld");
-            Engine::new(settings())
-                .expect("old engine")
-                .with(&tenant, |conn| set_meta(conn, &key, &receipt))
-                .expect("stored receipt");
-            let reopened = Engine::new(settings()).expect("reopened engine");
-            let refreshed =
-                original.replace(r#""url":"""#, r#""url":"https://synthetic/refreshed""#);
-            let request: StoreBody = serde_json::from_str(&refreshed).expect("old store request");
-            let replayed = reopened
-                .store_json(&request, |_, _| panic!("a replay sends nothing"))
-                .expect("replayed");
-            assert_eq!(serde_json::to_string(&replayed).expect("wire answer"), answer);
-            assert_eq!(
-                reopened.with(&tenant, |conn| meta(conn, &key)).expect("receipt").as_deref(),
-                Some(receipt.as_str())
-            );
-            let changed = refreshed.replace("s3://synthetic/data", "s3://synthetic/other");
-            let mismatch: StoreBody = serde_json::from_str(&changed).expect("changed object");
+    #[hegel::test(cases(5))]
+    fn an_unversioned_store_receipt_replays_its_original_bytes(tc: TestCase) {
+        let scope = draw(&tc, "[a-f0-9]{64}");
+        let tenant_hex = scope.as_str();
+        const COUNTS: &str =
+            r#"{"load":"load-1","rows":1,"rejected":0,"reasons":{},"bytes":40,"millis":1}"#;
+        const FILES: &str = concat!(
+            r#""data":{"sha256":"data-digest","rows":1,"bytes":60},"#,
+            r#""held":{"sha256":"held-digest","rows":0,"bytes":20},"validTime":[]"#,
+        );
+        let landed = format!(r#""landing":"landing-1","attempt":"aOld","load":{COUNTS},{FILES}"#);
+        let answer = format!(r#"{{{landed},"stored":"old-cache"}}"#);
+        let original = format!(
+            r#"{{
+                        "land":{{"load":{{"tenant":"{tenant_hex}",
+                            "table":{{"name":"t.Row","columns":[],"pin":"table-pin"}},"load":"load-1",
+                            "file":{{"url":"","uri":"s3://synthetic/source","sha256":"source-digest","format":"csv"}},
+                            "headers":{{}}}},
+                            "pins":{{"definitionsVersion":1,"modelHash":"model","binding":"binding",
+                                "mapping":"mapping","laws":"laws"}},
+                            "landing":"landing-1","attempt":"aOld"}},
+                        "landed":{{{landed}}},
+                        "data":{{"uri":"s3://synthetic/data","url":""}},
+                        "held":{{"uri":"s3://synthetic/held","url":""}}
+                    }}"#
+        );
+        let receipt = format!(r#"{{"request":{original},"response":{answer}}}"#);
+        let dir = tempfile::tempdir().expect("engine directory");
+        let settings = || Settings {
+            root: dir.path().to_path_buf(),
+            memory_limit: "128MB".into(),
+            threads: 1,
+        };
+        let tenant = TenantId::try_from(tenant_hex.to_owned()).expect("tenant");
+        let key = receipt_key("aOld");
+        Engine::new(settings())
+            .expect("old engine")
+            .with(&tenant, |conn| set_meta(conn, &key, &receipt))
+            .expect("stored receipt");
+        let reopened = Engine::new(settings()).expect("reopened engine");
+        let refreshed = original.replace(r#""url":"""#, r#""url":"https://synthetic/refreshed""#);
+        let request: StoreBody = serde_json::from_str(&refreshed).expect("old store request");
+        let replayed = reopened
+            .store_json(&request, |_, _| panic!("a replay sends nothing"))
+            .expect("replayed");
+        assert_eq!(
+            serde_json::to_string(&replayed).expect("wire answer"),
+            answer
+        );
+        assert_eq!(
+            reopened
+                .with(&tenant, |conn| meta(conn, &key))
+                .expect("receipt")
+                .as_deref(),
+            Some(receipt.as_str())
+        );
+        let changed = refreshed.replace("s3://synthetic/data", "s3://synthetic/other");
+        let mismatch: StoreBody = serde_json::from_str(&changed).expect("changed object");
+        assert_eq!(
+            reopened
+                .store_json(&mismatch, |_, _| panic!("a refusal sends nothing"))
+                .expect_err("another store body")
+                .code,
+            STALE
+        );
+        for (attempt, version) in [("aZero", "0"), ("aFuture", "2"), ("aNull", "null")] {
+            let key = receipt_key(attempt);
+            let unsupported = receipt
+                .replacen('{', &format!("{{\"version\":{version},"), 1)
+                .replace("aOld", attempt);
+            reopened
+                .with(&tenant, |conn| set_meta(conn, &key, &unsupported))
+                .expect("stored unsupported receipt");
+            let body: StoreBody =
+                serde_json::from_str(&original.replace("aOld", attempt)).expect("old store body");
             assert_eq!(
                 reopened
-                    .store_json(&mismatch, |_, _| panic!("a refusal sends nothing"))
-                    .expect_err("another store body")
+                    .store_json(&body, |_, _| panic!("a refusal sends nothing"))
+                    .expect_err("explicit unsupported version")
                     .code,
-                STALE
+                "analytics.engine"
             );
-            for (attempt, version) in [("aZero", "0"), ("aFuture", "2"), ("aNull", "null")] {
-                let key = receipt_key(attempt);
-                let unsupported = receipt
-                    .replacen('{', &format!("{{\"version\":{version},"), 1)
-                    .replace("aOld", attempt);
-                reopened
-                    .with(&tenant, |conn| set_meta(conn, &key, &unsupported))
-                    .expect("stored unsupported receipt");
-                let body: StoreBody = serde_json::from_str(&original.replace("aOld", attempt))
-                    .expect("old store body");
-                assert_eq!(
-                    reopened
-                        .store_json(&body, |_, _| panic!("a refusal sends nothing"))
-                        .expect_err("explicit unsupported version")
-                        .code,
-                    "analytics.engine"
-                );
-            }
         }
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-        #[test]
-            fn a_residue_page_materializes_no_value_before_it_fits_the_page(wide in 3_000_000usize..3_400_000) {
-            let table = TableSchema {
-                name: "t.Wide".into(),
-                columns: vec![Column {
-                    id: "wide".into(),
-                    kind: ColumnKind::Text,
-                    nullable: true,
-                    laws: Vec::new(),
-                }],
-                pin: String::new(),
-            };
+    /// MANIFEST-LAWS-1: `DuckDB` materializes a query's whole
+    /// result before its first row is read, so the candidate query of a
+    /// residue page carries no value: only each row's id, rules and value
+    /// bytes. Three residue rows of 3 MiB text each: the candidates read
+    /// three narrow rows, and the page reads and answers the one that fits.
+    #[hegel::test(cases(5))]
+    fn a_residue_page_materializes_no_value_before_it_fits_the_page(tc: TestCase) {
+        let wide = draw(&tc, 3_000_000usize..3_400_000);
+        let table = TableSchema {
+            name: "t.Wide".into(),
+            columns: vec![Column {
+                id: "wide".into(),
+                kind: ColumnKind::Text,
+                nullable: true,
+                laws: Vec::new(),
+            }],
+            pin: String::new(),
+        };
 
-            let conn = Connection::open_in_memory().expect("duckdb");
-            conn.execute_batch(&format!(
-                            "CREATE TABLE {dataset} ({}); CREATE TABLE {residue} (\":row\" UBIGINT, \":rule\" VARCHAR); \
-                             INSERT INTO {dataset} (\":row\", \"wide\") SELECT i, repeat('w', {wide}) FROM range(1, 4) AS t(i); \
-                             INSERT INTO {residue} SELECT i, 'r' FROM range(1, 4) AS t(i);",
-                            dataset_ddl(&table),
-                            dataset = dataset_table(&table.name),
-                            residue = residue_table(&table.name),
-                        ))
-                        .expect("tables");
-            let mut statement = conn.prepare(&residue_candidates_sql(&table)).expect("candidates");
-            let candidates = statement
-                .query_map(params_from_iter([Sql::UBigInt(0), Sql::UInt(100)]), |row| {
-                    Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?, row.get::<_, u64>(2)?))
-                })
-                .expect("candidates read")
-                .collect::<Result<Vec<_>, _>>()
-                .expect("candidate rows");
-            assert_eq!(statement.column_count(), 3, "no value column is read");
-            let wide_bytes = u64::try_from(wide).expect("bytes");
-            assert_eq!(
-                candidates,
-                (1..=3).map(|row| (row, "r".to_owned(), wide_bytes)).collect::<Vec<_>>()
-            );
-            let page = residue_page(&conn, &table, 0, 100).expect("page");
-            assert_eq!(page.iter().map(|row| row.row).collect::<Vec<_>>(), vec![1]);
-            assert_eq!(
-                page.first().and_then(|row| row.values.get("wide")),
-                Some(&Value::Text("w".repeat(wide)))
-            );
-        }
+        let conn = Connection::open_in_memory().expect("duckdb");
+        conn.execute_batch(&format!(
+                        "CREATE TABLE {dataset} ({}); CREATE TABLE {residue} (\":row\" UBIGINT, \":rule\" VARCHAR); \
+                         INSERT INTO {dataset} (\":row\", \"wide\") SELECT i, repeat('w', {wide}) FROM range(1, 4) AS t(i); \
+                         INSERT INTO {residue} SELECT i, 'r' FROM range(1, 4) AS t(i);",
+                        dataset_ddl(&table),
+                        dataset = dataset_table(&table.name),
+                        residue = residue_table(&table.name),
+                    ))
+                    .expect("tables");
+        let mut statement = conn
+            .prepare(&residue_candidates_sql(&table))
+            .expect("candidates");
+        let candidates = statement
+            .query_map(params_from_iter([Sql::UBigInt(0), Sql::UInt(100)]), |row| {
+                Ok((
+                    row.get::<_, u64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, u64>(2)?,
+                ))
+            })
+            .expect("candidates read")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("candidate rows");
+        assert_eq!(statement.column_count(), 3, "no value column is read");
+        let wide_bytes = u64::try_from(wide).expect("bytes");
+        assert_eq!(
+            candidates,
+            (1..=3)
+                .map(|row| (row, "r".to_owned(), wide_bytes))
+                .collect::<Vec<_>>()
+        );
+        let page = residue_page(&conn, &table, 0, 100).expect("page");
+        assert_eq!(page.iter().map(|row| row.row).collect::<Vec<_>>(), vec![1]);
+        assert_eq!(
+            page.first().and_then(|row| row.values.get("wide")),
+            Some(&Value::Text("w".repeat(wide)))
+        );
     }
 }

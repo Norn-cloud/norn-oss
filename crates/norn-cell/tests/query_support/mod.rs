@@ -29,7 +29,6 @@ pub(crate) mod governed;
 pub(crate) const TYPE: &str = "demo.Conversion";
 pub(crate) const WORLD: &str = "synthetic-k1";
 pub(crate) const CLOCK: u64 = 1_792_972_800_000;
-/// The object type the cell is opened with, measured in grams.
 pub(crate) fn object_type() -> ObjectTypeDef {
     serde_json::from_value(json!({"name":TYPE,"properties":[
         {"id":"input","type":{"kind":"decimal","additivity":{"kind":"additive"},"scale":3,"unit":{"system":"ucum","code":"g"}}},
@@ -294,7 +293,6 @@ pub(crate) fn put(key: &str, input: i64, recovered: i64, at: &str, metal: &str) 
         values: conversion_values(input, recovered, loss, at, metal).expect("exact mass"),
     }
 }
-/// the `created` ledger event of `write`, carrying its values.
 pub(crate) fn created_event(write: &FactWriteRow) -> Option<V> {
     let FactWriteRow::Put {
         object_type,
@@ -310,7 +308,6 @@ pub(crate) fn created_event(write: &FactWriteRow) -> Option<V> {
         ("values".to_owned(), V::Object(values.clone())),
     ])))
 }
-/// the `set` ledger event of `write`'s `property`, carrying its value.
 pub(crate) fn set_event(write: &FactWriteRow, property: &str) -> Option<V> {
     let FactWriteRow::Put {
         object_type,
@@ -333,7 +330,6 @@ fn event_key(object_type: &str, key: &str) -> V {
         ("key".to_owned(), V::from(key)),
     ]))
 }
-/// `writes` with a `created` event each: the ledger chains their values.
 pub(crate) fn created_events(writes: &[FactWriteRow]) -> Vec<V> {
     writes.iter().filter_map(created_event).collect()
 }
@@ -361,8 +357,6 @@ pub(crate) fn signed_delta(before: &Decimal, after: &Decimal) -> Decimal {
         .expect("bounded difference");
     Decimal::parse(&format!("{difference}e-6")).expect("exact signed difference")
 }
-/// The fixture rows in [`WORLD`]: a raw batch, which only `norn-cell`'s own
-/// suites can commit.
 pub(crate) fn load_batch() -> CommitBatch {
     CommitBatch {
         world: WORLD.into(),
@@ -408,7 +402,6 @@ pub(crate) fn asof_plan(
     };
     admit_on(store, base.definitions(), &question)
 }
-/// Admit `question` over `definitions` against the cell's own object type.
 pub(crate) fn admit_on(
     store: &norn_cell::HostStore,
     definitions: &[MetricDefinition],
@@ -494,12 +487,17 @@ pub(crate) fn quality_fixture() -> (QualityHost, QuestionPlan, QueryContext) {
     .expect("load");
     (host, plan, context)
 }
-pub(crate) fn capture_quality(host: &mut QualityHost, recovered: i64, delivery: &str) {
+pub(crate) fn capture_quality(
+    mut owned: QualityHost,
+    recovered: i64,
+    delivery: &str,
+) -> QualityHost {
     use norn_kernel::snapshot_observe::{ObservedSnapshot, commit_observed_snapshot};
     use norn_kernel::{
         CellHost, DecisionTurn, FactKey, ObservationId, Observed, Provenance, TypeCatalog, World,
         load_slice,
     };
+    let host = &mut owned;
     let FactWriteRow::Put { values, .. } = put(
         "SYN-MELT-15-1",
         75_000,
@@ -551,9 +549,9 @@ pub(crate) fn capture_quality(host: &mut QualityHost, recovered: i64, delivery: 
         },
     )
     .expect("capture");
+    owned
 }
 
-/// QUERY-FANOUT: a Holding with many-to-many Tag links, for holding-grain sums.
 pub(crate) mod fanout {
     use super::*;
     use norn_cell::LinkChange;

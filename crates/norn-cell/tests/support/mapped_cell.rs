@@ -1,6 +1,3 @@
-//! The registry's core, canon and connector packs installed in a cell, for
-//! tests that map the packs' synthetic source rows (OBS-LINK, OBS-PAGE,
-//! OBS-LINK-DISPUTE-1).
 #![allow(
     dead_code,
     clippy::expect_used,
@@ -16,12 +13,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// The repository root.
 pub(crate) fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// The core, canon, erpnext, shopify and odoo artifacts these tests install.
 pub(crate) fn fixture_artifacts() -> Vec<ArtifactEnvelope> {
     let mut artifacts: Vec<ArtifactEnvelope> = Vec::new();
     for dir in [
@@ -59,12 +54,10 @@ pub(crate) fn fixture_artifacts() -> Vec<ArtifactEnvelope> {
     artifacts
 }
 
-/// A store at `path` with the artifacts installed after `edit`, its scope bound.
 pub(crate) fn store(path: &Path, edit: impl FnOnce(&mut Vec<ArtifactEnvelope>)) -> HostStore {
     Fixture::new(edit).open(path)
 }
 
-/// Admitted definitions shared by tests that build the same catalog.
 pub(crate) struct Fixture {
     model: Model,
     input: InstalledDefinitionInput,

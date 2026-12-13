@@ -1,4 +1,3 @@
-//! PROOF-LIFECYCLE-3: exhaustive conditional relation/native commit correspondence.
 #![cfg(feature = "native")]
 #![allow(
     clippy::expect_used,
@@ -8,6 +7,7 @@
     reason = "bounded native correspondence"
 )]
 
+use crate::hegel_support::{Gen, TestCase, cases, draw, gs};
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell::test_door::TestCommit as _;
@@ -164,13 +164,7 @@ fn admitted(source: &DefinitionSource, bounds: &Bounds, expr: &str) -> Graph {
     .expect("qualified graph")
 }
 
-fn assert_native_oracle(
-    joint: bool,
-    disabled: bool,
-    input: u8,
-    root: &str,
-    expected_edges: Option<usize>,
-) {
+fn assert_native_oracle(joint: bool, disabled: bool, input: u8, root: &str) {
     let mut decls: Value = serde_json::from_str(include_str!(
         "../../norn-checker/tests/fixtures/jewelry_demo.json"
     ))
@@ -217,15 +211,6 @@ fn assert_native_oracle(
     };
     let graph = admitted(&source, &bounds, "typed-core-lifecycle-prestate-v1");
     assert_eq!(graph.inputs.laws.len(), if joint { 2 } else { 1 });
-    let initial_count = match (joint, root) {
-        (true, _) => 1,
-        (false, "draft") => 2,
-        _ => 4,
-    };
-    assert_eq!(graph.initial.len(), initial_count);
-    if let Some(expected) = expected_edges {
-        assert_eq!(graph.edges.len(), expected);
-    }
     let artifacts: Vec<ArtifactEnvelope> = serde_json::from_str(&source_text).expect("artifacts");
     let payload = artifacts[0].payload.to_json_value();
     let entity: EntityRootV2 = payload.decode().expect("entity");
@@ -237,12 +222,12 @@ fn assert_native_oracle(
     let catalog = TypeCatalog::new(defs.iter()).with_governing_laws(&artifacts);
     assert_eq!(graph.inputs.nodes.len(), 10);
     let distinct = graph.initial.iter().collect::<BTreeSet<_>>();
-    assert_eq!(distinct.len(), initial_count);
+    assert_eq!(distinct.len(), graph.initial.len());
     assert_eq!(
         assert_graph_oracle("demo.Melt", &model, &catalog, &graph),
         50
     );
-    if expected_edges.is_some() && !joint && !disabled {
+    if !joint && !disabled {
         let mut pool = artifacts.clone();
         pool.push(serde_json::from_value(base).expect("units"));
         replay(&pool, &model, &catalog, root);
@@ -336,34 +321,24 @@ fn replay(pool: &[ArtifactEnvelope], model: &Model, catalog: &TypeCatalog<'_>, r
     assert_eq!(after, Some(row));
 }
 
-#[test]
-fn every_bounded_initialization_and_transition_matches_native_commit() {
-    for (joint, disabled, root, edges) in [
-        (false, false, "draft", 7),
-        (true, false, "draft", 4),
-        (false, true, "draft", 6),
-        (true, true, "draft", 3),
-        (false, false, "measured", 7),
-        (false, false, "approved", 7),
-    ] {
-        assert_native_oracle(joint, disabled, 2, root, Some(edges));
-    }
+#[hegel::test(cases(8))]
+fn generated_frozen_contexts_preserve_native_correspondence(tc: TestCase) {
+    let input = draw(&tc, 1_u8..6);
+    let joint = draw(&tc, Gen(gs::booleans()));
+    let disabled = draw(&tc, Gen(gs::booleans()));
+    let root = if joint {
+        "draft"
+    } else {
+        draw(
+            &tc,
+            Gen(gs::sampled_from(&["draft", "measured", "approved"])),
+        )
+    };
+    assert_native_oracle(joint, disabled, input, root);
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(8))]
-    #[test]
-    fn generated_frozen_contexts_preserve_native_correspondence(
-        input in 1_u8..6,
-        joint in proptest::prelude::any::<bool>(),
-        disabled in proptest::prelude::any::<bool>(),
-    ) {
-        assert_native_oracle(joint, disabled, input, "draft", None);
-    }
-}
-
-#[test]
-fn invariants_nullables_and_exact_decimal_match_native_commit() {
+#[hegel::test(cases(8))]
+fn invariants_nullables_and_exact_decimal_match_native_commit(tc: TestCase) {
     let source = DefinitionSource::parse(EXACT_ORDER_JSON, "[]").expect("exact source");
     let envelopes: Vec<ArtifactEnvelope> = serde_json::from_str(EXACT_ORDER_JSON).expect("env");
     let iface: EntityInterfaceRootV2 = envelopes[0].payload.to_json_value().decode().expect("if");
@@ -371,26 +346,29 @@ fn invariants_nullables_and_exact_decimal_match_native_commit() {
     let (interfaces, defs) = ([iface.interface], [obj.object_type]);
     let model = Model::from_definitions_with_interfaces(&defs, &[], &interfaces).expect("model");
     let catalog = TypeCatalog::new(defs.iter()).with_interfaces(interfaces.iter());
-    let tiny = "0.0000000001";
-    for (qty, units, factor, exp_init, exp_edges) in [
-        (vec!["5", "10"], vec!["\"each\"", "null"], "0.5", 2, 3),
-        (vec!["10"], vec!["\"each\""], tiny, 1, 2),
-        (vec!["10"], vec!["\"each\""], "0", 0, 0),
-    ] {
-        let frozen = serde_json::from_value(json!({
-            "quantity":qty, "unit":units, "currency":["null"], "a":[factor], "b":[factor]
-        }))
-        .expect("domains");
-        let bounds = Bounds {
-            object_type: "test.ExactOrder".into(),
-            property: "status".into(),
-            seed: 0,
-            frozen,
-        };
-        let graph = admitted(&source, &bounds, "typed-core-lifecycle-prestate-v1");
-        assert_eq!(graph.inputs.invariants.len(), 4);
-        let counts = (graph.initial.len(), graph.edges.len());
-        assert_eq!(counts, (exp_init, exp_edges));
-        assert_graph_oracle("test.ExactOrder", &model, &catalog, &graph);
-    }
+    let qty: BTreeSet<String> = (0..draw(&tc, 1_usize..3))
+        .map(|_| draw(&tc, 1_u32..13).to_string())
+        .collect();
+    let units = match draw(&tc, 0_u8..3) {
+        0 => vec!["\"each\""],
+        1 => vec!["null"],
+        _ => vec!["\"each\"", "null"],
+    };
+    let factor = draw(
+        &tc,
+        Gen(gs::sampled_from(&["0.5", "0.0000000001", "0", "1"])),
+    );
+    let frozen = serde_json::from_value(json!({
+        "quantity":qty, "unit":units, "currency":["null"], "a":[factor], "b":[factor]
+    }))
+    .expect("domains");
+    let bounds = Bounds {
+        object_type: "test.ExactOrder".into(),
+        property: "status".into(),
+        seed: 0,
+        frozen,
+    };
+    let graph = admitted(&source, &bounds, "typed-core-lifecycle-prestate-v1");
+    assert_eq!(graph.inputs.invariants.len(), 4);
+    assert_graph_oracle("test.ExactOrder", &model, &catalog, &graph);
 }

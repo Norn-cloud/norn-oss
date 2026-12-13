@@ -6,9 +6,8 @@
     missing_docs,
     reason = "VIEW-ROWS-1 native conformance"
 )]
-//! A `ViewIR` v1 transform evaluated over one authorized cell snapshot
-//! (VIEW-ROWS-1, VIEW-LINEAGE-1, VIEW-ENGINE-1).
 
+use crate::hegel_support::{TestCase, cases, draw};
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::builders::put_row;
@@ -132,102 +131,225 @@ fn north_first_week(result: &TransformResult) -> V {
     row(result, "north", "2026-11-02").values["revenue"].clone()
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(12))]
-    #[test]
-    fn access_and_lineage_follow_visible_members(amount in 1u32..10_000,foreign in "other[a-z]{1,8}") {
-        let mut store=store();
-        store.bind("scope",SCOPE).expect("bound");
-        load(&mut store,amount);
-        let plan=plan();
-        assert!(matches!(store.evaluate_transform(&plan,WORLD,&foreign,whole),Err(CellError::ComputeRefused("core.compute.stale_input"))));
-        let result=store.evaluate_transform(&plan,WORLD,SCOPE,whole).expect("live");
-        assert!(result.complete);
-        assert_eq!(result.grain,["region","placed_at"]);
-        assert_eq!(result.revision,store.verified_head().expect("head"));
-        assert_eq!(result.node_rows.get("order"),Some(&5));
-        assert_eq!(result.node_rows.get("customer"),Some(&2));
-        assert_eq!(result.node_rows.get("joined"),Some(&5));
-        assert_eq!(result.node_rows.get("ranked"),Some(&u64::try_from(result.rows.len()).expect("count")));
-        let north=row(&result,"north","2026-11-02");
-        let sum=decimal(&format!("{}.5",amount.saturating_add(5)));
-        assert_eq!(north.values["revenue"],sum);
-        assert_eq!(north.values["orders"],decimal("2"));
-        assert_eq!(north.values["week_number"],decimal("1"));
-        assert_eq!(row(&result,"north","2026-11-09").values["to_date"],decimal(&format!("{}.75",amount.saturating_add(12))));
-        assert_eq!(row(&result,"unknown","2026-11-09").values["revenue"],decimal("2"));
-        assert_eq!(north.members.iter().map(|m|m.id.as_str()).collect::<Vec<_>>(),["c-north","o1","o2"]);
-        assert!(north.members.contains(&TransformMember{alias:"order".into(),object_type:"shop.Order".into(),id:"o1".into(),version:1}));
-        assert_eq!(store.evaluate_transform(&plan,WORLD,SCOPE,whole).expect("repeat"),result);
-        let restricted=store.evaluate_transform(&plan,WORLD,SCOPE,|rec|Ok(match rec.id.as_str(){
-            "c-north"=>RowAccess::Count,"o4"=>RowAccess::None,_=>RowAccess::Read
-        })).expect("restricted");
-        assert!(!restricted.complete);
-        assert_eq!(restricted.withheld,BTreeMap::from([("customer".to_owned(),1)]));
-        assert!(restricted.rows.iter().all(|r|r.values["region"]!=V::from("north")&&r.values["region"]!=V::from("south")));
-        assert!(restricted.rows.iter().flat_map(|r|&r.members).all(|m|m.id!="c-north"&&m.id!="o4"));
-        assert_eq!(row(&restricted,"unknown","2026-11-02").values["revenue"],sum);
-        correct(&mut store);
-        let corrected=store.evaluate_transform(&plan,WORLD,SCOPE,whole).expect("corrected");
-        assert_ne!(corrected.lineage_pin,result.lineage_pin);
-        assert_eq!(north_first_week(&corrected),decimal(&format!("{}.5",amount.saturating_add(6))));
-    }
+#[hegel::test(cases(12))]
+fn access_and_lineage_follow_visible_members(tc: TestCase) {
+    let amount = draw(&tc, 1u32..10_000);
+    let foreign = draw(&tc, "other[a-z]{1,8}");
+    let mut store = store();
+    store.bind("scope", SCOPE).expect("bound");
+    load(&mut store, amount);
+    let plan = plan();
+    assert!(matches!(
+        store.evaluate_transform(&plan, WORLD, &foreign, whole),
+        Err(CellError::ComputeRefused("core.compute.stale_input"))
+    ));
+    let result = store
+        .evaluate_transform(&plan, WORLD, SCOPE, whole)
+        .expect("live");
+    assert!(result.complete);
+    assert_eq!(result.grain, ["region", "placed_at"]);
+    assert_eq!(result.revision, store.verified_head().expect("head"));
+    assert_eq!(result.node_rows.get("order"), Some(&5));
+    assert_eq!(result.node_rows.get("customer"), Some(&2));
+    assert_eq!(result.node_rows.get("joined"), Some(&5));
+    assert_eq!(
+        result.node_rows.get("ranked"),
+        Some(&u64::try_from(result.rows.len()).expect("count"))
+    );
+    let north = row(&result, "north", "2026-11-02");
+    let sum = decimal(&format!("{}.5", amount.saturating_add(5)));
+    assert_eq!(north.values["revenue"], sum);
+    assert_eq!(north.values["orders"], decimal("2"));
+    assert_eq!(north.values["week_number"], decimal("1"));
+    assert_eq!(
+        row(&result, "north", "2026-11-09").values["to_date"],
+        decimal(&format!("{}.75", amount.saturating_add(12)))
+    );
+    assert_eq!(
+        row(&result, "unknown", "2026-11-09").values["revenue"],
+        decimal("2")
+    );
+    assert_eq!(
+        north
+            .members
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
+        ["c-north", "o1", "o2"]
+    );
+    assert!(north.members.contains(&TransformMember {
+        alias: "order".into(),
+        object_type: "shop.Order".into(),
+        id: "o1".into(),
+        version: 1
+    }));
+    assert_eq!(
+        store
+            .evaluate_transform(&plan, WORLD, SCOPE, whole)
+            .expect("repeat"),
+        result
+    );
+    let restricted = store
+        .evaluate_transform(&plan, WORLD, SCOPE, |rec| {
+            Ok(match rec.id.as_str() {
+                "c-north" => RowAccess::Count,
+                "o4" => RowAccess::None,
+                _ => RowAccess::Read,
+            })
+        })
+        .expect("restricted");
+    assert!(!restricted.complete);
+    assert_eq!(
+        restricted.withheld,
+        BTreeMap::from([("customer".to_owned(), 1)])
+    );
+    assert!(
+        restricted
+            .rows
+            .iter()
+            .all(|r| r.values["region"] != V::from("north")
+                && r.values["region"] != V::from("south"))
+    );
+    assert!(
+        restricted
+            .rows
+            .iter()
+            .flat_map(|r| &r.members)
+            .all(|m| m.id != "c-north" && m.id != "o4")
+    );
+    assert_eq!(
+        row(&restricted, "unknown", "2026-11-02").values["revenue"],
+        sum
+    );
+    correct(&mut store);
+    let corrected = store
+        .evaluate_transform(&plan, WORLD, SCOPE, whole)
+        .expect("corrected");
+    assert_ne!(corrected.lineage_pin, result.lineage_pin);
+    assert_eq!(
+        north_first_week(&corrected),
+        decimal(&format!("{}.5", amount.saturating_add(6)))
+    );
+}
 
-    #[test]
-    fn materializations_follow_their_authorized_frontier(amount in 1u32..1000,age in 2000u64..100_000,world in "world-[a-z]{1,12}") {
-        for policy in ["manual","bounded","immediate"] {
-            let plan=plan_with(match policy {
-                "manual"=>json!({"maintenance":"materialized","refresh":{"policy":"manual"}}),
-                "bounded"=>json!({"maintenance":"materialized","refresh":{"policy":"on_read","maxAgeMs":age}}),
-                _=>json!({"maintenance":"materialized"})
-            });
-            let mut store=store();
-            load(&mut store,amount);
-            let serve=|s:&mut HostStore,time|s.serve_transform(&plan,(WORLD,SCOPE),whole,time).expect("serve");
-            let first=serve(&mut store,1000);
-            let original=store.evaluate_transform(&plan,WORLD,SCOPE,whole).expect("live");
-            assert_eq!(first.result,original);
-            assert_eq!(first.materialization.is_none(),policy=="manual");
-            if policy=="manual" {
-                assert!(!store.refresh_transform(&plan,(WORLD,SCOPE),whole,1000).expect("refresh").expect("whole").stale);
-                let other=store.serve_transform(&plan,(&world,SCOPE),whole,2000).expect("other");
-                assert!(other.materialization.is_none() && other.result.rows.is_empty());
-            }
-            let cached=serve(&mut store,1500);
-            assert_eq!(cached.result,original);
-            let label=cached.materialization.expect("stored");
-            assert!(!label.stale);
-            assert_eq!(label.refreshed_at_ms,1000);
-            if policy=="immediate" {
-                for count in [true,false] {
-                    let access=|r:&ObjectRecord|Ok(match (count,r.id.as_str()) {(true,"c-north")=>RowAccess::Count,(false,"o4")=>RowAccess::None,_=>RowAccess::Read});
-                    let partial=store.serve_transform(&plan,(WORLD,SCOPE),access,1600).expect("partial");
-                    assert_eq!(partial.materialization,None);
-                    assert_eq!(partial.result,store.evaluate_transform(&plan,WORLD,SCOPE,access).expect("authorized"));
-                    if count {assert!(!partial.result.complete && partial.result.rows.iter().all(|r|r.values["region"]!=V::from("north")));}
-                    else {assert!(partial.result.rows.iter().flat_map(|r|&r.members).all(|m|m.id!="o4"));}
-                    assert_eq!(store.refresh_transform(&plan,(WORLD,SCOPE),access,1700).expect("partial refresh"),None);
-                }
-                let after=serve(&mut store,1800);
-                assert_eq!(after.result,original);
-                assert_eq!(after.materialization,Some(label));
-            }
-            correct(&mut store);
-            let current=store.evaluate_transform(&plan,WORLD,SCOPE,whole).expect("live");
-            let expiry=age.saturating_add(2000);
-            let time=if policy=="immediate"{2000}else{expiry};
-            if policy!="immediate" {
-                let stale=serve(&mut store,if policy=="manual"{expiry}else{2000});
-                let label=stale.materialization.expect("stored");
-                assert!(label.stale && label.frontier==original.revision);
-                assert_eq!(label.refreshed_at_ms,1000);
-                assert_eq!(stale.result,original);
-                if policy=="manual" {store.refresh_transform(&plan,(WORLD,SCOPE),whole,time).expect("manual refresh").expect("whole");}
-            }
-            let refreshed=serve(&mut store,time);
-            let label=refreshed.materialization.expect("refreshed");
-            assert_eq!((label.stale,label.refreshed_at_ms),(false,time));
-            assert_eq!(refreshed.result,current);
+fn partial_access_bypasses_cache(store: &mut HostStore, plan: &TransformPlan) {
+    for count in [true, false] {
+        let access = |r: &ObjectRecord| {
+            Ok(match (count, r.id.as_str()) {
+                (true, "c-north") => RowAccess::Count,
+                (false, "o4") => RowAccess::None,
+                _ => RowAccess::Read,
+            })
+        };
+        let partial = store
+            .serve_transform(plan, (WORLD, SCOPE), access, 1600)
+            .expect("partial");
+        assert_eq!(partial.materialization, None);
+        assert_eq!(
+            partial.result,
+            store
+                .evaluate_transform(plan, WORLD, SCOPE, access)
+                .expect("authorized")
+        );
+        if count {
+            assert!(
+                !partial.result.complete
+                    && partial
+                        .result
+                        .rows
+                        .iter()
+                        .all(|r| r.values["region"] != V::from("north"))
+            );
+        } else {
+            assert!(
+                partial
+                    .result
+                    .rows
+                    .iter()
+                    .flat_map(|r| &r.members)
+                    .all(|m| m.id != "o4")
+            );
         }
+        assert_eq!(
+            store
+                .refresh_transform(plan, (WORLD, SCOPE), access, 1700)
+                .expect("partial refresh"),
+            None
+        );
+    }
+}
+
+#[hegel::test(cases(12))]
+fn materializations_follow_their_authorized_frontier(tc: TestCase) {
+    let amount = draw(&tc, 1u32..1000);
+    let age = draw(&tc, 2000u64..100_000);
+    let world = draw(&tc, "world-[a-z]{1,12}");
+    for policy in ["manual", "bounded", "immediate"] {
+        let plan = plan_with(match policy {
+            "manual" => json!({"maintenance":"materialized","refresh":{"policy":"manual"}}),
+            "bounded" => {
+                json!({"maintenance":"materialized","refresh":{"policy":"on_read","maxAgeMs":age}})
+            }
+            _ => json!({"maintenance":"materialized"}),
+        });
+        let mut store = store();
+        load(&mut store, amount);
+        let serve = |s: &mut HostStore, time| {
+            s.serve_transform(&plan, (WORLD, SCOPE), whole, time)
+                .expect("serve")
+        };
+        let first = serve(&mut store, 1000);
+        let original = store
+            .evaluate_transform(&plan, WORLD, SCOPE, whole)
+            .expect("live");
+        assert_eq!(first.result, original);
+        assert_eq!(first.materialization.is_none(), policy == "manual");
+        if policy == "manual" {
+            assert!(
+                !store
+                    .refresh_transform(&plan, (WORLD, SCOPE), whole, 1000)
+                    .expect("refresh")
+                    .expect("whole")
+                    .stale
+            );
+            let other = store
+                .serve_transform(&plan, (&world, SCOPE), whole, 2000)
+                .expect("other");
+            assert!(other.materialization.is_none() && other.result.rows.is_empty());
+        }
+        let cached = serve(&mut store, 1500);
+        assert_eq!(cached.result, original);
+        let label = cached.materialization.expect("stored");
+        assert!(!label.stale);
+        assert_eq!(label.refreshed_at_ms, 1000);
+        if policy == "immediate" {
+            partial_access_bypasses_cache(&mut store, &plan);
+            let after = serve(&mut store, 1800);
+            assert_eq!(after.result, original);
+            assert_eq!(after.materialization, Some(label));
+        }
+        correct(&mut store);
+        let current = store
+            .evaluate_transform(&plan, WORLD, SCOPE, whole)
+            .expect("live");
+        let expiry = age.saturating_add(2000);
+        let time = if policy == "immediate" { 2000 } else { expiry };
+        if policy != "immediate" {
+            let stale = serve(&mut store, if policy == "manual" { expiry } else { 2000 });
+            let label = stale.materialization.expect("stored");
+            assert!(label.stale && label.frontier == original.revision);
+            assert_eq!(label.refreshed_at_ms, 1000);
+            assert_eq!(stale.result, original);
+            if policy == "manual" {
+                store
+                    .refresh_transform(&plan, (WORLD, SCOPE), whole, time)
+                    .expect("manual refresh")
+                    .expect("whole");
+            }
+        }
+        let refreshed = serve(&mut store, time);
+        let label = refreshed.materialization.expect("refreshed");
+        assert_eq!((label.stale, label.refreshed_at_ms), (false, time));
+        assert_eq!(refreshed.result, current);
     }
 }

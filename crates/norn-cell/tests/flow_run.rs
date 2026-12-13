@@ -1,7 +1,6 @@
-//! RUN-LEDGER-1: runs of admitted flows are recorded and refreshed in the
-//! cell's own commits, and survive reopen.
 #![allow(clippy::expect_used, missing_docs, reason = "integration assertions")]
 
+use crate::hegel_support::{Gen, TestCase, cases, draw, gs};
 use std::collections::BTreeMap;
 
 use super::builders::{delete_row, put_row};
@@ -70,46 +69,91 @@ fn rq_src(source_type: &str, requires_sources: bool) -> RunQuestionSource {
     }
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(16))]
-    #[test]
-    fn run_projection_tracks_only_committed_transitions(id in "run-[a-z]{1,12}", start_time in 1u64..10000,delay in 1u64..500) {
-        let mut store=store();
-        let flow="billing.route.flow.rule";
-        let initial=||batch(start_time,vec![put(&id,"started")],&[start(&id,flow)]);
-        let reject=|store:&mut HostStore,request:CommitBatch,code:&str|{
-            let before=store.read().dump().expect("before");
-            assert_eq!(refusal(&store.commit(&request).expect_err("refuse")),Some(code));
-            assert_eq!(store.read().dump().expect("after"),before);
-        };
-        reject(&mut store,batch(start_time,Vec::new(),&[start(&id,flow)]),"run.start_invalid");
-        let mut wrong=start(&id,flow);
-        wrong.state_property="run_id".into();
-        wrong.object_type="billing.Other".into();
-        reject(&mut store,batch(start_time,vec![put(&id,"started")],&[wrong]),"run.start_invalid");
-        let mut malformed=initial();
-        malformed.events=vec![RuntimeValue::Object(BTreeMap::from([("type".into(),RuntimeValue::String(norn_cell::flow_run::RUN_STARTED.into()))]))];
-        reject(&mut store,malformed,"run.start_invalid");
-        assert!(store.read().flow_run("main",&id).expect("read").is_none());
-        let next=start_time.saturating_add(delay);
-        for (version,at,state,request) in [
-            (1,start_time,Some("started"),initial()),
-            (2,next,Some("awaiting_perform_load"),batch(next,vec![put(&id,"awaiting_perform_load")],&[])),
-            (3,next.saturating_add(delay),None,batch(next.saturating_add(delay),vec![delete_row(RUN.to_owned(),id.clone())],&[])),
-        ] {
-            store.commit(&request).expect("transition");
-            let row=store.read().flow_run("main",&id).expect("read").expect("row");
-            assert_eq!((row.generation,row.version,row.state.as_deref()),(1,version,state));
-            assert_eq!((row.flow.id.as_str(),row.object_type.as_str()),(flow,RUN));
-            assert_eq!((row.created_at_ms,row.updated_at_ms),(start_time,at));
-            assert_eq!((row.created_commit_seq,row.updated_commit_seq),(1,version));
-            if version==1 {reject(&mut store,initial(),"run.exists");}
+#[hegel::test(cases(16))]
+fn run_projection_tracks_only_committed_transitions(tc: TestCase) {
+    let id = draw(&tc, "run-[a-z]{1,12}");
+    let start_time = draw(&tc, 1u64..10000);
+    let delay = draw(&tc, 1u64..500);
+    let mut store = store();
+    let flow = "billing.route.flow.rule";
+    let initial = || batch(start_time, vec![put(&id, "started")], &[start(&id, flow)]);
+    let reject = |store: &mut HostStore, request: CommitBatch, code: &str| {
+        let before = store.read().dump().expect("before");
+        assert_eq!(
+            refusal(&store.commit(&request).expect_err("refuse")),
+            Some(code)
+        );
+        assert_eq!(store.read().dump().expect("after"), before);
+    };
+    reject(
+        &mut store,
+        batch(start_time, Vec::new(), &[start(&id, flow)]),
+        "run.start_invalid",
+    );
+    let mut wrong = start(&id, flow);
+    wrong.state_property = "run_id".into();
+    wrong.object_type = "billing.Other".into();
+    reject(
+        &mut store,
+        batch(start_time, vec![put(&id, "started")], &[wrong]),
+        "run.start_invalid",
+    );
+    let mut malformed = initial();
+    malformed.events = vec![RuntimeValue::Object(BTreeMap::from([(
+        "type".into(),
+        RuntimeValue::String(norn_cell::flow_run::RUN_STARTED.into()),
+    )]))];
+    reject(&mut store, malformed, "run.start_invalid");
+    assert!(store.read().flow_run("main", &id).expect("read").is_none());
+    let next = start_time.saturating_add(delay);
+    for (version, at, state, request) in [
+        (1, start_time, Some("started"), initial()),
+        (
+            2,
+            next,
+            Some("awaiting_perform_load"),
+            batch(next, vec![put(&id, "awaiting_perform_load")], &[]),
+        ),
+        (
+            3,
+            next.saturating_add(delay),
+            None,
+            batch(
+                next.saturating_add(delay),
+                vec![delete_row(RUN.to_owned(), id.clone())],
+                &[],
+            ),
+        ),
+    ] {
+        store.commit(&request).expect("transition");
+        let row = store
+            .read()
+            .flow_run("main", &id)
+            .expect("read")
+            .expect("row");
+        assert_eq!(
+            (row.generation, row.version, row.state.as_deref()),
+            (1, version, state)
+        );
+        assert_eq!(
+            (row.flow.id.as_str(), row.object_type.as_str()),
+            (flow, RUN)
+        );
+        assert_eq!((row.created_at_ms, row.updated_at_ms), (start_time, at));
+        assert_eq!(
+            (row.created_commit_seq, row.updated_commit_seq),
+            (1, version)
+        );
+        if version == 1 {
+            reject(&mut store, initial(), "run.exists");
         }
     }
+}
 
-#[test]
-fn the_typed_commit_reader_skips_run_start_bookkeeping(key in "run-[a-z]{1,12}") {
-    let id=key.as_str();
+#[hegel::test(cases(16))]
+fn the_typed_commit_reader_skips_run_start_bookkeeping(tc: TestCase) {
+    let key = draw(&tc, "run-[a-z]{1,12}");
+    let id = key.as_str();
     let mut cell = SqliteCell::<FactEvent, JsonObject, JsonObject>::open_in_memory(
         model(),
         "tenant/dev",
@@ -139,8 +183,10 @@ fn the_typed_commit_reader_skips_run_start_bookkeeping(key in "run-[a-z]{1,12}")
     );
 }
 
-#[test]
-fn run_question_source_types_uses_persisted_per_run_evidence_without_later_run_taint(secret in r"canon\.[A-Z][a-z]{1,8}",restrict in proptest::bool::ANY) {
+#[hegel::test(cases(16))]
+fn run_question_source_types_uses_persisted_per_run_evidence_without_later_run_taint(tc: TestCase) {
+    let secret = draw(&tc, r"canon\.[A-Z][a-z]{1,8}");
+    let restrict = draw(&tc, Gen(gs::booleans()));
     let mut store = store();
     let commit_run = |s: &mut HostStore, time: u64, id: &str, sources: Vec<String>, req: bool| {
         let read = RunQuestionRead {
@@ -181,13 +227,24 @@ fn run_question_source_types_uses_persisted_per_run_evidence_without_later_run_t
             .expect("run-t"),
         vec![rq_src(RUN, false), rq_src("canon.OrderLine", false)]
     );
-    let mut expected = vec![rq_src(RUN, false), rq_src("canon.OrderLine", false), rq_src(&secret, restrict)];
+    let mut expected = vec![
+        rq_src(RUN, false),
+        rq_src("canon.OrderLine", false),
+        rq_src(&secret, restrict),
+    ];
     expected.sort_by(|a, b| a.source_type.cmp(&b.source_type));
-    assert_eq!(reader.object_type_question_source_types("main", RUN).expect("type-wide"), expected);
+    assert_eq!(
+        reader
+            .object_type_question_source_types("main", RUN)
+            .expect("type-wide"),
+        expected
+    );
 }
 
-#[test]
-fn base_type_bulk_and_point_question_source_clearance_includes_run_subtypes(source in r"canon\.Source[a-z]{1,8}",requires in proptest::bool::ANY) {
+#[hegel::test(cases(16))]
+fn base_type_bulk_and_point_question_source_clearance_includes_run_subtypes(tc: TestCase) {
+    let source = draw(&tc, r"canon\.Source[a-z]{1,8}");
+    let requires = draw(&tc, Gen(gs::booleans()));
     let defs: Vec<ObjectTypeDef> = serde_json::from_str(SUB_DEFS).expect("sub defs");
     let mut store =
         HostStore::open_in_memory(Model::from_definitions(&defs, &[]).expect("m")).expect("store");
@@ -226,7 +283,7 @@ fn base_type_bulk_and_point_question_source_clearance_includes_run_subtypes(sour
     };
     store.commit(&batch).expect("commit subtype run");
     let reader = store.read();
-    let expected = vec![rq_src(&source,requires)];
+    let expected = vec![rq_src(&source, requires)];
     let bulk = reader
         .object_type_question_source_types("main", "ops.BaseRun")
         .expect("ok");
@@ -239,5 +296,4 @@ fn base_type_bulk_and_point_question_source_clearance_includes_run_subtypes(sour
         .run_question_source_types("main", "ops.BaseRun", "unrelated-run")
         .expect("ok");
     assert_eq!(other, Vec::new());
-}
 }

@@ -1,11 +1,7 @@
-//! EXPORT-RESIDUE-1: a steady-state main-world journal row
-//! stores a residue that rebuilds its record byte for byte (the stored Norn1
-//! hash is the full record's), every other row keeps the packed encoding,
-//! any change to a row a residue is rebuilt from refuses, and budgeted reads
-//! charge every row they rebuild from.
 #![cfg(feature = "native")]
 
 use super::builders::{add_link, put_row};
+use crate::hegel_support::{assert_hegel, draw};
 use std::collections::BTreeMap;
 
 use norn_cell::engine::SqlEngine as _;
@@ -78,8 +74,6 @@ fn event(kind: &str) -> RuntimeValue {
     norn_ir::runtime_object! { "type" => kind }
 }
 
-/// A bound in-memory cell with three steady-state commits after its first:
-/// a multi-fact create, links between them, and a large text value.
 #[allow(clippy::expect_used, reason = "test fixture")]
 fn steady_store(width: usize) -> HostStore {
     let mut store = HostStore::open_in_memory(model()).expect("store");
@@ -124,9 +118,6 @@ fn count(store: &HostStore, table: &str) -> i64 {
         .expect("count")
 }
 
-/// Read `seq`'s record and prove it is the record its commit hashed: the
-/// stored hash is the Norn1 hash of the complete record's canonical bytes,
-/// and its receipt and entries are the commit's own rows.
 #[allow(clippy::expect_used, reason = "test assertion helper")]
 fn assert_exact(store: &HostStore, seq: u64, residue: bool) -> ExportRecord {
     let (hash, raw) = journal_row(store, seq);
@@ -162,18 +153,24 @@ fn assert_exact(store: &HostStore, seq: u64, residue: bool) -> ExportRecord {
     record
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    #[allow(clippy::expect_used, reason = "test")]
-    fn steady_main_commits_store_residues_that_rebuild_their_hashed_records(width in 2_000usize..4_000) {
+#[test]
+#[allow(clippy::expect_used, reason = "test")]
+fn steady_main_commits_store_residues_that_rebuild_their_hashed_records() {
+    assert_hegel(5, |tc| {
+        let width = draw(&tc, 2_000usize..4_000);
         let store = steady_store(width);
         let first = assert_exact(&store, 1, false);
-        assert!(first.initial_model.is_some(), "the first commit keeps its model");
+        assert!(
+            first.initial_model.is_some(),
+            "the first commit keeps its model"
+        );
         for seq in 2..=4 {
             let record = assert_exact(&store, seq, true);
             assert_eq!(record.ddl_sql, store.read().model().ddl_sql());
-            assert_eq!(record.bindings.get("scope").map(String::as_str), Some(SCOPE));
+            assert_eq!(
+                record.bindings.get("scope").map(String::as_str),
+                Some(SCOPE)
+            );
         }
         assert_eq!(assert_exact(&store, 3, true).batch.links.len(), 3);
         assert_eq!(count(&store, "_norn_export_context"), 1);
@@ -187,15 +184,21 @@ proptest::proptest! {
             .expect("references");
         assert_eq!(referenced, 0);
         store.read().verify_ledger().expect("ledger unchanged");
-    }
+    });
+}
 
-    #[test]
-    #[allow(clippy::expect_used, reason = "test")]
-    fn a_batch_command_result_and_another_world_keep_the_packed_encoding(width in 4000usize..6000) {
+#[test]
+#[allow(clippy::expect_used, reason = "test")]
+fn a_batch_command_result_and_another_world_keep_the_packed_encoding() {
+    assert_hegel(5, |tc| {
+        let width = draw(&tc, 4000usize..6000);
         let dir = tempfile::tempdir().expect("directory");
-        let mut store =
-            HostStore::open(&dir.path().join("cell.sqlite"), model(), StoreOptions::default())
-                .expect("store");
+        let mut store = HostStore::open(
+            &dir.path().join("cell.sqlite"),
+            model(),
+            StoreOptions::default(),
+        )
+        .expect("store");
         store.bind("scope", SCOPE).expect("scope");
         store.commit(&batch(100, "first")).expect("first");
         let mut result = batch(200, "result");
@@ -218,7 +221,7 @@ proptest::proptest! {
         fork.commit(&what_if).expect("fork commit");
         assert_exact(&fork, 3, true);
         assert_exact(&fork, 4, false);
-    }
+    });
 }
 
 #[allow(clippy::expect_used, reason = "test fixture")]
@@ -245,11 +248,11 @@ fn install_input() -> (Model, InstalledDefinitionInput) {
     (installed, input)
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    #[allow(clippy::expect_used, reason = "test")]
-    fn records_before_and_after_an_install_rebuild_their_own_model(at in 101u64..200) {
+#[test]
+#[allow(clippy::expect_used, reason = "test")]
+fn records_before_and_after_an_install_rebuild_their_own_model() {
+    assert_hegel(5, |tc| {
+        let at = draw(&tc, 101u64..200);
         let before = Model::from_definitions(&[], &[]).expect("empty model");
         let mut store = HostStore::open_in_memory(before.clone()).expect("store");
         store.bind("scope", SCOPE).expect("scope");
@@ -260,7 +263,9 @@ proptest::proptest! {
         steady.events.push(event("residue.before"));
         store.commit(&steady).expect("before install");
         let (after, input) = install_input();
-        store.install_definitions(after.clone(), input, Some(0), SCOPE).expect("install");
+        store
+            .install_definitions(after.clone(), input, Some(0), SCOPE)
+            .expect("install");
         let mut later = batch(300, "after");
         later.events.push(event("residue.after"));
         store.commit(&later).expect("after install");
@@ -273,7 +278,7 @@ proptest::proptest! {
         assert_eq!(current.model_hash, after.model_hash());
         assert_eq!(current.ddl_sql, after.ddl_sql());
         assert_eq!(count(&store, "_norn_export_context"), 2);
-    }
+    });
 }
 
 fn refuses(store: &HostStore, seq: u64, what: &str) {
@@ -287,14 +292,20 @@ fn refuses(store: &HostStore, seq: u64, what: &str) {
     );
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    #[allow(clippy::expect_used, reason = "test")]
-    fn a_changed_row_beneath_a_residue_refuses_its_record(width in 2_000usize..4_000) {
+#[test]
+#[allow(clippy::expect_used, reason = "test")]
+fn a_changed_row_beneath_a_residue_refuses_its_record() {
+    assert_hegel(5, |tc| {
+        let width = draw(&tc, 2_000usize..4_000);
         let tampers = [
-            ("context DDL", r#"UPDATE "_norn_export_context" SET "ddl_sql" = "ddl_sql" || ' '"#),
-            ("context bindings", r#"UPDATE "_norn_export_context" SET "bindings" = '{}'"#),
+            (
+                "context DDL",
+                r#"UPDATE "_norn_export_context" SET "ddl_sql" = "ddl_sql" || ' '"#,
+            ),
+            (
+                "context bindings",
+                r#"UPDATE "_norn_export_context" SET "bindings" = '{}'"#,
+            ),
             ("missing context", r#"DELETE FROM "_norn_export_context""#),
             (
                 "receipt hash",
@@ -304,7 +315,10 @@ proptest::proptest! {
                 "ledger event",
                 r#"UPDATE "_norn_ledger" SET "event" = '{"type":"tampered"}' WHERE "commit_seq" = 2"#,
             ),
-            ("ledger span", r#"DELETE FROM "_norn_ledger" WHERE "commit_seq" = 2"#),
+            (
+                "ledger span",
+                r#"DELETE FROM "_norn_ledger" WHERE "commit_seq" = 2"#,
+            ),
             (
                 "residue batch",
                 r#"UPDATE "_norn_export_journal" SET "record" = replace("record", '"logicalTime":200', '"logicalTime":201') WHERE "commit_seq" = 2"#,
@@ -320,27 +334,43 @@ proptest::proptest! {
             store.conn.execute(tamper, &[]).expect(what);
             refuses(&store, 2, what);
         }
-    }
+    });
+}
 
-    #[test]
-    #[allow(clippy::expect_used, reason = "test")]
-    fn a_changed_context_row_refuses_the_next_commit_that_names_it(width in 2_000usize..4_000) {
+#[test]
+#[allow(clippy::expect_used, reason = "test")]
+fn a_changed_context_row_refuses_the_next_commit_that_names_it() {
+    assert_hegel(5, |tc| {
+        let width = draw(&tc, 2_000usize..4_000);
         let mut store = steady_store(width);
         store
             .conn
-            .execute(r#"UPDATE "_norn_export_context" SET "model_hash" = 'tampered'"#, &[])
+            .execute(
+                r#"UPDATE "_norn_export_context" SET "model_hash" = 'tampered'"#,
+                &[],
+            )
             .expect("tamper");
         let mut next = batch(500, "next");
         next.events.push(event("residue.next"));
-        assert!(matches!(store.commit(&next), Err(CellError::LedgerCorrupt { .. })));
-        assert_eq!(count(&store, "_norn_export_journal"), 4, "nothing is written");
-    }
+        assert!(matches!(
+            store.commit(&next),
+            Err(CellError::LedgerCorrupt { .. })
+        ));
+        assert_eq!(
+            count(&store, "_norn_export_journal"),
+            4,
+            "nothing is written"
+        );
+    });
+}
 
-    #[test]
-    #[allow(clippy::expect_used, reason = "test")]
-    fn budgeted_reads_charge_every_row_a_residue_is_rebuilt_from(width in 2_000usize..4_000) {
+#[test]
+#[allow(clippy::expect_used, reason = "test")]
+fn budgeted_reads_charge_every_row_a_residue_is_rebuilt_from() {
+    assert_hegel(5, |tc| {
         use crate::payload_storage::ExportDecodeCursor;
         use crate::scrub::RowBudget;
+        let width = draw(&tc, 2_000usize..4_000);
 
         let store = steady_store(width);
         for seq in 1..=4 {
@@ -357,8 +387,9 @@ proptest::proptest! {
         }
         let expected = store.local_export_record(2).expect("reads").expect("row");
         let mut budget = RowBudget::new(4);
-        let mut cursor =
-            ExportDecodeCursor::open(&store.conn, 2, &mut budget).expect("opens").expect("row");
+        let mut cursor = ExportDecodeCursor::open(&store.conn, 2, &mut budget)
+            .expect("opens")
+            .expect("row");
         let mut wakes = 1_u32;
         let record = loop {
             if let Some(record) = cursor.step(&store.conn, &mut budget).expect("step") {
@@ -371,10 +402,14 @@ proptest::proptest! {
         assert_eq!(record.as_ref(), &expected);
         assert!(wakes >= 3, "the rows were charged: {wakes} wakes");
         let mut budget = RowBudget::new(usize::MAX);
-        let mut cursor =
-            ExportDecodeCursor::open(&store.conn, 2, &mut budget).expect("opens").expect("row");
+        let mut cursor = ExportDecodeCursor::open(&store.conn, 2, &mut budget)
+            .expect("opens")
+            .expect("row");
         assert_eq!(
-            cursor.step(&store.conn, &mut budget).expect("step").as_deref(),
+            cursor
+                .step(&store.conn, &mut budget)
+                .expect("step")
+                .as_deref(),
             Some(&expected)
         );
         store
@@ -385,11 +420,12 @@ proptest::proptest! {
                 )
                 .expect("tamper");
         let mut budget = RowBudget::new(usize::MAX);
-        let mut cursor =
-            ExportDecodeCursor::open(&store.conn, 2, &mut budget).expect("opens").expect("row");
+        let mut cursor = ExportDecodeCursor::open(&store.conn, 2, &mut budget)
+            .expect("opens")
+            .expect("row");
         assert!(matches!(
             cursor.step(&store.conn, &mut budget),
             Err(CellError::LedgerCorrupt { .. })
         ));
-    }
+    });
 }

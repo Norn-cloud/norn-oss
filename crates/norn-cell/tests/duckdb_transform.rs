@@ -1,5 +1,3 @@
-//! VIEW-ENGINE-1: analytical engine (`DuckDB` / `DataFusion`) parity with the
-//! exact interpreter over one snapshot, and refusal of unlowered plans before any read.
 #![allow(
     clippy::arithmetic_side_effects,
     clippy::expect_used,
@@ -9,6 +7,7 @@
     reason = "VIEW-ENGINE-1 native correspondence"
 )]
 
+use crate::hegel_support::{Gen, OptionOf, TestCase, VecOf, cases, draw, gs};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,7 +19,6 @@ use norn_cell::compute::transform::{RowAccess, TransformResult};
 use norn_cell::{CellError, CommitBatch, FactWriteRow, HostStore, LinkChange, Model};
 use norn_checker::transform::{TransformPlan, admit};
 use norn_ir::{ArtifactEnvelope, Decimal, ObjectTypeDef, RuntimeValue as V};
-use proptest::prelude::*;
 use serde_json::{Value, json};
 
 const WORLD: &str = norn_cell::MAIN_WORLD;
@@ -182,121 +180,133 @@ fn same(exact: Result<TransformResult, CellError>, engine: Result<TransformResul
     assert_eq!(exact, engine);
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(48))]
-    #[test]
-    fn duckdb_rows_and_lineage_equal_the_exact_interpreter(
-        customers in prop::collection::vec((0u8..3, any::<bool>()), 0..5),
-        orders in prop::collection::vec(
+#[hegel::test(cases(48))]
+fn duckdb_rows_and_lineage_equal_the_exact_interpreter(tc: TestCase) {
+    let customers = draw(&tc, VecOf((0u8..3, Gen(gs::booleans())), 0..5));
+    let orders = draw(
+        &tc,
+        VecOf(
             (
                 -500i64..50_000,
                 0i64..9,
                 0u32..60,
                 0u32..2_880,
-                prop::option::of(0u8..3),
-                prop::option::of(0usize..6),
+                OptionOf(0u8..3),
+                OptionOf(0usize..6),
             ),
             0..24,
         ),
-        hidden in prop::option::of(0usize..5),
-    ) {
-        let mut store = store();
-        load(&mut store, &customers, &orders);
-        let access = |record: &norn_cell::ObjectRecord| {
-            let hide = hidden.is_some_and(|n| record.id == format!("c{n}"));
-            Ok(if hide { RowAccess::Count } else { RowAccess::Read })
-        };
-        for plan in plans() {
-            same(
-                store.evaluate_transform(&plan, WORLD, SCOPE, access),
-                evaluate(&store, &plan, (WORLD, SCOPE), access),
-            );
-        }
+    );
+    let hidden = draw(&tc, OptionOf(0usize..5));
+    let mut store = store();
+    load(&mut store, &customers, &orders);
+    let access = |record: &norn_cell::ObjectRecord| {
+        let hide = hidden.is_some_and(|n| record.id == format!("c{n}"));
+        Ok(if hide {
+            RowAccess::Count
+        } else {
+            RowAccess::Read
+        })
+    };
+    for plan in plans() {
+        same(
+            store.evaluate_transform(&plan, WORLD, SCOPE, access),
+            evaluate(&store, &plan, (WORLD, SCOPE), access),
+        );
     }
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn a_normalized_key_join_refuses_the_lowering_not_the_answer(cents in 1i64..100_000) {
-        let keyed = plan_over(types_keyed(true), "j", parse(KEYED_NODES));
-        let mut store = open_store(types_keyed(true));
-        load(&mut store, &[(0, true)], &[(cents, 1, 1, 1, None, Some(0))]);
-        assert!(store.evaluate_transform(&keyed, WORLD, SCOPE, |_| Ok(RowAccess::Read)).is_ok());
-        assert!(matches!(
-            evaluate(&store, &keyed, (WORLD, SCOPE), |_| Ok(RowAccess::Read)),
-            Err(CellError::ComputeRefused("core.compute.unsupported_engine"))
-        ));
-    }
+#[hegel::test(cases(5))]
+fn a_normalized_key_join_refuses_the_lowering_not_the_answer(tc: TestCase) {
+    let cents = draw(&tc, 1i64..100_000);
+    let keyed = plan_over(types_keyed(true), "j", parse(KEYED_NODES));
+    let mut store = open_store(types_keyed(true));
+    load(&mut store, &[(0, true)], &[(cents, 1, 1, 1, None, Some(0))]);
+    assert!(
+        store
+            .evaluate_transform(&keyed, WORLD, SCOPE, |_| Ok(RowAccess::Read))
+            .is_ok()
+    );
+    assert!(matches!(
+        evaluate(&store, &keyed, (WORLD, SCOPE), |_| Ok(RowAccess::Read)),
+        Err(CellError::ComputeRefused("core.compute.unsupported_engine"))
+    ));
+}
 
-    #[test]
-    fn an_unsupported_plan_refuses_before_any_read(cents in 1i64..100_000) {
-        let compared = plan("late", LATE_NODES);
-        let mut store = store();
-        load(&mut store, &[(0, true)], &[(cents, 1, 1, 1, None, Some(0))]);
-        let offered = Cell::new(0_usize);
-        let refused = evaluate(&store, &compared, (WORLD, SCOPE), |_| {
-            offered.set(offered.get() + 1);
-            Ok(RowAccess::Read)
-        });
-        assert!(matches!(
-            refused,
-            Err(CellError::ComputeRefused("core.compute.unsupported_engine"))
-        ));
-        assert_eq!(offered.get(), 0, "nothing was read");
-        assert!(store.evaluate_transform(&compared, WORLD, SCOPE, |_| Ok(RowAccess::Read)).is_ok());
-    }
+#[hegel::test(cases(5))]
+fn an_unsupported_plan_refuses_before_any_read(tc: TestCase) {
+    let cents = draw(&tc, 1i64..100_000);
+    let compared = plan("late", LATE_NODES);
+    let mut store = store();
+    load(&mut store, &[(0, true)], &[(cents, 1, 1, 1, None, Some(0))]);
+    let offered = Cell::new(0_usize);
+    let refused = evaluate(&store, &compared, (WORLD, SCOPE), |_| {
+        offered.set(offered.get() + 1);
+        Ok(RowAccess::Read)
+    });
+    assert!(matches!(
+        refused,
+        Err(CellError::ComputeRefused("core.compute.unsupported_engine"))
+    ));
+    assert_eq!(offered.get(), 0, "nothing was read");
+    assert!(
+        store
+            .evaluate_transform(&compared, WORLD, SCOPE, |_| Ok(RowAccess::Read))
+            .is_ok()
+    );
+}
 
-    #[test]
-    fn quantities_grouped_by_unit_and_currency_lower_identically(milli in 101u16..999) {
-        let order = parse(QTY_ORDER_JSON);
-        let [_, customer] = types();
-        let grouped = plan_over([order.clone(), customer.clone()], "a", parse(QTY_AGG_NODES));
-        let running = plan_over([order.clone(), customer.clone()], "w", parse(QTY_WIN_NODES));
-        let mut store = open_store([order, customer]);
-        let amt = |text: &str| V::Number(Decimal::parse(text).expect("decimal"));
-        let ship = |key: &str, wt: &str, unit: &str, pr: &str, cur: &str| {
-            put(
-                "shop.Order",
-                key,
-                vec![
-                    ("weight", amt(wt)),
-                    ("weight_unit", V::from(unit)),
-                    ("price", amt(pr)),
-                    ("currency", V::from(cur)),
-                ],
-            )
-        };
-        let batch = CommitBatch {
-            world: WORLD.into(),
-            scope: SCOPE.into(),
-            logical_time: 1_792_972_800_000,
-            writes: vec![
-                ship("o1", &format!("1.{milli}"), "kg", "10.00", "USD"),
-                ship("o2", "2.250", "lb", "5.50", "EGP"),
-                ship("o3", "0.750", "kg", "3.25", "USD"),
-                ship("o4", "4.000", "lb", "7.00", "USD"),
+#[hegel::test(cases(5))]
+fn quantities_grouped_by_unit_and_currency_lower_identically(tc: TestCase) {
+    let milli = draw(&tc, 101u16..999);
+    let order = parse(QTY_ORDER_JSON);
+    let [_, customer] = types();
+    let grouped = plan_over([order.clone(), customer.clone()], "a", parse(QTY_AGG_NODES));
+    let running = plan_over([order.clone(), customer.clone()], "w", parse(QTY_WIN_NODES));
+    let mut store = open_store([order, customer]);
+    let amt = |text: &str| V::Number(Decimal::parse(text).expect("decimal"));
+    let ship = |key: &str, wt: &str, unit: &str, pr: &str, cur: &str| {
+        put(
+            "shop.Order",
+            key,
+            vec![
+                ("weight", amt(wt)),
+                ("weight_unit", V::from(unit)),
+                ("price", amt(pr)),
+                ("currency", V::from(cur)),
             ],
-            ..CommitBatch::default()
-        };
-        store.commit(&batch).expect("commit");
-        for p in [&grouped, &running] {
-            same(
-                store.evaluate_transform(p, WORLD, SCOPE, |_| Ok(RowAccess::Read)),
-                evaluate(&store, p, (WORLD, SCOPE), |_| Ok(RowAccess::Read)),
-            );
-        }
-        let exact =
-            store.evaluate_transform(&grouped, WORLD, SCOPE, |_| Ok(RowAccess::Read)).expect("ok");
-        let kg_usd = exact
-            .rows
-            .iter()
-            .find(|r| {
-                r.values["weight_unit"] == V::from("kg") && r.values["currency"] == V::from("USD")
-            })
-            .expect("kg in USD");
-        assert_eq!(kg_usd.values["w"], amt("2.250"));
-        assert_eq!(kg_usd.values["p"], amt("13.25"));
-        assert_eq!(exact.rows.len(), 3);
+        )
+    };
+    let batch = CommitBatch {
+        world: WORLD.into(),
+        scope: SCOPE.into(),
+        logical_time: 1_792_972_800_000,
+        writes: vec![
+            ship("o1", &format!("1.{milli}"), "kg", "10.00", "USD"),
+            ship("o2", "2.250", "lb", "5.50", "EGP"),
+            ship("o3", "0.750", "kg", "3.25", "USD"),
+            ship("o4", "4.000", "lb", "7.00", "USD"),
+        ],
+        ..CommitBatch::default()
+    };
+    store.commit(&batch).expect("commit");
+    for p in [&grouped, &running] {
+        same(
+            store.evaluate_transform(p, WORLD, SCOPE, |_| Ok(RowAccess::Read)),
+            evaluate(&store, p, (WORLD, SCOPE), |_| Ok(RowAccess::Read)),
+        );
     }
+    let exact = store
+        .evaluate_transform(&grouped, WORLD, SCOPE, |_| Ok(RowAccess::Read))
+        .expect("ok");
+    let kg_usd = exact
+        .rows
+        .iter()
+        .find(|r| {
+            r.values["weight_unit"] == V::from("kg") && r.values["currency"] == V::from("USD")
+        })
+        .expect("kg in USD");
+    assert_eq!(kg_usd.values["w"], amt("2.250"));
+    assert_eq!(kg_usd.values["p"], amt("13.25"));
+    assert_eq!(exact.rows.len(), 3);
 }

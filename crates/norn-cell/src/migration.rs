@@ -165,6 +165,41 @@ pub(crate) struct MigrationPlan {
     pub(crate) law_checked: u64,
 }
 
+type MigrationCatalogs = (
+    std::sync::Arc<EffectiveCatalog>,
+    Option<std::sync::Arc<EffectiveCatalog>>,
+);
+
+fn migration_catalogs(
+    (previous_canonical_set, candidate_canonical_set): (Option<&str>, &str),
+    cell_scope: &norn_ir::ScopeRef,
+    known_identical_catalog: Option<&std::sync::Arc<EffectiveCatalog>>,
+) -> Result<MigrationCatalogs, CellError> {
+    if let Some(catalog) = known_identical_catalog {
+        return Ok((
+            std::sync::Arc::clone(catalog),
+            Some(std::sync::Arc::clone(catalog)),
+        ));
+    }
+    let candidate_catalog =
+        std::sync::Arc::new(crate::definition_scope::validated_effective_catalog(
+            candidate_canonical_set,
+            "candidate",
+            cell_scope,
+        )?);
+    let previous_catalog = previous_canonical_set
+        .map(|canonical_set| {
+            crate::definition_scope::validated_effective_catalog(
+                canonical_set,
+                "installed",
+                cell_scope,
+            )
+            .map(std::sync::Arc::new)
+        })
+        .transpose()?;
+    Ok((candidate_catalog, previous_catalog))
+}
+
 /// Prove the candidate against the live store without issuing any SQL writes.
 /// Both check-only and install call this exact proof on the current version.
 pub(crate) fn preflight_model_migration<E: SqlEngine>(
@@ -184,30 +219,11 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
     check_removed_properties(engine, previous, candidate)?;
     check_effective_storage_owners(previous, candidate)?;
     check_compatible_layouts(previous, candidate)?;
-    let (candidate_catalog, previous_catalog) = if let Some(catalog) = known_identical_catalog {
-        (
-            std::sync::Arc::clone(catalog),
-            Some(std::sync::Arc::clone(catalog)),
-        )
-    } else {
-        let candidate_catalog =
-            std::sync::Arc::new(crate::definition_scope::validated_effective_catalog(
-                candidate_canonical_set,
-                "candidate",
-                cell_scope,
-            )?);
-        let previous_catalog = previous_canonical_set
-            .map(|canonical_set| {
-                crate::definition_scope::validated_effective_catalog(
-                    canonical_set,
-                    "installed",
-                    cell_scope,
-                )
-                .map(std::sync::Arc::new)
-            })
-            .transpose()?;
-        (candidate_catalog, previous_catalog)
-    };
+    let (candidate_catalog, previous_catalog) = migration_catalogs(
+        (previous_canonical_set, candidate_canonical_set),
+        cell_scope,
+        known_identical_catalog,
+    )?;
     check_owned_collection_changes(
         engine,
         previous,

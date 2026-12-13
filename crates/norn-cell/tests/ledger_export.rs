@@ -6,9 +6,8 @@
     reason = "integration-test assertions"
 )]
 
-//! Per-commit export, independent integrity verification, and interrupted-upload recovery.
-
 use super::common;
+use crate::hegel_support::{assert_hegel, draw};
 
 use norn_cell::export::{Exporter, MANIFEST_PATH, object_path};
 use norn_cell::test_door::TestCommit as _;
@@ -29,27 +28,20 @@ fn ledger_export_preserves_original_event_bytes_and_chain() {
         .enable_all()
         .build()
         .expect("runtime");
-    norn_testkit::check_property(
-        &norn_testkit::Settings::new(file!()).cases(4),
-        &("[a-z0-9]{1,100}"),
-        |payload| {
-            runtime
-                .block_on(cold_resume_requires_the_exact_local_journal_and_remote_head(&payload));
-            publication_phases_share_the_native_envelope_validation(&payload);
-            runtime.block_on(
-                export_verifies_original_ledger_and_empty_event_commits_independently(&payload),
-            );
-            runtime
-                .block_on(changed_blob_missing_blob_and_modified_manifest_are_detected(&payload));
-            runtime.block_on(
-                restart_reuses_uploaded_object_and_catches_up_without_gaps_or_duplicates(&payload),
-            );
-            runtime.block_on(
-                hash_chained_envelope_rejects_changed_receipts_scope_and_sequences(&payload),
-            );
-            Ok(())
-        },
-    );
+    assert_hegel(4, |tc| {
+        let payload = draw(&tc, "[a-z0-9]{1,100}");
+        runtime.block_on(cold_resume_requires_the_exact_local_journal_and_remote_head(&payload));
+        publication_phases_share_the_native_envelope_validation(&payload);
+        runtime.block_on(
+            export_verifies_original_ledger_and_empty_event_commits_independently(&payload),
+        );
+        runtime.block_on(changed_blob_missing_blob_and_modified_manifest_are_detected(&payload));
+        runtime.block_on(
+            restart_reuses_uploaded_object_and_catches_up_without_gaps_or_duplicates(&payload),
+        );
+        runtime
+            .block_on(hash_chained_envelope_rejects_changed_receipts_scope_and_sequences(&payload));
+    });
 }
 
 async fn cold_resume_requires_the_exact_local_journal_and_remote_head(payload: &str) {

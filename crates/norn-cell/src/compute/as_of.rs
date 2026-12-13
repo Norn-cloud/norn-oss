@@ -965,6 +965,7 @@ pub(super) fn connection_history_proves_cursors_at<E: SqlEngine>(
 mod tests {
     use super::*;
     use crate::MAIN_WORLD;
+    use crate::hegel_support::{TestCase, cases, draw};
     use crate::test_door::TestCommit as _;
     use norn_ir::RuntimeValue;
 
@@ -1060,134 +1061,190 @@ mod tests {
         .expect("proof")
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-        #[test]
-            fn foreign_failed_only_requires_rewind_for_carried_dataset(watermark in "cursor-[a-z]{1,20}") {
-            let (mut store, binding) = open_conn_store();
-            put_conn(&mut store, "other.mapping", "failed", &pair_wm(watermark.as_str(), "Q"), 2);
-            put_conn(&mut store, "m.mapping", "ok", &pair_wm(watermark.as_str(), "P"), 3);
-            assert!(!proves_both(&store, &binding, watermark.as_str(), "P"));
-            put_conn(&mut store, "m.mapping", "ok", &pair_wm("Y", "P"), 4);
-            put_conn(&mut store, "m.mapping", "ok", &pair_wm(watermark.as_str(), "P"), 5);
-            assert!(proves_both(&store, &binding, watermark.as_str(), "P"));
+    #[hegel::test(cases(5))]
+    fn foreign_failed_only_requires_rewind_for_carried_dataset(tc: TestCase) {
+        let watermark = draw(&tc, "cursor-[a-z]{1,20}");
+        let (mut store, binding) = open_conn_store();
+        put_conn(
+            &mut store,
+            "other.mapping",
+            "failed",
+            &pair_wm(watermark.as_str(), "Q"),
+            2,
+        );
+        put_conn(
+            &mut store,
+            "m.mapping",
+            "ok",
+            &pair_wm(watermark.as_str(), "P"),
+            3,
+        );
+        assert!(!proves_both(&store, &binding, watermark.as_str(), "P"));
+        put_conn(&mut store, "m.mapping", "ok", &pair_wm("Y", "P"), 4);
+        put_conn(
+            &mut store,
+            "m.mapping",
+            "ok",
+            &pair_wm(watermark.as_str(), "P"),
+            5,
+        );
+        assert!(proves_both(&store, &binding, watermark.as_str(), "P"));
 
-            let (mut stale, stale_binding) = open_conn_store();
-            put_conn(&mut stale, "other.mapping", "ok", &pair_wm("Z", "P"), 2);
-            put_conn(&mut stale, "other.mapping", "failed", &pair_wm(watermark.as_str(), "Q"), 3);
-            put_conn(&mut stale, "m.mapping", "ok", &pair_wm(watermark.as_str(), "P"), 4);
-            put_conn(&mut stale, "m.mapping", "ok", &pair_wm("Y", "P"), 5);
-            put_conn(&mut stale, "m.mapping", "ok", &pair_wm(watermark.as_str(), "P"), 6);
-            assert!(!proves_both(&stale, &stale_binding, watermark.as_str(), "P"));
-        }
+        let (mut stale, stale_binding) = open_conn_store();
+        put_conn(&mut stale, "other.mapping", "ok", &pair_wm("Z", "P"), 2);
+        put_conn(
+            &mut stale,
+            "other.mapping",
+            "failed",
+            &pair_wm(watermark.as_str(), "Q"),
+            3,
+        );
+        put_conn(
+            &mut stale,
+            "m.mapping",
+            "ok",
+            &pair_wm(watermark.as_str(), "P"),
+            4,
+        );
+        put_conn(&mut stale, "m.mapping", "ok", &pair_wm("Y", "P"), 5);
+        put_conn(
+            &mut stale,
+            "m.mapping",
+            "ok",
+            &pair_wm(watermark.as_str(), "P"),
+            6,
+        );
+        assert!(!proves_both(
+            &stale,
+            &stale_binding,
+            watermark.as_str(),
+            "P"
+        ));
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(2))]
-        #[test]
-            fn over_4096_pre_pin_with_post_pin_distinct_entries_preserves_proof(pre_pin in 4096u64..4160) {
-            let (mut store, binding) = open_conn_store();
-            put_conn(&mut store, "other.mapping", "ok", &pair_wm("X", "a"), 2);
-            put_conn(&mut store, "m.mapping", "ok", &pair_wm("X", "b"), 3);
-            put_conn(&mut store, "m.mapping", "ok", &pair_wm("X", "c"), 4);
-            put_conn(&mut store, "m.mapping", "ok", &pair_wm("Y", "d"), 5);
-            let target = pair_wm("X", "c");
-            for step in 0_u64..pre_pin {
-                put_conn(&mut store, "m.mapping", "ok", &target, 6_u64.saturating_add(step));
-            }
-            let pinned = store
-                .read()
-                .object(MAIN_WORLD, "source.Connection", "conn")
-                .expect("read")
-                .expect("conn");
-            assert!(pinned.version > 4_096);
-            let req = BTreeMap::from([
-                ("ds1".into(), r#"{"version":"X","id":"1"}"#.to_owned()),
-                ("ds2".into(), r#"{"version":"c","id":"2"}"#.to_owned()),
-            ]);
-            assert!(
-                connection_history_proves_cursors_at(
-                    &store.read(),
-                    MAIN_WORLD,
-                    &pinned,
-                    ("m.mapping", &binding),
-                    &req,
-                    false,
-                )
-                .expect("before post-pin")
-            );
-            for step in 0_u64..4_105 {
-                let later_map = format!("0000-map-{step:05}");
-                let later_wm = pair_wm(&format!("0000-{step:05}"), "z");
-                put_conn(&mut store, &later_map, "ok", &later_wm, 5_000_u64.saturating_add(step));
-            }
-            assert!(
-                connection_history_proves_cursors_at(
-                    &store.read(),
-                    MAIN_WORLD,
-                    &pinned,
-                    ("m.mapping", &binding),
-                    &req,
-                    false,
-                )
-                .expect("after post-pin")
+    #[hegel::test(cases(2))]
+    fn over_4096_pre_pin_with_post_pin_distinct_entries_preserves_proof(tc: TestCase) {
+        let pre_pin = draw(&tc, 4096u64..4160);
+        let (mut store, binding) = open_conn_store();
+        put_conn(&mut store, "other.mapping", "ok", &pair_wm("X", "a"), 2);
+        put_conn(&mut store, "m.mapping", "ok", &pair_wm("X", "b"), 3);
+        put_conn(&mut store, "m.mapping", "ok", &pair_wm("X", "c"), 4);
+        put_conn(&mut store, "m.mapping", "ok", &pair_wm("Y", "d"), 5);
+        let target = pair_wm("X", "c");
+        for step in 0_u64..pre_pin {
+            put_conn(
+                &mut store,
+                "m.mapping",
+                "ok",
+                &target,
+                6_u64.saturating_add(step),
             );
         }
+        let pinned = store
+            .read()
+            .object(MAIN_WORLD, "source.Connection", "conn")
+            .expect("read")
+            .expect("conn");
+        assert!(pinned.version > 4_096);
+        let req = BTreeMap::from([
+            ("ds1".into(), r#"{"version":"X","id":"1"}"#.to_owned()),
+            ("ds2".into(), r#"{"version":"c","id":"2"}"#.to_owned()),
+        ]);
+        assert!(
+            connection_history_proves_cursors_at(
+                &store.read(),
+                MAIN_WORLD,
+                &pinned,
+                ("m.mapping", &binding),
+                &req,
+                false,
+            )
+            .expect("before post-pin")
+        );
+        for step in 0_u64..4_105 {
+            let later_map = format!("0000-map-{step:05}");
+            let later_wm = pair_wm(&format!("0000-{step:05}"), "z");
+            put_conn(
+                &mut store,
+                &later_map,
+                "ok",
+                &later_wm,
+                5_000_u64.saturating_add(step),
+            );
+        }
+        assert!(
+            connection_history_proves_cursors_at(
+                &store.read(),
+                MAIN_WORLD,
+                &pinned,
+                ("m.mapping", &binding),
+                &req,
+                false,
+            )
+            .expect("after post-pin")
+        );
+    }
 
-        #[test]
-            fn duplicate_non_initial_watermarks_after_rewind_are_pin_invariant(pre_pin in 4096u64..4160) {
-            let (mut store, binding) = open_conn_store();
-            put_conn(&mut store, "other.mapping", "ok", &pair_wm("X", "a"), 2);
-            let target = pair_wm("X", "c");
-            put_conn(&mut store, "m.mapping", "ok", &target, 3);
-            put_conn(&mut store, "m.mapping", "ok", &pair_wm("Y", "d"), 4);
-            let dup_non_initial = pair_wm("X", "b");
-            for step in 0_u64..pre_pin {
-                put_conn(
-                    &mut store,
-                    "m.mapping",
-                    "ok",
-                    &dup_non_initial,
-                    5_u64.saturating_add(step),
-                );
-            }
-            put_conn(&mut store, "m.mapping", "ok", &target, 5_000);
-            let pinned = store
-                .read()
-                .object(MAIN_WORLD, "source.Connection", "conn")
-                .expect("read")
-                .expect("conn");
-            assert!(pinned.version > 4_096);
-            let req = BTreeMap::from([
-                ("ds1".into(), r#"{"version":"X","id":"1"}"#.to_owned()),
-                ("ds2".into(), r#"{"version":"c","id":"2"}"#.to_owned()),
-            ]);
-            assert!(
-                connection_history_proves_cursors_at(
-                    &store.read(),
-                    MAIN_WORLD,
-                    &pinned,
-                    ("m.mapping", &binding),
-                    &req,
-                    false,
-                )
-                .expect("before post-pin")
-            );
-            for step in 0_u64..128 {
-                let later_wm = pair_wm(&format!("0000-{step:05}"), "z");
-                put_conn(&mut store, "m.mapping", "ok", &later_wm, 6_000_u64.saturating_add(step));
-            }
-            assert!(
-                connection_history_proves_cursors_at(
-                    &store.read(),
-                    MAIN_WORLD,
-                    &pinned,
-                    ("m.mapping", &binding),
-                    &req,
-                    false,
-                )
-                .expect("after post-pin")
+    #[hegel::test(cases(2))]
+    fn duplicate_non_initial_watermarks_after_rewind_are_pin_invariant(tc: TestCase) {
+        let pre_pin = draw(&tc, 4096u64..4160);
+        let (mut store, binding) = open_conn_store();
+        put_conn(&mut store, "other.mapping", "ok", &pair_wm("X", "a"), 2);
+        let target = pair_wm("X", "c");
+        put_conn(&mut store, "m.mapping", "ok", &target, 3);
+        put_conn(&mut store, "m.mapping", "ok", &pair_wm("Y", "d"), 4);
+        let dup_non_initial = pair_wm("X", "b");
+        for step in 0_u64..pre_pin {
+            put_conn(
+                &mut store,
+                "m.mapping",
+                "ok",
+                &dup_non_initial,
+                5_u64.saturating_add(step),
             );
         }
+        put_conn(&mut store, "m.mapping", "ok", &target, 5_000);
+        let pinned = store
+            .read()
+            .object(MAIN_WORLD, "source.Connection", "conn")
+            .expect("read")
+            .expect("conn");
+        assert!(pinned.version > 4_096);
+        let req = BTreeMap::from([
+            ("ds1".into(), r#"{"version":"X","id":"1"}"#.to_owned()),
+            ("ds2".into(), r#"{"version":"c","id":"2"}"#.to_owned()),
+        ]);
+        assert!(
+            connection_history_proves_cursors_at(
+                &store.read(),
+                MAIN_WORLD,
+                &pinned,
+                ("m.mapping", &binding),
+                &req,
+                false,
+            )
+            .expect("before post-pin")
+        );
+        for step in 0_u64..128 {
+            let later_wm = pair_wm(&format!("0000-{step:05}"), "z");
+            put_conn(
+                &mut store,
+                "m.mapping",
+                "ok",
+                &later_wm,
+                6_000_u64.saturating_add(step),
+            );
+        }
+        assert!(
+            connection_history_proves_cursors_at(
+                &store.read(),
+                MAIN_WORLD,
+                &pinned,
+                ("m.mapping", &binding),
+                &req,
+                false,
+            )
+            .expect("after post-pin")
+        );
     }
 }

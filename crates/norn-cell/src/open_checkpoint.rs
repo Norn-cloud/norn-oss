@@ -687,6 +687,7 @@ pub(crate) fn corrupt(commits: u64, reason: &str) -> CellError {
 mod tests {
     use super::{CheckpointKey, OpenCheckpoint, mac};
     use crate::CellError;
+    use crate::hegel_support::{TestCase, cases, draw};
     use hmac::Mac as _;
 
     /// 32 random bytes from SQLite's `randomblob`: a key for this test only.
@@ -726,55 +727,49 @@ mod tests {
     /// the MAC binds every column, the cell's identity, the
     /// fork pin, and the key. A row MAC'd for one cell or fork does not verify
     /// for another or for `main`, and one changed column, or another key, fails it.
-    #[test]
-    fn the_mac_binds_the_row_the_cell_and_the_key() {
-        norn_testkit::check_property(
-            &norn_testkit::Settings::new(file!()).cases(6),
-            &("cell-a[a-z]{1,20}"),
-            |cell| {
-                let run = || -> Result<(), CellError> {
-                    let key = CheckpointKey::from_bytes(random_bytes()?);
-                    let row = checkpoint();
-                    let tag = mac(&key, cell.as_str(), None, &row)?
-                        .finalize()
-                        .into_bytes();
-                    assert!(verifies(&key, cell.as_str(), None, &row, &tag)?);
-                    assert!(
-                        !verifies(&key, "cell-b", None, &row, &tag)?,
-                        "copied across cells"
-                    );
-                    let mut changed = row.clone();
-                    changed.receipts_root = "r2".to_owned();
-                    assert!(
-                        !verifies(&key, cell.as_str(), None, &changed, &tag)?,
-                        "a changed root"
-                    );
-                    let other = CheckpointKey::from_bytes(random_bytes()?);
-                    assert!(
-                        !verifies(&other, cell.as_str(), None, &row, &tag)?,
-                        "another key"
-                    );
-                    let pin = crate::fork::ForkPin {
-                        world: "decision-1".to_owned(),
-                        parent: crate::store::MAIN_WORLD.to_owned(),
-                        base: crate::LedgerHead::genesis(),
-                        main_horizon: 0,
-                    };
-                    let fork_tag = mac(&key, cell.as_str(), Some(&pin), &row)?
-                        .finalize()
-                        .into_bytes();
-                    assert!(verifies(&key, cell.as_str(), Some(&pin), &row, &fork_tag)?);
-                    assert!(
-                        !verifies(&key, cell.as_str(), None, &row, &fork_tag)?,
-                        "fork checkpoint must never verify as main"
-                    );
-                    Ok(())
-                };
-                let result = run();
-                result
-                    .map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
-            },
-        );
+    #[hegel::test(cases(6))]
+    fn the_mac_binds_the_row_the_cell_and_the_key(tc: TestCase) {
+        let cell = draw(&tc, "cell-a[a-z]{1,20}");
+        let run = || -> Result<(), CellError> {
+            let key = CheckpointKey::from_bytes(random_bytes()?);
+            let row = checkpoint();
+            let tag = mac(&key, cell.as_str(), None, &row)?
+                .finalize()
+                .into_bytes();
+            assert!(verifies(&key, cell.as_str(), None, &row, &tag)?);
+            assert!(
+                !verifies(&key, "cell-b", None, &row, &tag)?,
+                "copied across cells"
+            );
+            let mut changed = row.clone();
+            changed.receipts_root = "r2".to_owned();
+            assert!(
+                !verifies(&key, cell.as_str(), None, &changed, &tag)?,
+                "a changed root"
+            );
+            let other = CheckpointKey::from_bytes(random_bytes()?);
+            assert!(
+                !verifies(&other, cell.as_str(), None, &row, &tag)?,
+                "another key"
+            );
+            let pin = crate::fork::ForkPin {
+                world: "decision-1".to_owned(),
+                parent: crate::store::MAIN_WORLD.to_owned(),
+                base: crate::LedgerHead::genesis(),
+                main_horizon: 0,
+            };
+            let fork_tag = mac(&key, cell.as_str(), Some(&pin), &row)?
+                .finalize()
+                .into_bytes();
+            assert!(verifies(&key, cell.as_str(), Some(&pin), &row, &fork_tag)?);
+            assert!(
+                !verifies(&key, cell.as_str(), None, &row, &fork_tag)?,
+                "fork checkpoint must never verify as main"
+            );
+            Ok(())
+        };
+        let result = run();
+        result.unwrap_or_else(|error| panic!("{error}"));
     }
 
     /// S5: a checkpoint table of an older layout, with no
@@ -782,42 +777,36 @@ mod tests {
     /// SQLite's double-quoted-string mode. The unqualified form the load
     /// used before reads the missing column back as its own name when the
     /// mode is on.
-    #[test]
-    fn an_older_checkpoint_layout_refuses_under_either_quoted_string_mode() {
-        norn_testkit::check_property(
-            &norn_testkit::Settings::new(file!()).cases(6),
-            &("legacy_[a-z]{1,20}"),
-            |extra| {
-                let run = || -> Result<(), CellError> {
-                    use rusqlite::config::DbConfig;
-                    const UNQUALIFIED: &str = r#"SELECT "commits", "quantity_receipts" FROM "_norn_open_checkpoint" WHERE "id" = 1"#;
-                    for dqs in [true, false] {
-                        let conn = rusqlite::Connection::open_in_memory()?;
-                        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, dqs)?;
-                        conn.execute_batch(
-                r#"CREATE TABLE "_norn_open_checkpoint" ("id" INTEGER PRIMARY KEY, "commits" INTEGER NOT NULL,
-                     "seq" INTEGER NOT NULL, "hash" TEXT NOT NULL, "receipts_root" TEXT NOT NULL,
-                     "boundary_seq" INTEGER, "boundary_commit" INTEGER);
-                   INSERT INTO "_norn_open_checkpoint" VALUES (1, 128, 300, 'h', 'r', NULL, NULL);"#,
-            )?;
-                        conn.execute_batch(&format!(
-                            "ALTER TABLE _norn_open_checkpoint ADD COLUMN {extra} TEXT"
-                        ))?;
-                        if dqs {
-                            let read: String = conn.query_row(UNQUALIFIED, [], |row| row.get(1))?;
-                            assert_eq!(read, "quantity_receipts");
-                        }
-                        assert!(
-                            conn.prepare(super::LOAD_SQL).is_err(),
-                            "the load admitted an older layout (quoted-string mode {dqs})"
-                        );
-                    }
-                    Ok(())
-                };
-                let result = run();
-                result
-                    .map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
-            },
-        );
+    #[hegel::test(cases(6))]
+    fn an_older_checkpoint_layout_refuses_under_either_quoted_string_mode(tc: TestCase) {
+        let extra = draw(&tc, "legacy_[a-z]{1,20}");
+        let run = || -> Result<(), CellError> {
+            use rusqlite::config::DbConfig;
+            const UNQUALIFIED: &str = r#"SELECT "commits", "quantity_receipts" FROM "_norn_open_checkpoint" WHERE "id" = 1"#;
+            for dqs in [true, false] {
+                let conn = rusqlite::Connection::open_in_memory()?;
+                conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, dqs)?;
+                conn.execute_batch(
+            r#"CREATE TABLE "_norn_open_checkpoint" ("id" INTEGER PRIMARY KEY, "commits" INTEGER NOT NULL,
+                 "seq" INTEGER NOT NULL, "hash" TEXT NOT NULL, "receipts_root" TEXT NOT NULL,
+                 "boundary_seq" INTEGER, "boundary_commit" INTEGER);
+               INSERT INTO "_norn_open_checkpoint" VALUES (1, 128, 300, 'h', 'r', NULL, NULL);"#,
+        )?;
+                conn.execute_batch(&format!(
+                    "ALTER TABLE _norn_open_checkpoint ADD COLUMN {extra} TEXT"
+                ))?;
+                if dqs {
+                    let read: String = conn.query_row(UNQUALIFIED, [], |row| row.get(1))?;
+                    assert_eq!(read, "quantity_receipts");
+                }
+                assert!(
+                    conn.prepare(super::LOAD_SQL).is_err(),
+                    "the load admitted an older layout (quoted-string mode {dqs})"
+                );
+            }
+            Ok(())
+        };
+        let result = run();
+        result.unwrap_or_else(|error| panic!("{error}"));
     }
 }

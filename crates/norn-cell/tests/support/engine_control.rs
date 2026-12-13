@@ -1,7 +1,3 @@
-//! Test-only delta against eight immutable SQL image captures. These pins
-//! cover both full files. No schema, ledger event or command is rewritten.
-//! Each synthetic control uses the typed item, recomputed fact and receipt
-//! hashes, export chain and (where present) authenticated test checkpoint.
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 

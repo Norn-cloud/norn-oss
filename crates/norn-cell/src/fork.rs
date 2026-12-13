@@ -711,6 +711,7 @@ impl<E: SqlEngine> HostStore<E> {
 
 #[cfg(all(test, feature = "native"))]
 mod tests {
+    use crate::hegel_support::{TestCase, cases, draw};
     use crate::test_door::TestCommit as _;
     use norn_projections::SqliteDdlInput;
 
@@ -782,22 +783,17 @@ mod tests {
 
     /// FORK-PIN-1: a commit that lands between the head check and
     /// the copy refuses the fork; it never pins a base the copy does not hold.
-    #[test]
-    fn fork_copy_and_checkpoint_integrity_by_world() {
-        norn_testkit::check_property(
-            &norn_testkit::Settings::new(file!()).cases(5),
-            &("branch-[a-z0-9]{1,28}"),
-            |world| {
-                let run = || -> Result<(), CellError> {
-                    assert_a_commit_racing_the_copy_refuses_the_fork(&world)?;
-                    an_adopted_platform_copy_matches_the_copying_fork(&world)?;
-                    a_fork_exports_under_its_parents_cell_binding(&world)?;
-                    keyed_fork_checkpoint_cannot_admit_tampered_main(&world)?;
-                    Ok(())
-                };
-                run().map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
-            },
-        );
+    #[hegel::test(cases(5))]
+    fn fork_copy_and_checkpoint_integrity_by_world(tc: TestCase) {
+        let world = draw(&tc, "branch-[a-z0-9]{1,28}");
+        let run = || -> Result<(), CellError> {
+            assert_a_commit_racing_the_copy_refuses_the_fork(&world)?;
+            an_adopted_platform_copy_matches_the_copying_fork(&world)?;
+            a_fork_exports_under_its_parents_cell_binding(&world)?;
+            keyed_fork_checkpoint_cannot_admit_tampered_main(&world)?;
+            Ok(())
+        };
+        run().unwrap_or_else(|error| panic!("{error}"));
     }
 
     fn assert_a_commit_racing_the_copy_refuses_the_fork(world: &str) -> Result<(), CellError> {

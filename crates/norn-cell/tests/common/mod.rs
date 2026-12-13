@@ -1,5 +1,3 @@
-//! Shared fixtures for the `norn-cell` integration tests.
-
 #![allow(
     clippy::expect_used,
     clippy::panic,
@@ -35,7 +33,6 @@ fn decode<T: serde::de::DeserializeOwned>(path: &Path) -> T {
         .unwrap_or_else(|error| panic!("{} decodes: {error}", path.display()))
 }
 
-/// Load the common mapping corpus plus any additional registry directories.
 pub(crate) fn mapping_artifacts(extra: &[&str]) -> Vec<norn_ir::ArtifactEnvelope> {
     let registry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../registry");
     let excluded = [
@@ -72,7 +69,6 @@ pub(crate) fn mapping_artifacts(extra: &[&str]) -> Vec<norn_ir::ArtifactEnvelope
         .collect()
 }
 
-/// Every object type of `fixtures/ir/entity-v2/object-types/`.
 pub fn object_types() -> Vec<ObjectTypeDef> {
     json_files(&fixtures().join("ir/entity-v2/object-types"))
         .iter()
@@ -80,9 +76,6 @@ pub fn object_types() -> Vec<ObjectTypeDef> {
         .collect()
 }
 
-/// Every shared property type of `fixtures/ir/entity-v2/property-types/`,
-/// plus the registry value type they reference (`iso4217.currency_code`, a
-/// `text` type until the registry lands).
 pub fn property_types() -> Vec<PropertyTypeDef> {
     let mut defs: Vec<PropertyTypeDef> =
         json_files(&fixtures().join("ir/entity-v2/property-types"))
@@ -99,7 +92,6 @@ pub fn property_types() -> Vec<PropertyTypeDef> {
     defs
 }
 
-/// The model of the whole fixture corpus.
 pub fn corpus_model() -> Model {
     let object_types = object_types();
     let property_types = property_types();
@@ -110,7 +102,6 @@ pub fn corpus_model() -> Model {
     .expect("the fixture corpus projects")
 }
 
-/// A model of `object_types` alone.
 pub fn model_of(object_types: &[ObjectTypeDef]) -> Model {
     Model::new(&SqliteDdlInput {
         object_types,
@@ -119,7 +110,6 @@ pub fn model_of(object_types: &[ObjectTypeDef]) -> Model {
     .expect("projects")
 }
 
-/// Copy a closed, fully installed SQLite fixture into each case's own file.
 #[cfg(feature = "native")]
 pub(crate) struct SeededStore {
     model: Model,
@@ -162,7 +152,6 @@ impl SeededStore {
     }
 }
 
-/// Open a file for tests that exercise transaction rollback or orderly reopen.
 #[cfg(feature = "native")]
 pub(crate) fn open_unsynced_store(path: &Path, model: Model) -> HostStore {
     let engine = norn_cell::engine::NativeEngine::open_unsynced(path, StoreOptions::default())
@@ -170,8 +159,6 @@ pub(crate) fn open_unsynced_store(path: &Path, model: Model) -> HostStore {
     HostStore::from_engine(engine, model).expect("admit test database")
 }
 
-/// Copy the store file at `from` (with its `-wal` and `-journal` siblings,
-/// if present) to `to`: the on-disk image a crash at this instant leaves.
 pub fn crash_image(from: &Path, to: &Path) {
     for suffix in ["", "-wal", "-journal"] {
         let source = PathBuf::from(format!("{}{suffix}", from.display()));
@@ -181,7 +168,6 @@ pub fn crash_image(from: &Path, to: &Path) {
     }
 }
 
-/// Append every commit after the verified export frontier.
 #[cfg(feature = "native")]
 pub(crate) async fn export_all(store: &HostStore, exporter: &mut norn_cell::export::Exporter) {
     let manifest = exporter.verify().await.expect("verify");
@@ -194,8 +180,6 @@ pub(crate) async fn export_all(store: &HostStore, exporter: &mut norn_cell::expo
     }
 }
 
-/// Restore `exporter` into `target` with `scope` and the exporter's own
-/// verified cell identity bindings (`cell_id`, `cell_identity_format`).
 #[cfg(feature = "native")]
 pub async fn restore_with_source_identity(
     exporter: &mut norn_cell::export::Exporter,
@@ -222,7 +206,6 @@ pub async fn restore_with_source_identity(
     .await
 }
 
-/// Forward selected methods while leaving the test driver’s fault hooks visible.
 macro_rules! delegate_sql_engine {
     ($field:tt => $($method:ident),+ $(,)?) => {
         $(delegate_sql_engine!(@method $field, $method);)+

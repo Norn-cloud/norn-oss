@@ -1,10 +1,7 @@
-//! Core 08 (E2, `WORLD-FORK`): virtual scenario clock (effective vs.
-//! recorded time), deterministic recorded entropy, fixture external-result
-//! outcomes, nested `D_i -> S_i` isolation, and `FORK-NONINTERFERE`.
-
 #![cfg(feature = "native")]
 
 use super::query_support::{self, fork_conversion};
+use crate::hegel_support::{TestCase, cases, draw};
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -28,9 +25,7 @@ type SimCell = SqliteCell<SimEvent, SimCommand, SimInput>;
 type SimScenario = ForkScenario<SimEvent, SimCommand, SimInput>;
 
 const SCOPE: &str = "org_demo/dev";
-/// 2026-07-10T00:00:00Z in Unix milliseconds.
 const EFFECTIVE_START: u64 = 1_783_641_600_000;
-/// Recorded clock for the test harness (2026-10-25T00:00:00Z).
 const CLOCK: u64 = 1_792_972_800_000;
 const DAY_MS: u64 = 86_400_000;
 const SEED_A: [u8; 32] = [0xA5; 32];
@@ -295,27 +290,18 @@ fn run_scripted_scenario(
     Ok((scenario.context().clone(), early, stale_after, image))
 }
 
-#[test]
-fn scenario_replay_and_nested_isolation_hold_across_fork_ids() {
-    norn_testkit::check_property(
-        &norn_testkit::Settings::new(file!()).cases(5),
-        &("decision-[a-z0-9]{1,30}"),
-        |decision| {
-            let run = || -> TestResult {
-                assert_main_cell_refuses_fork_scenario_and_guards_clocks_scopes_and_fixtures(
-                    &decision,
-                )?;
-                assert_deterministic_scenario_replay_produces_identical_entropy_images_and_metrics(
-                    &decision,
-                )?;
-                assert_nested_scenario_s1_isolates_virtual_clock_and_fixtures_from_d1_and_main(
-                    &decision,
-                )?;
-                Ok(())
-            };
-            run().map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
-        },
-    );
+#[hegel::test(cases(5))]
+fn scenario_replay_and_nested_isolation_hold_across_fork_ids(tc: TestCase) {
+    let decision = draw(&tc, "decision-[a-z0-9]{1,30}");
+    let run = || -> TestResult {
+        assert_main_cell_refuses_fork_scenario_and_guards_clocks_scopes_and_fixtures(&decision)?;
+        assert_deterministic_scenario_replay_produces_identical_entropy_images_and_metrics(
+            &decision,
+        )?;
+        assert_nested_scenario_s1_isolates_virtual_clock_and_fixtures_from_d1_and_main(&decision)?;
+        Ok(())
+    };
+    run().unwrap_or_else(|error| panic!("{error}"));
 }
 
 fn assert_main_cell_refuses_fork_scenario_and_guards_clocks_scopes_and_fixtures(

@@ -1,13 +1,3 @@
-//! Governed fixture writes: the kernel path, for fixtures outside
-//! `norn-cell`'s own tests.
-//!
-//! The raw store commit runs no law check, so it exists only in `norn-cell`'s
-//! own `#[cfg(test)]` build (`test_door`). A fixture anywhere else writes
-//! through [`SqliteCell`], whose commit runs the shared kernel admission
-//! (`Proposed` → `Checked`) on exactly the commit it stores. Only what that
-//! path expresses is accepted: main-world object puts, creates and deletes and
-//! link changes, with their ledger events, at one logical time. Anything else
-//! a raw batch could carry is refused, never dropped.
 #![allow(
     dead_code,
     clippy::wildcard_enum_match_arm,
@@ -26,16 +16,12 @@ use norn_kernel::{
     LinkWrite, LogicalTime,
 };
 
-/// The kernel path over a store: events are the batch's own runtime values.
 pub(crate) type Governed<S = DefaultEngine> = SqliteCell<RuntimeValue, JsonObject, JsonObject, S>;
 
-/// What a raw batch carried that the kernel path does not express.
 fn unsupported(what: &str) -> CellError {
     CellError::Engine(format!("a governed fixture commit carries no {what}"))
 }
 
-/// The kernel's writes for `rows` on the store `cell` holds: each put or
-/// delete expects the object's current version.
 pub(crate) fn fact_writes<E, C, I, S: SqlEngine>(
     cell: &SqliteCell<E, C, I, S>,
     rows: &[FactWriteRow],
@@ -60,7 +46,6 @@ pub(crate) fn fact_writes<E, C, I, S: SqlEngine>(
         .collect()
 }
 
-/// The kernel's writes for canonical creates: each expects the object absent.
 fn creates(facts: &[FactChange]) -> Result<Vec<FactWrite>, CellError> {
     facts
         .iter()
@@ -81,8 +66,6 @@ fn creates(facts: &[FactChange]) -> Result<Vec<FactWrite>, CellError> {
         .collect()
 }
 
-/// The kernel's link writes: each names its target's type and expects the
-/// link's current version.
 fn link_writes<E, C, I, S: SqlEngine>(
     cell: &SqliteCell<E, C, I, S>,
     links: &[LinkChange],
@@ -148,12 +131,6 @@ fn link_writes<E, C, I, S: SqlEngine>(
         .collect()
 }
 
-/// Commit what `batch` carries on `cell` through the kernel path, at the
-/// batch's logical time.
-///
-/// # Errors
-///
-/// A field the kernel path does not express, or the kernel's refusal.
 pub(crate) fn commit_on<S: SqlEngine>(
     cell: &mut Governed<S>,
     batch: &CommitBatch,
@@ -181,13 +158,6 @@ pub(crate) fn commit_on<S: SqlEngine>(
     .map_err(|refusal| CellError::Engine(format!("the kernel refused the fixture: {refusal:?}")))
 }
 
-/// `store.commit(batch)` through the kernel path, for a store of any engine:
-/// it is served by a [`Governed`] cell bound to the batch's scope for this
-/// one commit, and comes back with the receipt it recorded.
-///
-/// # Errors
-///
-/// As [`commit_on`], or a store of another scope.
 pub(crate) fn commit_owned<S: SqlEngine>(
     store: HostStore<S>,
     batch: &CommitBatch,
@@ -205,11 +175,6 @@ pub(crate) fn commit_owned<S: SqlEngine>(
     Ok((store, CommitOutcome::Committed(receipt)))
 }
 
-/// [`commit_owned`] in place, for a store of the default engine.
-///
-/// # Errors
-///
-/// As [`commit_owned`]; the store is then an empty one of the same model.
 pub(crate) fn commit(
     store: &mut HostStore,
     batch: &CommitBatch,
@@ -220,14 +185,7 @@ pub(crate) fn commit(
     Ok(outcome)
 }
 
-/// `store.commit(&batch)` for fixtures outside `norn-cell`: the same call
-/// shape as the raw door, through the kernel path ([`commit`]).
 pub(crate) trait GovernedCommit {
-    /// [`commit`] on this store.
-    ///
-    /// # Errors
-    ///
-    /// As [`commit`].
     fn commit(&mut self, batch: &CommitBatch) -> Result<CommitOutcome, CellError>;
 }
 

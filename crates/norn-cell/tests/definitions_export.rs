@@ -8,6 +8,7 @@
 )]
 
 use super::builders::{install_input, put_row, writes_batch};
+use crate::hegel_support::{TestCase, assert_hegel, cases, draw};
 use norn_cell::test_door::TestCommit as _;
 use std::collections::BTreeMap;
 
@@ -78,193 +79,209 @@ fn rebuild_history(store: &HostStore) -> HostStore {
     .expect("rebuild authenticated history")
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn modified_before_after_migration_uses_pinned_model_without_changing_commitments(code in "code-[a-z]{1,14}") {
-        let (base, canonical) = definitions(false);
-        let mut store = HostStore::open_in_memory(base.clone()).expect("store");
-        store
-            .install_definitions(base, input(canonical, 1), Some(0), SCOPE)
-            .expect("base definitions");
-        let write = |values| put_row("install.Item", "item", values);
-        let batch = |logical_time, values, events| CommitBatch {
-            world: "main".to_owned(),
-            scope: SCOPE.to_owned(),
-            logical_time,
-            writes: vec![write(values)],
-            events,
-            ..CommitBatch::default()
-        };
-        store
-            .commit(&batch(
-                1,
-                BTreeMap::from([("code".to_owned(), RuntimeValue::from(code.as_str()))]),
-                vec![],
-            ))
-            .expect("original fact");
-        let fields = [("note", None), ("defaulted", Some("declared"))];
-        let (extended, canonical) = definitions_with_fields(&fields);
-        store
-            .install_definitions(extended, input(canonical, 2), Some(1), SCOPE)
-            .expect("add nullable and defaulted fields");
-        let (changed_default, canonical) =
-            definitions_with_fields(&[("note", None), ("defaulted", Some("new default"))]);
-        store
-            .install_definitions(changed_default, input(canonical, 3), Some(2), SCOPE)
-            .expect("changing a default preserves its materialized old values");
-        let before = json!({"code":code.as_str(),"note":null,"defaulted":"declared"});
-        let after = json!({"code":"b","note":"edited","defaulted":"declared"});
-        let event = |before: serde_json::Value, after: serde_json::Value| {
-            let changed = before
-                .as_object()
-                .expect("before")
-                .keys()
-                .chain(after.as_object().expect("after").keys())
-                .collect::<std::collections::BTreeSet<_>>()
-                .into_iter()
-                .filter(|property| {
-                    before.as_object().expect("before").get(*property)
-                        != after.as_object().expect("after").get(*property)
-                })
-                .collect::<Vec<_>>();
-            RuntimeValue::from_json(json!({
-                "op":"modified","key":{"objectType":"install.Item","key":"item"},
-                "beforeVersion":1,"afterVersion":2,"before":before,"after":after,
-                "changedProperties":changed,
-            }))
-            .expect("modified event")
-        };
-        let values = RuntimeValue::from_json(after.clone())
-            .expect("after")
+#[hegel::test(cases(5))]
+fn modified_before_after_migration_uses_pinned_model_without_changing_commitments(tc: TestCase) {
+    let code = draw(&tc, "code-[a-z]{1,14}");
+    let (base, canonical) = definitions(false);
+    let mut store = HostStore::open_in_memory(base.clone()).expect("store");
+    store
+        .install_definitions(base, input(canonical, 1), Some(0), SCOPE)
+        .expect("base definitions");
+    let write = |values| put_row("install.Item", "item", values);
+    let batch = |logical_time, values, events| CommitBatch {
+        world: "main".to_owned(),
+        scope: SCOPE.to_owned(),
+        logical_time,
+        writes: vec![write(values)],
+        events,
+        ..CommitBatch::default()
+    };
+    store
+        .commit(&batch(
+            1,
+            BTreeMap::from([("code".to_owned(), RuntimeValue::from(code.as_str()))]),
+            vec![],
+        ))
+        .expect("original fact");
+    let fields = [("note", None), ("defaulted", Some("declared"))];
+    let (extended, canonical) = definitions_with_fields(&fields);
+    store
+        .install_definitions(extended, input(canonical, 2), Some(1), SCOPE)
+        .expect("add nullable and defaulted fields");
+    let (changed_default, canonical) =
+        definitions_with_fields(&[("note", None), ("defaulted", Some("new default"))]);
+    store
+        .install_definitions(changed_default, input(canonical, 3), Some(2), SCOPE)
+        .expect("changing a default preserves its materialized old values");
+    let before = json!({"code":code.as_str(),"note":null,"defaulted":"declared"});
+    let after = json!({"code":"b","note":"edited","defaulted":"declared"});
+    let event = |before: serde_json::Value, after: serde_json::Value| {
+        let changed = before
             .as_object()
-            .expect("values")
-            .clone();
-        for (property, forged) in [
-            ("code", json!("uncommitted")),
-            ("note", json!("uncommitted")),
-            ("defaulted", json!(null)),
-            ("defaulted", json!("new default")),
-            ("invented", json!(null)),
-        ] {
-            let mut forged_before = before.clone();
-            forged_before[property] = forged;
-            assert!(
-                store
-                    .commit(&batch(3, values.clone(), vec![event(forged_before, after.clone())],))
-                    .is_err(),
-                "forged before property {property}"
-            );
-            assert_eq!(store.export_commit_count().expect("head"), 4);
-        }
-        let authentic = event(before.clone(), after);
-        store
-            .commit(&batch(3, values, vec![authentic.clone()]))
-            .expect("schema-materialized before snapshot");
-        let original = store
-            .read()
-            .object_at_version("main", "install.Item", "item", 1)
-            .expect("immutable original")
-            .expect("fact");
-        assert_eq!(original.values.len(), 1);
-        let current_before = RuntimeValue::from_json(before).expect("before");
+            .expect("before")
+            .keys()
+            .chain(after.as_object().expect("after").keys())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .filter(|property| {
+                before.as_object().expect("before").get(*property)
+                    != after.as_object().expect("after").get(*property)
+            })
+            .collect::<Vec<_>>();
+        RuntimeValue::from_json(json!({
+            "op":"modified","key":{"objectType":"install.Item","key":"item"},
+            "beforeVersion":1,"afterVersion":2,"before":before,"after":after,
+            "changedProperties":changed,
+        }))
+        .expect("modified event")
+    };
+    let values = RuntimeValue::from_json(after.clone())
+        .expect("after")
+        .as_object()
+        .expect("values")
+        .clone();
+    for (property, forged) in [
+        ("code", json!("uncommitted")),
+        ("note", json!("uncommitted")),
+        ("defaulted", json!(null)),
+        ("defaulted", json!("new default")),
+        ("invented", json!(null)),
+    ] {
+        let mut forged_before = before.clone();
+        forged_before[property] = forged;
         assert!(
             store
-                .read()
-                .verify_fact_snapshot(
-                    "main",
-                    "install.Item",
-                    "item",
-                    1,
-                    current_before.as_object().expect("before values"),
-                )
+                .commit(&batch(
+                    3,
+                    values.clone(),
+                    vec![event(forged_before, after.clone())],
+                ))
                 .is_err(),
-            "the exact snapshot contract must remain unchanged"
+            "forged before property {property}"
         );
-        let (later, canonical) = definitions_with_fields(&[
-            ("note", None),
-            ("defaulted", Some("new default")),
-            ("later", None),
-        ]);
-        store.install_definitions(later, input(canonical, 4), Some(3), SCOPE).expect("later model");
+        assert_eq!(store.export_commit_count().expect("head"), 4);
+    }
+    let authentic = event(before.clone(), after);
+    store
+        .commit(&batch(3, values, vec![authentic.clone()]))
+        .expect("schema-materialized before snapshot");
+    let original = store
+        .read()
+        .object_at_version("main", "install.Item", "item", 1)
+        .expect("immutable original")
+        .expect("fact");
+    assert_eq!(original.values.len(), 1);
+    let current_before = RuntimeValue::from_json(before).expect("before");
+    assert!(
         store
             .read()
-            .verify_event_snapshots("main", &authentic)
-            .expect("historical event uses its emitting model");
-        rebuild_history(&store);
-    }
+            .verify_fact_snapshot(
+                "main",
+                "install.Item",
+                "item",
+                1,
+                current_before.as_object().expect("before values"),
+            )
+            .is_err(),
+        "the exact snapshot contract must remain unchanged"
+    );
+    let (later, canonical) = definitions_with_fields(&[
+        ("note", None),
+        ("defaulted", Some("new default")),
+        ("later", None),
+    ]);
+    store
+        .install_definitions(later, input(canonical, 4), Some(3), SCOPE)
+        .expect("later model");
+    store
+        .read()
+        .verify_event_snapshots("main", &authentic)
+        .expect("historical event uses its emitting model");
+    rebuild_history(&store);
+}
 
-    #[test]
-    fn modified_before_replays_schema_cycles_with_equal_endpoint_hashes(code in "code-[a-z]{1,14}") {
-        let (model_a, canonical_a) = definitions_with_fields(&[("note", Some("declared"))]);
-        let (model_b, canonical_b) = definitions(false);
-        let original_hash = model_a.model_hash().to_owned();
-        let mut store = HostStore::open_in_memory(model_a.clone()).expect("store");
-        store
-            .install_definitions(model_a.clone(), input(canonical_a.clone(), 1), Some(0), SCOPE)
-            .expect("install A");
-        store
-            .commit(&batch(1, json!({"code":code.as_str(),"note":null})))
-            .expect("explicit null overrides the declared default");
-        store
-            .install_definitions(model_b, input(canonical_b, 2), Some(1), SCOPE)
-            .expect("B may remove an all-null property");
-        store
-            .install_definitions(model_a, input(canonical_a, 3), Some(2), SCOPE)
-            .expect("reinstall A and materialize its default");
-        assert_eq!(store.read().model().model_hash(), original_hash);
-        let current = store
+#[hegel::test(cases(5))]
+fn modified_before_replays_schema_cycles_with_equal_endpoint_hashes(tc: TestCase) {
+    let code = draw(&tc, "code-[a-z]{1,14}");
+    let (model_a, canonical_a) = definitions_with_fields(&[("note", Some("declared"))]);
+    let (model_b, canonical_b) = definitions(false);
+    let original_hash = model_a.model_hash().to_owned();
+    let mut store = HostStore::open_in_memory(model_a.clone()).expect("store");
+    store
+        .install_definitions(
+            model_a.clone(),
+            input(canonical_a.clone(), 1),
+            Some(0),
+            SCOPE,
+        )
+        .expect("install A");
+    store
+        .commit(&batch(1, json!({"code":code.as_str(),"note":null})))
+        .expect("explicit null overrides the declared default");
+    store
+        .install_definitions(model_b, input(canonical_b, 2), Some(1), SCOPE)
+        .expect("B may remove an all-null property");
+    store
+        .install_definitions(model_a, input(canonical_a, 3), Some(2), SCOPE)
+        .expect("reinstall A and materialize its default");
+    assert_eq!(store.read().model().model_hash(), original_hash);
+    let current = store
+        .read()
+        .object("main", "install.Item", "one")
+        .expect("current projection")
+        .expect("fact");
+    assert_eq!(
+        current.version, 1,
+        "schema changes do not advance fact versions"
+    );
+    assert_eq!(current.values["note"], RuntimeValue::from("declared"));
+    let original = store
+        .read()
+        .object_at_version("main", "install.Item", "one", 1)
+        .expect("immutable original")
+        .expect("fact");
+    assert_eq!(original.values["note"], RuntimeValue::Null);
+
+    let after = json!({"code":"b","note":"declared"});
+    let event = json!({
+        "op":"modified","key":{"objectType":"install.Item","key":"one"},
+        "beforeVersion":1,"afterVersion":2,
+        "before":{"code":code.as_str(),"note":"declared"},"after":after,
+        "changedProperties":["code"],
+    });
+    let mut forged = event.clone();
+    forged["before"]["note"] = json!("uncommitted");
+    forged["changedProperties"] = json!(["code", "note"]);
+    let mut forged_batch = batch(3, after.clone());
+    forged_batch.events = vec![RuntimeValue::from_json(forged).expect("forged event")];
+    assert!(matches!(
+        store.commit(&forged_batch),
+        Err(norn_cell::CellError::HistoricalValueUnproven(_))
+    ));
+    assert_eq!(store.export_commit_count().expect("head"), 4);
+
+    let authentic = RuntimeValue::from_json(event).expect("authentic event");
+    let mut accepted = batch(3, after);
+    accepted.events = vec![authentic.clone()];
+    store.commit(&accepted).expect("A to B to A modification");
+    store
+        .read()
+        .verify_event_snapshots("main", &authentic)
+        .expect("equal endpoint model hashes still replay intermediate schemas");
+    let rebuilt = rebuild_history(&store);
+    rebuilt
+        .read()
+        .verify_event_snapshots("main", &authentic)
+        .expect("replayed before proof");
+    assert_eq!(
+        rebuilt
             .read()
             .object("main", "install.Item", "one")
-            .expect("current projection")
-            .expect("fact");
-        assert_eq!(current.version, 1, "schema changes do not advance fact versions");
-        assert_eq!(current.values["note"], RuntimeValue::from("declared"));
-        let original = store
-            .read()
-            .object_at_version("main", "install.Item", "one", 1)
-            .expect("immutable original")
-            .expect("fact");
-        assert_eq!(original.values["note"], RuntimeValue::Null);
-
-        let after = json!({"code":"b","note":"declared"});
-        let event = json!({
-            "op":"modified","key":{"objectType":"install.Item","key":"one"},
-            "beforeVersion":1,"afterVersion":2,
-            "before":{"code":code.as_str(),"note":"declared"},"after":after,
-            "changedProperties":["code"],
-        });
-        let mut forged = event.clone();
-        forged["before"]["note"] = json!("uncommitted");
-        forged["changedProperties"] = json!(["code", "note"]);
-        let mut forged_batch = batch(3, after.clone());
-        forged_batch.events = vec![RuntimeValue::from_json(forged).expect("forged event")];
-        assert!(matches!(
-            store.commit(&forged_batch),
-            Err(norn_cell::CellError::HistoricalValueUnproven(_))
-        ));
-        assert_eq!(store.export_commit_count().expect("head"), 4);
-
-        let authentic = RuntimeValue::from_json(event).expect("authentic event");
-        let mut accepted = batch(3, after);
-        accepted.events = vec![authentic.clone()];
-        store.commit(&accepted).expect("A to B to A modification");
-        store
-            .read()
-            .verify_event_snapshots("main", &authentic)
-            .expect("equal endpoint model hashes still replay intermediate schemas");
-        let rebuilt = rebuild_history(&store);
-        rebuilt.read().verify_event_snapshots("main", &authentic).expect("replayed before proof");
-        assert_eq!(
-            rebuilt
-                .read()
-                .object("main", "install.Item", "one")
-                .expect("rebuilt current")
-                .expect("fact")
-                .values["code"],
-            RuntimeValue::from("b")
-        );
-    }
+            .expect("rebuilt current")
+            .expect("fact")
+            .values["code"],
+        RuntimeValue::from("b")
+    );
 }
 
 fn admission_receipt(checker_version: &str, expr_profile: &str) -> (String, String) {
@@ -302,16 +319,11 @@ fn definition_journals_bind_the_installed_version_and_receipt() {
         .enable_all()
         .build()
         .expect("runtime");
-    norn_testkit::check_property(
-        &norn_testkit::Settings::new(file!()).cases(5),
-        &(11u64..1000),
-        |at| {
-            runtime
-                .block_on(readmission_export_restores_the_receipt_and_original_prefix_exactly(at));
-            runtime.block_on(typed_install_tampering_version_jumps_and_untyped_schema_changes_fail_independent_verification(at));
-            Ok(())
-        },
-    );
+    assert_hegel(5, |tc| {
+        let at = draw(&tc, 11u64..1000);
+        runtime.block_on(readmission_export_restores_the_receipt_and_original_prefix_exactly(at));
+        runtime.block_on(typed_install_tampering_version_jumps_and_untyped_schema_changes_fail_independent_verification(at));
+    });
 }
 
 async fn readmission_export_restores_the_receipt_and_original_prefix_exactly(at: u64) {
@@ -377,6 +389,7 @@ async fn readmission_export_restores_the_receipt_and_original_prefix_exactly(at:
 async fn typed_install_tampering_version_jumps_and_untyped_schema_changes_fail_independent_verification(
     at: u64,
 ) {
+    type Tamper = fn(&mut norn_cell::export::ExportRecord, &Model);
     let directory = tempfile::tempdir().expect("directory");
     let (v1, json1) = definitions(false);
     let (v2, json2) = definitions(true);
@@ -392,7 +405,6 @@ async fn typed_install_tampering_version_jumps_and_untyped_schema_changes_fail_i
     let second = store.export_record(2).expect("record").expect("second");
     let mut exporter = Exporter::local(&directory.path().join("export")).expect("exporter");
     exporter.append(&first).await.expect("first");
-    type Tamper = fn(&mut norn_cell::export::ExportRecord, &Model);
     let cases: [(&str, bool, Tamper); 5] = [
         (
             "receipt cannot advance definitions without typed state",

@@ -1,7 +1,7 @@
 #![cfg(feature = "native")]
-//! GRAPH-STATE-1 at the shared canonical commit boundary through `SqliteCell`.
 
 use super::common;
+use crate::hegel_support::{TestCase, cases, draw};
 
 use norn_cell::SqliteCell;
 use norn_ir::{
@@ -160,94 +160,94 @@ fn observe_document(
     .into_parts()
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn a_legal_create_and_transition_in_one_commit_is_admitted(pages in 1u64..10_000) {
-        let mut cell = cell();
-        let model = cell.owner().model().clone();
-        let catalog = model.type_catalog();
-        let slice = load_slice(&cell, [document()]).expect("slice");
-        let output = create_and_publish(pages);
-        commit_decision(
-            &mut cell,
-            &catalog,
-            &slice,
-            &turn("create-and-publish"),
-            &output,
-        )
-        .expect("create, submit and publish in one decision");
-        assert_eq!(status(&cell, &document()).as_deref(), Some("published"));
-        let mut direct = self::cell();
-        let prepared = prepared_create_and_publish(&direct, pages);
-        direct
-            .commit(prepared)
-            .expect("legal sequence admitted on direct path");
-        assert_eq!(status(&direct, &document()).as_deref(), Some("published"));
-    }
+#[hegel::test(cases(5))]
+fn a_legal_create_and_transition_in_one_commit_is_admitted(tc: TestCase) {
+    let pages = draw(&tc, 1u64..10_000);
+    let mut cell = cell();
+    let model = cell.owner().model().clone();
+    let catalog = model.type_catalog();
+    let slice = load_slice(&cell, [document()]).expect("slice");
+    let output = create_and_publish(pages);
+    commit_decision(
+        &mut cell,
+        &catalog,
+        &slice,
+        &turn("create-and-publish"),
+        &output,
+    )
+    .expect("create, submit and publish in one decision");
+    assert_eq!(status(&cell, &document()).as_deref(), Some("published"));
+    let mut direct = self::cell();
+    let prepared = prepared_create_and_publish(&direct, pages);
+    direct
+        .commit(prepared)
+        .expect("legal sequence admitted on direct path");
+    assert_eq!(status(&direct, &document()).as_deref(), Some("published"));
+}
 
-    #[test]
-    fn a_sealed_observation_exempts_only_its_own_writes(pages in 1u64..10_000) {
-        let mut cell: ObservedCell = open();
-        let observed = document();
-        let forged = FactKey::new("test.Document", "D-2");
-        let before = (snapshot(&cell, &observed), snapshot(&cell, &forged));
-        let (mut commit, authorization) = observe_document(&cell);
-        commit.writes.push(FactWrite {
-            key: forged.clone(),
-            expected: FactVersion::ABSENT,
-            mutation: FactMutation::Put {
-                values: values(json!({"status": "published", "pages": pages})),
-            },
-        });
-        let (refused, _) = refusal(
-            cell.commit_observed(commit, authorization)
-                .expect_err("unsealed write is an ordinary first write"),
-        );
-        assert_eq!(refused, forged);
-        assert_eq!(
-            (snapshot(&cell, &observed), snapshot(&cell, &forged)),
-            before
-        );
-        let (commit, authorization) = observe_document(&cell);
+#[hegel::test(cases(5))]
+fn a_sealed_observation_exempts_only_its_own_writes(tc: TestCase) {
+    let pages = draw(&tc, 1u64..10_000);
+    let mut cell: ObservedCell = open();
+    let observed = document();
+    let forged = FactKey::new("test.Document", "D-2");
+    let before = (snapshot(&cell, &observed), snapshot(&cell, &forged));
+    let (mut commit, authorization) = observe_document(&cell);
+    commit.writes.push(FactWrite {
+        key: forged.clone(),
+        expected: FactVersion::ABSENT,
+        mutation: FactMutation::Put {
+            values: values(json!({"status": "published", "pages": pages})),
+        },
+    });
+    let (refused, _) = refusal(
         cell.commit_observed(commit, authorization)
-            .expect("sealed observation commits");
-        assert!(cell.load(&observed).expect("loads").values.is_some());
-    }
+            .expect_err("unsealed write is an ordinary first write"),
+    );
+    assert_eq!(refused, forged);
+    assert_eq!(
+        (snapshot(&cell, &observed), snapshot(&cell, &forged)),
+        before
+    );
+    let (commit, authorization) = observe_document(&cell);
+    cell.commit_observed(commit, authorization)
+        .expect("sealed observation commits");
+    assert!(cell.load(&observed).expect("loads").values.is_some());
+}
 
-    #[test]
-    fn concurrent_first_writes_admit_one_legal_creation_and_leave_no_partial_effects(pages in 1u64..10_000) {
-        let mut cell = cell();
-        let key = document();
-        let before = snapshot(&cell, &key);
-        let forged = put(
-            &key,
-            values(json!({"status": "published", "pages": pages})),
-            vec![],
-        );
-        let legal = put(
-            &key,
-            values(json!({"status": "draft", "pages": pages})),
-            vec![],
-        );
-        let racing = put(
-            &key,
-            values(json!({"status": "draft", "pages": pages.saturating_add(1)})),
-            vec![],
-        );
-        refusal(cell.commit(forged.clone()).expect_err("forged first write"));
-        assert_eq!(snapshot(&cell, &key), before);
-        let receipt = cell.commit(legal).expect("legal first write wins");
-        assert_eq!(receipt.written[0].version, FactVersion(1));
-        assert!(matches!(
-            cell.commit(racing).expect_err("exists"),
-            CommitError::Conflict { .. }
-        ));
-        assert!(matches!(
-            cell.commit(forged).expect_err("exists"),
-            CommitError::Conflict { .. }
-        ));
-        assert_eq!(status(&cell, &key).as_deref(), Some("draft"));
-        assert_eq!(cell.load(&key).expect("loads").version, FactVersion(1));
-    }
+#[hegel::test(cases(5))]
+fn concurrent_first_writes_admit_one_legal_creation_and_leave_no_partial_effects(tc: TestCase) {
+    let pages = draw(&tc, 1u64..10_000);
+    let mut cell = cell();
+    let key = document();
+    let before = snapshot(&cell, &key);
+    let forged = put(
+        &key,
+        values(json!({"status": "published", "pages": pages})),
+        vec![],
+    );
+    let legal = put(
+        &key,
+        values(json!({"status": "draft", "pages": pages})),
+        vec![],
+    );
+    let racing = put(
+        &key,
+        values(json!({"status": "draft", "pages": pages.saturating_add(1)})),
+        vec![],
+    );
+    refusal(cell.commit(forged.clone()).expect_err("forged first write"));
+    assert_eq!(snapshot(&cell, &key), before);
+    let receipt = cell.commit(legal).expect("legal first write wins");
+    assert_eq!(receipt.written[0].version, FactVersion(1));
+    assert!(matches!(
+        cell.commit(racing).expect_err("exists"),
+        CommitError::Conflict { .. }
+    ));
+    assert!(matches!(
+        cell.commit(forged).expect_err("exists"),
+        CommitError::Conflict { .. }
+    ));
+    assert_eq!(status(&cell, &key).as_deref(), Some("draft"));
+    assert_eq!(cell.load(&key).expect("loads").version, FactVersion(1));
 }

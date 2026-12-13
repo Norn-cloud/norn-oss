@@ -1,25 +1,3 @@
-//! RFC 6962 conformance against transparency-dev/merkle's vectors.
-//!
-//! The corpus is vendored byte-identical under `third_party/transparency-dev-merkle`
-//! (Apache-2.0, pinned in `registry/standards/transparency-dev-merkle.source.json`):
-//! `testonly/constants.go` gives eight leaves and the root of every prefix tree,
-//! `testdata/{inclusion,consistency}` give accepted and refused proofs. They
-//! run against the production receipt log (`ReceiptLog`) and Norn's checked
-//! verifiers (`Checkpoint`, `InclusionProof`, `ConsistencyProof`).
-//!
-//! Claimed: RFC 6962 §2.1 tree hash, inclusion (§2.1.1) and consistency (§2.1.2)
-//! proofs, and the RFC 9162 §2.1.3/§2.1.4 verification algorithms. Not claimed,
-//! so not vendored: the `subtree*` probes (C2SP tlog subtree proofs). Skipped
-//! with a reason: probes whose leaf hash has no preimage among the eight leaves
-//! (Norn verifies leaf values, never bare leaf hashes), probes whose proof list
-//! holds an element that is not one hash, or whose root is not one SHA-256
-//! digest (Norn's proofs are concatenated hashes and its checkpoints hold a
-//! digest, so neither can be expressed), and the deliberate divergence below.
-//!
-//! Deliberate divergence: Norn refuses a consistency proof from the empty tree
-//! (`old_size == 0`), even where RFC 9162 accepts an empty proof between two
-//! empty-tree roots; an empty prefix carries no commitment
-//! (`Checkpoint::verify_consistency`).
 #![allow(
     clippy::expect_used,
     clippy::panic,
@@ -58,7 +36,6 @@ fn unhex(text: &str) -> Vec<u8> {
         .collect()
 }
 
-/// The `hd("…")` constants of one Go function in `constants.go`, in order.
 fn go_constants(source: &str, function: &str) -> Vec<Vec<u8>> {
     let body = source
         .split(&format!("func {function}()"))
@@ -109,9 +86,6 @@ fn bytes64(text: &str) -> Vec<u8> {
     STANDARD.decode(text).expect("probe base64")
 }
 
-/// A probe's proof as Norn's wire form, concatenated SHA-256 hashes. A list
-/// element that is not one hash (the `*-garbage` probes add an empty one)
-/// has no such encoding, so the probe cannot be posed to Norn.
 fn wire_path(proof: Option<Vec<String>>) -> Option<Vec<u8>> {
     let mut path = Vec::new();
     for hash in proof.unwrap_or_default() {
@@ -180,7 +154,6 @@ fn probes(kind: &str) -> Vec<(String, Vec<u8>)> {
     out
 }
 
-/// Outcome tally of one corpus: run, passed, and skipped by reason.
 #[derive(Default)]
 struct Tally {
     passed: usize,
@@ -225,9 +198,9 @@ impl Tally {
 }
 
 #[test]
-fn receipt_log_roots_match_every_vector_tree_size() {
+fn transparency_dev_vectors_conform() {
     let vectors = go_oracle_vectors();
-    for size in 0..=vectors.leaves.len() {
+    norn_testkit::finite::check_property(0..=vectors.leaves.len(), |size| {
         let log = log_of(&vectors.leaves[..size]);
         let root = log.root();
         assert_eq!(root.num_leaves(), u64::try_from(size).expect("small tree"));
@@ -236,31 +209,26 @@ fn receipt_log_roots_match_every_vector_tree_size() {
             hex(&vectors.roots[size]),
             "RFC 6962 root of the first {size} vector leaves"
         );
-    }
-}
-
-#[test]
-fn inclusion_vectors_verify_and_regenerate() {
-    let vectors = go_oracle_vectors();
+    });
     let preimages: BTreeMap<Vec<u8>, &String> = vectors
         .leaves
         .iter()
         .map(|leaf| (leaf_hash(leaf), leaf))
         .collect();
     let mut tally = Tally::default();
-    for (name, bytes) in probes("inclusion") {
+    norn_testkit::finite::check_property(probes("inclusion"), |(name, bytes)| {
         let probe: InclusionProbe = serde_json::from_slice(&bytes).expect("inclusion probe");
         let Some(leaf) = preimages.get(&bytes64(&probe.leaf_hash)) else {
             tally.skip("leaf hash has no preimage among the vector leaves");
-            continue;
+            return;
         };
         let Some(path) = wire_path(probe.proof) else {
             tally.skip("a proof element is not one hash: no Norn wire encoding");
-            continue;
+            return;
         };
         let Some(root) = checkpoint(&bytes64(&probe.root), probe.tree_size) else {
             tally.skip("a root is not one SHA-256 digest: no Norn checkpoint holds it");
-            continue;
+            return;
         };
         let accepted = InclusionProof::try_from_bytes(path.clone())
             .is_ok_and(|proof| root.verify_inclusion(leaf, probe.leaf_idx, &proof).is_ok());
@@ -281,30 +249,25 @@ fn inclusion_vectors_verify_and_regenerate() {
                 "the production log proves a different path".to_owned()
             });
         }
-    }
+    });
     tally.finish("RFC 6962 inclusion", 30);
-}
-
-#[test]
-fn consistency_vectors_verify_and_regenerate() {
-    let vectors = go_oracle_vectors();
-    let mut tally = Tally::default();
-    for (name, bytes) in probes("consistency") {
+    tally = Tally::default();
+    norn_testkit::finite::check_property(probes("consistency"), |(name, bytes)| {
         let probe: ConsistencyProbe = serde_json::from_slice(&bytes).expect("consistency probe");
         if probe.size1 == 0 && !probe.want_err {
             tally.skip("deliberate divergence: Norn refuses consistency from the empty tree");
-            continue;
+            return;
         }
         let Some(path) = wire_path(probe.proof) else {
             tally.skip("a proof element is not one hash: no Norn wire encoding");
-            continue;
+            return;
         };
         let (Some(old), Some(new)) = (
             checkpoint(&bytes64(&probe.root1), probe.size1),
             checkpoint(&bytes64(&probe.root2), probe.size2),
         ) else {
             tally.skip("a root is not one SHA-256 digest: no Norn checkpoint holds it");
-            continue;
+            return;
         };
         let accepted = ConsistencyProof::try_from_bytes(path.clone())
             .is_ok_and(|proof| new.verify_consistency(&old, &proof).is_ok());
@@ -325,6 +288,6 @@ fn consistency_vectors_verify_and_regenerate() {
                 "the production log proves a different path".to_owned()
             });
         }
-    }
+    });
     tally.finish("RFC 6962 consistency", 30);
 }

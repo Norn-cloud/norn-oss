@@ -12,6 +12,7 @@
 
 use super::common::{AllowAll, action_call_type};
 use super::quantity_support;
+use crate::hegel_support::{TestCase, assert_hegel, cases, draw};
 
 use norn_cell::{Model, SqliteCell, StoreOptions};
 use norn_checker::entity_scopes::ScopedView;
@@ -185,64 +186,84 @@ fn seed(cell: &mut Cell, occupied: bool, order: &str) {
     cell.commit(proposal).unwrap();
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn atomic_action_links_outbox_and_receipt_survive_reopen_and_exact_retry(order in "SO-[0-9]{2,9}") {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("atomic.sqlite");
-        let (definitions, rules, action) = (types(), [rule()], action());
-        let catalog = TypeCatalog::new(&definitions).with_action_rules(&rules);
-        let request = call(&action, &order);
-        let mut cell = open(&path, &definitions);
-        seed(&mut cell, false, &order);
-        commit_action(&mut cell, &catalog, &request, &AllowAll).unwrap();
-        for (src, link, dst) in [
-            (FactKey::new(ORDER, order.as_str()), "quote", FactKey::new(QUOTE, order.as_str())),
-            (FactKey::new(QUOTE, order.as_str()), "order", FactKey::new(ORDER, order.as_str())),
-        ] {
-            assert!(cell.load_link(&LinkKey::new(src, link, dst)).unwrap().exists());
-        }
-        let commands = cell.owner().read().pending_commands().unwrap();
-        assert_eq!(commands.len(), 1);
-        assert!(commands[0].result.is_none());
-        assert!(serde_json::to_string(&commands[0].command).unwrap().contains("PaymentIntent"));
-        let expected = dump(&cell);
-        drop(cell);
-        let mut changed = call(&action, &order);
-        changed.actor = "different-principal".into();
-        reopen_check_replay_conflict(&path, &definitions, &catalog, &request, &changed, &expected);
+#[hegel::test(cases(5))]
+fn atomic_action_links_outbox_and_receipt_survive_reopen_and_exact_retry(tc: TestCase) {
+    let order = draw(&tc, "SO-[0-9]{2,9}");
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("atomic.sqlite");
+    let (definitions, rules, action) = (types(), [rule()], action());
+    let catalog = TypeCatalog::new(&definitions).with_action_rules(&rules);
+    let request = call(&action, &order);
+    let mut cell = open(&path, &definitions);
+    seed(&mut cell, false, &order);
+    commit_action(&mut cell, &catalog, &request, &AllowAll).unwrap();
+    for (src, link, dst) in [
+        (
+            FactKey::new(ORDER, order.as_str()),
+            "quote",
+            FactKey::new(QUOTE, order.as_str()),
+        ),
+        (
+            FactKey::new(QUOTE, order.as_str()),
+            "order",
+            FactKey::new(ORDER, order.as_str()),
+        ),
+    ] {
+        assert!(
+            cell.load_link(&LinkKey::new(src, link, dst))
+                .unwrap()
+                .exists()
+        );
     }
+    let commands = cell.owner().read().pending_commands().unwrap();
+    assert_eq!(commands.len(), 1);
+    assert!(commands[0].result.is_none());
+    assert!(
+        serde_json::to_string(&commands[0].command)
+            .unwrap()
+            .contains("PaymentIntent")
+    );
+    let expected = dump(&cell);
+    drop(cell);
+    let mut changed = call(&action, &order);
+    changed.actor = "different-principal".into();
+    reopen_check_replay_conflict(&path, &definitions, &catalog, &request, &changed, &expected);
+}
 
-    #[test]
-    fn late_link_failure_and_secondary_denial_persist_no_partial_proposal(order in "SO-[0-9]{2,9}") {
-        let directory = tempfile::tempdir().unwrap();
-        let (definitions, rules, action) = (types(), [rule()], action());
-        let catalog = TypeCatalog::new(&definitions).with_action_rules(&rules);
-        let request = call(&action, &order);
-        let scenarios: [(bool, &dyn ActionAuthorizer); 2] = [(true, &AllowAll), (false, &DenyQuote)];
-        for (occupied, authorizer) in scenarios {
-            let path = directory.path().join(if occupied {
-                "cardinality.sqlite"
-            } else {
-                "authorization.sqlite"
-            });
-            let mut cell = open(&path, &definitions);
-            seed(&mut cell, occupied, &order);
-            let before = dump(&cell);
-            let error = commit_action(&mut cell, &catalog, &request, authorizer).unwrap_err();
-            if occupied {
-                assert!(error.to_string().contains("cardinality"), "{error}");
-            } else {
-                assert_eq!(error.code(), "action.permission_denied");
-            }
-            assert_eq!(dump(&cell), before);
-            assert_eq!(cell.owner().read().pending_commands().unwrap(), []);
-            drop(cell);
-            let cell = open(&path, &definitions);
-            assert_eq!(dump(&cell), before);
-            assert!(!cell.load(&FactKey::new(QUOTE, order.as_str())).unwrap().exists());
+#[hegel::test(cases(5))]
+fn late_link_failure_and_secondary_denial_persist_no_partial_proposal(tc: TestCase) {
+    let order = draw(&tc, "SO-[0-9]{2,9}");
+    let directory = tempfile::tempdir().unwrap();
+    let (definitions, rules, action) = (types(), [rule()], action());
+    let catalog = TypeCatalog::new(&definitions).with_action_rules(&rules);
+    let request = call(&action, &order);
+    let scenarios: [(bool, &dyn ActionAuthorizer); 2] = [(true, &AllowAll), (false, &DenyQuote)];
+    for (occupied, authorizer) in scenarios {
+        let path = directory.path().join(if occupied {
+            "cardinality.sqlite"
+        } else {
+            "authorization.sqlite"
+        });
+        let mut cell = open(&path, &definitions);
+        seed(&mut cell, occupied, &order);
+        let before = dump(&cell);
+        let error = commit_action(&mut cell, &catalog, &request, authorizer).unwrap_err();
+        if occupied {
+            assert!(error.to_string().contains("cardinality"), "{error}");
+        } else {
+            assert_eq!(error.code(), "action.permission_denied");
         }
+        assert_eq!(dump(&cell), before);
+        assert_eq!(cell.owner().read().pending_commands().unwrap(), []);
+        drop(cell);
+        let cell = open(&path, &definitions);
+        assert_eq!(dump(&cell), before);
+        assert!(
+            !cell
+                .load(&FactKey::new(QUOTE, order.as_str()))
+                .unwrap()
+                .exists()
+        );
     }
 }
 
@@ -366,210 +387,264 @@ fn writer_fixture(source: &str) -> (Vec<ObjectTypeDef>, ActionRoot, [Synchronous
     (definitions, action, [rule])
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn two_deliveries_of_four_against_five_commit_exactly_one_stock_and_books(lot in "LOT-[0-9]{2,9}") {
-        let (definitions, action, rules) =
-            writer_fixture(include_str!("fixtures/delivery-race.json"));
-        let catalog = TypeCatalog::new(&definitions).with_action_rules(&rules);
-        let directory = tempfile::tempdir().unwrap();
-        for (winning, losing) in [("ONE", "TWO"), ("TWO", "ONE")] {
-            let path = directory.path().join(format!("{winning}.sqlite"));
-            let mut cell = open(&path, &definitions);
-            let holding = FactKey::new("fixture.RaceHolding", lot.as_str());
-            put_rows(
-                &mut cell,
-                [
-                    (holding.clone(), json!({"id":lot.as_str(),"quantity":5,"value":50})),
-                    (
-                        FactKey::new("fixture.RaceDelivery", "ONE"),
-                        json!({"id":"ONE","status":"pending"}),
-                    ),
-                    (
-                        FactKey::new("fixture.RaceDelivery", "TWO"),
-                        json!({"id":"TWO","status":"pending"}),
-                    ),
-                ],
-            );
-            let make_call = |id: &str| {
-                let mut r = call(&action, "SO-1");
-                (r.action_artifact_id, r.actor, r.idempotency_key, r.turn.id) = (
-                    "example.delivery.post.action",
-                    "warehouse-operator".into(),
-                    id.into(),
-                    id.into(),
-                );
-                r.input =
-                    serde_json::from_value(json!({"id":id,"holding":lot.as_str(),"quantity":4}))
-                        .unwrap();
-                r
-            };
-            let (winner_call, loser_call) = (make_call(winning), make_call(losing));
-            let mut race = DeliveryRace {
-                loser: &mut cell,
-                winner: open(&path, &definitions),
-                run_winner: Some(|w: &mut Cell| {
-                    commit_action(w, &catalog, &winner_call, &AllowAll).unwrap();
-                }),
-                winner_only: None,
-            };
-            let refusal = commit_action(&mut race, &catalog, &loser_call, &AllowAll).unwrap_err();
-            assert!(
-                matches!(refusal.code(), "decision.stale_state" | "action.precondition_stale_read"),
-                "{refusal}"
-            );
-            let winner_only = race.winner_only.take().unwrap();
-            assert!(race.run_winner.is_none());
-            drop(race);
-            assert_eq!(dump(&cell), winner_only);
-            assert_eq!(
-                serde_json::to_value(cell.load(&holding).unwrap().values.unwrap()).unwrap(),
-                json!({"id":lot.as_str(),"quantity":1,"value":10})
-            );
-            for (id, status, linked) in [(winning, "posted", true), (losing, "pending", false)] {
-                let dk = FactKey::new("fixture.RaceDelivery", id);
-                assert_eq!(
-                    cell.load(&dk).unwrap().values.unwrap().get("status"),
-                    Some(&status.into())
-                );
-                assert_eq!(
-                    cell.load_link(&LinkKey::new(dk, "holding", holding.clone())).unwrap().exists(),
-                    linked
-                );
-            }
-            let (legs, complete) =
-                cell.owner().read().root_rows("main", "fixture.RaceLeg", 4).unwrap();
-            assert!(complete && legs.len() == 2);
-            for (suffix, account, amount) in [("debit", "COGS", 40), ("credit", "Inventory", -40)] {
-                let id = format!("{winning}-{suffix}");
-                assert_eq!(
-                    serde_json::to_value(
-                        cell.load(&FactKey::new("fixture.RaceLeg", &id)).unwrap().values.unwrap()
-                    )
-                    .unwrap(),
-                    json!({"id":id,"delivery":winning,"account":account,"amount":amount,"currency":"USD"})
-                );
-            }
-            assert_eq!(cell.owner().read().pending_commands().unwrap(), []);
-            drop(cell);
-            let mut cell = open(&path, &definitions);
-            assert_eq!(dump(&cell), winner_only);
-            assert!(matches!(
-                commit_action(&mut cell, &catalog, &winner_call, &AllowAll).unwrap(),
-                ActionOutcome::Replayed { .. }
-            ));
-            assert_eq!(
-                commit_action(&mut cell, &catalog, &loser_call, &AllowAll).unwrap_err().code(),
-                "action.precondition_failed"
-            );
-            assert_eq!(dump(&cell), winner_only);
-        }
-    }
-
-    #[test]
-    fn same_company_custody_transfer_preserves_quantity_value_and_books(lot in "LOT-[0-9]{2,9}") {
-        let (definitions, action, rules) =
-            writer_fixture(include_str!("fixtures/custody-transfer.json"));
-        let catalog = TypeCatalog::new(&definitions).with_action_rules(&rules);
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("custody.sqlite");
+/// INV-OVERDRAW, TXN-TWO, TXN-READSET-1, TXN-ATOMIC-1, TXN-IDEMPOTENT-1.
+#[hegel::test(cases(5))]
+fn two_deliveries_of_four_against_five_commit_exactly_one_stock_and_books(tc: TestCase) {
+    let lot = draw(&tc, "LOT-[0-9]{2,9}");
+    let (definitions, action, rules) = writer_fixture(include_str!("fixtures/delivery-race.json"));
+    let catalog = TypeCatalog::new(&definitions).with_action_rules(&rules);
+    let directory = tempfile::tempdir().unwrap();
+    for (winning, losing) in [("ONE", "TWO"), ("TWO", "ONE")] {
+        let path = directory.path().join(format!("{winning}.sqlite"));
         let mut cell = open(&path, &definitions);
-        let holding = FactKey::new("fixture.CustodyHolding", lot.as_str());
-        let movement = FactKey::new("fixture.CustodyMovement", "MOVE");
-        let mut rows = vec![
-            (
-                holding.clone(),
-                json!({"id":lot.as_str(),"company":"COMPANY","location":"A","quantity":2,"value":20,"status":"ready"}),
-            ),
-            (
-                FactKey::new("fixture.CustodyHolding", "UNMOVED"),
-                json!({"id":"UNMOVED","company":"COMPANY","location":"A","quantity":3,"value":60,"status":"ready"}),
-            ),
-        ];
-        for (id, company) in [("A", "COMPANY"), ("B", "COMPANY"), ("OTHER", "ANOTHER")] {
-            rows.push((
-                FactKey::new("fixture.CustodyLocation", id),
-                json!({"id":id,"company":company}),
-            ));
-        }
-        for (id, amount) in
-            [("Inventory", 80), ("Opening", -80), ("Sales", 0), ("Receivable", 0), ("COGS", 0)]
-        {
-            rows.push((
-                FactKey::new("fixture.CustodyAccount", id),
-                json!({"id":id,"company":"COMPANY","currency":"USD","amount":amount}),
-            ));
-        }
-        put_rows(&mut cell, rows);
-        let unmoved = cell.load(&FactKey::new("fixture.CustodyHolding", "UNMOVED")).unwrap();
-        let books = cell.owner().read().root_rows("main", "fixture.CustodyAccount", 16).unwrap();
-        let book_states: Vec<_> = books
-            .0
-            .iter()
-            .map(|(id, _)| cell.load(&FactKey::new("fixture.CustodyAccount", id)).unwrap())
-            .collect();
-        assert!(books.1);
-        let mut request = call(&action, "SO-1");
-        (request.action_artifact_id, request.actor) =
-            ("example.custody.transfer.action", "warehouse-operator".into());
-        request.input = serde_json::from_value(
-            json!({"holding":lot.as_str(),"destination":"B","movement":"MOVE"}),
-        )
-        .unwrap();
-        let before = dump(&cell);
-        for (destination, code) in [
-            ("OTHER", "action.precondition_failed"),
-            ("A", "action.precondition_failed"),
-            ("MISSING", "action.slice_object_missing"),
-        ] {
-            request.input.insert("destination".into(), destination.into());
-            assert_eq!(
-                commit_action(&mut cell, &catalog, &request, &AllowAll).unwrap_err().code(),
-                code
+        let holding = FactKey::new("fixture.RaceHolding", lot.as_str());
+        put_rows(
+            &mut cell,
+            [
+                (
+                    holding.clone(),
+                    json!({"id":lot.as_str(),"quantity":5,"value":50}),
+                ),
+                (
+                    FactKey::new("fixture.RaceDelivery", "ONE"),
+                    json!({"id":"ONE","status":"pending"}),
+                ),
+                (
+                    FactKey::new("fixture.RaceDelivery", "TWO"),
+                    json!({"id":"TWO","status":"pending"}),
+                ),
+            ],
+        );
+        let make_call = |id: &str| {
+            let mut r = call(&action, "SO-1");
+            (r.action_artifact_id, r.actor, r.idempotency_key, r.turn.id) = (
+                "example.delivery.post.action",
+                "warehouse-operator".into(),
+                id.into(),
+                id.into(),
             );
-            assert_eq!(dump(&cell), before);
-        }
-        request.input.insert("destination".into(), "B".into());
-        commit_action(&mut cell, &catalog, &request, &AllowAll).unwrap();
+            r.input = serde_json::from_value(json!({"id":id,"holding":lot.as_str(),"quantity":4}))
+                .unwrap();
+            r
+        };
+        let (winner_call, loser_call) = (make_call(winning), make_call(losing));
+        let mut race = DeliveryRace {
+            loser: &mut cell,
+            winner: open(&path, &definitions),
+            run_winner: Some(|w: &mut Cell| {
+                commit_action(w, &catalog, &winner_call, &AllowAll).unwrap();
+            }),
+            winner_only: None,
+        };
+        let refusal = commit_action(&mut race, &catalog, &loser_call, &AllowAll).unwrap_err();
+        assert!(
+            matches!(
+                refusal.code(),
+                "decision.stale_state" | "action.precondition_stale_read"
+            ),
+            "{refusal}"
+        );
+        let winner_only = race.winner_only.take().unwrap();
+        assert!(race.run_winner.is_none());
+        drop(race);
+        assert_eq!(dump(&cell), winner_only);
         assert_eq!(
             serde_json::to_value(cell.load(&holding).unwrap().values.unwrap()).unwrap(),
-            json!({"id":lot.as_str(),"company":"COMPANY","location":"B","quantity":2,"value":20,"status":"moved"})
+            json!({"id":lot.as_str(),"quantity":1,"value":10})
         );
-        assert_eq!(
-            serde_json::to_value(cell.load(&movement).unwrap().values.unwrap()).unwrap(),
-            json!({"id":"MOVE","company":"COMPANY","from":"A","to":"B","quantity":2,"value":20})
-        );
-        for (link, target) in
-            [("holding", holding), ("destination", FactKey::new("fixture.CustodyLocation", "B"))]
-        {
-            assert!(
-                cell.load_link(&LinkKey::new(movement.clone(), link, target)).unwrap().exists()
+        for (id, status, linked) in [(winning, "posted", true), (losing, "pending", false)] {
+            let dk = FactKey::new("fixture.RaceDelivery", id);
+            assert_eq!(
+                cell.load(&dk).unwrap().values.unwrap().get("status"),
+                Some(&status.into())
+            );
+            assert_eq!(
+                cell.load_link(&LinkKey::new(dk, "holding", holding.clone()))
+                    .unwrap()
+                    .exists(),
+                linked
             );
         }
-        assert_eq!(cell.load(&FactKey::new("fixture.CustodyHolding", "UNMOVED")).unwrap(), unmoved);
-        let (holdings, complete) =
-            cell.owner().read().root_rows("main", "fixture.CustodyHolding", 4).unwrap();
-        assert!(complete && holdings.len() == 2);
-        assert_eq!(
-            cell.owner().read().root_rows("main", "fixture.CustodyAccount", 16).unwrap(),
-            books
-        );
-        assert_eq!(
-            books
-                .0
-                .iter()
-                .map(|(id, _)| cell.load(&FactKey::new("fixture.CustodyAccount", id)).unwrap())
-                .collect::<Vec<_>>(),
-            book_states
-        );
+        let (legs, complete) = cell
+            .owner()
+            .read()
+            .root_rows("main", "fixture.RaceLeg", 4)
+            .unwrap();
+        assert!(complete && legs.len() == 2);
+        for (suffix, account, amount) in [("debit", "COGS", 40), ("credit", "Inventory", -40)] {
+            let id = format!("{winning}-{suffix}");
+            assert_eq!(
+                serde_json::to_value(
+                    cell.load(&FactKey::new("fixture.RaceLeg", &id))
+                        .unwrap()
+                        .values
+                        .unwrap()
+                )
+                .unwrap(),
+                json!({"id":id,"delivery":winning,"account":account,"amount":amount,"currency":"USD"})
+            );
+        }
         assert_eq!(cell.owner().read().pending_commands().unwrap(), []);
-        let committed = dump(&cell);
         drop(cell);
-        let mut changed = request.clone();
-        changed.input.insert("destination".into(), "A".into());
-        reopen_check_replay_conflict(&path, &definitions, &catalog, &request, &changed, &committed);
+        let mut cell = open(&path, &definitions);
+        assert_eq!(dump(&cell), winner_only);
+        assert!(matches!(
+            commit_action(&mut cell, &catalog, &winner_call, &AllowAll).unwrap(),
+            ActionOutcome::Replayed { .. }
+        ));
+        assert_eq!(
+            commit_action(&mut cell, &catalog, &loser_call, &AllowAll)
+                .unwrap_err()
+                .code(),
+            "action.precondition_failed"
+        );
+        assert_eq!(dump(&cell), winner_only);
     }
+}
+
+#[hegel::test(cases(5))]
+fn same_company_custody_transfer_preserves_quantity_value_and_books(tc: TestCase) {
+    let lot = draw(&tc, "LOT-[0-9]{2,9}");
+    let (definitions, action, rules) =
+        writer_fixture(include_str!("fixtures/custody-transfer.json"));
+    let catalog = TypeCatalog::new(&definitions).with_action_rules(&rules);
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("custody.sqlite");
+    let mut cell = open(&path, &definitions);
+    let holding = FactKey::new("fixture.CustodyHolding", lot.as_str());
+    let movement = FactKey::new("fixture.CustodyMovement", "MOVE");
+    let mut rows = vec![
+        (
+            holding.clone(),
+            json!({"id":lot.as_str(),"company":"COMPANY","location":"A","quantity":2,"value":20,"status":"ready"}),
+        ),
+        (
+            FactKey::new("fixture.CustodyHolding", "UNMOVED"),
+            json!({"id":"UNMOVED","company":"COMPANY","location":"A","quantity":3,"value":60,"status":"ready"}),
+        ),
+    ];
+    for (id, company) in [("A", "COMPANY"), ("B", "COMPANY"), ("OTHER", "ANOTHER")] {
+        rows.push((
+            FactKey::new("fixture.CustodyLocation", id),
+            json!({"id":id,"company":company}),
+        ));
+    }
+    for (id, amount) in [
+        ("Inventory", 80),
+        ("Opening", -80),
+        ("Sales", 0),
+        ("Receivable", 0),
+        ("COGS", 0),
+    ] {
+        rows.push((
+            FactKey::new("fixture.CustodyAccount", id),
+            json!({"id":id,"company":"COMPANY","currency":"USD","amount":amount}),
+        ));
+    }
+    put_rows(&mut cell, rows);
+    let unmoved = cell
+        .load(&FactKey::new("fixture.CustodyHolding", "UNMOVED"))
+        .unwrap();
+    let books = cell
+        .owner()
+        .read()
+        .root_rows("main", "fixture.CustodyAccount", 16)
+        .unwrap();
+    let book_states: Vec<_> = books
+        .0
+        .iter()
+        .map(|(id, _)| {
+            cell.load(&FactKey::new("fixture.CustodyAccount", id))
+                .unwrap()
+        })
+        .collect();
+    assert!(books.1);
+    let mut request = call(&action, "SO-1");
+    (request.action_artifact_id, request.actor) = (
+        "example.custody.transfer.action",
+        "warehouse-operator".into(),
+    );
+    request.input =
+        serde_json::from_value(json!({"holding":lot.as_str(),"destination":"B","movement":"MOVE"}))
+            .unwrap();
+    let before = dump(&cell);
+    for (destination, code) in [
+        ("OTHER", "action.precondition_failed"),
+        ("A", "action.precondition_failed"),
+        ("MISSING", "action.slice_object_missing"),
+    ] {
+        request
+            .input
+            .insert("destination".into(), destination.into());
+        assert_eq!(
+            commit_action(&mut cell, &catalog, &request, &AllowAll)
+                .unwrap_err()
+                .code(),
+            code
+        );
+        assert_eq!(dump(&cell), before);
+    }
+    request.input.insert("destination".into(), "B".into());
+    commit_action(&mut cell, &catalog, &request, &AllowAll).unwrap();
+    assert_eq!(
+        serde_json::to_value(cell.load(&holding).unwrap().values.unwrap()).unwrap(),
+        json!({"id":lot.as_str(),"company":"COMPANY","location":"B","quantity":2,"value":20,"status":"moved"})
+    );
+    assert_eq!(
+        serde_json::to_value(cell.load(&movement).unwrap().values.unwrap()).unwrap(),
+        json!({"id":"MOVE","company":"COMPANY","from":"A","to":"B","quantity":2,"value":20})
+    );
+    for (link, target) in [
+        ("holding", holding),
+        ("destination", FactKey::new("fixture.CustodyLocation", "B")),
+    ] {
+        assert!(
+            cell.load_link(&LinkKey::new(movement.clone(), link, target))
+                .unwrap()
+                .exists()
+        );
+    }
+    assert_eq!(
+        cell.load(&FactKey::new("fixture.CustodyHolding", "UNMOVED"))
+            .unwrap(),
+        unmoved
+    );
+    let (holdings, complete) = cell
+        .owner()
+        .read()
+        .root_rows("main", "fixture.CustodyHolding", 4)
+        .unwrap();
+    assert!(complete && holdings.len() == 2);
+    assert_eq!(
+        cell.owner()
+            .read()
+            .root_rows("main", "fixture.CustodyAccount", 16)
+            .unwrap(),
+        books
+    );
+    assert_eq!(
+        books
+            .0
+            .iter()
+            .map(|(id, _)| cell
+                .load(&FactKey::new("fixture.CustodyAccount", id))
+                .unwrap())
+            .collect::<Vec<_>>(),
+        book_states
+    );
+    assert_eq!(cell.owner().read().pending_commands().unwrap(), []);
+    let committed = dump(&cell);
+    drop(cell);
+    let mut changed = request.clone();
+    changed.input.insert("destination".into(), "A".into());
+    reopen_check_replay_conflict(
+        &path,
+        &definitions,
+        &catalog,
+        &request,
+        &changed,
+        &committed,
+    );
 }
 
 fn quantity_inputs(mut schema: Value) -> Value {
@@ -661,23 +736,27 @@ fn quantity_action() -> (ActionRoot, SynchronousRule) {
     (action, rule)
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one witness compares all effects before refusal and after successful reopen/retry"
-    )]
-    fn txn_all_refuses_atomically_and_preserves_the_retained_receipt_after_reopen(expiry in 100u64..10_000) {
+/// TXN-ALL: facts, links, postings, outbox and timer cancellation share one receipt.
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one witness compares all effects before refusal and after successful reopen/retry"
+)]
+fn txn_all_refuses_atomically_and_preserves_the_retained_receipt_after_reopen() {
+    assert_hegel(5, |tc| {
         use norn_ir::quantity_ledger::{EvaluatedLedgerLeg, QuantityOperation, QuantityResolution};
+        let expiry = draw(&tc, 100u64..10_000);
         let directory = tempfile::tempdir().unwrap();
         let definitions = types();
         let (action, rule) = quantity_action();
         let rules = [rule];
         let catalog = TypeCatalog::new(&definitions).with_action_rules(&rules);
         for occupied in [true, false] {
-            let path =
-                directory.path().join(if occupied { "refused.sqlite" } else { "accepted.sqlite" });
+            let path = directory.path().join(if occupied {
+                "refused.sqlite"
+            } else {
+                "accepted.sqlite"
+            });
             let mut cell = open(&path, &definitions);
             seed(&mut cell, occupied, "SO-1");
             for (key, mut req) in [
@@ -685,9 +764,13 @@ proptest::proptest! {
                 ("fund", quantity_support::post(0, "fund", "fund", 20)),
                 ("reserve", quantity_support::reserve(0, "r", 10, expiry)),
             ] {
-                req.balance_versions =
-                    cell.owner().read().quantity_balance_versions("main", &req).unwrap();
-                cell.commit_with_partition_postings(CellCommit::empty(), &[req], key).unwrap();
+                req.balance_versions = cell
+                    .owner()
+                    .read()
+                    .quantity_balance_versions("main", &req)
+                    .unwrap();
+                cell.commit_with_partition_postings(CellCommit::empty(), &[req], key)
+                    .unwrap();
             }
             assert_eq!(cell.owner().read().next_timer_due().unwrap(), Some(expiry));
             let quantity = quantity_support::request(
@@ -698,7 +781,11 @@ proptest::proptest! {
                     resolution: QuantityResolution::All,
                 },
             );
-            let fences = cell.owner().read().quantity_balance_versions("main", &quantity).unwrap();
+            let fences = cell
+                .owner()
+                .read()
+                .quantity_balance_versions("main", &quantity)
+                .unwrap();
             let mut request = call(&action, "SO-1");
             request.input.extend(
                 serde_json::from_value::<JsonObject>(
@@ -717,7 +804,10 @@ proptest::proptest! {
                 assert_eq!(cell.owner().read().next_timer_due().unwrap(), Some(expiry));
                 continue;
             }
-            let ActionOutcome::Committed { receipt, record, .. } = result.unwrap() else {
+            let ActionOutcome::Committed {
+                receipt, record, ..
+            } = result.unwrap()
+            else {
                 panic!("first delivery must commit");
             };
             assert_eq!(receipt.written.len(), 3);
@@ -754,21 +844,30 @@ proptest::proptest! {
                     unit: "item".into(),
                     layer: "physical".into(),
                 };
-                let balance = cell.owner().read().quantity_balance("main", "stock", &key).unwrap();
+                let balance = cell
+                    .owner()
+                    .read()
+                    .quantity_balance("main", "stock", &key)
+                    .unwrap();
                 assert!(balance.posted == posted && balance.held == "0");
             }
             let retained = cell.owner().export_record(receipt.seq.0).unwrap().unwrap();
             let committed = dump(&cell);
             drop(cell);
             let mut changed = request.clone();
-            changed.input.insert("posting_id".into(), "changed-posting".into());
+            changed
+                .input
+                .insert("posting_id".into(), "changed-posting".into());
             let mut cell = open(&path, &definitions);
             assert_eq!(dump(&cell), committed);
             assert_eq!(
                 commit_action(&mut cell, &catalog, &request, &AllowAll).unwrap(),
                 ActionOutcome::Replayed { record }
             );
-            assert_eq!(cell.owner().export_record(receipt.seq.0).unwrap().unwrap(), retained);
+            assert_eq!(
+                cell.owner().export_record(receipt.seq.0).unwrap().unwrap(),
+                retained
+            );
             drop(cell);
             reopen_check_replay_conflict(
                 &path,
@@ -779,5 +878,5 @@ proptest::proptest! {
                 &committed,
             );
         }
-    }
+    });
 }

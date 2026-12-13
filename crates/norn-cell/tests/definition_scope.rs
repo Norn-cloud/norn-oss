@@ -1,7 +1,5 @@
-//! Security regression suite: shared cell-scope and model binding enforcement
-//! at install, check, reopen, and the cell's scope binding.
-
 use super::builders::install_input;
+use crate::hegel_support::{Gen, TestCase, cases, draw, gs};
 use norn_cell::engine::{NativeEngine, SqlEngine};
 use norn_cell::{
     AdmittedDefinitions, CellError, HostStore, InstalledDefinitionInput, Model, StoreOptions,
@@ -75,19 +73,20 @@ fn nullable_prop(id: &str, kind: &str) -> Result<norn_ir::Property, Box<dyn std:
     )?)
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(8))]
-    #[test]
-    fn definitions_bind_to_the_exact_scope(org in "org_other[a-z]{1,8}",tenant in "tenant_[a-z]{1,8}") {
-        scope_law(&org,&tenant).map_err(|error|proptest::test_runner::TestCaseError::fail(error.to_string()))?;
-    }
+#[hegel::test(cases(8))]
+fn definitions_bind_to_the_exact_scope(tc: TestCase) {
+    let org = draw(&tc, "org_other[a-z]{1,8}");
+    let tenant = draw(&tc, "tenant_[a-z]{1,8}");
+    scope_law(&org, &tenant).unwrap_or_else(|error| panic!("{error}"));
+}
 
-    #[test]
-    fn registered_models_are_exact_projections(field in "extra[a-z]{1,10}",mask in proptest::num::u32::ANY) {
-        projection_law(&field).map_err(|error|proptest::test_runner::TestCaseError::fail(error.to_string()))?;
-        kernel_forms(&field).map_err(|error|proptest::test_runner::TestCaseError::fail(error.to_string()))?;
-        reserved_names(mask,&field).map_err(|error|proptest::test_runner::TestCaseError::fail(error.to_string()))?;
-    }
+#[hegel::test(cases(8))]
+fn registered_models_are_exact_projections(tc: TestCase) {
+    let field = draw(&tc, "extra[a-z]{1,10}");
+    let mask = draw(&tc, Gen(gs::integers::<u32>()));
+    projection_law(&field).unwrap_or_else(|error| panic!("{error}"));
+    kernel_forms(&field).unwrap_or_else(|error| panic!("{error}"));
+    reserved_names(mask, &field).unwrap_or_else(|error| panic!("{error}"));
 }
 
 fn scope_law(org: &str, tenant: &str) -> TestResult {

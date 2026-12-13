@@ -32,26 +32,17 @@ struct NativeSpoolFiles {
 impl RecordSpool {
     /// Create a spool expecting `total` commits pushed in reverse sequence
     /// order (`total` down to `1`).
-    pub(crate) fn new(total: u64) -> Result<Self, ExportError> {
-        #[cfg(feature = "native")]
-        let files = if total == 0 {
-            None
-        } else {
-            Some(NativeSpoolFiles {
-                data: tempfile::tempfile()?,
-                index: tempfile::tempfile()?,
-            })
-        };
-        Ok(Self {
+    pub(crate) const fn new(total: u64) -> Self {
+        Self {
             total,
             written: 0,
             #[cfg(feature = "native")]
-            files,
+            files: None,
             #[cfg(feature = "native")]
             data_bytes: 0,
             #[cfg(not(feature = "native"))]
             records: Vec::new(),
-        })
+        }
     }
 
     /// Stage one verified commit's canonical bytes at its 1-based sequence.
@@ -68,6 +59,12 @@ impl RecordSpool {
         #[cfg(feature = "native")]
         {
             use std::io::Write as _;
+            if self.files.is_none() {
+                self.files = Some(NativeSpoolFiles {
+                    data: tempfile::tempfile()?,
+                    index: tempfile::tempfile()?,
+                });
+            }
             let files = self
                 .files
                 .as_mut()
@@ -157,6 +154,7 @@ impl RecordSpool {
 #[cfg(all(test, feature = "native"))]
 #[allow(clippy::expect_used, reason = "spool unit regression test")]
 mod tests {
+    use crate::hegel_support::{assert_hegel, draw};
     use std::collections::BTreeMap;
     use std::future::{Future, ready};
     use std::sync::{Arc, Mutex};
@@ -200,16 +198,12 @@ mod tests {
             .enable_all()
             .build()
             .expect("runtime");
-        norn_testkit::check_property(
-            &norn_testkit::Settings::new(file!()).cases(4),
-            &(32u64..96, 1800usize..3000),
-            |(commits, width)| {
-                runtime.block_on(verify_spools_prefix_to_disk_with_one_fetch_per_commit(
-                    commits, width,
-                ));
-                Ok(())
-            },
-        );
+        assert_hegel(4, |tc| {
+            let (commits, width) = draw(&tc, (32u64..96, 1800usize..3000));
+            runtime.block_on(verify_spools_prefix_to_disk_with_one_fetch_per_commit(
+                commits, width,
+            ));
+        });
     }
 
     async fn verify_spools_prefix_to_disk_with_one_fetch_per_commit(commits: u64, width: usize) {

@@ -6,7 +6,7 @@
     "norn-authz": 1313,
     "norn-builtins": 505,
     "norn-canonical": 577,
-    "norn-cell": 55384,
+    "norn-cell": 54669,
     "norn-cell-do": 26217,
     "norn-cell-rivet": 426,
     "norn-cell-wasm": 225,
