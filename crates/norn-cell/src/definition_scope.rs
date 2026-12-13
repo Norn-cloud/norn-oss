@@ -219,6 +219,13 @@ pub(crate) fn verify_active<E: SqlEngine>(
 }
 
 impl<E: SqlEngine> HostStore<E> {
+    /// Read the current seal fingerprint independently of historical receipts.
+    /// # Errors
+    /// Invalid store format or unreadable binding metadata.
+    pub fn pack_seal_binding(&self) -> Result<Option<String>, CellError> {
+        Self::read_binding(&self.conn, "packSealPolicy")
+    }
+
     /// Compare live seal metadata with the hash-checked active install before
     /// reopening. A missing metadata row alone cannot establish an unsealed cell.
     ///

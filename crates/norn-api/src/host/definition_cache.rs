@@ -393,9 +393,8 @@ mod tests {
         }
         let late = DevHost::from_store(HostStore::provision_definitions(NativeEngine::open(&dir.path().join("late.sqlite"), StoreOptions::default())?, model(&original)?, &def_input(original.clone(), "late", 1), &scope.key())?, scope.clone(), |c| c.payload.clone()).map_err(|e| e.message)?.with_pack_seal(policy()?);
         assert!(late.pack_seal_deviations().is_err());
-        let input = def_input(original.clone(), "v2", 2);
         for target in [&late, &host] {
-            let attempts = [target.install_definitions(model(&original)?, input.clone(), Some(1)), target.install_definitions_with_backfill(model(&original)?, &input, Some(1), &[])];
+            let attempts = [target.install_definitions(model(&original)?, def_input(original.clone(), "v2", 2), Some(1)), target.install_definitions_with_backfill(model(&original)?, &def_input(original.clone(), "v2", 2), Some(1), &[])];
             assert_eq!(attempts.each_ref().map(|r| r.as_ref().err().map(|e| e.code.as_str())), [Some("defs.migration_refused"); 2]);
         }
         host = host.with_pack_seal(policy()?);
@@ -421,11 +420,12 @@ mod tests {
         host.install_definitions_with_backfill(model(&original)?, &def_input(original.clone(), "v3", 3), Some(2), &[]).map_err(|e| e.message)?;
         host = host.with_pack_seal(prior);
         assert_eq!(host.install_definitions(model(&changed)?, def_input(changed, "v4", 4), Some(3)).err().ok_or("approval reused after rollback")?.code, "defs.sealed");
-        let host = host.with_pack_seal(policy()?);
-        assert_eq!(host.pack_seal_deviations().map_err(|e| e.message)?, Some(vec![]));
+        let host = host.with_pack_seal(policy()?); assert_eq!(host.pack_seal_deviations().map_err(|e| e.message)?, Some(vec![]));
         assert_eq!([1, 2, 3, 4].map(|v| host.audit_pack_seal(v).ok()), [Some(None), Some(Some(reason.to_owned())), Some(Some("restore".to_owned())), None]);
-        NativeEngine::open(&dir.path().join("sealed.sqlite"), StoreOptions::default()).and_then(|raw| raw.definition_writes(|| raw.execute(r#"UPDATE "_norn_definition_version" SET "installed_at" = 42 WHERE "version" = 1"#, &[])))?;
-        assert!(host.pack_seal_deviations().is_err() && [1, 2, 3].into_iter().all(|version| host.audit_pack_seal(version).is_err()));
+        for sql in ["UPDATE _norn_meta SET key='lost' WHERE key='binding:packSealPolicy'", "UPDATE _norn_meta SET key='binding:packSealPolicy' WHERE key='lost'; UPDATE _norn_definition_version SET installed_at=42 WHERE version=1"] {
+            NativeEngine::open(&dir.path().join("sealed.sqlite"), StoreOptions::default()).and_then(|raw| raw.definition_writes(|| raw.execute_batch(sql)))?;
+            assert!(host.pack_seal_deviations().is_err() && [1, 2, 3].into_iter().all(|version| host.audit_pack_seal(version).is_err()));
+        }
         Ok(())
     }
 

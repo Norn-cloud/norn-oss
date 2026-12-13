@@ -237,6 +237,9 @@ impl<E: SqlEngine> DevHost<E> {
         let _epoch = self.definition_read()?;
         let cell = self.cell()?;
         let store = cell.owner();
+        if store.pack_seal_binding().map_err(Refusal::host)?.as_ref() != Some(&fingerprint) {
+            return Err(denied());
+        }
         let id = store.cell_id().map_err(Refusal::host)?.ok_or_else(denied)?;
         let active = store
             .read()
