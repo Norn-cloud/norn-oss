@@ -1903,7 +1903,7 @@ fn bind_exact_rule_graph(
         return;
     };
     for (name, ty) in fields {
-        if let Ok(next) = env.bind_operand(&name, ty) {
+        if let Ok(next) = env.clone().bind_operand(&name, ty) {
             env = next;
         }
     }

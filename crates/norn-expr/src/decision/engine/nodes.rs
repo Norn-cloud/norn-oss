@@ -252,13 +252,13 @@ fn evaluate_cell(
             .map_err(|err| error(&cell.digest, err.to_string()))?
         }
     };
-    match result {
-        Value::Bool(flag) => Ok(flag),
-        other => Err(error(
+    let Value::Bool(flag) = result else {
+        return Err(error(
             &cell.digest,
-            format!("expected a boolean, got {}", value_type_name(&other)),
-        )),
-    }
+            format!("expected a boolean, got {}", value_type_name(&result)),
+        ));
+    };
+    Ok(flag)
 }
 
 const fn value_type_name(value: &Value) -> &'static str {

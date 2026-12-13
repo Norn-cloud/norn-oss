@@ -388,7 +388,7 @@ impl AgreementBuilder {
     fn emit(&mut self, ty: CoreType, op: Op) -> Result<ValueId, String> {
         let index = u32::try_from(self.lets.len())
             .map_err(|_err| "agreement program binding budget exceeded".to_owned())?;
-        let id = Idx::new(index);
+        let id = ValueId::from_raw(index);
         self.lets.push(Let { id, ty, op });
         Ok(id)
     }

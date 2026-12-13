@@ -447,16 +447,3 @@ pub(crate) fn admit_program_standalone(
     check_totality_and_ops(program, &core)?;
     Ok(core)
 }
-
-/// Admit a [`CoreProgram`] against an explicit alias map and fuel budget.
-pub(crate) fn admit_program_with_aliases(
-    program: &CoreProgram,
-    aliases: BTreeMap<String, ReadSource>,
-    budget: u64,
-) -> Result<AdmittedCore, CoreAdmissionError> {
-    let core_env = CoreEnv { aliases, budget };
-    let core = admit_core(program.clone(), &core_env)
-        .map_err(|error| CoreAdmissionError::invalid(error.to_string()))?;
-    check_totality_and_ops(program, &core)?;
-    Ok(core)
-}

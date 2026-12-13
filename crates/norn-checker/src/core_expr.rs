@@ -5,36 +5,27 @@ mod admit;
 mod eval;
 mod inspect;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use norn_ir::v2::core::{CoreProgram, Op, ReadPath};
-use norn_ir::v2::idx::ValueId;
+use norn_ir::v2::idx::{Idx, ValueId};
 use norn_ir::v2::ty::CoreType;
 
 pub(crate) use admit::{
-    abs_matches_zen, abs_may_be_null, abs_to_zen_type, admit_program_against_env,
-    admit_program_against_env_any, admit_program_standalone, admit_program_with_aliases,
-    admit_unary_cell_program, core_env_for_program, core_env_for_zen, core_type_matches_zen,
-    refined_derivation_type,
+    abs_may_be_null, abs_to_zen_type, admit_program_against_env, admit_program_against_env_any,
+    admit_program_standalone, admit_unary_cell_program, refined_derivation_type,
 };
 pub(crate) use eval::{
-    core_bool_const, core_read_opt_text, core_read_text, core_text_const, core_value_to_expr,
-    core_value_to_json, core_value_to_runtime, decode_core_program, eval_core_with_expr_context,
-    eval_core_with_json_context, eval_core_with_runtime_row, eval_unary_cell_with_json,
-    expr_value_to_core, json_value_to_core,
+    core_bool_const, core_read_text, decode_core_program, eval_core_with_expr_context,
+    eval_core_with_runtime_row, eval_unary_cell_with_json, expr_value_to_core,
 };
 pub(crate) use inspect::{
-    program_command_records, program_const_bool, program_const_literal, program_const_text,
-    program_direct_fields, program_is_direct_field_read, program_object_literals,
-    program_read_paths, program_reads, program_referenced_slice_names, program_row_expr,
+    program_const_bool, program_read_paths, program_reads, program_referenced_slice_names,
     program_uses_alias, program_uses_interval_op,
 };
 
 /// Default static fuel budget when a site does not pass a profile limit.
 pub(crate) const DEFAULT_CORE_BUDGET: u64 = 10_000;
-
-/// Maximum UTF-8 byte length used when synthesizing typed literal Core programs.
-pub(crate) const DEFAULT_TEXT_MAX_BYTES: u32 = 4096;
 
 /// Why a [`CoreProgram`] was refused at admission.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,21 +61,6 @@ impl std::fmt::Display for CoreAdmissionError {
 pub(crate) struct ProgramReads {
     pub(crate) fields: BTreeSet<String>,
     pub(crate) whole_root: bool,
-}
-
-/// Static value shape of one field inside a typed Core record constructor.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum CoreFieldValue {
-    String(String),
-    Bool(bool),
-    Null,
-    Dynamic,
-}
-
-/// One typed Core record constructor extracted from a [`CoreProgram`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CoreObjectLiteral {
-    pub(crate) fields: BTreeMap<String, CoreFieldValue>,
 }
 
 /// Engine tag for typed Core decision graph/table admission and evaluation.

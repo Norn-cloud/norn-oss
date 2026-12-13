@@ -860,7 +860,7 @@ fn compile_map(
         property_metadata.insert(
             lifecycle.property.as_str().to_owned(),
             property_provenance(
-                lifecycle.expression.source(),
+                Some(lifecycle.expression.program()),
                 source,
                 &map.source.dataset,
                 &identity_reads,
@@ -874,7 +874,7 @@ fn compile_map(
         let mut metadata = PropertyProvenance::default();
         for expression in std::iter::once(&link.expression).chain(&link.chunks) {
             let chunk = property_provenance(
-                expression.source(),
+                Some(expression.program()),
                 source,
                 &map.source.dataset,
                 &identity_reads,
@@ -2975,7 +2975,7 @@ pub(super) fn text(
             codes::INVALID_KEY_VALUE,
             format!(
                 "{:?} yielded {other:?}, not a non-empty string",
-                expression.source()
+                expression.program()
             ),
         )),
     }

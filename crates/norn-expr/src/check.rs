@@ -39,9 +39,10 @@ pub fn core_type_matches(
         | (CoreType::Date, Type::Date)
         | (CoreType::Duration, Type::Duration)
         | (CoreType::Instant, Type::Timestamp { .. })
-        | (CoreType::Text { .. } | CoreType::Currency, Type::Text { .. }) => true,
-        (CoreType::Int(_), Type::Integer) => true,
-        (CoreType::Int(_) | CoreType::Decimal(_), Type::Number) => true,
+        | (CoreType::Text { .. } | CoreType::Currency, Type::Text { .. })
+        | (CoreType::Int(_), Type::Integer)
+        | (CoreType::Int(_) | CoreType::Decimal(_), Type::Number)
+        | (CoreType::Decimal(_) | CoreType::Quantity(_), Type::DecimalBinding { .. }) => true,
         (
             CoreType::Decimal(dec),
             Type::Decimal {
@@ -56,7 +57,6 @@ pub fn core_type_matches(
                 ..
             },
         ) => u64::from(qty.amount.scale) == *scale && qty.unit == *unit,
-        (CoreType::Decimal(_) | CoreType::Quantity(_), Type::DecimalBinding { .. }) => true,
         (CoreType::Enum { values }, Type::Enum { values: declared }) => {
             declared.iter().all(|item| values.contains(item))
         }
@@ -167,7 +167,12 @@ pub fn evaluate_core_metered_in(
             units_used: 0,
         };
     }
-    finish_metered_eval(core, limit, eval_with_budget_in(core, inputs, limit, tzdb))
+    let resolver = crate::tzdb::BundleResolver(tzdb);
+    finish_metered_eval(
+        core,
+        limit,
+        eval_with_budget_in(core, inputs, limit, &resolver),
+    )
 }
 
 fn finish_metered_eval(
@@ -227,15 +232,14 @@ fn resolve_path_field<'a>(path: &ReadPath, env: &'a ZenTypeEnv) -> Result<&'a Ty
         return Err(format!("unknown root variable `{}`", path.alias));
     };
     for hop in &path.hops {
-        let record_name = match strip_optional(current) {
-            Type::Record(name) => name.as_str(),
-            other => {
-                return Err(format!(
-                    "cannot traverse hop `{}` through non-record type `{other}`",
-                    hop.as_str(),
-                ));
-            }
+        let other = strip_optional(current);
+        let Type::Record(name) = other else {
+            return Err(format!(
+                "cannot traverse hop `{}` through non-record type `{other}`",
+                hop.as_str(),
+            ));
         };
+        let record_name = name.as_str();
         let Some(record) = env.record(record_name) else {
             return Err(format!("unknown record `{record_name}`"));
         };
@@ -247,15 +251,14 @@ fn resolve_path_field<'a>(path: &ReadPath, env: &'a ZenTypeEnv) -> Result<&'a Ty
         };
         current = &field.ty;
     }
-    let record_name = match strip_optional(current) {
-        Type::Record(name) => name.as_str(),
-        other => {
-            return Err(format!(
-                "cannot read property `{}` from non-record type `{other}`",
-                path.property.as_str(),
-            ));
-        }
+    let other = strip_optional(current);
+    let Type::Record(name) = other else {
+        return Err(format!(
+            "cannot read property `{}` from non-record type `{other}`",
+            path.property.as_str(),
+        ));
     };
+    let record_name = name.as_str();
     let Some(record) = env.record(record_name) else {
         return Err(format!("unknown record `{record_name}`"));
     };

@@ -429,11 +429,10 @@ fn holds(
     };
     let value = eval_core_program(&statement.condition.core, &eval_ctx, meter, tzdb)
         .map_err(|err| error(err.to_string()))?;
-    match value {
-        Value::Bool(flag) => Ok(flag),
-        other => Err(error(format!(
+    let Value::Bool(flag) = value else {
+        return Err(error(format!(
             "expected a boolean, got {}",
-            match other {
+            match value {
                 Value::Null => "null",
                 Value::Bool(_) => "bool",
                 Value::Number(_) => "number",
@@ -441,6 +440,7 @@ fn holds(
                 Value::Array(_) => "array",
                 Value::Object(_) => "object",
             }
-        ))),
-    }
+        )));
+    };
+    Ok(flag)
 }

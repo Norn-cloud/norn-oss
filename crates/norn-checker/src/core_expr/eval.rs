@@ -9,8 +9,6 @@ use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{PropertyId, RuntimeValue};
 
-use super::DEFAULT_TEXT_MAX_BYTES;
-
 /// Evaluate a unary input cell [`AdmittedCore`] with `$` bound to `subject`.
 pub(crate) fn eval_unary_cell_with_json(
     core: &AdmittedCore,
@@ -333,46 +331,6 @@ pub(crate) fn eval_core_with_expr_context(
     }
 }
 
-/// Evaluate `core` against a nested [`serde_json::Value`] context (keyed by alias).
-/// Returns `(result_json, fuel_spent)`.
-pub(crate) fn eval_core_with_json_context(
-    core: &AdmittedCore,
-    context: &serde_json::Value,
-) -> Result<(serde_json::Value, u64), String> {
-    let mut reads = BTreeMap::new();
-    for (path, ty) in core.read_types() {
-        match lookup_json_path(context, path) {
-            Some(raw) => {
-                let decoded = json_value_to_core(ty, raw).ok_or_else(|| {
-                    format!(
-                        "value for read path {:?}.{} does not match {ty:?}",
-                        path.alias,
-                        path.property.as_str()
-                    )
-                })?;
-                if let Some(present) = decoded.into_snapshot_read() {
-                    reads.insert(path.clone(), present);
-                }
-            }
-            None if matches!(ty, CoreType::Option { .. }) => {}
-            None => {
-                return Err(format!(
-                    "missing required read {:?}.{}",
-                    path.alias,
-                    path.property.as_str()
-                ));
-            }
-        }
-    }
-    let inputs = ValidatedInputs::new(core, Vec::new(), reads).map_err(|e| e.to_string())?;
-    let report = eval(core, &inputs).map_err(|e| e.to_string())?;
-    match report.exit {
-        EvalExit::Value(value) => Ok((core_value_to_json(&value)?, report.fuel_used)),
-        EvalExit::Trap(site) => Err(format!("core evaluation trapped at {site:?}")),
-        EvalExit::OutOfFuel => Err("core evaluation budget exhausted".to_owned()),
-    }
-}
-
 /// Evaluate a single-alias snapshot [`AdmittedCore`] over `row` (e.g. `self` or `input`).
 pub(crate) fn eval_core_with_runtime_row(
     core: &AdmittedCore,
@@ -437,29 +395,6 @@ pub(crate) fn core_bool_const(value: bool) -> CoreProgram {
     }
 }
 
-/// Build a constant Text [`CoreProgram`].
-#[must_use]
-pub(crate) fn core_text_const(value: impl Into<String>) -> CoreProgram {
-    let text = value.into();
-    let max_bytes = u32::try_from(text.len())
-        .unwrap_or(DEFAULT_TEXT_MAX_BYTES)
-        .max(1);
-    CoreProgram {
-        params: IdxVec::new(),
-        tables: IdxVec::new(),
-        body: Block {
-            lets: vec![Let {
-                id: ValueId::from_raw(0),
-                ty: CoreType::Text { max_bytes },
-                op: Op::Const {
-                    value: Literal::Text(text),
-                },
-            }],
-            result: ValueId::from_raw(0),
-        },
-    }
-}
-
 /// Build a direct text read [`CoreProgram`] for `alias.property`.
 #[must_use]
 pub(crate) fn core_read_text(alias: &str, property: &str, max_bytes: u32) -> CoreProgram {
@@ -470,31 +405,6 @@ pub(crate) fn core_read_text(alias: &str, property: &str, max_bytes: u32) -> Cor
             lets: vec![Let {
                 id: ValueId::from_raw(0),
                 ty: CoreType::Text { max_bytes },
-                op: Op::Read {
-                    path: ReadPath {
-                        alias: alias.to_owned(),
-                        hops: Vec::new(),
-                        property: PropertyId(property.to_owned()),
-                    },
-                },
-            }],
-            result: ValueId::from_raw(0),
-        },
-    }
-}
-
-/// Build an optional direct text read [`CoreProgram`] for `alias.property`.
-#[must_use]
-pub(crate) fn core_read_opt_text(alias: &str, property: &str, max_bytes: u32) -> CoreProgram {
-    CoreProgram {
-        params: IdxVec::new(),
-        tables: IdxVec::new(),
-        body: Block {
-            lets: vec![Let {
-                id: ValueId::from_raw(0),
-                ty: CoreType::Option {
-                    inner: Box::new(CoreType::Text { max_bytes }),
-                },
                 op: Op::Read {
                     path: ReadPath {
                         alias: alias.to_owned(),

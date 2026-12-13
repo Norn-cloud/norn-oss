@@ -283,12 +283,6 @@ pub struct TzdbBundle {
     inner: Arc<TzdbBundleInner>,
 }
 
-impl TzdbBundle {
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.inner, &other.inner)
-    }
-}
-
 struct ParsedSections<'a> {
     release: &'a str,
     zone_count: usize,
@@ -825,13 +819,15 @@ impl TzdbBundle {
     }
 }
 
-impl norn_core::TimeZoneResolver for TzdbBundle {
+pub(crate) struct BundleResolver<'a>(pub(crate) &'a TzdbBundle);
+
+impl norn_core::TimeZoneResolver for BundleResolver<'_> {
     fn timezone(&self, name: &str) -> Option<&TimeZone> {
-        self.parsed_timezone(name)
+        self.0.parsed_timezone(name)
     }
 
     fn sha256(&self) -> &str {
-        self.sha256()
+        self.0.sha256()
     }
 }
 

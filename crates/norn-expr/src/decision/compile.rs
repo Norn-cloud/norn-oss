@@ -62,7 +62,17 @@ fn sub_decision_keys(graph: &JdmGraph) -> impl Iterator<Item = &str> {
 /// Derives the closed read-alias scope for one graph from its declared
 /// `inputSchema` members, node outputs, sub-decision output schemas (when a
 /// sub-decision omits `outputPath`), and principal input declarations.
-pub(crate) fn graph_scope(
+pub(crate) fn insert_root(allowed: &mut BTreeSet<String>, path: &str) {
+    let trimmed = path.trim();
+    let trimmed = trimmed.strip_suffix("[]").unwrap_or(trimmed).trim();
+    if let Some(first) = trimmed.split('.').next()
+        && !first.is_empty()
+    {
+        allowed.insert(first.to_owned());
+    }
+}
+
+fn graph_scope(
     rule: &RuleRoot,
     graph: &JdmGraph,
     sub_decisions: &BTreeMap<String, RuleRoot>,
@@ -81,15 +91,6 @@ pub(crate) fn graph_scope(
     {
         for key in properties.keys() {
             allowed.insert(key.clone());
-        }
-    }
-    fn insert_root(allowed: &mut BTreeSet<String>, path: &str) {
-        let trimmed = path.trim();
-        let trimmed = trimmed.strip_suffix("[]").unwrap_or(trimmed).trim();
-        if let Some(first) = trimmed.split('.').next()
-            && !first.is_empty()
-        {
-            allowed.insert(first.to_owned());
         }
     }
     for node in &graph.nodes {
@@ -548,9 +549,42 @@ fn table_content(
         }
         outputs.push(TableOutput::new(&output.id, &output.field));
     }
+    let rules = table_rows(
+        rule_id,
+        node_id,
+        base,
+        &content.rules,
+        &unary_columns,
+        &node_scope,
+        tzdb_sha256,
+        assignment_fuel,
+    )?;
+    Ok(Table {
+        rules,
+        inputs,
+        outputs,
+        collect: content.hit_policy == JdmHitPolicy::Collect,
+        transform,
+    })
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Row compilation threads rule metadata, column kinds, scope, tzdb pin, and fuel sink"
+)]
+fn table_rows(
+    rule_id: &str,
+    node_id: &str,
+    base: &str,
+    rows: &[norn_ir::JdmTableRow],
+    unary_columns: &BTreeMap<&str, bool>,
+    node_scope: &ProgramScope,
+    tzdb_sha256: &str,
+    assignment_fuel: &mut Vec<AssignmentFuel>,
+) -> Result<Vec<TableRow>, AdmissionError> {
     let mut seen_row_ids = BTreeSet::new();
-    let mut rules = Vec::with_capacity(content.rules.len());
-    for (row_index, row) in content.rules.iter().enumerate() {
+    let mut rules = Vec::with_capacity(rows.len());
+    for (row_index, row) in rows.iter().enumerate() {
         let row_id = row.id.trim();
         if row_id.is_empty() || !seen_row_ids.insert(row_id) {
             return Err(invalid_schema(
@@ -569,14 +603,8 @@ fn table_content(
                     "undeclared table column",
                 ));
             };
-            let admitted = admit_core_program(
-                rule_id,
-                &cell_path,
-                cell,
-                &node_scope,
-                tzdb_sha256,
-                is_unary,
-            )?;
+            let admitted =
+                admit_core_program(rule_id, &cell_path, cell, node_scope, tzdb_sha256, is_unary)?;
             let digest = Arc::from(format!("core:sha256:{}", admitted.digest_hex));
             assignment_fuel.push(AssignmentFuel {
                 node: node_id.to_owned(),
@@ -597,13 +625,7 @@ fn table_content(
             cells,
         });
     }
-    Ok(Table {
-        rules,
-        inputs,
-        outputs,
-        collect: content.hit_policy == JdmHitPolicy::Collect,
-        transform,
-    })
+    Ok(rules)
 }
 
 #[allow(
@@ -724,90 +746,16 @@ pub(crate) fn fold_policies(
             if let JdmNode::DecisionNode { content, .. } = node
                 && let Some(fold) = &content.ordered_fold
             {
-                let helper = sub_decisions
-                    .get(&content.key)
-                    .ok_or_else(|| invalid_schema(&owner.rule_id, "key", "missing helper"))?;
-                let helper_graph = decision_graph(helper, RuleContractV2::SubDecision)?;
-                let (step_input, state_schema) =
-                    contracts.schemas.get(&content.key).ok_or_else(|| {
-                        invalid_schema(&owner.rule_id, "orderedFold", "missing step contract")
-                    })?;
-                let item_schema = step_input
-                    .properties()
-                    .and_then(|fields| fields.get("item"))
-                    .ok_or_else(|| {
-                        invalid_schema(&owner.rule_id, "orderedFold", "missing item contract")
-                    })?;
-                let selector_text = content
-                    .input_field
-                    .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                    .ok_or_else(|| {
-                        invalid_schema(
-                            &owner.rule_id,
-                            "inputField",
-                            "fold requires a collection selector",
-                        )
-                    })?;
-                let selector = FieldPath::parse(
-                    &owner.rule_id,
-                    &format!("graph.nodes[{node_index}].content.inputField"),
-                    selector_text,
-                )?;
-                let initial = admit_core_program(
-                    &owner.rule_id,
-                    &format!("graph.nodes[{node_index}].content.orderedFold.initial"),
-                    &fold.initial,
+                let plan = compile_fold_node(
+                    owner,
+                    node_index,
+                    content,
+                    fold,
                     &owner_scope,
-                    tzdb_sha256,
-                    false,
-                )?;
-                let helper_compiled = if let Some(cached) = loader.get(&content.key) {
-                    Arc::clone(cached)
-                } else {
-                    Arc::new(graph_content(
-                        helper,
-                        helper_graph,
-                        sub_decisions,
-                        false,
-                        tzdb_sha256,
-                        &mut Vec::new(),
-                    )?)
-                };
-                let plan = super::fold::FoldPlan {
-                    item_schema: item_schema.clone(),
-                    state_schema: state_schema.clone(),
-                    declaration: fold.clone(),
-                    initial: initial.core,
-                    key: content.key.clone(),
-                    selector,
-                    helper: Decision::new(
-                        helper_compiled,
-                        Arc::clone(loader),
-                        Arc::clone(&contracts),
-                    ),
-                };
-                super::step::validate_fold(&plan.declaration).map_err(|error| {
-                    invalid_schema(&owner.rule_id, "orderedFold", error.to_string())
-                })?;
-                let fold_scale = u8::try_from(fold.arithmetic.scale).map_err(|_error| {
-                    invalid_schema(&owner.rule_id, "orderedFold", "scale must be 0..=18")
-                })?;
-                super::fold::check_scaled_program(
-                    &owner.rule_id,
-                    &format!("graph.nodes[{node_index}].content.orderedFold.initial"),
-                    &fold.initial,
-                    fold_scale,
-                    fold.arithmetic.rounding,
-                )?;
-                let mut scaled_visited = BTreeSet::new();
-                super::fold::enforce_fold_scaled_profile(
-                    &content.key,
-                    helper,
                     sub_decisions,
-                    fold_scale,
-                    fold.arithmetic.rounding,
-                    &mut scaled_visited,
+                    loader,
+                    &contracts,
+                    tzdb_sha256,
                 )?;
                 if folds
                     .insert(super::fold::fold_key(&owner.rule_id, node.id()), plan)
@@ -826,4 +774,99 @@ pub(crate) fn fold_policies(
         schemas: contracts.schemas.clone(),
         folds,
     }))
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Fold node compilation validates schema contracts, helper graph, and scaled profile together"
+)]
+fn compile_fold_node(
+    owner: &RuleRoot,
+    node_index: usize,
+    content: &norn_ir::JdmDecisionContent,
+    fold: &norn_ir::jdm::OrderedFold,
+    owner_scope: &ProgramScope,
+    sub_decisions: &BTreeMap<String, RuleRoot>,
+    loader: &Arc<Loader>,
+    contracts: &Arc<super::step::StepContracts>,
+    tzdb_sha256: &str,
+) -> Result<super::fold::FoldPlan, AdmissionError> {
+    let helper = sub_decisions
+        .get(&content.key)
+        .ok_or_else(|| invalid_schema(&owner.rule_id, "key", "missing helper"))?;
+    let helper_graph = decision_graph(helper, RuleContractV2::SubDecision)?;
+    let (step_input, state_schema) = contracts
+        .schemas
+        .get(&content.key)
+        .ok_or_else(|| invalid_schema(&owner.rule_id, "orderedFold", "missing step contract"))?;
+    let item_schema = step_input
+        .properties()
+        .and_then(|fields| fields.get("item"))
+        .ok_or_else(|| invalid_schema(&owner.rule_id, "orderedFold", "missing item contract"))?;
+    let selector_text = content
+        .input_field
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| {
+            invalid_schema(
+                &owner.rule_id,
+                "inputField",
+                "fold requires a collection selector",
+            )
+        })?;
+    let selector = FieldPath::parse(
+        &owner.rule_id,
+        &format!("graph.nodes[{node_index}].content.inputField"),
+        selector_text,
+    )?;
+    let initial = admit_core_program(
+        &owner.rule_id,
+        &format!("graph.nodes[{node_index}].content.orderedFold.initial"),
+        &fold.initial,
+        owner_scope,
+        tzdb_sha256,
+        false,
+    )?;
+    let helper_compiled = if let Some(cached) = loader.get(&content.key) {
+        Arc::clone(cached)
+    } else {
+        Arc::new(graph_content(
+            helper,
+            helper_graph,
+            sub_decisions,
+            false,
+            tzdb_sha256,
+            &mut Vec::new(),
+        )?)
+    };
+    let plan = super::fold::FoldPlan {
+        item_schema: item_schema.clone(),
+        state_schema: state_schema.clone(),
+        declaration: fold.clone(),
+        initial: initial.core,
+        key: content.key.clone(),
+        selector,
+        helper: Decision::new(helper_compiled, Arc::clone(loader), Arc::clone(contracts)),
+    };
+    super::step::validate_fold(&plan.declaration)
+        .map_err(|error| invalid_schema(&owner.rule_id, "orderedFold", error.to_string()))?;
+    let fold_scale = u8::try_from(fold.arithmetic.scale)
+        .map_err(|_error| invalid_schema(&owner.rule_id, "orderedFold", "scale must be 0..=18"))?;
+    super::fold::check_scaled_program(
+        &owner.rule_id,
+        &format!("graph.nodes[{node_index}].content.orderedFold.initial"),
+        &fold.initial,
+        fold_scale,
+        fold.arithmetic.rounding,
+    )?;
+    let mut scaled_visited = BTreeSet::new();
+    super::fold::enforce_fold_scaled_profile(
+        &content.key,
+        helper,
+        sub_decisions,
+        fold_scale,
+        fold.arithmetic.rounding,
+        &mut scaled_visited,
+    )?;
+    Ok(plan)
 }

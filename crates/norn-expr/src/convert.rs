@@ -118,41 +118,9 @@ pub fn to_core_value(value: &Value, ty: &CoreType) -> Result<CoreValue, ExprErro
             Ok(CoreValue::List(converted))
         }
         (CoreType::Record { members }, Value::Object(entries)) => {
-            let mut normalized = BTreeMap::new();
-            for (key, item) in entries {
-                let key = nfc_cow(key).into_owned();
-                if normalized.insert(key.clone(), item).is_some() {
-                    return Err(ExprError::KeyCollision { key });
-                }
-            }
-            if normalized.len() != members.len() {
-                return Err(ExprError::Evaluation {
-                    message: format!(
-                        "record field count mismatch: expected {}, got {}",
-                        members.len(),
-                        normalized.len()
-                    ),
-                });
-            }
-            let mut out = BTreeMap::new();
-            for (name, field_ty) in members {
-                let raw = normalized.get(name).ok_or_else(|| ExprError::Evaluation {
-                    message: format!("missing declared record field `{name}`"),
-                })?;
-                out.insert(name.clone(), to_core_value(raw, field_ty)?);
-            }
-            Ok(CoreValue::Record(out))
+            record_to_core_value(members, entries)
         }
-        (CoreType::JsonExt, other) => {
-            let bytes =
-                serialize(&value_to_canonical(other)).map_err(|error| ExprError::Evaluation {
-                    message: format!("failed to canonicalize JsonExt value: {error}"),
-                })?;
-            let text = String::from_utf8(bytes).map_err(|error| ExprError::Evaluation {
-                message: format!("canonical JSON was not UTF-8: {error}"),
-            })?;
-            Ok(CoreValue::Json(text))
-        }
+        (CoreType::JsonExt, other) => json_ext_to_core_value(other),
         (
             CoreType::Bool
             | CoreType::Int(_)
@@ -169,6 +137,46 @@ pub fn to_core_value(value: &Value, ty: &CoreType) -> Result<CoreValue, ExprErro
             _,
         ) => Err(mismatch("matching Core value")),
     }
+}
+
+fn record_to_core_value(
+    members: &BTreeMap<String, CoreType>,
+    entries: &BTreeMap<String, Value>,
+) -> Result<CoreValue, ExprError> {
+    let mut normalized = BTreeMap::new();
+    for (key, item) in entries {
+        let key = nfc_cow(key).into_owned();
+        if normalized.insert(key.clone(), item).is_some() {
+            return Err(ExprError::KeyCollision { key });
+        }
+    }
+    if normalized.len() != members.len() {
+        return Err(ExprError::Evaluation {
+            message: format!(
+                "record field count mismatch: expected {}, got {}",
+                members.len(),
+                normalized.len()
+            ),
+        });
+    }
+    let mut out = BTreeMap::new();
+    for (name, field_ty) in members {
+        let raw = normalized.get(name).ok_or_else(|| ExprError::Evaluation {
+            message: format!("missing declared record field `{name}`"),
+        })?;
+        out.insert(name.clone(), to_core_value(raw, field_ty)?);
+    }
+    Ok(CoreValue::Record(out))
+}
+
+fn json_ext_to_core_value(other: &Value) -> Result<CoreValue, ExprError> {
+    let bytes = serialize(&value_to_canonical(other)).map_err(|error| ExprError::Evaluation {
+        message: format!("failed to canonicalize JsonExt value: {error}"),
+    })?;
+    let text = String::from_utf8(bytes).map_err(|error| ExprError::Evaluation {
+        message: format!("canonical JSON was not UTF-8: {error}"),
+    })?;
+    Ok(CoreValue::Json(text))
 }
 
 /// Converts a [`norn_core::Value`] back into a Norn [`Value`].

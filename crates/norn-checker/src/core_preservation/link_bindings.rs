@@ -391,7 +391,7 @@ fn extract_guaranteed_add_links(
         _ => false,
     };
     for item in items {
-        let Some(Op::Record { fields }) = bindings.get(item) else {
+        let Some(Op::Record { fields }) = bindings.get(&item) else {
             continue;
         };
         let op_ok = fields.get("op").and_then(|&id| text_of(id)) == Some("add");

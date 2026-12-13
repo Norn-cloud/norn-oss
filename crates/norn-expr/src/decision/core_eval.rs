@@ -508,7 +508,8 @@ pub(crate) fn eval_core_program(
     let remaining = meter.remaining();
     let params = bind_params(admitted, ctx)?;
     let reads = bind_reads(admitted, ctx)?;
-    let validated = ValidatedInputs::new(admitted, params, reads).map_err(map_contract_error)?;
+    let validated = ValidatedInputs::new(admitted, params, reads)
+        .map_err(|error| map_contract_error(&error))?;
     let attempt = crate::evaluate_core_metered_in(
         admitted,
         &validated,
@@ -544,7 +545,7 @@ pub(crate) fn eval_core_program(
     }
 }
 
-fn map_contract_error(error: ContractError) -> CoreEvalError {
+fn map_contract_error(error: &ContractError) -> CoreEvalError {
     CoreEvalError::Contract(format!("core input contract violation: {error}"))
 }
 
@@ -698,30 +699,10 @@ fn to_core_value_at(ty: &CoreType, value: &Value, depth: usize) -> Result<CoreVa
             .map(CoreValue::Int)
             .map_err(|_error| format!("expected integer, got `{}`", number.as_str())),
         (CoreType::Decimal(decimal), Value::Number(number)) => {
-            let parsed = Dec::parse(number.as_str())
-                .ok_or_else(|| format!("decimal `{}` out of range", number.as_str()))?;
-            persisted::rescale(parsed, decimal.scale)
-                .map(CoreValue::Dec)
-                .ok_or_else(|| {
-                    format!(
-                        "decimal `{}` cannot rescale exactly to scale {}",
-                        number.as_str(),
-                        decimal.scale
-                    )
-                })
+            rescale_number("decimal", number.as_str(), decimal.scale)
         }
         (CoreType::Quantity(quantity), Value::Number(number)) => {
-            let parsed = Dec::parse(number.as_str())
-                .ok_or_else(|| format!("quantity `{}` out of range", number.as_str()))?;
-            persisted::rescale(parsed, quantity.amount.scale)
-                .map(CoreValue::Dec)
-                .ok_or_else(|| {
-                    format!(
-                        "quantity `{}` cannot rescale exactly to scale {}",
-                        number.as_str(),
-                        quantity.amount.scale
-                    )
-                })
+            rescale_number("quantity", number.as_str(), quantity.amount.scale)
         }
         (
             CoreType::Currency | CoreType::Text { .. } | CoreType::Enum { .. },
@@ -759,18 +740,7 @@ fn to_core_value_at(ty: &CoreType, value: &Value, depth: usize) -> Result<CoreVa
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(CoreValue::List(out))
         }
-        (CoreType::Record { members }, Value::Object(map)) => {
-            let mut out = BTreeMap::new();
-            for (name, field_ty) in members {
-                let converted = match map.get(name) {
-                    Some(raw) => to_core_value_at(field_ty, raw, next)?,
-                    None if matches!(field_ty, CoreType::Option { .. }) => CoreValue::None,
-                    None => return Err(format!("missing record member `{name}`")),
-                };
-                out.insert(name.clone(), converted);
-            }
-            Ok(CoreValue::Record(out))
-        }
+        (CoreType::Record { members }, Value::Object(map)) => record_to_core_at(members, map, next),
         (CoreType::JsonExt, other) => {
             let encoded = norn_ir::canonical::serialize(&value_to_canonical(other))
                 .map_err(|error| error.to_string())?;
@@ -796,6 +766,30 @@ fn to_core_value_at(ty: &CoreType, value: &Value, depth: usize) -> Result<CoreVa
             value_kind_name(other)
         )),
     }
+}
+
+fn rescale_number(kind: &str, text: &str, scale: u8) -> Result<CoreValue, String> {
+    let parsed = Dec::parse(text).ok_or_else(|| format!("{kind} `{text}` out of range"))?;
+    persisted::rescale(parsed, scale)
+        .map(CoreValue::Dec)
+        .ok_or_else(|| format!("{kind} `{text}` cannot rescale exactly to scale {scale}"))
+}
+
+fn record_to_core_at(
+    members: &BTreeMap<String, CoreType>,
+    map: &BTreeMap<String, Value>,
+    depth: usize,
+) -> Result<CoreValue, String> {
+    let mut out = BTreeMap::new();
+    for (name, field_ty) in members {
+        let converted = match map.get(name) {
+            Some(raw) => to_core_value_at(field_ty, raw, depth)?,
+            None if matches!(field_ty, CoreType::Option { .. }) => CoreValue::None,
+            None => return Err(format!("missing record member `{name}`")),
+        };
+        out.insert(name.clone(), converted);
+    }
+    Ok(CoreValue::Record(out))
 }
 
 const fn value_kind_name(value: &Value) -> &'static str {

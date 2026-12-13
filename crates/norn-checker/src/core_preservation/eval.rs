@@ -499,24 +499,20 @@ impl<'a> ActionExpressions<'a> {
     ) -> Result<PreconditionVerdict, EvalStop> {
         let mut unknown_reason: Option<String> = None;
         for (index, pre) in self.preconditions.iter().enumerate() {
-            let src = pre.source;
             let failure = match &pre.reads {
                 InputReads::External => Some("reads external state outside action input"),
-                InputReads::Unanalyzable => Some("input reads could not be analyzed"),
                 InputReads::Paths(paths) if !inputs_assigned(paths, input_map) => {
                     Some("references unassigned or nested input fields")
                 }
                 InputReads::Paths(_) => None,
             };
             if let Some(reason) = failure {
-                unknown_reason
-                    .get_or_insert_with(|| format!("precondition #{index} ({src:?}) {reason}"));
+                unknown_reason.get_or_insert_with(|| format!("precondition #{index} {reason}"));
                 continue;
             }
             let Some(expr) = pre.compiled() else {
-                unknown_reason.get_or_insert_with(|| {
-                    format!("precondition #{index} ({src:?}) failed to compile")
-                });
+                unknown_reason
+                    .get_or_insert_with(|| format!("precondition #{index} failed to compile"));
                 continue;
             };
             let context = Value::object([("input", Value::Object(input_map.clone()))]);

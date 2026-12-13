@@ -229,8 +229,8 @@ pub(super) fn closed_fact_records(program: &CoreProgram) -> Option<Vec<Record>> 
                 .iter()
                 .all(|item| extract_item(*item, bindings, program, depth.saturating_add(1), out)),
             Some(Op::ListConcat { lhs, rhs }) => {
-                extract_list_id(*lhs, bindings, program, depth.saturating_add(1), out)
-                    && extract_list_id(*rhs, bindings, program, depth.saturating_add(1), out)
+                extract_list(*lhs, bindings, program, depth.saturating_add(1), out)
+                    && extract_list(*rhs, bindings, program, depth.saturating_add(1), out)
             }
             Some(Op::If {
                 then, otherwise, ..

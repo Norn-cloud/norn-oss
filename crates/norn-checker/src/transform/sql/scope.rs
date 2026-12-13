@@ -10,27 +10,39 @@ use serde_json::Value;
 use super::{Ex, Refusal, Scope, refusal};
 
 pub(super) fn property_core_type(property: &crate::entity_instance::EffectiveProperty) -> CoreType {
+    use crate::entity_instance::EffectiveKind;
     use norn_ir::PropertyType;
-    let base = match &property.property_type {
-        PropertyType::Boolean {} => CoreType::Bool,
-        PropertyType::Integer {} => CoreType::Int(IntRange {
-            lo: i64::MIN,
-            hi: i64::MAX,
-        }),
-        PropertyType::Decimal { scale, .. } => CoreType::Decimal(Box::new(DecimalTy {
-            scale: u8::try_from(*scale).unwrap_or(2),
-            lo: norn_ir::DecimalLiteral("-999999999999999999".to_owned()),
-            hi: norn_ir::DecimalLiteral("999999999999999999".to_owned()),
-            rounding: None,
-        })),
-        PropertyType::Text { .. } => CoreType::Text { max_bytes: 4096 },
-        PropertyType::Enum { values } => CoreType::Enum {
-            values: values.iter().map(|v| v.value.clone()).collect(),
+    let base = match &property.kind {
+        EffectiveKind::Base(ty) => match ty {
+            PropertyType::Boolean {} => CoreType::Bool,
+            PropertyType::Integer { .. } => CoreType::Int(IntRange {
+                lo: i64::MIN,
+                hi: i64::MAX,
+            }),
+            PropertyType::Decimal { scale, .. } => CoreType::Decimal(Box::new(DecimalTy {
+                scale: u8::try_from(scale.0).unwrap_or(2),
+                lo: norn_ir::DecimalLiteral("-999999999999999999".to_owned()),
+                hi: norn_ir::DecimalLiteral("999999999999999999".to_owned()),
+                rounding: None,
+            })),
+            PropertyType::DecimalBinding { .. } => CoreType::Decimal(Box::new(DecimalTy {
+                scale: 2,
+                lo: norn_ir::DecimalLiteral("-999999999999999999".to_owned()),
+                hi: norn_ir::DecimalLiteral("999999999999999999".to_owned()),
+                rounding: None,
+            })),
+            PropertyType::Text { .. } => CoreType::Text { max_bytes: 4096 },
+            PropertyType::Enum { values } => CoreType::Enum {
+                values: values.iter().map(|v| v.value.clone()).collect(),
+            },
+            PropertyType::Date {} => CoreType::Date,
+            PropertyType::Timestamp { .. } => CoreType::Instant,
+            PropertyType::Duration {} => CoreType::Duration,
+            PropertyType::Record { .. }
+            | PropertyType::JsonExt { .. }
+            | PropertyType::Ref { .. } => CoreType::JsonExt,
         },
-        PropertyType::Date {} => CoreType::Date,
-        PropertyType::Timestamp { .. } => CoreType::Instant,
-        PropertyType::Duration {} => CoreType::Duration,
-        PropertyType::JsonExt {} | PropertyType::Ref { .. } => CoreType::JsonExt,
+        EffectiveKind::Registry(_) | EffectiveKind::Unresolved => CoreType::JsonExt,
     };
     if property.nullable {
         CoreType::Option {

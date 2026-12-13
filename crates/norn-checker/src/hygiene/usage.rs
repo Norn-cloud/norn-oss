@@ -243,9 +243,11 @@ impl Uses {
             if let Some(default) = get(property.declaration, "default") {
                 types.write(self, object.name, property.id, default.as_string());
             }
-            if let Some(expression) = string(property.declaration, "computed") {
+            if let Some(raw) = get(property.declaration, "computed") {
                 types.write(self, object.name, property.id, None);
-                self.expression(types, Some(object.name), &BTreeMap::new(), expression);
+                if let Some(program) = decode_core_program(raw) {
+                    self.expression(types, Some(object.name), &BTreeMap::new(), &program);
+                }
             }
         }
         self.read_nodes(types, Some(object.name), &BTreeMap::new(), object.root);

@@ -937,13 +937,6 @@ impl ZenTypeEnv {
         &self.0.records
     }
 
-    pub(crate) fn decimal_binding_owner(&self, record: &str, field: &str) -> Option<&str> {
-        self.0
-            .decimal_binding_owners
-            .get(&(record.to_owned(), field.to_owned()))
-            .map(String::as_str)
-    }
-
     /// The record named `name`.
     #[must_use]
     pub fn record(&self, name: &str) -> Option<&RecordType> {

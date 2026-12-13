@@ -1,12 +1,13 @@
 //! Typed Core program builders for reviewed identity and reference chunk profiles.
 
 use norn_ir::PropertyId;
-use norn_ir::mapping::{ReviewedKey, ReviewedReference};
-use norn_ir::v2::core::{BinOp, Block, CoreProgram, Let, Literal, Op, ReadPath, UnOp};
+use norn_ir::mapping_evidence::{ReviewedKey, ReviewedReference};
+use norn_ir::source_schema::SourceSchemaIr;
+use norn_ir::v2::core::{BinOp, Block, CoreProgram, Let, Literal, Op, ReadPath};
 use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
 use norn_ir::v2::ty::CoreType;
 
-use super::{opt_text_ty, text_ty, validate_text_literal};
+use super::{IDENTITY_TEXT_MAX_BYTES, opt_text_ty, text_ty, validate_text_literal};
 
 pub(super) fn identity_chunk_programs(
     keys: &[&ReviewedKey],

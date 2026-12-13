@@ -192,8 +192,8 @@ impl Checks<'_> {
 
     fn pair_domain_flags(
         &self,
-        p: &crate::structural::NormalizedPredicate,
-        q: &crate::structural::NormalizedPredicate,
+        p: &crate::structural::NormalizedExpr,
+        q: &crate::structural::NormalizedExpr,
     ) -> (bool, bool) {
         let names = p.var_map.keys().chain(q.var_map.keys());
         let boolean = names.clone().all(|v| self.boolean_fields.contains(v));

@@ -188,7 +188,6 @@ pub fn predicate(program: &CoreProgram) -> Option<Predicate> {
             | Op::Unwrap { .. }
             | Op::Record { .. }
             | Op::List { .. }
-            | Op::ListConcat { .. }
             | Op::Field { .. }
             | Op::Declassify { .. }
             | Op::Endorse { .. }

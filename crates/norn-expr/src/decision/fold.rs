@@ -317,21 +317,7 @@ fn check_scaled_block(
                     }
                 }
             },
-            Op::Const { value } => match value {
-                Literal::Decimal(lit) => {
-                    check_scaled_fit(lit.as_str(), scale)
-                        .map_err(|err| invalid("decision.fold.excess_precision_literal", err))?;
-                }
-                Literal::Int(number) => {
-                    check_scaled_fit(&number.to_string(), scale)
-                        .map_err(|err| invalid("decision.fold.excess_precision_literal", err))?;
-                }
-                Literal::Bool(_)
-                | Literal::Text(_)
-                | Literal::Enum(_)
-                | Literal::Date(_)
-                | Literal::None => {}
-            },
+            Op::Const { value } => check_scaled_literal(rule_id, path, value, scale)?,
             Op::If {
                 then, otherwise, ..
             } => {
@@ -365,6 +351,34 @@ fn check_scaled_block(
             | Op::Endorse { .. }
             | Op::ReadSetting { .. } => {}
         }
+    }
+    Ok(())
+}
+
+fn check_scaled_literal(
+    rule_id: &str,
+    path: &str,
+    value: &Literal,
+    scale: u8,
+) -> Result<(), AdmissionError> {
+    let err = |message: String| AdmissionError::InvalidExpression {
+        rule_id: rule_id.to_owned(),
+        path: path.to_owned(),
+        code: "decision.fold.excess_precision_literal".to_owned(),
+        message,
+    };
+    match value {
+        Literal::Decimal(lit) => {
+            check_scaled_fit(lit.as_str(), scale).map_err(err)?;
+        }
+        Literal::Int(number) => {
+            check_scaled_fit(&number.to_string(), scale).map_err(err)?;
+        }
+        Literal::Bool(_)
+        | Literal::Text(_)
+        | Literal::Enum(_)
+        | Literal::Date(_)
+        | Literal::None => {}
     }
     Ok(())
 }
