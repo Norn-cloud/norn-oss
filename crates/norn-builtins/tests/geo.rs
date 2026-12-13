@@ -1,5 +1,7 @@
 use norn_builtins::geo::{self, GeoFunction, GeoRefusal, Wgs84Point};
 use norn_ir::RuntimeValue;
+#[cfg(not(target_arch = "wasm32"))]
+use norn_testkit::hegel::{Hegel, TestCase, generators as gs};
 
 /// A counterclockwise square with a clockwise square hole.
 const DONUT: &str = r#"{"type":"Polygon","coordinates":[[[0,0],[10,0],[10,10],[0,10],[0,0]],[[2,2],[2,8],[8,8],[8,2],[2,2]]]}"#;
@@ -45,45 +47,42 @@ fn distance_is_the_haversine_distance_in_whole_metres() -> Result<(), String> {
     })?;
     Ok(())
 }
-#[test]
-fn point_in_shape_includes_the_boundary() -> Result<(), String> {
-    let axis: Vec<_> = (-1..=21)
-        .map(f64::from)
-        .chain([
-            -0.000_001,
-            1.999_999,
-            2.000_001,
-            10.000_001,
-            0.1,
-            0.2,
-            0.200_000_000_000_000_1,
-            0.25,
-            0.3,
-        ])
-        .collect();
-    crate::check_property(&axis, |&x| {
-        for &y in &axis {
-            let square = |lo: f64, hi: f64| x.min(y) >= lo && x.max(y) <= hi;
-            let ring = square(0., 10.) && !(x.min(y) > 2. && x.max(y) < 8.);
-            assert_eq!(contains(DONUT, x, y), Ok(ring));
-            assert_eq!(contains(ISLAND, x, y), Ok(ring || square(4., 6.)));
-            assert_eq!(
-                contains(SEPARATE, x, y),
-                Ok(square(0., 10.) || square(12., 20.))
-            );
-            assert_eq!(contains(TRIANGLE, x, y), Ok(square(0.1, 0.3) && x <= y));
-        }
-    });
-    let line = geo::validate_shape(r#"{"type":"LineString","coordinates":[[0,0],[1,1]]}"#)
-        .map_err(|e| e.to_string())?;
-    for x in axis {
-        assert_eq!(
-            geo::point_in_shape(point(x, x)?, &line),
-            Err(GeoRefusal::ShapeNotAreal)
-        );
+#[cfg(not(target_arch = "wasm32"))]
+fn coordinate(tc: &TestCase) -> f64 {
+    let base = f64::from(tc.draw(gs::integers::<i32>().min_value(-100).max_value(2_100))) / 100.;
+    match tc.draw(gs::integers::<i8>().min_value(-1).max_value(1)) {
+        -1 => base.next_down(),
+        1 => base.next_up(),
+        _ => base,
     }
-    Ok(())
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn point_in_shape_includes_the_boundary() {
+    let line = geo::validate_shape(r#"{"type":"LineString","coordinates":[[0,0],[1,1]]}"#)
+        .map_err(|e| e.to_string());
+    Hegel::new(|tc| {
+        let x = coordinate(&tc);
+        let y = coordinate(&tc);
+        let square = |lo: f64, hi: f64| x.min(y) >= lo && x.max(y) <= hi;
+        let ring = square(0., 10.) && !(x.min(y) > 2. && x.max(y) < 8.);
+        assert_eq!(contains(DONUT, x, y), Ok(ring));
+        assert_eq!(contains(ISLAND, x, y), Ok(ring || square(4., 6.)));
+        assert_eq!(
+            contains(SEPARATE, x, y),
+            Ok(square(0., 10.) || square(12., 20.))
+        );
+        assert_eq!(contains(TRIANGLE, x, y), Ok(square(0.1, 0.3) && x <= y));
+        assert_eq!(
+            line.as_ref()
+                .map(|line| point(x, y).map(|at| geo::point_in_shape(at, line))),
+            Ok(Ok(Err(GeoRefusal::ShapeNotAreal)))
+        );
+    })
+    .run();
+}
+
 #[test]
 fn coordinates_decode_to_the_nearest_binary64() -> Result<(), String> {
     crate::check_oracle(-89..90, |lat| -> Result<(), String> {
