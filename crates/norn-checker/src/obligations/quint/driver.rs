@@ -774,10 +774,12 @@ mod tests {
                     .as_object()
                     .is_some_and(|value| !value.is_empty())
             );
+            let challenge = batch.challenge.body();
+            let expected = norn_canonical::canonical_json_exact_of(challenge).expect("challenge");
             let mut goals = Vec::new();
             for (index, model) in batch.goals.iter().enumerate() {
                 let index32 = u32::try_from(index).expect("index");
-                let kind = batch.challenge.body()["obligations"][index]["goal"]["kind"]
+                let kind = challenge["obligations"][index]["goal"]["kind"]
                     .as_str()
                     .expect("kind");
                 if let Err(reason) = model {
@@ -790,17 +792,28 @@ mod tests {
                     .expect("actual evidence");
                 let pinned: serde_json::Value =
                     serde_json::from_str(&record.pins.bounds_json).expect("bound profile");
-                assert_eq!(
-                    pinned["modelSha256"],
-                    format!(
-                        "{:x}",
-                        Sha256::digest(model.as_ref().expect("supported").as_bytes())
-                    )
-                );
-                assert_eq!(
-                    record.challenge_json.as_bytes(),
-                    norn_canonical::canonical_json_exact_of(batch.challenge.body())
-                        .expect("challenge")
+                let sha = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+                let program = model.as_ref().expect("supported");
+                assert_eq!(pinned["modelSha256"], sha(program.as_bytes()));
+                let matches = record.challenge_json.as_bytes() == expected.as_slice();
+                if !matches {
+                    let saved: serde_json::Value =
+                        serde_json::from_str(&record.challenge_json).expect("saved challenge");
+                    let old = saved["closure"].as_object().expect("saved closure");
+                    let new = challenge["closure"].as_object().expect("current closure");
+                    let changed: BTreeSet<_> = old
+                        .keys()
+                        .chain(new.keys())
+                        .filter(|key| old.get(*key) != new.get(*key))
+                        .collect();
+                    assert!(
+                        changed.is_empty(),
+                        "{label} goal {index}: stale artifacts {changed:?}, rerun the bounded backend and bind fresh evidence"
+                    );
+                }
+                assert!(
+                    matches,
+                    "{label} goal {index}: exact challenge bytes changed"
                 );
                 assert_eq!(record.pins.challenge_sha256, batch.challenge.sha256());
                 let fresh = batch
@@ -839,40 +852,21 @@ mod tests {
                     )
                     .expect("goal digest")
                 );
-                assert_eq!(
-                    record.result_sha256,
-                    format!("{:x}", Sha256::digest(record.result_json.as_bytes()))
-                );
+                assert_eq!(record.result_sha256, sha(record.result_json.as_bytes()));
                 assert_eq!(
                     record.pins.bounds_json.as_bytes(),
                     norn_canonical::canonical_json_exact_of(&pinned).expect("canonical bounds")
                 );
-                assert_eq!(
-                    record.pins.tool.implementation_sha256,
-                    format!(
-                        "{:x}",
-                        Sha256::digest(
-                            norn_canonical::canonical_json_exact_of(&pinned["toolchain"])
-                                .expect("canonical implementation")
-                        )
-                    )
-                );
-                assert_eq!(
-                    pinned["invariant"],
-                    if kind == "non_vacuity" {
-                        "unreachable"
-                    } else {
-                        "law"
-                    }
-                );
-                assert_eq!(
-                    pinned["step"],
-                    if kind == "initialization" {
-                        "idle"
-                    } else {
-                        "step"
-                    }
-                );
+                let implementation = norn_canonical::canonical_json_exact_of(&pinned["toolchain"])
+                    .expect("canonical implementation");
+                assert_eq!(record.pins.tool.implementation_sha256, sha(&implementation));
+                let (invariant, step) = match kind {
+                    "non_vacuity" => ("unreachable", "step"),
+                    "initialization" => ("law", "idle"),
+                    _ => ("law", "step"),
+                };
+                assert_eq!(pinned["invariant"], invariant);
+                assert_eq!(pinned["step"], step);
                 let mut common = pinned.clone();
                 for field in ["modelSha256", "invariant", "step"] {
                     common.as_object_mut().expect("bound object").remove(field);
@@ -921,10 +915,9 @@ mod tests {
             let mut bytes = norn_canonical::serialize_json_verbatim(document)
                 .expect("exact binder serialization");
             bytes.push(b'\n');
-            assert_eq!(
-                std::fs::read(path).expect("recorded bytes"),
-                bytes,
-                "regenerate with NORN_BLESS=1 only after a fully passing backend run"
+            assert!(
+                std::fs::read(path).expect("recorded bytes") == bytes,
+                "{label}: regenerate with the proof binder after a fully passing backend run"
             );
         }
     }
