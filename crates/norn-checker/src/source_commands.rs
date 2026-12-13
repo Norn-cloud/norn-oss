@@ -372,7 +372,9 @@ fn schema_type(schema: &JsonValue, depth: usize) -> Option<CoreType> {
             [a, b] if b.as_string() == Some("null") => (a.as_string()?, true),
             _ => return None,
         },
-        _ => return None,
+        JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Object(_) => {
+            return None;
+        }
     };
     let limits = norn_ir::ValueLimits::DEFAULT;
     let next = depth.saturating_add(1);

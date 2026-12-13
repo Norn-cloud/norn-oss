@@ -173,7 +173,21 @@ impl Checks<'_> {
                 P::And(a, b) => false_fact(a) || false_fact(b),
                 P::Or(a, b) => false_fact(a) && false_fact(b),
                 P::Not(inner) => matches!(inner.as_ref(), P::Bool(true)),
-                _ => false,
+                P::Bool(true)
+                | P::Read(_)
+                | P::Add(..)
+                | P::Sub(..)
+                | P::Eq(..)
+                | P::Ne(..)
+                | P::Lt(..)
+                | P::Le(..)
+                | P::Gt(..)
+                | P::Ge(..)
+                | P::Int(_)
+                | P::Decimal(_)
+                | P::Text(_)
+                | P::Enum(_)
+                | P::None => false,
             }
         }
         crate::lifecycle_guard::predicate(program).is_some_and(|p| false_fact(&p))

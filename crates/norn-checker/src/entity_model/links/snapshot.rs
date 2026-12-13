@@ -115,9 +115,10 @@ pub(in crate::entity_model) fn check_computed(
             {
                 return Err("result requires a text constraint Core cannot establish".to_owned());
             }
-            let inner = match &mut target {
-                CoreType::Option { inner } => inner.as_mut(),
-                other => other,
+            let inner = if let CoreType::Option { inner } = &mut target {
+                inner.as_mut()
+            } else {
+                &mut target
             };
             if let CoreType::Text { max_bytes } = inner {
                 for limit in constraints.iter().filter_map(|c| c.max_length) {

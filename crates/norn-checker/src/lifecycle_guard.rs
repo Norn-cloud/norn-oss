@@ -161,11 +161,23 @@ pub fn predicate(program: &CoreProgram) -> Option<Predicate> {
                     BinOp::Le => Predicate::Le(lhs, rhs),
                     BinOp::Gt => Predicate::Gt(lhs, rhs),
                     BinOp::Ge => Predicate::Ge(lhs, rhs),
-                    _ => return None,
+                    BinOp::Mul | BinOp::Min | BinOp::Max => return None,
                 };
                 (fact, nodes, depth)
             }
-            _ => return None,
+            Op::Param { .. }
+            | Op::Exists { .. }
+            | Op::Un { .. }
+            | Op::Div { .. }
+            | Op::DateAddMonths { .. }
+            | Op::If { .. }
+            | Op::Match { .. }
+            | Op::Fold { .. }
+            | Op::Unwrap { .. }
+            | Op::Field { .. }
+            | Op::Declassify { .. }
+            | Op::Endorse { .. }
+            | Op::ReadSetting { .. } => return None,
         };
         cumulative_nodes = cumulative_nodes.checked_add(nodes)?;
         if nodes > MAX_EXPANDED_NODES

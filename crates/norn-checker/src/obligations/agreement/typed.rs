@@ -79,7 +79,20 @@ pub(crate) fn operand(
         }
         P::Decimal(value) => finite::scaled(value, scale)?,
         P::Int(value) => finite::scaled(&value.to_string(), scale)?,
-        _ => return Err("unsupported Core affine operand".into()),
+        P::Bool(_)
+        | P::Read(_)
+        | P::Not(_)
+        | P::And(..)
+        | P::Or(..)
+        | P::Eq(..)
+        | P::Ne(..)
+        | P::Lt(..)
+        | P::Le(..)
+        | P::Gt(..)
+        | P::Ge(..)
+        | P::Text(_)
+        | P::Enum(_)
+        | P::None => return Err("unsupported Core affine operand".into()),
     };
     Ok(Affine {
         constant: i128::from(literal),
@@ -109,7 +122,17 @@ pub(crate) fn core_comparisons(
             P::Lt(a, b) => (Operator::Lt, a, b),
             P::Ge(a, b) => (Operator::Ge, a, b),
             P::Gt(a, b) => (Operator::Gt, a, b),
-            _ => return Err("Core model requires a conjunction of comparisons".into()),
+            P::Bool(_)
+            | P::Read(_)
+            | P::Add(..)
+            | P::Sub(..)
+            | P::Not(_)
+            | P::Or(..)
+            | P::Int(_)
+            | P::Decimal(_)
+            | P::Text(_)
+            | P::Enum(_)
+            | P::None => return Err("Core model requires a conjunction of comparisons".into()),
         };
 
         terms.push(Comparison {
