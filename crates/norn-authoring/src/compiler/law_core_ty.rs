@@ -105,7 +105,7 @@ fn decimal_type_to_core(dec: &DecimalType) -> CoreType {
 pub(crate) fn resolve_law_property_type(declared: &PropertyType) -> PropertyType {
     match declared {
         PropertyType::Ref { name, .. } => registry_value_type(name)
-            .or_else(|| match name.as_str() {
+            .or(match name.as_str() {
                 "core.time.instant" => Some(PropertyType::Timestamp {
                     timezone: TimezonePolicy::Utc,
                 }),
@@ -455,15 +455,16 @@ fn value_schema_to_core(schema: &ValueSchema) -> Result<CoreType, ExprError> {
             lo: i64::MIN,
             hi: i64::MAX,
         })),
-        ValueSchema::Number { norn_type, .. } => match norn_type {
-            Some(dec) => Ok(decimal_type_to_core(dec)),
-            None => {
+        ValueSchema::Number { norn_type, .. } => {
+            if let Some(dec) = norn_type {
+                Ok(decimal_type_to_core(dec))
+            } else {
                 let dec = widest_decimal(DEFAULT_SETTING_DECIMAL_SCALE).ok_or_else(|| {
                     ExprError::new("NORN-FLOW-EXPRESSION", "invalid default decimal scale")
                 })?;
                 Ok(CoreType::Decimal(Box::new(dec)))
             }
-        },
+        }
         ValueSchema::String {
             enum_values: Some(vals),
             ..

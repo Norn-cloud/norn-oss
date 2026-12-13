@@ -128,9 +128,7 @@ impl TypeScript {
             tokens: regex(
                 r#"(?s)//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|[\w$]+|[^\s]"#,
             )?,
-            pillar: regex(
-                r"\b(?:checkProperty|checkOracle|checkContract)\(",
-            )?,
+            pillar: regex(r"\b(?:checkProperty|checkOracle|checkContract)\(")?,
         })
     }
 

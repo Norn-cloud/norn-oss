@@ -400,12 +400,15 @@ impl DefinitionCompiler<'_> {
                 );
             }
         }
-        self.core_expr_at(
+        self.source_map.push(DefinitionSource {
+            artifact_id: target.artifact_id.to_owned(),
+            pointer: target.pointer.to_owned(),
+            at: self.at(target.expr_node),
+        });
+        self.core_expr(
             checker,
             expansion,
             target.expr_node,
-            target.artifact_id,
-            target.pointer,
             target.root,
             target.require_boolean,
         )

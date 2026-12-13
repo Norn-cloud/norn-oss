@@ -641,7 +641,7 @@ impl CoreLowerer {
     pub(super) fn finish(self, result: ValueId) -> CoreProgram {
         let mut params = IdxVec::new();
         for p in self.params {
-            let _ = params.push(p);
+            params.push(p).ok();
         }
         CoreProgram {
             params,

@@ -85,9 +85,11 @@ impl SyntaxCompiler<'_> {
                 .map(Some);
         }
         if spec.id == "@norn/authoring#Norn.unsafeZen" {
-            return self
-                .data_unsafe_zen(spec.node, spec.args, spec.env, checker, expansion, hooks)
-                .map(Some);
+            return Err(CompileError::new(
+                "NORN-AUTHORING-UNSAFE-ZEN",
+                "unsafeZen is removed; use typed TypeScript authoring",
+                spec.node,
+            ));
         }
         match spec.id {
             "@norn/authoring#Norn.byteLength" => {
@@ -307,22 +309,6 @@ impl SyntaxCompiler<'_> {
                 d.into_timestamp(),
             ],
         )))
-    }
-
-    fn data_unsafe_zen(
-        &mut self,
-        e: P<Node>,
-        _args: &[P<Node>],
-        _env: &Env,
-        _checker: &mut Checker,
-        _expansion: &mut ExpansionBudget,
-        _hooks: Option<&mut (dyn DecisionHooks + '_)>,
-    ) -> Result<Expr, CompileError> {
-        Err(CompileError::new(
-            "NORN-AUTHORING-UNSAFE-ZEN",
-            "unsafeZen is removed; use typed TypeScript authoring",
-            e,
-        ))
     }
 
     fn data_method_call(

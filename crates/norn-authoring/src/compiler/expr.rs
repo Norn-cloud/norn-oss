@@ -1,4 +1,4 @@
-//! Typed expression AST, type inference, contextual assignability, and CoreProgram lowering.
+//! Typed expression AST, type inference, contextual assignability, and `CoreProgram` lowering.
 //!
 //! [`Expr`] is the typed authoring AST that the compiler reads from authored
 //! TypeScript, type-checks against closed value schemas, and lowers directly to

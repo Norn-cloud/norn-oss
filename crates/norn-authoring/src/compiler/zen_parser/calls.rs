@@ -458,34 +458,32 @@ impl CoreLowerer {
                 ));
             }
         };
-        let (num_id, den_id, out_ty) = match value {
-            Expr::Binary {
-                op: BinaryOp::Div,
-                left,
-                right,
-            } => {
-                let (lhs_id, lhs_ty) = self.lower(left, scope, depth)?;
-                let (rhs_id, _) = self.lower(right, scope, depth)?;
-                let out_ty = rounded_type(&lhs_ty, scale, rounding);
-                (lhs_id, rhs_id, out_ty)
-            }
-            _ => {
-                let (val_id, val_ty) = self.lower(value, scope, depth)?;
-                let one = DecimalLiteral("1".to_owned());
-                let (den_id, _) = self.bind(
-                    CoreType::Decimal(Box::new(DecimalTy {
-                        scale: 0,
-                        lo: one.clone(),
-                        hi: one.clone(),
-                        rounding: None,
-                    })),
-                    Op::Const {
-                        value: Literal::Decimal(one),
-                    },
-                )?;
-                let out_ty = rounded_type(&val_ty, scale, rounding);
-                (val_id, den_id, out_ty)
-            }
+        let (num_id, den_id, out_ty) = if let Expr::Binary {
+            op: BinaryOp::Div,
+            left,
+            right,
+        } = value
+        {
+            let (lhs_id, lhs_ty) = self.lower(left, scope, depth)?;
+            let (rhs_id, _) = self.lower(right, scope, depth)?;
+            let out_ty = rounded_type(&lhs_ty, scale, rounding);
+            (lhs_id, rhs_id, out_ty)
+        } else {
+            let (val_id, val_ty) = self.lower(value, scope, depth)?;
+            let one = DecimalLiteral("1".to_owned());
+            let (den_id, _) = self.bind(
+                CoreType::Decimal(Box::new(DecimalTy {
+                    scale: 0,
+                    lo: one.clone(),
+                    hi: one.clone(),
+                    rounding: None,
+                })),
+                Op::Const {
+                    value: Literal::Decimal(one),
+                },
+            )?;
+            let out_ty = rounded_type(&val_ty, scale, rounding);
+            (val_id, den_id, out_ty)
         };
         self.bind(
             out_ty,

@@ -3,14 +3,14 @@
 //! of an eager tool catalog in its prompt.
 //!
 //! The tree holds only what the caller may invoke: the actions
-//! [`callable_actions`] admits for them, the views whose object type they may
+//! [`callable_actions`](crate::action_catalog::callable_actions) admits for them, the views whose object type they may
 //! read (the gate `GET /v1/views/{viewId}` applies), and the tools of
-//! caller-scoped external MCP catalogs ([`Session`]). It grants nothing: each
+//! caller-scoped external MCP catalogs ([`Session`](crate::mcp::Session)). It grants nothing: each
 //! stub calls a bridge the codemode runner injects (`runtime.d.ts`), which
 //! sends the call over the authenticated route the stub names, where scope,
 //! policy, laws, approvals and receipts decide it again.
 //!
-//! The tree is a pure function of its [`Catalog`]. `manifest.json` pins it to
+//! The tree is a pure function of its [`Catalog`](crate::nornfs::Catalog). `manifest.json` pins it to
 //! the model hash (the admission receipt of the active definitions) and
 //! records each file's SHA-256. Its `cacheKey` is the SHA-256 of the tenant,
 //! the hash of the caller's roles, the model hash, the MCP catalog digest and

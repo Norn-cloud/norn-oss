@@ -14,6 +14,8 @@ use super::def_literals::is_unsigned_decimal_text;
 use super::types::{CompileError, EnvelopeMeta, EnvelopeOptions, build_envelope_checked};
 use super::value_schema::{ExpansionBudget, ObjectSchema, ValueSchema};
 
+type TransformInputs = (Vec<Value>, Vec<Value>, BTreeMap<String, ObjectSchema>);
+
 impl DefinitionCompiler<'_> {
     pub(crate) fn compile_model(
         &mut self,
@@ -381,7 +383,7 @@ impl DefinitionCompiler<'_> {
         checker: &mut Checker,
         expansion: &mut ExpansionBudget,
         inputs_node: P<Node>,
-    ) -> Result<(Vec<Value>, Vec<Value>, BTreeMap<String, ObjectSchema>), CompileError> {
+    ) -> Result<TransformInputs, CompileError> {
         let mut inputs = Vec::new();
         let mut pins: BTreeMap<String, Value> = BTreeMap::new();
         let mut pin_order: Vec<String> = Vec::new();
@@ -568,8 +570,7 @@ impl DefinitionCompiler<'_> {
                     let is_left = compiled.get("kind").and_then(Value::as_str) == Some("left");
                     let mut merged = node_schemas
                         .get(left_ref)
-                        .map(|s| s.properties.clone())
-                        .unwrap_or_default();
+                        .map_or_else(Default::default, |s| s.properties.clone());
                     if let Some(right_schema) = node_schemas.get(right_ref) {
                         for (k, v) in &right_schema.properties {
                             let col_schema = if is_left {

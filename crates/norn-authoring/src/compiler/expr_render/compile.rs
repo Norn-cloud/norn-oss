@@ -8,7 +8,7 @@ use tsrs_ast::{Kind, Node, get_source_file_of_node};
 use tsrs_checker::Checker;
 use tsrs_core::P;
 
-use super::super::def_helpers::{DefinitionCompiler, DefinitionSource};
+use super::super::def_helpers::DefinitionCompiler;
 use super::super::expr::{
     Binding, CallFn, CompareOp, Expr, ExprError, LogicalOp, Scope, TemporalKind, temporal_kind,
 };
@@ -19,25 +19,6 @@ use super::super::zen_reads::validate_core_program_value;
 use super::{core_program_to_json, lower_expr_to_core_bool_json, lower_expr_to_core_json};
 
 impl DefinitionCompiler<'_> {
-    /// Compiles a non-law expression at `pointer` into a typed [`CoreProgram`] JSON value.
-    pub(crate) fn core_expr_at(
-        &mut self,
-        checker: &mut Checker,
-        expansion: &mut ExpansionBudget,
-        input: P<Node>,
-        artifact_id: &str,
-        pointer: &str,
-        root: &str,
-        require_boolean: bool,
-    ) -> Result<Value, CompileError> {
-        self.source_map.push(DefinitionSource {
-            artifact_id: artifact_id.to_owned(),
-            pointer: pointer.to_owned(),
-            at: self.at(input),
-        });
-        self.core_expr(checker, expansion, input, root, require_boolean)
-    }
-
     /// Compiles a non-law expression (`Norn.expression(...)` or typed wire [`CoreProgram`]).
     /// Raw ZEN strings and `Norn.unsafeZen(...)` are always refused.
     pub(crate) fn core_expr(
@@ -140,7 +121,7 @@ impl DefinitionCompiler<'_> {
             ));
         }
         let scope = if let Some(&options) = args.get(2) {
-            self.build_context_option_scope(checker, options, schema)?
+            self.build_context_option_scope(checker, options, &schema)?
         } else {
             let mut scope = Scope::new();
             scope.insert(
@@ -163,11 +144,11 @@ impl DefinitionCompiler<'_> {
         &self,
         checker: &mut Checker,
         options: P<Node>,
-        schema: ValueSchema,
+        schema: &ValueSchema,
     ) -> Result<Scope, CompileError> {
         let opts = self.closed_record(checker, options, &["root"], &["root"])?;
         let root_val = self.string(checker, Self::member(&opts, "root", options)?)?;
-        let ValueSchema::Object(obj) = &schema else {
+        let ValueSchema::Object(obj) = schema else {
             return Err(CompileError::new(
                 "NORN-FLOW-EXPRESSION",
                 "a context expression needs a record schema and root: context",

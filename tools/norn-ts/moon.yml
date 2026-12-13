@@ -1,3 +1,6 @@
+dependsOn:
+  - id: "wasm"
+    scope: "production"
 tasks:
   install:
     command: "bun install --frozen-lockfile --ignore-scripts --backend copyfile"

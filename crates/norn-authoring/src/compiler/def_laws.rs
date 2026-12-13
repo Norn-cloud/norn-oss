@@ -35,6 +35,12 @@ struct LawV2Subject {
     settings: Vec<Value>,
 }
 
+type LawSettings = (
+    Vec<Value>,
+    Option<ObjectSchema>,
+    BTreeMap<String, LawSettingCore>,
+);
+
 impl DefinitionCompiler<'_> {
     pub(crate) fn compile_law(
         &mut self,
@@ -408,14 +414,7 @@ impl DefinitionCompiler<'_> {
         temporal: &BTreeMap<String, TemporalKind>,
         options: &EnvelopeOptions,
         deps: &mut Vec<Value>,
-    ) -> Result<
-        (
-            Vec<Value>,
-            Option<ObjectSchema>,
-            BTreeMap<String, LawSettingCore>,
-        ),
-        CompileError,
-    > {
+    ) -> Result<LawSettings, CompileError> {
         let mut bindings = Vec::new();
         let mut fields = Vec::new();
         let mut core_settings = BTreeMap::new();

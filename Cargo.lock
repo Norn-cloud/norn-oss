@@ -4614,6 +4614,7 @@ dependencies = [
 name = "norn-core"
 version = "0.1.0"
 dependencies = [
+ "jiff",
  "norn-canonical",
  "norn-ir",
  "norn-match",

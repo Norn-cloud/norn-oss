@@ -136,23 +136,6 @@ impl DecisionHooks for CallbackDecisionHooks<'_, '_> {
         );
         Ok(Expr::input(name, Vec::new()))
     }
-
-    fn on_escape(
-        &mut self,
-        node: P<Node>,
-        _text: &str,
-        _schema: ValueSchema,
-    ) -> Result<Expr, CompileError> {
-        Err(CompileError::new(
-            "NORN-AUTHORING-UNSAFE-ZEN",
-            "unsafeZen is removed; use typed TypeScript expressions",
-            node,
-        ))
-    }
-
-    fn supports_escape(&self) -> bool {
-        false
-    }
 }
 
 impl CallbackDecisionHooks<'_, '_> {

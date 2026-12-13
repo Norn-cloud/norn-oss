@@ -530,10 +530,9 @@ impl<'a> Machine<'a> {
                 step,
             } => self.fold(binding, (*list, *init), (*acc, *elem), step),
             Op::Unwrap { value } => self.unwrap_value(at, *value),
-            Op::Record { .. } => self.structure(binding),
+            Op::Record { .. } | Op::Tally { .. } | Op::Field { .. } => self.structure(binding),
             Op::List { items } => self.list(binding, items),
             Op::ListConcat { lhs, rhs } => self.list_concat(binding, *lhs, *rhs),
-            Op::Tally { .. } | Op::Field { .. } => self.structure(binding),
             Op::Declassify { value, .. } | Op::Endorse { value, .. } => self.get(*value).cloned(),
             Op::ReadSetting { key, as_of } => self.setting(binding, key, *as_of),
         }

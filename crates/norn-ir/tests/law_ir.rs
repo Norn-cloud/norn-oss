@@ -173,19 +173,19 @@ fn every_repository_law_keeps_its_canonical_bytes_and_pin() {
 #[test]
 fn law_instance_typed_core_and_pin_transition_contracts() {
     type Inst = norn_ir::verification::EffectiveLawInstance;
-    let (a, b) = ("a".repeat(64), "b".repeat(64));
-    let o = r#"{"artifactId":"toy.capacity","version":"1.0.0","member":{"kind":"type","typeName":"toy.Capacity"}}"#;
-    let s = r#"{"artifactId":"toy.credit","version":"1.0.0","member":{"kind":"type","typeName":"toy.Credit"}}"#;
-    let l = r#"{"artifactId":"toy.capacity.law","version":"1.0.0","member":{"kind":"law","law":"toy.preserve"}}"#;
-    let iwire: Value = serde_json::from_str(&format!(r#"{{"law":{l},"lawDigest":"{a}","subject":{s},"subjectDigest":"{b}","attachment":{{"kind":"pack","id":"toy.layer"}},"origin":{o},"paths":[[{o},{s}],[{o},{l},{s}]],"instancePaths":[[{{"instanceId":"root","pack":{{"artifactId":"toy.pack","version":"1.0.0","sha256":"{a}"}}}},{{"instanceId":"leaf","pack":{{"artifactId":"toy.pack","version":"1.0.0","sha256":"{a}"}}}}]],"bindings":{{"self":{s}}}}}"#)).expect("iw");
+    let (dig_a, dig_b) = ("a".repeat(64), "b".repeat(64));
+    let origin = r#"{"artifactId":"toy.capacity","version":"1.0.0","member":{"kind":"type","typeName":"toy.Capacity"}}"#;
+    let subject = r#"{"artifactId":"toy.credit","version":"1.0.0","member":{"kind":"type","typeName":"toy.Credit"}}"#;
+    let law_ref = r#"{"artifactId":"toy.capacity.law","version":"1.0.0","member":{"kind":"law","law":"toy.preserve"}}"#;
+    let iwire: Value = serde_json::from_str(&format!(r#"{{"law":{law_ref},"lawDigest":"{dig_a}","subject":{subject},"subjectDigest":"{dig_b}","attachment":{{"kind":"pack","id":"toy.layer"}},"origin":{origin},"paths":[[{origin},{subject}],[{origin},{law_ref},{subject}]],"instancePaths":[[{{"instanceId":"root","pack":{{"artifactId":"toy.pack","version":"1.0.0","sha256":"{dig_a}"}}}},{{"instanceId":"leaf","pack":{{"artifactId":"toy.pack","version":"1.0.0","sha256":"{dig_a}"}}}}]],"bindings":{{"self":{subject}}}}}"#)).expect("iw");
     let inst: Inst = serde_json::from_value(iwire.clone()).expect("inst");
     assert_eq!(serde_json::to_value(&inst).expect("rt"), iwire);
     assert!(serde_json::from_value::<LawIR>(iwire.clone()).is_err());
     assert_eq!(iwire["paths"].as_array().expect("paths").len(), 2);
     for spec in "lawDigest subjectDigest origin paths instancePaths bindings /instancePaths/0/1:instanceId /instancePaths/0/1:pack /instancePaths/0/1/pack:sha256".split(' ') {
-        let (ptr, k) = spec.split_once(':').unwrap_or(("", spec));
+        let (ptr, key) = spec.split_once(':').unwrap_or(("", spec));
         let mut bad = iwire.clone();
-        bad.pointer_mut(ptr).expect("p").as_object_mut().expect("o").remove(k);
+        bad.pointer_mut(ptr).expect("p").as_object_mut().expect("o").remove(key);
         assert!(serde_json::from_value::<Inst>(bad).is_err());
     }
     let mut extra_f = iwire;
@@ -200,20 +200,20 @@ fn law_instance_typed_core_and_pin_transition_contracts() {
     assert_eq!((&enc, rt), (&src, law));
     for ptr in "/condition /response/expression /exceptions/0/condition".split(' ') {
         for bad in [Value::String("self.x".into()), Value::Null] {
-            let mut m = lwire.clone();
-            *m.pointer_mut(ptr).expect("slot") = bad;
-            assert!(serde_json::from_value::<LawIR>(m).is_err());
+            let mut mutated = lwire.clone();
+            *mutated.pointer_mut(ptr).expect("slot") = bad;
+            assert!(serde_json::from_value::<LawIR>(mutated).is_err());
         }
     }
-    let h = |c: &str| format!("sha256:{}", c.repeat(64));
-    let (h1, h2, h3, h4) = (h("1"), h("2"), h("3"), h("4"));
-    let row = |p: &str, ptr: &str, o: &str, n: &str| {
-        format!(r#"{{"path":"{p}","pointer":"{ptr}","old":"{o}","new":"{n}"}}"#)
+    let hash = |digit: &str| format!("sha256:{}", digit.repeat(64));
+    let (h1, h2, h3, h4) = (hash("1"), hash("2"), hash("3"), hash("4"));
+    let row = |path: &str, ptr: &str, old: &str, new: &str| {
+        format!(r#"{{"path":"{path}","pointer":"{ptr}","old":"{old}","new":"{new}"}}"#)
     };
     let (pa, rf) = ("fixtures/a.json", "fixtures/refusal/definitions.json");
-    let mk = |x: &str, y: &str, z: &str| {
-        let s = format!(r#"{{"{pa}#/0":"{x}","{pa}#/1":"{y}","{rf}#/0":"{z}"}}"#);
-        parse_pins(&s).expect("p")
+    let mk = |first: &str, second: &str, third: &str| {
+        let text = format!(r#"{{"{pa}#/0":"{first}","{pa}#/1":"{second}","{rf}#/0":"{third}"}}"#);
+        parse_pins(&text).expect("p")
     };
     let (golden, actual) = (mk(&h1, &h2, &h3), mk(&h4, &h3, &h3));
     let (r0, r1) = (row(pa, "/0", &h1, &h4), row(pa, "/1", &h2, &h3));

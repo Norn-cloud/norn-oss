@@ -1029,7 +1029,8 @@ mod tests {
         for name in ["SELF_APPROVAL", "DROP_DIGEST"] {
             assert!(!check(pin, &source.replace(name, "MISSING")));
         }
-        *pin.pointer_mut("/correspondence/controls").ok_or("pin")? = "self_approval stale_approval".into();
+        *pin.pointer_mut("/correspondence/controls").ok_or("pin")? =
+            "self_approval stale_approval".into();
         assert!(!check(pin, &source));
         assert!(!check(&serde_json::Value::Null, &source));
         Ok(())

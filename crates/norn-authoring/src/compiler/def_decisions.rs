@@ -65,23 +65,6 @@ impl DecisionHooks for RejectSubDecisionHooks {
             call,
         ))
     }
-
-    fn on_escape(
-        &mut self,
-        node: P<Node>,
-        _text: &str,
-        _schema: ValueSchema,
-    ) -> Result<Expr, CompileError> {
-        Err(CompileError::new(
-            "NORN-AUTHORING-UNSAFE-ZEN",
-            "raw ZEN cannot be embedded in typed expressions",
-            node,
-        ))
-    }
-
-    fn supports_escape(&self) -> bool {
-        false
-    }
 }
 
 struct TableGraphSpec<'a> {
