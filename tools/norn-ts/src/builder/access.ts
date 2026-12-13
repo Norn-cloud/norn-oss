@@ -1,6 +1,6 @@
 import type { Json } from "../canonical.ts"
 import { type BuildDiagnostic, Diagnostics, type SourceLocation, located } from "./diagnostics.ts"
-import { type DependencyPin, type EnvelopeOptions, envelope, isDottedId, pinnedDependencies } from "./envelope.ts"
+import { type DependencyPin, type EnvelopeOptions, envelope, pinnedDependencies } from "./envelope.ts"
 
 export type ScopeDimension = "org" | "tenant" | "workspace" | "environment" | "businessUnit"
 export type CompareOp = "eq" | "ne" | "lt" | "le" | "gt" | "ge"
@@ -90,11 +90,12 @@ export type AccessBuildResult =
   | { readonly ok: true; readonly artifact: Json }
   | { readonly ok: false; readonly diagnostics: ReadonlyArray<BuildDiagnostic> }
 
+const POLICY_ID = /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/
 
 /** Lower one access policy to its `policy` artifact (`<id>.policy`). */
 export function lowerAccess(def: AccessDef, options: EnvelopeOptions): AccessBuildResult {
   const diagnostics = new Diagnostics()
-  if (!isDottedId(def.id)) diagnostics.report("NORN-FLOW-LITERAL", `policy id ${JSON.stringify(def.id)} must be dotted lower-case segments (commerce.sales_order.access)`, def.at)
+  if (!POLICY_ID.test(def.id)) diagnostics.report("NORN-FLOW-LITERAL", `policy id ${JSON.stringify(def.id)} must be dotted lower-case segments (commerce.sales_order.access)`, def.at)
   if (!diagnostics.empty) return { ok: false, diagnostics: diagnostics.items }
   const payload = {
     accessVersion: "0.1",

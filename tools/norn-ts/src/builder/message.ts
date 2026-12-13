@@ -1,5 +1,3 @@
-import { Result } from "effect"
-import { ValidationError } from "../validation.ts"
 /** A source message as a Widget UX contract carries it. */
 export interface Message {
   readonly msg: { readonly id: string; readonly source: string; readonly context?: string }
@@ -16,13 +14,11 @@ const encoder = new TextEncoder()
  * context holding U+0000 has no id: the separator would be ambiguous, so two messages could share one.
  */
 export function messageId(source: string, context?: string): string {
-  return Result.getOrThrowWith(Result.gen(function* () {
-    if (source.includes("\u0000") || (context ?? "").includes("\u0000")) return yield* Result.fail(new ValidationError("a message's text and context must not hold U+0000"))
-    let hash = OFFSET
-    const bytes = encoder.encode(`${context ?? ""}\u0000${source}`)
-    for (const byte of bytes) hash = ((hash ^ BigInt(byte)) * PRIME) & MASK
-    return `m${hash.toString(16).padStart(16, "0")}`
-  }), error => error)
+  if (source.includes("\u0000") || (context ?? "").includes("\u0000")) throw new Error("a message's text and context must not hold U+0000")
+  let hash = OFFSET
+  const bytes = encoder.encode(`${context ?? ""}\u0000${source}`)
+  for (const byte of bytes) hash = ((hash ^ BigInt(byte)) * PRIME) & MASK
+  return `m${hash.toString(16).padStart(16, "0")}`
 }
 
 /** A source message: `msg("Retry")`, or `msg("Close", { context: "a dialog's close control" })`. */

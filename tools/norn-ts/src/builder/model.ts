@@ -1,7 +1,7 @@
 import type { Json } from "../canonical.ts"
 import { type BuildDiagnostic, Diagnostics, type SourceLocation, located } from "./diagnostics.ts"
 import type { PropertyType } from "./entity.ts"
-import { type EnvelopeOptions, envelope, isDottedId } from "./envelope.ts"
+import { type EnvelopeOptions, envelope } from "./envelope.ts"
 
 export type TrustLevel = "native" | "proven" | "contract_checked" | "opaque"
 
@@ -54,11 +54,12 @@ export type ModelBuildResult =
   | { readonly ok: false; readonly diagnostics: ReadonlyArray<BuildDiagnostic> }
 
 /** `MODEL_ID_PATTERN`: two or more dotted snake_case segments. */
+const MODEL_ID = /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/
 
 /** Lower a model to its `model` artifact, `<id>.model`. */
 export function lowerModel(def: ModelDef, options: EnvelopeOptions): ModelBuildResult {
   const diagnostics = new Diagnostics()
-  if (!isDottedId(def.id)) diagnostics.report("NORN-FLOW-LITERAL", `model id ${JSON.stringify(def.id)} must be dotted snake_case segments (sales.churn_model)`, def.at)
+  if (!MODEL_ID.test(def.id)) diagnostics.report("NORN-FLOW-LITERAL", `model id ${JSON.stringify(def.id)} must be dotted snake_case segments (sales.churn_model)`, def.at)
   if (!diagnostics.empty) return { ok: false, diagnostics: diagnostics.items }
   const contracts = def.contracts ?? []
   const payload = {

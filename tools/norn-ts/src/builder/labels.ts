@@ -1,5 +1,3 @@
-import { Result } from "effect"
-import { ValidationError } from "../validation.ts"
 import type { Json } from "../canonical.ts"
 import { type EnvelopeOptions, envelope } from "./envelope.ts"
 
@@ -123,24 +121,22 @@ const entry = (
 
 /** The entries a definition declares for its own target and, for a type, its members. */
 export function labelEntries(own: LabelTarget, def: Localized & MemberLabels): ReadonlyArray<LabelEntry> {
-  return Result.getOrThrowWith(Result.gen(function* () {
-    const needsReview = def.needsReview ?? []
-    const entries: LabelEntry[] = []
-    // A description is shown under its label, and the checker refuses one without it: never drop it silently.
-    if (def.label === undefined && def.localizedDescription !== undefined) return yield* Result.fail(new ValidationError("a localizedDescription needs a label in the same locales"))
-    if (def.label !== undefined) entries.push(entry(own, def.label, def.localizedDescription, needsReview, def.aliases, def.plural))
-    if (own.kind === "objectType") {
-      for (const [property, label] of Object.entries(def.propertyLabels ?? {})) {
-        entries.push(entry({ kind: "property", objectType: own.objectType, property }, label, undefined, needsReview))
-      }
-      for (const [property, values] of Object.entries(def.valueLabels ?? {})) {
-        for (const [value, label] of Object.entries(values)) {
-          entries.push(entry({ kind: "enumValue", objectType: own.objectType, property, value }, label, undefined, needsReview))
-        }
+  const needsReview = def.needsReview ?? []
+  const entries: LabelEntry[] = []
+  // A description is shown under its label, and the checker refuses one without it: never drop it silently.
+  if (def.label === undefined && def.localizedDescription !== undefined) throw new Error("a localizedDescription needs a label in the same locales")
+  if (def.label !== undefined) entries.push(entry(own, def.label, def.localizedDescription, needsReview, def.aliases, def.plural))
+  if (own.kind === "objectType") {
+    for (const [property, label] of Object.entries(def.propertyLabels ?? {})) {
+      entries.push(entry({ kind: "property", objectType: own.objectType, property }, label, undefined, needsReview))
+    }
+    for (const [property, values] of Object.entries(def.valueLabels ?? {})) {
+      for (const [value, label] of Object.entries(values)) {
+        entries.push(entry({ kind: "enumValue", objectType: own.objectType, property, value }, label, undefined, needsReview))
       }
     }
-    return entries
-  }), error => error)
+  }
+  return entries
 }
 
 /** The owner's envelope identity the labels artifact is named after. */

@@ -1,4 +1,3 @@
-import { Result } from "effect"
 /** Law authoring is data over ZEN, lowered to the Rust-owned LawIR contract. */
 import { type Json, toJson } from "../canonical.ts"
 import { type EnvelopeOptions, envelope } from "./envelope.ts"
@@ -57,11 +56,9 @@ export interface LawDef extends Localized {
 
 /** Reuse the existing typed expression builder; Rust remains the admission authority. */
 export function zenPredicate(expression: X.Expr, subject: ValueSchema): string {
-  return Result.getOrThrowWith(Result.gen(function* () {
-    const scope: X.Scope = new Map([["self", { zen: "self", schema: subject }]])
-    if (X.typeOf(expression, scope).type !== "boolean") return yield* Result.fail(new X.ExprError("NORN-FLOW-EXPRESSION", "a law predicate must be Boolean"))
-    return X.render(expression, scope)
-  }), error => error)
+  const scope: X.Scope = new Map([["self", { zen: "self", schema: subject }]])
+  if (X.typeOf(expression, scope).type !== "boolean") throw new X.ExprError("NORN-FLOW-EXPRESSION", "a law predicate must be Boolean")
+  return X.render(expression, scope)
 }
 
 export function law(meta: Omit<LawDef, "_tag">): LawDef {

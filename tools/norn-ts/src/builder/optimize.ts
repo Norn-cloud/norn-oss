@@ -1,5 +1,3 @@
-import { Result } from "effect"
-import { ValidationError } from "../validation.ts"
 /**
  * Declarative `Norn.optimize` authoring builders (`#19`) lowering directly to
  * the canonical JSON wire contract consumed by `norn_projections::optimization`
@@ -237,26 +235,20 @@ function normalizeFloat(value: number): number {
 }
 
 function encodeBound(value: number, label: string): WireBound {
-  return Result.getOrThrowWith(Result.gen(function* () {
-    if (Number.isNaN(value)) return yield* Result.fail(new ValidationError(`${label} must not be NaN`))
-    if (value === Number.POSITIVE_INFINITY) return "inf"
-    if (value === Number.NEGATIVE_INFINITY) return "-inf"
-    return normalizeFloat(value)
-  }), error => error)
+  if (Number.isNaN(value)) throw new Error(`${label} must not be NaN`)
+  if (value === Number.POSITIVE_INFINITY) return "inf"
+  if (value === Number.NEGATIVE_INFINITY) return "-inf"
+  return normalizeFloat(value)
 }
 
 function requireFinite(value: number, label: string): number {
-  return Result.getOrThrowWith(Result.gen(function* () {
-    if (!Number.isFinite(value)) return yield* Result.fail(new ValidationError(`${label} must be finite, got ${value}`))
-    return normalizeFloat(value)
-  }), error => error)
+  if (!Number.isFinite(value)) throw new Error(`${label} must be finite, got ${value}`)
+  return normalizeFloat(value)
 }
 
 function requireNonEmpty(value: string, label: string): string {
-  return Result.getOrThrowWith(Result.gen(function* () {
-    if (value.trim().length === 0) return yield* Result.fail(new ValidationError(`${label} must not be empty`))
-    return value
-  }), error => error)
+  if (value.trim().length === 0) throw new Error(`${label} must not be empty`)
+  return value
 }
 
 function sortedTerms(
@@ -264,55 +256,51 @@ function sortedTerms(
   declaredVars: ReadonlySet<string> | null,
   context: string,
 ): Record<string, number> {
-  return Result.getOrThrowWith(Result.gen(function* () {
-    const out: Record<string, number> = {}
-    for (const name of Object.keys(terms).sort()) {
-      const coeff = terms[name]
-      if (coeff === undefined) continue
-      if (declaredVars !== null && !declaredVars.has(name)) {
-        return yield* Result.fail(new ValidationError(`${context} references undeclared variable "${name}"`))
-      }
-      out[name] = requireFinite(coeff, `${context}.terms["${name}"]`)
+  const out: Record<string, number> = {}
+  for (const name of Object.keys(terms).sort()) {
+    const coeff = terms[name]
+    if (coeff === undefined) continue
+    if (declaredVars !== null && !declaredVars.has(name)) {
+      throw new Error(`${context} references undeclared variable "${name}"`)
     }
-    return out
-  }), error => error)
+    out[name] = requireFinite(coeff, `${context}.terms["${name}"]`)
+  }
+  return out
 }
 
 function validateVariables(
   inputs: ReadonlyArray<DecisionVariableInput>,
   continuousOnly: boolean,
 ): { readonly wire: ReadonlyArray<WireVariable>; readonly names: ReadonlySet<string> } {
-  return Result.getOrThrowWith(Result.gen(function* () {
-    const names = new Set<string>()
-    const wire: Array<WireVariable> = []
-    for (const v of inputs) {
-      const name = requireNonEmpty(v.name, "variable.name")
-      if (names.has(name)) return yield* Result.fail(new ValidationError(`duplicate decision variable "${name}"`))
-      const kind: VariableKind = v.kind ?? "continuous"
-      if (continuousOnly && kind !== "continuous") {
-        return yield* Result.fail(new ValidationError(`linearProgram variable "${name}" has kind "${kind}"; use OPT.milp instead`))
-      }
-      const rawLower = v.lower ?? (kind === "binary" ? 0 : 0)
-      const rawUpper = v.upper ?? (kind === "binary" ? 1 : Number.POSITIVE_INFINITY)
-      if (Number.isNaN(rawLower) || Number.isNaN(rawUpper)) {
-        return yield* Result.fail(new ValidationError(`variable "${name}" bounds must not be NaN`))
-      }
-      const lower = kind === "binary" ? Math.max(0, rawLower) : rawLower
-      const upper = kind === "binary" ? Math.min(1, rawUpper) : rawUpper
-      if (lower > upper) {
-        return yield* Result.fail(new ValidationError(`variable "${name}" lower bound (${lower}) exceeds upper bound (${upper})`))
-      }
-      names.add(name)
-      wire.push({
-        name,
-        kind,
-        lower: encodeBound(lower, `variable "${name}".lower`),
-        upper: encodeBound(upper, `variable "${name}".upper`),
-      })
+  const names = new Set<string>()
+  const wire: Array<WireVariable> = []
+  for (const v of inputs) {
+    const name = requireNonEmpty(v.name, "variable.name")
+    if (names.has(name)) throw new Error(`duplicate decision variable "${name}"`)
+    const kind: VariableKind = v.kind ?? "continuous"
+    if (continuousOnly && kind !== "continuous") {
+      throw new Error(`linearProgram variable "${name}" has kind "${kind}"; use OPT.milp instead`)
     }
-    wire.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
-    return { wire, names }
-  }), error => error)
+    const rawLower = v.lower ?? (kind === "binary" ? 0 : 0)
+    const rawUpper = v.upper ?? (kind === "binary" ? 1 : Number.POSITIVE_INFINITY)
+    if (Number.isNaN(rawLower) || Number.isNaN(rawUpper)) {
+      throw new Error(`variable "${name}" bounds must not be NaN`)
+    }
+    const lower = kind === "binary" ? Math.max(0, rawLower) : rawLower
+    const upper = kind === "binary" ? Math.min(1, rawUpper) : rawUpper
+    if (lower > upper) {
+      throw new Error(`variable "${name}" lower bound (${lower}) exceeds upper bound (${upper})`)
+    }
+    names.add(name)
+    wire.push({
+      name,
+      kind,
+      lower: encodeBound(lower, `variable "${name}".lower`),
+      upper: encodeBound(upper, `variable "${name}".upper`),
+    })
+  }
+  wire.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+  return { wire, names }
 }
 
 function validateConstraints(
@@ -338,65 +326,59 @@ export function cvarConstraint(
   spec: CvarConstraintInput,
   declaredVars: ReadonlySet<string> | null = null,
 ): WireCvarConstraint {
-  return Result.getOrThrowWith(Result.gen(function* () {
-    const name = requireNonEmpty(spec.name, "cvarConstraint.name")
-    if (!Number.isInteger(spec.alphaBps) || spec.alphaBps < 1 || spec.alphaBps > 9999) {
-      return yield* Result.fail(new ValidationError(`cvarConstraint "${name}" alphaBps (${spec.alphaBps}) must be an integer in 1..=9999`))
+  const name = requireNonEmpty(spec.name, "cvarConstraint.name")
+  if (!Number.isInteger(spec.alphaBps) || spec.alphaBps < 1 || spec.alphaBps > 9999) {
+    throw new Error(`cvarConstraint "${name}" alphaBps (${spec.alphaBps}) must be an integer in 1..=9999`)
+  }
+  const maxTailLoss = requireFinite(spec.maxTailLoss, `cvarConstraint "${name}".maxTailLoss`)
+  if (spec.scenarios.length === 0) {
+    throw new Error(`cvarConstraint "${name}" requires at least one scenario`)
+  }
+  const seen = new Set<string>()
+  let probSum = 0
+  const scenarios: Array<WireScenarioDraw> = []
+  for (const s of spec.scenarios) {
+    const scenarioId = requireNonEmpty(s.scenarioId, `cvarConstraint "${name}".scenarioId`)
+    if (seen.has(scenarioId)) {
+      throw new Error(`cvarConstraint "${name}" has duplicate scenarioId "${scenarioId}"`)
     }
-    const maxTailLoss = requireFinite(spec.maxTailLoss, `cvarConstraint "${name}".maxTailLoss`)
-    if (spec.scenarios.length === 0) {
-      return yield* Result.fail(new ValidationError(`cvarConstraint "${name}" requires at least one scenario`))
+    seen.add(scenarioId)
+    if (!Number.isFinite(s.probability) || s.probability <= 0) {
+      throw new Error(`scenario "${scenarioId}" probability (${s.probability}) must be finite and > 0`)
     }
-    const seen = new Set<string>()
-    let probSum = 0
-    const scenarios: Array<WireScenarioDraw> = []
-    for (const s of spec.scenarios) {
-      const scenarioId = requireNonEmpty(s.scenarioId, `cvarConstraint "${name}".scenarioId`)
-      if (seen.has(scenarioId)) {
-        return yield* Result.fail(new ValidationError(`cvarConstraint "${name}" has duplicate scenarioId "${scenarioId}"`))
-      }
-      seen.add(scenarioId)
-      if (!Number.isFinite(s.probability) || s.probability <= 0) {
-        return yield* Result.fail(new ValidationError(`scenario "${scenarioId}" probability (${s.probability}) must be finite and > 0`))
-      }
-      probSum += s.probability
-      scenarios.push({
-        scenarioId,
-        probability: normalizeFloat(s.probability),
-        coefficients: sortedTerms(s.coefficients, declaredVars, `scenario "${scenarioId}"`),
-        rhs: requireFinite(s.rhs, `scenario "${scenarioId}".rhs`),
-      })
-    }
-    if (Math.abs(probSum - 1) > PROB_SUM_TOL) {
-      return yield* Result.fail(new ValidationError(`cvarConstraint "${name}" scenario probabilities sum to ${probSum}, expected 1.0`))
-    }
-    scenarios.sort((a, b) => (a.scenarioId < b.scenarioId ? -1 : a.scenarioId > b.scenarioId ? 1 : 0))
-    return { name, alphaBps: spec.alphaBps, maxTailLoss, scenarios }
-  }), error => error)
+    probSum += s.probability
+    scenarios.push({
+      scenarioId,
+      probability: normalizeFloat(s.probability),
+      coefficients: sortedTerms(s.coefficients, declaredVars, `scenario "${scenarioId}"`),
+      rhs: requireFinite(s.rhs, `scenario "${scenarioId}".rhs`),
+    })
+  }
+  if (Math.abs(probSum - 1) > PROB_SUM_TOL) {
+    throw new Error(`cvarConstraint "${name}" scenario probabilities sum to ${probSum}, expected 1.0`)
+  }
+  scenarios.sort((a, b) => (a.scenarioId < b.scenarioId ? -1 : a.scenarioId > b.scenarioId ? 1 : 0))
+  return { name, alphaBps: spec.alphaBps, maxTailLoss, scenarios }
 }
 
 function validatePositiveCost(field: string, value: number): number {
-  return Result.getOrThrowWith(Result.gen(function* () {
-    if (!Number.isFinite(value) || value <= 0) {
-      return yield* Result.fail(new ValidationError(`decisionEconomics.${field} must be finite and > 0, got ${value}`))
-    }
-    return normalizeFloat(value)
-  }), error => error)
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new Error(`decisionEconomics.${field} must be finite and > 0, got ${value}`)
+  }
+  return normalizeFloat(value)
 }
 
 function validateSafetyFloor(floor: SafetyFloorOverrideInput): SafetyFloorOverrideInput {
-  return Result.getOrThrowWith(Result.gen(function* () {
-    if (!HARD_TIERS.has(floor.tier)) {
-      return yield* Result.fail(new ValidationError(
-        `safetyFloor.tier "${floor.tier}" is compensable; expected constitutional_hard or safety_harm_floor`,
-      ))
-    }
-    if (!Number.isFinite(floor.enforcedValue) || floor.enforcedValue <= 0 || floor.enforcedValue >= 1) {
-      return yield* Result.fail(new ValidationError(`safetyFloor.enforcedValue (${floor.enforcedValue}) must lie strictly within (0, 1)`))
-    }
-    requireNonEmpty(floor.rationale, "safetyFloor.rationale")
-    return floor
-  }), error => error)
+  if (!HARD_TIERS.has(floor.tier)) {
+    throw new Error(
+      `safetyFloor.tier "${floor.tier}" is compensable; expected constitutional_hard or safety_harm_floor`,
+    )
+  }
+  if (!Number.isFinite(floor.enforcedValue) || floor.enforcedValue <= 0 || floor.enforcedValue >= 1) {
+    throw new Error(`safetyFloor.enforcedValue (${floor.enforcedValue}) must lie strictly within (0, 1)`)
+  }
+  requireNonEmpty(floor.rationale, "safetyFloor.rationale")
+  return floor
 }
 
 /**
@@ -406,67 +388,65 @@ function validateSafetyFloor(floor: SafetyFloorOverrideInput): SafetyFloorOverri
  * Refuses undeclared asymmetric risk: naive `0.5` or `q50` defaults are forbidden.
  */
 export function decisionEconomics(spec: DecisionEconomicsInput): WireDecisionEconomicsPolicy {
-  return Result.getOrThrowWith(Result.gen(function* () {
-    const decisionId = requireNonEmpty(spec.decisionId, "decisionEconomics.decisionId")
-    const floor = spec.safetyFloor === undefined ? undefined : validateSafetyFloor(spec.safetyFloor)
-    const hasBayes = spec.falsePositiveCost !== undefined || spec.falseNegativeCost !== undefined
-    const hasNewsvendor = spec.underageCost !== undefined || spec.overageCost !== undefined
+  const decisionId = requireNonEmpty(spec.decisionId, "decisionEconomics.decisionId")
+  const floor = spec.safetyFloor === undefined ? undefined : validateSafetyFloor(spec.safetyFloor)
+  const hasBayes = spec.falsePositiveCost !== undefined || spec.falseNegativeCost !== undefined
+  const hasNewsvendor = spec.underageCost !== undefined || spec.overageCost !== undefined
 
-    if (hasBayes && hasNewsvendor) {
-      return yield* Result.fail(new ValidationError(`decisionEconomics "${decisionId}" cannot mix binary (C_FP/C_FN) and Newsvendor (C_u/C_o) costs`))
+  if (hasBayes && hasNewsvendor) {
+    throw new Error(`decisionEconomics "${decisionId}" cannot mix binary (C_FP/C_FN) and Newsvendor (C_u/C_o) costs`)
+  }
+  if (hasBayes) {
+    if (spec.falsePositiveCost === undefined || spec.falseNegativeCost === undefined) {
+      throw new Error(`decisionEconomics "${decisionId}" requires both falsePositiveCost and falseNegativeCost`)
     }
-    if (hasBayes) {
-      if (spec.falsePositiveCost === undefined || spec.falseNegativeCost === undefined) {
-        return yield* Result.fail(new ValidationError(`decisionEconomics "${decisionId}" requires both falsePositiveCost and falseNegativeCost`))
-      }
-      const cFp = validatePositiveCost("falsePositiveCost", spec.falsePositiveCost)
-      const cFn = validatePositiveCost("falseNegativeCost", spec.falseNegativeCost)
-      const pStar = normalizeFloat(cFp / (cFp + cFn))
-      if (floor !== undefined && floor.enforcedValue < pStar) {
-        return {
-          decisionId,
-          kind: "lexicographic_safety_floor",
-          tier: floor.tier,
-          enforcedValue: normalizeFloat(floor.enforcedValue),
-          overridesExpectedCostValue: pStar,
-          rationale: floor.rationale,
-        }
-      }
-      return { decisionId, kind: "bayes_optimal_threshold", falsePositiveCost: cFp, falseNegativeCost: cFn, threshold: pStar }
-    }
-    if (hasNewsvendor) {
-      if (spec.underageCost === undefined || spec.overageCost === undefined) {
-        return yield* Result.fail(new ValidationError(`decisionEconomics "${decisionId}" requires both underageCost and overageCost`))
-      }
-      const cU = validatePositiveCost("underageCost", spec.underageCost)
-      const cO = validatePositiveCost("overageCost", spec.overageCost)
-      const qStar = normalizeFloat(cU / (cU + cO))
-      if (floor !== undefined && floor.enforcedValue > qStar) {
-        return {
-          decisionId,
-          kind: "lexicographic_safety_floor",
-          tier: floor.tier,
-          enforcedValue: normalizeFloat(floor.enforcedValue),
-          overridesExpectedCostValue: qStar,
-          rationale: floor.rationale,
-        }
-      }
-      return { decisionId, kind: "newsvendor_quantile", underageCost: cU, overageCost: cO, criticalFractile: qStar }
-    }
-    if (floor !== undefined) {
+    const cFp = validatePositiveCost("falsePositiveCost", spec.falsePositiveCost)
+    const cFn = validatePositiveCost("falseNegativeCost", spec.falseNegativeCost)
+    const pStar = normalizeFloat(cFp / (cFp + cFn))
+    if (floor !== undefined && floor.enforcedValue < pStar) {
       return {
         decisionId,
         kind: "lexicographic_safety_floor",
         tier: floor.tier,
         enforcedValue: normalizeFloat(floor.enforcedValue),
-        overridesExpectedCostValue: null,
+        overridesExpectedCostValue: pStar,
         rationale: floor.rationale,
       }
     }
-    return yield* Result.fail(new ValidationError(
-      `refused to auto-decide "${decisionId}": undeclared asymmetric risk requires explicit costs or a safetyFloor (naive 0.5/q50 defaults are forbidden)`,
-    ))
-  }), error => error)
+    return { decisionId, kind: "bayes_optimal_threshold", falsePositiveCost: cFp, falseNegativeCost: cFn, threshold: pStar }
+  }
+  if (hasNewsvendor) {
+    if (spec.underageCost === undefined || spec.overageCost === undefined) {
+      throw new Error(`decisionEconomics "${decisionId}" requires both underageCost and overageCost`)
+    }
+    const cU = validatePositiveCost("underageCost", spec.underageCost)
+    const cO = validatePositiveCost("overageCost", spec.overageCost)
+    const qStar = normalizeFloat(cU / (cU + cO))
+    if (floor !== undefined && floor.enforcedValue > qStar) {
+      return {
+        decisionId,
+        kind: "lexicographic_safety_floor",
+        tier: floor.tier,
+        enforcedValue: normalizeFloat(floor.enforcedValue),
+        overridesExpectedCostValue: qStar,
+        rationale: floor.rationale,
+      }
+    }
+    return { decisionId, kind: "newsvendor_quantile", underageCost: cU, overageCost: cO, criticalFractile: qStar }
+  }
+  if (floor !== undefined) {
+    return {
+      decisionId,
+      kind: "lexicographic_safety_floor",
+      tier: floor.tier,
+      enforcedValue: normalizeFloat(floor.enforcedValue),
+      overridesExpectedCostValue: null,
+      rationale: floor.rationale,
+    }
+  }
+  throw new Error(
+    `refused to auto-decide "${decisionId}": undeclared asymmetric risk requires explicit costs or a safetyFloor (naive 0.5/q50 defaults are forbidden)`,
+  )
 }
 
 function attachGovernance(
@@ -527,43 +507,41 @@ export function milp(spec: SingleObjectiveProgramInput): WireOptimizationProblem
  * strict `PriorityTier` dominance and non-compensatory safety tiers.
  */
 export function lexicographic(spec: LexicographicProgramInput): WireOptimizationProblem {
-  return Result.getOrThrowWith(Result.gen(function* () {
-    if (spec.stages.length === 0) {
-      return yield* Result.fail(new ValidationError("lexicographic problem requires at least one stage"))
+  if (spec.stages.length === 0) {
+    throw new Error("lexicographic problem requires at least one stage")
+  }
+  const { wire: variables, names } = validateVariables(spec.variables, false)
+  const constraints = validateConstraints(spec.constraints, names)
+  const indexed = spec.stages.map((s, idx) => {
+    const rank = TIER_RANK[s.tier]
+    if (rank === undefined) {
+      throw new Error(`unknown priority tier "${String(s.tier)}"`)
     }
-    const { wire: variables, names } = validateVariables(spec.variables, false)
-    const constraints = validateConstraints(spec.constraints, names)
-    const indexed = spec.stages.map((s, idx) => Result.getOrThrowWith(Result.gen(function* () {
-        const rank = TIER_RANK[s.tier]
-        if (rank === undefined) {
-          return yield* Result.fail(new ValidationError(`unknown priority tier "${String(s.tier)}"`))
-        }
-        const label = requireNonEmpty(s.label, `stage[${idx}].label`)
-        const eps = requireFinite(s.epsilonTolerance ?? 0, `stage "${label}".epsilonTolerance`)
-        if (eps < 0) {
-          return yield* Result.fail(new ValidationError(`stage "${label}" epsilonTolerance (${eps}) must be >= 0`))
-        }
-        if (HARD_TIERS.has(s.tier) && eps > 0) {
-          return yield* Result.fail(new ValidationError(`non-compensatory tier "${s.tier}" stage "${label}" cannot declare epsilonTolerance > 0`))
-        }
-        const wireStage: WireStage = {
-          tier: s.tier,
-          label,
-          sense: s.objective.sense,
-          constant: requireFinite(s.objective.constant ?? 0, `stage "${label}".objective.constant`),
-          epsilonTolerance: eps,
-          terms: sortedTerms(s.objective.terms, names, `stage "${label}".objective`),
-        }
-        return { idx, rank, wireStage }
-      }), error => error))
-    indexed.sort((a, b) => a.rank - b.rank || a.idx - b.idx)
-    return attachGovernance(
-      { kind: "lexicographic_milp", variables, constraints, stages: indexed.map((entry) => entry.wireStage) },
-      names,
-      spec.cvarConstraints,
-      spec.decisionEconomics,
-    )
-  }), error => error)
+    const label = requireNonEmpty(s.label, `stage[${idx}].label`)
+    const eps = requireFinite(s.epsilonTolerance ?? 0, `stage "${label}".epsilonTolerance`)
+    if (eps < 0) {
+      throw new Error(`stage "${label}" epsilonTolerance (${eps}) must be >= 0`)
+    }
+    if (HARD_TIERS.has(s.tier) && eps > 0) {
+      throw new Error(`non-compensatory tier "${s.tier}" stage "${label}" cannot declare epsilonTolerance > 0`)
+    }
+    const wireStage: WireStage = {
+      tier: s.tier,
+      label,
+      sense: s.objective.sense,
+      constant: requireFinite(s.objective.constant ?? 0, `stage "${label}".objective.constant`),
+      epsilonTolerance: eps,
+      terms: sortedTerms(s.objective.terms, names, `stage "${label}".objective`),
+    }
+    return { idx, rank, wireStage }
+  })
+  indexed.sort((a, b) => a.rank - b.rank || a.idx - b.idx)
+  return attachGovernance(
+    { kind: "lexicographic_milp", variables, constraints, stages: indexed.map((entry) => entry.wireStage) },
+    names,
+    spec.cvarConstraints,
+    spec.decisionEconomics,
+  )
 }
 
 /** Cast a lowered wire optimization problem as canonical `Json`. */

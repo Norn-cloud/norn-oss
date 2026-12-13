@@ -1,4 +1,3 @@
-import { Array } from "effect"
 /** Candidate dashboards lower to the cell's `dashboard` definition; the cell's checker admits each tile. */
 import { toJson, type Json } from "../canonical.ts"
 
@@ -18,7 +17,7 @@ export interface DashboardSpec {
 export function lowerDashboard(dashboard: DashboardSpec): Json {
   let x = 0
   let y = 0
-  const tiles = Array.map(dashboard.tiles, (tile, index) => {
+  const tiles = dashboard.tiles.map((tile, index) => {
     const w = (tile.width ?? (tile.view === "number" || tile.view === "pie" ? "half" : "full")) === "full" ? 2 : 1
     if (x + w > 2) { x = 0; y += 1 }
     const layout = { x, y, w, h: 1 }

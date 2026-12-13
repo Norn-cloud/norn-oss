@@ -1,4 +1,3 @@
-import { Schema } from "effect"
 import type { Json } from "../canonical.ts"
 import type { BuildDiagnostic, SourceLocation } from "./diagnostics.ts"
 import { envelope, type EnvelopeOptions } from "./envelope.ts"
@@ -23,8 +22,8 @@ export interface PackSpec {
 }
 export interface PackDef extends PackSpec { readonly _tag: "Pack"; readonly at?: SourceLocation }
 
-const numeric = Schema.is(Schema.String.check(Schema.isPattern(/^(?:0|[1-9]\d*)$/)))
-const identifier = Schema.is(Schema.String.check(Schema.isPattern(/^[\da-z-]+$/i)))
+const NUMERIC = /^(?:0|[1-9]\d*)$/
+const IDENTIFIER = /^[\da-z-]+$/i
 
 export function isExactVersion(version: string): boolean {
   const plus = version.indexOf("+")
@@ -34,9 +33,9 @@ export function isExactVersion(version: string): boolean {
   const core = dash < 0 ? rest : rest.slice(0, dash)
   const pre = dash < 0 ? undefined : rest.slice(dash + 1)
   const parts = core.split(".")
-  return parts.length === 3 && parts.every(part => numeric(part))
-    && (pre === undefined || pre.split(".").every(id => identifier(id) && (!/^\d+$/.test(id) || numeric(id))))
-    && (build === undefined || build.split(".").every(id => identifier(id)))
+  return parts.length === 3 && parts.every(part => NUMERIC.test(part))
+    && (pre === undefined || pre.split(".").every(id => IDENTIFIER.test(id) && (!/^\d+$/.test(id) || NUMERIC.test(id))))
+    && (build === undefined || build.split(".").every(id => IDENTIFIER.test(id)))
 }
 
 export function pack(meta: PackSpec & { readonly at?: SourceLocation }): PackDef { return { _tag: "Pack", ...meta } }

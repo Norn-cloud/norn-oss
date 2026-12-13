@@ -1,4 +1,3 @@
-import { Schema } from "effect"
 import type { DeonticRule } from "./deontic.ts"
 import type { CoreProgram, RulePayloadV3 } from "../v2/core-wire.ts"
 import type { Json } from "../canonical.ts"
@@ -389,7 +388,6 @@ export function interfaceType(
 
 /** EntityIR v2 object type name grammar (`OBJECT_TYPE_NAME_PATTERN`). */
 export const OBJECT_TYPE_NAME = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*\.[A-Z][A-Za-z0-9]*$/
-const isObjectName = Schema.is(Schema.String.check(Schema.isPattern(OBJECT_TYPE_NAME)))
 
 export type EntityBuildResult =
   | { readonly ok: true; readonly artifact: Json }
@@ -433,7 +431,7 @@ function lifecycleJson(l: LifecycleDecl): Json {
 /** Lower one object type or interface to its `entity` artifact (`<name>.entity` / `<name>.interface`). */
 export function lowerEntity(def: EntityDef, options: EnvelopeOptions): EntityBuildResult {
   const diagnostics = new Diagnostics()
-  if (!isObjectName(def.name)) {
+  if (!OBJECT_TYPE_NAME.test(def.name)) {
     diagnostics.report("NORN-FLOW-LITERAL", `type name ${JSON.stringify(def.name)} must be a dotted lower-case namespace and a PascalCase name (commerce.SalesOrder)`, def.at)
   }
   if (def._tag === "Interface") {
@@ -544,11 +542,9 @@ export function lowerMarkings(def: MarkingsDef, options: EnvelopeOptions): Entit
 
 /** Dotted lower-case shared property type name (`commerce.tax_category`). */
 export const PROPERTY_TYPE_NAME = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/
-const isPropertyName = Schema.is(Schema.String.check(Schema.isPattern(PROPERTY_TYPE_NAME)))
 
 /** Blank-value check matching Rust `c.is_whitespace() || c == '\u{FEFF}'` (Unicode White_Space + BOM). */
 const BLANK_VOCABULARY_VALUE = /^[\s\u0085]*$/
-const isBlankValue = Schema.is(Schema.String.check(Schema.isPattern(BLANK_VOCABULARY_VALUE)))
 
 /** Static/pack-versioned enum vocabulary lowered to `PropertyTypeCatalogRootV2`. */
 export interface VocabularyDef {
@@ -567,7 +563,7 @@ export function vocabulary(meta: Omit<VocabularyDef, "_tag">): VocabularyDef {
 
 export function lowerVocabulary(def: VocabularyDef, options: EnvelopeOptions): EntityBuildResult {
   const diagnostics = new Diagnostics()
-  if (!isPropertyName(def.name)) {
+  if (!PROPERTY_TYPE_NAME.test(def.name)) {
     diagnostics.report("NORN-FLOW-LITERAL", `vocabulary name ${JSON.stringify(def.name)} must be dotted lower-case segments (commerce.tax_category)`, def.at)
   }
   if (def.values.length === 0) {
@@ -575,7 +571,7 @@ export function lowerVocabulary(def: VocabularyDef, options: EnvelopeOptions): E
   }
   const seen = new Set<string>()
   for (const value of def.values) {
-    if (isBlankValue(value)) {
+    if (BLANK_VOCABULARY_VALUE.test(value)) {
       diagnostics.report("NORN-FLOW-LITERAL", `vocabulary ${JSON.stringify(def.name)} cannot contain a blank value`, def.at)
     } else if (seen.has(value)) {
       diagnostics.report("NORN-FLOW-LITERAL", `vocabulary ${JSON.stringify(def.name)} declares duplicate value ${JSON.stringify(value)}`, def.at)
