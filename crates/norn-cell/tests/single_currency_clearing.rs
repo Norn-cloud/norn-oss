@@ -639,47 +639,50 @@ impl Payment<'_> {
     }
 }
 
-#[test]
-fn clearing_pack_passes_admission_red_team_and_law_honesty() {
-    let pack = Pack::load();
-    let sources = ReceiptSources::new(&pack.raw, &[]).expect("sources");
-    let context = EntityArtifactSetContext {
-        registry: &BTreeSet::new(),
-        base: &[],
-        tenant: None,
-    };
-    let checked = check_artifact_set_with_receipt(
-        &sources,
-        &context,
-        &ResourceLimitProfile::norn_limits_v1(),
-    )
-    .expect("admission");
-    assert!(
-        checked
-            .diagnostics
-            .iter()
-            .all(|d| d.severity != DiagnosticSeverity::Error),
-        "{:?}",
-        checked.diagnostics
-    );
-    assert!(checked.receipt.admitted);
-    let report = analyze_red_team(&pack.envelopes);
-    assert!(report.is_complete(), "{report:#?}");
-    assert!(
-        report.decode_errors.is_empty()
-            && report.evaluation_errors.is_empty()
-            && report.scope_confinement.is_empty()
-            && report.unauthenticated_settlements.is_empty()
-            && report.self_ratifiable_transitions.is_empty(),
-        "{report:#?}"
-    );
-    let honesty = classify_law_honesty(&pack.envelopes);
-    assert_eq!(honesty.len(), 3);
-    assert!(
-        honesty
-            .iter()
-            .all(|entry| entry.enforcement == LawEnforcementStatus::Enforced)
-    );
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn clearing_pack_passes_admission_red_team_and_law_honesty(offset in 0usize..1000) {
+        let mut pack = Pack::load(); let raw_by = offset.checked_rem(pack.raw.len()).expect("pack"); pack.raw.rotate_left(raw_by); let by = offset.checked_rem(pack.envelopes.len()).expect("artifacts"); pack.envelopes.rotate_left(by);
+        let sources = ReceiptSources::new(&pack.raw, &[]).expect("sources");
+        let context = EntityArtifactSetContext {
+            registry: &BTreeSet::new(),
+            base: &[],
+            tenant: None,
+        };
+        let checked = check_artifact_set_with_receipt(
+            &sources,
+            &context,
+            &ResourceLimitProfile::norn_limits_v1(),
+        )
+        .expect("admission");
+        assert!(
+            checked
+                .diagnostics
+                .iter()
+                .all(|d| d.severity != DiagnosticSeverity::Error),
+            "{:?}",
+            checked.diagnostics
+        );
+        assert!(checked.receipt.admitted);
+        let report = analyze_red_team(&pack.envelopes);
+        assert!(report.is_complete(), "{report:#?}");
+        assert!(
+            report.decode_errors.is_empty()
+                && report.evaluation_errors.is_empty()
+                && report.scope_confinement.is_empty()
+                && report.unauthenticated_settlements.is_empty()
+                && report.self_ratifiable_transitions.is_empty(),
+            "{report:#?}"
+        );
+        let honesty = classify_law_honesty(&pack.envelopes);
+        assert_eq!(honesty.len(), 3);
+        assert!(
+            honesty
+                .iter()
+                .all(|entry| entry.enforcement == LawEnforcementStatus::Enforced)
+        );
+    }
 }
 
 fn record_entry_and_refuse_expiry(
