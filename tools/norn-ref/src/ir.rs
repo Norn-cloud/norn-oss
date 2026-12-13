@@ -150,6 +150,12 @@ pub(crate) enum Op {
         months: u32,
         mode: DateMode,
     },
+    IntervalsOverlap {
+        a_start: u32,
+        a_end: u32,
+        b_start: u32,
+        b_end: u32,
+    },
     If {
         cond: u32,
         then: Block,

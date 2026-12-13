@@ -373,6 +373,100 @@ fn only_the_selected_branch_runs_and_calendar_clamp_respects_leap_years() {
             .code(),
         "date-overflow"
     );
+
+    // Half-open Instant interval overlap: touching, overlap, disjoint, and
+    // zero/reversed endpoints on either side without short-circuit bypass.
+    let instant = json!({"kind":"instant"});
+    let mut overlap = program(
+        &[
+            bind(0, &instant, json!({"kind":"param","param":0})),
+            bind(1, &instant, json!({"kind":"param","param":1})),
+            bind(2, &instant, json!({"kind":"param","param":2})),
+            bind(3, &instant, json!({"kind":"param","param":3})),
+            bind(
+                4,
+                &boolean,
+                json!({"kind":"intervals-overlap","aStart":0,"aEnd":1,"bStart":2,"bEnd":3}),
+            ),
+        ],
+        4,
+    );
+    overlap["params"] = json!([
+        {"name":"aStart","ty":instant},
+        {"name":"aEnd","ty":instant},
+        {"name":"bStart","ty":instant},
+        {"name":"bEnd","ty":instant}
+    ]);
+    for (a_start, a_end, b_start, b_end, expected) in [
+        ("10", "20", "20", "30", Ok(false)),
+        ("20", "30", "10", "20", Ok(false)),
+        (
+            "2024-02-01T00:00:00Z",
+            "2024-02-02T00:00:00Z",
+            "2024-02-02T00:00:00Z",
+            "2024-02-03T00:00:00Z",
+            Ok(false),
+        ),
+        ("-30", "-20", "-20", "-10", Ok(false)),
+        ("10", "25", "20", "30", Ok(true)),
+        ("20", "30", "10", "25", Ok(true)),
+        (
+            "2024-02-01T00:00:00Z",
+            "2024-02-02T00:00:00.000000001Z",
+            "2024-02-02T00:00:00Z",
+            "2024-02-03T00:00:00Z",
+            Ok(true),
+        ),
+        ("10", "20", "10", "20", Ok(true)),
+        ("10", "30", "15", "20", Ok(true)),
+        ("15", "20", "10", "30", Ok(true)),
+        ("-30", "-15", "-20", "-10", Ok(true)),
+        ("10", "20", "30", "40", Ok(false)),
+        ("30", "40", "10", "20", Ok(false)),
+        ("10", "10", "20", "30", Err("invalid-interval")),
+        ("25", "25", "20", "30", Err("invalid-interval")),
+        ("10", "20", "30", "30", Err("invalid-interval")),
+        ("30", "40", "10", "10", Err("invalid-interval")),
+        ("10", "30", "20", "20", Err("invalid-interval")),
+        ("10", "10", "20", "20", Err("invalid-interval")),
+        ("20", "10", "30", "40", Err("invalid-interval")),
+        ("30", "10", "15", "25", Err("invalid-interval")),
+        ("10", "20", "40", "30", Err("invalid-interval")),
+        ("30", "40", "20", "10", Err("invalid-interval")),
+        ("15", "25", "30", "10", Err("invalid-interval")),
+        ("20", "10", "40", "30", Err("invalid-interval")),
+        ("-10", "-20", "-30", "-25", Err("invalid-interval")),
+    ] {
+        let req = json!({
+            "program": overlap,
+            "input": {"aStart": a_start, "aEnd": a_end, "bStart": b_start, "bEnd": b_end}
+        });
+        let got = execute("eval-program", &req);
+        match expected {
+            Ok(flag) => assert_eq!(got.unwrap()["value"], json!(flag)),
+            Err(code) => assert_eq!(got.unwrap_err().code(), code),
+        }
+    }
+
+    // Non-Instant operands trap type.
+    let bad_ty = program(
+        &[
+            constant(0, &date, "date", json!("2024-02-01")),
+            constant(1, &date, "date", json!("2024-02-02")),
+            bind(
+                2,
+                &boolean,
+                json!({"kind":"intervals-overlap","aStart":0,"aEnd":1,"bStart":0,"bEnd":1}),
+            ),
+        ],
+        2,
+    );
+    assert_eq!(
+        execute("eval-program", &json!({"program":bad_ty}))
+            .unwrap_err()
+            .code(),
+        "type"
+    );
 }
 
 #[test]

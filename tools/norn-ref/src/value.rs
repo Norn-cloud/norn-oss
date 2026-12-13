@@ -100,6 +100,14 @@ impl Value {
         }
     }
 
+    pub fn instant(&self) -> Result<i128> {
+        if let Self::Instant(n) = self {
+            Ok(*n)
+        } else {
+            Err(Fault::Code("type"))
+        }
+    }
+
     pub fn number(&self) -> Result<Dec> {
         match self {
             Self::Int(n) => Ok(Dec::from(*n)),

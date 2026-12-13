@@ -138,6 +138,20 @@ fn eval_list(ty: &Ty, items: &[u32], regs: &Registers) -> Result<Value> {
     Ok(Value::List(out))
 }
 
+fn eval_intervals_overlap(regs: &Registers, ids: [u32; 4]) -> Result<Value> {
+    let get = |id: u32| regs.get(&id).ok_or(Fault::Code("unbound"));
+    let a_start = get(ids[0])?;
+    let a_end = get(ids[1])?;
+    let b_start = get(ids[2])?;
+    let b_end = get(ids[3])?;
+    let (a_start, a_end) = (a_start.instant()?, a_end.instant()?);
+    let (b_start, b_end) = (b_start.instant()?, b_end.instant()?);
+    if a_start >= a_end || b_start >= b_end {
+        return Err(Fault::Code("invalid-interval"));
+    }
+    Ok(Value::Bool(a_start < b_end && b_start < a_end))
+}
+
 struct Machine<'a> {
     params: Vec<Value>,
     tables: &'a [Table],
@@ -210,6 +224,12 @@ impl Machine<'_> {
                     matches!(mode, DateMode::Clamp),
                 )?))
             }
+            Op::IntervalsOverlap {
+                a_start,
+                a_end,
+                b_start,
+                b_end,
+            } => eval_intervals_overlap(regs, [*a_start, *a_end, *b_start, *b_end]),
             Op::If {
                 cond,
                 then,
