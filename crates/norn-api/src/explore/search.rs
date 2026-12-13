@@ -834,31 +834,34 @@ fn minimize_subsequence<T: Copy>(
 }
 
 #[cfg(test)]
-#[test]
-fn exploration_uses_admitted_programs() -> Result<(), String> {
-    let state = "review' or true";
-    let p = outside_state("status".into(), state.into()).map_err(|e| format!("{e:?}"))?;
-    let encoded = wire(&p).map_err(|e| format!("{e:?}"))?;
-    let replay: CoreProgram = norn_ir::runtime::decode(&encoded)?;
-    assert_eq!(p, replay);
-    let admitted = CandidatePredicate::admit(&replay)?;
-    for (value, holds) in [(state, false), ("done", true)] {
-        let row = [("status".to_owned(), RuntimeValue::String(value.into()))].into();
-        assert_eq!(admitted.holds(&row)?, holds);
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+    #[test]
+    fn exploration_uses_admitted_programs(generated in "state[a-z]{2,6}' or true") {
+        let check = || -> Result<(), String> {
+            let state = generated.as_str();
+            let p = outside_state("status".into(), state.into()).map_err(|e| format!("{e:?}"))?;
+            let encoded = wire(&p).map_err(|e| format!("{e:?}"))?;
+            let replay: CoreProgram = norn_ir::runtime::decode(&encoded)?;
+            assert_eq!(p, replay);
+            let admitted = CandidatePredicate::admit(&replay)?;
+            for (value, holds) in [(state, false), ("done", true)] {
+                let row = [("status".to_owned(), RuntimeValue::String(value.into()))].into();
+                assert_eq!(admitted.holds(&row)?, holds);
+            }
+            assert!(admitted.holds(&RuntimeObject::new()).is_err());
+            let mut untyped = p.clone();
+            untyped.body.result = norn_ir::v2::idx::Idx::from_raw(0);
+            for (target, ok) in [
+                (json!({"kind":"check_invariant","program":p}), true),
+                (json!({"kind":"check_invariant","program":untyped}), false),
+                (json!({"kind":"check_invariant","expr":"true"}), false),
+                (json!({"kind":"check_invariant","expr":"true","program":p}), false),
+            ] {
+                assert_eq!(serde_json::from_value::<Target>(target).is_ok(), ok);
+            }
+            Ok(())
+        };
+        check().expect("boundary law");
     }
-    assert!(admitted.holds(&RuntimeObject::new()).is_err());
-    let mut untyped = p.clone();
-    untyped.body.result = norn_ir::v2::idx::Idx::from_raw(0);
-    for (target, ok) in [
-        (json!({"kind":"check_invariant","program":p}), true),
-        (json!({"kind":"check_invariant","program":untyped}), false),
-        (json!({"kind":"check_invariant","expr":"true"}), false),
-        (
-            json!({"kind":"check_invariant","expr":"true","program":p}),
-            false,
-        ),
-    ] {
-        assert_eq!(serde_json::from_value::<Target>(target).is_ok(), ok);
-    }
-    Ok(())
 }

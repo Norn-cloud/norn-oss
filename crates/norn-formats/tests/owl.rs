@@ -41,7 +41,7 @@ fn interfaces(import: &norn_formats::SchemaImport) -> BTreeMap<String, Value> {
 }
 
 #[test]
-fn owl_ledger_conformance_and_goldens() {
+fn oracle_owl_ledger_conformance_and_goldens() {
     let import = support::check_conformance(&OwlReader, graph(), &config(), "ledger");
     support::assert_golden(
         "tests/goldens/owl/ledger.output.json",
@@ -53,35 +53,38 @@ fn owl_ledger_conformance_and_goldens() {
     );
 }
 
-#[test]
-fn owl_closed_witness_policy_requires_the_ledger_witnesses() {
-    let mut config = config();
-    config.witnesses = WitnessPolicy::Closed;
-    let import = OwlReader.import(graph(), &config);
-    let interfaces = interfaces(&import);
-    let member = |class: &str, id: &str| {
-        interfaces[class]["links"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|l| l["id"] == id)
-            .unwrap()
-            .clone()
-    };
-    assert_eq!(
-        member("ex.ln.Loan", "has_borrower")["cardinality"],
-        serde_json::json!({"to": "one", "from": "many", "required": true})
-    );
-    assert_eq!(
-        member("ex.agr.Contract", "has_party")["cardinality"]["required"],
-        true
-    );
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+    #[test]
+    fn owl_closed_witness_policy_requires_the_ledger_witnesses(generated in proptest::bool::ANY) {
+        let mut config = config();
+        if generated {
+            config.witnesses = WitnessPolicy::Closed;
+        }
+        let import = OwlReader.import(graph(), &config);
+        let interfaces = interfaces(&import);
+        let member = |class: &str, id: &str| {
+            interfaces[class]["links"].as_array().unwrap().iter().find(|l| l["id"] == id).unwrap().clone()
+        };
+        assert_eq!(
+            member("ex.ln.Loan", "has_borrower")["cardinality"],
+            if generated {
+                serde_json::json!({"to": "one", "from": "many", "required": true})
+            } else {
+                serde_json::json!({"to":"one","from":"many"})
+            }
+        );
+        assert_eq!(member("ex.agr.Contract", "has_party")["cardinality"]["required"] == true, generated);
+    }
 }
 
+proptest::proptest! {
 #[test]
-fn owl_unpinned_graph_fails_closed_with_complete_inventory() {
+fn owl_unpinned_graph_fails_closed_with_complete_inventory(index in 0_usize..64) {
     let mut config = config();
-    config.graph_sha256 = "0".repeat(64);
+    let digest = &mut config.graph_sha256;
+    let replacement = if digest.as_bytes()[index]==b'0' { "1" } else { "0" };
+    digest.replace_range(index..=index,replacement);
     let import = OwlReader.import(graph(), &config);
     assert!(import.source_schema.is_none() && import.layers.is_empty());
     assert!(
@@ -100,9 +103,12 @@ fn owl_unpinned_graph_fails_closed_with_complete_inventory() {
     assert_eq!(import.loss_report.summary().unexplained, 0);
 }
 
+}
+proptest::proptest! {
 #[test]
-fn owl_malformed_graph_is_refused() {
-    let bytes = b"<https://example.org/onto/Parties/A> <rel> <https://e.x/o> .\n";
+fn owl_malformed_graph_is_refused(relative in "[a-z]{1,32}") {
+    let text = format!("<https://example.org/onto/Parties/A> <{relative}> <https://e.x/o> .\n");
+    let bytes = text.as_bytes();
     let mut config = config();
     config.graph_sha256 = sha256_hex(bytes);
     let import = OwlReader.import(
@@ -118,6 +124,7 @@ fn owl_malformed_graph_is_refused() {
         .find(|d| d.code == "format.owl.invalid")
         .unwrap();
     assert!(error.message.contains("not absolute"), "{}", error.message);
+}
 }
 
 /// A small ratio ontology for the restriction rules: two
@@ -241,26 +248,26 @@ const LTV_PRINCIPAL: &str =
     "SubClassOf(ex-rt:LoanToValueRatio ObjectSomeValuesFrom(ex-rt:hasArgument ex-rt:Principal))";
 const LTV_APPRAISED: &str = "SubClassOf(ex-rt:LoanToValueRatio ObjectSomeValuesFrom(ex-rt:hasArgument ex-rt:AppraisedValue))";
 
-#[test]
-fn owl_closed_witness_policy_requires_existence_only() {
-    let import = ratios(WitnessPolicy::Closed);
-    let interfaces = interfaces(&import);
-    let argument = link(&interfaces, "ex.rt.LoanToValueRatio", "has_argument").unwrap();
-    assert_eq!(argument["target"], "ex.rt.Quantity");
-    assert_eq!(argument["cardinality"]["required"], true);
-    for axiom in [LTV_PRINCIPAL, LTV_APPRAISED] {
-        let entry = import
-            .loss_report
-            .entry(&SourceElement::definition("owl.axiom", axiom))
-            .unwrap();
-        assert!(
-            matches!(&entry.disposition, Disposition::Mapped { degraded: Some(d), .. } if d.code == "format.owl.filler_scoped"),
-            "{axiom}: {:?}",
-            entry.disposition
-        );
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+    #[test]
+    fn owl_closed_witness_policy_requires_existence_only(generated in proptest::bool::ANY) {
+        let import = ratios(if generated { WitnessPolicy::Closed } else { WitnessPolicy::Open });
+        let interfaces = interfaces(&import);
+        let argument = link(&interfaces, "ex.rt.LoanToValueRatio", "has_argument").unwrap();
+        assert_eq!(argument["target"], "ex.rt.Quantity");
+        assert_eq!(argument["cardinality"]["required"] == true, generated);
+        for axiom in [LTV_PRINCIPAL, LTV_APPRAISED] {
+            let entry = import.loss_report.entry(&SourceElement::definition("owl.axiom", axiom)).unwrap();
+            assert!(
+                matches!(&entry.disposition, Disposition::Mapped { degraded: Some(d), .. } if d.code == "format.owl.filler_scoped"),
+                "{axiom}: {:?}",
+                entry.disposition
+            );
+        }
+        let owns = link(&interfaces, "ex.rt.Holder", "owns").unwrap();
+        assert_eq!(owns["cardinality"]["to"], "many");
     }
-    let owns = link(&interfaces, "ex.rt.Holder", "owns").unwrap();
-    assert_eq!(owns["cardinality"]["to"], "many");
 }
 
 fn property<'a>(
@@ -275,15 +282,17 @@ fn property<'a>(
         .find(|property| property["id"] == id)
 }
 
+proptest::proptest! {
+#![proptest_config(proptest::test_runner::Config::with_cases(4))]
 #[test]
-fn owl_dag_blank_node_blowup_is_refused_within_budget() {
+fn owl_dag_blank_node_blowup_is_refused_within_budget(depth in 24_u32..30) {
     use std::fmt::Write as _;
 
     let mut nt = String::from(
         "<https://example.org/onto/Ratios/A> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Class> .\n\
          <https://example.org/onto/Ratios/A> <http://www.w3.org/2000/01/rdf-schema#subClassOf> _:b0 .\n",
     );
-    for level in 0..24_u32 {
+    for level in 0..depth {
         let next = level.saturating_add(1);
         writeln!(
             nt,
@@ -292,7 +301,7 @@ fn owl_dag_blank_node_blowup_is_refused_within_budget() {
         )
         .unwrap();
     }
-    nt.push_str("_:b24 <https://example.org/onto/Ratios/leaf> \"x\" .\n");
+    writeln!(nt,"_:b{depth} <https://example.org/onto/Ratios/leaf> \"x\" .").unwrap();
     let config = ratios_config(nt.as_bytes(), WitnessPolicy::Open);
     let import = OwlReader.import(
         OwlGraph {
@@ -309,4 +318,5 @@ fn owl_dag_blank_node_blowup_is_refused_within_budget() {
         "{:?}",
         import.diagnostics
     );
+}
 }

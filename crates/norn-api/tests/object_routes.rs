@@ -123,62 +123,56 @@ fn all_pages(host: &DevHost<NativeEngine>, actor: &str, limit: usize) -> Vec<Dis
     }
 }
 
-#[test]
-fn an_unreadable_row_is_absent_from_records_counts_and_cursors() {
-    let (host, _dir) = host();
-    for limit in [1, 3, 7, 100] {
-        let pages = all_pages(&host, "partial", limit);
-        for page in &pages {
-            assert!(page.records.iter().all(|r| r.id != HIDDEN), "limit {limit}");
-            assert_ne!(page.scanned_through.as_deref(), Some(HIDDEN), "{limit}");
-            let wire = serde_json::to_string(page).unwrap();
-            assert!(!wire.contains(HIDDEN), "limit {limit}: {wire}");
-        }
-        let total: usize = pages.iter().map(|p| p.records.len()).sum();
-        assert_eq!(total, fixture_writes().len() - 2, "limit {limit}");
-    }
-}
-
-#[test]
-fn live_object_routes_keep_refusals_opaque() {
-    let ((host, _dir), local) = (host(), scope());
-    let get = |actor, kind, id| get_object(&host, &scope(), Some(actor), kind, id, &Mapping);
-    assert_eq!(get("reader", TYPE, HIDDEN).unwrap().id, HIDDEN);
-    let absent = get("reader", TYPE, "SYN-NOT-THERE").unwrap_err();
-    assert_eq!(absent.status, 404);
-    let absent = serde_json::to_value(absent).unwrap();
-    for (actor, kind, id) in [
-        ("partial", TYPE, HIDDEN),
-        ("reader", TYPE, QUARANTINED),
-        ("reader", "demo.Other", HIDDEN),
-    ] {
-        assert_eq!(
-            serde_json::to_value(get(actor, kind, id).unwrap_err()).unwrap(),
-            absent
-        );
-    }
-    let page = |query, actor| get_object_page(&host, query, actor, TYPE, None, 10, &Mapping);
-    let denied = serde_json::to_string(&page(&local, None).unwrap_err()).unwrap();
-    let foreign = ScopeQuery {
-        org_id: Some("org_other".into()),
-        ..scope()
-    };
-    for (query, actor) in [(&local, "stranger"), (&foreign, "reader")] {
-        for refused in [
-            page(query, Some(actor)).unwrap_err(),
-            get_object(&host, query, Some(actor), TYPE, HIDDEN, &Mapping).unwrap_err(),
-        ] {
-            assert_eq!(serde_json::to_string(&refused).unwrap(), denied);
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+    #[test]
+    fn an_unreadable_row_is_absent_from_records_counts_and_cursors(generated in 1_usize..=100) {
+        let (host, _dir) = host();
+        for limit in [1, generated] {
+            let pages = all_pages(&host, "partial", limit);
+            for page in &pages {
+                assert!(page.records.iter().all(|r| r.id != HIDDEN), "limit {limit}");
+                assert_ne!(page.scanned_through.as_deref(), Some(HIDDEN), "{limit}");
+                let wire = serde_json::to_string(page).unwrap();
+                assert!(!wire.contains(HIDDEN), "limit {limit}: {wire}");
+            }
+            let total: usize = pages.iter().map(|p| p.records.len()).sum();
+            assert_eq!(total, fixture_writes().len().saturating_sub(2), "limit {limit}");
         }
     }
-    assert!(!denied.contains("org_demo") && !denied.contains("private policy"));
+    #[test]
+    fn live_object_routes_keep_refusals_opaque(generated in "law_[a-z]{4,10}") {
+        let ((host, _dir), local) = (host(), scope());
+        let get = |actor, kind, id| get_object(&host, &scope(), Some(actor), kind, id, &Mapping);
+        assert_eq!(get("reader", TYPE, HIDDEN).unwrap().id, HIDDEN);
+        let absent = get("reader", TYPE, "SYN-NOT-THERE").unwrap_err();
+        assert_eq!(absent.status, 404);
+        let absent = serde_json::to_value(absent).unwrap();
+        for (actor, kind, id) in
+        [("partial", TYPE, HIDDEN), ("reader", TYPE, QUARANTINED), ("reader", "demo.Other", HIDDEN)]
+        {
+            assert_eq!(serde_json::to_value(get(actor, kind, id).unwrap_err()).unwrap(), absent);
+        }
+        let page = |query, actor| get_object_page(&host, query, actor, TYPE, None, 10, &Mapping);
+        let denied = serde_json::to_string(&page(&local, None).unwrap_err()).unwrap();
+        let foreign = ScopeQuery { org_id: Some("org_other".into()), ..scope() };
+        for (query, actor) in [(&local, generated.as_str()), (&foreign, "reader")] {
+            for refused in [
+                page(query, Some(actor)).unwrap_err(),
+                get_object(&host, query, Some(actor), TYPE, HIDDEN, &Mapping).unwrap_err(),
+            ] {
+                assert_eq!(serde_json::to_string(&refused).unwrap(), denied);
+            }
+        }
+        assert!(!denied.contains("org_demo") && !denied.contains("private policy"));
+    }
 }
 
 /// Source ACLs narrow every read: a source-unauthorized, revoked, stale or
 /// uncleared-marking row is absent from objects, pages and grids even where
 /// Norn allows it, and Norn still denies what the source allows.
 #[test]
-fn source_acls_intersect_reads_pages_and_grids_strictest_wins() {
+fn oracle_source_acls_intersect_reads_pages_and_grids_strictest_wins() {
     let ((host, _dir), query) = (host(), ObjectQueryParams::default());
     let mirror = Arc::new(SourceAclMirror::new(Arc::new(ManualClock::at(10_000))));
     let host = host.with_source_acl(Arc::clone(&mirror));
@@ -298,38 +292,41 @@ impl SnapshotWrite {
     }
 }
 
-#[test]
-fn writes_between_or_inside_snapshot_reads_refuse_the_page() {
-    for (inside, effect) in [
-        (None, WriteEffect::Commit),
-        (Some(0), WriteEffect::Commit),
-        (Some(0), WriteEffect::Intake),
-        (Some(1), WriteEffect::Commit),
-        (Some(1), WriteEffect::Intake),
-    ] {
-        let (host, dir) = host();
-        let writes = SnapshotWrite {
-            path: dir.path().join("cell.sqlite"),
-            model: quality_model().0,
-            inside,
-            sections: std::sync::atomic::AtomicUsize::new(0),
-            effect,
-            heads: std::sync::Mutex::new(None),
-        };
-        let page = |access: &dyn ObjectAccess| {
-            get_object_page(&host, &scope(), Some("reader"), TYPE, None, 100, access)
-        };
-        let refused = page(&writes).unwrap_err();
-        assert_eq!(
-            (refused.status, refused.code.as_str(), refused.retryable),
-            (409, "object.snapshot_moved", true),
-            "{effect:?}, section {inside:?}"
-        );
-        let (before, after) = writes.heads.lock().expect("heads").expect("write happened");
-        assert_eq!(before == after, effect == WriteEffect::Intake);
-        if effect == WriteEffect::Commit {
-            let read = page(&Mapping).unwrap();
-            assert!(read.records.iter().any(|r| r.id == "SYN-INSIDE"));
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+    #[test]
+    fn writes_between_or_inside_snapshot_reads_refuse_the_page(generated in 80_usize..=100) {
+        for (inside, effect) in [
+            (None, WriteEffect::Commit),
+            (Some(0), WriteEffect::Commit),
+            (Some(0), WriteEffect::Intake),
+            (Some(1), WriteEffect::Commit),
+            (Some(1), WriteEffect::Intake),
+        ] {
+            let (host, dir) = host();
+            let writes = SnapshotWrite {
+                path: dir.path().join("cell.sqlite"),
+                model: quality_model().0,
+                inside,
+                sections: std::sync::atomic::AtomicUsize::new(0),
+                effect,
+                heads: std::sync::Mutex::new(None),
+            };
+            let page = |access: &dyn ObjectAccess| {
+                get_object_page(&host, &scope(), Some("reader"), TYPE, None, generated, access)
+            };
+            let refused = page(&writes).unwrap_err();
+            assert_eq!(
+                (refused.status, refused.code.as_str(), refused.retryable),
+                (409, "object.snapshot_moved", true),
+                "{effect:?}, section {inside:?}"
+            );
+            let (before, after) = writes.heads.lock().expect("heads").expect("write happened");
+            assert_eq!(before == after, effect == WriteEffect::Intake);
+            if effect == WriteEffect::Commit {
+                let read = page(&Mapping).unwrap();
+                assert!(read.records.iter().any(|r| r.id == "SYN-INSIDE"));
+            }
         }
     }
 }
@@ -358,19 +355,16 @@ impl norn_cell::engine::SqlEngine for NoRevision {
     norn_cell::forward_sql_read_isolation!(0);
 }
 
-#[test]
-fn a_revisioned_engine_without_a_revision_refuses_the_page() {
-    let (_native, dir) = host();
-    let opts = norn_cell::StoreOptions::default();
-    let engine = NoRevision(NativeEngine::open(&dir.path().join("cell.sqlite"), opts).unwrap());
-    let store = HostStore::from_engine(engine, quality_model().0).unwrap();
-    let host = DevHost::from_store(store, physical(), |cmd| cmd.payload.clone())
-        .unwrap()
-        .with_authorizer(Policy);
-    let r =
-        get_object_page(&host, &scope(), Some("reader"), TYPE, None, 100, &Mapping).unwrap_err();
-    assert_eq!(
-        (r.status, r.code.as_str()),
-        (503, "object.snapshot_unavailable")
-    );
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+    #[test]
+    fn a_revisioned_engine_without_a_revision_refuses_the_page(generated in 80_usize..=100) {
+        let (_native, dir) = host();
+        let opts = norn_cell::StoreOptions::default();
+        let engine = NoRevision(NativeEngine::open(&dir.path().join("cell.sqlite"), opts).unwrap());
+        let store = HostStore::from_engine(engine, quality_model().0).unwrap();
+        let host = DevHost::from_store(store, physical(), |cmd| cmd.payload.clone()).unwrap().with_authorizer(Policy);
+        let r = get_object_page(&host, &scope(), Some("reader"), TYPE, None, generated, &Mapping).unwrap_err();
+        assert_eq!((r.status, r.code.as_str()), (503, "object.snapshot_unavailable"));
+    }
 }

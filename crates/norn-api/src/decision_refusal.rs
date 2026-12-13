@@ -268,46 +268,37 @@ mod tests {
         }
     }
 
-    /// DIAG-DISCLOSE-1: an approval decision binds solely to its parked call's
-    /// action and a flow decision solely to `DECISION_REFUSAL_ACTION`. Denying
-    /// that action redacts the refusal even when the caller holds grants on the
-    /// other and on the chosen option's `effect.action`.
-    #[test]
-    fn decisions_bind_solely_to_their_decider_law_action() {
-        let held = "constitution.melt.convert";
-        for (call, bound, other, subject) in [
-            (
-                Some(held),
-                held,
-                DECISION_REFUSAL_ACTION,
-                Some("decision/dec_test"),
-            ),
-            (None, DECISION_REFUSAL_ACTION, "ops.refund.approve", None),
-        ] {
-            let decision = sample_decision(call);
-            assert_eq!(decider_law_action(&decision), bound);
-            let (host, queried) = host_with(&[other, "ops.refund.approve"]);
-            let cell = host.cell().unwrap();
-            let refused = check_answer(&host, "user:admin", &cell, &decision, &sample_body())
-                .expect_err("unevaluable decider law must refuse");
-            assert_eq!(refused.status, StatusCode::FORBIDDEN);
-            assert_eq!(refused.code, decision_codes::LAW_NOT_SATISFIED);
-            assert!(refused.reason.is_none());
-            assert_eq!(refused.explanation, Refusal::UNPROVEN_DETAIL);
-            assert_eq!(*queried.lock().unwrap(), vec![bound]);
-            let (host, queried) = host_with(&[bound]);
-            let cell = host.cell().unwrap();
-            let disclosed = check_answer(&host, "user:admin", &cell, &decision, &sample_body())
-                .expect_err("unevaluable decider law must refuse");
-            assert_eq!(*queried.lock().unwrap(), vec![bound]);
-            let reason = disclosed.reason.expect("explicit grant discloses reason");
-            assert_eq!(reason.law, "ops.refund.finance_limit");
-            assert!(
-                reason.values.is_empty(),
-                "an unevaluated law copies no values"
-            );
-            if let Some(subject) = subject {
-                assert_eq!(reason.subject, subject);
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+        #[test]
+        fn decisions_bind_solely_to_their_decider_law_action(generated in "constitution[.]melt[.][a-z]{5,9}") {
+            let held = generated.as_str();
+            for (call, bound, other, subject) in [
+                (Some(held), held, DECISION_REFUSAL_ACTION, Some("decision/dec_test")),
+                (None, DECISION_REFUSAL_ACTION, "ops.refund.approve", None),
+            ] {
+                let decision = sample_decision(call);
+                assert_eq!(decider_law_action(&decision), bound);
+                let (host, queried) = host_with(&[other, "ops.refund.approve"]);
+                let cell = host.cell().unwrap();
+                let refused = check_answer(&host, "user:admin", &cell, &decision, &sample_body())
+                    .expect_err("unevaluable decider law must refuse");
+                assert_eq!(refused.status, StatusCode::FORBIDDEN);
+                assert_eq!(refused.code, decision_codes::LAW_NOT_SATISFIED);
+                assert!(refused.reason.is_none());
+                assert_eq!(refused.explanation, Refusal::UNPROVEN_DETAIL);
+                assert_eq!(*queried.lock().unwrap(), vec![bound]);
+                let (host, queried) = host_with(&[bound]);
+                let cell = host.cell().unwrap();
+                let disclosed = check_answer(&host, "user:admin", &cell, &decision, &sample_body())
+                    .expect_err("unevaluable decider law must refuse");
+                assert_eq!(*queried.lock().unwrap(), vec![bound]);
+                let reason = disclosed.reason.expect("explicit grant discloses reason");
+                assert_eq!(reason.law, "ops.refund.finance_limit");
+                assert!(reason.values.is_empty(), "an unevaluated law copies no values");
+                if let Some(subject) = subject {
+                    assert_eq!(reason.subject, subject);
+                }
             }
         }
     }

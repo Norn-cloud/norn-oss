@@ -40,23 +40,26 @@ mod tests {
         view("actuals", seq, &[("week", None, NonAdditive), ("actual_low_minor", Some("EGP"), Additive), ("usd_minor", Some("USD"), Additive)], &[&[1, 900, 30], &[2, 1400, 45]])
     }
 
-    #[test]
-    fn compose_receipts_and_refusals() {
-        let sql = "SELECT f.week, a.actual_low_minor - LAG(a.actual_low_minor) OVER (ORDER BY f.week) AS wow_delta FROM forecast f LEFT JOIN actuals a ON f.week = a.week ORDER BY f.week";
-        let r = compose_views(&[forecast(42), actuals(42)], sql, ComposeLimits::default()).unwrap();
-        assert_eq!((r.snapshot_seq, r.derived_sql, r.plan_sha256.len(), r.row_count), (42, true, 64, 2));
-        assert_eq!(r.rows.get(1).and_then(|m| m.get("wow_delta")), Some(&json!(500)));
-        let key = |name| (name, None, NonAdditive);
-        let orders = view("orders", 7, &[key("order_id"), key("cust_id"), ("amt", Some("USD"), Additive)], &[&[1, 10, 100]]);
-        let payments = view("payments", 7, &[key("pay_id"), key("cust_id")], &[&[1, 10]]);
-        for (views, sql, code) in [
-            (vec![forecast(42), actuals(43)], "SELECT week FROM forecast", COMPOSE_SNAPSHOT_SKEW),
-            (vec![forecast(42), actuals(42)], "SELECT f.egp_minor + a.usd_minor AS bad FROM forecast f JOIN actuals a ON f.week = a.week", COMPOSE_SEMANTIC_UNIT_MISMATCH),
-            (vec![forecast(42)], "SELECT SUM(ending_cash_balance) AS total_cash FROM forecast", COMPOSE_SEMANTIC_NON_ADDITIVE_SUM),
-            (vec![orders, payments], "SELECT o.cust_id, SUM(o.amt) AS s FROM orders o JOIN payments p ON o.cust_id = p.cust_id GROUP BY o.cust_id", COMPOSE_SEMANTIC_FAN_OUT_JOIN),
-            (vec![forecast(42)], "DROP TABLE forecast", COMPOSE_SQL_NOT_READ_ONLY),
-        ] {
-            assert_eq!(compose_views(&views, sql, ComposeLimits::default()).unwrap_err().code, code, "{sql}");
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+        #[test]
+        fn compose_receipts_and_refusals(generated in 1_u64..10000) {
+            let sql = "SELECT f.week, a.actual_low_minor - LAG(a.actual_low_minor) OVER (ORDER BY f.week) AS wow_delta FROM forecast f LEFT JOIN actuals a ON f.week = a.week ORDER BY f.week";
+            let r = compose_views(&[forecast(generated), actuals(generated)], sql, ComposeLimits::default()).unwrap();
+            assert_eq!((r.snapshot_seq, r.derived_sql, r.plan_sha256.len(), r.row_count), (generated, true, 64, 2));
+            assert_eq!(r.rows.get(1).and_then(|m| m.get("wow_delta")), Some(&json!(500)));
+            let key = |name| (name, None, NonAdditive);
+            let orders = view("orders", 7, &[key("order_id"), key("cust_id"), ("amt", Some("USD"), Additive)], &[&[1, 10, 100]]);
+            let payments = view("payments", 7, &[key("pay_id"), key("cust_id")], &[&[1, 10]]);
+            for (views, sql, code) in [
+                (vec![forecast(generated), actuals(generated.saturating_add(1))], "SELECT week FROM forecast", COMPOSE_SNAPSHOT_SKEW),
+                (vec![forecast(generated), actuals(generated)], "SELECT f.egp_minor + a.usd_minor AS bad FROM forecast f JOIN actuals a ON f.week = a.week", COMPOSE_SEMANTIC_UNIT_MISMATCH),
+                (vec![forecast(generated)], "SELECT SUM(ending_cash_balance) AS total_cash FROM forecast", COMPOSE_SEMANTIC_NON_ADDITIVE_SUM),
+                (vec![orders, payments], "SELECT o.cust_id, SUM(o.amt) AS s FROM orders o JOIN payments p ON o.cust_id = p.cust_id GROUP BY o.cust_id", COMPOSE_SEMANTIC_FAN_OUT_JOIN),
+                (vec![forecast(generated)], "DROP TABLE forecast", COMPOSE_SQL_NOT_READ_ONLY),
+            ] {
+                assert_eq!(compose_views(&views, sql, ComposeLimits::default()).unwrap_err().code, code, "{sql}");
+            }
         }
     }
 }

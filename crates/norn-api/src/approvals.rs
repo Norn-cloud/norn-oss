@@ -1013,7 +1013,7 @@ mod tests {
 
     /// Exact spelling survives parking. Every command input participates in retry identity.
     #[test]
-    fn a_parked_call_reads_back_its_exact_input_or_none() {
+    fn oracle_a_parked_call_reads_back_its_exact_input_or_none() {
         let source = include_str!("../tests/fixtures/parked-approval.json");
         let parked = |exact: Value| {
             let mut value: Value = serde_json::from_str(source).unwrap();
@@ -1052,29 +1052,24 @@ mod tests {
         assert_eq!(commands.len(), 1152);
     }
 
-    /// `when` reads the call's target, never whichever write sorts
-    /// first; a target with no proposed values holds the call.
-    #[test]
-    fn when_reads_the_target_record_by_its_exact_key() {
-        let large = gate(&json!({"property":"amount","op":"gt","value":"1000"}));
-        let pr = |key, amount| put_at("purchasing.PurchaseRequest", key, json!({"amount": amount}));
-        let line = || put_at("purchasing.Line", "A-1", json!({ "amount": "5" }));
-        let object = json!({"objectType":"purchasing.PurchaseRequest","key":"PR-9"});
-        let record = json!({"amount":"1","object":object});
-        let call = || {
-            put_at(
-                "norn.ActionCall",
-                "purchasing.request.submit/k1",
-                record.clone(),
-            )
-        };
-        let target = vec![call(), line(), pr("PR-1", "3"), pr("PR-9", "2500.00")];
-        for (writes, why) in [
-            (target, "the target's 2500 waits"),
-            (vec![call(), line()], "no target values: held"),
-            (vec![pr("PR-9", "5")], "no call record: held"),
-        ] {
-            assert!(applies(&large, &writes, typed), "{why}");
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+        #[test]
+        fn when_reads_the_target_record_by_its_exact_key(generated in "law_[a-z]{4,10}") {
+            let large = gate(&json!({"property":"amount","op":"gt","value":"1000"}));
+            let pr = |key, amount| put_at("purchasing.PurchaseRequest", key, json!({"amount": amount}));
+            let line = || put_at("purchasing.Line", "A-1", json!({ "amount": "5" }));
+            let object = json!({"objectType":"purchasing.PurchaseRequest","key":generated.as_str()});
+            let record = json!({"amount":"1","object":object});
+            let call = || put_at("norn.ActionCall", "purchasing.request.submit/k1", record.clone());
+            let target = vec![call(), line(), pr("PR-1", "3"), pr(generated.as_str(), "2500.00")];
+            for (writes, why) in [
+                (target, "the target's 2500 waits"),
+                (vec![call(), line()], "no target values: held"),
+                (vec![pr(generated.as_str(), "5")], "no call record: held"),
+            ] {
+                assert!(applies(&large, &writes, typed), "{why}");
+            }
         }
     }
 }

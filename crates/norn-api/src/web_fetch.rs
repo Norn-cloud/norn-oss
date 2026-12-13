@@ -588,46 +588,46 @@ mod tests {
     use super::{WebFetchPolicy, html_to_text, receipt};
     use serde_json::json;
 
-    #[test]
-    fn the_policy_fails_closed_and_pages_become_untrusted_text() {
-        let policy = WebFetchPolicy::new(["docs.example.com", "*.example.org"]).expect("policy");
-        let refused = |url: &str| policy.admit(url).err().map(|e| format!("{e:?}"));
-        for (url, want) in [
-            ("https://docs.example.com/a", ""),
-            ("https://a.b.example.org/", ""),
-            ("https://example.org/", "NotAllowlisted"),
-            ("https://docs.example.com.evil.com/", "NotAllowlisted"),
-            ("http://docs.example.com/", "Scheme"),
-            ("file:///etc/passwd", "Scheme"),
-            ("https://u:p@docs.example.com/", "Credentials"),
-            ("https://169.254.169.254/latest", "IpLiteral"),
-            ("https://[fd00::1]/", "IpLiteral"),
-            ("https://localhost/", "InternalHost"),
-            ("https://metadata/", "InternalHost"),
-        ] {
-            let got = refused(url).unwrap_or_default();
-            assert_eq!(got.split(' ').next(), Some(want), "{url}");
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+        #[test]
+        fn the_policy_fails_closed_and_pages_become_untrusted_text(generated in "https://docs[.]example[.]com[.][a-z]{5}[.]com/") {
+            let policy = WebFetchPolicy::new(["docs.example.com", "*.example.org"]).expect("policy");
+            let refused = |url: &str| policy.admit(url).err().map(|e| format!("{e:?}"));
+            for (url, want) in [
+                ("https://docs.example.com/a", ""),
+                ("https://a.b.example.org/", ""),
+                ("https://example.org/", "NotAllowlisted"),
+                (generated.as_str(), "NotAllowlisted"),
+                ("http://docs.example.com/", "Scheme"),
+                ("file:///etc/passwd", "Scheme"),
+                ("https://u:p@docs.example.com/", "Credentials"),
+                ("https://169.254.169.254/latest", "IpLiteral"),
+                ("https://[fd00::1]/", "IpLiteral"),
+                ("https://localhost/", "InternalHost"),
+                ("https://metadata/", "InternalHost"),
+            ] {
+                let got = refused(url).unwrap_or_default();
+                assert_eq!(got.split(' ').next(), Some(want), "{url}");
+            }
+            let none = WebFetchPolicy::new([""; 0]).expect("empty");
+            assert!(none.admit("https://x.org/").is_err() && WebFetchPolicy::new(["x/"]).is_err());
+            let url = policy.admit("https://docs.example.com/a").expect("url");
+            let page = b"<head><title>A &amp; B</title></head><script>x()</script><h1>T</h1><p>a&nbsp;<b>5</b></p><ul><li>x</li><li>y</li></ul><!-- z -->";
+            let got = receipt(&policy, &url, (200, "text/html; charset=utf-8"), page, 7).expect("ok");
+            assert_eq!(got.text, "# T\n\na 5\n\n- x\n- y");
+            assert_eq!(got.sha256, crate::uploads::sha256_hex(page));
+            assert_eq!((got.title.as_deref(), got.label.integrity), (Some("A & B"), Untrusted));
+            let text = html_to_text("&lt;b&gt; &#65;&#x42; &bogus; <br/>c");
+            assert_eq!(text, "<b> AB &bogus;\nc");
+            let cells = D::parse(r#"{"o/a": ["docs.example.com"], "o/b": []}"#).expect("cells");
+            let offered = |cell, marking: &str| cells.offered(cell, &[marking.into()]).is_some();
+            assert!(offered("o/a", "untrusted.web") && offered("o/a", "untrusted"));
+            assert!(!offered("o/a", "untrusted.x") && !offered("o/b", "untrusted"));
+            assert!(!offered("o/z", "untrusted") && !offered("o/a", "pii"));
+            let unknown = tool_result(&json!(1), None).to_string();
+            let fetched = tool_result(&json!(1), Some(&Ok(got))).to_string();
+            assert!(unknown.contains("-32602") && fetched.contains("\"untrusted\""));
         }
-        let none = WebFetchPolicy::new([""; 0]).expect("empty");
-        assert!(none.admit("https://x.org/").is_err() && WebFetchPolicy::new(["x/"]).is_err());
-        let url = policy.admit("https://docs.example.com/a").expect("url");
-        let page = b"<head><title>A &amp; B</title></head><script>x()</script><h1>T</h1><p>a&nbsp;<b>5</b></p><ul><li>x</li><li>y</li></ul><!-- z -->";
-        let got = receipt(&policy, &url, (200, "text/html; charset=utf-8"), page, 7).expect("ok");
-        assert_eq!(got.text, "# T\n\na 5\n\n- x\n- y");
-        assert_eq!(got.sha256, crate::uploads::sha256_hex(page));
-        assert_eq!(
-            (got.title.as_deref(), got.label.integrity),
-            (Some("A & B"), Untrusted)
-        );
-        let text = html_to_text("&lt;b&gt; &#65;&#x42; &bogus; <br/>c");
-        assert_eq!(text, "<b> AB &bogus;\nc");
-        let cells = D::parse(r#"{"o/a": ["docs.example.com"], "o/b": []}"#).expect("cells");
-        let offered = |cell, marking: &str| cells.offered(cell, &[marking.into()]).is_some();
-        assert!(offered("o/a", "untrusted.web") && offered("o/a", "untrusted"));
-        assert!(!offered("o/a", "untrusted.x") && !offered("o/b", "untrusted"));
-        assert!(!offered("o/z", "untrusted") && !offered("o/a", "pii"));
-        let unknown = tool_result(&json!(1), None).to_string();
-        let fetched = tool_result(&json!(1), Some(&Ok(got))).to_string();
-        assert!(unknown.contains("-32602") && fetched.contains("\"untrusted\""));
     }
 }

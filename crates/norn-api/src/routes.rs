@@ -529,68 +529,67 @@ mod tests {
         }
     }
     #[test]
-    fn default_deny_and_explicit_scope_precede_disclosure() {
-        let (actor, host) = (Some("reviewer@demo"), host());
-        assert_eq!(get_defs(&host, &query(), actor).unwrap_err().status, 403);
-        let host = host.with_authorizer(Fixture);
-        assert_eq!(get_defs(&host, &query(), None).unwrap_err().status, 403);
-        for org in [Some("foreign".into()), None] {
-            let mut bad = query();
-            bad.org_id = org;
-            let err = get_defs(&host, &bad, actor).unwrap_err();
-            assert_eq!(err.code, "authz.denied");
+    fn oracle_definition_reads_match_scope_and_actor_policy() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        struct Counting(Arc<AtomicUsize>);
+        impl Authorizer for Counting {
+            fn authorize(&self, req: &AccessRequest<'_>) -> Result<(), Refusal> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Fixture.authorize(req)
+            }
         }
-    }
-    #[test]
-    fn denied_read_refusals_do_not_disclose_the_physical_scope() {
-        for host in [host(), host().with_authorizer(Fixture)] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let denied = host();
+        let scoped = host().with_authorizer(Counting(Arc::clone(&calls)));
+        let baseline = get_defs(&denied, &query(), None).unwrap_err();
+        assert_eq!(
+            (baseline.status, baseline.code.as_str()),
+            (403, "authz.denied")
+        );
+        let opaque = serde_json::to_string(&baseline).unwrap();
+        let mut expected_calls = 0_usize;
+        for (configured, service) in [(false, &denied), (true, &scoped)] {
             for actor in [None, Some("clerk@demo"), Some("reviewer@demo")] {
-                let mut m = query();
-                m.version = Some(999);
-                let base = get_defs(&host, &m, actor).unwrap_err();
-                let exp = serde_json::to_string(&base).unwrap();
                 for org in [None, Some("foreign"), Some("org_demo")] {
                     for env in [None, Some("foreign"), Some("dev")] {
-                        let req = DefinitionsQuery {
-                            org_id: org.map(str::to_owned),
-                            environment_id: env.map(str::to_owned),
-                            version: Some(999),
-                        };
-                        let err = get_defs(&host, &req, actor).unwrap_err();
-                        let wire = serde_json::to_string(&err).unwrap();
-                        if base.status == 403 {
-                            assert_eq!((err.status, wire.as_str()), (base.status, exp.as_str()));
+                        for version in [None, Some(999)] {
+                            let req = DefinitionsQuery {
+                                org_id: org.map(str::to_owned),
+                                environment_id: env.map(str::to_owned),
+                                version,
+                            };
+                            let allowed = configured
+                                && actor == Some("reviewer@demo")
+                                && org == Some("org_demo")
+                                && env == Some("dev");
+                            let response = get_defs(service, &req, actor);
+                            expected_calls = expected_calls.saturating_add(usize::from(configured));
+                            assert_eq!(calls.load(Ordering::Relaxed), expected_calls);
+                            assert_eq!(response.is_ok(), allowed && version.is_none());
+                            if let Err(err) = response {
+                                let wire = serde_json::to_string(&err).unwrap();
+                                if allowed {
+                                    assert_eq!(err.status, 404);
+                                } else {
+                                    assert_eq!(err.status, 403);
+                                    assert_eq!(wire, opaque);
+                                }
+                                assert!(
+                                    !wire.contains(&service.scope().org_id)
+                                        && !wire.contains(&service.scope().environment_id)
+                                );
+                            }
                         }
-                        assert!(!wire.contains(&host.scope().org_id), "{wire}");
-                        assert!(!wire.contains(&host.scope().environment_id), "{wire}");
                     }
                 }
             }
         }
     }
     #[test]
-    fn authorization_runs_for_matching_foreign_and_missing_scopes() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        struct Counting(Arc<AtomicUsize>);
-        impl Authorizer for Counting {
-            fn authorize(&self, req: &AccessRequest<'_>) -> Result<(), Refusal> {
-                self.0.fetch_add(1, Ordering::Relaxed);
-                crate::authz::DenyAll.authorize(req)
-            }
-        }
-        let calls = Arc::new(AtomicUsize::new(0));
-        let host = host().with_authorizer(Counting(Arc::clone(&calls)));
-        for org in [Some("org_demo"), Some("foreign"), None] {
-            let mut req = query();
-            req.org_id = org.map(str::to_owned);
-            let err = get_defs(&host, &req, None).unwrap_err();
-            assert_eq!(err.code, "authz.denied");
-        }
-        assert_eq!(calls.load(Ordering::Relaxed), 3);
-    }
-    #[test]
-    fn a_workspace_without_studio_definitions_is_served_the_record_page() {
+    fn oracle_a_workspace_without_studio_definitions_is_served_the_record_page() {
         use crate::builtin_pages::{PAGES, RECORD_PAGE_ID};
         let host = host().with_authorizer(Fixture);
         let served = get_defs(&host, &query(), Some("reviewer@demo")).unwrap();
@@ -611,18 +610,22 @@ mod tests {
         assert_eq!(b0["artifact"]["artifactId"], RECORD_PAGE_ID);
         assert_eq!(b0["sha256"], page.sha256.as_str());
     }
-    #[test]
-    fn a_workspace_record_page_replaces_the_builtin() {
-        let page = crate::builtin_pages::PAGES[0].1;
-        let host = host_with(&[SOURCE, page.trim()]).with_authorizer(Fixture);
-        let served = get_defs(&host, &query(), Some("reviewer@demo")).unwrap();
-        assert_eq!(served.artifacts.len(), 2);
-        let id = crate::builtin_pages::RECORD_PAGE_ID;
-        assert!(served.artifacts.iter().any(|a| a.get().contains(id)));
-        assert!(served.builtins.is_empty());
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+        #[test]
+        fn a_workspace_record_page_replaces_the_builtin(generated in proptest::bool::ANY) {
+            let page = crate::builtin_pages::PAGES[0].1;
+            let mut inputs = [SOURCE,page.trim()]; if generated { inputs.reverse(); }
+            let host = host_with(&inputs).with_authorizer(Fixture);
+            let served = get_defs(&host, &query(), Some("reviewer@demo")).unwrap();
+            assert_eq!(served.artifacts.len(), 2);
+            let id = crate::builtin_pages::RECORD_PAGE_ID;
+            assert!(served.artifacts.iter().any(|a| a.get().contains(id)));
+            assert!(served.builtins.is_empty());
+        }
     }
     #[test]
-    fn admitted_document_and_missing_version_preserve_cell_state() {
+    fn oracle_admitted_document_and_missing_version_preserve_cell_state() {
         let (actor, host) = (Some("reviewer@demo"), host().with_authorizer(Fixture));
         let before = host.cell().unwrap().owner().verified_head().unwrap();
         let res = get_defs(&host, &query(), actor).unwrap();
@@ -700,7 +703,7 @@ mod tests {
         }
     }
     #[test]
-    fn retained_base_definitions_verify_and_are_listed() {
+    fn oracle_retained_base_definitions_verify_and_are_listed() {
         let adm = OverBase::admit();
         let (mut exp, mut rev) = (adm.base_ids.clone(), adm.artifacts.clone());
         exp.sort();
@@ -711,63 +714,67 @@ mod tests {
             assert!(!listed.is_empty() && listed == exp, "{listed:?}");
         }
     }
-    #[test]
-    fn substituted_replayed_or_missing_base_artifacts_refuse() {
-        let adm = OverBase::admit();
-        let a = adm.position(&adm.base_ids[0]);
-        let b = adm.position(&adm.base_ids[1]);
-        let unavail = "defs.receipt_context_unavailable";
-        let mut sub = adm.artifacts.clone();
-        sub[a]["lifecycle"] = "deprecated".into();
-        assert_eq!(adm.verify(sub).unwrap_err().code, "host.error");
-        let mut ver = adm.artifacts.clone();
-        ver[a]["version"] = "9.9.9".into();
-        assert_eq!(adm.verify(ver).unwrap_err().code, unavail);
-        let mut rep = adm.artifacts.clone();
-        rep[a]["version"] = "0.0.1".into();
-        rep[a]["lifecycle"] = "superseded".into();
-        assert_eq!(adm.verify(rep).unwrap_err().code, unavail);
-        let mut dup = adm.artifacts.clone();
-        dup[b] = dup[a].clone();
-        assert_eq!(adm.verify(dup).unwrap_err().code, "host.error");
-        let mut part = adm.artifacts.clone();
-        part.remove(b);
-        let r = adm.verify(part).unwrap_err();
-        assert_eq!((r.status, r.code.as_str()), (409, unavail));
-        let got = serde_json::to_string(&r).unwrap();
-        let exp = serde_json::to_string(&context_unavailable()).unwrap();
-        assert_eq!(got, exp);
-    }
-    #[test]
-    fn retained_receipt_checks_sources_and_context_without_readmission() {
-        let host = host();
-        let inst = installed(&host);
-        let verify = |set: &InstalledDefinitionSet| verify_retained(set, host.scope());
-        let rewrite = |set: &mut InstalledDefinitionSet, k: &str, v: serde_json::Value| {
-            let txt = set.admission_receipt.as_deref().unwrap();
-            let mut r = RuntimeValue::from_json_text(txt).unwrap();
-            let v = RuntimeValue::from_json_text(v.to_string()).unwrap();
-            r.as_object_mut().unwrap().insert(k.into(), v);
-            let out = String::from_utf8(r.canonical_json().unwrap()).unwrap();
-            set.receipt_sha256 = norn_checker::admission_receipt_sha256(&out).unwrap();
-            set.admission_receipt = Some(out);
-        };
-        assert!(verify(&inst).is_ok());
-        let cases: [(&str, serde_json::Value, &str); 6] = serde_json::from_str(include_str!(
-            "../tests/fixtures/retained-receipt-mutations.json"
-        ))
-        .unwrap();
-        for (k, v, exp) in cases {
-            let mut bad = inst.clone();
-            rewrite(&mut bad, k, v);
-            assert_eq!(verify(&bad).unwrap_err().code, exp, "{k}");
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+        #[test]
+        fn substituted_replayed_or_missing_base_artifacts_refuse(generated in "9[.][1-9][.][1-9]") {
+            let adm = OverBase::admit();
+            let a = adm.position(&adm.base_ids[0]);
+            let b = adm.position(&adm.base_ids[1]);
+            let unavail = "defs.receipt_context_unavailable";
+            let mut sub = adm.artifacts.clone();
+            sub[a]["lifecycle"] = "deprecated".into();
+            assert_eq!(adm.verify(sub).unwrap_err().code, "host.error");
+            let mut ver = adm.artifacts.clone();
+            ver[a]["version"] = generated.as_str().into();
+            assert_eq!(adm.verify(ver).unwrap_err().code, unavail);
+            let mut rep = adm.artifacts.clone();
+            rep[a]["version"] = "0.0.1".into();
+            rep[a]["lifecycle"] = "superseded".into();
+            assert_eq!(adm.verify(rep).unwrap_err().code, unavail);
+            let mut dup = adm.artifacts.clone();
+            dup[b] = dup[a].clone();
+            assert_eq!(adm.verify(dup).unwrap_err().code, "host.error");
+            let mut part = adm.artifacts.clone();
+            part.remove(b);
+            let r = adm.verify(part).unwrap_err();
+            assert_eq!((r.status, r.code.as_str()), (409, unavail));
+            let got = serde_json::to_string(&r).unwrap();
+            let exp = serde_json::to_string(&context_unavailable()).unwrap();
+            assert_eq!(got, exp);
         }
-        let mut digest = inst.clone();
-        digest.receipt_sha256 = "0".repeat(64);
-        let mut source = inst;
-        source.canonical_set = "[]".into();
-        for bad in [digest, source] {
-            assert_eq!(verify(&bad).unwrap_err().status, 500);
+    }
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+        #[test]
+        fn retained_receipt_checks_sources_and_context_without_readmission(generated in "[a-f0-9]{64}") {
+            let host = host();
+            let inst = installed(&host);
+            let verify = |set: &InstalledDefinitionSet| verify_retained(set, host.scope());
+            let rewrite = |set: &mut InstalledDefinitionSet, k: &str, v: serde_json::Value| {
+                let txt = set.admission_receipt.as_deref().unwrap();
+                let mut r = RuntimeValue::from_json_text(txt).unwrap();
+                let v = RuntimeValue::from_json_text(v.to_string()).unwrap();
+                r.as_object_mut().unwrap().insert(k.into(), v);
+                let out = String::from_utf8(r.canonical_json().unwrap()).unwrap();
+                set.receipt_sha256 = norn_checker::admission_receipt_sha256(&out).unwrap();
+                set.admission_receipt = Some(out);
+            };
+            assert!(verify(&inst).is_ok());
+            let cases: [(&str, serde_json::Value, &str); 6] =
+            serde_json::from_str(include_str!("../tests/fixtures/retained-receipt-mutations.json")).unwrap();
+            for (k, v, exp) in cases {
+                let mut bad = inst.clone();
+                rewrite(&mut bad, k, v);
+                assert_eq!(verify(&bad).unwrap_err().code, exp, "{k}");
+            }
+            let mut digest = inst.clone();
+            digest.receipt_sha256 = generated;
+            let mut source = inst;
+            source.canonical_set = "[]".into();
+            for bad in [digest, source] {
+                assert_eq!(verify(&bad).unwrap_err().status, 500);
+            }
         }
     }
 }

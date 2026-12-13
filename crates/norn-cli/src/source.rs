@@ -368,23 +368,26 @@ fn execute_pull(
 mod tests {
     use super::*;
 
-    #[test]
-    fn src_ident_1_only_reviewed_items_carry_canonical_identity() {
-        let row = RuntimeValue::from_json_text(r#"{"name":"ROW-1","item_code":"ITEM-1","item_name":"Sample","stock_uom":"Nos","modified":"2026-11-04 00:00:00"}"#).expect("row");
-        let unknown = erpnext_row(&row, &Crosswalk::default()).expect("unreviewed");
-        assert!(!unknown.record.contains_key("norn_ref"));
-        let crosswalk =
-            crosswalk(r#"{"erpnext":{"items":{"ROW-1":"demo/item/1"}}}"#).expect("reviewed");
-        let known = erpnext_row(&row, &crosswalk).expect("mapped");
-        assert_eq!(known.record.get("norn_ref"), Some(&string("demo/item/1")));
-        let sealed = observation("test/1", known, 1).expect("sealed");
-        let sealed = RuntimeValue::from_json_text(sealed).expect("JSON");
-        assert_eq!(text(&sealed, "/raw/source"), Ok("erpnext"));
-        assert!(text(&sealed, "/raw/payload_digest").is_ok());
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+        #[test]
+        fn src_ident_1_only_reviewed_items_carry_canonical_identity(generated in "demo/item/[0-9]{3,10}") {
+            let row = RuntimeValue::from_json_text(r#"{"name":"ROW-1","item_code":"ITEM-1","item_name":"Sample","stock_uom":"Nos","modified":"2026-11-04 00:00:00"}"#).expect("row");
+            let unknown = erpnext_row(&row, &Crosswalk::default()).expect("unreviewed");
+            assert!(!unknown.record.contains_key("norn_ref"));
+            let crosswalk = crosswalk(&r#"{"erpnext":{"items":{"ROW-1":"demo/item/1"}}}"#.replace("demo/item/1", &generated))
+                .expect("reviewed");
+            let known = erpnext_row(&row, &crosswalk).expect("mapped");
+            assert_eq!(known.record.get("norn_ref"), Some(&string(&generated)));
+            let sealed = observation("test/1", known, 1).expect("sealed");
+            let sealed = RuntimeValue::from_json_text(sealed).expect("JSON");
+            assert_eq!(text(&sealed, "/raw/source"), Ok("erpnext"));
+            assert!(text(&sealed, "/raw/payload_digest").is_ok());
+        }
     }
 
     #[test]
-    fn src_read_1_keyset_keeps_the_boundary_item_when_an_earlier_item_moves() {
+    fn oracle_src_read_1_keyset_keeps_the_boundary_item_when_an_earlier_item_moves() {
         use std::io::{BufRead as _, BufReader, Write as _};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listen");
         let base = format!("http://{}", listener.local_addr().expect("address"));
@@ -471,41 +474,31 @@ mod tests {
         );
     }
 
-    #[test]
-    fn src_read_1_credentials_require_tls_or_loopback() {
-        for path in ["@evil.example/x", "api/x", "https://evil.example/x"] {
-            assert!(checked_url("https://erp.example", path).is_err());
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+        #[test]
+        fn src_read_1_credentials_require_tls_or_loopback(generated in "http://127[.]0[.]0[.]1[.][a-z]{4}[.]test") {
+            for path in ["@evil.example/x", "api/x", "https://evil.example/x"] {
+                assert!(checked_url("https://erp.example", path).is_err());
+            }
+            assert!(checked_url("http://example.test", "/api/resource/Item").is_err());
+            assert!(checked_url(generated.as_str(), "/api/resource/Item").is_err());
+            assert!(checked_url("http://127.0.0.1:8000@example.test", "/api/resource/Item").is_err());
+            assert!(checked_url("https://user:password@example.test", "/api/resource/Item").is_err());
+            assert!(checked_url("http://127.0.0.1:8000", "/api/resource/Item").is_ok());
+            assert!(checked_url("http://localhost:8000", "/api/resource/Item").is_ok());
+            assert!(checked_url("http://[::1]:8000", "/api/resource/Item").is_ok());
+            assert!(checked_url("https://example.test", "/api/resource/Item").is_ok());
         }
-        assert!(checked_url("http://example.test", "/api/resource/Item").is_err());
-        assert!(checked_url("http://127.0.0.1.example.test", "/api/resource/Item").is_err());
-        assert!(checked_url("http://127.0.0.1:8000@example.test", "/api/resource/Item").is_err());
-        assert!(checked_url("https://user:password@example.test", "/api/resource/Item").is_err());
-        assert!(checked_url("http://127.0.0.1:8000", "/api/resource/Item").is_ok());
-        assert!(checked_url("http://localhost:8000", "/api/resource/Item").is_ok());
-        assert!(checked_url("http://[::1]:8000", "/api/resource/Item").is_ok());
-        assert!(checked_url("https://example.test", "/api/resource/Item").is_ok());
-    }
-
-    #[test]
-    fn doctype_traversal_and_object_field_lookup_are_safe() {
-        for bad in [
-            "",
-            ".",
-            "..",
-            "../Secret",
-            "Item/x",
-            "Item?a=1",
-            "Item#f",
-            "Item%2f",
-        ] {
-            assert!(validate_doctype_segment(bad).is_err(), "{bad}");
+        #[test]
+        fn doctype_traversal_and_object_field_lookup_are_safe(generated in "[A-Z][a-z]{3,8}%2f") {
+            for bad in ["", ".", "..", "../Secret", "Item/x", "Item?a=1", "Item#f", generated.as_str()] {
+                assert!(validate_doctype_segment(bad).is_err(), "{bad}");
+            }
+            assert_eq!(validate_doctype_segment("Item"), Ok("Item".to_owned()));
+            assert_eq!(validate_doctype_segment("Sales Order"), Ok("Sales%20Order".to_owned()));
+            let obj = RuntimeValue::from_json_text(r#"{"a/b~c":"value"}"#).expect("obj");
+            assert_eq!(object_text(&obj, "a/b~c"), Ok("value"));
         }
-        assert_eq!(validate_doctype_segment("Item"), Ok("Item".to_owned()));
-        assert_eq!(
-            validate_doctype_segment("Sales Order"),
-            Ok("Sales%20Order".to_owned())
-        );
-        let obj = RuntimeValue::from_json_text(r#"{"a/b~c":"value"}"#).expect("obj");
-        assert_eq!(object_text(&obj, "a/b~c"), Ok("value"));
     }
 }

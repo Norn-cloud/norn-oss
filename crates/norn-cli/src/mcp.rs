@@ -220,59 +220,51 @@ mod tests {
     use norn_api::mcp::Backend as _;
     use norn_ir::{RuntimeObject, RuntimeValue};
 
-    #[test]
-    fn clap_flag_injection_and_outside_check_paths_are_refused() {
-        let injected = Human::current_dir()
-            .call(
-                "norn.capabilities",
-                RuntimeObject::from([("cursor".into(), RuntimeValue::String("--help".into()))]),
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+        #[test]
+        fn clap_flag_injection_and_outside_check_paths_are_refused(generated in "--help=[a-z]{4}") {
+            let injected = Human::current_dir()
+                .call(
+                    "norn.capabilities",
+                RuntimeObject::from([("cursor".into(), RuntimeValue::String(generated.as_str().into()))]),
                 RuntimeObject::new(),
             )
-            .map(|_| ())
-            .unwrap_err();
-        assert!(injected.explanation.contains("restart"));
-
-        let escaped = Human::current_dir()
-            .call(
-                "norn.check",
+                .map(|_| ())
+                .unwrap_err();
+            assert!(injected.explanation.contains("restart"));
+            let escaped = Human::current_dir()
+                .call(
+                    "norn.check",
                 RuntimeObject::from([
-                    (
-                        "artifacts".into(),
-                        RuntimeValue::String("/etc/hosts".into()),
-                    ),
-                    ("context".into(), RuntimeValue::String("/etc/hosts".into())),
+                        ("artifacts".into(), RuntimeValue::String("/etc/hosts".into())),
+                        ("context".into(), RuntimeValue::String("/etc/hosts".into())),
                 ]),
                 RuntimeObject::new(),
             )
-            .map(|_| ())
-            .unwrap_err();
-        assert!(escaped.explanation.contains("working directory"));
-    }
-
-    #[test]
-    fn serve_recovers_after_oversized_and_invalid_utf8_lines() {
-        let mut session = catalog_session().unwrap().stateless();
-        let mut backend = Human::current_dir();
-        let mut raw = vec![b'a'; super::MAX_MCP_LINE_BYTES.saturating_add(16)];
-        raw.push(b'\n');
-        raw.extend_from_slice(&[0xff, 0xfe, b'\n']);
-        raw.extend_from_slice(br#"{"jsonrpc":"2.0","id":7,"method":"tools/list"}"#);
-        raw.push(b'\n');
-        let mut cursor = std::io::Cursor::new(raw);
-        let mut out = Vec::new();
-        super::serve_io(&mut session, &mut backend, &mut cursor, &mut out).unwrap();
-        let replies: Vec<serde_json::Value> = String::from_utf8(out)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
-        let codes: Vec<_> = replies
-            .iter()
-            .map(|reply| reply.pointer("/error/code")?.as_i64())
-            .collect();
-        assert_eq!(codes, [Some(-32600), Some(-32700), None]);
-        let last = replies.last().unwrap();
-        assert!(last.get("id") == Some(&serde_json::json!(7)) && last.get("result").is_some());
+                .map(|_| ())
+                .unwrap_err();
+            assert!(escaped.explanation.contains("working directory"));
+        }
+        #[test]
+        fn serve_recovers_after_oversized_and_invalid_utf8_lines(generated in 1_usize..4096) {
+            let mut session = catalog_session().unwrap().stateless();
+            let mut backend = Human::current_dir();
+            let mut raw = vec![b'a'; super::MAX_MCP_LINE_BYTES.saturating_add(generated)];
+            raw.push(b'\n');
+            raw.extend_from_slice(&[0xff, 0xfe, b'\n']);
+            raw.extend_from_slice(br#"{"jsonrpc":"2.0","id":7,"method":"tools/list"}"#);
+            raw.push(b'\n');
+            let mut cursor = std::io::Cursor::new(raw);
+            let mut out = Vec::new();
+            super::serve_io(&mut session, &mut backend, &mut cursor, &mut out).unwrap();
+            let replies: Vec<serde_json::Value> =
+            String::from_utf8(out).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+            let codes: Vec<_> = replies.iter().map(|reply| reply.pointer("/error/code")?.as_i64()).collect();
+            assert_eq!(codes, [Some(-32600), Some(-32700), None]);
+            let last = replies.last().unwrap();
+            assert!(last.get("id") == Some(&serde_json::json!(7)) && last.get("result").is_some());
+        }
     }
 
     fn assert_check_refused_outside(
@@ -294,71 +286,57 @@ mod tests {
         assert!(explanation.as_str().unwrap().contains("working directory"));
     }
 
-    #[test]
-    fn mcp_refuses_parent_traversal_and_escaping_symlink_paths() {
-        let ws = TempWorkspace::new("escape-refusal").unwrap();
-        let mut session = catalog_session_for(ws.path()).unwrap().stateless();
-        let mut backend = Human::with_workspace(ws.path().to_path_buf());
-        assert_check_refused_outside(&mut session, &mut backend, "../escape.ts");
-        #[cfg(unix)]
-        {
-            let outside = TempWorkspace::new("outside-symlink").unwrap();
-            let secret = outside.write("secret.ts", "export const x = 1\n").unwrap();
-            std::fs::create_dir_all(ws.path().join("src")).unwrap();
-            let link = ws.path().join("src/escape_link.ts");
-            std::os::unix::fs::symlink(&secret, &link).unwrap();
-            assert_check_refused_outside(&mut session, &mut backend, "src/escape_link.ts");
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+        #[test]
+        fn mcp_refuses_parent_traversal_and_escaping_symlink_paths(generated in "[.][.]/[a-z]{6}[.]ts") {
+            let ws = TempWorkspace::new("escape-refusal").unwrap();
+            let mut session = catalog_session_for(ws.path()).unwrap().stateless();
+            let mut backend = Human::with_workspace(ws.path().to_path_buf());
+            assert_check_refused_outside(&mut session, &mut backend, generated.as_str());
+            #[cfg(unix)]
+            {
+                let outside = TempWorkspace::new("outside-symlink").unwrap();
+                let secret = outside.write("secret.ts", "export const x = 1\n").unwrap();
+                std::fs::create_dir_all(ws.path().join("src")).unwrap();
+                let link = ws.path().join("src/escape_link.ts");
+                std::os::unix::fs::symlink(&secret, &link).unwrap();
+                assert_check_refused_outside(&mut session, &mut backend, "src/escape_link.ts");
+            }
         }
-    }
-
-    #[test]
-    fn mcp_check_source_stops_norn_json_walk_at_workspace_root() {
-        let parent = TempWorkspace::new("confinement-parent").unwrap();
-        parent.write(
-            "norn.json",
-            r#"{"format":"norn-project/1","name":"outside","sources":["workspace/src"],"scope":{"orgId":"org_outside","environmentId":"prod"}}"#,
-        ).unwrap();
-        parent
-            .write(".github/workflows/ci.yml", "name: outside-ci\non: push\n")
-            .unwrap();
-        let workspace_root = parent.path().join("workspace");
-        std::fs::create_dir_all(&workspace_root).unwrap();
-        parent
-            .write("workspace/src/model.ts", crate::test_support::TICKET_TS)
-            .unwrap();
-
-        let without_scope = crate::mcp_tools::call_tool(
-            "norn.check",
-            RuntimeObject::from([("source".into(), RuntimeValue::String("src/model.ts".into()))]),
-            &workspace_root,
-        );
-        let refusal = without_scope.map(|_| ()).unwrap_err();
-        assert!(
-            refusal.explanation.contains("--org") && refusal.explanation.contains("--env"),
-            "expected missing-scope refusal without reading parent norn.json, got: {refusal:?}"
-        );
-
-        let with_scope = crate::mcp_tools::call_tool(
-            "norn.check",
-            RuntimeObject::from([
-                ("source".into(), RuntimeValue::String("src/model.ts".into())),
-                ("org".into(), RuntimeValue::String("org_ws".into())),
-                ("env".into(), RuntimeValue::String("dev".into())),
-            ]),
-            &workspace_root,
-        )
-        .unwrap();
-        assert!(
-            !with_scope.is_error,
-            "confined check with explicit scope failed: {:?}",
-            with_scope.value
-        );
-        assert_eq!(
-            with_scope
-                .value
-                .as_object()
-                .and_then(|obj| obj.get("admitted")),
-            Some(&RuntimeValue::Bool(true))
-        );
+        #[test]
+        fn mcp_check_source_stops_norn_json_walk_at_workspace_root(generated in "org_[a-z]{6}") {
+            let parent = TempWorkspace::new("confinement-parent").unwrap();
+            parent.write(
+                            "norn.json",
+                r#"{"format":"norn-project/1","name":"outside","sources":["workspace/src"],"scope":{"orgId":"org_outside","environmentId":"prod"}}"#,
+            ).unwrap();
+            parent.write(".github/workflows/ci.yml", "name: outside-ci\non: push\n").unwrap();
+            let workspace_root = parent.path().join("workspace");
+            std::fs::create_dir_all(&workspace_root).unwrap();
+            parent.write("workspace/src/model.ts", crate::test_support::TICKET_TS).unwrap();
+            let without_scope = crate::mcp_tools::call_tool(
+                "norn.check",
+                RuntimeObject::from([("source".into(), RuntimeValue::String("src/model.ts".into()))]),
+                &workspace_root,
+            );
+            let refusal = without_scope.map(|_| ()).unwrap_err();
+            assert!(
+                refusal.explanation.contains("--org") && refusal.explanation.contains("--env"),
+                "expected missing-scope refusal without reading parent norn.json, got: {refusal:?}"
+            );
+            let with_scope = crate::mcp_tools::call_tool(
+                "norn.check",
+                RuntimeObject::from([
+                        ("source".into(), RuntimeValue::String("src/model.ts".into())),
+                        ("org".into(), RuntimeValue::String(generated.as_str().into())),
+                        ("env".into(), RuntimeValue::String("dev".into())),
+                ]),
+                &workspace_root,
+            )
+                .unwrap();
+            assert!(!with_scope.is_error, "confined check with explicit scope failed: {:?}", with_scope.value);
+            assert_eq!(with_scope.value.as_object().and_then(|obj| obj.get("admitted")), Some(&RuntimeValue::Bool(true)));
+        }
     }
 }

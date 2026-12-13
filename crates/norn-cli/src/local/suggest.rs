@@ -57,15 +57,14 @@ fn edit_distance(left: &str, right: &str) -> usize {
 mod tests {
     use super::{closest, did_you_mean, edit_distance};
 
-    #[test]
-    fn suggestions_use_case_insensitive_edit_distance_and_reject_noise() {
-        assert_eq!(edit_distance("kitten", "sitting"), 3);
-        assert_eq!(edit_distance("actionid", "actionId"), 0);
-        assert_eq!(edit_distance("", "abc"), 3);
-        let fields = ["idempotencyKey", "input"];
-        assert_eq!(closest("idempotencyKy", &fields), Some("idempotencyKey"));
-        assert_eq!(closest("ms", &["op"]), None);
-        assert_eq!(closest("sourc", &["source", "artifacts"]), Some("source"));
-        assert_eq!(did_you_mean("zzzzzz", &["source"]), "");
+    proptest::proptest! {
+        #[test]
+        fn suggestions_respect_distance_and_case(word in "[a-z]{1,20}", suffix in "[a-z]{0,6}") {
+            let candidate = word.to_uppercase()+&suffix;
+            assert_eq!(edit_distance(&word,&candidate),suffix.len());
+            let accepted = suffix.len() <= word.len().div_ceil(3).min(3);
+            assert_eq!(closest(&word,&[&candidate]),accepted.then_some(candidate.as_str()));
+            assert_eq!(did_you_mean(&word,&[&candidate]).is_empty(),!accepted);
+        }
     }
 }

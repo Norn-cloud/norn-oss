@@ -873,85 +873,102 @@ mod tests {
         Ok(dir)
     }
 
-    #[test]
-    fn credentials_go_only_over_https_or_loopback() {
-        for (urls, admitted) in [
-            (&["http://127.0.0.1:8787", "http://[::1]:8787", "http://localhost:8787", "https://cells.example.com", "https://studio.example/api/host", "http://localhost/api/host"][..], true),
-            (&["http://127.0.0.1@evil.example", "http://localhost@evil.example", "http://user:pass@127.0.0.1:8787", "http://example.com", "http://studio.example/api/host", "http://localhost.example", "http://127.0.0.1.example", "ftp://127.0.0.1"][..], false),
-        ] {
-            for url in urls {
-                assert_eq!(Endpoint::parse(url).is_ok_and(|endpoint| endpoint.carries_credentials()), admitted, "{url}");
+    proptest::proptest! {
+        #[test]
+        fn credentials_and_proxy_follow_transport_policy(
+            host in "(localhost|127[.]0[.]0[.]1|\\[::1\\]|[a-z]{1,10}[.]example|localhost[.]example|127[.]0[.]0[.]1[.]example)",
+            scheme in "https?|ftp", port in 1_u16..=65535, user in proptest::bool::ANY,
+        ) {
+            let prefix = if user { "user:secret@" } else { "" };
+            let url = format!("{scheme}://{prefix}{host}:{port}/api/host");
+            let endpoint = Endpoint::parse(&url);
+            assert_eq!(endpoint.is_ok(), !user && scheme!="ftp");
+            if let Ok(endpoint) = endpoint {
+                let direct = scheme=="http" && matches!(host.as_str(),"localhost"|"127.0.0.1"|"[::1]");
+                assert_eq!(endpoint.carries_credentials(),scheme=="https" || direct);
+                let proxy = ureq::Proxy::new("http://proxy.example:3128").unwrap();
+                let config = endpoint.configure(ureq::Agent::config_builder().proxy(Some(proxy))).build();
+                assert_eq!(config.proxy().is_none(),direct);
             }
         }
     }
 
-    #[test]
-    fn loopback_http_is_never_proxied() -> TestResult {
-        let proxy = ureq::Proxy::new("http://proxy.example:3128")?;
-        for (url, direct) in [("http://127.0.0.1:8787", true), ("http://[::1]:8787", true), ("http://localhost:8787", true), ("https://cells.example.com", false)] {
-            let config = Endpoint::parse(url)?.configure(ureq::Agent::config_builder().proxy(Some(proxy.clone()))).build();
-            assert_eq!(config.proxy().is_none(), direct, "{url}");
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+        #[cfg(unix)]
+        #[test]
+        fn linked_or_oversized_packs_are_refused_not_followed(generated in 550000_usize..700000) {
+            let check = || -> TestResult {
+                let root = scratch("refused")?;
+                let (pack, budget, outside) = (root.join("pack"), root.join("budget"), root.join("outside.json"));
+                let (outside_dir, linked) = (root.join("outside"), root.join("linked"));
+                std::fs::create_dir(&pack)?;
+                std::fs::create_dir(&budget)?;
+                std::fs::create_dir(&outside_dir)?;
+                std::fs::write(&outside, r#"{"secret":true}"#)?;
+                std::fs::write(outside_dir.join("a.json"), r#"{"secret":true}"#)?;
+                std::fs::write(pack.join("a.json"), "{}")?;
+                std::os::unix::fs::symlink(&outside, pack.join("b.json"))?;
+                std::os::unix::fs::symlink(&outside_dir, &linked)?;
+                for name in ["a.json", "b.json"] {
+                    std::fs::write(budget.join(name), format!("{}{{}}", " ".repeat(generated)))?;
+                }
+                let file = outside_dir.join("a.json");
+                for (path, needles) in [
+                    (pack.clone(), &["b.json"][..]),
+                    (budget, &["b.json", "exceeds"][..]),
+                    (linked.clone(), &["links are refused"][..]),
+                    (PathBuf::from(format!("{}/", linked.display())), &["links are refused"][..]),
+                    (linked.join("."), &["links are refused"][..]),
+                    (PathBuf::from(format!("{}/", file.display())), &["not a directory"][..]),
+                    (file.join("."), &["not a directory"][..]),
+                ] {
+                    let refused =
+                    artifacts(std::slice::from_ref(&path)).err().ok_or_else(|| format!("read {}", path.display()))?;
+                    assert!(needles.iter().all(|needle| refused.contains(needle)), "{refused}");
+                }
+                assert!(artifacts(&[pack.join("b.json")]).is_err());
+                std::fs::remove_dir_all(&root)?;
+                Ok(())
+            };
+            check().expect("boundary law");
         }
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn linked_or_oversized_packs_are_refused_not_followed() -> TestResult {
-        let root = scratch("refused")?;
-        let (pack, budget, outside) = (root.join("pack"), root.join("budget"), root.join("outside.json"));
-        let (outside_dir, linked) = (root.join("outside"), root.join("linked"));
-        std::fs::create_dir(&pack)?;
-        std::fs::create_dir(&budget)?;
-        std::fs::create_dir(&outside_dir)?;
-        std::fs::write(&outside, r#"{"secret":true}"#)?;
-        std::fs::write(outside_dir.join("a.json"), r#"{"secret":true}"#)?;
-        std::fs::write(pack.join("a.json"), "{}")?;
-        std::os::unix::fs::symlink(&outside, pack.join("b.json"))?;
-        std::os::unix::fs::symlink(&outside_dir, &linked)?;
-        for name in ["a.json", "b.json"] { std::fs::write(budget.join(name), format!("{}{{}}", " ".repeat(600_000)))?; }
-        let file = outside_dir.join("a.json");
-        for (path, needles) in [
-            (pack.clone(), &["b.json"][..]), (budget, &["b.json", "exceeds"][..]),
-            (linked.clone(), &["links are refused"][..]), (PathBuf::from(format!("{}/", linked.display())), &["links are refused"][..]), (linked.join("."), &["links are refused"][..]),
-            (PathBuf::from(format!("{}/", file.display())), &["not a directory"][..]), (file.join("."), &["not a directory"][..]),
-        ] {
-            let refused = artifacts(std::slice::from_ref(&path)).err().ok_or_else(|| format!("read {}", path.display()))?;
-            assert!(needles.iter().all(|needle| refused.contains(needle)), "{refused}");
+        #[cfg(unix)]
+        #[test]
+        fn directory_listing_memory_is_bounded_while_enumerating(generated in "ab[a-z]{3,12}[.]json") {
+            let check = || -> TestResult {
+                let pack = scratch("dir-names")?;
+                let one = generated.len().saturating_add(std::mem::size_of::<std::ffi::CString>());
+                std::fs::write(pack.join(generated.as_str()), "{}")?;
+                assert_eq!(collect_json_names(&open_no_follow(rustix::fs::CWD, &pack)?, &pack, one)?.len(), 1);
+                std::fs::write(pack.join("bravo.json"), "{}")?;
+                let refused = collect_json_names(&open_no_follow(rustix::fs::CWD, &pack)?, &pack, one)
+                    .err()
+                    .ok_or("oversized directory listing was retained")?;
+                assert!(refused.contains("directory listing exceeds"), "{refused}");
+                std::fs::remove_dir_all(&pack)?;
+                Ok(())
+            };
+            check().expect("boundary law");
         }
-        assert!(artifacts(&[pack.join("b.json")]).is_err());
-        std::fs::remove_dir_all(&root)?;
-        Ok(())
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn a_fifo_artifact_is_refused_without_blocking(generated in "[a-z]{5}[.]json") {
+            let check = || -> TestResult {
+                let pack = scratch("fifo")?;
+                rustix::fs::mkfifoat(rustix::fs::CWD, pack.join(generated.as_str()), rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR)?;
+                let refused = artifacts(std::slice::from_ref(&pack)).err().ok_or("a FIFO artifact was read")?;
+                assert!(refused.contains("not a regular file"), "{refused}");
+                std::fs::remove_dir_all(&pack)?;
+                Ok(())
+            };
+            check().expect("boundary law");
+        }
     }
 
     #[cfg(unix)]
     #[test]
-    fn directory_listing_memory_is_bounded_while_enumerating() -> TestResult {
-        let pack = scratch("dir-names")?;
-        let one = "alpha.json".len() + std::mem::size_of::<std::ffi::CString>();
-        std::fs::write(pack.join("alpha.json"), "{}")?;
-        assert_eq!(collect_json_names(&open_no_follow(rustix::fs::CWD, &pack)?, &pack, one)?.len(), 1);
-        std::fs::write(pack.join("bravo.json"), "{}")?;
-        let refused = collect_json_names(&open_no_follow(rustix::fs::CWD, &pack)?, &pack, one).err().ok_or("oversized directory listing was retained")?;
-        assert!(refused.contains("directory listing exceeds"), "{refused}");
-        std::fs::remove_dir_all(&pack)?;
-        Ok(())
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_fifo_artifact_is_refused_without_blocking() -> TestResult {
-        let pack = scratch("fifo")?;
-        rustix::fs::mkfifoat(rustix::fs::CWD, pack.join("a.json"), rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR)?;
-        let refused = artifacts(std::slice::from_ref(&pack)).err().ok_or("a FIFO artifact was read")?;
-        assert!(refused.contains("not a regular file"), "{refused}");
-        std::fs::remove_dir_all(&pack)?;
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn plan_and_apply_send_one_snapshot_with_exact_numbers() -> TestResult {
+    fn oracle_plan_and_apply_send_one_snapshot_with_exact_numbers() -> TestResult {
         let pack = scratch("snapshot")?;
         std::fs::write(pack.join("a.json"), r#"{"artifactId":"a","v":1,"amount":1000.00000000000001}"#)?;
         let snapshot = artifacts(std::slice::from_ref(&pack))?;

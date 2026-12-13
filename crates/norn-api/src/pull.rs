@@ -960,41 +960,43 @@ mod tests {
         serde_json::json!({ "data": page }).to_string().into_bytes()
     }
 
-    /// Numbered and `Link` paging stay on the bound resource or its `/repositories/{id}` alias.
-    #[rustfmt::skip]
-    #[test]
-    fn managed_and_linked_paging_stay_on_the_bound_resource() {
-        let kinds = [
-            serde_json::json!({"kind": "offset", "pageSize": 2, "limitParam": "n", "offsetParam": "at"}),
-            serde_json::json!({"kind": "page", "pageSize": 2, "pageParam": "p", "pageSizeParam": "n"}),
-            serde_json::json!({"kind": "link_header", "size": 2, "cursorParam": "page", "resultsParam": "Results"}),
-        ];
-        let (items, issues) = ("/v1/items", "/repos/o/r/issues");
-        for (kind, path, link, next) in [
-            (0, items, "", "n=2&at=2"), (1, items, "", "p=2&n=2"), (2, items, "/v1/items?page=c2>", "page=c2"),
-            (2, issues, "https://a.x/repositories/42/issues?page=2&n=9>", "page=2"),
-            (2, issues, "/repositories/42/issues?page=2>; RESULTS=\"FALSE\"", "end"),
-            (2, issues, "https://b.x/repositories/42/issues?page=2>", ""), (2, issues, "/repositories/42/pulls?page=2>", ""),
-            (2, issues, "/repositories/x42/issues?page=2>", ""), (2, issues, "/repositories/42/issues/1?page=2>", ""),
-            (2, items, "/repositories/42/items?page=2>", ""),
-        ] {
-            let profile: PullProfile = serde_json::from_value(serde_json::json!({"source": "s",
-                "pipeline": "s/1", "feeds": [{"dataset": "Item", "itemsPath": "", "paging": kinds[kind],
-                "request": {"method": "GET", "path": path}, "idPath": "/id", "versionPath": "/v",
-                "fields": {"v": "/v"}, "initial": {"version": "", "id": 0}}]})).expect("profile");
-            profile.validate().expect("valid");
-            let mut pull = Pull::new(profile, BTreeMap::new(), Limits::default());
-            pull.bind_origin("https://a.x");
-            pull.next_request().expect("first");
-            let header = (!link.is_empty()).then(|| format!("<{link}; rel=next"));
-            match pull.accept_linked(200, header.as_deref(), br#"[{"id": 1, "v": "a"}, {"id": 2, "v": "b"}]"#) {
-                Err(error) => assert!(next.is_empty(), "{link}: {error}"),
-                Ok(accepted) => {
-                    pull.confirm(&accepted.advance);
-                    let want = (next != "end").then(|| format!("{path}?{next}"));
-                    assert_eq!(pull.next_request().map(|request| request.path), want, "{link}");
-                    if let Ok(last) = pull.accept(200, b"[]") { pull.confirm(&last.advance); }
-                    assert!(pull.next_request().is_none());
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+        #[test]
+        fn managed_and_linked_paging_stay_on_the_bound_resource(generated in 1_u32..10000) {
+            let kinds = [
+                serde_json::json!({"kind": "offset", "pageSize": 2, "limitParam": "n", "offsetParam": "at"}),
+                serde_json::json!({"kind": "page", "pageSize": 2, "pageParam": "p", "pageSizeParam": "n"}),
+                serde_json::json!({"kind": "link_header", "size": 2, "cursorParam": "page", "resultsParam": "Results"}),
+            ];
+            let (items, issues) = ("/v1/items", "/repos/o/r/issues");
+            for (kind, path, link, next) in [
+                (0, items, "", "n=2&at=2"), (1, items, "", "p=2&n=2"), (2, items, "/v1/items?page=c2>", "page=c2"),
+                (2, issues, "https://a.x/repositories/42/issues?page=2&n=9>", "page=2"),
+                (2, issues, "/repositories/42/issues?page=2>; RESULTS=\"FALSE\"", "end"),
+                (2, issues, "https://b.x/repositories/42/issues?page=2>", ""), (2, issues, "/repositories/42/pulls?page=2>", ""),
+                (2, issues, "/repositories/x42/issues?page=2>", ""), (2, issues, "/repositories/42/issues/1?page=2>", ""),
+                (2, items, "/repositories/42/items?page=2>", ""),
+            ] {
+                let profile: PullProfile = serde_json::from_value(serde_json::json!({"source": "s",
+                        "pipeline": "s/1", "feeds": [{"dataset": "Item", "itemsPath": "", "paging": kinds[kind],
+                        "request": {"method": "GET", "path": path}, "idPath": "/id", "versionPath": "/v",
+                        "fields": {"v": "/v"}, "initial": {"version": "", "id": 0}}]})).expect("profile");
+                profile.validate().expect("valid");
+                let mut pull = Pull::new(profile, BTreeMap::new(), Limits::default());
+                pull.bind_origin("https://a.x");
+                pull.next_request().expect("first");
+                let link = link.replace("/42/",&format!("/{generated}/"));
+                let header = (!link.is_empty()).then(|| format!("<{link}; rel=next"));
+                match pull.accept_linked(200, header.as_deref(), br#"[{"id": 1, "v": "a"}, {"id": 2, "v": "b"}]"#) {
+                    Err(error) => assert!(next.is_empty(), "{link}: {error}"),
+                    Ok(accepted) => {
+                        pull.confirm(&accepted.advance);
+                        let want = (next != "end").then(|| format!("{path}?{next}"));
+                        assert_eq!(pull.next_request().map(|request| request.path), want, "{link}");
+                        if let Ok(last) = pull.accept(200, b"[]") { pull.confirm(&last.advance); }
+                        assert!(pull.next_request().is_none());
+                    }
                 }
             }
         }

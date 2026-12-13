@@ -182,8 +182,20 @@ pub(super) fn unary_operand(fun: UnOp, ty: &CoreType, at: P<Node>) -> Result<(),
 fn optional(ty: &CoreType) -> CoreType {
     match ty {
         CoreType::Option { .. } => ty.clone(),
-        other => CoreType::Option {
-            inner: Box::new(other.clone()),
+        CoreType::Bool
+        | CoreType::Int(_)
+        | CoreType::Decimal(_)
+        | CoreType::Quantity(_)
+        | CoreType::Currency
+        | CoreType::Text { .. }
+        | CoreType::Enum { .. }
+        | CoreType::Instant
+        | CoreType::Date
+        | CoreType::Duration
+        | CoreType::List { .. }
+        | CoreType::Record { .. }
+        | CoreType::JsonExt => CoreType::Option {
+            inner: Box::new(ty.clone()),
         },
     }
 }
@@ -269,10 +281,7 @@ fn branch_as(block: &mut Block, hint: &CoreType) -> (Option<CoreType>, bool) {
 }
 
 fn literal_as(value: &mut Literal, hint: &CoreType) -> Option<CoreType> {
-    let target = match hint {
-        CoreType::Option { inner } => inner.as_ref(),
-        other => other,
-    };
+    let target = core_ty::unwrap_option(hint);
     match value {
         Literal::Enum(text) if matches!(target, CoreType::Text { .. } | CoreType::Currency) => {
             let text = std::mem::take(text);

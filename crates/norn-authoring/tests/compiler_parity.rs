@@ -76,32 +76,38 @@ fn str_at<'a>(v: &'a Value, p: &str) -> Option<&'a str> {
     v.pointer(p).and_then(Value::as_str)
 }
 
-#[test]
-fn standalone_definitions_and_source_schema_binding_without_effect_package() -> Res {
-    let checker = ProfileChecker::new(Profile::load()?);
-    let mut vfs = BoundedVfs::default();
-    let paths = ["/app/defs.ts", "/app/inexact.ts"];
-    let [defs_p, inexact_p] = paths;
-    vfs.add_file(defs_p, include_str!("fixtures/standalone-defs.ts"))?;
-    vfs.add_file(inexact_p, include_str!("fixtures/standalone-inexact.ts"))?;
-    let opts = |f: &str| def_opts(f.trim_start_matches('/'));
-    let outcomes = na::compile_definitions_vfs(&checker, vfs, &paths, None, opts)?;
-    let [DefOut::Ok(ok), DefOut::Err { diagnostics }] = outcomes.as_slice() else {
-        return Err(format!("unexpected outcomes: {outcomes:?}").into());
-    };
-    assert!(ok.artifacts.len() == 3 && ok.warnings.is_empty());
-    let by = |k| ok.artifacts.iter().find(|a| a["kind"] == k).unwrap();
-    let sha = na::norn1_sha256(by("source_schema")).ok_or("source hash")?;
-    let set_sha = na::norn1_sha256(by("setting")).ok_or("setting hash")?;
-    assert!(sha != PENDING_SOURCE_SHA256 && set_sha != PENDING_SOURCE_SHA256);
-    assert_eq!(by("mapping")["payload"]["source"]["sha256"], sha);
-    assert_eq!(by("setting")["payload"]["value"], "0.12");
-    has_code(diagnostics, "NORN-FLOW-LITERAL", "inexact");
-    Ok(())
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+    #[test]
+    fn standalone_definitions_and_source_schema_binding_without_effect_package(generated in "/app/defs[a-z]{4}[.]ts") {
+        let check = || -> Res {
+            let checker = ProfileChecker::new(Profile::load()?);
+            let mut vfs = BoundedVfs::default();
+            let paths = [generated.as_str(), "/app/inexact.ts"];
+            let [defs_p, inexact_p] = paths;
+            vfs.add_file(defs_p, include_str!("fixtures/standalone-defs.ts"))?;
+            vfs.add_file(inexact_p, include_str!("fixtures/standalone-inexact.ts"))?;
+            let opts = |f: &str| def_opts(f.trim_start_matches('/'));
+            let outcomes = na::compile_definitions_vfs(&checker, vfs, &paths, None, opts)?;
+            let [DefOut::Ok(ok), DefOut::Err { diagnostics }] = outcomes.as_slice() else {
+                return Err(format!("unexpected outcomes: {outcomes:?}").into());
+            };
+            assert!(ok.artifacts.len() == 3 && ok.warnings.is_empty());
+            let by = |k| ok.artifacts.iter().find(|a| a["kind"] == k).unwrap();
+            let sha = na::norn1_sha256(by("source_schema")).ok_or("source hash")?;
+            let set_sha = na::norn1_sha256(by("setting")).ok_or("setting hash")?;
+            assert!(sha != PENDING_SOURCE_SHA256 && set_sha != PENDING_SOURCE_SHA256);
+            assert_eq!(by("mapping")["payload"]["source"]["sha256"], sha);
+            assert_eq!(by("setting")["payload"]["value"], "0.12");
+            has_code(diagnostics, "NORN-FLOW-LITERAL", "inexact");
+            Ok(())
+        };
+        check().expect("boundary law");
+    }
 }
 
 #[test]
-fn golden_flow_parity_matches_ts_compiler_and_limits() -> Res {
+fn oracle_golden_flow_parity_matches_ts_compiler_and_limits() -> Res {
     let (profile, checker, root, mut vfs) = setup()?;
     for sub in ["flows", "vertical"] {
         let vp = format!("/tools/norn-ts/fixtures/{sub}/support");
@@ -172,7 +178,7 @@ fn golden_flow_parity_matches_ts_compiler_and_limits() -> Res {
 }
 
 #[test]
-fn golden_definitions_and_schema_parity_matches_ts_compiler() -> Res {
+fn oracle_golden_definitions_and_schema_parity_matches_ts_compiler() -> Res {
     let (profile, checker, root, mut vfs) = setup()?;
     let cases = [
         ("definitions/crm", false),
@@ -224,7 +230,7 @@ fn golden_definitions_and_schema_parity_matches_ts_compiler() -> Res {
 }
 
 #[test]
-fn golden_questions_and_dashboards_parity_matches_ts_compiler() -> Res {
+fn oracle_golden_questions_and_dashboards_parity_matches_ts_compiler() -> Res {
     let (profile, checker, root, mut vfs) = setup()?;
     let (q_rel, d_rel) = (
         "fixtures/questions/scrap-yield.ts",
@@ -261,7 +267,7 @@ fn golden_questions_and_dashboards_parity_matches_ts_compiler() -> Res {
 }
 
 #[test]
-fn compiler_rejection_parity_preserves_profile_and_schema_refusals() -> Res {
+fn oracle_compiler_rejection_parity_preserves_profile_and_schema_refusals() -> Res {
     let (profile, checker, root, mut vfs) = setup()?;
     mount_ts_dir(&mut vfs, &root.join("corpus/support"), "/corpus/support")?;
     let reject_names = mount_ts_dir(&mut vfs, &root.join("corpus/reject"), "/corpus/reject")?;
@@ -315,60 +321,66 @@ fn compiler_rejection_parity_preserves_profile_and_schema_refusals() -> Res {
     Ok(())
 }
 
-#[test]
-fn batch_compile_accounts_node_budget_per_module_not_across_unrelated_modules() -> Res {
-    use std::fmt::Write as _;
-    let (profile, checker, _, mut vfs) = setup()?;
-    let mut paths = Vec::with_capacity(100);
-    for idx in 0_usize..100 {
-        let path = format!("/batch/mod_{idx}.ts");
-        let src = format!(
-            "import {{ Schema }} from \"effect\"\nimport {{ Norn }} from \"@norn/authoring\"\nexport const E{idx} = Norn.type({{ name: \"batch.E{idx}\", title: \"E{idx}\", version: \"0.1.0\", properties: Schema.Struct({{ id: Schema.String }}), identity: [\"id\"] }})\n"
-        );
-        vfs.add_file(&path, src)?;
-        paths.push(path);
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+    #[test]
+    fn batch_compile_accounts_node_budget_per_module_not_across_unrelated_modules(generated in 90_usize..110) {
+        let check = || -> Res {
+            use std::fmt::Write as _;
+            let (profile, checker, _, mut vfs) = setup()?;
+            let mut paths = Vec::with_capacity(generated);
+            for idx in 0_usize..generated {
+                let path = format!("/batch/mod_{idx}.ts");
+                let src = format!(
+                    "import {{ Schema }} from \"effect\"\nimport {{ Norn }} from \"@norn/authoring\"\nexport const E{idx} = Norn.type({{ name: \"batch.E{idx}\", title: \"E{idx}\", version: \"0.1.0\", properties: Schema.Struct({{ id: Schema.String }}), identity: [\"id\"] }})\n"
+                );
+                vfs.add_file(&path, src)?;
+                paths.push(path);
+            }
+            let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+            let program = pinned(vfs, &refs, profile.clone())?;
+            let tight = CompilerLimits {
+                max_nodes: 250,
+                max_modules: 4,
+                ..CompilerLimits::default()
+            };
+            let opts = |f: &str| DefOpts {
+                limits: tight,
+                ..def_opts(f.trim_start_matches('/'))
+            };
+            let outcomes = na::compile_definitions_program(&checker, &program, &refs, opts)?;
+            assert!(
+                outcomes.len() == generated && outcomes.iter().all(|o| matches!(o, DefOut::Ok(_))),
+                "{outcomes:?}"
+            );
+            let (_, mut big_vfs) = mount_pinned_packages(&profile)?;
+            let mut big = String::from(
+                "import { Schema } from \"effect\"\nimport { Norn } from \"@norn/authoring\"\nexport const Big = Norn.type({ name: \"batch.Big\", title: \"Big\", version: \"0.1.0\", properties: Schema.Struct({ id: Schema.String",
+            );
+            for idx in 0_usize..80 {
+                write!(big, ", f{idx}: Schema.String")?;
+            }
+            big.push_str(" }), identity: [\"id\"] })\n");
+            big_vfs.add_file("/batch/big.ts", big)?;
+            let res = na::compile_definitions_vfs(
+                &checker,
+                big_vfs,
+                &["/batch/big.ts"],
+                Some(PINNED_EFFECT_DIST_PREFIX),
+                opts,
+            )?;
+            let Some(DefOut::Err { diagnostics }) = res.first() else {
+                return Err("expected NORN-FLOW-UNBOUNDED".into());
+            };
+            has_code(diagnostics, "NORN-FLOW-UNBOUNDED", "big");
+            Ok(())
+        };
+        check().expect("boundary law");
     }
-    let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
-    let program = pinned(vfs, &refs, profile.clone())?;
-    let tight = CompilerLimits {
-        max_nodes: 250,
-        max_modules: 4,
-        ..CompilerLimits::default()
-    };
-    let opts = |f: &str| DefOpts {
-        limits: tight,
-        ..def_opts(f.trim_start_matches('/'))
-    };
-    let outcomes = na::compile_definitions_program(&checker, &program, &refs, opts)?;
-    assert!(
-        outcomes.len() == 100 && outcomes.iter().all(|o| matches!(o, DefOut::Ok(_))),
-        "{outcomes:?}"
-    );
-    let (_, mut big_vfs) = mount_pinned_packages(&profile)?;
-    let mut big = String::from(
-        "import { Schema } from \"effect\"\nimport { Norn } from \"@norn/authoring\"\nexport const Big = Norn.type({ name: \"batch.Big\", title: \"Big\", version: \"0.1.0\", properties: Schema.Struct({ id: Schema.String",
-    );
-    for idx in 0_usize..80 {
-        write!(big, ", f{idx}: Schema.String")?;
-    }
-    big.push_str(" }), identity: [\"id\"] })\n");
-    big_vfs.add_file("/batch/big.ts", big)?;
-    let res = na::compile_definitions_vfs(
-        &checker,
-        big_vfs,
-        &["/batch/big.ts"],
-        Some(PINNED_EFFECT_DIST_PREFIX),
-        opts,
-    )?;
-    let Some(DefOut::Err { diagnostics }) = res.first() else {
-        return Err("expected NORN-FLOW-UNBOUNDED".into());
-    };
-    has_code(diagnostics, "NORN-FLOW-UNBOUNDED", "big");
-    Ok(())
 }
 
 #[test]
-fn object_definitions_match_explicit_artifacts() -> Res {
+fn oracle_object_definitions_match_explicit_artifacts() -> Res {
     let (profile, checker, root, mut vfs) = setup()?;
     let dir = root.join("fixtures/object");
     let concise = read(dir.join("concise.ts"))?;

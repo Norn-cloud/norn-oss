@@ -224,7 +224,7 @@ mod tests {
     /// G-EVAL-CLOSURE: a decision that calls a sub-decision evaluates
     /// offline, exactly as the cell's evaluator admits the same closure.
     #[test]
-    fn a_decision_evaluates_with_its_sub_decision_closure() {
+    fn oracle_a_decision_evaluates_with_its_sub_decision_closure() {
         let set = [envelope(DECIDE), envelope(HELPER)];
         let json = format!("[{DECIDE},{HELPER}]");
         let offline = prepare(&set, &json).expect("the closure resolves");
@@ -260,10 +260,7 @@ mod tests {
             Some(offline.closure_digest()),
             abi["closureDigest"].as_str()
         );
-    }
 
-    #[test]
-    fn a_missing_sub_decision_is_refused_not_guessed() {
         let refused = prepare(&[envelope(DECIDE)], &format!("[{DECIDE}]"))
             .err()
             .expect("refused");

@@ -475,7 +475,16 @@ impl SchemaProjection<'_> {
                     PropertyType::Ref { name, .. } => {
                         registry_value_type(name).unwrap_or_else(|| declared.clone())
                     }
-                    other => other.clone(),
+                    PropertyType::Text { .. }
+                    | PropertyType::Integer { .. }
+                    | PropertyType::Decimal(_)
+                    | PropertyType::DecimalBinding { .. }
+                    | PropertyType::Boolean
+                    | PropertyType::Timestamp { .. }
+                    | PropertyType::Date
+                    | PropertyType::Duration
+                    | PropertyType::JsonExt
+                    | PropertyType::Enum { .. } => declared.clone(),
                 };
                 let kind = match resolved {
                     PropertyType::Decimal(dec) if dec.scale <= 18 => {

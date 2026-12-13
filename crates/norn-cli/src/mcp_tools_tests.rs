@@ -22,7 +22,7 @@ fn call(ws: &TempWorkspace, tool: &str, arguments: &Value) -> Value {
 }
 
 #[test]
-fn every_advertised_argument_is_a_matching_clap_argument() {
+fn oracle_every_advertised_argument_is_a_matching_clap_argument() {
     let mut root = Cli::command();
     root.build();
     for spec in TOOL_SPECS {
@@ -55,31 +55,31 @@ fn every_advertised_argument_is_a_matching_clap_argument() {
     }
 }
 
-#[test]
-fn confined_imports_fold_parent_dirs_within_the_root_and_the_fd_walker_refuses_them() {
-    let ws = TempWorkspace::new("confined-imports").unwrap();
-    ws.write("src/shared/types.ts", "export type TicketNote = string\n")
-        .unwrap();
-    let model = format!("import type {{ TicketNote }} from \"../shared/types\"\n{TICKET_TS}");
-    ws.write("src/app/model.ts", &model).unwrap();
-    let req = json!({ "path": "src/app/model.ts", "org": "org_ops", "env": "dev" });
-    assert!(call(&ws, "norn.compile", &req)["count"].as_u64().unwrap() >= 1);
-    let mut budget = crate::authoring::InvocationBudget::new();
-    let root = crate::authoring::TrustedDir::open(ws.path()).unwrap();
-    let path = std::path::Path::new("src/../src/shared/types.ts");
-    let refused = root.probe_confined_file_rel(path, &mut budget).unwrap_err();
-    assert!(refused.contains("must stay inside directory"), "{refused}");
-}
-
-#[rustfmt::skip]
-#[test]
-fn mcp_explain_dispatches_outline_role_and_who_can_read() {
-    let ws = TempWorkspace::new("mcp-explain-semantic").unwrap();
-    let sc = json!({"orgId":"org_demo","environmentId":"dev"});
-    ws.write("defs.json", &json!([{"artifactId":"hr.Shift.entity","dependencies":[],"irVersion":"0.1","kind":"entity","lifecycle":"active","name":"Shift","namespace":"hr","payload":{"entityVersion":"2.0","objectType":{"name":"hr.Shift","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"cashier_id","type":{"kind":"text"}}]}},"provenance":{"source":"system","sourcePath":"test"},"scope":sc,"version":"1.0.0"},{"artifactId":"hr.access.policy","dependencies":[],"irVersion":"0.1","kind":"policy","lifecycle":"active","name":"Access","namespace":"hr","payload":{"accessVersion":"0.1","policyId":"hr.access","rules":[{"ruleId":"own","actions":["norn.read"],"resourceType":"hr.Shift","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["cashier"]}},{"resource":{"name":"cashier_id","op":"eq","value":{"principalAttribute":"id"}}}]}]},"provenance":{"source":"system","sourcePath":"test"},"scope":sc,"version":"1.0.0"}]).to_string()).unwrap();
-    assert_eq!(call(&ws, "norn.explain", &json!({"kind":"outline","defs":"defs.json","format":"json","detail":"full"}))["objects"][0]["name"], "hr.Shift");
-    assert_eq!(call(&ws, "norn.explain", &json!({"kind":"role","id":"cashier","defs":"defs.json","format":"json","detail":"full"}))["readableTypes"][0]["resourceType"], "hr.Shift");
-    for (vals, want) in [(r#"{"cashier_id":"u:1"}"#, true), (r#"{"cashier_id":"u:2"}"#, false)] {
-        assert_eq!(call(&ws, "norn.explain", &json!({"kind":"object","id":"hr.Shift","who_can_read":true,"defs":"defs.json","format":"json","principal":"u:1","role":["cashier"],"resource":"s1","resource_values":vals,"revision":"r1","detail":"full"}))["decision"]["directReadAllowed"], want);
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+    #[test]
+    fn confined_imports_fold_parent_dirs_within_the_root_and_the_fd_walker_refuses_them(generated in "src/([.][.]/src/){1,5}shared/types[.]ts") {
+        let ws = TempWorkspace::new("confined-imports").unwrap();
+        ws.write("src/shared/types.ts", "export type TicketNote = string\n").unwrap();
+        let model = format!("import type {{ TicketNote }} from \"../shared/types\"\n{TICKET_TS}");
+        ws.write("src/app/model.ts", &model).unwrap();
+        let req = json!({ "path": "src/app/model.ts", "org": "org_ops", "env": "dev" });
+        assert!(call(&ws, "norn.compile", &req)["count"].as_u64().unwrap() >= 1);
+        let mut budget = crate::authoring::InvocationBudget::new();
+        let root = crate::authoring::TrustedDir::open(ws.path()).unwrap();
+        let path = std::path::Path::new(generated.as_str());
+        let refused = root.probe_confined_file_rel(path, &mut budget).unwrap_err();
+        assert!(refused.contains("must stay inside directory"), "{refused}");
+    }
+    #[test]
+    fn mcp_explain_dispatches_outline_role_and_who_can_read(generated in "cash[a-z]{4}") {
+        let ws = TempWorkspace::new("mcp-explain-semantic").unwrap();
+        let sc = json!({"orgId":"org_demo","environmentId":"dev"});
+        ws.write("defs.json", &json!([{"artifactId":"hr.Shift.entity","dependencies":[],"irVersion":"0.1","kind":"entity","lifecycle":"active","name":"Shift","namespace":"hr","payload":{"entityVersion":"2.0","objectType":{"name":"hr.Shift","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"cashier_id","type":{"kind":"text"}}]}},"provenance":{"source":"system","sourcePath":"test"},"scope":sc,"version":"1.0.0"},{"artifactId":"hr.access.policy","dependencies":[],"irVersion":"0.1","kind":"policy","lifecycle":"active","name":"Access","namespace":"hr","payload":{"accessVersion":"0.1","policyId":"hr.access","rules":[{"ruleId":"own","actions":["norn.read"],"resourceType":"hr.Shift","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":[generated.as_str()]}},{"resource":{"name":"cashier_id","op":"eq","value":{"principalAttribute":"id"}}}]}]},"provenance":{"source":"system","sourcePath":"test"},"scope":sc,"version":"1.0.0"}]).to_string()).unwrap();
+        assert_eq!(call(&ws, "norn.explain", &json!({"kind":"outline","defs":"defs.json","format":"json","detail":"full"}))["objects"][0]["name"], "hr.Shift");
+        assert_eq!(call(&ws, "norn.explain", &json!({"kind":"role","id":generated.as_str(),"defs":"defs.json","format":"json","detail":"full"}))["readableTypes"][0]["resourceType"], "hr.Shift");
+        for (vals, want) in [(r#"{"cashier_id":"u:1"}"#, true), (r#"{"cashier_id":"u:2"}"#, false)] {
+            assert_eq!(call(&ws, "norn.explain", &json!({"kind":"object","id":"hr.Shift","who_can_read":true,"defs":"defs.json","format":"json","principal":"u:1","role":[generated.as_str()],"resource":"s1","resource_values":vals,"revision":"r1","detail":"full"}))["decision"]["directReadAllowed"], want);
+        }
     }
 }

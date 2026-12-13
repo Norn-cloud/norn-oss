@@ -123,7 +123,19 @@ pub fn view_table_labelled(
     for (property, ty, label) in columns {
         let ty = match ty {
             CoreType::Option { inner } => inner.as_ref(),
-            other => other,
+            CoreType::Bool
+            | CoreType::Int(_)
+            | CoreType::Decimal(_)
+            | CoreType::Quantity(_)
+            | CoreType::Currency
+            | CoreType::Text { .. }
+            | CoreType::Enum { .. }
+            | CoreType::Instant
+            | CoreType::Date
+            | CoreType::Duration
+            | CoreType::List { .. }
+            | CoreType::Record { .. }
+            | CoreType::JsonExt => ty,
         };
         let wrong = || mismatch(property, "a stored value of another type");
         let values = match ty {

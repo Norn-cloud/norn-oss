@@ -921,92 +921,93 @@ mod tests {
         RawValue::from_string(s).expect("raw entity")
     }
 
-    #[test]
-    fn seed_synthesis_immutable_links_and_ucum() {
-        let p_if = r#"{"entityVersion":"2.0","interface":{"name":"demo.Party","properties":[{"id":"id","type":{"kind":"text"}}]}}"#;
-        let p_pa = r#"{"entityVersion":"2.0","objectType":{"name":"demo.Parent","properties":[{"id":"id","type":{"kind":"text"}},{"id":"code","immutableAfterCreate":true,"type":{"kind":"text"}}],"identity":[{"name":"primary","properties":["id"]}]}}"#;
-        let p_pl = r#"{"entityVersion":"2.0","objectType":{"name":"demo.Plain","properties":[{"id":"id","type":{"kind":"text"}},{"id":"title","type":{"kind":"text"}}],"identity":[{"name":"primary","properties":["id"]}]}}"#;
-        let p_ch = r#"{"entityVersion":"2.0","objectType":{"name":"demo.Child","extends":"demo.Parent","properties":[{"id":"mass_g","type":{"kind":"decimal","scale":3,"unit":{"system":"ucum","code":"g"}}}],"links":[{"id":"owner","target":"demo.Party","cardinality":{"to":"one","from":"many","required":true}}]}}"#;
-        let u_dep = r#"[{"artifactId":"units.custom.UnitDefinition.entity","version":"1.0.0","kind":"entity","required":true}]"#;
-        let arts = vec![ent("demo.Party.interface", "[]", p_if), ent("demo.Parent.entity", "[]", p_pa), ent("demo.Plain.entity", "[]", p_pl), ent("demo.Child.entity", u_dep, p_ch)];
-        let d_child = &["core.units", "demo.Child.entity", "demo.Party.interface", "units.custom.UnitDefinition.entity"][..];
-        for (ty, lnk, ok, co, deps, tgt) in [
-            ("demo.Plain", None, true, false, &["demo.Plain.entity"][..], None),
-            ("demo.Parent", None, true, true, &["demo.Parent.entity"][..], None),
-            ("demo.Child", Some("owner"), true, true, d_child, Some("demo.Party")),
-            ("demo.Plain", Some("missing"), false, false, &[][..], None),
-        ] {
-            let key = SeedTargetKey { object_type: ty.to_owned(), id_field: None, links: lnk.into_iter().map(|l| (l.to_owned(), None)).collect(), string_values: BTreeMap::new() };
-            let res = synthesize_seed_artifacts("org", "dev", &arts, &[], &[key]);
-            assert_eq!(res.is_ok(), ok, "{ty}");
-            if let Ok(synth) = res {
-                let a: Value = serde_json::from_str(synth[0].get()).expect("action");
-                assert_eq!(a["payload"]["effectProgram"]["writeMode"]["kind"].as_str() == Some("create_only"), co, "{ty}");
-                assert_eq!(a["payload"]["writes"].as_array().expect("w").len(), if co { 1 } else { 2 });
-                let mut got: Vec<&str> = a["dependencies"].as_array().expect("d").iter().filter_map(|d| d["artifactId"].as_str()).collect();
-                got.sort_unstable();
-                assert_eq!(got, deps, "{ty}");
-                if let Some(t) = tgt {
-                    assert_eq!(a["payload"]["createLinks"][0]["targetType"].as_str(), Some(t));
-                    assert_eq!(a["payload"]["slice"][0]["objectType"].as_str(), Some(t));
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn seed_synthesis_lifecycle_and_reversible_event() {
-        let p_ord = r#"{"entityVersion":"2.0","objectType":{"name":"demo.Order","properties":[{"id":"id","type":{"kind":"text"}},{"id":"created_by","origin":"actor","protected":true,"type":{"kind":"text"}},{"id":"created_at","origin":"clock","type":{"kind":"text"}},{"id":"approval","type":{"kind":"enum","values":[{"value":"pending"},{"value":"ok"}]},"default":"pending"},{"id":"status","type":{"kind":"enum","values":[{"value":"draft"},{"value":"approved"},{"value":"fulfilled"},{"value":"orphan"}]},"default":"draft"}],"identity":[{"name":"primary","properties":["id"]}],"lifecycles":[{"property":"status","initial":["draft"],"transitions":[{"id":"approve","from":["draft"],"to":"approved","guards":[{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"enum","values":["ok","pending"]},"op":{"kind":"read","path":{"alias":"self","property":"approval"}}},{"id":1,"ty":{"kind":"enum","values":["ok","pending"]},"op":{"kind":"const","value":{"kind":"enum","value":"ok"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":1}}],"result":2}}]},{"id":"fulfill","from":["approved"],"to":"fulfilled"}]},{"property":"approval","initial":["pending"],"transitions":[{"id":"clear","from":["pending"],"to":"ok"}]}]}}"#;
-        let a_ind = RawValue::from_string(r#"{"irVersion":"0.1","artifactId":"demo.approve.action","kind":"action","namespace":"demo","name":"approve","version":"1.0.0","lifecycle":"active","scope":{},"dependencies":[],"provenance":{"source":"system"},"payload":{"actionId":"demo.approve","title":"Approve","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]},"outputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]},"writes":[{"entityKind":"demo.Order","change":"modified"}],"independentOf":["created_by"],"effectProgram":{"kind":"fire_transition","objectKind":"demo.Order","objectIdField":"id","entityArtifactId":"demo.Order.entity","entityArtifactVersion":"1.0.0","lifecycle":"status","transition":"approve"},"access":{"artifactId":"demo.access","version":"1.0.0"}}}"#.to_owned()).expect("raw action");
-        let p_rev = r#"{"entityVersion":"2.0","interface":{"name":"core.ReversibleEvent","properties":[{"id":"is_reversal","type":{"kind":"boolean"}}],"links":[{"id":"reverses","target":"core.ReversibleEvent","cardinality":{"to":"one","from":"many","required":false}}]}}"#;
-        let p_evt = r#"{"entityVersion":"2.0","objectType":{"name":"demo.Evt","immutable":true,"implements":["core.ReversibleEvent"],"properties":[{"id":"id","type":{"kind":"text"}}],"identity":[{"name":"primary","properties":["id"]}]}}"#;
-        let arts = vec![ent("demo.Order.entity", "[]", p_ord), a_ind, ent("core.ReversibleEvent.interface", "[]", p_rev), ent("demo.Evt.entity", "[]", p_evt)];
-        let mk = |ty: &str, links: Vec<(&str, Option<&str>)>, vals: &[(&str, &str)]| SeedTargetKey { object_type: ty.into(), id_field: None, links: links.into_iter().map(|(l, t)| (l.into(), t.map(str::to_owned))).collect(), string_values: vals.iter().map(|&(k, v)| (k.into(), v.into())).collect() };
-        for (vals, want) in [(&[("status", "draft")][..], Ok(Vec::<&str>::new())), (&[("status", "fulfilled"), ("approval", "ok")][..], Ok(vec!["clear", "approve", "fulfill"])), (&[("status", "orphan")][..], Err("orphan"))] {
-            let res = synthesize_seed_artifacts("org", "dev", &arts, &[], &[mk("demo.Order", vec![], vals)]);
-            match want {
-                Ok(hops) => {
-                    let out = res.expect("ok");
-                    let up: Value = serde_json::from_str(out[0].get()).expect("up");
-                    assert_eq!(up["payload"]["derive"], json!([{"field":"created_at","expression":"clock.nowIso","inputRequired":false},{"field":"created_by","expression":"actor.subjectId","inputRequired":false}]));
-                    assert_eq!(up["payload"]["effectProgram"]["writeMode"]["kind"], "create_only");
-                    let trs: Vec<Value> = out[1..=hops.len()].iter().map(|r| serde_json::from_str(r.get()).expect("tr")).collect();
-                    assert_eq!(trs.iter().map(|v| v["payload"]["effectProgram"]["transition"].as_str().expect("t")).collect::<Vec<_>>(), hops);
-                    if let Some(app) = trs.iter().find(|v| v["payload"]["effectProgram"]["transition"] == "approve") {
-                        assert_eq!(app["payload"]["independentOf"], json!(["created_by"]));
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+        #[test]
+        fn seed_synthesis_immutable_links_and_ucum(generated in "field[a-z]{4}") {
+            let p_if = r#"{"entityVersion":"2.0","interface":{"name":"demo.Party","properties":[{"id":"id","type":{"kind":"text"}}]}}"#;
+            let p_pa = r#"{"entityVersion":"2.0","objectType":{"name":"demo.Parent","properties":[{"id":"id","type":{"kind":"text"}},{"id":"code","immutableAfterCreate":true,"type":{"kind":"text"}}],"identity":[{"name":"primary","properties":["id"]}]}}"#;
+            let p_pl = r#"{"entityVersion":"2.0","objectType":{"name":"demo.Plain","properties":[{"id":"id","type":{"kind":"text"}},{"id":"title","type":{"kind":"text"}}],"identity":[{"name":"primary","properties":["id"]}]}}"#;
+            let p_pa = &p_pa.replace("code",&generated); let p_ch = r#"{"entityVersion":"2.0","objectType":{"name":"demo.Child","extends":"demo.Parent","properties":[{"id":"mass_g","type":{"kind":"decimal","scale":3,"unit":{"system":"ucum","code":"g"}}}],"links":[{"id":"owner","target":"demo.Party","cardinality":{"to":"one","from":"many","required":true}}]}}"#;
+            let u_dep = r#"[{"artifactId":"units.custom.UnitDefinition.entity","version":"1.0.0","kind":"entity","required":true}]"#;
+            let arts = vec![ent("demo.Party.interface", "[]", p_if), ent("demo.Parent.entity", "[]", p_pa), ent("demo.Plain.entity", "[]", p_pl), ent("demo.Child.entity", u_dep, p_ch)];
+            let d_child = &["core.units", "demo.Child.entity", "demo.Party.interface", "units.custom.UnitDefinition.entity"][..];
+            for (ty, lnk, ok, co, deps, tgt) in [
+                ("demo.Plain", None, true, false, &["demo.Plain.entity"][..], None),
+                ("demo.Parent", None, true, true, &["demo.Parent.entity"][..], None),
+                ("demo.Child", Some("owner"), true, true, d_child, Some("demo.Party")),
+                ("demo.Plain", Some("missing"), false, false, &[][..], None),
+            ] {
+                let key = SeedTargetKey { object_type: ty.to_owned(), id_field: None, links: lnk.into_iter().map(|l| (l.to_owned(), None)).collect(), string_values: BTreeMap::new() };
+                let res = synthesize_seed_artifacts("org", "dev", &arts, &[], &[key]);
+                assert_eq!(res.is_ok(), ok, "{ty}");
+                if let Ok(synth) = res {
+                    let a: Value = serde_json::from_str(synth[0].get()).expect("action");
+                    assert_eq!(a["payload"]["effectProgram"]["writeMode"]["kind"].as_str() == Some("create_only"), co, "{ty}");
+                    assert_eq!(a["payload"]["writes"].as_array().expect("w").len(), if co { 1 } else { 2 });
+                    let mut got: Vec<&str> = a["dependencies"].as_array().expect("d").iter().filter_map(|d| d["artifactId"].as_str()).collect();
+                    got.sort_unstable();
+                    assert_eq!(got, deps, "{ty}");
+                    if let Some(t) = tgt {
+                        assert_eq!(a["payload"]["createLinks"][0]["targetType"].as_str(), Some(t));
+                        assert_eq!(a["payload"]["slice"][0]["objectType"].as_str(), Some(t));
                     }
                 }
-                Err(sub) => assert!(matches!(res, Err(ref msg) if msg.contains(sub))),
             }
         }
-        let act = |links| serde_json::from_str::<Value>(synthesize_seed_artifacts("org", "dev", &arts, &[], &[mk("demo.Evt", links, &[])]).expect("evt")[0].get()).expect("a");
-        let a0 = act(vec![]);
-        assert_eq!(a0["payload"]["preconditions"], json!(["input.is_reversal == false"]));
-        assert_eq!(a0["payload"]["inputSchema"]["properties"]["is_reversal"], json!({"type": "boolean"}));
-        assert!(a0["payload"]["inputSchema"]["required"].as_array().expect("req").iter().any(|v| v == "is_reversal"));
-        let a1 = act(vec![("reverses", None)]);
-        assert!(a1["payload"].get("preconditions").is_none() && a1["payload"]["createLinks"][0]["link"] == "reverses");
-    }
-
-    #[test]
-    fn seed_parse_links_array_and_shorthand_map() {
-        type LinkRow<'a> = (&'a str, Option<&'a str>, &'a str);
-        let cases: [(&str, Option<&[LinkRow<'_>]>); 4] = [
-            (r#"{"op":"seed","type":"demo.Item","id":"i1","links":[{"link":"org","targetType":"demo.Org","targetId":"o1"}]}"#, Some(&[("org", Some("demo.Org"), "o1")])),
-            (r#"{"op":"seed","type":"demo.Item","id":"i1","links":[{"link":"org","targetId":"o1"}]}"#, Some(&[("org", None, "o1")])),
-            (r#"{"op":"seed","type":"demo.Item","id":"i1","links":{"org":"o1","tags":["t1","t2"]}}"#, Some(&[("org", None, "o1"), ("tags", None, "t1"), ("tags", None, "t2")])),
-            (r#"{"op":"seed","type":"demo.Item","id":"i1","links":42}"#, None),
-        ];
-        for (raw, want) in cases {
-            let v = RuntimeValue::from_json_text(raw).expect("json");
-            let parsed = parse_step(&v, Path::new("."), "step");
-            match want {
-                Some(rows) => {
-                    let ScenarioStep::Seed(step) = parsed.expect("seed") else { panic!("seed") };
-                    let exp: Vec<SeedLink> = rows.iter().map(|&(l, t, id)| SeedLink { link: l.to_owned(), target_type: t.map(str::to_owned), target_id: id.to_owned() }).collect();
-                    assert_eq!(step.links, exp);
+        #[test]
+        fn seed_synthesis_lifecycle_and_reversible_event(generated in "alternative[a-z]{4}") {
+            let p_ord = r#"{"entityVersion":"2.0","objectType":{"name":"demo.Order","properties":[{"id":"id","type":{"kind":"text"}},{"id":"created_by","origin":"actor","protected":true,"type":{"kind":"text"}},{"id":"created_at","origin":"clock","type":{"kind":"text"}},{"id":"approval","type":{"kind":"enum","values":[{"value":"pending"},{"value":"ok"}]},"default":"pending"},{"id":"status","type":{"kind":"enum","values":[{"value":"draft"},{"value":"approved"},{"value":"fulfilled"},{"value":"orphan"}]},"default":"draft"}],"identity":[{"name":"primary","properties":["id"]}],"lifecycles":[{"property":"status","initial":["draft"],"transitions":[{"id":"approve","from":["draft"],"to":"approved","guards":[{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"enum","values":["ok","pending"]},"op":{"kind":"read","path":{"alias":"self","property":"approval"}}},{"id":1,"ty":{"kind":"enum","values":["ok","pending"]},"op":{"kind":"const","value":{"kind":"enum","value":"ok"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":1}}],"result":2}}]},{"id":"fulfill","from":["approved"],"to":"fulfilled"}]},{"property":"approval","initial":["pending"],"transitions":[{"id":"clear","from":["pending"],"to":"ok"}]}]}}"#;
+            let a_ind = RawValue::from_string(r#"{"irVersion":"0.1","artifactId":"demo.approve.action","kind":"action","namespace":"demo","name":"approve","version":"1.0.0","lifecycle":"active","scope":{},"dependencies":[],"provenance":{"source":"system"},"payload":{"actionId":"demo.approve","title":"Approve","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]},"outputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]},"writes":[{"entityKind":"demo.Order","change":"modified"}],"independentOf":["created_by"],"effectProgram":{"kind":"fire_transition","objectKind":"demo.Order","objectIdField":"id","entityArtifactId":"demo.Order.entity","entityArtifactVersion":"1.0.0","lifecycle":"status","transition":"approve"},"access":{"artifactId":"demo.access","version":"1.0.0"}}}"#.to_owned()).expect("raw action");
+            let p_rev = r#"{"entityVersion":"2.0","interface":{"name":"core.ReversibleEvent","properties":[{"id":"is_reversal","type":{"kind":"boolean"}}],"links":[{"id":"reverses","target":"core.ReversibleEvent","cardinality":{"to":"one","from":"many","required":false}}]}}"#;
+            let p_evt = r#"{"entityVersion":"2.0","objectType":{"name":"demo.Evt","immutable":true,"implements":["core.ReversibleEvent"],"properties":[{"id":"id","type":{"kind":"text"}}],"identity":[{"name":"primary","properties":["id"]}]}}"#;
+            let arts = vec![ent("demo.Order.entity", "[]", &p_ord.replace("orphan",&generated)), a_ind, ent("core.ReversibleEvent.interface", "[]", p_rev), ent("demo.Evt.entity", "[]", p_evt)];
+            let mk = |ty: &str, links: Vec<(&str, Option<&str>)>, vals: &[(&str, &str)]| SeedTargetKey { object_type: ty.into(), id_field: None, links: links.into_iter().map(|(l, t)| (l.into(), t.map(str::to_owned))).collect(), string_values: vals.iter().map(|&(k, v)| (k.into(), v.into())).collect() };
+            for (vals, want) in [(&[("status", "draft")][..], Ok(Vec::<&str>::new())), (&[("status", "fulfilled"), ("approval", "ok")][..], Ok(vec!["clear", "approve", "fulfill"])), (&[("status", generated.as_str())][..], Err(generated.as_str()))] {
+                let res = synthesize_seed_artifacts("org", "dev", &arts, &[], &[mk("demo.Order", vec![], vals)]);
+                match want {
+                    Ok(hops) => {
+                        let out = res.expect("ok");
+                        let up: Value = serde_json::from_str(out[0].get()).expect("up");
+                        assert_eq!(up["payload"]["derive"], json!([{"field":"created_at","expression":"clock.nowIso","inputRequired":false},{"field":"created_by","expression":"actor.subjectId","inputRequired":false}]));
+                        assert_eq!(up["payload"]["effectProgram"]["writeMode"]["kind"], "create_only");
+                        let trs: Vec<Value> = out[1..=hops.len()].iter().map(|r| serde_json::from_str(r.get()).expect("tr")).collect();
+                        assert_eq!(trs.iter().map(|v| v["payload"]["effectProgram"]["transition"].as_str().expect("t")).collect::<Vec<_>>(), hops);
+                        if let Some(app) = trs.iter().find(|v| v["payload"]["effectProgram"]["transition"] == "approve") {
+                            assert_eq!(app["payload"]["independentOf"], json!(["created_by"]));
+                        }
+                    }
+                    Err(sub) => assert!(matches!(res, Err(ref msg) if msg.contains(sub))),
                 }
-                None => assert!(parsed.is_err()),
+            }
+            let act = |links| serde_json::from_str::<Value>(synthesize_seed_artifacts("org", "dev", &arts, &[], &[mk("demo.Evt", links, &[])]).expect("evt")[0].get()).expect("a");
+            let a0 = act(vec![]);
+            assert_eq!(a0["payload"]["preconditions"], json!(["input.is_reversal == false"]));
+            assert_eq!(a0["payload"]["inputSchema"]["properties"]["is_reversal"], json!({"type": "boolean"}));
+            assert!(a0["payload"]["inputSchema"]["required"].as_array().expect("req").iter().any(|v| v == "is_reversal"));
+            let a1 = act(vec![("reverses", None)]);
+            assert!(a1["payload"].get("preconditions").is_none() && a1["payload"]["createLinks"][0]["link"] == "reverses");
+        }
+        #[test]
+        fn seed_parse_links_array_and_shorthand_map(generated in "org[a-z]{4}") {
+            type LinkRow<'a> = (&'a str, Option<&'a str>, &'a str);
+            let cases: [(&str, Option<&[LinkRow<'_>]>); 4] = [
+                (r#"{"op":"seed","type":"demo.Item","id":"i1","links":[{"link":"org","targetType":"demo.Org","targetId":"o1"}]}"#, Some(&[("org", Some("demo.Org"), "o1")])),
+                (r#"{"op":"seed","type":"demo.Item","id":"i1","links":[{"link":"org","targetId":"o1"}]}"#, Some(&[("org", None, "o1")])),
+                (r#"{"op":"seed","type":"demo.Item","id":"i1","links":{"org":"o1","tags":["t1","t2"]}}"#, Some(&[("org", None, "o1"), ("tags", None, "t1"), ("tags", None, "t2")])),
+                (r#"{"op":"seed","type":"demo.Item","id":"i1","links":42}"#, None),
+            ];
+            for (raw, want) in cases {
+                let v = RuntimeValue::from_json_text(raw.replace("o1",&generated)).expect("json");
+                let parsed = parse_step(&v, Path::new("."), "step");
+                match want {
+                    Some(rows) => {
+                        let ScenarioStep::Seed(step) = parsed.expect("seed") else { panic!("seed") };
+                        let exp: Vec<SeedLink> = rows.iter().map(|&(l, t, id)| SeedLink { link: l.to_owned(), target_type: t.map(str::to_owned), target_id: id.replace("o1",&generated) }).collect();
+                        assert_eq!(step.links, exp);
+                    }
+                    None => assert!(parsed.is_err()),
+                }
             }
         }
     }

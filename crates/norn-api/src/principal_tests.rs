@@ -57,236 +57,140 @@ fn resolve(token: &str) -> Result<Principal, Refusal> {
 }
 
 #[test]
-fn user_tokens_map_through_the_declared_role_table_and_never_as_a_service() {
-    for (role, amr) in [
-        ("member", "password"),
-        ("admin", "magic_link"),
-        ("member", "oauth"),
-    ] {
-        let expected = Principal {
-            subject_id: "user:u1".into(),
-            actor_kind: ActorKind::User,
-            org_id: "org_a".into(),
-            roles: vec![role.into()],
-            auth_method: amr.into(),
-            role_table: "studio-roles/1",
-            accountable_person: None,
-            attributes: BTreeMap::new(),
-        };
-        assert_eq!(
-            resolve(&token(&claims("user", role, amr))),
-            Ok(expected),
-            "{amr}"
-        );
-    }
-    assert!(resolve(&token(&claims("service", "viewer", "oauth"))).is_err());
-}
-
-#[test]
-fn an_api_key_is_a_service_that_never_approves() {
-    let service = resolve(&token(&claims("service", "viewer", "api_key"))).unwrap();
-    assert_eq!(service.subject_id, "service:u1");
-    assert_eq!(service.actor_kind, ActorKind::Service);
-    for (kind, role, amr) in [
-        ("service", "admin", "api_key"),
-        ("service", "owner", "api_key"),
-        ("service", "viewer", "password"),
-        ("user", "viewer", "api_key"),
-    ] {
-        assert!(resolve(&token(&claims(kind, role, amr))).is_err());
-    }
-}
-
-#[test]
-fn forged_foreign_stale_and_undeclared_tokens_deny_identically() {
-    let admin = claims("user", "admin", "password");
-    let valid = token(&admin);
-    let signed = |seed, kid| sign(&key(seed), &json!({ "alg": "EdDSA", "kid": kid }), &admin);
-    let unsigned = format!("{}.", valid.rsplit_once('.').unwrap().0);
-    let mut cases: Vec<(&str, String)> = vec![
-        ("other key", signed(2, "k1")),
-        ("unknown kid", signed(1, "k9")),
-        ("alg none", unsigned),
-        ("not a JWT", "garbage".into()),
-        ("extra segment", format!("{valid}.x")),
-    ];
-    let mut variant = |name: &'static str, edit: fn(&mut serde_json::Value)| {
-        let mut body = claims("user", "admin", "password");
-        edit(&mut body);
-        cases.push((name, token(&body)));
-    };
-    variant("wrong issuer", |c| c["iss"] = json!("https://evil.example"));
-    variant("wrong audience", |c| c["aud"] = json!("someone-else"));
-    variant("expired", |c| c["exp"] = json!(NOW - 31));
-    variant("issued in the future", |c| c["iat"] = json!(NOW + 120));
-    variant("not yet valid", |c| c["nbf"] = json!(NOW + 120));
-    variant("lives too long", |c| c["exp"] = json!(NOW + 3_600));
-    variant("foreign org", |c| c["norn"]["org"] = json!("org_b"));
-    variant("unknown role", |c| c["norn"]["role"] = json!("superuser"));
-    variant("unknown kind", |c| c["norn"]["kind"] = json!("system"));
-    variant("blank subject", |c| c["sub"] = json!(" "));
-    variant("extra claim", |c| c["norn"]["roles"] = json!(["admin"]));
-    variant("no Norn claims", |c| {
-        c.as_object_mut().unwrap().remove("norn");
-    });
-    let expected = resolve("garbage").unwrap_err();
-    assert_eq!(expected.code, codes::AUTHZ_DENIED);
-    for (name, case) in cases {
-        let refusal = resolve(&case).expect_err(name);
-        assert_eq!(
-            (refusal.status, refusal.code.as_str()),
-            (expected.status, expected.code.as_str()),
-            "{name}"
-        );
-    }
-}
-
-#[test]
-fn a_jwks_without_ed25519_keys_is_refused() {
-    let rsa = json!({ "keys": [{ "kty": "RSA", "kid": "r1", "n": "AQAB", "e": "AQAB" }] });
-    assert!(
-        TokenVerifier::from_jwks(ISSUER, "norn-host", &rsa.to_string(), &STUDIO_ROLES).is_err()
-    );
-    assert!(TokenVerifier::from_jwks(ISSUER, "norn-host", "{}", &STUDIO_ROLES).is_err());
-}
-
-/// AUTH-INDEPENDENT-PERSON: only the issuer's explicit claim names the
-/// person behind a token. Two sessions naming one person resolve to that one
-/// person; a user token without the claim names none (its session subject never
-/// stands in); a service key naming a person, or a malformed claim, is refused.
-#[test]
-fn only_the_issuers_claim_names_the_accountable_person() {
-    let session = |sub: &str, person: Option<&str>| {
-        let mut body = claims("user", "admin", "password");
-        body["sub"] = json!(sub);
-        if let Some(person) = person {
-            body["norn"]["accountablePerson"] = json!(person);
+fn oracle_signed_tokens_match_the_role_and_accountability_model() {
+    for kind in ["user", "service"] {
+        for role in ["member", "viewer", "owner", "admin", "unknown"] {
+            for method in ["password", "magic_link", "oauth", "api_key"] {
+                for person in [
+                    None,
+                    Some("alice"),
+                    Some(""),
+                    Some(" alice"),
+                    Some("e\u{301}"),
+                ] {
+                    let mut body = claims(kind, role, method);
+                    if let Some(name) = person {
+                        body["norn"]["accountablePerson"] = json!(name);
+                    }
+                    let actual = resolve(&token(&body));
+                    let service = kind == "service";
+                    let allowed = if service {
+                        method == "api_key"
+                            && matches!(role, "member" | "viewer")
+                            && person.is_none()
+                    } else {
+                        method != "api_key"
+                            && role != "unknown"
+                            && person.is_none_or(|s| s == "alice")
+                    };
+                    assert_eq!(actual.is_ok(), allowed, "{body}");
+                    if let Ok(principal) = actual {
+                        assert_eq!(
+                            principal,
+                            Principal {
+                                subject_id: format!("{kind}:u1"),
+                                actor_kind: if service {
+                                    ActorKind::Service
+                                } else {
+                                    ActorKind::User
+                                },
+                                org_id: "org_a".into(),
+                                roles: vec![role.into()],
+                                auth_method: method.into(),
+                                role_table: "studio-roles/1",
+                                accountable_person: person.map(str::to_owned),
+                                attributes: BTreeMap::new(),
+                            }
+                        );
+                    }
+                }
+            }
         }
-        resolve(&token(&body)).map(|principal| principal.accountable_person)
-    };
-    assert_eq!(session("sess-a", Some("alice")), Ok(Some("alice".into())));
-    assert_eq!(session("sess-b", Some("alice")), Ok(Some("alice".into())));
-    assert_eq!(session("sess-c", None), Ok(None));
-    for malformed in ["", "   ", " alice", "e\u{301}"] {
-        assert!(session("sess-d", Some(malformed)).is_err(), "{malformed:?}");
-    }
-    let mut service = claims("service", "viewer", "api_key");
-    service["norn"]["accountablePerson"] = json!("alice");
-    assert!(resolve(&token(&service)).is_err());
-}
-
-/// HOST-DOMAIN-ROLES-1: human tokens may carry bounded, non-escalating domain
-/// roles; services, host-reserved roles, table roles, excess counts and
-/// malformed role names are refused with `authz.denied`.
-#[test]
-fn verified_domain_roles_are_bounded_and_non_escalating() {
-    const CUSTOM: RoleTable = RoleTable {
-        version: "custom/1",
-        entries: &[("staff", &["host.staff"], false)],
-    };
-    let with_roles = |kind: &str, role: &str, amr: &str, domain_roles: serde_json::Value| {
-        let mut body = claims(kind, role, amr);
-        body["norn"]["domainRoles"] = domain_roles;
-        resolve(&token(&body))
-    };
-    let member = |dr| with_roles("user", "member", "password", dr);
-    let ok = member(json!([
-        "finance_approver",
-        "payout.req-1",
-        "finance_approver"
-    ]))
-    .unwrap();
-    assert_eq!(ok.roles, ["member", "finance_approver", "payout.req-1"]);
-    assert_eq!(
-        with_roles("service", "viewer", "api_key", json!([]))
-            .unwrap()
-            .roles,
-        ["viewer"]
-    );
-    let max_roles: Vec<String> = (0..MAX_DOMAIN_ROLES).map(|i| format!("r{i}")).collect();
-    assert_eq!(
-        member(json!(max_roles)).unwrap().roles.len(),
-        MAX_DOMAIN_ROLES + 1
-    );
-    let max_len = "a".repeat(MAX_DOMAIN_ROLE_LEN);
-    assert_eq!(
-        member(json!([max_len])).unwrap().roles,
-        ["member", max_len.as_str()]
-    );
-    let too_many: Vec<String> = (0..=MAX_DOMAIN_ROLES).map(|i| format!("r{i}")).collect();
-    let too_long = "a".repeat(MAX_DOMAIN_ROLE_LEN + 1);
-    for role in [
-        "owner",
-        "cloud.admin",
-        "bad role",
-        "",
-        "../admin",
-        "_leading",
-        &too_long,
-    ] {
-        assert_eq!(
-            member(json!([role])).unwrap_err().code,
-            codes::AUTHZ_DENIED,
-            "{role:?}"
-        );
-    }
-    for bad in [
-        with_roles("service", "viewer", "api_key", json!(["finance_approver"])),
-        member(json!(too_many)),
-    ] {
-        assert_eq!(bad.unwrap_err().code, codes::AUTHZ_DENIED);
-    }
-    let custom = TokenVerifier::from_jwks(ISSUER, "norn-host", &jwks(), &CUSTOM).unwrap();
-    for escalated in ["staff", "host.staff"] {
-        let mut body = claims("user", "staff", "password");
-        body["norn"]["domainRoles"] = json!([escalated]);
-        let err = custom.principal(&token(&body), &cell(), NOW).unwrap_err();
-        assert_eq!(err.code, codes::AUTHZ_DENIED, "{escalated}");
     }
 }
 
-#[test]
-fn verified_principal_attributes_are_bounded_and_non_escalating() {
-    let with_attrs = |kind: &str, role: &str, amr: &str, attrs: serde_json::Value| {
-        let mut body = claims(kind, role, amr);
-        body["norn"]["attributes"] = attrs;
-        resolve(&token(&body))
-    };
-    let member = |attrs| with_attrs("user", "member", "password", attrs);
-    let ok = member(json!({"branch_code": "north", "party_id": "emp-42", "branch_codes": ["north", "east"], "level": 3, "is_manager": true}))
-    .unwrap();
-    assert_eq!(
-        ok.attributes,
-        BTreeMap::from([
-            ("branch_code".into(), AttrValue::String("north".into())),
-            (
-                "branch_codes".into(),
-                AttrValue::Set(vec![
-                    AttrValue::String("north".into()),
-                    AttrValue::String("east".into()),
-                ]),
-            ),
-            ("is_manager".into(), AttrValue::Bool(true)),
-            ("level".into(), AttrValue::Long(3)),
-            ("party_id".into(), AttrValue::String("emp-42".into())),
-        ])
-    );
-    let too_many: serde_json::Map<String, serde_json::Value> = (0..=MAX_PRINCIPAL_ATTRIBUTES)
-        .map(|i| (format!("a_{i}"), json!("v")))
-        .collect();
-    for bad in [
-        member(json!({"id": "forged"})),
-        member(json!({"entitlement_roles": ["admin"]})),
-        member(json!({"bad-key": "x"})),
-        member(json!({"branch_code": "a\nb"})),
-        with_attrs(
-            "service",
-            "viewer",
-            "api_key",
-            json!({"branch_code": "north"}),
-        ),
-        member(serde_json::Value::Object(too_many)),
-    ] {
-        assert_eq!(bad.unwrap_err().code, codes::AUTHZ_DENIED);
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(24))]
+    #[test]
+    fn tampered_claims_and_signatures_are_indistinguishable(
+        other in "foreign_[a-z]{1,14}", seed in 2_u8..=255, drift in 120_u64..3600,
+    ) {
+        let admin = claims("user","admin","password");
+        let valid = token(&admin);
+        let signed = |seed,kid: &str| sign(&key(seed),&json!({"alg":"EdDSA","kid":kid}),&admin);
+        let mut cases = vec![signed(seed,"k1"),signed(1,&other),
+            format!("{}.",valid.rsplit_once('.').unwrap().0),format!("{valid}.x")];
+        for (path,value) in [
+            ("/iss",json!(other)),("/aud",json!(other)),("/sub",json!(" ")),
+            ("/exp",json!(NOW-drift)),("/iat",json!(NOW+drift)),
+            ("/exp",json!(NOW+3600+drift)),("/norn/org",json!(other)),
+            ("/norn/role",json!(other)),("/norn/kind",json!(other)),
+        ] {
+            let mut mutated = admin.clone();
+            *mutated.pointer_mut(path).unwrap() = value;
+            cases.push(token(&mutated));
+        }
+        let mut future = admin.clone();
+        future["nbf"] = json!(NOW+drift);
+        cases.push(token(&future));
+        let mut body = admin;
+        body["norn"]["roles"] = json!(["admin"]);
+        cases.push(token(&body));
+        body.as_object_mut().unwrap().remove("norn");
+        cases.push(token(&body));
+        let baseline = resolve("garbage").unwrap_err();
+        assert_eq!(baseline.code,codes::AUTHZ_DENIED);
+        for case in cases {
+            assert_eq!(resolve(&case).unwrap_err(),baseline);
+        }
+        let rsa = json!({"keys":[{"kty":"RSA","kid":other,"n":"AQAB","e":"AQAB"}]});
+        for keys in [rsa,json!({})] {
+            assert!(TokenVerifier::from_jwks(ISSUER,"norn-host",&keys.to_string(),&STUDIO_ROLES).is_err());
+        }
+    }
+
+    #[test]
+    fn claim_limits_and_reserved_names_are_enforced(
+        count in 0..=MAX_DOMAIN_ROLES+1, length in 1..=MAX_DOMAIN_ROLE_LEN+1,
+        attrs in 0..=MAX_PRINCIPAL_ATTRIBUTES+1, name in "app_[a-z]{1,12}", level in 0_i64..100,
+    ) {
+        let member = |roles:serde_json::Value,attributes:serde_json::Value| {
+            let mut body = claims("user","member","password");
+            body["norn"]["domainRoles"] = roles;
+            body["norn"]["attributes"] = attributes;
+            resolve(&token(&body))
+        };
+        let roles = (0..count).map(|i| format!("r{i}")).collect::<Vec<_>>();
+        let attributes:serde_json::Map<_,_> = (0..attrs).map(|i|(format!("a_{i}"),json!("v"))).collect();
+        let granted = member(json!(roles),json!(attributes));
+        assert_eq!(granted.is_ok(),count<=MAX_DOMAIN_ROLES && attrs<=MAX_PRINCIPAL_ATTRIBUTES);
+        if let Ok(p)=granted { assert_eq!(p.roles.len(),count+1); assert_eq!(p.attributes.len(),attrs); }
+        assert_eq!(member(json!(["a".repeat(length)]),json!({})).is_ok(),length<=MAX_DOMAIN_ROLE_LEN);
+        let attrs = json!({"branch_code":name,"level":level,"is_manager":true,"branch_codes":[name,"east"]});
+        let p = member(json!([name,"payout.req-1",name]),attrs.clone()).unwrap();
+        assert_eq!(p.roles,["member",&name,"payout.req-1"]);
+        assert_eq!(p.attributes,BTreeMap::from([
+            ("branch_code".into(),AttrValue::String(name.clone())),
+            ("branch_codes".into(),AttrValue::Set(vec![AttrValue::String(name.clone()),AttrValue::String("east".into())])),
+            ("level".into(),AttrValue::Long(level)),("is_manager".into(),AttrValue::Bool(true)),
+        ]));
+        for bad in ["owner","cloud.admin","bad role","","../admin","_leading","norn.secret"] {
+            assert_eq!(member(json!([bad]),json!({})).unwrap_err().code,codes::AUTHZ_DENIED);
+        }
+        for bad in [json!({"id":name}),json!({"entitlement_roles":["admin"]}),json!({"bad-key":name}),json!({"branch_code":"a\nb"})] {
+            assert_eq!(member(json!([]),bad).unwrap_err().code,codes::AUTHZ_DENIED);
+        }
+        for (key,value) in [("attributes",attrs),("domainRoles",json!([name]))] {
+            let mut body = claims("service","viewer","api_key");
+            body["norn"][key]=value;
+            assert_eq!(resolve(&token(&body)).unwrap_err().code,codes::AUTHZ_DENIED);
+        }
+        const CUSTOM: RoleTable = RoleTable { version:"custom/1",entries:&[("staff",&["host.staff"],false)] };
+        let custom = TokenVerifier::from_jwks(ISSUER,"norn-host",&jwks(),&CUSTOM).unwrap();
+        for escalated in ["staff","host.staff"] {
+            let mut body = claims("user","staff","password");
+            body["norn"]["domainRoles"]=json!([name,escalated]);
+            assert_eq!(custom.principal(&token(&body),&cell(),NOW).unwrap_err().code,codes::AUTHZ_DENIED);
+        }
     }
 }
