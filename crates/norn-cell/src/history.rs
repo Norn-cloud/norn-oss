@@ -2487,70 +2487,73 @@ mod indexed_receipt_tests {
     use crate::Receipt;
     use crate::store::{ReceiptBody, WrittenRow};
 
-    #[test]
-    fn indexed_writes_keep_duplicate_digests_and_lineage_membership() {
-        let written = [
-            ("Base", 2, Some("ancestor")),
-            ("Leaf", 2, None),
-            ("Leaf", 2, Some("first")),
-            ("Leaf", 2, Some("second")),
-            ("Leaf", 3, Some("other-version")),
-        ]
-        .into_iter()
-        .map(|(kind, version, digest)| WrittenRow {
-            object_type: kind.to_owned(),
-            key: "item".to_owned(),
-            version,
-            snapshot_sha256: digest.map(str::to_owned),
-            fork_world: None,
-        })
-        .collect();
-        let indexed = IndexedReceipt::for_scrub(Arc::new(Receipt {
-            hash: String::new(),
-            body: ReceiptBody {
-                commit_seq: 1,
-                definitions_version: 0,
-                world: "main".to_owned(),
-                logical_time: 0,
-                idempotency_key: None,
-                request_hash: String::new(),
-                quantity: crate::store::ReceiptQuantityRequests::None,
-                quantity_result: crate::store::ReceiptQuantityResults::None,
-                quantity_intent: crate::store::QuantityIntentPin::None,
-                consumed: None,
-                written,
-                linked: Vec::new(),
-                first_event_seq: 1,
-                event_count: 0,
-                ledger_head: String::new(),
-                enqueued: Vec::new(),
-                scheduled: Vec::new(),
-                fork_pin: None,
-                atomic_through: crate::store::AtomicBackfillSpan::None,
-            },
-        }));
-        let mut snapshot = FactSnapshot {
-            world: "main".to_owned(),
-            root_type: "Base".to_owned(),
-            object_type: "Leaf".to_owned(),
-            lineage: vec!["Leaf".to_owned(), "Base".to_owned()],
-            model_hash: String::new(),
-            key: "item".to_owned(),
-            scope: String::new(),
-            version: 2,
-            values: None,
-        };
-        for hash in ["first", "second", "ancestor", "other-version", "missing"] {
-            assert_eq!(
-                indexed.matches_snapshot(&snapshot, hash),
-                fact_receipt_matches(&snapshot, hash, indexed.receipt())
-            );
-        }
-        assert!(indexed.matches_emission("main", &snapshot));
-        snapshot.lineage = vec!["Base".to_owned()];
-        assert!(indexed.matches_emission("main", &snapshot));
-        assert!(!indexed.matches_emission("different-world", &snapshot));
-        snapshot.version = 3;
-        assert!(!indexed.matches_emission("main", &snapshot));
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+        #[test]
+            fn indexed_writes_keep_duplicate_digests_and_lineage_membership(id in "item-[a-z]{1,14}") {
+                let written = [
+                    ("Base", 2, Some("ancestor")),
+                    ("Leaf", 2, None),
+                    ("Leaf", 2, Some("first")),
+                    ("Leaf", 2, Some("second")),
+                    ("Leaf", 3, Some("other-version")),
+                ]
+                .into_iter()
+                .map(|(kind, version, digest)| WrittenRow {
+                    object_type: kind.to_owned(),
+                    key: id.clone(),
+                    version,
+                    snapshot_sha256: digest.map(str::to_owned),
+                    fork_world: None,
+                })
+                .collect();
+                let indexed = IndexedReceipt::for_scrub(Arc::new(Receipt {
+                    hash: String::new(),
+                    body: ReceiptBody {
+                        commit_seq: 1,
+                        definitions_version: 0,
+                        world: "main".to_owned(),
+                        logical_time: 0,
+                        idempotency_key: None,
+                        request_hash: String::new(),
+                        quantity: crate::store::ReceiptQuantityRequests::None,
+                        quantity_result: crate::store::ReceiptQuantityResults::None,
+                        quantity_intent: crate::store::QuantityIntentPin::None,
+                        consumed: None,
+                        written,
+                        linked: Vec::new(),
+                        first_event_seq: 1,
+                        event_count: 0,
+                        ledger_head: String::new(),
+                        enqueued: Vec::new(),
+                        scheduled: Vec::new(),
+                        fork_pin: None,
+                        atomic_through: crate::store::AtomicBackfillSpan::None,
+                    },
+                }));
+                let mut snapshot = FactSnapshot {
+                    world: "main".to_owned(),
+                    root_type: "Base".to_owned(),
+                    object_type: "Leaf".to_owned(),
+                    lineage: vec!["Leaf".to_owned(), "Base".to_owned()],
+                    model_hash: String::new(),
+                    key: id.clone(),
+                    scope: String::new(),
+                    version: 2,
+                    values: None,
+                };
+                for hash in ["first", "second", "ancestor", "other-version", "missing"] {
+                    assert_eq!(
+                        indexed.matches_snapshot(&snapshot, hash),
+                        fact_receipt_matches(&snapshot, hash, indexed.receipt())
+                    );
+                }
+                assert!(indexed.matches_emission("main", &snapshot));
+                snapshot.lineage = vec!["Base".to_owned()];
+                assert!(indexed.matches_emission("main", &snapshot));
+                assert!(!indexed.matches_emission("different-world", &snapshot));
+                snapshot.version = 3;
+                assert!(!indexed.matches_emission("main", &snapshot));
+            }
     }
 }
