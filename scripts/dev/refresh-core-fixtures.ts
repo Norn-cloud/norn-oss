@@ -175,7 +175,7 @@ export function identities(artifacts: unknown, label: string): { artifactId: unk
   return artifacts.map((entry: unknown, index) => {
     const where = `${label}[${index}]`
     assert(isRecord(entry), `${where} must be an object`)
-    const { payload, ...envelope } = entry
+    const { payload, dependencies: _dependencies, ...envelope } = entry
     assert(typeof entry.artifactId === "string" && entry.artifactId.length > 0, `${where}.artifactId`)
     assert(isRecord(payload), `${where}.payload must be an object`)
     assert(!JSON.stringify(envelope).includes("\"signature"), `${where} must not contain signing fields`)
