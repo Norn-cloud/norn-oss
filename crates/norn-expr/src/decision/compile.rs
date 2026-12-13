@@ -576,7 +576,7 @@ fn table_rows(
     rule_id: &str,
     node_id: &str,
     base: &str,
-    rows: &[norn_ir::JdmTableRow],
+    rows: &[norn_ir::jdm::JdmTableRow],
     unary_columns: &BTreeMap<&str, bool>,
     node_scope: &ProgramScope,
     tzdb_sha256: &str,
@@ -783,7 +783,7 @@ pub(crate) fn fold_policies(
 fn compile_fold_node(
     owner: &RuleRoot,
     node_index: usize,
-    content: &norn_ir::JdmDecisionContent,
+    content: &norn_ir::jdm::JdmSubDecisionContent,
     fold: &norn_ir::jdm::OrderedFold,
     owner_scope: &ProgramScope,
     sub_decisions: &BTreeMap<String, RuleRoot>,
