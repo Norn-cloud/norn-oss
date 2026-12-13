@@ -222,15 +222,16 @@ fn guard_chain(blocked: bool) -> Value {
         serde_json::from_str(include_str!("../../../../fixtures/law-ir/name-scan.json"))
             .expect("scan rules");
     let mut guard = rules["length"]["program"].clone();
-    let read = &mut guard["body"]["lets"][0];
-    read["op"]["path"]["property"] = json!("id");
+    guard["body"]["lets"][0]["op"]["path"]["property"] = json!("id");
     let mut guards = Vec::new();
+    if blocked {
+        guard["body"]["lets"][3]["op"]["fun"] = json!("eq");
+        guards.push(guard.clone());
+        guard["body"]["lets"][3]["op"]["fun"] = json!("ge");
+    }
     for bytes in 524_288..524_413 {
         guard["body"]["lets"][0]["ty"]["maxBytes"] = json!(bytes);
         guards.push(guard.clone());
-    }
-    if blocked {
-        guards.insert(0, rules["reject"]["program"].clone());
     }
     json!(guards)
 }
@@ -431,14 +432,11 @@ fn core_commitment_with_invariants_and_nullable_measures_runs_life_sound_4() {
         "inherited single_measure invariant must exclude unlawful initial rows"
     );
 
-    let blocked_source = core_commitment_source(
-        &base,
-        &json!([{
-            "id": "no_terminal_small_qty",
-            "expression": "(self.status != 'fulfilled' and self.status != 'cancelled' and self.status != 'breached') or self.quantity >= 10",
-            "message": "small commitments cannot finish"
-        }]),
-    );
+    let invariant: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/lifecycle-terminal-invariant.json"
+    ))
+    .expect("terminal invariant");
+    let blocked_source = core_commitment_source(&base, &json!([invariant]));
     let blocked_graph = build(&blocked_source, r#""each""#);
     let findings = blocked_graph.soundness().expect("states");
     assert!(
