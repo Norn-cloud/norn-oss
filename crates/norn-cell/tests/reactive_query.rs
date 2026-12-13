@@ -277,53 +277,63 @@ proptest::proptest! {
 
 #[test]
 fn live_root_scans_skip_large_tombstone_history_before_budgeting() {
-    let mut store = HostStore::open_in_memory(tombstone_model_with_status(true)).expect("opens");
-    let history_rows = limits().max_scan.saturating_add(1);
-    let mut writes = Vec::with_capacity(history_rows * 2 + 1);
-    for index in 0..history_rows {
-        let key = format!("deleted-{index:04}");
-        writes.push(node_write("test.Node", &key));
-        writes.push(tombstone_write("test.Node", &key));
-    }
-    let live_key = "zz-live";
-    writes.push(node_write("test.Node", live_key));
-    commit_writes(&mut store, writes);
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(4),
+        &(1usize..64, "[a-z0-9]{1,60}"),
+        |(extra, suffix)| {
+            let mut store =
+                HostStore::open_in_memory(tombstone_model_with_status(true)).expect("opens");
+            let history_rows = limits().max_scan.saturating_add(extra);
+            let mut writes = Vec::with_capacity(history_rows * 2 + 1);
+            for index in 0..history_rows {
+                let key = format!("deleted-{index:04}");
+                writes.push(node_write("test.Node", &key));
+                writes.push(tombstone_write("test.Node", &key));
+            }
+            let live_key = format!("zz-{suffix}");
+            let live_key = live_key.as_str();
+            writes.push(node_write("test.Node", live_key));
+            commit_writes(&mut store, writes);
 
-    let live_bytes = u64::try_from(
-        live_key
-            .len()
-            .saturating_add("test.Node".len())
-            .saturating_add(std::mem::size_of::<(String, String)>()),
-    )
-    .expect("row size");
-    let bounded = ReactiveLimits {
-        max_scan: 1,
-        max_candidate_bytes_per_commit: live_bytes,
-        ..limits()
-    };
-    let mut budget = norn_cell::reactive::DecodeBudget::new(&bounded);
-    let (rows, complete) = store
-        .read()
-        .untombstoned_root_rows_with_budget(MAIN_WORLD, "test.Node", 1, &mut budget)
-        .expect("scans visible rows");
+            let live_bytes = u64::try_from(
+                live_key
+                    .len()
+                    .saturating_add("test.Node".len())
+                    .saturating_add(std::mem::size_of::<(String, String)>()),
+            )
+            .expect("row size");
+            let bounded = ReactiveLimits {
+                max_scan: 1,
+                max_candidate_bytes_per_commit: live_bytes,
+                ..limits()
+            };
+            let mut budget = norn_cell::reactive::DecodeBudget::new(&bounded);
+            let (rows, complete) = store
+                .read()
+                .untombstoned_root_rows_with_budget(MAIN_WORLD, "test.Node", 1, &mut budget)
+                .expect("scans visible rows");
 
-    assert_eq!(rows, vec![(live_key.to_owned(), "test.Node".to_owned())]);
-    assert!(
-        complete,
-        "tombstones do not consume the candidate scan bound"
+            assert_eq!(rows, vec![(live_key.to_owned(), "test.Node".to_owned())]);
+            assert!(
+                complete,
+                "tombstones do not consume the candidate scan bound"
+            );
+            assert_eq!(budget.remaining_rows(), 0);
+            assert_eq!(budget.remaining_bytes(), 0);
+            let mut active_budget = norn_cell::reactive::DecodeBudget::new(&bounded);
+            let (active_rows, active_complete) = store
+                .read()
+                .active_root_rows_with_budget(MAIN_WORLD, "test.Node", 1, &mut active_budget)
+                .expect("scans active live rows");
+            assert_eq!(active_rows, rows);
+            assert!(
+                active_complete,
+                "active tombstoned roots do not count toward the bound"
+            );
+            assert_eq!(active_budget.remaining_rows(), 0);
+            assert_eq!(active_budget.remaining_bytes(), 0);
+
+            Ok(())
+        },
     );
-    assert_eq!(budget.remaining_rows(), 0);
-    assert_eq!(budget.remaining_bytes(), 0);
-    let mut active_budget = norn_cell::reactive::DecodeBudget::new(&bounded);
-    let (active_rows, active_complete) = store
-        .read()
-        .active_root_rows_with_budget(MAIN_WORLD, "test.Node", 1, &mut active_budget)
-        .expect("scans active live rows");
-    assert_eq!(active_rows, rows);
-    assert!(
-        active_complete,
-        "active tombstoned roots do not count toward the bound"
-    );
-    assert_eq!(active_budget.remaining_rows(), 0);
-    assert_eq!(active_budget.remaining_bytes(), 0);
 }
