@@ -1,3 +1,5 @@
+import { Result } from "effect"
+import { ValidationError } from "../validation.ts"
 /**
  * `Norn.lexicon`: layered (`base | industry | tenant`) localized label catalogs (`LEXICON-1`).
  *
@@ -118,14 +120,36 @@ export function lexicon<const NS extends string, const Id extends string>(
   spec: LexiconSpec<Id>,
 ): LexiconDef<QualifiedId<NS, CatalogId<Id>>>
 export function lexicon(first: unknown, second?: unknown): LexiconDef {
-  if (second === undefined) {
-    const spec = mint<LexiconSpec>(first)
+  return Result.getOrThrowWith(Result.gen(function* () {
+    if (second === undefined) {
+      const spec = mint<LexiconSpec>(first)
+      const id = catalogId(spec.id)
+      return {
+        kind: "lexicon",
+        id,
+        title: spec.title ?? id,
+        version: spec.version ?? "0.1.0",
+        layer: spec.layer ?? "base",
+        requiredLocales: spec.requiredLocales ?? [],
+        reviewStatus: spec.reviewStatus ?? "reviewed",
+        needsReview: spec.needsReview ?? [],
+        entries: spec.entries ?? [],
+        uiStrings: spec.uiStrings ?? [],
+        glossary: spec.glossary ?? [],
+      }
+    }
+    const domain = mint<DomainDef>(first)
+    const spec = mint<LexiconSpec>(second)
     const id = catalogId(spec.id)
+    if (id.includes(".") && !id.startsWith(`${domain.namespace}.`)) {
+      return yield* Result.fail(new ValidationError("Lexicon ID must belong to its domain namespace"))
+    }
+    const qualified = id.includes(".") ? id : `${domain.namespace}.${id}`
     return {
       kind: "lexicon",
-      id,
-      title: spec.title ?? id,
-      version: spec.version ?? "0.1.0",
+      id: qualified,
+      title: spec.title ?? qualified,
+      version: spec.version ?? domain.version,
       layer: spec.layer ?? "base",
       requiredLocales: spec.requiredLocales ?? [],
       reviewStatus: spec.reviewStatus ?? "reviewed",
@@ -134,25 +158,5 @@ export function lexicon(first: unknown, second?: unknown): LexiconDef {
       uiStrings: spec.uiStrings ?? [],
       glossary: spec.glossary ?? [],
     }
-  }
-  const domain = mint<DomainDef>(first)
-  const spec = mint<LexiconSpec>(second)
-  const id = catalogId(spec.id)
-  if (id.includes(".") && !id.startsWith(`${domain.namespace}.`)) {
-    throw new Error("Lexicon ID must belong to its domain namespace")
-  }
-  const qualified = id.includes(".") ? id : `${domain.namespace}.${id}`
-  return {
-    kind: "lexicon",
-    id: qualified,
-    title: spec.title ?? qualified,
-    version: spec.version ?? domain.version,
-    layer: spec.layer ?? "base",
-    requiredLocales: spec.requiredLocales ?? [],
-    reviewStatus: spec.reviewStatus ?? "reviewed",
-    needsReview: spec.needsReview ?? [],
-    entries: spec.entries ?? [],
-    uiStrings: spec.uiStrings ?? [],
-    glossary: spec.glossary ?? [],
-  }
+  }), error => error)
 }

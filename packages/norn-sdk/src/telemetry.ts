@@ -1,3 +1,4 @@
+import { Effect } from "effect"
 /**
  * Pluggable, strictly IFC-safe telemetry sink abstraction for `@norn/sdk`.
  *
@@ -118,15 +119,13 @@ export function createCompositeTelemetrySink(sinks: ReadonlyArray<TelemetrySink>
     sinkName: "composite",
     emit(event: TelemetryEvent): void {
       for (const sink of sinks) {
-        try {
-          sink.emit(event)
-        } catch {
-          // Telemetry must never disrupt realtime actor or UI execution.
-        }
+        Effect.runSync(Effect.ignore(Effect.try(() => sink.emit(event))))
       }
     },
-    async flush(): Promise<void> {
-      await Promise.all(sinks.map((sink) => sink.flush?.() ?? Promise.resolve()))
+    flush(): Promise<void> {
+      return Effect.runPromise(Effect.forEach(sinks, sink =>
+        sink.flush ? Effect.promise(() => sink.flush!()) : Effect.void,
+      { concurrency: "unbounded", discard: true }))
     },
     close(): void {
       for (const sink of sinks) sink.close?.()
@@ -191,19 +190,18 @@ function createBatchedHttpSink(config: {
     }
   }
 
-  const flush = async (): Promise<void> => {
+  const flush = (): Promise<void> => Effect.runPromise(Effect.suspend(() => {
     clearTimer()
-    if (queue.length === 0) return
+    if (queue.length === 0) return Effect.void
     const batch = queue.splice(0, config.batchSize)
-    try {
-      await config.fetchImpl(config.url, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: config.format(batch),
-      })
-    } catch {
-      // Non-blocking best-effort delivery: drop on transport error.
-    }
+    return Effect.map(Effect.ignore(Effect.tryPromise(() => config.fetchImpl(config.url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: config.format(batch),
+    }))), schedule)
+  }))
+
+  function schedule(): void {
     if (queue.length > 0 && timer === null && config.flushIntervalMs > 0) {
       timer = setTimeout(() => {
         void flush()

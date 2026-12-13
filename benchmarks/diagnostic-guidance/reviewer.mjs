@@ -1,9 +1,10 @@
+import { printLine, decodeJson } from "../../tools/norn-ts/src/script-runtime.ts"
 // Frozen, deterministic contrast. This process only receives blinded JSONL.
-import { readFileSync } from "node:fs";
+import { readFileSync } from "../../tools/norn-ts/src/file-system.ts";
 import { overlap } from "./metrics.mjs";
 
 const answers = readFileSync(0, "utf8").trim().split("\n").map(line => {
-  const { id, rule, diagnostic, fix } = JSON.parse(line);
+  const { id, rule, diagnostic, fix } = decodeJson(line);
   const number = fix.match(/\d+/g);
   let decision = overlap({ diagnostic, fix });
   if (rule) {
@@ -13,4 +14,4 @@ const answers = readFileSync(0, "utf8").trim().split("\n").map(line => {
   }
   return { id, decision };
 });
-console.log(JSON.stringify({ answers, costMicrousd: 0 }));
+printLine(JSON.stringify({ answers, costMicrousd: 0 }));

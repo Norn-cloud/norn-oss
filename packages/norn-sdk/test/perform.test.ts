@@ -46,10 +46,10 @@ test("only admitted live invocations can perform and every receipt binds its dis
     for (const manifest of [MANIFEST, DISPATCH]) for (const deadlineMillis of [0, 1000, 10000]) {
       const commandId = `${world}-${manifest}-${deadlineMillis}`
       const calls: string[] = []
-      const performer = definePerformer({ id: "p", version: "1", manifest: MANIFEST, run: async (_, ctx) => {
+      const performer = definePerformer({ id: "p", version: "1", manifest: MANIFEST, run: (_, ctx) => Promise.resolve().then(() => {
         calls.push(ctx.operationId)
         return { commandId }
-      } })
+      }) })
       const registry = createPerformerRegistry([performer], { ...registryOptions, clock: () => 1000 })
       const result = yield* Effect.promise(() => registry.execute(makeEnvelope({ commandId, world, manifest, deadlineMillis })))
       const refusal = world !== "main" ? "perform.non_main_world" : manifest !== MANIFEST ? "perform.unknown_manifest" : null

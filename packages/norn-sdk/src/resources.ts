@@ -1,3 +1,4 @@
+import { Effect } from "effect"
 import type { NornClient, ObjectFields, ObjectMapShape, Operation, RouteCall, RouteResult, Success } from "./client.ts"
 import type { ExactValue } from "./documents.ts"
 import type { Schemas } from "./schema.ts"
@@ -83,8 +84,8 @@ export function resources<O extends ObjectMapShape<O>>(client: Pick<NornClient, 
 } {
   return {
     objects: {
-      get: async <T extends ObjectType<O>>(type: T, id: string, options?: ReadOptions) =>
-        objectRecord<O, T>(await client.get("/v1/objects/{type}/{id}", { ...options, path: { type, id } })),
+      get: <T extends ObjectType<O>>(type: T, id: string, options?: ReadOptions) =>
+        Effect.runPromise(Effect.map(Effect.promise(() => client.get("/v1/objects/{type}/{id}", { ...options, path: { type, id } })), objectRecord<O, T>)),
       query: <T extends ObjectType<O>>(type: T, { signal, filter, sort, ...pagination }: ObjectQueryOptions<NoInfer<ObjectFields<O, T>>> = {}) =>
         client.get("/v1/objects/{type}", {
           ...signal === undefined ? {} : { signal },

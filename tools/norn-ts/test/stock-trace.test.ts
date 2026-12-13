@@ -4,7 +4,7 @@ import { stockTraces } from "../fixtures/stock-parity/scenarios.ts"
 import { parseStockTrace } from "../src/parity/stock-trace.ts"
 
 const base = stockTraces.find(trace => trace.id === "duplicate-and-conflict-fifo")
-if (!base) throw new Error("Missing duplicate fixture")
+if (!base) assert.fail("Missing duplicate fixture")
 const header = { ...base, steps: [] }
 const receipt = { kind: "receipt", warehouse: "a", quantity: "1.5", rate: "2.005" }
 const command = { requestId: "receipt", effectiveAt: "2026-01-02T12:00:00Z", operation: receipt }

@@ -1,3 +1,4 @@
+import { HashMap, Option } from "effect"
 import { readJson, type ExactJson } from "./exact-json.ts"
 import type { Schemas } from "./schema.ts"
 
@@ -78,10 +79,10 @@ const exactPaths: Readonly<Record<string, readonly string[]>> = {
   "/v1/transforms:compile": ["artifact", "diagnostics.*.witness"],
 }
 
-const selectors = new Map(Object.entries(exactPaths).map(([route, paths]) => [route, paths.map((path) => path.split("."))]))
+const selectors = HashMap.fromIterable(Object.entries(exactPaths).map(([route, paths]) => [route, paths.map((path) => path.split("."))] as const))
 
 export function readDocument(text: string, route: string) {
-  const paths = selectors.get(route)
+  const paths = Option.getOrUndefined(HashMap.get(selectors, route))
   return readJson(text, (token, at) =>
     paths?.some((path) => path.length <= at.length && path.every((part, i) => part === "*" || part === at[i]))
       ? token

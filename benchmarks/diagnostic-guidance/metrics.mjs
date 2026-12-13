@@ -1,30 +1,47 @@
+import { Data, Effect, Schema } from "../../tools/norn-ts/src/script-runtime.ts"
+
+class InvalidRun extends Data.TaggedError("InvalidRun") {
+  constructor(message) { super({ message }) }
+}
+
 export function overlap({ diagnostic, fix }) {
   const words = text => text.toLowerCase().match(/[a-z]{5,}/g) ?? [];
   const tokens = new Set(words(diagnostic));
   return words(fix).some(word => tokens.has(word)) ? "good" : "bad";
 }
 
+const fieldsMatch = (value, fields) => Schema.is(Schema.Record(Schema.String, Schema.Unknown))(value) &&
+  Object.keys(value).length === fields.length && fields.every(key => Object.hasOwn(value, key))
+
 export function exact(value, fields) {
-  if (!value || Array.isArray(value) || typeof value !== "object" ||
-      Object.keys(value).length !== fields.length || fields.some(k => !Object.hasOwn(value, k))) {
-    throw new Error("Expected fields " + fields.join(", "));
-  }
+  return Effect.runSync(checkFields(value, fields))
 }
 
+const checkFields = (value, fields) => fieldsMatch(value, fields)
+  ? Effect.void
+  : Effect.fail(new InvalidRun("Expected fields " + fields.join(", ")))
+
+const isCost = Schema.is(Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))))
+const isDecision = Schema.is(Schema.Literals(["good", "bad", "abstain", "timeout"]))
+
 export function evaluate(cases, run) {
-  exact(run, ["answers", "costMicrousd"]);
+  return Effect.runSync(score(cases, run))
+}
+
+const score = (cases, run) => Effect.gen(function* () {
+  yield* checkFields(run, ["answers", "costMicrousd"]);
   const { answers, costMicrousd } = run;
-  if (costMicrousd !== null && (!Number.isSafeInteger(costMicrousd) || costMicrousd < 0)) {
-    throw new Error("Expected nonnegative integer microdollars or null");
+  if (!isCost(costMicrousd)) {
+    return yield* new InvalidRun("Expected nonnegative integer microdollars or null");
   }
-  if (!Array.isArray(answers)) throw new Error("Expected answer array");
+  if (!Array.isArray(answers)) return yield* new InvalidRun("Expected answer array");
   const seen = new Set();
   let abstained = 0, timeout = 0, correct = 0, falseFlags = 0, missedBad = 0;
   for (const row of answers) {
-    exact(row, ["id", "decision"]);
+    yield* checkFields(row, ["id", "decision"]);
     const { id, decision } = row;
-    if (!cases.has(id) || seen.has(id)) throw new Error("Unknown or duplicate ID");
-    if (!["good", "bad", "abstain", "timeout"].includes(decision)) throw new Error("Invalid decision");
+    if (!cases.has(id) || seen.has(id)) return yield* new InvalidRun("Unknown or duplicate ID");
+    if (!isDecision(decision)) return yield* new InvalidRun("Invalid decision");
     seen.add(id);
     if (decision === "abstain") abstained++;
     else if (decision === "timeout") timeout++;
@@ -41,4 +58,4 @@ export function evaluate(cases, run) {
     falseFlagsPerReview: falseFlags / total, missedBadPerReview: missedBad / total,
     needsReview: total - decided + answers.filter(a => a.decision === "bad").length,
   };
-}
+})

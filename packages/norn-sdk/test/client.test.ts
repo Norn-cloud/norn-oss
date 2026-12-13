@@ -16,11 +16,11 @@ test("scope and idempotency stay bound across retries and malformed responses ca
       const key = `intent-${status}-${orgId.length}-${environmentId}`
       const seen: unknown[] = []
       let answer: unknown = response
-      const client = createNornClient({ scope: { orgId, environmentId }, fetch: async (url, init) => {
+      const client = createNornClient({ scope: { orgId, environmentId }, fetch: (url, init) => Promise.resolve().then(() => {
         const params = new URL(url, "https://cell.test").searchParams
         seen.push([params.getAll("orgId"), params.getAll("environmentId"), JSON.parse(String(init?.body)).idempotencyKey])
         return Response.json(answer, { status })
-      } })
+      }) })
       const call = () => client.call("any.action", {}, { idempotencyKey: key })
       const result = yield* Effect.promise(call)
       assert(result.kind === (status === 409 ? "refused" : status === 202 ? "pending" : "receipt"))

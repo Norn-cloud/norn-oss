@@ -1,4 +1,7 @@
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs"
+import { currentProcess } from "./runtime-process.ts"
+import { Result } from "effect"
+import { ValidationError } from "./validation.ts"
+import { existsSync, readFileSync, readdirSync, statSync } from "./file-system.ts"
 import { dirname, join, relative, resolve, sep } from "node:path"
 import { parseArtifactJson, type Json } from "./canonical.ts"
 import type { CheckResult, CheckerAbi } from "./checker-abi.ts"
@@ -98,35 +101,39 @@ export function isArtifact(value: unknown): value is { readonly artifactId: stri
 }
 
 export function artifactId(artifact: Json): string {
-  if (!isArtifact(artifact)) throw new Error("not an artifact envelope")
-  return artifact.artifactId
+  return Result.getOrThrowWith(Result.gen(function* () {
+    if (!isArtifact(artifact)) return yield* Result.fail(new ValidationError("not an artifact envelope"))
+    return artifact.artifactId
+  }), error => error)
 }
 
 function packageArtifacts(packagePath: string): Json[] {
-  const manifestPath = join(packagePath, "norn-package.json")
-  if (!existsSync(manifestPath)) throw new Error(`base registry package has no norn-package.json: ${packagePath}`)
-  const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
-    readonly format?: unknown
-    readonly packageId?: unknown
-    readonly version?: unknown
-    readonly artifacts?: unknown
-  }
-  if (manifest.format !== "norn.registry.package/1" || typeof manifest.packageId !== "string" || typeof manifest.version !== "string" || !Array.isArray(manifest.artifacts)) {
-    throw new Error(`base registry package manifest is invalid: ${manifestPath}`)
-  }
-  return manifest.artifacts.map((entry) => {
-    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) throw new Error(`base registry package has an invalid artifact entry: ${manifestPath}`)
-    const { path, artifactId: expectedId, version: expectedVersion } = entry as { readonly path?: unknown; readonly artifactId?: unknown; readonly version?: unknown }
-    if (typeof path !== "string" || typeof expectedId !== "string" || typeof expectedVersion !== "string") throw new Error(`base registry package has an invalid artifact entry: ${manifestPath}`)
-    const artifactPath = resolve(packagePath, path)
-    const artifactRelative = relative(packagePath, artifactPath)
-    if (!artifactRelative || artifactRelative === ".." || artifactRelative.startsWith(`..${sep}`)) throw new Error(`base registry artifact path escapes package: ${path}`)
-    const documents = readArtifacts(artifactPath)
-    if (documents.length !== 1) throw new Error(`base registry artifact is missing or invalid: ${artifactPath}`)
-    const artifact = documents[0]!.artifact as unknown as { readonly artifactId?: unknown; readonly version?: unknown }
-    if (artifact.artifactId !== expectedId || artifact.version !== expectedVersion) throw new Error(`base registry artifact does not match its package manifest: ${artifactPath}`)
-    return documents[0]!.artifact
-  })
+  return Result.getOrThrowWith(Result.gen(function* () {
+    const manifestPath = join(packagePath, "norn-package.json")
+    if (!existsSync(manifestPath)) return yield* Result.fail(new ValidationError(`base registry package has no norn-package.json: ${packagePath}`))
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
+      readonly format?: unknown
+      readonly packageId?: unknown
+      readonly version?: unknown
+      readonly artifacts?: unknown
+    }
+    if (manifest.format !== "norn.registry.package/1" || typeof manifest.packageId !== "string" || typeof manifest.version !== "string" || !Array.isArray(manifest.artifacts)) {
+      return yield* Result.fail(new ValidationError(`base registry package manifest is invalid: ${manifestPath}`))
+    }
+    return manifest.artifacts.map((entry) => Result.getOrThrowWith(Result.gen(function* () {
+        if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return yield* Result.fail(new ValidationError(`base registry package has an invalid artifact entry: ${manifestPath}`))
+        const { path, artifactId: expectedId, version: expectedVersion } = entry as { readonly path?: unknown; readonly artifactId?: unknown; readonly version?: unknown }
+        if (typeof path !== "string" || typeof expectedId !== "string" || typeof expectedVersion !== "string") return yield* Result.fail(new ValidationError(`base registry package has an invalid artifact entry: ${manifestPath}`))
+        const artifactPath = resolve(packagePath, path)
+        const artifactRelative = relative(packagePath, artifactPath)
+        if (!artifactRelative || artifactRelative === ".." || artifactRelative.startsWith(`..${sep}`)) return yield* Result.fail(new ValidationError(`base registry artifact path escapes package: ${path}`))
+        const documents = readArtifacts(artifactPath)
+        if (documents.length !== 1) return yield* Result.fail(new ValidationError(`base registry artifact is missing or invalid: ${artifactPath}`))
+        const artifact = documents[0]!.artifact as unknown as { readonly artifactId?: unknown; readonly version?: unknown }
+        if (artifact.artifactId !== expectedId || artifact.version !== expectedVersion) return yield* Result.fail(new ValidationError(`base registry artifact does not match its package manifest: ${artifactPath}`))
+        return documents[0]!.artifact
+      }), error => error))
+  }), error => error)
 }
 
 function commonDir(paths: ReadonlyArray<string>): string {
@@ -143,94 +150,96 @@ function commonDir(paths: ReadonlyArray<string>): string {
 
 /** Compile a pack directory and gather its imports natively via `norn compile --pack-json`. */
 export function compilePack(dir: string, options: PackOptions): PackResult {
-  const profile = loadProfile().profile
-  const root = resolve(options.root ?? process.cwd())
-  const registryPath = options.registry === undefined ? undefined : resolve(root, options.registry)
-  const registryPackagePath = registryPath ? posix(relative(root, registryPath)) : undefined
-  if (options.registry !== undefined && (!registryPackagePath || registryPackagePath === "." || registryPackagePath.startsWith("../") || registryPackagePath === "..")) {
-    throw new RangeError("registry package path must be a non-root path inside the provenance root")
-  }
-  const baseRegistryPaths = (options.baseRegistries ?? []).map((registry) => resolve(root, registry))
-  for (const path of baseRegistryPaths) {
-    const packagePath = posix(relative(root, path))
-    if (!packagePath || packagePath === "." || packagePath.startsWith("../") || packagePath === "..") {
-      throw new RangeError("base registry package path must be a non-root path inside the provenance root")
+  return Result.getOrThrowWith(Result.gen(function* () {
+    const profile = loadProfile().profile
+    const root = resolve(options.root ?? currentProcess().cwd())
+    const registryPath = options.registry === undefined ? undefined : resolve(root, options.registry)
+    const registryPackagePath = registryPath ? posix(relative(root, registryPath)) : undefined
+    if (options.registry !== undefined && (!registryPackagePath || registryPackagePath === "." || registryPackagePath.startsWith("../") || registryPackagePath === "..")) {
+      return yield* Result.fail(new RangeError("registry package path must be a non-root path inside the provenance root"))
     }
-  }
-  const modules = options.modules ? options.modules.map((file) => resolve(file)) : packModules(dir)
-  const absDir = resolve(dir)
-  const isRegistryPath =
-    registryPackagePath !== undefined ||
-    hasRegistrySegment(absDir) ||
-    modules.some((m) => hasRegistrySegment(m))
-  const forbidUnsafeZen = options.forbidUnsafeZen ?? isRegistryPath
-  const failures: PackModuleFailure[] = []
-  const artifacts: Json[] = []
-  const sources = new Map<string, string>()
-  const flows: PackFlow[] = []
-  const sourceMap: DefinitionSource[] = []
-  const examples: CompiledExample[] = []
-  const retained: RetainedDefinitionDoc[] = []
-  let questions: ReadonlyArray<CompiledQuestion> = []
-  const warnings: Array<Diagnostic & { readonly file: string }> = []
-  let flowSourceMap: FlowSourceMapDraft | undefined
-
-  const addImported = (artifact: Json, from: string): void => {
-    const id = artifactId(artifact)
-    if (sources.has(id)) {
-      failures.push({ file: from, diagnostics: [{ code: "NORN-FLOW-LITERAL", start: { line: 1, column: 1 }, end: { line: 1, column: 1 }, construct: id, message: `artifact ${id} is also declared by ${sources.get(id)}` }] })
-      return
-    }
-    sources.set(id, from)
-    artifacts.push(artifact)
-  }
-
-  if (modules.length > 0) {
-    const specs = modules.map((file) => ({
-      path: file,
-      scope: registryPackagePath ? {} : options.scope,
-      sourcePath: options.moduleSourcePaths?.get(file) ?? posix(relative(root, file)),
-      ...(registryPackagePath ? { registryPackagePath } : {}),
-      ...(options.includeQuestions ? { includeQuestions: true } : {}),
-    }))
-    const compiled = runNativeCompilePackJson({
-      target: commonDir(modules),
-      root,
-      ...(registryPackagePath ? { registry: registryPackagePath } : { scope: options.scope }),
-      forbidUnsafeZen,
-      allowEmpty: false,
-      modules: specs,
-    })
-    if (!compiled.ok) {
-      failures.push(...compiled.failures)
-    } else {
-      for (const artifact of compiled.artifacts) {
-        const id = artifactId(artifact)
-        sources.set(id, compiled.sources[id] ?? "")
-        artifacts.push(artifact)
+    const baseRegistryPaths = (options.baseRegistries ?? []).map((registry) => resolve(root, registry))
+    for (const path of baseRegistryPaths) {
+      const packagePath = posix(relative(root, path))
+      if (!packagePath || packagePath === "." || packagePath.startsWith("../") || packagePath === "..") {
+        return yield* Result.fail(new RangeError("base registry package path must be a non-root path inside the provenance root"))
       }
-      sourceMap.push(...compiled.sourceMap)
-      warnings.push(...compiled.warnings)
-      examples.push(...compiled.examples)
-      retained.push(...compiled.retained)
-      questions = compiled.questions ?? []
-      for (const flow of compiled.flows) {
-        flows.push({ file: flow.file, artifacts: flow.artifacts, flowSourceMap: flow.flowSourceMap })
-      }
-      flowSourceMap = compiled.flowSourceMap
     }
-  }
+    const modules = options.modules ? options.modules.map((file) => resolve(file)) : packModules(dir)
+    const absDir = resolve(dir)
+    const isRegistryPath =
+      registryPackagePath !== undefined ||
+      hasRegistrySegment(absDir) ||
+      modules.some((m) => hasRegistrySegment(m))
+    const forbidUnsafeZen = options.forbidUnsafeZen ?? isRegistryPath
+    const failures: PackModuleFailure[] = []
+    const artifacts: Json[] = []
+    const sources = new Map<string, string>()
+    const flows: PackFlow[] = []
+    const sourceMap: DefinitionSource[] = []
+    const examples: CompiledExample[] = []
+    const retained: RetainedDefinitionDoc[] = []
+    let questions: ReadonlyArray<CompiledQuestion> = []
+    const warnings: Array<Diagnostic & { readonly file: string }> = []
+    let flowSourceMap: FlowSourceMapDraft | undefined
 
-  for (const path of options.imports ?? []) {
-    for (const { file, artifact } of readArtifacts(path)) addImported(artifact, posix(relative(root, file)))
-  }
-  if (failures.length > 0) return { ok: false, failures, profile }
-  const authoredIds = new Set(artifacts.map(artifactId))
-  const registryBaseArtifacts = registryPath && existsSync(join(registryPath, "artifacts"))
-    ? readArtifacts(join(registryPath, "artifacts")).map(({ artifact }) => artifact).filter((artifact) => !authoredIds.has(artifactId(artifact)))
-    : []
-  const baseArtifacts = [...registryBaseArtifacts, ...baseRegistryPaths.flatMap(packageArtifacts)]
-  return { ok: true, artifacts, sources, sourceMap, warnings, flows, baseArtifacts, profile, examples, retained, questions, ...(flowSourceMap ? { flowSourceMap } : {}) }
+    const addImported = (artifact: Json, from: string): void => {
+      const id = artifactId(artifact)
+      if (sources.has(id)) {
+        failures.push({ file: from, diagnostics: [{ code: "NORN-FLOW-LITERAL", start: { line: 1, column: 1 }, end: { line: 1, column: 1 }, construct: id, message: `artifact ${id} is also declared by ${sources.get(id)}` }] })
+        return
+      }
+      sources.set(id, from)
+      artifacts.push(artifact)
+    }
+
+    if (modules.length > 0) {
+      const specs = modules.map((file) => ({
+        path: file,
+        scope: registryPackagePath ? {} : options.scope,
+        sourcePath: options.moduleSourcePaths?.get(file) ?? posix(relative(root, file)),
+        ...(registryPackagePath ? { registryPackagePath } : {}),
+        ...(options.includeQuestions ? { includeQuestions: true } : {}),
+      }))
+      const compiled = runNativeCompilePackJson({
+        target: commonDir(modules),
+        root,
+        ...(registryPackagePath ? { registry: registryPackagePath } : { scope: options.scope }),
+        forbidUnsafeZen,
+        allowEmpty: false,
+        modules: specs,
+      })
+      if (!compiled.ok) {
+        failures.push(...compiled.failures)
+      } else {
+        for (const artifact of compiled.artifacts) {
+          const id = artifactId(artifact)
+          sources.set(id, compiled.sources[id] ?? "")
+          artifacts.push(artifact)
+        }
+        sourceMap.push(...compiled.sourceMap)
+        warnings.push(...compiled.warnings)
+        examples.push(...compiled.examples)
+        retained.push(...compiled.retained)
+        questions = compiled.questions ?? []
+        for (const flow of compiled.flows) {
+          flows.push({ file: flow.file, artifacts: flow.artifacts, flowSourceMap: flow.flowSourceMap })
+        }
+        flowSourceMap = compiled.flowSourceMap
+      }
+    }
+
+    for (const path of options.imports ?? []) {
+      for (const { file, artifact } of readArtifacts(path)) addImported(artifact, posix(relative(root, file)))
+    }
+    if (failures.length > 0) return { ok: false, failures, profile }
+    const authoredIds = new Set(artifacts.map(artifactId))
+    const registryBaseArtifacts = registryPath && existsSync(join(registryPath, "artifacts"))
+      ? readArtifacts(join(registryPath, "artifacts")).map(({ artifact }) => artifact).filter((artifact) => !authoredIds.has(artifactId(artifact)))
+      : []
+    const baseArtifacts = [...registryBaseArtifacts, ...baseRegistryPaths.flatMap(packageArtifacts)]
+    return { ok: true, artifacts, sources, sourceMap, warnings, flows, baseArtifacts, profile, examples, retained, questions, ...(flowSourceMap ? { flowSourceMap } : {}) }
+  }), error => error)
 }
 
 /** Check a compiled set with the Rust checker (the CheckReceipt hash comes from the checker). */
@@ -318,41 +327,43 @@ export function finalizeFlowSourceMap(
   flows: ReadonlyArray<PackFlow>,
   receipt: unknown,
 ): FlowSourceMap {
-  if (draft.format !== FLOW_SOURCE_MAP_DRAFT_FORMAT) throw new Error("flow source map is not an unbound compiler draft")
-  const artifactSet = typeof receipt === "object" && receipt !== null && !Array.isArray(receipt)
-    ? (receipt as { readonly artifactSet?: unknown }).artifactSet
-    : undefined
-  const candidates = typeof artifactSet === "object" && artifactSet !== null && !Array.isArray(artifactSet)
-    ? (artifactSet as { readonly artifacts?: unknown }).artifacts
-    : undefined
-  if (!Array.isArray(candidates)) throw new Error("Rust check receipt does not contain candidate artifact hashes")
-  const refs = new Map<string, { artifactId: string; version: string; sha256: string }>()
-  for (const candidate of candidates) {
-    if (typeof candidate !== "object" || candidate === null || Array.isArray(candidate)) throw new Error("Rust check receipt contains an invalid candidate artifact hash")
-    const ref = candidate as { readonly artifactId?: unknown; readonly version?: unknown; readonly sha256?: unknown }
-    if (typeof ref.artifactId !== "string" || typeof ref.version !== "string" || typeof ref.sha256 !== "string") throw new Error("Rust check receipt contains an invalid candidate artifact hash")
-    const key = `${ref.artifactId}\u0000${ref.version}`
-    if (refs.has(key)) throw new Error("Rust check receipt repeats a candidate artifact hash")
-    refs.set(key, { artifactId: ref.artifactId, version: ref.version, sha256: ref.sha256 })
-  }
-  const flowById = new Map(flows.map((flow) => [`${flow.flowSourceMap.flowId}\u0000${flow.flowSourceMap.flowVersion}`, flow]))
-  const boundFlows = draft.flows.map((flow) => {
-    const packFlow = flowById.get(`${flow.flowId}\u0000${flow.flowVersion}`)
-    if (!packFlow) throw new Error(`flow source map has no compiled flow artifacts for ${flow.flowId}@${flow.flowVersion}`)
-    const artifactIds = [...new Set(packFlow.artifacts.map(artifactId))].sort()
-    const artifactRefs = artifactIds.map((artifactId) => {
-      const version = flow.flowVersion
-      const ref = refs.get(`${artifactId}\u0000${version}`)
-      if (!ref) throw new Error(`Rust check receipt has no candidate hash for flow artifact ${artifactId}@${version}`)
-      return ref
-    })
-    const bound = new Set(artifactRefs.map((ref) => ref.artifactId))
-    for (const step of flow.steps) {
-      for (const artifactId of step.artifactIds) {
-        if (!bound.has(artifactId)) throw new Error(`flow source map step ${step.id} refers to artifact outside ${flow.flowId}@${flow.flowVersion}`)
-      }
+  return Result.getOrThrowWith(Result.gen(function* () {
+    if (draft.format !== FLOW_SOURCE_MAP_DRAFT_FORMAT) return yield* Result.fail(new ValidationError("flow source map is not an unbound compiler draft"))
+    const artifactSet = typeof receipt === "object" && receipt !== null && !Array.isArray(receipt)
+      ? (receipt as { readonly artifactSet?: unknown }).artifactSet
+      : undefined
+    const candidates = typeof artifactSet === "object" && artifactSet !== null && !Array.isArray(artifactSet)
+      ? (artifactSet as { readonly artifacts?: unknown }).artifacts
+      : undefined
+    if (!Array.isArray(candidates)) return yield* Result.fail(new ValidationError("Rust check receipt does not contain candidate artifact hashes"))
+    const refs = new Map<string, { artifactId: string; version: string; sha256: string }>()
+    for (const candidate of candidates) {
+      if (typeof candidate !== "object" || candidate === null || Array.isArray(candidate)) return yield* Result.fail(new ValidationError("Rust check receipt contains an invalid candidate artifact hash"))
+      const ref = candidate as { readonly artifactId?: unknown; readonly version?: unknown; readonly sha256?: unknown }
+      if (typeof ref.artifactId !== "string" || typeof ref.version !== "string" || typeof ref.sha256 !== "string") return yield* Result.fail(new ValidationError("Rust check receipt contains an invalid candidate artifact hash"))
+      const key = `${ref.artifactId}\u0000${ref.version}`
+      if (refs.has(key)) return yield* Result.fail(new ValidationError("Rust check receipt repeats a candidate artifact hash"))
+      refs.set(key, { artifactId: ref.artifactId, version: ref.version, sha256: ref.sha256 })
     }
-    return { ...flow, artifactRefs }
-  })
-  return { format: FLOW_SOURCE_MAP_FORMAT, flows: boundFlows }
+    const flowById = new Map(flows.map((flow) => [`${flow.flowSourceMap.flowId}\u0000${flow.flowSourceMap.flowVersion}`, flow]))
+    const boundFlows = draft.flows.map((flow) => Result.getOrThrowWith(Result.gen(function* () {
+        const packFlow = flowById.get(`${flow.flowId}\u0000${flow.flowVersion}`)
+        if (!packFlow) return yield* Result.fail(new ValidationError(`flow source map has no compiled flow artifacts for ${flow.flowId}@${flow.flowVersion}`))
+        const artifactIds = [...new Set(packFlow.artifacts.map(artifactId))].sort()
+        const artifactRefs = artifactIds.map((artifactId) => Result.getOrThrowWith(Result.gen(function* () {
+            const version = flow.flowVersion
+            const ref = refs.get(`${artifactId}\u0000${version}`)
+            if (!ref) return yield* Result.fail(new ValidationError(`Rust check receipt has no candidate hash for flow artifact ${artifactId}@${version}`))
+            return ref
+          }), error => error))
+        const bound = new Set(artifactRefs.map((ref) => ref.artifactId))
+        for (const step of flow.steps) {
+          for (const artifactId of step.artifactIds) {
+            if (!bound.has(artifactId)) return yield* Result.fail(new ValidationError(`flow source map step ${step.id} refers to artifact outside ${flow.flowId}@${flow.flowVersion}`))
+          }
+        }
+        return { ...flow, artifactRefs }
+      }), error => error))
+    return { format: FLOW_SOURCE_MAP_FORMAT, flows: boundFlows }
+  }), error => error)
 }

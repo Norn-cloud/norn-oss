@@ -1,6 +1,8 @@
+import { currentProcess } from "../src/runtime-process.ts"
+import { Effect } from "effect"
 import { describe, test } from "bun:test"
 import assert from "node:assert/strict"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "../src/file-system.ts"
 import { join } from "node:path"
 import { TOOL_ROOT, loadProfile } from "../src/profile.ts"
 
@@ -10,8 +12,8 @@ const profile = loadProfile()
 type HostPlatform = { platform: string; arch: string; libc?: string | undefined }
 
 function detectHostLibc(): string | undefined {
-  if (process.platform !== "linux") return undefined
-  const report = process.report?.getReport?.() as { header?: { glibcVersionRuntime?: string } } | undefined
+  if (currentProcess().platform !== "linux") return undefined
+  const report = currentProcess().report?.getReport?.() as { header?: { glibcVersionRuntime?: string } } | undefined
   return report?.header?.glibcVersionRuntime ? "glibc" : "musl"
 }
 
@@ -23,10 +25,10 @@ function splitLockKey(key: string): string[] {
   const pkgs: string[] = []
   for (let i = 0; i < raw.length; i++) {
     const part = raw[i]
-    if (!part) throw new Error(`malformed bun.lock package key: ${key}`)
+    if (!part) assert.fail(`malformed bun.lock package key: ${key}`)
     if (part.startsWith("@")) {
       const next = raw[++i]
-      if (!next) throw new Error(`malformed scoped bun.lock package key: ${key}`)
+      if (!next) assert.fail(`malformed scoped bun.lock package key: ${key}`)
       pkgs.push(`${part}/${next}`)
     } else {
       pkgs.push(part)
@@ -58,7 +60,7 @@ function classifyLockPackages(
   excusableIfAbsent: Set<string>
 } {
   if (!isRecord(parsed) || !isRecord(parsed.workspaces) || !isRecord(parsed.packages)) {
-    throw new Error("unexpected bun.lock structure: expected workspaces and packages objects")
+    assert.fail("unexpected bun.lock structure: expected workspaces and packages objects")
   }
   const packages = parsed.packages
   const resolveDepKey = (parentSegments: string[], depName: string): string | null => {
@@ -110,7 +112,7 @@ function classifyLockPackages(
   const entries: Array<{ key: string; segments: string[] }> = []
   for (const [key, entry] of Object.entries(packages)) {
     if (!Array.isArray(entry) || entry.length < 3 || !isRecord(entry[2])) {
-      throw new Error(`malformed bun.lock package tuple for ${key}`)
+      assert.fail(`malformed bun.lock package tuple for ${key}`)
     }
     const segments = splitLockKey(key)
     const info = entry[2]
@@ -140,7 +142,7 @@ function classifyLockPackages(
     }
   }
   for (const [wsPath, ws] of Object.entries(parsed.workspaces)) {
-    if (!isRecord(ws)) throw new Error(`malformed bun.lock workspace entry: ${wsPath}`)
+    if (!isRecord(ws)) assert.fail(`malformed bun.lock workspace entry: ${wsPath}`)
     visitEdges([], ws)
   }
   while (activeQueue.length > 0) {
@@ -207,8 +209,8 @@ describe("pins", () => {
   test("every locked package carries an allowed license (MIT / Apache-2.0)", () => {
     const lock = readFileSync(join(TOOL_ROOT, "bun.lock"), "utf8")
     const { entries, excusableIfAbsent } = classifyLockPackages(Bun.JSONC.parse(lock), {
-      platform: process.platform,
-      arch: process.arch,
+      platform: currentProcess().platform,
+      arch: currentProcess().arch,
       libc: detectHostLibc(),
     })
     assert(entries.length > 0)
@@ -253,15 +255,15 @@ describe("profile contract", () => {
 describe("runtime exports in the pinned effect version", () => {
   const probes = [...profile.admitted, ...profile.rejected]
 
-  test("runtime exports agree with the declarations (no type-only ghosts)", async () => {
-    const runtime = { effect: await import("effect"), ai: await import("effect/ai") }
-    for (const p of probes) {
-      const [root, ...path] = p.probe.split(".")
-      if (p.symbol.startsWith("@norn/")) continue
-      let value: unknown = runtime[root as "effect" | "ai"]
-      for (const key of path) value = (value as Record<string, unknown>)[key]
-      assert(value !== undefined, p.probe)
-    }
-  })
+  test("runtime exports agree with the declarations (no type-only ghosts)", () => Effect.runPromise(Effect.gen(function* () {
+      const runtime = { effect: (yield* Effect.promise(() => import("effect"))), ai: (yield* Effect.promise(() => import("effect/ai"))) }
+      for (const p of probes) {
+        const [root, ...path] = p.probe.split(".")
+        if (p.symbol.startsWith("@norn/")) continue
+        let value: unknown = runtime[root as "effect" | "ai"]
+        for (const key of path) value = (value as Record<string, unknown>)[key]
+        assert(value !== undefined, p.probe)
+      }
+    })))
 
 })

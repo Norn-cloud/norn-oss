@@ -1,3 +1,5 @@
+import { Result } from "effect"
+import { ValidationError } from "./validation.ts"
 /**
  * The one diagnostic shape the CLI prints: `norn/diagnostic@2`, the projection
  * the checker makes of its findings (`Diagnostic::to_json_v2`). The registry
@@ -9,7 +11,7 @@
  *
  * A code that is not registered cannot be printed: both functions throw.
  */
-import { readFileSync } from "node:fs"
+import { readFileSync } from "./file-system.ts"
 import { join } from "node:path"
 import type { SourceLocation } from "./builder/diagnostics.ts"
 import type { Position } from "./native-compiler.ts"
@@ -48,9 +50,11 @@ export function registeredCodes(): ReadonlyMap<string, RegisteredCode> {
 }
 
 function registered(code: string): RegisteredCode {
-  const entry = registeredCodes().get(code)
-  if (!entry) throw new Error(`${code} is not a registered diagnostic code`)
-  return entry
+  return Result.getOrThrowWith(Result.gen(function* () {
+    const entry = registeredCodes().get(code)
+    if (!entry) return yield* Result.fail(new ValidationError(`${code} is not a registered diagnostic code`))
+    return entry
+  }), error => error)
 }
 
 /** A CLI refusal as `norn/diagnostic@2`, with the registry's guidance for its code. */

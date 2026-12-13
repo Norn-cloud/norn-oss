@@ -1,3 +1,4 @@
+import { Option, Record as Dict } from "effect"
 /**
  * The registry's shared value types (`registry/core/artifacts/{core,std}.value_types.entity.json`)
  * that a closed schema can read: what a `Norn.ref` resolves to when a law, guard,
@@ -33,5 +34,5 @@ export const REGISTRY_VALUE_TYPES: Readonly<Record<string, PropertyType>> = {
 
 /** The value type `name` resolves to, or `undefined` for a local or unknown one. */
 export function registryValueType(name: string): PropertyType | undefined {
-  return Object.hasOwn(REGISTRY_VALUE_TYPES, name) ? REGISTRY_VALUE_TYPES[name] : undefined
+  return Option.getOrUndefined(Dict.get(REGISTRY_VALUE_TYPES, name))
 }

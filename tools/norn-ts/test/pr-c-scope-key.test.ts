@@ -1,6 +1,7 @@
+import { Effect } from "effect"
 import { test } from "bun:test"
 import assert from "node:assert/strict"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, rmSync, writeFileSync } from "../src/file-system.ts"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { compileDefinitions } from "../src/native-compiler.ts"
@@ -50,7 +51,7 @@ export const Policy = Norn.access({
 
 test("scoped roles enforce the declared resource except for explicit identity scope", () => {
   const dir = mkdtempSync(join(tmpdir(), "scope-"))
-  try {
+  Effect.runSync(Effect.ensuring(Effect.sync(() => {
     for (const role of ["branch_manager", "regional_manager"]) {
       for (const mode of ["implicit", "self", "mixed", "unused", "mixedNonIdentity"]) {
         const roles = mode.startsWith("mixed") ? [role, "hr_admin"] : [role]
@@ -72,5 +73,5 @@ test("scoped roles enforce the declared resource except for explicit identity sc
         assert.deepEqual(policy.payload.rules[0]?.allOf, filters)
       }
     }
-  } finally { rmSync(dir, { recursive: true, force: true }) }
+  }), Effect.sync(() => { rmSync(dir, { recursive: true, force: true }) })))
 }, 60_000)

@@ -1,3 +1,4 @@
+import { Data, Effect, Schema, Result } from "effect"
 /** FRET-style ontology-bound sentence slots, with metadata retained in a sidecar.
  * No English interpretation, predicate normalization, evaluator, or proof claim.
  */
@@ -16,14 +17,12 @@ export interface LawStatement {
   readonly response: LawResponse
   readonly metadata: LawMetadata
 }
-export class StatementError extends Error {}
+export class StatementError extends Data.TaggedError("StatementError")<{ message: string }> {
+  constructor(message: string) { super({ message }) }
+}
 
 function asStatementError<T>(check: () => T): T {
-  try {
-    return check()
-  } catch (error) {
-    throw new StatementError(error instanceof Error ? error.message : String(error))
-  }
+  return Result.getOrThrowWith(Result.try(check), (error) => new StatementError(error instanceof Error ? error.message : String(error)))
 }
 const coreProgramSlot = (value: unknown, slot: string): CoreProgram => asStatementError(() => assertLawCoreProgram(value, slot))
 const modalitySlot = (value: unknown): LawModality => asStatementError(() => assertLawModality(value, "modality"))
@@ -35,15 +34,19 @@ function lawSlots(condition: CoreProgram | undefined, modality: LawModality, res
 }
 
 export function toStatement(law: LawIR): LawStatement {
-  if (law.exceptions?.length) throw new StatementError("a law statement cannot carry exceptions; keep the LawIR form")
-  const { lawVersion, id, owner, severity, rationale, provenance, scope, subject, condition, modality, timing, response } = law
-  lawSlots(condition, modality, response)
-  return { scope, ...(condition === undefined ? {} : { condition }), component: subject, shall: "shall", modality, ...(timing === undefined ? {} : { timing }), response, metadata: { lawVersion, id, owner, severity, rationale, provenance } }
+  return Result.getOrThrowWith(Result.gen(function* () {
+    if (law.exceptions?.length) return yield* Result.fail(new StatementError("a law statement cannot carry exceptions; keep the LawIR form"))
+    const { lawVersion, id, owner, severity, rationale, provenance, scope, subject, condition, modality, timing, response } = law
+    lawSlots(condition, modality, response)
+    return { scope, ...(condition === undefined ? {} : { condition }), component: subject, shall: "shall", modality, ...(timing === undefined ? {} : { timing }), response, metadata: { lawVersion, id, owner, severity, rationale, provenance } }
+  }), error => error)
 }
 export function fromStatement(statement: LawStatement): LawIR {
-  if (statement.shall !== "shall") throw new StatementError("the obligation word must be shall")
-  lawSlots(statement.condition, statement.modality, statement.response)
-  return { ...statement.metadata, scope: statement.scope, subject: statement.component, ...(statement.condition === undefined ? {} : { condition: statement.condition }), modality: statement.modality, ...(statement.timing === undefined ? {} : { timing: statement.timing }), response: statement.response }
+  return Result.getOrThrowWith(Result.gen(function* () {
+    if (statement.shall !== "shall") return yield* Result.fail(new StatementError("the obligation word must be shall"))
+    lawSlots(statement.condition, statement.modality, statement.response)
+    return { ...statement.metadata, scope: statement.scope, subject: statement.component, ...(statement.condition === undefined ? {} : { condition: statement.condition }), modality: statement.modality, ...(statement.timing === undefined ? {} : { timing: statement.timing }), response: statement.response }
+  }), error => error)
 }
 
 /** JSON-quoted atoms preserve typed CoreProgram payloads and ontology identities byte for byte. */
@@ -65,93 +68,108 @@ export function renderSentence(statement: LawStatement): string {
 class Reader {
   private offset = 0
   constructor(private readonly text: string) {
-    if (text.length > 262_144) throw new StatementError("sentence exceeds the structural size bound")
+    if (text.length > 262_144) Effect.runSync(Effect.fail(new StatementError("sentence exceeds the structural size bound")))
   }
   take(token: string): boolean {
     if (!this.text.startsWith(token, this.offset)) return false
     this.offset += token.length
     return true
   }
-  need(token: string): void { if (!this.take(token)) throw new StatementError(`expected ${token} at ${this.offset}`) }
+  need(token: string): void {
+    return Result.getOrThrowWith(Result.gen(this, function* () { if (!this.take(token)) return yield* Result.fail(new StatementError(`expected ${token} at ${this.offset}`)) }), error => error)
+  }
   /** Scan one JSON atom; strings and balanced data containers, never expression syntax. */
   atom(): unknown {
-    const start = this.offset
-    let quoted = false, escaped = false, depth = 0
-    for (; this.offset < this.text.length; this.offset++) {
-      const char = this.text[this.offset]!
-      if (quoted) {
-        if (escaped) escaped = false
-        else if (char === "\\") escaped = true
-        else if (char === '"') {
-          quoted = false
-          if (depth === 0) { this.offset++; break }
-        }
-      } else if (char === '"') quoted = true
-      else if (char === "{" || char === "[") { depth++; if (depth > 64) throw new StatementError("slot nesting exceeds 64") }
-      else if (char === "}" || char === "]") { depth--; if (depth === 0) { this.offset++; break } }
-      else if (depth === 0) break
-    }
-    try { return JSON.parse(this.text.slice(start, this.offset)) as unknown } catch { throw new StatementError(`invalid JSON slot at ${start}`) }
+    return Result.getOrThrowWith(Result.gen(this, function* () {
+      const start = this.offset
+      let quoted = false, escaped = false, depth = 0
+      for (; this.offset < this.text.length; this.offset++) {
+        const char = this.text[this.offset]!
+        if (quoted) {
+          if (escaped) escaped = false
+          else if (char === "\\") escaped = true
+          else if (char === '"') {
+            quoted = false
+            if (depth === 0) { this.offset++; break }
+          }
+        } else if (char === '"') quoted = true
+        else if (char === "{" || char === "[") { depth++; if (depth > 64) return yield* Result.fail(new StatementError("slot nesting exceeds 64")) }
+        else if (char === "}" || char === "]") { depth--; if (depth === 0) { this.offset++; break } }
+        else if (depth === 0) break
+      }
+      return Effect.runSync(Effect.mapError(
+        Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))(this.text.slice(start, this.offset)),
+        () => new StatementError(`invalid JSON slot at ${start}`),
+      ))
+    }), error => error)
   }
-  string(): string { const atom = this.atom(); if (typeof atom !== "string") throw new StatementError("slot must be a string"); return atom }
-  end(): void { if (this.offset !== this.text.length) throw new StatementError(`unexpected sentence suffix at ${this.offset}`) }
+  string(): string {
+    return Result.getOrThrowWith(Result.gen(this, function* () { const atom = this.atom(); if (typeof atom !== "string") return yield* Result.fail(new StatementError("slot must be a string")); return atom }), error => error)
+  }
+  end(): void {
+    return Result.getOrThrowWith(Result.gen(this, function* () { if (this.offset !== this.text.length) return yield* Result.fail(new StatementError(`unexpected sentence suffix at ${this.offset}`)) }), error => error)
+  }
 }
-const object = (value: unknown): Record<string, unknown> => {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new StatementError("slot must be a closed object")
-  return value as Record<string, unknown>
-}
-const keys = (value: Record<string, unknown>, allowed: string[], required: string[]): void => {
-  if (Object.keys(value).some((key) => !allowed.includes(key)) || required.some((key) => !(key in value))) throw new StatementError("unknown or missing slot member")
-}
-const stringField = (value: Record<string, unknown>, key: string): string => {
-  if (typeof value[key] !== "string") throw new StatementError(`${key} must be a string`)
-  return value[key] as string
-}
+const object = (value: unknown): Record<string, unknown> => Result.getOrThrowWith(Result.gen(function* () {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return yield* Result.fail(new StatementError("slot must be a closed object"))
+    return value as Record<string, unknown>
+  }), error => error)
+const keys = (value: Record<string, unknown>, allowed: string[], required: string[]): void => Result.getOrThrowWith(Result.gen(function* () {
+    if (Object.keys(value).some((key) => !allowed.includes(key)) || required.some((key) => !(key in value))) return yield* Result.fail(new StatementError("unknown or missing slot member"))
+  }), error => error)
+const stringField = (value: Record<string, unknown>, key: string): string => Result.getOrThrowWith(Result.gen(function* () {
+    if (typeof value[key] !== "string") return yield* Result.fail(new StatementError(`${key} must be a string`))
+    return value[key] as string
+  }), error => error)
 function scopeSlot(value: unknown): LawScope {
-  const scope = object(value)
-  keys(scope, ["root", "objectTypes", "lifecycleStates", "commitments"], ["root", "objectTypes"])
-  const root = object(scope.root); keys(root, ["kind", "id"], ["kind", "id"])
-  if (!["company", "app", "cell", "entity", "pack"].includes(stringField(root, "kind"))) throw new StatementError("unknown scope root")
-  stringField(root, "id")
-  const strings = (value: unknown): void => { if (!Array.isArray(value) || !value.every((v) => typeof v === "string")) throw new StatementError("slot must list strings") }
-  strings(scope.objectTypes)
-  if (scope.commitments !== undefined) strings(scope.commitments)
-  if (scope.lifecycleStates !== undefined) {
-    if (!Array.isArray(scope.lifecycleStates)) throw new StatementError("lifecycleStates must be an array")
-    for (const value of scope.lifecycleStates) { const state = object(value); keys(state, ["objectType", "property", "states"], ["objectType", "property", "states"]); stringField(state, "objectType"); stringField(state, "property"); strings(state.states) }
-  }
-  return scope as unknown as LawScope
+  return Result.getOrThrowWith(Result.gen(function* () {
+    const scope = object(value)
+    keys(scope, ["root", "objectTypes", "lifecycleStates", "commitments"], ["root", "objectTypes"])
+    const root = object(scope.root); keys(root, ["kind", "id"], ["kind", "id"])
+    if (!["company", "app", "cell", "entity", "pack"].includes(stringField(root, "kind"))) return yield* Result.fail(new StatementError("unknown scope root"))
+    stringField(root, "id")
+    const strings = (value: unknown): void => Result.getOrThrowWith(Result.gen(function* () { if (!Array.isArray(value) || !value.every((v) => typeof v === "string")) return yield* Result.fail(new StatementError("slot must list strings")) }), error => error)
+    strings(scope.objectTypes)
+    if (scope.commitments !== undefined) strings(scope.commitments)
+    if (scope.lifecycleStates !== undefined) {
+      if (!Array.isArray(scope.lifecycleStates)) return yield* Result.fail(new StatementError("lifecycleStates must be an array"))
+      for (const value of scope.lifecycleStates) { const state = object(value); keys(state, ["objectType", "property", "states"], ["objectType", "property", "states"]); stringField(state, "objectType"); stringField(state, "property"); strings(state.states) }
+    }
+    return scope as unknown as LawScope
+  }), error => error)
 }
 
 /** Parse only this published grammar. Ontology references require ordinary Rust set admission. */
 export function parseSentence(sentence: string, metadata: LawMetadata): LawStatement {
-  const reader = new Reader(sentence)
-  reader.need("In "); const scope = scopeSlot(reader.atom()); reader.need(", ")
-  let condition: CoreProgram | undefined
-  if (reader.take("When ")) { condition = coreProgramSlot(reader.atom(), "condition"); reader.need(", ") }
-  const component = reader.string(); reader.need(" shall ")
-  let modality: LawModality
-  if (reader.take("until ")) modality = { kind: "until", predicate: coreProgramSlot(reader.atom(), "modality.predicate") }
-  else if (reader.take("always")) modality = { kind: "always" }
-  else if (reader.take("never")) modality = { kind: "never" }
-  else if (reader.take("eventually")) modality = { kind: "eventually" }
-  else throw new StatementError("unsupported temporal word")
-  reader.need(" ")
-  let response: LawResponse
-  if (reader.take("satisfy invariant ")) {
-    const slot = object(reader.atom()); keys(slot, ["objectType", "invariantId"], ["objectType", "invariantId"])
-    response = { kind: "invariant", objectType: stringField(slot, "objectType"), invariantId: stringField(slot, "invariantId") }
-  } else if (reader.take("satisfy ")) response = { kind: "predicate", expression: coreProgramSlot(reader.atom(), "response.expression") }
-  else if (reader.take("invoke ")) response = { kind: "action", artifactId: reader.string() }
-  else if (reader.take("take transition ")) {
-    const slot = object(reader.atom()); keys(slot, ["objectType", "property", "transitionId"], ["objectType", "property", "transitionId"])
-    response = { kind: "transition", objectType: stringField(slot, "objectType"), property: stringField(slot, "property"), transitionId: stringField(slot, "transitionId") }
-  } else throw new StatementError("unsupported response slot")
-  let timing: LawTiming | undefined
-  if (reader.take(" within ")) { timing = { kind: "within", millis: reader.string() }; reader.need(" ms") }
-  else if (reader.take(" before deadline ")) timing = { kind: "before_deadline", property: reader.string() }
-  reader.end()
-  return { scope, ...(condition === undefined ? {} : { condition }), component, shall: "shall", modality, ...(timing === undefined ? {} : { timing }), response, metadata }
+  return Result.getOrThrowWith(Result.gen(function* () {
+    const reader = new Reader(sentence)
+    reader.need("In "); const scope = scopeSlot(reader.atom()); reader.need(", ")
+    let condition: CoreProgram | undefined
+    if (reader.take("When ")) { condition = coreProgramSlot(reader.atom(), "condition"); reader.need(", ") }
+    const component = reader.string(); reader.need(" shall ")
+    let modality: LawModality
+    if (reader.take("until ")) modality = { kind: "until", predicate: coreProgramSlot(reader.atom(), "modality.predicate") }
+    else if (reader.take("always")) modality = { kind: "always" }
+    else if (reader.take("never")) modality = { kind: "never" }
+    else if (reader.take("eventually")) modality = { kind: "eventually" }
+    else return yield* Result.fail(new StatementError("unsupported temporal word"))
+    reader.need(" ")
+    let response: LawResponse
+    if (reader.take("satisfy invariant ")) {
+      const slot = object(reader.atom()); keys(slot, ["objectType", "invariantId"], ["objectType", "invariantId"])
+      response = { kind: "invariant", objectType: stringField(slot, "objectType"), invariantId: stringField(slot, "invariantId") }
+    } else if (reader.take("satisfy ")) response = { kind: "predicate", expression: coreProgramSlot(reader.atom(), "response.expression") }
+    else if (reader.take("invoke ")) response = { kind: "action", artifactId: reader.string() }
+    else if (reader.take("take transition ")) {
+      const slot = object(reader.atom()); keys(slot, ["objectType", "property", "transitionId"], ["objectType", "property", "transitionId"])
+      response = { kind: "transition", objectType: stringField(slot, "objectType"), property: stringField(slot, "property"), transitionId: stringField(slot, "transitionId") }
+    } else return yield* Result.fail(new StatementError("unsupported response slot"))
+    let timing: LawTiming | undefined
+    if (reader.take(" within ")) { timing = { kind: "within", millis: reader.string() }; reader.need(" ms") }
+    else if (reader.take(" before deadline ")) timing = { kind: "before_deadline", property: reader.string() }
+    reader.end()
+    return { scope, ...(condition === undefined ? {} : { condition }), component, shall: "shall", modality, ...(timing === undefined ? {} : { timing }), response, metadata }
+  }), error => error)
 }
 
 /** Lossless wire model: readable sentence plus protected metadata, no duplicate IR. */
@@ -159,16 +177,18 @@ export function serializeStatement(statement: LawStatement): string {
   return canonicalJson(toJson({ statementVersion: "0.1", sentence: renderSentence(statement), metadata: statement.metadata }))
 }
 export function parseStatement(source: string): LawStatement {
-  if (source.length > 524_288) throw new StatementError("statement exceeds size bound")
-  const wire = object(JSON.parse(source)); keys(wire, ["statementVersion", "sentence", "metadata"], ["statementVersion", "sentence", "metadata"])
-  if (wire.statementVersion !== "0.1") throw new StatementError("unsupported statement version")
-  const metadata = object(wire.metadata); keys(metadata, ["lawVersion", "id", "owner", "severity", "rationale", "provenance"], ["lawVersion", "id", "owner", "severity", "rationale", "provenance"])
-  for (const key of ["id", "owner", "rationale"]) stringField(metadata, key)
-  if (metadata.lawVersion !== "0.1" || !["error", "warning"].includes(stringField(metadata, "severity"))) throw new StatementError("invalid law metadata")
-  const provenance = object(metadata.provenance); keys(provenance, ["source", "sourcePath", "actorId", "createdAt"], ["source"])
-  if (!["authoring_sdk", "agent", "migration", "import", "system"].includes(stringField(provenance, "source"))) throw new StatementError("invalid provenance source")
-  for (const key of ["sourcePath", "actorId", "createdAt"]) if (provenance[key] !== undefined) stringField(provenance, key)
-  return parseSentence(stringField(wire, "sentence"), metadata as unknown as LawMetadata)
+  return Result.getOrThrowWith(Result.gen(function* () {
+    if (source.length > 524_288) return yield* Result.fail(new StatementError("statement exceeds size bound"))
+    const wire = object(JSON.parse(source)); keys(wire, ["statementVersion", "sentence", "metadata"], ["statementVersion", "sentence", "metadata"])
+    if (wire.statementVersion !== "0.1") return yield* Result.fail(new StatementError("unsupported statement version"))
+    const metadata = object(wire.metadata); keys(metadata, ["lawVersion", "id", "owner", "severity", "rationale", "provenance"], ["lawVersion", "id", "owner", "severity", "rationale", "provenance"])
+    for (const key of ["id", "owner", "rationale"]) stringField(metadata, key)
+    if (metadata.lawVersion !== "0.1" || !["error", "warning"].includes(stringField(metadata, "severity"))) return yield* Result.fail(new StatementError("invalid law metadata"))
+    const provenance = object(metadata.provenance); keys(provenance, ["source", "sourcePath", "actorId", "createdAt"], ["source"])
+    if (!["authoring_sdk", "agent", "migration", "import", "system"].includes(stringField(provenance, "source"))) return yield* Result.fail(new StatementError("invalid provenance source"))
+    for (const key of ["sourcePath", "actorId", "createdAt"]) if (provenance[key] !== undefined) stringField(provenance, key)
+    return parseSentence(stringField(wire, "sentence"), metadata as unknown as LawMetadata)
+  }), error => error)
 }
 
 /** Counterexample narrative quotes exact CoreProgram/values, avoiding guessed English semantics. */

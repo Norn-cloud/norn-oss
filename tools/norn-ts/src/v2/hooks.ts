@@ -1,3 +1,4 @@
+import { Schema } from "effect"
 /**
  * The stable headless action hook contract a UI binds to (`useNornAction`), framework-free so
  * React hooks and Effect UI `Cmd`/`Sub` adapters share it. The browser preflight is optimistic;
@@ -80,8 +81,10 @@ export const maskedValue = <T>(markings: ReadonlyArray<string>, revealable: bool
   ...(projected === undefined ? {} : { projected }),
 })
 
+const masked = Schema.is(Schema.Struct({ masked: Schema.Literal(true) }))
+
 /** Whether `value` is masked for this viewer. */
-export const isMasked = <T>(value: Masked<T>): value is Extract<Masked<T>, { readonly masked: true }> => value.masked
+export const isMasked = <T>(value: Masked<T>): value is Extract<Masked<T>, { readonly masked: true }> => masked(value)
 
 /** A pending request to reveal a masked field for a declared purpose. */
 export interface RevealPrompt {

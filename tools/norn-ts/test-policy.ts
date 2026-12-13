@@ -1,5 +1,8 @@
+import { readFileSync } from "./src/file-system.ts"
+import { currentProcess, execFileSync } from "./src/runtime-process.ts"
+import { Data, Effect } from "effect"
+import { environment } from "./src/environment.ts"
 /** Compare test declarations without loading or running either revision's code. */
-import { execFileSync } from "node:child_process"
 import { resolve } from "node:path"
 import { API } from "tsrs/async"
 import * as ts from "tsrs/ast"
@@ -45,11 +48,17 @@ function structured(body: ts.Node, arrays: Set<string>): boolean {
   return found
 }
 
-async function audit(file: string, text: string) {
-  const lease = await api.createSourceFile(resolve(file), text)
-  try {
+class AuditError extends Data.TaggedError("AuditError")<{ message: string }> {
+  constructor(message: string) { super({ message }) }
+}
+
+const audit = (file: string, text: string) => Effect.scoped(Effect.gen(function* () {
+    const lease = yield* Effect.acquireRelease(
+      Effect.promise(() => api.createSourceFile(resolve(file), text)),
+      resource => Effect.promise(() => resource.dispose()),
+    )
     const source = lease.sourceFile
-    if (source.flags & ts.NodeFlags.ThisNodeOrAnySubNodesHasError) throw new Error(`Cannot audit invalid syntax in ${file}`)
+    if (source.flags & ts.NodeFlags.ThisNodeOrAnySubNodesHasError) return yield* new AuditError(`Cannot audit invalid syntax in ${file}`)
     const names = new Set(["it", "test"])
     const namespaces = new Set<string>()
     const arrays = new Set<string>()
@@ -92,16 +101,13 @@ async function audit(file: string, text: string) {
       if (!structured(body, arrays)) plain.push(ts.isStringLiteral(title) ? title.text : title.getText())
     })
     return { plain, forbidden }
-  } finally {
-    await lease.dispose()
-  }
-}
+}))
 
 const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 })
 const paths = ["tools/norn-ts", "packages/norn-sdk"]
 const scripts = (output: string) => output.split("\0").filter(file => /\.[cm]?[jt]sx?$/.test(file))
-async function checkDetector() {
-  const result = await audit("test-policy-probe.ts", `
+const checkDetector = Effect.gen(function* () {
+  const result = yield* audit("test-policy-probe.ts", `
     import { test as spec } from "bun:test"
     spec("plain", () => expect(1).toBe(1))
     it.skipIf(false)("skipped", () => expect("fc.assert").toBeDefined())
@@ -113,24 +119,25 @@ async function checkDetector() {
     for (const n of [1, 2]) spec("snapshot", () => expect(n).toMatchInlineSnapshot())
   `)
   if (result.plain.join(",") !== "plain,skipped,single,ignored" || result.forbidden.join(",") !== "toMatchInlineSnapshot") {
-    throw new Error("TypeScript test detector drift: " + JSON.stringify(result))
+    return yield* new AuditError("TypeScript test detector drift: " + JSON.stringify(result))
   }
-}
+})
 
-async function main() {
-  await checkDetector()
-  if (process.env.CI && !process.env.NORN_CI_BASE) throw new Error("CI requires NORN_CI_BASE")
-  const base = git("rev-parse", "--verify", "--end-of-options", (process.argv[2] ?? process.env.NORN_CI_BASE ?? "oss/main") + "^{commit}").trim()
-  if (process.env.CI && base === git("rev-parse", "HEAD").trim()) throw new Error("Cannot compare CI against itself")
+const main = Effect.gen(function* () {
+  yield* checkDetector
+  const env = environment("CI", "NORN_CI_BASE")
+  if (env.CI && !env.NORN_CI_BASE) return yield* new AuditError("CI requires NORN_CI_BASE")
+  const base = git("rev-parse", "--verify", "--end-of-options", (currentProcess().argv[2] ?? env.NORN_CI_BASE ?? "oss/main") + "^{commit}").trim()
+  if (env.CI && base === git("rev-parse", "HEAD").trim()) return yield* new AuditError("Cannot compare CI against itself")
   const tracked = new Set(scripts(git("ls-tree", "-rz", "--name-only", base, "--", ...paths)))
   const changed = new Set(scripts(git("diff", "--no-renames", "--diff-filter=AMT", "--name-only", "-z", base, "--", ...paths) +
     git("ls-files", "-oz", "--exclude-standard", "--", ...paths)))
   const errors: string[] = []
   for (const file of changed) {
-    const text = await Bun.file(file).text()
+    const text = yield* Effect.try(() => readFileSync(file, "utf8"))
     if (!/\b(?:test|it|spec|e2e|tests|__tests__)\b/.test(file) && !text.includes("bun:test")) continue
-    const { plain, forbidden } = await audit(file, text)
-    const previous = tracked.has(file) ? (await audit(file, git("show", base + ":" + file))).plain : []
+    const { plain, forbidden } = yield* audit(file, text)
+    const previous = tracked.has(file) ? (yield* audit(file, git("show", base + ":" + file))).plain : []
     for (const title of plain) {
       const index = previous.indexOf(title)
       if (index < 0) errors.push(`${file}: ${title}: use a case table or generated property`)
@@ -138,11 +145,7 @@ async function main() {
     }
     for (const matcher of forbidden) errors.push(`${file}: replace ${matcher} with an invariant`)
   }
-  if (errors.length) throw new Error(errors.join("\n"))
-}
+  if (errors.length) return yield* new AuditError(errors.join("\n"))
+})
 
-try {
-  await main()
-} finally {
-  await api.close()
-}
+await Effect.runPromise(Effect.ensuring(main, Effect.promise(() => api.close())))

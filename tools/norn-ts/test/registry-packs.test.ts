@@ -1,6 +1,8 @@
+import { environment } from "../src/environment.ts"
+const settings = environment("NORN_PACKS_UPDATE")
 import { beforeAll, describe, test } from "bun:test"
 import assert from "node:assert/strict"
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "../src/file-system.ts"
 import { join, relative } from "node:path"
 import { parseArtifactJson, type Json } from "../src/canonical.ts"
 import { compileDefinitionFiles } from "../src/native-compiler.ts"
@@ -10,7 +12,7 @@ import { checker } from "./checker.ts"
 
 const REPO = join(TOOL_ROOT, "../..")
 const PACK_ROOTS = [join(REPO, "registry/packs"), join(REPO, "fixtures/packs")]
-const update = process.env.NORN_PACKS_UPDATE === "1"
+const update = settings.NORN_PACKS_UPDATE === "1"
 
 type Artifact = Json & { artifactId: string; kind: string }
 
@@ -20,7 +22,7 @@ function compiledPack(dir: string): { readonly artifacts: Artifact[]; readonly e
   const artifacts: Artifact[] = []
   const examples: CompiledExample[] = []
   for (const result of compileDefinitionFiles(files, path => ({ scope: {}, sourcePath: relative(REPO, path), registryPackagePath }))) {
-    if (!result.ok) throw new Error(JSON.stringify(result.diagnostics))
+    if (!result.ok) assert.fail(JSON.stringify(result.diagnostics))
     artifacts.push(...(result.artifacts as Artifact[]))
     examples.push(...result.examples)
   }
@@ -78,7 +80,7 @@ describe("compile registry and fixture packs", () => {
       "core.time.json",
     ].map(name => JSON.parse(readFileSync(join(core, name), "utf8")))
     const checked = checker!.checkArtifactSet(artifacts, { base })
-    if (!checked.admitted) throw new Error(JSON.stringify(checked.diagnostics))
+    if (!checked.admitted) assert.fail(JSON.stringify(checked.diagnostics))
     const laws = new Set(artifacts.filter(a => a.kind === "law").map(a => a.artifactId as string))
     assert(laws.size > 0)
     assert.deepEqual(checked.diagnostics.diagnostics.filter(d => laws.has(d.artifactId ?? "")), [])

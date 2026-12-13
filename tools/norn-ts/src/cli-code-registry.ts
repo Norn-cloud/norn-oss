@@ -1,4 +1,5 @@
-import { readFileSync, readdirSync } from "node:fs"
+import { currentProcess } from "./runtime-process.ts"
+import { readFileSync, readdirSync } from "./file-system.ts"
 import { join } from "node:path"
 import { TOOL_ROOT } from "./profile.ts"
 
@@ -122,4 +123,4 @@ export function missingCliEmissions(registered: readonly string[], emitted: Read
   return registered.filter(code => code.startsWith("cli.") && !emitted.has(code))
 }
 
-if (import.meta.main) process.stdout.write(JSON.stringify([...toolEmissions()].sort()))
+if (import.meta.main) currentProcess().stdout.write(JSON.stringify([...toolEmissions()].sort()))

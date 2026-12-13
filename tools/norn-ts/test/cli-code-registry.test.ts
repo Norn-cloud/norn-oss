@@ -1,6 +1,8 @@
+import { environment } from "../src/environment.ts"
+const settings = environment("NORN_BLESS")
 import { test } from "bun:test"
 import assert from "node:assert/strict"
-import { readFileSync, readdirSync, writeFileSync } from "node:fs"
+import { readFileSync, readdirSync, writeFileSync } from "../src/file-system.ts"
 import { resolve } from "node:path"
 import { missingCliEmissions, toolEmissions } from "../src/cli-code-registry.ts"
 import { registeredCodes } from "../src/cli-diagnostic.ts"
@@ -23,7 +25,7 @@ test("cli_diagnostics_snapshot_is_the_registry", () => {
     .map((record) => ({ code: record.code, tier: record.tier, severity: record.severity, message: record.message,
       fix: guidance.get(record.code)?.fix ?? null, no_fix: guidance.get(record.code)?.no_fix ?? null }))
   const snapshot = resolve(TOOL_ROOT, "generated/diagnostics.json")
-  if (process.env.NORN_BLESS === "1") writeFileSync(snapshot, `${JSON.stringify({ codes: expected }, null, 2)}\n`)
+  if (settings.NORN_BLESS === "1") writeFileSync(snapshot, `${JSON.stringify({ codes: expected }, null, 2)}\n`)
   assert.deepEqual(JSON.parse(readFileSync(snapshot, "utf8")), { codes: expected })
   assert.equal(registeredCodes().size, expected.length)
   for (const code of toolEmissions()) {

@@ -1,6 +1,7 @@
+import { Effect, Result } from "effect"
 import { test } from "bun:test"
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "../src/file-system.ts"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { ProjectError } from "../src/project.ts"
@@ -26,19 +27,20 @@ function project(descriptor: unknown = DESCRIPTOR): { root: string; outside: str
 }
 
 const refusal = (run: () => unknown): ProjectError => {
-  try { run() } catch (error) { if (error instanceof ProjectError) return error; throw error }
-  throw new Error("expected a ProjectError")
+  const failure = Result.try(run)
+  assert(Result.isFailure(failure) && failure.failure instanceof ProjectError)
+  return failure.failure
 }
 
 test("all seed principals require a readable in-project token after symlink resolution", () => {
   for (const file of [DESCRIPTOR.tokenFile, DESCRIPTOR.reviewer.tokenFile, DESCRIPTOR.principals[0]!.tokenFile]) {
     for (const mode of ["missing", "directory", "link", "parent", "escape", "valid"]) {
       const lab = project()
-      try {
+      return Effect.runSync(Effect.ensuring(Effect.sync(() => {
         const path = join(lab.root, file)
         if (mode === "valid") {
           assert.deepEqual([...seedSession(lab.root).tokens.values()].sort(), ["dev.principal.1.token-bearer", "dev.reviewer.token-bearer", "dev.token-bearer"])
-          continue
+          return
         }
         rmSync(path)
         if (mode === "directory") mkdirSync(path)
@@ -50,7 +52,7 @@ test("all seed principals require a readable in-project token after symlink reso
         const error = refusal(() => seedSession(lab.root))
         assert(!error.message.includes("outside-secret"))
         if (["link", "parent", "escape"].includes(mode)) assert.match(error.message, /outside the project/)
-      } finally { lab.done() }
+      }), Effect.sync(() => { lab.done() })))
     }
   }
 })
@@ -72,9 +74,9 @@ test("seed_session_refuses_a_malformed_descriptor_as_a_project_error", () => {
   ]
   for (const descriptor of malformed) {
     const lab = project(descriptor)
-    try {
+    Effect.runSync(Effect.ensuring(Effect.sync(() => {
       assert.equal(refusal(() => seedSession(lab.root)).code, "cli.project.io")
-    } finally { lab.done() }
+    }), Effect.sync(() => { lab.done() })))
   }
 })
 

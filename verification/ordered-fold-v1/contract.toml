@@ -558,7 +558,7 @@ adds no independent execution semantics or per-application solver statements.
 '''
 evidence = [
   "crates/norn-authoring/src/compiler/def_decision_cb.rs",
-  "tools/norn-ts/test/authoring-sdk.test.ts",
+  "tools/norn-ts/test/compiler.test.ts",
   "crates/norn-expr/src/decision/admit.rs",
 ]
 
@@ -575,7 +575,7 @@ concat and additional arguments remain outside this authoring form.
 evidence = [
   "crates/norn-authoring/src/compiler/expr.rs",
   "crates/norn-authoring/src/compiler/expr_type.rs",
-  "tools/norn-ts/test/authoring-sdk.test.ts",
+  "tools/norn-ts/test/compiler.test.ts",
   "tools/norn-ts/fixtures/decisions/ordered-fold.source.ts",
   "crates/norn-expr/tests/fixtures/decision/typed-ordered-fold.json",
   "crates/norn-expr/tests/decision/evaluate.rs",
@@ -590,7 +590,7 @@ RuleIR goldens; TypeScript tests compare those goldens with fresh extraction.
 The evaluator tests never spawn a compiler or acquire a process capability.
 '''
 evidence = [
-  "tools/norn-ts/test/authoring-sdk.test.ts",
+  "tools/norn-ts/test/compiler.test.ts",
   "crates/norn-expr/tests/fixtures/decision/typed-ordered-fold.json",
   "crates/norn-expr/tests/decision/evaluate.rs",
 ]
@@ -609,7 +609,7 @@ checks remain mandatory for actual values and untrusted artifacts.
 '''
 evidence = [
   "crates/norn-authoring/src/compiler/def_decision_cb.rs",
-  "tools/norn-ts/test/authoring-sdk.test.ts",
+  "tools/norn-ts/test/compiler.test.ts",
   "crates/norn-expr/src/schema.rs",
 ]
 
@@ -660,7 +660,7 @@ proof claim follows from allocation conformance alone.
 '''
 evidence = [
   "tools/norn-ts/fixtures/jewelry/cp3-folds.source.ts",
-  "tools/norn-ts/test/authoring-sdk.test.ts",
+  "tools/norn-ts/test/compiler.test.ts",
   "crates/norn-expr/tests/fixtures/decision/jewelry-folds.json",
   "crates/norn-expr/tests/decision/evaluate.rs",
 ]
