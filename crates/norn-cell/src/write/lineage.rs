@@ -198,15 +198,16 @@ fn labelled(
 }
 
 #[cfg(test)]
-#[test]
-fn split_writes_label_unchanged_split_properties_but_never_derived_ones() {
-    let set = |names: &str| names.split_whitespace().map(str::to_owned).collect();
-    for (changed, derived, targets, want) in [
-        ("status", "", "flag", "flag status"),
-        ("status flag", "", "flag", "flag status"),
-        ("status total", "total", "flag total", "flag status"),
-    ] {
-        let got = labelled(&set(changed), &set(derived), &set(targets));
-        assert_eq!(got, set(want), "{changed} / {targets}");
+proptest::proptest! {
+    #[test]
+    fn split_lineage_is_independent_of_unrelated_properties(
+        flags in proptest::collection::vec((proptest::bool::ANY,proptest::bool::ANY,proptest::bool::ANY),1..64)
+    ) {
+        let set = |select:fn(&(bool,bool,bool))->bool| flags.iter().enumerate()
+            .filter(|(_,bits)|select(bits)).map(|(i,_)|i.to_string()).collect::<BTreeSet<_>>();
+        let got=labelled(&set(|b|b.0), &set(|b|b.1), &set(|b|b.2));
+        for (i,(changed,derived,split)) in flags.into_iter().enumerate() {
+            assert_eq!(got.contains(&i.to_string()), !derived && (changed || split));
+        }
     }
 }
