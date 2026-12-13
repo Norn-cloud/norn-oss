@@ -43,7 +43,8 @@ function scheduleArgs(protocol, seed) {
     case "cell_fork":
       return [[], [seed], [], [other], [seed], [], [], [other], []];
     case "definitions_apply":
-      return [[], [0, seed], [0], [1, seed], [0], [1], [1], [0, seed], [0]];
+      return [[], [0, seed], [0], [1, seed], [0], [1], [1], [0, seed], [0],
+        [1, other], [1], [2], [1, other], [1], [0, seed], [0]];
     case "commit_reactivity": {
       const subscription = [0, [watched]];
       return [[], subscription, [watched], [1 - watched], [watched], [0], [watched], subscription];
@@ -205,12 +206,29 @@ function check(protocol, seed, rows) {
   const close = seed === 1 ? "discard" : "expire";
   const required = fork
     ? ["init", "commit", "create", "commit", "fork_write", "read", close, "fork_write", "read"]
-    : ["init", "begin", "finish", "begin", "apply", "apply", "finish", "begin", "finish"];
+    : ["init", "begin", "finish", "begin", "apply", "apply", "finish", "begin", "finish",
+      "begin", "finish", "apply", "begin", "finish", "begin", "finish"];
   assert.deepEqual(events.map((e) => e.action), required);
   assert.deepEqual(events.map((e) => e.outcome), fork
     ? ["Ready", "Applied", "Applied", "Applied", "Applied", "Returned", "Applied", "ForkClosed", "ForkClosed"]
-    : ["Ready", "Began", "Committed", "Began", "StaleApply", "Installed", "StaleAction", "Began", "Replayed"]);
+    : ["Ready", "Began", "Committed", "Began", "StaleApply", "Installed", "StaleAction", "Began", "Replayed",
+      "Began", "Committed", "Installed", "Began", "Replayed", "Began", "Replayed"]);
   const name = protocol + "." + seed;
+  if (!fork) {
+    // At version three the keys must still return the distinct original
+    // results from versions one and two, even in reverse publication order.
+    const expected = [seed, 3 - seed].map((payload, slot) => ({
+      payload, version: slot + 1, result: 10 * (slot + 1) + payload,
+    }));
+    for (const [seq, slot] of [[13, 1], [15, 0]]) {
+      const row = events[seq].after;
+      assert.deepEqual([row.version, row.slot, row.effects, row.receipts, row.result],
+        [3, slot, 2, expected, expected[slot].result]);
+      const crossed = structuredClone(events.slice(0, seq + 1));
+      crossed.at(-1).after.result = expected[1 - slot].result;
+      archive(name + ".crossed-" + slot + ".ndjson", compare(protocol, crossed, "no_cross_version_replay"));
+    }
+  }
   const first = refusals[0];
   const bytes = compare(protocol, events.slice(0, first.seq + 1));
   archive(name + ".first-refusal.ndjson", bytes);

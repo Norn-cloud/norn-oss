@@ -20,12 +20,16 @@ fn open(store: HostStore) -> Run<Cell> {
     )?)
 }
 
-fn rows(cell: &Cell) -> Run<Vec<Value>> {
+fn verified_commits(cell: &Cell) -> Run<Vec<norn_cell::CommitRecord<Value>>> {
     let head = cell.owner().verified_head()?;
     assert_eq!(cell.owner().read().verify_ledger()?, head);
     let records = cell.commits()?;
     assert_eq!(u64::try_from(records.len())?, head.commits);
-    Ok(records
+    Ok(records)
+}
+
+fn rows(cell: &Cell) -> Run<Vec<Value>> {
+    Ok(verified_commits(cell)?
         .into_iter()
         .flat_map(|record| record.events)
         .collect())
@@ -206,6 +210,43 @@ fn version(cell: &Cell) -> Run<u64> {
         .ok_or_else(|| "no current version".into())
 }
 
+const KEYS: [&str; 2] = ["first", "second"];
+
+/// Resolve both idempotency keys through their own ledger positions. A
+/// refused write must leave no receipt, even if it emitted no result.
+fn publications(cell: &Cell) -> Run<(Vec<Value>, usize)> {
+    let records = verified_commits(cell)?;
+    let effects = records
+        .iter()
+        .flat_map(|record| &record.events)
+        .filter(|event| event.get("result").is_some())
+        .count();
+    let mut receipts = Vec::new();
+    for key in KEYS {
+        let Some(receipt) = cell
+            .owner()
+            .read()
+            .receipt_by_idempotency_key(MAIN_WORLD, key)?
+        else {
+            receipts.push(Value::Null);
+            continue;
+        };
+        let body = receipt.body;
+        assert_eq!(body.idempotency_key.as_deref(), Some(key));
+        assert_eq!(body.event_count, 1);
+        let record = records
+            .iter()
+            .find(|r| r.seq.0 == body.commit_seq)
+            .ok_or("receipt references missing commit")?;
+        let [event] = record.events.as_slice() else {
+            return Err("receipt must have one event".into());
+        };
+        assert_eq!(event.get("version"), Some(&json!(body.definitions_version)));
+        receipts.push(event.clone());
+    }
+    Ok((receipts, effects))
+}
+
 #[derive(Default)]
 struct Definitions {
     calls: [Option<Value>; 2],
@@ -233,23 +274,13 @@ impl Definitions {
             .object_types()
             .filter(|ty| ty.name.as_str().starts_with("protocol."))
             .count();
-        let receipt = reader.receipt_by_idempotency_key(MAIN_WORLD, "first")?;
-        let effects: Vec<_> = rows(cell)?
-            .into_iter()
-            .filter(|event| event.get("result").is_some())
-            .collect();
-        let observed = if let Some(r) = receipt {
-            let event = effects.first().ok_or("missing published event")?;
-            assert_eq!(
-                event.get("version"),
-                Some(&json!(r.body.definitions_version))
-            );
-            event.clone()
-        } else {
-            Value::Null
-        };
+        let (receipts, effects) = publications(cell)?;
         let result = if matches!(outcome, "Replayed" | "Committed") {
-            observed.get("result").ok_or("no result")?.clone()
+            receipts
+                .get(self.slot)
+                .and_then(|event| event.get("result"))
+                .ok_or("no result")?
+                .clone()
         } else {
             json!(0)
         };
@@ -271,7 +302,7 @@ impl Definitions {
         self.history.push(json!({"actor":actor,"action":action,"args":args,"outcome":outcome,
             "refusal":refusal,
             "after":{"version":version(cell)?,"catalog":catalog.len(),"schema":schema,"calls":self.calls,
-            "receipts":[observed,null],"effects":effects.len(),"slot":self.slot,"expected":expected,"result":result}}));
+            "receipts":receipts,"effects":effects,"slot":self.slot,"expected":expected,"result":result}}));
         Ok(())
     }
     fn begin(&mut self, cell: &Cell, slot: usize, payload: u8) -> Run<u64> {
@@ -286,18 +317,27 @@ impl Definitions {
 
 /// A host event is the single effect. On retry the proposed result is
 /// recomputed at the new version, so accidental replacement is observable.
-fn publish(cell: &mut Cell, v: u64, payload: u8) -> Run<()> {
+fn publish(cell: &mut Cell, trace: &mut Definitions, v: u64, payload: u8) -> Run<()> {
+    let key = *KEYS.get(trace.slot).ok_or("invalid slot")?;
+    let before = cell.owner().verified_head()?;
     let result = v
         .checked_mul(10)
         .and_then(|n| n.checked_add(u64::from(payload)))
         .ok_or("result overflow")?;
     cell.with_definitions_version(v, |c| {
         c.commit_host_events_idempotently(
-            "first",
+            key,
             vec![json!({"version":v,"payload":payload,"result":result})],
         )
     })??;
-    Ok(())
+    let after = cell.owner().verified_head()?;
+    let outcome = if before == after {
+        "Replayed"
+    } else {
+        assert_eq!(before.commits.checked_add(1), Some(after.commits));
+        "Committed"
+    };
+    trace.record(cell, "finish", 0, outcome, None)
 }
 
 fn definitions(payload: u8) -> Run<Vec<Value>> {
@@ -309,8 +349,7 @@ fn definitions(payload: u8) -> Run<Vec<Value>> {
     assert_eq!(install(&mut cell, 0, 1)?, ("Installed", None));
     trace.record(&cell, "init", 0, "Ready", None)?;
     let first = trace.begin(&cell, 0, payload)?;
-    publish(&mut cell, first, payload)?;
-    trace.record(&cell, "finish", 0, "Committed", None)?;
+    publish(&mut cell, &mut trace, first, payload)?;
     let stale = trace.begin(&cell, 1, payload)?;
     for expected in [0, 1] {
         let (outcome, refusal) = install(&mut cell, expected, 2)?;
@@ -337,8 +376,16 @@ fn definitions(payload: u8) -> Run<Vec<Value>> {
         Some("definition_version_conflict"),
     )?;
     let retry = trace.begin(&cell, 0, payload)?;
-    publish(&mut cell, retry, payload)?;
-    trace.record(&cell, "finish", 0, "Replayed", None)?;
+    publish(&mut cell, &mut trace, retry, payload)?;
+    let other = 3_u8.checked_sub(payload).ok_or("invalid payload")?;
+    let fresh = trace.begin(&cell, 1, other)?;
+    publish(&mut cell, &mut trace, fresh, other)?;
+    let (outcome, refusal) = install(&mut cell, 2, 3)?;
+    trace.record(&cell, "apply", 2, outcome, refusal)?;
+    for (slot, value) in [(1, other), (0, payload)] {
+        let current = trace.begin(&cell, slot, value)?;
+        publish(&mut cell, &mut trace, current, value)?;
+    }
     Ok(trace.history)
 }
 
