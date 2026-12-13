@@ -88,7 +88,7 @@ function nativeObservations(protocol, seed, rows) {
   return refusals;
 }
 
-const digest = Object.fromEntries([...models, "commitment"].map((id) =>
+const digest = Object.fromEntries([...models, "commitment", "handoff"].map((id) =>
   [id, hash(readFileSync(new URL(id + ".spock", import.meta.url)))]));
 const evidence = { revision, version, models: digest, captures: [] };
 const archive = (file, bytes) => {

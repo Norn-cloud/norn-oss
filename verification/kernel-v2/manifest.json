@@ -227,7 +227,7 @@
       "crates/norn-cell-rivet/src/actor/federation.rs": "c28fd513467e2b90661cc14c9863b8332c7d4879d581c07696a7c1833a63df8e",
       "crates/norn-cell-do/tests/federation.rs": "017cdba8ec55bb9765daae5ddf4c754177fd467424c9a0ffad74427a248c9fef",
       "crates/norn-cell-do/tests/fixtures/federation.json": "6750195d275a066fbd26e41bd9dc96183866009cc0675ee29d341bafb1c07d71",
-      "crates/norn-cell/examples/commitment_trace.rs": "e48cc7ab2ad8d1f5db6044879bba77e613520333ded042f45f11566dfa2df524",
+      "crates/norn-cell/examples/commitment_trace.rs": "30bb0f92ab6cea73e03f71b6628c43e1d4a51b500202b2b1e8e47e960effd5d0",
       "crates/norn-cell/examples/protocol_trace.rs": "9c2d63e999cd89dca256cca1a4eea74073d28a41bb540e4b88ffc58634c88633",
       "crates/norn-cell/examples/protocol_trace/worker.rs": "8c4d501925bd7ab36b0ce2ce628be800e3a65e96e82d6436c4236ced4ed965dd",
       "crates/norn-cell/examples/protocol_trace/reactivity.rs": "fba98d1546abac695990d0802f599e49603a8f2d5f99009fc554ebd13b6a8ede",
@@ -237,8 +237,8 @@
       "formal/spock/upload_worker.spock": "f0ff5487136fe74e318ff71ca7d43501664041395589092463bd6cb118f986f5",
       "formal/spock/commit_reactivity.spock": "0376b0b383a924010844d19868b4cc0569975bc235078e70a50d7dabfa8477f0",
       "formal/spock/commitment.spock": "1f45f5e3163a23772261c4c5d79630668232c81c1d286c29cdabd4b28ac4568e",
-      "formal/spock/native.mjs": "f7b1d0ba4feb902e2eda79c8c6ed25328754db8ec5ece6c9eee6f14e15d425c2",
-      "formal/spock/validate_traces.mjs": "ba207d1829aad2a6364c7ba129c3c4f725fa78e41f0f63acef5a16dae324a005",
+      "formal/spock/native.mjs": "a8b80051be2773e314b2b9391a7e43f6dc3f835aa6c59fb7b24ef7d96bb5b68e",
+      "formal/spock/validate_traces.mjs": "d62bbc9e8143b073f437d1c01bbd1c2d138a89d18d29ff6062a78a7baf25bbd2",
       "verification/protocols-v1/models/cell-commitment-escrow.qnt": "03275fafa505eeb18e1f99e4cea40078b0ea895dd34f9e59e6e747a1fcd184fc"
     }
   },

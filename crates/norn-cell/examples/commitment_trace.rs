@@ -1,4 +1,4 @@
-//! Emit native SQLite observations for formal/spock/commitment.spock.
+//! Emit native SQLite observations for the transfer and handoff models.
 //! Each invocation uses fresh actors and a single reservation per outcome.
 
 use norn_cell::cell_identity::{CellId, CellOwnership, OwnershipGeneration};
@@ -106,7 +106,10 @@ impl Trace {
     }
 }
 
-fn setup(dir: &tempfile::TempDir) -> Run<(NornCell, NornCell, PartitionTopology, Trace)> {
+fn setup(
+    dir: &tempfile::TempDir,
+    quota: u64,
+) -> Run<(NornCell, NornCell, PartitionTopology, Trace)> {
     let path = dir.path().join("source");
     let owner = |digit: char| -> Run<CellOwnership> {
         Ok(CellOwnership {
@@ -135,8 +138,8 @@ fn setup(dir: &tempfile::TempDir) -> Run<(NornCell, NornCell, PartitionTopology,
     .map_err(|e| format!("{e:?}"))?;
     let genesis = EscrowBudget::new(
         "one".into(),
-        3,
-        BTreeMap::from([(a.cell.clone(), 2), (b.cell.clone(), 1)]),
+        quota.checked_add(1).ok_or("quota overflow")?,
+        BTreeMap::from([(a.cell.clone(), quota), (b.cell.clone(), 1)]),
     )?;
     let mut src = open(&path, a.clone(), &topology)?;
     let mut dst = open(&dir.path().join("target"), b, &topology)?;
@@ -159,7 +162,7 @@ fn setup(dir: &tempfile::TempDir) -> Run<(NornCell, NornCell, PartitionTopology,
 fn history(result: State) -> Run<Vec<Value>> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("source");
-    let (mut src, mut dst, topology, mut trace) = setup(&dir)?;
+    let (mut src, mut dst, topology, mut trace) = setup(&dir, 2)?;
     let (a, b) = (src.ownership().clone(), dst.ownership().clone());
     let budget = trace.budget.clone();
     let msg = src
@@ -281,8 +284,70 @@ fn publish(
     Ok(trace.steps)
 }
 
+/// Project the parent prefix only. After fencing, the copied authority's
+/// receipt index is not readable through the source handle. Request keys
+/// 2..=5 follow genesis, deliberately issued in nonmonotone key order.
+fn handoff_prefix() -> Run<Vec<Value>> {
+    let dir = tempfile::tempdir()?;
+    let (mut src, dst, topology, trace) = setup(&dir, 8)?;
+    let owner = src.ownership().clone();
+    let destination = &dst.ownership().cell;
+    let budget = &trace.budget;
+    let spend = |amount| Cmd::Spend { budget, amount };
+    let mut rows = Vec::new();
+    let mut receipts = BTreeMap::new();
+    let requests = [(4_u64, 2_u64), (2, 1), (5, 1), (3, 2)];
+    for (key, amount) in requests {
+        let receipt = src.submit(key, 2, spend(amount))?;
+        assert_eq!(receipt.owner, owner);
+        assert!(receipt.outgoing.is_none());
+        let used = src.allocation(budget)?.value.used();
+        rows.push(json!({"key":key,"amount":amount,"seq":receipt.commit_seq,"used":used}));
+        assert!(receipts.insert(key, receipt).is_none());
+    }
+    let acknowledged = src.recovery_checkpoint()?;
+    drop(src);
+    let mut restored = open(&dir.path().join("source"), owner.clone(), &topology)?;
+    restored.verify_recovery(&acknowledged)?;
+    rows.push(json!({"restart":acknowledged.head().commits}));
+    for (key, amount) in requests.into_iter().rev() {
+        let receipt = restored.submit(key, 3, spend(amount))?;
+        assert_eq!(receipts.get(&key), Some(&receipt));
+        let used = restored.allocation(budget)?.value.used();
+        rows.push(json!({"key":key,"amount":amount,"seq":receipt.commit_seq,"used":used}));
+        let other = if amount == 1 { 2 } else { 1 };
+        assert!(matches!(
+            restored.submit(key, 3, spend(other)),
+            Err(Fe::ConflictingRetry)
+        ));
+        let used = restored.allocation(budget)?.value.used();
+        rows.push(json!({"key":key,"amount":other,"error":"conflicting_retry","used":used}));
+        assert_eq!(restored.recovery_checkpoint()?, acknowledged);
+    }
+    restored.submit(6, 4, Cmd::Fence { destination })?;
+    let successor = open(
+        &dir.path().join("source"),
+        CellOwnership {
+            generation: OwnershipGeneration(1),
+            ..owner
+        },
+        &topology,
+    )?;
+    assert_eq!(successor.handoff()?, Phase::Fenced(destination.clone()));
+    rows.push(json!({"phase":"Fenced"}));
+    assert!(matches!(
+        restored.submit(4, 4, spend(2)),
+        Err(Fe::StaleOwnership)
+    ));
+    rows.push(json!({"key":4,"amount":2,"error":"stale_ownership"}));
+    assert!(matches!(successor.submit(4, 4, spend(2)), Err(Fe::Fenced)));
+    rows.push(json!({"key":4,"amount":2,"error":"fenced"}));
+    Ok(rows)
+}
+
 fn main() -> Run<()> {
     let mut histories = BTreeMap::new();
+    histories.insert("Handoff", handoff_prefix()?);
     for result in [State::Accepted, State::Released, State::Expired] {
         histories.insert(status(Some(result)), history(result)?);
     }

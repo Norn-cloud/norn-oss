@@ -710,6 +710,75 @@ function firstDifference(expected, observed) {
   return i === -1 && observed.length !== expected.length ? expected.length : i;
 }
 
+// This is the parent prefix only. Map the genesis-relative receipt sequence
+// to log order and one real close/reopen to two model availability toggles.
+// Native fencing rotates the lease immediately. The model defers generation
+// change until publication, so only the denial is shared at the boundary.
+function handoffPrefix(rows, bin, retain) {
+  const keys = ["a","b","c","d"];
+  const empty = { size: 0 };
+  for (const k of keys) empty[k] = { order: 0, payload: 0 };
+  let state = { phase: "Active", generation: 1, left: true, right: true,
+    parent: empty, child: empty, ack: empty, result: "Quiet", node: 0, request: 1 };
+  const events = [{ state }];
+  const expected = [];
+  const submit = (op, k, v, change, generation = 1) => {
+    state = { ...state, request: generation, result: "Quiet", ...change };
+    events.push({ action: "submit", args: [op, 0, generation, k, v], state });
+  };
+  const writes = [[4,2],[2,1],[5,1],[3,2]];
+  let used = 0;
+  for (const [key,amount] of writes) {
+    used += amount;
+    const k = key - 2;
+    const order = state.parent.size + 1;
+    expected.push({key,amount,seq:order+1,used});
+    const log = { ...state.parent, size:order, [keys[k]]:{order,payload:amount} };
+    submit("Write", k, amount, {parent:log,ack:log,result:"Commit"});
+  }
+  expected.push({restart:5});
+  submit("Restart",0,1,{left:false});
+  submit("Restart",0,1,{left:true});
+  for (const [key,amount] of writes.reverse()) {
+    const k = key - 2;
+    expected.push({key,amount,seq:state.parent[keys[k]].order+1,used});
+    submit("Write",k,amount,{result:"Replay"});
+    expected.push({key,amount:3-amount,error:"conflicting_retry",used});
+    submit("Write",k,3-amount,{result:"Conflict"});
+  }
+  expected.push({phase:"Fenced"});
+  submit("Fence",0,1,{phase:"Fenced"});
+  for (const [error,g] of [["stale_ownership",1],["fenced",2]]) {
+    expected.push({key:4,amount:2,error});
+    submit("Write",2,2,{result:"Redirect"},g);
+  }
+  const i = firstDifference(expected, rows);
+  if (i !== -1) throw new Error("native handoff divergence at line " + (i + 1));
+  const trace = (suffix, prefix, reject = false) => {
+    const text = prefix.map((row) => JSON.stringify(row)).join("\n") + "\n";
+    retain?.("handoff." + suffix + ".ndjson", text);
+    const result = runSpock(bin, ["trace", join(HERE, "handoff.spock"), "-", "--model", "handoff"], text);
+    if (reject ? result.status !== 14 || !result.output.includes("line " + prefix.length + " of") : result.status !== 0) {
+      throw new Error("unexpected handoff trace verdict " + suffix + ": " + result.output);
+    }
+  };
+  trace("parent", events);
+  const conflict = events.findIndex(({state:s}) => s.result === "Conflict");
+  trace("first-refusal", events.slice(0, conflict + 1));
+  for (const [suffix,index,result] of [
+    ["reordered",2,null], ["charged-retry",conflict-1,"Commit"],
+    ["changed-payload",conflict,"Replay"], ["old-owner",events.length-2,"Replay"],
+    ["fenced-retry",events.length-1,"Replay"],
+  ]) {
+    const prefix = structuredClone(events.slice(0,index+1));
+    const last = prefix.at(-1).state;
+    if (result) last.result = result;
+    else last.parent = { ...last.parent, a:{order:1,payload:1} };
+    trace(suffix,prefix,true);
+  }
+  return { seq:conflict, action:"submit", outcome:"Conflict", code:"conflicting_retry" };
+}
+
 // Native SQLite histories are already in Spock JSONL step shape.
 // Reject truncated scenarios and wildcard observations before matching.
 export function nativeTransfer(bin, file, retain, report) {
@@ -722,8 +791,8 @@ export function nativeTransfer(bin, file, retain, report) {
     return runSpock(bin, ["trace", spec, "-", "--model", "transfer"], text);
   };
   const schedules = transferSchedules;
-  const refusalEvidence = {};
-  if (!eq(Object.keys(histories).sort(), schedules)) throw new Error("unexpected transfer schedules");
+  if (!eq(Object.keys(histories).sort(), [...schedules,"Handoff"].sort())) throw new Error("unexpected transfer schedules");
+  const refusalEvidence = { Handoff: handoffPrefix(histories.Handoff, bin, retain) };
   for (const result of schedules) {
     const steps = histories[result];
     const expected = expectedTransfer(result);
