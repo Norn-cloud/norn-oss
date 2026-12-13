@@ -71,7 +71,7 @@ task with the version it needs (`scripts/ci/task-env.sh`).
 | ruff, ty | 0.17.6, 1.0.0 | `scripts/ci/install-python-tools.sh`, sha256-pinned |
 | libduckdb | 2.0.1 | `scripts/ci/install-libduckdb.sh`, sha256-pinned |
 | Bun | 1.4.5 | `oven-sh/setup-bun` |
-| actionlint, shellcheck, zizmor | 1.7.12, 0.12.0, 1.33.1 | `norn-gate check --only yaml-policy`, sha256-pinned |
+| actionlint, shellcheck, zizmor | 1.7.12, 0.12.0, 1.33.1 | yaml-policy, sha256-pinned |
 | gitleaks | 8.30.1 | `scripts/ci/secret-scan.sh`, sha256-pinned |
 
 `taiki-e/install-action` does not ship cargo-public-api, and its

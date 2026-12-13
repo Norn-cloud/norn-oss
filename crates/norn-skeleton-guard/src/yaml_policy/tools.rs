@@ -418,8 +418,8 @@ pub(super) fn audit(
     match scan(root, &store, inputs) {
         Ok(found) => {
             if let Some(path) = memo {
-                let bytes = serde_json::to_vec(&found).map_err(|err| err.to_string())?;
-                crate::ci::cache::write_atomic(&path, &bytes);
+                let text = serde_json::to_string(&found).map_err(|err| err.to_string())?;
+                crate::ci::cache::write_atomic(&path, text.as_bytes());
             }
             Ok((found, None))
         }
