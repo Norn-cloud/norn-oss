@@ -1087,15 +1087,18 @@ fn golden_rows(repo: &Path) -> Vec<(String, EnvelopeSet)> {
 fn only_sets_that_accept_function_receipts_change_their_served_model() -> TestResult {
     use crate::{action_admission as aa, kernel_set as ks};
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let (gpath, rows) = (
-        manifest.join("tests/serving_model_hashes.json"),
-        golden_rows(&manifest.join("../..")),
-    );
+    let gpath = manifest.join("tests/serving_model_hashes.json");
+    let rows = golden_rows(&manifest.join("../.."));
     let mh = |m: &norn_cell::Model| json!({"model": m.model_hash(), "ddl": m.ddl_hash()});
-    let hash = |a: &Result<Vec<norn_ir::ArtifactEnvelope>, String>| match a
-        .as_ref()
+    let plain = |m: &norn_cell::Model| {
+        aa::prepare_action_model(m)
+            .map(|m| mh(&m))
+            .map_err(|e| e.message)
+    };
+    let hash = |a: &EnvelopeSet| match a
+        .as_deref()
         .map_err(String::clone)
-        .and_then(|v| ks::serving_model(v))
+        .and_then(ks::serving_model)
     {
         Ok(m) => mh(&m),
         Err(e) => json!({"error": e}),
@@ -1124,20 +1127,14 @@ fn only_sets_that_accept_function_receipts_change_their_served_model() -> TestRe
             let v = arts.as_ref().map_err(String::clone)?;
             assert!(!aa::accepts_function_receipts(v));
             match ks::kernel_model(v) {
-                Ok(k) => assert_eq!(
-                    *now,
-                    mh(&aa::prepare_action_model(&k).map_err(|e| e.message)?),
-                    "{name}"
-                ),
+                Ok(k) => assert_eq!(*now, plain(&k)?, "{name}"),
                 Err(_) => assert!(now.get("error").is_some(), "{name}"),
             }
             continue;
         }
         let then = golden.get(name).ok_or_else(|| format!("{name} missing"))?;
         let rec = then.get("model").and_then(serde_json::Value::as_str);
-        let acc = arts
-            .as_ref()
-            .is_ok_and(|s| aa::accepts_function_receipts(s));
+        let acc = arts.as_deref().is_ok_and(aa::accepts_function_receipts);
         let map = arts
             .as_ref()
             .is_ok_and(|s| s.iter().any(|e| e.kind() == norn_ir::ArtifactKind::Mapping));
@@ -1154,13 +1151,7 @@ fn only_sets_that_accept_function_receipts_change_their_served_model() -> TestRe
         assert!(!map || srv.serves_observed_tombstone(), "{name}");
         assert_ne!(served.model_hash(), rec, "{name}");
         let installed = ks::serving_model_installed(v, rec).map_err(|error| {
-            let legacy = ks::kernel_model(v)
-                .map_err(|refusal| format!("kernel model: {refusal:?}"))
-                .and_then(|model| {
-                    aa::prepare_action_model(&model)
-                        .map(|model| mh(&model))
-                        .map_err(|refusal| refusal.message)
-                });
+            let legacy = ks::kernel_model(v).as_ref().ok().map(plain);
             format!("{name}: {error}; pre-receipt ACTIONS baseline: {legacy:?}")
         })?;
         assert_eq!(mh(&installed), *then, "{name}");
