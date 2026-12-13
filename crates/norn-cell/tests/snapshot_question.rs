@@ -245,7 +245,7 @@ proptest::proptest! {
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
-    fn a_stock_card_traces_at_its_answers_frontier(later in 11i64..1000) {
+    fn a_stock_card_traces_at_its_answers_frontier(later in 11u64..1000) {
         let (mut store, plan) = question(false);
         load(&mut store, 3);
         let mut context = context();
