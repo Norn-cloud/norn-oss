@@ -68,7 +68,13 @@ fn decode(values: Vec<Value>) -> Vec<ArtifactEnvelope> {
         .map(|v| ok(serde_json::from_value(v)))
         .collect()
 }
-fn check(base: Vec<Value>, candidates: Vec<Value>) -> Vec<String> {
+fn check(offset: usize, mut base: Vec<Value>, mut candidates: Vec<Value>) -> Vec<String> {
+    for defs in [&mut base, &mut candidates] {
+        if let Some(by) = offset.checked_rem(defs.len()) {
+            defs.rotate_left(by);
+        }
+    }
+
     let registry = BTreeSet::<PropertyTypeName>::new();
     let base = decode(base);
     let ctx = EntityArtifactSetContext {
@@ -204,8 +210,26 @@ fn rea_base() -> Vec<Value> {
 }
 
 #[test]
-fn registry_core_admits_standalone_with_zero_errors() {
-    let errors = check(privacy_base(), load_dir_values(&core_dir()));
+fn profile_admission_and_refusal_are_invariant_to_registry_order() {
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(5),
+        &(0usize..1000),
+        |offset| {
+            registry_core_admits_standalone_with_zero_errors(offset);
+            rea_profile_admits_over_core_and_exports_constitutional_laws(offset);
+            rea_profile_enforces_duality_participation_and_conversion(offset);
+            place_profile_admits_over_core_and_enforces_wgs84_bounds(offset);
+            lineage_profile_admits_over_core_and_enforces_quality_findings(offset);
+            roles_profile_admits_over_core_and_enforces_membership_dates(offset);
+            constitution_concepts_admit_on_their_own(offset);
+            c1_observation_is_never_a_change(offset);
+            Ok(())
+        },
+    );
+}
+
+fn registry_core_admits_standalone_with_zero_errors(offset: usize) {
+    let errors = check(offset, privacy_base(), load_dir_values(&core_dir()));
     assert_eq!(
         errors,
         Vec::<String>::new(),
@@ -213,10 +237,9 @@ fn registry_core_admits_standalone_with_zero_errors() {
     );
 }
 
-#[test]
-fn rea_profile_admits_over_core_and_exports_constitutional_laws() {
+fn rea_profile_admits_over_core_and_exports_constitutional_laws(offset: usize) {
     let rea = load_dir_values(&pack_dir("rea"));
-    let errors = check(core_base(), rea.clone());
+    let errors = check(offset, core_base(), rea.clone());
     assert_eq!(
         errors,
         Vec::<String>::new(),
@@ -243,8 +266,7 @@ fn rea_profile_admits_over_core_and_exports_constitutional_laws() {
     }
 }
 
-#[test]
-fn rea_profile_enforces_duality_participation_and_conversion() {
+fn rea_profile_enforces_duality_participation_and_conversion(offset: usize) {
     let base = rea_base();
     let req_link = |id: &str, target: &str| {
         let card = json!({"to": "one", "from": "many", "required": true});
@@ -281,10 +303,10 @@ fn rea_profile_enforces_duality_participation_and_conversion() {
         ],
     );
     assert_eq!(
-        check(base.clone(), vec![exchange, conversion]),
+        check(offset, base.clone(), vec![exchange, conversion]),
         Vec::<String>::new()
     );
-    let refused = check(base, vec![parse(BYPASS_DUALITY_JSON)]);
+    let refused = check(offset, base, vec![parse(BYPASS_DUALITY_JSON)]);
     let defeat = norn_checker::core_preservation::codes::CONSTITUTIONAL_DEFEAT;
     assert!(
         refused.iter().any(|l| l.starts_with(defeat)),
@@ -292,13 +314,16 @@ fn rea_profile_enforces_duality_participation_and_conversion() {
     );
 }
 
-#[test]
-fn place_profile_admits_over_core_and_enforces_wgs84_bounds() {
+fn place_profile_admits_over_core_and_enforces_wgs84_bounds(offset: usize) {
     let mut base = core_base();
     let place = load_dir_values(&pack_dir("place"));
-    assert_eq!(check(base.clone(), place.clone()), Vec::<String>::new());
+    assert_eq!(
+        check(offset, base.clone(), place.clone()),
+        Vec::<String>::new()
+    );
     base.extend(place);
     assert!(refused_as_violation(&check(
+        offset,
         base,
         vec![parse(BAD_SITE_JSON)]
     )));
@@ -323,12 +348,11 @@ fn refused_as_violation(errors: &[String]) -> bool {
     errors.iter().any(|line| line.starts_with(code))
 }
 
-#[test]
-fn lineage_profile_admits_over_core_and_enforces_quality_findings() {
+fn lineage_profile_admits_over_core_and_enforces_quality_findings(offset: usize) {
     let mut base = rea_base();
     let mut data = load_dir_values(&pack_dir("data"));
     data.extend(load_dir_values(&profile_dir("lineage")));
-    let errors = check(base.clone(), data.clone());
+    let errors = check(offset, base.clone(), data.clone());
     assert_eq!(
         errors,
         Vec::<String>::new(),
@@ -336,7 +360,10 @@ fn lineage_profile_admits_over_core_and_enforces_quality_findings() {
     );
     base.extend(data.iter().cloned());
     let holds = witness_copy(&data, "data.quality_case.open.action", |_| {});
-    assert_eq!(check(base.clone(), vec![holds]), Vec::<String>::new());
+    assert_eq!(
+        check(offset, base.clone(), vec![holds]),
+        Vec::<String>::new()
+    );
     let breaks = witness_copy(&data, "data.quality_case.open.action", |action| {
         let payload = &mut action["payload"];
         if let Some(props) = payload["inputSchema"]["properties"].as_object_mut() {
@@ -348,16 +375,18 @@ fn lineage_profile_admits_over_core_and_enforces_quality_findings() {
         payload["derive"] =
             parse(r#"[{"field":"offending_path","expression":"''","inputRequired":false}]"#);
     });
-    let refused = check(base, vec![breaks]);
+    let refused = check(offset, base, vec![breaks]);
     assert!(refused_as_violation(&refused), "{refused:#?}");
 }
 
-#[test]
-fn roles_profile_admits_over_core_and_enforces_membership_dates() {
+fn roles_profile_admits_over_core_and_enforces_membership_dates(offset: usize) {
     let mut base = rea_base();
     let mut org = load_dir_values(&pack_dir("org"));
     org.extend(load_dir_values(&profile_dir("roles")));
-    assert_eq!(check(base.clone(), org.clone()), Vec::<String>::new());
+    assert_eq!(
+        check(offset, base.clone(), org.clone()),
+        Vec::<String>::new()
+    );
     base.extend(org);
     let membership = |from: &str, to: &str| {
         let mut doc = parse(MEMBERSHIP_TMPL);
@@ -368,14 +397,16 @@ fn roles_profile_admits_over_core_and_enforces_membership_dates() {
         doc
     };
     let ordered = membership("'2026-01-01'", "'2026-12-31'");
-    assert_eq!(check(base.clone(), vec![ordered]), Vec::<String>::new());
+    assert_eq!(
+        check(offset, base.clone(), vec![ordered]),
+        Vec::<String>::new()
+    );
     let reversed = membership("'2026-12-31'", "'2026-01-01'");
-    assert!(refused_as_violation(&check(base, vec![reversed])));
+    assert!(refused_as_violation(&check(offset, base, vec![reversed])));
 }
 
-#[test]
-fn constitution_concepts_admit_on_their_own() {
-    assert_eq!(check(Vec::new(), generated()), Vec::<String>::new());
+fn constitution_concepts_admit_on_their_own(offset: usize) {
+    assert_eq!(check(offset, Vec::new(), generated()), Vec::<String>::new());
 }
 
 fn implementing(name: &str, interfaces: &[&str], properties: &Value) -> Value {
@@ -392,11 +423,13 @@ fn implementing(name: &str, interfaces: &[&str], properties: &Value) -> Value {
     })
 }
 
-#[test]
-fn c1_observation_is_never_a_change() {
+fn c1_observation_is_never_a_change(offset: usize) {
     let props = parse(OBS_PROPS_JSON);
     let ok_ent = implementing("witness.Reading", &["core.Observation"], &props);
-    assert_eq!(check(generated(), vec![ok_ent]), Vec::<String>::new());
+    assert_eq!(
+        check(offset, generated(), vec![ok_ent]),
+        Vec::<String>::new()
+    );
     let mut both = props;
     let extra = parse(CHANGE_PROPS_JSON).as_array().expect("extra").clone();
     both.as_array_mut().expect("properties").extend(extra);
@@ -405,124 +438,136 @@ fn c1_observation_is_never_a_change() {
         &["core.Observation", "core.Change"],
         &both,
     );
-    let refused = check(generated(), vec![bad]);
+    let refused = check(offset, generated(), vec![bad]);
     let code = norn_checker::interfaces::codes::DISJOINT_VIOLATION;
     assert!(refused.iter().any(|l| l.starts_with(code)), "{refused:#?}");
 }
 
-#[test]
-fn c7_supersede_never_erase() {
-    let mut cell = MemoryCell::<String, JsonObject, JsonObject>::new(|c: &Command<JsonObject>| {
-        c.payload.clone()
-    });
-    let key = FactKey::new("witness.Record", "rec-1");
-    let put = |expected: FactVersion, rev: &str| {
-        let values = JsonObject::from([("rev".to_owned(), RuntimeValue::String(rev.to_owned()))]);
-        CellCommit {
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn c7_supersede_never_erase(record in "rec-[a-z]{1,20}") {
+        let mut cell = MemoryCell::<String, JsonObject, JsonObject>::new(|c: &Command<JsonObject>| {
+            c.payload.clone()
+        });
+        let key = FactKey::new("witness.Record", record.as_str());
+        let put = |expected: FactVersion, rev: &str| {
+            let values = JsonObject::from([("rev".to_owned(), RuntimeValue::String(rev.to_owned()))]);
+            CellCommit {
+                writes: vec![FactWrite {
+                    key: key.clone(),
+                    expected,
+                    mutation: FactMutation::Put { values },
+                }],
+                ..CellCommit::empty()
+            }
+        };
+        let v1 = cell
+            .commit(put(FactVersion::ABSENT, "v1"))
+            .expect("v1")
+            .written[0]
+            .version;
+        let v2 = cell.commit(put(v1, "v2")).expect("v2").written[0].version;
+        assert!(v2 > v1, "superseding correction must advance version");
+        assert!(matches!(
+            cell.commit(put(v1, "overwrite-v1")),
+            Err(CommitError::Conflict { .. })
+        ));
+        let del = CellCommit {
             writes: vec![FactWrite {
                 key: key.clone(),
-                expected,
-                mutation: FactMutation::Put { values },
+                expected: v2,
+                mutation: FactMutation::Delete,
             }],
             ..CellCommit::empty()
-        }
-    };
-    let v1 = cell
-        .commit(put(FactVersion::ABSENT, "v1"))
-        .expect("v1")
-        .written[0]
-        .version;
-    let v2 = cell.commit(put(v1, "v2")).expect("v2").written[0].version;
-    assert!(v2 > v1, "superseding correction must advance version");
-    assert!(matches!(
-        cell.commit(put(v1, "overwrite-v1")),
-        Err(CommitError::Conflict { .. })
-    ));
-    let del = CellCommit {
-        writes: vec![FactWrite {
-            key: key.clone(),
-            expected: v2,
-            mutation: FactMutation::Delete,
-        }],
-        ..CellCommit::empty()
-    };
-    let v3 = cell.commit(del).expect("delete tombstone").written[0].version;
-    assert!(v3 > v2, "tombstone must advance version");
-    assert!(matches!(
-        cell.commit(put(FactVersion::ABSENT, "erased")),
-        Err(CommitError::IdentityReuse | CommitError::Conflict { .. })
-    ));
-    assert!(matches!(
-        cell.commit(put(v3, "reused")),
-        Err(CommitError::IdentityReuse)
-    ));
+        };
+        let v3 = cell.commit(del).expect("delete tombstone").written[0].version;
+        assert!(v3 > v2, "tombstone must advance version");
+        assert!(matches!(
+            cell.commit(put(FactVersion::ABSENT, "erased")),
+            Err(CommitError::IdentityReuse | CommitError::Conflict { .. })
+        ));
+        assert!(matches!(
+            cell.commit(put(v3, "reused")),
+            Err(CommitError::IdentityReuse)
+        ));
+    }
 }
 
-#[test]
-fn c2_time_roles_stay_separate_and_allow_forecasts() {
-    let at = LogicalTime::from_millis;
-    let forecast = ObservationTimeRoles::new(PhenomenonTime::Instant(at(900)), at(100), at(200));
-    let span = PhenomenonInterval::new(at(10), at(20)).expect("proper interval");
-    let rt: ObservationTimeRoles =
-        serde_json::from_str(&serde_json::to_string(&forecast).expect("enc")).expect("dec");
-    assert_eq!(rt, forecast);
-    assert_eq!((span.start(), span.end()), (at(10), at(20)));
-    assert_eq!(
-        PhenomenonInterval::new(at(20), at(10)),
-        Err(ConstitutionError::ImproperInterval {
-            start: at(20),
-            end: at(10)
-        })
-    );
-    assert!(serde_json::from_str::<PhenomenonInterval>(r#"{"start":9,"end":8}"#).is_err());
-    assert!(serde_json::from_str::<ObservationEvent>(NULL_ROLES_JSON).is_err());
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn c2_time_roles_stay_separate_and_allow_forecasts(end in 11i64..100) {
+        let at = LogicalTime::from_millis;
+        let forecast = ObservationTimeRoles::new(PhenomenonTime::Instant(at(900)), at(100), at(200));
+        let span = PhenomenonInterval::new(at(10), at(end)).expect("proper interval");
+        let rt: ObservationTimeRoles =
+            serde_json::from_str(&serde_json::to_string(&forecast).expect("enc")).expect("dec");
+        assert_eq!(rt, forecast);
+        assert_eq!((span.start(), span.end()), (at(10), at(end)));
+        assert_eq!(
+            PhenomenonInterval::new(at(end), at(10)),
+            Err(ConstitutionError::ImproperInterval {
+                start: at(end),
+                end: at(10)
+            })
+        );
+        assert!(serde_json::from_str::<PhenomenonInterval>(r#"{"start":9,"end":8}"#).is_err());
+        assert!(serde_json::from_str::<ObservationEvent>(NULL_ROLES_JSON).is_err());
+    }
 }
 
-#[test]
-fn c3_commit_attribution_requires_verified_delegation() {
-    let principal = VerifiedPrincipal::new(
-        "agent:planner",
-        ActorKind::Agent,
-        Some("s-1".into()),
-        Vec::new(),
-        BTreeMap::new(),
-    );
-    let direct = VerifiedDelegation::try_from(&Delegation::Direct).expect("direct");
-    let attr = CommitAttribution::verified(&principal, direct, Some("alice")).expect("admits");
-    assert_eq!(
-        (attr.principal(), attr.actor_kind(), attr.delegation()),
-        (
-            "agent:planner",
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn c3_commit_attribution_requires_verified_delegation(principal in "agent:[a-z]{1,16}") {
+        let principal = VerifiedPrincipal::new(
+            principal.as_str(),
             ActorKind::Agent,
-            VerifiedDelegation::Direct
-        )
-    );
-    assert_eq!(
-        VerifiedDelegation::try_from(&Delegation::Biscuit("tok".into())),
-        Err(ConstitutionError::UnverifiedDelegation)
-    );
-    assert_eq!(
-        CommitAttribution::verified(&principal, direct, Some(" alice")),
-        Err(ConstitutionError::InvalidAccountableDelegator)
-    );
+            Some("s-1".into()),
+            Vec::new(),
+            BTreeMap::new(),
+        );
+        let direct = VerifiedDelegation::try_from(&Delegation::Direct).expect("direct");
+        let attr = CommitAttribution::verified(&principal, direct, Some("alice")).expect("admits");
+        assert_eq!(
+            (attr.principal(), attr.actor_kind(), attr.delegation()),
+            (
+                principal.as_str(),
+                ActorKind::Agent,
+                VerifiedDelegation::Direct
+            )
+        );
+        assert_eq!(
+            VerifiedDelegation::try_from(&Delegation::Biscuit("tok".into())),
+            Err(ConstitutionError::UnverifiedDelegation)
+        );
+        assert_eq!(
+            CommitAttribution::verified(&principal, direct, Some(" alice")),
+            Err(ConstitutionError::InvalidAccountableDelegator)
+        );
+    }
 }
 
-#[test]
-fn c4_evidence_bound_to_issuer_version_digest_and_frontier() {
-    let good = Digest::from_hex(&"ab".repeat(32));
-    let (t1, t10) = (LogicalTime::from_millis(1), LogicalTime::from_millis(10));
-    let ev = EvidenceRef::new("bank", "v1", good.clone(), t10).expect("ok");
-    assert_eq!((ev.issuer(), ev.source_version()), ("bank", "v1"));
-    assert_eq!(
-        EvidenceRef::new("", "v1", good.clone(), t1),
-        Err(ConstitutionError::EmptyIssuer)
-    );
-    assert_eq!(
-        EvidenceRef::new("bank", "", good, t1),
-        Err(ConstitutionError::EmptySourceVersion)
-    );
-    assert!(matches!(
-        EvidenceRef::new("bank", "v1", Digest("bad".into()), t1),
-        Err(ConstitutionError::MalformedDigest(_))
-    ));
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn c4_evidence_bound_to_issuer_version_digest_and_frontier(issuer in "[a-z]{1,16}") {
+        let good = Digest::from_hex(&"ab".repeat(32));
+        let (t1, t10) = (LogicalTime::from_millis(1), LogicalTime::from_millis(10));
+        let ev = EvidenceRef::new(issuer.as_str(), "v1", good.clone(), t10).expect("ok");
+        assert_eq!((ev.issuer(), ev.source_version()), (issuer.as_str(), "v1"));
+        assert_eq!(
+            EvidenceRef::new("", "v1", good.clone(), t1),
+            Err(ConstitutionError::EmptyIssuer)
+        );
+        assert_eq!(
+            EvidenceRef::new(issuer.as_str(), "", good, t1),
+            Err(ConstitutionError::EmptySourceVersion)
+        );
+        assert!(matches!(
+            EvidenceRef::new(issuer.as_str(), "v1", Digest("bad".into()), t1),
+            Err(ConstitutionError::MalformedDigest(_))
+        ));
+    }
 }
