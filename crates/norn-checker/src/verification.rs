@@ -1047,7 +1047,7 @@ impl LawContext<'_> {
             );
         }
         if let LawModality::Until { predicate: stop } = &law.modality {
-            check.pred(stop.as_str(), "/payload/modality/predicate", out);
+            check.until_program(stop, interface.name.as_str(), STOP_POINTER, out);
         }
         self.check_interface_response(law, interface.name.as_str(), &owners, &check, out);
         link_reads(
@@ -1170,7 +1170,7 @@ impl LawContext<'_> {
                 );
             }
             if let LawModality::Until { predicate: stop } = &law.modality {
-                check.pred(stop.as_str(), "/payload/modality/predicate", out);
+                check.until_program(stop, subject.name.as_str(), STOP_POINTER, out);
             }
             self.check_response(law, subject, &check, out);
             link_reads(
@@ -1414,6 +1414,11 @@ fn link_reads(
     } else {
         None
     };
+    let stop = if let LawModality::Until { predicate } = &law.modality {
+        Some((Cow::Borrowed(STOP_POINTER), predicate))
+    } else {
+        None
+    };
     let programs = law
         .condition
         .iter()
@@ -1424,7 +1429,8 @@ fn link_reads(
                 &ex.condition,
             )
         }))
-        .chain(response);
+        .chain(response)
+        .chain(stop);
     let mut deadlocks = BTreeSet::new();
     for (pointer, program) in programs {
         let (paths, elements) = crate::law_core::program_self_paths(program);
@@ -1465,32 +1471,9 @@ fn link_reads(
             }
         }
     }
-    if let LawModality::Until { predicate } = &law.modality
-        && let Ok(paths) = norn_expr::expression_read_paths(predicate.as_str(), "self")
-    {
-        for (name, member) in paths
-            .iter()
-            .filter_map(|path| Some((path.first()?, path.get(1)?)))
-        {
-            if linked_lifecycle_moves(record, catalog, name, member)
-                && deadlocks.insert((name.clone(), member.clone()))
-            {
-                let mut warning = finding(
-                    codes::CROSS_ENTITY_DEADLOCK,
-                    artifact,
-                    STOP_POINTER,
-                    format!(
-                        "a law on `{subject}` constrains `self.{name}.{member}`, so it can refuse the linked object's own lifecycle transitions while a `{subject}` references it; guard the actions on `{subject}` with a precondition instead"
-                    ),
-                );
-                warning.severity = DiagnosticSeverity::Warning;
-                out.push(warning);
-            }
-        }
-    }
 }
 
-/// The `until` stop predicate: scanned for cross-entity deadlocks only.
+/// JSON pointer to the `until` stop predicate.
 const STOP_POINTER: &str = "/payload/modality/predicate";
 
 /// Whether `self.{name}.{member}` reads, through a forward to-one link, a

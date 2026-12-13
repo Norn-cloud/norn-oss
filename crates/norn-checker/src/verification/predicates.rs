@@ -1,12 +1,7 @@
 //! Admission for typed invariant rules and law predicates.
 use super::{Diagnostic, PredicateCheck, codes, finding};
-use norn_expr::{Expression, Type, check_expression};
 
 impl PredicateCheck<'_> {
-    pub(super) fn pred(&self, source: &str, pointer: &str, out: &mut Vec<Diagnostic>) {
-        self.guarded(source, None, pointer, out);
-    }
-
     pub(super) fn core(
         &self,
         rule: &norn_ir::v2::core::RulePayloadV3,
@@ -58,39 +53,16 @@ impl PredicateCheck<'_> {
         }
     }
 
-    /// A law's exception conditions and response are evaluated only when its
-    /// condition holds, so they are checked with every read path the condition
-    /// proves non-null as non-null (`when: self.link != null`, then `self.link.amount`).
-    pub(super) fn guarded(
+    pub(super) fn until_program(
         &self,
-        source: &str,
-        condition: Option<&str>,
+        program: &norn_ir::v2::core::CoreProgram,
+        subject_name: &str,
         pointer: &str,
         out: &mut Vec<Diagnostic>,
     ) {
-        let guard = condition.and_then(|cond| Expression::compile(cond).ok());
-        let result = Expression::compile(source)
-            .map_err(|e| e.to_string())
-            .and_then(|expr| {
-                match (self.inherited, guard.as_ref()) {
-                    (true, Some(cond)) => norn_expr::check_inherited_expression_under(
-                        &expr,
-                        cond,
-                        self.env,
-                        &Type::Bool,
-                    ),
-                    (true, None) => {
-                        norn_expr::check_inherited_expression(&expr, self.env, &Type::Bool)
-                    }
-                    (false, Some(cond)) => {
-                        norn_expr::check_expression_under(&expr, cond, self.env, &Type::Bool)
-                    }
-                    (false, None) => check_expression(&expr, self.env, &Type::Bool),
-                }
-                .map(|_| ())
-                .map_err(|e| format!("{e:?}"))
-            });
-        if let Err(error) = result {
+        if let Err(error) =
+            crate::law_core::admit_until_program(program, self.env, subject_name, self.inherited)
+        {
             out.push(finding(
                 codes::PREDICATE_TYPE,
                 self.artifact,

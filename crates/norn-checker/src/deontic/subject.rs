@@ -238,8 +238,7 @@ pub(super) fn separate_laws(
             | LawRoot::Cell(id)
             | LawRoot::Entity(id) => id,
         };
-        let (core_reads, until_reads, owner) =
-            law_reads(&law, &objects, &interfaces).ok_or_else(mixed)?;
+        let (core_reads, owner) = law_reads(&law, &objects, &interfaces).ok_or_else(mixed)?;
         if [&law.subject, root]
             .into_iter()
             .chain(&law.scope.object_types)
@@ -250,9 +249,6 @@ pub(super) fn separate_laws(
             || core_reads
                 .into_iter()
                 .any(|(start, program)| core_reaches(&env, start, program, &related))
-            || until_reads
-                .into_iter()
-                .any(|(start, source)| reaches(&env, start, source, &related))
         {
             return Err(mixed());
         }
@@ -262,7 +258,6 @@ pub(super) fn separate_laws(
 
 type LawReads<'l> = (
     Vec<(&'l str, &'l norn_ir::v2::core::CoreProgram)>,
-    Vec<(&'l str, &'l str)>,
     Option<&'l String>,
 );
 
@@ -277,14 +272,9 @@ fn law_reads<'l>(
         .chain(law.exceptions.iter().map(|e| &e.condition))
         .map(|p| (law.subject.as_str(), p))
         .collect();
-    let until_reads: Vec<(&str, &str)> = match &law.modality {
-        norn_ir::LawModality::Until { predicate } => {
-            vec![(law.subject.as_str(), predicate.0.as_str())]
-        }
-        norn_ir::LawModality::Always {}
-        | norn_ir::LawModality::Never {}
-        | norn_ir::LawModality::Eventually {} => Vec::new(),
-    };
+    if let norn_ir::LawModality::Until { predicate } = &law.modality {
+        core_reads.push((law.subject.as_str(), predicate));
+    }
     let owner = match &law.response {
         LawResponse::Predicate { expression } => {
             core_reads.push((law.subject.as_str(), expression));
@@ -312,7 +302,7 @@ fn law_reads<'l>(
         | LawResponse::Transition { .. }
         | LawResponse::TranslationPreserves { .. } => return None,
     };
-    Some((core_reads, until_reads, owner))
+    Some((core_reads, owner))
 }
 
 fn core_reaches(
@@ -359,34 +349,6 @@ fn path_reaches(
         current = next;
     }
     false
-}
-
-fn reaches(
-    env: &norn_expr::ZenTypeEnv,
-    start: &str,
-    source: &str,
-    related: &std::collections::BTreeSet<String>,
-) -> bool {
-    use norn_expr::SELF_VARIABLE;
-    let (Ok(paths), Ok(elements)) = (
-        norn_expr::expression_read_paths_with_closures(source, SELF_VARIABLE),
-        norn_expr::expression_element_paths(source, SELF_VARIABLE),
-    ) else {
-        return true;
-    };
-    let element_walks = elements.into_iter().flat_map(|(collection, reads)| {
-        reads.into_iter().map(move |read| {
-            if read.is_empty() {
-                Vec::new()
-            } else {
-                collection.iter().chain(&read).cloned().collect()
-            }
-        })
-    });
-    paths
-        .into_iter()
-        .chain(element_walks)
-        .any(|path| path_reaches(env, start, &path, related))
 }
 
 pub(super) fn admission_subject(

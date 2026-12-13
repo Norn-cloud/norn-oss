@@ -153,10 +153,10 @@ impl SnapshotInvariant {
 }
 
 impl PredicateLaw {
-    fn admit_slot(
-        slot: &std::cell::OnceCell<Option<Box<norn_core::AdmittedCore>>>,
+    fn admit_slot<'slot>(
+        slot: &'slot std::cell::OnceCell<Option<Box<norn_core::AdmittedCore>>>,
         program: &norn_ir::v2::core::CoreProgram,
-    ) -> Result<&norn_core::AdmittedCore, EvalStop> {
+    ) -> Result<&'slot norn_core::AdmittedCore, EvalStop> {
         slot.get_or_init(|| {
             let env = norn_core::CoreEnv {
                 aliases: [("self".to_owned(), norn_ir::v2::core::ReadSource::Snapshot)].into(),

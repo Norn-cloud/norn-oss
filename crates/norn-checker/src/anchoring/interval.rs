@@ -133,9 +133,9 @@ pub(super) fn check_law_artifact(
     else {
         return;
     };
-    let until_uses_interval = match &law.modality {
-        LawModality::Until { predicate } => uses_allen_interval_builtin(predicate.as_str()),
-        LawModality::Always {} | LawModality::Never {} | LawModality::Eventually {} => false,
+    let until_program = match &law.modality {
+        LawModality::Until { predicate } => Some(predicate),
+        LawModality::Always {} | LawModality::Never {} | LawModality::Eventually {} => None,
     };
     let response_program = match &law.response {
         LawResponse::Predicate { expression } => Some(expression),
@@ -147,12 +147,11 @@ pub(super) fn check_law_artifact(
     let core_uses_interval = law
         .condition
         .iter()
+        .chain(until_program)
         .chain(response_program)
         .chain(law.exceptions.iter().map(|e| &e.condition))
         .any(program_uses_interval_capability);
-    if (until_uses_interval || core_uses_interval)
-        && !index.object_satisfies_any(&law.subject, TIME_INTERVAL_ANCESTORS)
-    {
+    if core_uses_interval && !index.object_satisfies_any(&law.subject, TIME_INTERVAL_ANCESTORS) {
         push_interval(
             out,
             &artifact.artifact_id,

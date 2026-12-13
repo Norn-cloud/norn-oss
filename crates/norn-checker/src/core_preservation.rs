@@ -28,7 +28,6 @@ use profile::Protection;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_expr::{Expression, Type};
 use norn_ir::deontic::{DeonticModality, DeonticRule};
 use norn_ir::{
     ActionRoot, ArtifactEnvelope, ArtifactPayload, EntityRoot, InterfaceDef, InterfaceName,
@@ -893,18 +892,52 @@ fn check_core_law_enrollment(
     }
 }
 
-fn law_core_slots(law: &LawIR) -> Vec<(&'static str, &norn_ir::v2::core::CoreProgram)> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LawCoreSlotKind {
+    Standard,
+    Until,
+}
+
+fn law_core_slots(
+    law: &LawIR,
+) -> Vec<(
+    &'static str,
+    LawCoreSlotKind,
+    &norn_ir::v2::core::CoreProgram,
+)> {
     let mut programs = Vec::new();
     if let Some(cond) = &law.condition {
-        programs.push(("condition", cond));
+        programs.push(("condition", LawCoreSlotKind::Standard, cond));
     }
     for exception in &law.exceptions {
-        programs.push(("exception", &exception.condition));
+        programs.push(("exception", LawCoreSlotKind::Standard, &exception.condition));
     }
     if let LawResponse::Predicate { expression } = &law.response {
-        programs.push(("response", expression));
+        programs.push(("response", LawCoreSlotKind::Standard, expression));
+    }
+    if let LawModality::Until { predicate } = &law.modality {
+        programs.push(("until", LawCoreSlotKind::Until, predicate));
     }
     programs
+}
+
+fn admit_core_law_slot(
+    kind: LawCoreSlotKind,
+    program: &norn_ir::v2::core::CoreProgram,
+    env: &norn_expr::ZenTypeEnv,
+    subject_name: &str,
+    settings: &[norn_ir::LawSettingBinding],
+    inherited: bool,
+) -> Result<(), String> {
+    match kind {
+        LawCoreSlotKind::Standard => {
+            crate::law_core::admit_law_program(program, env, subject_name, settings, inherited)
+                .map(|_| ())
+        }
+        LawCoreSlotKind::Until => {
+            crate::law_core::admit_until_program(program, env, subject_name, inherited).map(|_| ())
+        }
+    }
 }
 
 fn interface_law_strictly_valid(
@@ -912,18 +945,8 @@ fn interface_law_strictly_valid(
     interface_name: &str,
     env: &norn_expr::ZenTypeEnv,
 ) -> bool {
-    for (_, program) in law_core_slots(law) {
-        if crate::law_core::admit_law_program(program, env, interface_name, &law.settings, false)
-            .is_err()
-        {
-            return false;
-        }
-    }
-    if let LawModality::Until { predicate } = &law.modality {
-        let Ok(compiled) = Expression::compile(predicate.as_str()) else {
-            return false;
-        };
-        if norn_expr::check_expression(&compiled, env, &Type::Bool).is_err() {
+    for (_, kind, program) in law_core_slots(law) {
+        if admit_core_law_slot(kind, program, env, interface_name, &law.settings, false).is_err() {
             return false;
         }
     }
@@ -938,9 +961,9 @@ fn check_law_binding_on_subtype(
     relaxed: bool,
     findings: &mut Vec<Diagnostic>,
 ) {
-    for (slot, program) in law_core_slots(law) {
+    for (slot, kind, program) in law_core_slots(law) {
         if let Err(detail) =
-            crate::law_core::admit_law_program(program, env, type_name, &law.settings, relaxed)
+            admit_core_law_slot(kind, program, env, type_name, &law.settings, relaxed)
         {
             let reason = format!(
                 "inherited core law {:?} ({slot}) fails to bind on specializing concept {type_name:?}: {detail}",
@@ -959,37 +982,6 @@ fn check_law_binding_on_subtype(
                 )),
             ));
             return;
-        }
-    }
-    if let LawModality::Until { predicate } = &law.modality
-        && let Ok(compiled) = Expression::compile(predicate.as_str())
-    {
-        let checked = if relaxed {
-            norn_expr::check_inherited_expression(&compiled, env, &Type::Bool)
-        } else {
-            norn_expr::check_expression(&compiled, env, &Type::Bool)
-        };
-        if let Err(errors) = checked {
-            let detail = errors.first().map_or_else(
-                || "type error binding core law on subtype".to_owned(),
-                |err| err.message.clone(),
-            );
-            let reason = format!(
-                "inherited core law {:?} (until) fails to bind on specializing concept {type_name:?}: {detail}",
-                law.id
-            );
-            findings.push(finding(
-                codes::ENROLLMENT_GAP,
-                artifact,
-                "/payload/objectType/implements",
-                reason.clone(),
-                Some(DiagnosticWitness::core_law_weakening(
-                    artifact.artifact_id.as_str(),
-                    type_name,
-                    law.id.as_str(),
-                    reason,
-                )),
-            ));
         }
     }
 }

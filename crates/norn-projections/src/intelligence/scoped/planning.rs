@@ -84,7 +84,10 @@ impl Projection<'_> {
             let LawResponse::Predicate { expression } = &law.response else {
                 return Err(refuse());
             };
-            let predicate_expr = serde_json::to_string(expression).map_err(|_| refuse())?;
+            let predicate_expr = norn_ir::canonical::canonical_json_of(expression)
+                .ok()
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+                .ok_or_else(refuse)?;
             let (metric, lower_bound, upper_bound) =
                 crate::optimization::json::parse_predicate_bounds(&predicate_expr);
             let field = metric
