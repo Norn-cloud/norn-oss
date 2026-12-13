@@ -38,10 +38,10 @@ export function deontic(definition: DeonticIR): DeonticIR {
   return definition
 }
 
-/** A controlled sentence retaining exact ontology identities and ZEN predicates.
+/** A controlled sentence retaining exact ontology identities and typed CoreProgram predicates.
  * JSON quoting prevents conditions/identities from masquerading as prose slots. */
 export function renderDeontic(rule: DeonticRule): string {
-  const quote = JSON.stringify
+  const quote = (value: unknown) => JSON.stringify(toJson(value))
   const grade = { obligation: "must", permission: "may", prohibition: "must not" }[rule.modality]
   const when = rule.law.condition === undefined ? "" : ` WHEN ${quote(rule.law.condition)}`
   const timing = rule.law.timing === undefined ? "" : ` WITH TIMING ${quote(rule.law.timing)}`

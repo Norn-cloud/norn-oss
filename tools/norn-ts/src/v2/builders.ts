@@ -122,6 +122,9 @@ export const E = {
   if: <V>(cond: Operand<boolean>, then: Operand<V>, otherwise: Operand<V>): Expr<V> => expr("if", cond, then, otherwise),
   dateAddMonths: (date: Operand<CalendarDate>, months: Operand<number>, mode: "clamp" | "reject"): Expr<CalendarDate> =>
     expr("dateAddMonths", date, months, mode),
+  /** Half-open `[aStart, aEnd)` and `[bStart, bEnd)` overlap over four `T.instant()` operands (`Op::IntervalsOverlap`). */
+  intervalsOverlap: (aStart: Operand<string>, aEnd: Operand<string>, bStart: Operand<string>, bEnd: Operand<string>): Expr<boolean> =>
+    expr("intervalsOverlap", aStart, aEnd, bStart, bEnd),
   /** Folds a bounded list (`Op::Fold`): `step` is a pure `(acc, elem) => expression`; record elements read as `elem.member`. */
   fold: <A, El>(list: Expr<ReadonlyArray<El>>, init: Operand<A>, step: (acc: Native<A>, elem: Native<El>) => Operand<A>): Expr<A> =>
     expr("fold", list, init, step),

@@ -30,6 +30,7 @@ const MAX_MANTISSA = "79228162514264337593543950335"
 const DEFAULT_NUMBER_SCALE = 6
 const DAYS_BETWEEN_MIN = -3_652_058
 const DAYS_BETWEEN_MAX = 3_652_058
+const SECONDS_BETWEEN_SCALE = 9
 
 const utf8Bytes = (s: string): number => new TextEncoder().encode(s).length
 
@@ -180,12 +181,8 @@ class CoreLowerer {
   }
 
   private constBoolBlock(value: boolean): CoreWireBlock {
-    const outer = this.lets
-    this.lets = []
-    const [result] = this.bind({ kind: "bool" }, { kind: "const", value: { kind: "bool", value } })
-    const inner = this.lets
-    this.lets = outer
-    return { lets: inner, result }
+    const result = this.fresh()
+    return { lets: [{ id: result, ty: { kind: "bool" }, op: { kind: "const", value: { kind: "bool", value } } }], result }
   }
 
   lower(expr: Expr, scope: Scope, depth = 0): Lowered {
@@ -451,13 +448,24 @@ class CoreLowerer {
         const [to] = this.lower(args[1]!, scope, depth)
         return this.bind({ kind: "int", lo: DAYS_BETWEEN_MIN, hi: DAYS_BETWEEN_MAX }, { kind: "days-between", from, to })
       }
+      case "seconds_between": {
+        const [from, fromTy] = this.lower(args[0]!, scope, depth)
+        const [to, toTy] = this.lower(args[1]!, scope, depth)
+        if (fromTy.kind !== "instant" || toTy.kind !== "instant") {
+          throw new ExprError("NORN-FLOW-TYPE", `seconds_between requires two instant operands, not ${fromTy.kind} and ${toTy.kind}`)
+        }
+        return this.bind({ kind: "decimal", ...widestDecimal(SECONDS_BETWEEN_SCALE) }, { kind: "seconds-between", from, to })
+      }
       case "add_days": {
         const [date] = this.lower(args[0]!, scope, depth)
         const [days] = this.lower(args[1]!, scope, depth)
         return this.bind({ kind: "date" }, { kind: "add-days", date, days })
       }
       case "add_seconds": {
-        const [instant] = this.lower(args[0]!, scope, depth)
+        const [instant, instantTy] = this.lower(args[0]!, scope, depth)
+        if (instantTy.kind !== "instant") {
+          throw new ExprError("NORN-FLOW-TYPE", `add_seconds requires an instant operand, not ${instantTy.kind}`)
+        }
         const [seconds] = this.lower(args[1]!, scope, depth)
         return this.bind({ kind: "instant" }, { kind: "add-seconds", instant, seconds })
       }

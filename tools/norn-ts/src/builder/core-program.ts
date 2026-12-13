@@ -5,27 +5,18 @@
  * Mirrors `crates/norn-ir/src/v2/core.rs` and `crates/norn-ir/src/v2/ty.rs`
  * (including the seven text/temporal operations and `intervals-overlap`).
  */
-import type { CoreRounding, CoreType } from "../v2/core-wire.ts"
+import type { CoreBinOp, CoreOp, CoreRounding, CoreScaledOp, CoreType, CoreUnOp } from "../v2/core-wire.ts"
 
-export type CoreWireUnOp = "not" | "neg" | "abs" | "is-some" | "len" | "trim"
-
-export type CoreWireBinOp =
-  | "add" | "sub" | "mul" | "min" | "max"
-  | "eq" | "ne" | "lt" | "le" | "gt" | "ge"
-  | "and" | "or"
-
-export type CoreWireScaledOp = "add" | "subtract" | "multiply" | "divide"
+export type CoreWireUnOp = CoreUnOp
+export type CoreWireBinOp = CoreBinOp
+export type CoreWireScaledOp = CoreScaledOp
 
 export interface CoreWireScaledProfile {
   readonly scale: number
   readonly rounding: CoreRounding
 }
 
-export type CoreWireLiteral =
-  | { readonly kind: "bool"; readonly value: boolean }
-  | { readonly kind: "int"; readonly value: number | `${bigint}` }
-  | { readonly kind: "decimal" | "text" | "enum" | "date"; readonly value: string }
-  | { readonly kind: "none"; readonly value?: never }
+export type CoreWireLiteral = Extract<CoreOp, { readonly kind: "const" }>["value"]
 
 export interface CoreWireReadPath {
   readonly alias: string
@@ -38,34 +29,18 @@ export interface CoreWireParam {
   readonly ty: CoreType
 }
 
+type CoreWireSharedOp = Exclude<CoreOp, { readonly kind: "read" | "exists" | "if" | "fold" }>
+
 export type CoreWireOp =
-  | { readonly kind: "const"; readonly value: CoreWireLiteral }
+  | CoreWireSharedOp
   | { readonly kind: "param"; readonly param: number }
   | { readonly kind: "read"; readonly path: CoreWireReadPath }
   | { readonly kind: "exists"; readonly path: CoreWireReadPath }
-  | { readonly kind: "un"; readonly fun: CoreWireUnOp; readonly arg: number }
-  | { readonly kind: "bin"; readonly fun: CoreWireBinOp; readonly lhs: number; readonly rhs: number }
-  | { readonly kind: "div"; readonly num: number; readonly den: number; readonly rounding: CoreRounding; readonly scale: number }
-  | { readonly kind: "date-add-months"; readonly date: number; readonly months: number; readonly mode: "clamp" | "reject" }
-  | { readonly kind: "intervals-overlap"; readonly aStart: number; readonly aEnd: number; readonly bStart: number; readonly bEnd: number }
-  | { readonly kind: "starts-with"; readonly text: number; readonly prefix: number }
-  | { readonly kind: "take"; readonly text: number; readonly count: number }
-  | { readonly kind: "days-between"; readonly from: number; readonly to: number }
-  | { readonly kind: "add-days"; readonly date: number; readonly days: number }
-  | { readonly kind: "add-seconds"; readonly instant: number; readonly seconds: number }
-  | { readonly kind: "resolve-local-timestamp"; readonly local: number; readonly zone: number; readonly policy: number }
-  | { readonly kind: "list-concat"; readonly lhs: number; readonly rhs: number }
-  | { readonly kind: "scaled-binary"; readonly fun: CoreWireScaledOp; readonly lhs: number; readonly rhs: number; readonly scale: number; readonly rounding: CoreRounding }
   | { readonly kind: "if"; readonly cond: number; readonly then: CoreWireBlock; readonly otherwise: CoreWireBlock }
   | { readonly kind: "match"; readonly table: number; readonly scrutinees: ReadonlyArray<number> }
   | { readonly kind: "fold"; readonly list: number; readonly init: number; readonly acc: number; readonly elem: number; readonly step: CoreWireBlock }
-  | { readonly kind: "unwrap"; readonly value: number }
-  | { readonly kind: "record"; readonly fields: Readonly<Record<string, number>> }
-  | { readonly kind: "list"; readonly items: ReadonlyArray<number> }
-  | { readonly kind: "field"; readonly record: number; readonly field: string }
   | { readonly kind: "declassify"; readonly value: number; readonly rule: string }
   | { readonly kind: "endorse"; readonly value: number; readonly rule: string }
-  | { readonly kind: "read-setting"; readonly key: string; readonly asOf?: number }
 
 export interface CoreWireLet {
   readonly id: number
@@ -91,60 +66,32 @@ export const I64_MAX_TEXT = "9223372036854775807" as const
 
 const utf8ByteLength = (text: string): number => new TextEncoder().encode(text).length
 
+const singleLet = (ty: CoreType, op: CoreWireOp): CoreWireProgram => ({ params: [], body: { lets: [{ id: 0, ty, op }], result: 0 } })
+
 /** Parameter-free boolean constant CoreProgram. */
 export function coreConstBool(value: boolean): CoreWireProgram {
-  return {
-    params: [],
-    body: {
-      lets: [{ id: 0, ty: { kind: "bool" }, op: { kind: "const", value: { kind: "bool", value } } }],
-      result: 0,
-    },
-  }
+  return singleLet({ kind: "bool" }, { kind: "const", value: { kind: "bool", value } })
 }
 
 /** Parameter-free text constant CoreProgram. */
 export function coreConstText(value: string): CoreWireProgram {
-  return {
-    params: [],
-    body: {
-      lets: [{ id: 0, ty: { kind: "text", maxBytes: utf8ByteLength(value) }, op: { kind: "const", value: { kind: "text", value } } }],
-      result: 0,
-    },
-  }
+  return singleLet({ kind: "text", maxBytes: utf8ByteLength(value) }, { kind: "const", value: { kind: "text", value } })
 }
 
 /** Parameter-free integer constant CoreProgram. */
 export function coreConstInt(value: number): CoreWireProgram {
-  return {
-    params: [],
-    body: {
-      lets: [{ id: 0, ty: { kind: "int", lo: value, hi: value }, op: { kind: "const", value: { kind: "int", value } } }],
-      result: 0,
-    },
-  }
+  return singleLet({ kind: "int", lo: value, hi: value }, { kind: "const", value: { kind: "int", value } })
 }
 
 /** Parameter-free enum constant CoreProgram. */
 export function coreConstEnum(value: string, values: ReadonlyArray<string> = [value]): CoreWireProgram {
-  return {
-    params: [],
-    body: {
-      lets: [{ id: 0, ty: { kind: "enum", values }, op: { kind: "const", value: { kind: "enum", value } } }],
-      result: 0,
-    },
-  }
+  return singleLet({ kind: "enum", values }, { kind: "const", value: { kind: "enum", value } })
 }
 
 /** Parameter-free typed property read CoreProgram. */
 export function coreRead(alias: string, property: string, ty: CoreType, hops?: ReadonlyArray<string>): CoreWireProgram {
   const path: CoreWireReadPath = hops && hops.length > 0 ? { alias, hops, property } : { alias, property }
-  return {
-    params: [],
-    body: {
-      lets: [{ id: 0, ty, op: { kind: "read", path } }],
-      result: 0,
-    },
-  }
+  return singleLet(ty, { kind: "read", path })
 }
 
 /**
@@ -192,13 +139,7 @@ export function coreActionStamp(
 
 /** Parameter-free empty list CoreProgram with element type `elem`. */
 export function coreEmptyList(elem: CoreType): CoreWireProgram {
-  return {
-    params: [],
-    body: {
-      lets: [{ id: 0, ty: { kind: "list", elem, maxLen: 0 }, op: { kind: "list", items: [] } }],
-      result: 0,
-    },
-  }
+  return singleLet({ kind: "list", elem, maxLen: 0 }, { kind: "list", items: [] })
 }
 
 /** Structural runtime check for a typed `CoreProgram` wire object. */
