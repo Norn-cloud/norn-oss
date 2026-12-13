@@ -75,6 +75,13 @@ pub(crate) fn json_of(response: &Response) -> Value {
 }
 
 #[track_caller]
+pub(crate) fn field<'a>(doc: &'a Value, path: &str) -> &'a Value {
+    let value = doc.pointer(path);
+    assert!(value.is_some(), "missing {path} in {doc}");
+    value.unwrap_or(&Value::Null)
+}
+
+#[track_caller]
 pub(crate) fn expect_document(response: &Response, status: u16) -> Value {
     assert_eq!(response.status, status, "{}", response.body);
     json_of(response)

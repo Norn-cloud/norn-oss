@@ -4,6 +4,7 @@
     clippy::arithmetic_side_effects,
     reason = "token correspondence"
 )]
+use crate::hosted::field;
 use crate::hosted::request as http_request;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signer, SigningKey};
@@ -146,17 +147,17 @@ fn signed_session_authority_matches_the_scope_and_credential_model() {
     for mask in 1..16 {
         let mut c = claims("user", "org_demo", "admin", "password");
         if mask & 1 != 0 {
-            c["iat"] = json!(NOW - 900);
-            c["exp"] = json!(NOW - 600);
+            *c.pointer_mut("/iat").unwrap() = json!(NOW - 900);
+            *c.pointer_mut("/exp").unwrap() = json!(NOW - 600);
         }
         if mask & 2 != 0 {
-            c["exp"] = json!(NOW + 3600);
+            *c.pointer_mut("/exp").unwrap() = json!(NOW + 3600);
         }
         if mask & 4 != 0 {
-            c["iss"] = json!("https://attacker.example");
+            *c.pointer_mut("/iss").unwrap() = json!("https://attacker.example");
         }
         if mask & 8 != 0 {
-            c["aud"] = json!("someone-else");
+            *c.pointer_mut("/aud").unwrap() = json!("someone-else");
         }
         check(&sign(1, "k1", &c), false);
     }
@@ -205,9 +206,9 @@ fn access_documents_agree_with_declared_grants() {
     let response = access(&demo, &query, Some(&member));
     assert_eq!(response.status, 200);
     let page: Value = serde_json::from_str(&response.body).unwrap();
-    assert_eq!(page["objectType"], json!(object_type));
-    assert_eq!(page["roles"].as_array().unwrap().len(), 4);
-    assert_eq!(page["roles"][0]["actions"], json!([]));
+    assert_eq!(*field(&page, "/objectType"), json!(object_type));
+    assert_eq!(field(&page, "/roles").as_array().unwrap().len(), 4);
+    assert_eq!(*field(&page, "/roles/0/actions"), json!([]));
     use norn_api::authz::ReadCapability::{Population, Sources, Values};
     for (rank, &(role, grants)) in DEMO_GRANTS.entries.iter().enumerate() {
         let token = sign(1, "k1", &claims("user", "org_demo", role, "password"));
@@ -215,12 +216,13 @@ fn access_documents_agree_with_declared_grants() {
         assert_eq!(response.status, 200);
         let doc: Value = serde_json::from_str(&response.body).unwrap();
         assert_eq!(
-            doc["principal"],
+            *field(&doc, "/principal"),
             json!({"subjectId":"user:u1","actorKind":"user","roles":[role],"roleTable":"studio-roles/1"})
         );
-        assert_eq!(doc["policy"], "demo.host.read");
-        assert_eq!(doc["grantTable"], "norn-cell-do-grants/3");
-        assert_eq!(page["roles"][rank]["role"], role);
+        assert_eq!(*field(&doc, "/policy"), "demo.host.read");
+        assert_eq!(*field(&doc, "/grantTable"), "norn-cell-do-grants/3");
+        let row = field(&page, "/roles").get(rank).unwrap();
+        assert_eq!(*field(row, "/role"), role);
         for (name, capability) in [
             ("population", Population),
             ("values", Values),
@@ -229,9 +231,9 @@ fn access_documents_agree_with_declared_grants() {
             let permit = grants.contains(&capability);
             let decision = if permit { "permit" } else { "deny" };
             let rule = permit.then(|| format!("norn-cell-do-grants/3:{role}"));
-            assert_eq!(page["roles"][rank]["read"][name]["decision"], decision);
+            assert_eq!(*field(row, &format!("/read/{name}/decision")), decision);
             assert_eq!(
-                doc["capabilities"][name],
+                *field(&doc, "/capabilities").get(name).unwrap(),
                 json!({"decision":decision,"rule":rule})
             );
         }
@@ -391,11 +393,11 @@ fn provisioning_a_served_cell_tells_only_its_owner_that_it_exists() {
         let response = call("POST", Some(&owner), body);
         let refusal: Value = serde_json::from_str(&response.body).unwrap();
         assert_eq!(
-            (response.status, refusal["code"].as_str()),
+            (response.status, field(&refusal, "/code").as_str()),
             (409, Some(norn_api::provision::codes::PROVISION_CONFLICT)),
             "{body:?}"
         );
-        assert_eq!(refusal["message"], "the cell already exists");
+        assert_eq!(*field(&refusal, "/message"), "the cell already exists");
     }
     let denied = call("POST", None, "");
     assert_eq!(denied.status, 403);

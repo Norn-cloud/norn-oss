@@ -858,9 +858,13 @@ fn assert_poll_history(count: u64) {
     };
     let orig = ("2026-11-12 12:00:00", "SO-1");
     for (reb, seeded) in [(false, true), (true, false), (true, true)] {
-        let lo = 1 + u64::from(reb);
+        let lo = 1_u64.checked_add(u64::from(reb)).unwrap();
         let advanced = reb && seeded;
-        let hi = count + u64::from(reb) + u64::from(advanced);
+        let hi = count
+            .checked_add(u64::from(reb))
+            .unwrap()
+            .checked_add(u64::from(advanced))
+            .unwrap();
         let cur = if advanced {
             ("2026-11-12 13:00:00", "SO-2")
         } else {
@@ -884,7 +888,11 @@ fn assert_poll_history(count: u64) {
         }
         let e = Env::from(s, sc);
         let q = e.oq();
-        let now = if reb { T0 + count + 2 } else { 0 };
+        let now = if reb {
+            T0.checked_add(count).unwrap().checked_add(2).unwrap()
+        } else {
+            0
+        };
         if at.is_some() {
             let ans = e.eval(ADMIN, 0, &q);
             assert_eq!(ans["freshness"], "exact");

@@ -3,6 +3,7 @@
     clippy::expect_used,
     reason = "route correspondence"
 )]
+use crate::hosted::field;
 use crate::hosted::request as http_request;
 use norn_api::host::DevHost;
 use norn_cell::engine::NativeEngine;
@@ -123,7 +124,7 @@ fn an_outsiders_question_is_answered_as_a_scope_with_no_cell_on_the_hosted_tenan
     let request = http_request("POST", "/v1/questions:evaluate", SCOPE, VIEWER, 0, &body);
     let member = seeded.handle(&seeded_principals, &request);
     assert_eq!(member.status, 200, "{}", member.body);
-    assert_eq!(json(&member)["result"]["knownAsOf"], head.commits);
+    assert_eq!(*field(&json(&member), "/result/knownAsOf"), head.commits);
     for path in [
         answer_path(),
         format!("/v1/questions/{QUESTION}/trace"),
@@ -137,7 +138,7 @@ fn an_outsiders_question_is_answered_as_a_scope_with_no_cell_on_the_hosted_tenan
             let at_seeded = ask(&mut seeded, &seeded_principals, &path, auth);
             let at_vacant = ask(&mut vacant, &vacant_principals, &path, auth);
             assert_eq!(
-                (at_seeded.status, &json(&at_seeded)["code"]),
+                (at_seeded.status, field(&json(&at_seeded), "/code")),
                 (404, &serde_json::json!("question.not_found")),
                 "{path} as {auth:?}: {}",
                 at_seeded.body
@@ -301,5 +302,5 @@ fn an_analytics_cell_without_definitions_upgrades_in_place_once() {
     );
     let catalog: Value =
         serde_json::from_str(&get(&served, "/v1/definitions", SCOPE, VIEWER).body).unwrap();
-    assert_eq!(catalog["version"], 1, "{catalog}");
+    assert_eq!(*field(&catalog, "/version"), 1, "{catalog}");
 }

@@ -962,33 +962,38 @@ pub(super) fn sql_get_ms(row: &[SqlValue], index: usize) -> Option<u64> {
     sql_get_int(row, index).and_then(|value| u64::try_from(value).ok())
 }
 
-#[cfg(test)]
-mod tests {
-    /// VAULT-KEK-LOAD-1: only the vault module names the KEK variables.
-    #[test]
-    fn only_the_vault_reads_the_kek() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut stack = vec![root];
-        let mut offenders = Vec::new();
-        while let Some(dir) = stack.pop() {
-            for entry in std::fs::read_dir(&dir).expect("src") {
-                let path = entry.expect("entry").path();
-                if path.is_dir() {
-                    stack.push(path);
-                } else if path.extension().is_some_and(|ext| ext == "rs")
-                    && !path.ends_with("connections/vault.rs")
-                {
-                    let text = std::fs::read_to_string(&path).expect("source");
-                    if text.contains(concat!("NORN_", "VAULT_KEK")) {
-                        offenders.push(path.display().to_string());
-                    }
+#[test]
+fn only_the_vault_reads_the_kek() -> std::io::Result<()> {
+    use std::collections::BTreeSet;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut stack = vec![root.clone()];
+    let mut names = BTreeSet::new();
+    let mut readers = BTreeSet::new();
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                let text = std::fs::read_to_string(&path)?;
+                for (offset, _) in text.match_indices(concat!("NORN_", "VAULT_KEK")) {
+                    readers.insert(path.clone());
+                    let name = text
+                        .get(offset..)
+                        .unwrap_or_default()
+                        .chars()
+                        .take_while(|c| c.is_ascii_uppercase() || *c == '_')
+                        .collect::<String>();
+                    names.insert(name);
                 }
             }
         }
-        assert_eq!(
-            offenders.len(),
-            0,
-            "the KEK is named outside the vault: {offenders:?}"
-        );
     }
+    let assert_oracle = |declared: &[&str]| {
+        assert_eq!(readers, BTreeSet::from([root.join("connections/vault.rs")]));
+        assert_eq!(names, declared.iter().copied().map(String::from).collect());
+        assert!(names.iter().all(|name| secret_var(name)));
+    };
+    assert_oracle(&[vault::KEK_VAR, vault::KEK_ID_VAR, vault::KEKS_PREVIOUS_VAR]);
+    Ok(())
 }

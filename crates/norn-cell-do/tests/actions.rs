@@ -10,17 +10,13 @@ use std::sync::Arc;
 
 use norn_api::authz::{AccessRequest, Authorizer, DenyAll, Operation};
 use norn_api::host::DevHost;
-use norn_api::question_routes::{AdHocQuestions, QuestionRuntime, QuestionSnapshot};
 use norn_api::refusal::Refusal;
 use norn_api::scope::CellScope;
+use norn_cell::HostStore;
 use norn_cell::engine::NativeEngine;
-use norn_cell::{HostStore, ObjectRecord};
 use norn_cell_do::policy::CallerSlot;
 use norn_cell_do::principal::FixturePrincipals;
 use norn_cell_do::server::{self, Response};
-use norn_checker::EffectiveCatalog;
-use norn_checker::metric::compute::QuestionPlan;
-use norn_ir::MetricDefinition;
 use norn_kernel::authz::{self, ActorKind, Pdp, PdpActionAuthorizer, PdpDecision, ResourceInput};
 use norn_kernel::{
     ActionAuthorizer, ActionAuthzRequest, ActionDenial, ActionReadAuthzRequest,
@@ -29,7 +25,7 @@ use norn_kernel::{
 use serde_json::{Value, json};
 
 use super::action_cell::{DERIVES_LOSS, MELT, MELT_ACTION, OMITS_LOSS, melt_body, melt_store};
-use super::step_cell::{key, melt_pdp};
+use super::step_cell::{Handles, key, melt_pdp};
 
 const OPERATOR: &str = "Bearer fixture:operator@demo";
 const VIEWER: &str = "Bearer fixture:viewer@demo";
@@ -177,65 +173,6 @@ impl Authorizer for CellPolicy {
     }
 }
 
-/// The cell's disclosure runtime: its handle key, and no collection grant,
-/// so every reader sees keyed receipt handles.
-struct Handles(EffectiveCatalog);
-
-impl QuestionRuntime<NativeEngine> for Handles {
-    fn plan(&self, _question: &str) -> Result<QuestionPlan, Refusal> {
-        Err(norn_api::authz::read_denied())
-    }
-    fn snapshot(
-        &self,
-        _store: &HostStore<NativeEngine>,
-        _plan: &QuestionPlan,
-        _actor: &str,
-    ) -> Result<QuestionSnapshot, Refusal> {
-        Err(norn_api::authz::read_denied())
-    }
-    fn access(
-        &self,
-        _scope: &CellScope,
-        _actor: &str,
-        _question: &str,
-        _capability: norn_api::authz::ReadCapability,
-        _row: Option<&ObjectRecord>,
-    ) -> Result<authz::AccessRequest, Refusal> {
-        Err(norn_api::authz::read_denied())
-    }
-    fn min_disclosed_bucket(&self) -> usize {
-        3
-    }
-    fn handle_key(&self) -> &[u8] {
-        &[9; 32]
-    }
-}
-
-impl AdHocQuestions<NativeEngine> for Handles {
-    fn definitions(&self) -> &[MetricDefinition] {
-        &[]
-    }
-    fn catalog(&self) -> &EffectiveCatalog {
-        &self.0
-    }
-    fn max_rows(&self) -> u32 {
-        0
-    }
-    fn max_buckets(&self) -> usize {
-        0
-    }
-    fn admit(
-        &self,
-        question: &norn_ir::QuestionIR,
-        max_rows: u32,
-    ) -> Result<norn_checker::metric::compute::QuestionPlan, Vec<norn_checker::Diagnostic>> {
-        norn_api::question_routes::admit_declared::<NativeEngine>(self, question, max_rows)
-    }
-    fn unit_partition(&self, _metric: &str) -> Vec<String> {
-        Vec::new()
-    }
-}
-
 struct Cell {
     host: DevHost<NativeEngine>,
     principals: FixturePrincipals,
@@ -263,7 +200,7 @@ fn cell_with(writer: &str) -> Cell {
     Cell {
         host,
         principals: FixturePrincipals::new(NAMES, Arc::new(CallerSlot::default())),
-        handles: Handles(EffectiveCatalog::default()),
+        handles: Handles::default(),
     }
 }
 
@@ -514,7 +451,7 @@ fn the_catalog_is_the_call_gate_and_never_a_grant() {
             .unwrap()
             .with_authorizer(policy),
         principals: FixturePrincipals::new(NAMES, Arc::new(CallerSlot::default())),
-        handles: Handles(EffectiveCatalog::default()),
+        handles: Handles::default(),
     };
     let (status, viewer) = catalog(&gated, Some(VIEWER), SCOPE);
     assert_eq!(status, 200);

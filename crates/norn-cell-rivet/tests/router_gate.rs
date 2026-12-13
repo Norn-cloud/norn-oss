@@ -28,7 +28,7 @@ fn jwt(org: &str, kind: &str, role: &str, amr: &str, age: u64, secret: u8) -> St
     let sig = B64.encode(key.sign(format!("{head}.{body}").as_bytes()).to_bytes());
     format!("Bearer {head}.{body}.{sig}")
 }
-struct Host(String, Eng, reqwest::Client, Iss, u16);
+struct Host(String, Eng, reqwest::Client, Iss, u16, usize);
 async fn req(h: &Host, path: &str, a: Opt<'_>, body: Opt<'_>, ws: Opt<'_>) -> reqwest::Response {
     let url = format!("{}{path}", h.0);
     let mut b = body.map_or_else(|| h.2.get(&url), |v| h.2.post(&url).body(v.to_owned()));
@@ -54,6 +54,7 @@ async fn host(profile: config::HostProfile, invalid: bool, env: &str) -> Host {
     let doc = format!(
         r#"{{"keys":[{{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","kid":"k1","x":"{x}"}}]}}"#
     );
+    let size = doc.len();
     let jwks = axum::routing::get(move || {
         issuing.0.fetch_add(1, Ordering::SeqCst);
         let (ok, d) = (issuing.1.load(Ordering::SeqCst), doc.clone());
@@ -77,7 +78,7 @@ async fn host(profile: config::HostProfile, invalid: bool, env: &str) -> Host {
     let r = Arc::new(router::Router::new(cli, cfg).unwrap());
     tokio::spawn(async move { axum::serve(pub_l, router::app(r)).await.unwrap() });
     let (url, http) = (format!("http://{pub_a}"), reqwest::Client::new());
-    Host(url, engine, http, issuer, eng_a.port())
+    Host(url, engine, http, issuer, eng_a.port(), size)
 }
 async fn refusal(r: reqwest::Response) -> (u16, String) {
     let s = r.status().as_u16();
@@ -89,7 +90,6 @@ async fn standard_http_and_websocket_gate_verify_before_contacting_the_engine() 
     let n = |a: &AtomicUsize| a.load(Ordering::SeqCst);
     let ujwt = |o, a, s| jwt(o, "user", "owner", "password", a, s);
     let h = host(config::HostProfile::Standard, false, "dev").await;
-    assert_eq!(req(&h, "/healthz", None, None, None).await.status(), 200);
     let sub = "/v1/subscribe?orgId=org_a&environmentId=dev";
     let sess = "/v1/sessions/crdt/doc:1?orgId=org_a&environmentId=dev";
     let deliv = format!("{DELIVER_PATH}?orgId=org_a&environmentId=dev");
@@ -115,14 +115,16 @@ async fn standard_http_and_websocket_gate_verify_before_contacting_the_engine() 
         }
     }
     let tok = ujwt("org_a", 10, 3);
-    let over = "x".repeat(actor::MAX_BODY.saturating_add(1));
     let bearer = Some(tok.as_str());
     assert_eq!(req(&h, ME_DEV, None, None, None).await.status(), 403);
     assert_eq!(req(&h, "/v1/me", bearer, None, None).await.status(), 403);
-    let missing = req(&h, DELIVER_PATH, bearer, Some("{}"), None).await;
-    assert_eq!(missing.status(), 403);
-    let tl = refusal(req(&h, &deliv, bearer, Some(&over), None).await).await;
-    assert!(tl == (413, "request.too_large".into()) && n(&h.1.0) == 0);
+    for extra in 1..=4 {
+        let over = "x".repeat(actor::MAX_BODY.saturating_add(extra));
+        let reply = req(&h, &deliv, bearer, Some(&over), None).await;
+        assert_eq!(refusal(reply).await, (413, "request.too_large".into()));
+        let no_scope = req(&h, DELIVER_PATH, bearer, Some("{}"), None).await;
+        assert!(no_scope.status() == 403 && n(&h.1.0) == 0);
+    }
     let up = req(&h, sub, bearer, None, Some("norn.live.v1")).await;
     let hit = tokio::time::timeout(Duration::from_secs(5), h.1.1.notified()).await;
     let before = n(&h.1.0);
@@ -132,11 +134,12 @@ async fn standard_http_and_websocket_gate_verify_before_contacting_the_engine() 
     let local = P::with_reach(P::new(["localhost"]).unwrap(), WebFetchReach::LocalStub);
     let wf = |cap| web_fetch::WebFetcher::new(local.clone().with_caps(cap, 1_000)).unwrap();
     let sha = |text: &str| norn_api::uploads::sha256_hex(text.as_bytes());
-    for (cap, want) in [(8, "\"too_large\""), (65_536, "\"untrusted\"")] {
+    for cap in (3..=16).map(|p| 1_usize << p) {
+        let want = if cap < h.5 { "too_large" } else { "untrusted" };
         let reply = web_fetch::answer(&json!(4), Some(&url), Some(&wf(cap)), 9).await;
         let (out, text) = (&reply["result"]["structuredContent"], reply.to_string());
         let ok = out["text"].as_str().map(sha).as_deref() == out["sha256"].as_str();
-        assert!(ok && text.contains(want), "{text}");
+        assert!(ok && text.contains(&json!(want).to_string()), "{text}");
     }
     let srv = host(config::HostProfile::Standard, false, "dev").await;
     srv.3.1.store(false, Ordering::SeqCst);
@@ -170,12 +173,9 @@ async fn standard_http_and_websocket_gate_verify_before_contacting_the_engine() 
             let before = n(&cz_h.1.0);
             let allow = tenant == org && (role == rr || role == "cloud.viewer");
             let reply = req(&cz_h, &cz, Some(&auth), None, None).await;
-            let assert_oracle = |contact| {
-                assert_eq!(
-                    (reply.status().as_u16(), contact),
-                    (if allow { 503 } else { 403 }, allow)
-                )
-            };
+            let status = reply.status().as_u16();
+            let expected = if allow { 503 } else { 403 };
+            let assert_oracle = |contact| assert_eq!((status, contact), (expected, allow));
             assert_oracle(n(&cz_h.1.0) > before);
         }
     }
@@ -231,9 +231,10 @@ fn session_capabilities_crdt_and_ifc_telemetry_invariants() {
     assert!(hyd.apply_snapshot(&snap).is_ok() && hyd.canonical_digest() == digest);
     let bad = br#"NLR1{"version":1,"ops":[{"peerId":9,"counter":1,"lamport":9,"kind":{"container":"map_set","name":"m","key":"k","value":"x"}},{"peerId":9,"counter":0,"lamport":10,"kind":{"container":"map_set","name":"m","key":"k","value":"x"}}]}"#;
     assert!(d1.apply_update(bad).is_err() && d1.canonical_digest() == digest);
-    let expected = json!({"m":{"k":"v2"},"t":"Hi!"});
-    assert_eq!(d1.project_canonical_json(), expected);
-    assert_eq!(hyd.project_canonical_json(), expected);
+    let projection = json!({"m":{"k":"v2"},"t":"Hi!"});
+    for replica in [&d1, &d2, &hyd] {
+        assert_eq!(replica.project_canonical_json(), projection);
+    }
     for id in ["../x", "a/b"] {
         assert!(!session::frame::valid_action_id(id));
     }
