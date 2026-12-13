@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 use ed25519_dalek::SigningKey;
 use norn_api::scope::CellScope;
 use norn_cell::cell_identity::{CellOwnership, OwnershipGeneration};
-use norn_cell::federation::{ActorReceipt, CellCommand as Cmd, FederationError, PartitionTopology};
+use norn_cell::federation::{
+    ActorReceipt, CellCommand as Cmd, FederationError, PartitionTopology, RecoveryCheckpoint,
+};
 use norn_cell::{HostStore, Model, StoreOptions, engine::NativeEngine};
 use norn_cell_do::federation::{Directory, HostedActor, StoreSource};
 use norn_cell_do::policy::DEMO_GRANTS;
@@ -35,10 +37,14 @@ struct Cluster {
 
 impl Cluster {
     fn reopen(&mut self, count: usize) -> Run<()> {
+        self.mount(count, None)
+    }
+
+    fn mount(&mut self, count: usize, checkpoints: Option<&[RecoveryCheckpoint]>) -> Run<()> {
         self.hosts.clear();
         let model = Model::from_definitions(&[], &[])?;
         let cells: Vec<_> = self.topology.cells().into_iter().cloned().collect();
-        if cells.len() != self.keys.len() {
+        if cells.len() != self.keys.len() || cells.len() != count {
             return Err("topology and signing key directory differ".into());
         }
         let directory: Directory = cells
@@ -47,7 +53,7 @@ impl Cluster {
             .zip(&self.keys)
             .map(|(id, key)| (id, (OwnershipGeneration(0), key.verifying_key())))
             .collect();
-        for (cell, key) in cells.into_iter().zip(&self.keys).take(count) {
+        for (index, (cell, key)) in cells.into_iter().zip(&self.keys).enumerate() {
             let owner = CellOwnership {
                 cell: cell.clone(),
                 generation: OwnershipGeneration(0),
@@ -72,7 +78,12 @@ impl Cluster {
                 self.topology.clone(),
                 key.clone(),
                 directory.clone(),
-                StoreSource::Current,
+                match checkpoints {
+                    None => StoreSource::Current,
+                    Some(saved) => {
+                        StoreSource::Restore(saved.get(index).ok_or("missing checkpoint")?)
+                    }
+                },
             )?);
         }
         Ok(())
@@ -225,6 +236,44 @@ fn percentile(sorted: &[Duration], percent: usize) -> Run<u128> {
         .as_nanos())
 }
 
+fn reopen_and_retry(
+    cluster: &mut Cluster,
+    queues: &[Vec<u64>],
+    retries: &[(u64, ActorReceipt)],
+    checkpoints: Option<&[RecoveryCheckpoint]>,
+) -> Run<Duration> {
+    let recovery = Instant::now();
+    let count = queues.len();
+    cluster.mount(count, checkpoints)?;
+    for (host, &(key, ref receipt)) in cluster.hosts.iter_mut().zip(retries) {
+        assert_eq!(
+            host.federation().ok_or("missing actor")?.submit(
+                key,
+                key,
+                Cmd::Spend {
+                    budget: &cluster.budget,
+                    amount: 1
+                }
+            )?,
+            *receipt
+        );
+    }
+    let recovered = recovery.elapsed();
+    for (index, (_, receipt)) in retries.iter().enumerate() {
+        cluster.check_head(index, receipt)?;
+    }
+    cluster.audit(count, 0, SPENDS.into())?;
+    for (host, keys) in cluster.hosts.iter_mut().zip(queues) {
+        let actor = host.federation().ok_or("missing actor")?;
+        assert_eq!(
+            actor.actor().allocation(&cluster.budget)?.value.used(),
+            u64::try_from(keys.len())?
+        );
+        assert!(matches!(actor.actor().outbox(0, 1)?.value.as_slice(), []));
+    }
+    Ok(recovered)
+}
+
 fn measure(cluster: &mut Cluster, count: usize, queues: &[Vec<u64>]) -> Run<Value> {
     let budget = cluster.budget.clone();
     let start = Instant::now();
@@ -270,40 +319,27 @@ fn measure(cluster: &mut Cluster, count: usize, queues: &[Vec<u64>]) -> Run<Valu
     }
     assert_eq!(samples.len(), usize::try_from(SPENDS)?);
     cluster.audit(count, 0, SPENDS.into())?;
-    let recovery = Instant::now();
-    cluster.reopen(count)?;
-    for (host, &(key, ref receipt)) in cluster.hosts.iter_mut().zip(&retries) {
-        assert_eq!(
-            host.federation().ok_or("missing actor")?.submit(
-                key,
-                key,
-                Cmd::Spend {
-                    budget: &cluster.budget,
-                    amount: 1
-                }
-            )?,
-            *receipt
-        );
+    let recovered = reopen_and_retry(cluster, queues, &retries, None)?;
+    let backup = tempfile::tempdir()?;
+    let capture = Instant::now();
+    let mut checkpoints = Vec::with_capacity(count);
+    for host in &mut cluster.hosts {
+        let actor = host.federation().ok_or("missing actor")?.actor();
+        let cell = actor.ownership().cell.as_str();
+        checkpoints.push(actor.recovery_checkpoint()?);
+        actor.backup_to_file(&backup.path().join(format!("{cell}.sqlite")))?;
     }
-    let recovered = recovery.elapsed();
-    for (index, (_, receipt)) in retries.iter().enumerate() {
-        cluster.check_head(index, receipt)?;
-    }
-    cluster.audit(count, 0, SPENDS.into())?;
-    for (host, keys) in cluster.hosts.iter_mut().zip(queues) {
-        let actor = host.federation().ok_or("missing actor")?;
-        assert_eq!(
-            actor.actor().allocation(&cluster.budget)?.value.used(),
-            u64::try_from(keys.len())?
-        );
-        assert!(matches!(actor.actor().outbox(0, 1)?.value.as_slice(), []));
-    }
+    let captured = capture.elapsed();
+    cluster.hosts.clear();
+    cluster.dir = backup;
+    let restored = reopen_and_retry(cluster, queues, &retries, Some(&checkpoints))?;
     samples.sort_unstable();
     Ok(json!({
         "spends": SPENDS, "wall_ns": elapsed.as_nanos(),
         "spends_per_second": Duration::from_secs(SPENDS.into()).div_duration_f64(elapsed),
         "p95_ns": percentile(&samples, 95)?, "p99_ns": percentile(&samples, 99)?,
-        "restart_retry_ns": recovered.as_nanos(), "rights_conserved": true,
+        "restart_retry_ns": recovered.as_nanos(), "checkpoint_backup_ns": captured.as_nanos(),
+        "restore_retry_ns": restored.as_nanos(), "rights_conserved": true,
         "spend_retries_preserved": true, "outboxes_empty": true
     }))
 }
