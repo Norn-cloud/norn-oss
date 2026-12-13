@@ -262,6 +262,12 @@ fn reconcile_scoped_instances_before_admission() {
         let mut set = artifacts(&case, "artifacts");
         let review = norn_checker::artifact_set::review_pack_bindings;
         let items = review(&set, &[]).obligations;
+        if mismatch == "downstream" {
+            case["artifacts"][0]["patch"]["payload"]["instances"][0]["imports"] = json!({});
+            let unbound = review(&artifacts(&case, "artifacts"), &[]).obligations;
+            assert_eq!(json!(unbound[0].reason), "missing_provider");
+            assert_eq!(unbound[0].proposal_count, 0);
+        }
         set.reverse();
         assert_eq!(items, review(&[], &set).obligations);
         assert!(items.iter().flat_map(|i| &i.conflicting_fields).eq(keys));

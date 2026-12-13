@@ -371,7 +371,7 @@ impl<'a> DiscoveryIndex<'a> {
 }
 
 /// Only propose uniquely pinned, same-scope endpoints that cannot close an
-/// import or containment cycle. Traverse reverse edges once per consumer
+/// import or containment cycle or depend on an existing cycle. Traverse reverse edges once per consumer
 /// with candidate offers, before counting or truncating proposals.
 /// A declared dependency determines
 /// a release, never an alias, effect or authority. Require a reviewed edge to
@@ -386,6 +386,13 @@ pub(super) fn discover(
 ) -> Vec<BindingObligation> {
     let index = DiscoveryIndex::new(releases, declarations, valid);
     let dependents = crate::graph::dependents(edges);
+    let mut unavailable = BTreeMap::<ScopeKey, BTreeSet<&str>>::new();
+    for (_, _, instance) in blocked.iter().filter_map(|&i| declarations.get(i)) {
+        unavailable
+            .entry(scope_key(&instance.scope))
+            .or_default()
+            .insert(&instance.instance_id);
+    }
     let mut obligations = Vec::new();
     for (n, (owner, pointer, consumer)) in declarations.iter().enumerate() {
         let imports = import_index(consumer);
@@ -417,8 +424,13 @@ pub(super) fn discover(
                 })
                 .collect::<BTreeSet<_>>()
         });
-        let eligible =
-            |provider: &PackInstance| !BTreeSet::contains(&upstream, provider.instance_id.as_str());
+        let would_cycle =
+            |provider: &PackInstance| BTreeSet::contains(&upstream, provider.instance_id.as_str());
+        let excluded = unavailable.get(&scope);
+        let eligible = |provider: &PackInstance| {
+            !excluded.is_some_and(|ids| BTreeSet::contains(ids, provider.instance_id.as_str()))
+                && !would_cycle(provider)
+        };
         let imported = check_imports(
             consumer,
             &imports,
@@ -434,7 +446,7 @@ pub(super) fn discover(
             contract,
             &index,
             &eligible,
-            BTreeSet::contains(blocked, &n),
+            &|provider| BTreeSet::contains(blocked, &n) && would_cycle(provider),
             &mut report,
         );
         for item in dependency_obligations(
@@ -512,7 +524,7 @@ fn check_requirements(
     contract: Option<&PackBindings>,
     index: &DiscoveryIndex<'_>,
     eligible: &impl Fn(&PackInstance) -> bool,
-    blocked: bool,
+    cyclic_selection: &impl Fn(&PackInstance) -> bool,
     report: &mut impl FnMut(BindingObligation),
 ) {
     let (consumer, imports) = consumer_and_imports;
@@ -527,7 +539,7 @@ fn check_requirements(
                 .copied()
                 .filter(|(instance, effect)| instance.pack == target.pack && *effect == expected)
         });
-        if matched.is_some_and(|(provider, _)| !blocked || eligible(provider)) {
+        if matched.is_some_and(|(provider, _)| !cyclic_selection(provider)) {
             continue;
         }
         let mut item = obligation(
