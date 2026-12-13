@@ -8,8 +8,8 @@ use ed25519_dalek::SigningKey;
 use norn_api::scope::CellScope;
 use norn_cell::cell_identity::{CellId, CellOwnership, OwnershipGeneration};
 use norn_cell::federation::{
-    ActorReceipt, AuthorityBoundary, AuthorityKind, CellCommand as Cmd, PartitionPlacement,
-    PartitionTopology,
+    ActorReceipt, AuthorityBoundary, AuthorityKind, CellCommand as Cmd, FederationError,
+    PartitionPlacement, PartitionTopology,
 };
 use norn_cell::{HostStore, Model, StoreOptions, engine::NativeEngine};
 use norn_cell_do::federation::{Directory, HostedActor, StoreSource};
@@ -243,40 +243,38 @@ fn percentile(sorted: &[Duration], percent: usize) -> Run<u128> {
 fn measure(cluster: &mut Cluster, count: usize, queues: &[Vec<u64>]) -> Run<Value> {
     let budget = cluster.budget.clone();
     let start = Instant::now();
-    let workers = std::thread::scope(|scope| {
+    let workers = std::thread::scope(|scope| -> Run<Vec<_>> {
         let mut handles = Vec::new();
         for (host, keys) in cluster.hosts.iter_mut().zip(queues) {
             let actor = host.federation().ok_or("missing hosted actor")?;
             let budget = budget.clone();
-            handles.push(
-                scope.spawn(move || -> Result<_, Box<dyn Error + Send + Sync>> {
-                    let mut samples = Vec::with_capacity(keys.len());
-                    let mut last = None;
-                    for &key in keys {
-                        let before = Instant::now();
-                        let receipt = actor.submit(
-                            key,
-                            key,
-                            Cmd::Spend {
-                                budget: &budget,
-                                amount: 1,
-                            },
-                        )?;
-                        samples.push(before.elapsed());
-                        last = Some((key, receipt));
-                    }
-                    Ok::<_, Box<dyn Error + Send + Sync>>((samples, last))
-                }),
-            );
+            handles.push(scope.spawn(move || {
+                let mut samples = Vec::with_capacity(keys.len());
+                let mut last = None;
+                for &key in keys {
+                    let before = Instant::now();
+                    let receipt = actor.submit(
+                        key,
+                        key,
+                        Cmd::Spend {
+                            budget: &budget,
+                            amount: 1,
+                        },
+                    )?;
+                    samples.push(before.elapsed());
+                    last = Some((key, receipt));
+                }
+                Ok::<_, FederationError>((samples, last))
+            }));
         }
         handles
             .into_iter()
             .map(|handle| {
-                handle
+                Ok(handle
                     .join()
-                    .map_err(|panic| std::io::Error::other(format!("worker panicked: {panic:?}")))?
+                    .map_err(|_panic| "hosted workload worker panicked")??)
             })
-            .collect::<Result<Vec<_>, Box<dyn Error + Send + Sync>>>()
+            .collect()
     })?;
     let elapsed = start.elapsed();
     let mut samples = Vec::new();
