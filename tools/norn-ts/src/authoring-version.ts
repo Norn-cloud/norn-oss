@@ -1,3 +1,4 @@
+import { Effect, Option, Schema } from "effect"
 /**
  * The installed `@norn/authoring` against this CLI. The checker never reads
  * the installed copy (the intrinsics are pinned to the CLI's own declaration),
@@ -10,9 +11,11 @@ import { dirname, join, resolve } from "node:path"
 import { TOOL_ROOT } from "./profile.ts"
 import { ProjectError } from "./project.ts"
 
+const packageVersion = Schema.fromJsonString(Schema.Struct({ version: Schema.optional(Schema.String) }))
+
 function versionAt(packageJson: string): string | undefined {
-  try { return (JSON.parse(readFileSync(packageJson, "utf8")) as { version?: unknown }).version as string | undefined }
-  catch { return undefined }
+  const decoded = Effect.flatMap(Effect.try(() => readFileSync(packageJson, "utf8")), Schema.decodeUnknownEffect(packageVersion))
+  return Option.getOrUndefined(Effect.runSync(Effect.option(decoded)))?.version
 }
 
 /**

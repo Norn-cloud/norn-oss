@@ -1,3 +1,4 @@
+import { Data, Effect, Schema } from "effect"
 /** FRET-style ontology-bound sentence slots, with metadata retained in a sidecar.
  * No English interpretation, predicate normalization, evaluator, or proof claim.
  */
@@ -15,7 +16,9 @@ export interface LawStatement {
   readonly response: LawResponse
   readonly metadata: LawMetadata
 }
-export class StatementError extends Error {}
+export class StatementError extends Data.TaggedError("StatementError")<{ message: string }> {
+  constructor(message: string) { super({ message }) }
+}
 
 export function toStatement(law: LawIR): LawStatement {
   if (law.exceptions?.length) throw new StatementError("a law statement cannot carry exceptions; keep the LawIR form")
@@ -72,7 +75,10 @@ class Reader {
       else if (char === "}" || char === "]") { depth--; if (depth === 0) { this.offset++; break } }
       else if (depth === 0) break
     }
-    try { return JSON.parse(this.text.slice(start, this.offset)) as unknown } catch { throw new StatementError(`invalid JSON slot at ${start}`) }
+    return Effect.runSync(Effect.mapError(
+      Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))(this.text.slice(start, this.offset)),
+      () => new StatementError(`invalid JSON slot at ${start}`),
+    ))
   }
   string(): string { const atom = this.atom(); if (typeof atom !== "string") throw new StatementError("slot must be a string"); return atom }
   end(): void { if (this.offset !== this.text.length) throw new StatementError(`unexpected sentence suffix at ${this.offset}`) }

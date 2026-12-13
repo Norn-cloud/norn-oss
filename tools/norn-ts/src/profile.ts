@@ -1,3 +1,4 @@
+import { Data } from "effect"
 /**
  * Loader for the machine-readable `norn-effect/1` profile
  * (`profile/norn-effect-1.json`). The JSON is the single source of the
@@ -83,7 +84,9 @@ export interface Profile {
   readonly rejectedConstructs: ReadonlyArray<RejectedConstruct>
 }
 
-export class ProfileError extends Error {}
+export class ProfileError extends Data.TaggedError("ProfileError")<{ message: string }> {
+  constructor(message: string) { super({ message }) }
+}
 
 let cachedDefaultProfile: Profile | undefined
 

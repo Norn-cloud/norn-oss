@@ -1,3 +1,4 @@
+import { Data } from "effect"
 import { createHash } from "node:crypto"
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync, watch, type FSWatcher } from "node:fs"
 import { join, relative, resolve, sep } from "node:path"
@@ -140,8 +141,8 @@ export interface SourceDefinitionDoc {
 }
 
 /** A JSON source that names a retained kind but is not a definition of it. */
-class DefinitionSourceError extends Error {
-  constructor(readonly construct: string, message: string) { super(message) }
+class DefinitionSourceError extends Data.TaggedError("DefinitionSourceError")<{ message: string }> {
+  constructor(readonly construct: string, message: string) { super({ message }) }
 }
 
 /**

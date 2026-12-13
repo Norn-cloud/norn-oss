@@ -1,3 +1,4 @@
+import { Data } from "effect"
 export type Json = null | boolean | number | RawJSON | string | ReadonlyArray<Json> | { readonly [key: string]: Json }
 
 /** Preserve the original spelling whenever a JS number would change the wire bytes. */
@@ -11,12 +12,12 @@ export function parseArtifactJson(text: string, onNonSafeIntegerToken?: (source:
   })
 }
 
-export class NonJsonValue extends Error {
+export class NonJsonValue extends Data.TaggedError("NonJsonValue")<{ message: string }> {
   constructor(
     readonly path: string,
     readonly reason: string,
   ) {
-    super(`${path}: ${reason}`)
+    super({ message: `${path}: ${reason}` })
   }
 }
 

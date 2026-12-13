@@ -1,3 +1,4 @@
+import { Schema } from "effect"
 /**
  * Checked decoders for the host's wire documents: `norn/refusal@2`, the action receipt and
  * pending answers of `POST /v1/actions/{actionId}`, and the object envelopes of
@@ -10,12 +11,13 @@ import type { MaskMode, MaskedField, PendingDecision, Refusal, RefusalCategory, 
 export type JsonRecord = Readonly<Record<string, unknown>>
 
 /** Whether `value` is a plain JSON object. */
-export const isRecord = (value: unknown): value is JsonRecord => typeof value === "object" && value !== null && !Array.isArray(value)
+export const isRecord = Schema.is(Schema.Record(Schema.String, Schema.Unknown))
 
 /** The member `name` of a JSON object, or `undefined`. */
 export const field = (value: unknown, name: string): unknown => (isRecord(value) ? new Map(Object.entries(value)).get(name) : undefined)
 const text = (value: unknown, fallback: string): string => (typeof value === "string" ? value : fallback)
-const count = (value: unknown): number | null => (typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null)
+const isCount = Schema.is(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))
+const count = (value: unknown): number | null => isCount(value) ? value : null
 
 const CATEGORIES: ReadonlyArray<RefusalCategory> = ["visibility", "permission", "precondition", "conflict", "invalid", "limit", "internal"]
 const SEVERITIES: ReadonlyArray<RefusalDiagnostic["severity"]> = ["error", "warning", "info"]

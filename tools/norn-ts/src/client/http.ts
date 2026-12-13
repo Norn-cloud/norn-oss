@@ -1,3 +1,4 @@
+import { Data, Effect, Result } from "effect"
 /**
  * The built-in HTTP transport over a Norn host's REST API: `POST /v1/actions/{actionId}` for
  * submits, `GET /v1/objects/{type}/{id}` for loads, `GET /v1/objects/{type}` for cursor
@@ -36,10 +37,10 @@ export interface NornTransport {
 }
 
 /** A read the host refused, carrying its decoded `norn/refusal@2`. */
-export class NornRequestError extends Error {
+export class NornRequestError extends Data.TaggedError("NornRequestError")<{ message: string }> {
   readonly refusal: Refusal
   constructor(refusal: Refusal) {
-    super(refusal.message)
+    super({ message: refusal.message })
     this.name = "NornRequestError"
     this.refusal = refusal
   }
@@ -71,32 +72,35 @@ export function createHttpTransport(options: HttpTransportOptions): NornTranspor
     for (const [name, value] of query) params.append(name, value)
     return `${base}${path}?${params.toString()}`
   }
-  const headers = async (json: boolean): Promise<Record<string, string>> => {
-    const extra = typeof options.headers === "function" ? await options.headers() : (options.headers ?? {})
-    return json ? { accept: "application/json", "content-type": "application/json", ...extra } : { accept: "application/json", ...extra }
-  }
-  const body = async (response: { readonly json: () => Promise<unknown> }): Promise<unknown> => response.json().catch(() => null)
-  const read = async (target: string): Promise<unknown> => {
-    const response = await fetcher(target, { method: "GET", headers: await headers(false) }).catch((error: unknown) => {
-      throw new NornRequestError(unreachable(error))
+  const headers = (json: boolean) => Effect.map(Effect.promise(() => Promise.resolve(
+    typeof options.headers === "function" ? options.headers() : (options.headers ?? {}),
+  )), extra => json ? { accept: "application/json", "content-type": "application/json", ...extra } : { accept: "application/json", ...extra })
+  const body = (response: Awaited<ReturnType<FetchLike>>) =>
+    Effect.catch(Effect.tryPromise(() => response.json()), () => Effect.succeed(null))
+  const read = (target: string) => Effect.runPromise(Effect.gen(function* () {
+    const requestHeaders = yield* headers(false)
+    const response = yield* Effect.tryPromise({
+      try: () => fetcher(target, { method: "GET", headers: requestHeaders }),
+      catch: error => new NornRequestError(unreachable(error)),
     })
-    const raw = await body(response)
-    if (response.status !== 200) throw new NornRequestError(decodeRefusal(raw))
+    const raw = yield* body(response)
+    if (response.status !== 200) return yield* new NornRequestError(decodeRefusal(raw))
     return raw
-  }
+  }))
   const segment = (value: string): string => encodeURIComponent(value)
   return {
-    preflight: async () => ({ ok: true }),
-    submit: async (actionId, encoded, submitOptions) => {
+    preflight: () => Effect.runPromise(Effect.succeed({ ok: true as const })),
+    submit: (actionId, encoded, submitOptions) => Effect.runPromise(Effect.gen(function* (): Effect.fn.Return<SubmitResult<unknown>> {
       const call = { ids: field(encoded, "ids") ?? {}, input: field(encoded, "input") ?? {} }
       const payload = JSON.stringify({ input: call, idempotencyKey: submitOptions?.idempotencyKey ?? newKey() })
-      let response: Awaited<ReturnType<FetchLike>>
-      try {
-        response = await fetcher(url(`/v1/actions/${segment(actionId)}`), { method: "POST", headers: await headers(true), body: payload })
-      } catch (error) {
-        return { ok: false, status: "refused", refusal: unreachable(error) }
-      }
-      const raw = await body(response)
+      const sent = yield* Effect.result(Effect.tryPromise({
+        try: () => Promise.resolve(typeof options.headers === "function" ? options.headers() : options.headers).then(extra =>
+          fetcher(url(`/v1/actions/${segment(actionId)}`), { method: "POST", headers: { accept: "application/json", "content-type": "application/json", ...extra }, body: payload })),
+        catch: unreachable,
+      }))
+      if (Result.isFailure(sent)) return { ok: false, status: "refused", refusal: sent.failure }
+      const response = sent.success
+      const raw = yield* body(response)
       if (response.status === 200) {
         const receipt = decodeReceipt(raw)
         return receipt === null
@@ -111,9 +115,9 @@ export function createHttpTransport(options: HttpTransportOptions): NornTranspor
         }
       }
       return { ok: false, status: "refused", refusal: decodeRefusal(raw) }
-    },
-    load: async (objectType, id) => read(url(`/v1/objects/${segment(objectType)}/${segment(id)}`)),
-    query: async (objectType, query) => {
+    })),
+    load: (objectType, id) => read(url(`/v1/objects/${segment(objectType)}/${segment(id)}`)),
+    query: (objectType, query) => {
       const params: Array<readonly [string, string]> = []
       if (query.limit !== undefined) params.push(["limit", String(query.limit)])
       if (query.sort !== undefined) params.push(["sort", query.sort])
@@ -121,6 +125,6 @@ export function createHttpTransport(options: HttpTransportOptions): NornTranspor
       if (query.after !== undefined) params.push(["after", query.after])
       return read(url(`/v1/objects/${segment(objectType)}`, params))
     },
-    queryView: async (viewId, limit) => read(url(`/v1/views/${segment(viewId)}`, [["limit", String(limit)]])),
+    queryView: (viewId, limit) => read(url(`/v1/views/${segment(viewId)}`, [["limit", String(limit)]])),
   }
 }

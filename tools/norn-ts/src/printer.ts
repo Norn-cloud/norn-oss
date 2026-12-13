@@ -1,10 +1,13 @@
+import { Data } from "effect"
 import { NonJsonValue, toJson } from "./canonical.ts"
 
 type Obj = { readonly [key: string]: unknown }
 
 const isObject = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v)
 
-export class UnprintableArtifact extends Error {}
+export class UnprintableArtifact extends Data.TaggedError("UnprintableArtifact")<{ message: string }> {
+  constructor(message: string) { super({ message }) }
+}
 
 const IDENTIFIER = /^[A-Z_$][\w$]*$/i
 /** Array-index-like names: JavaScript orders them numerically in every object, so declaration order is lost. */

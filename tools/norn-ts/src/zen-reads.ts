@@ -1,3 +1,4 @@
+import { Data, Effect, Result } from "effect"
 /**
  * Whether a ZEN expression may read the verified actor, decided as the kernel decides it
  * (`norn_kernel::actor_derived_fields` → `norn_expr::expression_read_paths(source, "actor")`):
@@ -14,9 +15,9 @@
 export type ZenTokenKind = "identifier" | "literal" | "number" | "string" | "boolean" | "operator" | "bracket" | "template" | "text"
 export interface ZenToken { readonly kind: ZenTokenKind; readonly value: string }
 
-class ZenLexError extends Error {
+class ZenLexError extends Data.TaggedError("ZenLexError")<{ message: string }> {
   constructor(message: string) {
-    super(message)
+    super({ message })
     this.name = "ZenLexError"
   }
 }
@@ -163,7 +164,9 @@ type ZenNode =
   /** Any node with ordered children; `literal` marks a list or record literal (its size is bounded). */
   | { readonly k: "list"; readonly parts: readonly ZenNode[]; readonly literal?: "array" | "object" }
 
-class ZenParseError extends Error {}
+class ZenParseError extends Data.TaggedError("ZenParseError")<{ message: string }> {
+  constructor(message: string) { super({ message }) }
+}
 
 class Parser {
   #at = 0
@@ -586,12 +589,10 @@ function structuralBounds(root: ZenNode): boolean {
  */
 export function mayReadActor(source: string): boolean {
   if (!lexicalBounds(source)) return true
-  let root: ZenNode
-  try {
-    root = new Parser(zenTokens(source)).parse()
-  } catch (error) {
-    if (error instanceof ZenLexError || error instanceof ZenParseError) return true
-    throw error
+  const parsed = Result.try(() => new Parser(zenTokens(source)).parse())
+  if (Result.isFailure(parsed)) {
+    if (parsed.failure instanceof ZenLexError || parsed.failure instanceof ZenParseError) return true
+    return Effect.runSync(Effect.die(parsed.failure))
   }
-  return !structuralBounds(root) || readsActor(root)
+  return !structuralBounds(parsed.success) || readsActor(parsed.success)
 }

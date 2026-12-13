@@ -1,3 +1,4 @@
+import { Data } from "effect"
 import { assignable } from "./assignable.ts"
 import type { Json } from "../canonical.ts"
 import {
@@ -168,12 +169,12 @@ export type Binding =
 
 export type Scope = ReadonlyMap<string, Binding>
 
-export class ExprError extends Error {
+export class ExprError extends Data.TaggedError("ExprError")<{ message: string }> {
   constructor(
     readonly code: string,
     message: string,
   ) {
-    super(message)
+    super({ message })
   }
 }
 

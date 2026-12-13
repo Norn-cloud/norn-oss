@@ -1,3 +1,4 @@
+import { Data } from "effect"
 import { createHash } from "node:crypto"
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
@@ -550,8 +551,8 @@ export async function codegenCli(args: readonly string[]): Promise<number> {
   return 0
 }
 
-class AdmissionRefused extends Error {
-  constructor(readonly report: unknown, readonly exitCode: number) { super("the definition set was not admitted") }
+class AdmissionRefused extends Data.TaggedError("AdmissionRefused")<{ message: string }> {
+  constructor(readonly report: unknown, readonly exitCode: number) { super({ message: "the definition set was not admitted" }) }
 }
 
 async function loadSet(input: string, base: readonly unknown[], orgId: string | undefined, environmentId: string | undefined): Promise<{ readonly artifacts: readonly unknown[]; readonly base: readonly unknown[] }> {

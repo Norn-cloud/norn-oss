@@ -1,3 +1,4 @@
+import { Data, Effect, Schema } from "effect"
 import { existsSync, readFileSync } from "node:fs"
 import { dirname, isAbsolute, resolve } from "node:path"
 import type { Diagnostic } from "./native-compiler.ts"
@@ -16,57 +17,46 @@ export interface DevPrincipal {
   readonly roles: readonly string[]
 }
 
-export class ProjectError extends Error {
+export class ProjectError extends Data.TaggedError("ProjectError")<{ message: string }> {
   readonly diagnostic: Diagnostic
   constructor(readonly code: string, message: string, readonly exitCode: 1 | 2 | 3 = 1) {
-    super(message)
+    super({ message })
     this.diagnostic = { code, message, construct: "project", start: { line: 1, column: 1 }, end: { line: 1, column: 1 } }
   }
 }
 
-function object(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    && Object.keys(value).length === keys.length && keys.every(key => key in value)
-}
-function text(value: unknown): value is string { return typeof value === "string" && value.trim().length > 0 }
-/** Exact names: non-empty, no surrounding space. */
-function name(value: unknown): value is string { return text(value) && value.trim() === value }
-/**
- * `dev.principals`: at most 16, each a distinct actor other than the developer and reviewer, with
- * distinct roles. `developer` and `reviewer` are reserved too: they name the built-in principals to
- * the local Studio (`--as developer`, `--as reviewer`).
- */
-function principals(value: unknown, actor: string): value is DevPrincipal[] {
-  if (!Array.isArray(value) || value.length > 16) return false
-  const actors = new Set<string>([actor, `${actor}+reviewer`, "developer", "reviewer"])
-  return value.every((principal) => {
-    if (!object(principal, ["actor", "roles"]) || !name(principal.actor) || actors.has(principal.actor)) return false
-    actors.add(principal.actor)
-    const roles = principal.roles
-    return Array.isArray(roles) && roles.length > 0 && roles.every(name) && new Set(roles).size === roles.length
-  })
-}
-/** A relative path that stays inside the project: not absolute, no `..` segment. */
-function inside(value: unknown): value is string {
-  return text(value) && !isAbsolute(value) && !/^[a-z]:/i.test(value) && !value.split(/[\\/]/).includes("..")
-}
+const text = Schema.String.check(Schema.makeFilter(value => value.trim().length > 0))
+const name = text.check(Schema.isTrimmed())
+const inside = text.check(Schema.makeFilter(value =>
+  !isAbsolute(value) && !/^[a-z]:/i.test(value) && !value.split(/[\\/]/).includes("..")))
+const principal = Schema.Struct({
+  actor: name,
+  roles: Schema.NonEmptyArray(name).check(Schema.isUnique()),
+})
+const project = Schema.Struct({
+  format: Schema.Literal("norn-project/1"),
+  name: text,
+  sources: Schema.NonEmptyArray(inside).check(Schema.isUnique()),
+  scope: Schema.Struct({ orgId: text, environmentId: text }),
+  dev: Schema.Struct({
+    port: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 65535 })),
+    actor: text,
+    principals: Schema.optionalKey(Schema.Array(principal).check(Schema.isMaxLength(16))),
+  }).check(Schema.makeFilter(({ actor, principals = [] }) => {
+    const reserved = new Set([actor, `${actor}+reviewer`, "developer", "reviewer"])
+    const names = principals.map(item => item.actor)
+    return new Set(names).size === names.length && names.every(id => !reserved.has(id))
+  })),
+  cell: inside,
+})
+
+const decodeProject = (value: unknown) => Effect.mapError(
+  Schema.decodeUnknownEffect(project)(value, { onExcessProperty: "error" }),
+  () => new ProjectError("cli.project.invalid_manifest", "Invalid norn.json; use norn-project/1 with explicit sources, scope, dev and cell, and remove unknown keys."),
+)
 
 export function parseProject(value: unknown): Project {
-  if (object(value, ["format", "name", "sources", "scope", "dev", "cell"])
-    && value.format === "norn-project/1" && text(value.name)
-    && Array.isArray(value.sources) && value.sources.length > 0 && value.sources.every(inside)
-    && new Set(value.sources).size === value.sources.length
-    && object(value.scope, ["orgId", "environmentId"]) && text(value.scope.orgId) && text(value.scope.environmentId)
-    && (object(value.dev, ["port", "actor"]) || (object(value.dev, ["port", "actor", "principals"]) && principals(value.dev.principals, String(value.dev.actor))))
-    && typeof value.dev.port === "number" && Number.isInteger(value.dev.port)
-    && value.dev.port >= 0 && value.dev.port <= 65535 && text(value.dev.actor) && inside(value.cell)) {
-    const named = value.dev.principals as DevPrincipal[] | undefined
-    return { format: value.format, name: value.name, sources: value.sources,
-      scope: { orgId: value.scope.orgId, environmentId: value.scope.environmentId },
-      dev: { port: value.dev.port, actor: value.dev.actor, ...(named === undefined ? {} : { principals: named.map(({ actor, roles }) => ({ actor, roles: [...roles] })) }) },
-      cell: value.cell }
-  }
-  throw new ProjectError("cli.project.invalid_manifest", "Invalid norn.json; use norn-project/1 with explicit sources, scope, dev and cell, and remove unknown keys.")
+  return Effect.runSync(decodeProject(value))
 }
 
 export function readProject(start = process.cwd()): { root: string; manifest: Project } {
@@ -76,9 +66,9 @@ export function readProject(start = process.cwd()): { root: string; manifest: Pr
     if (parent === root) throw new ProjectError("cli.project.not_found", "No norn.json found; run norn init <dir> first.")
     root = parent
   }
-  try { return { root, manifest: parseProject(JSON.parse(readFileSync(resolve(root, "norn.json"), "utf8"))) } }
-  catch (error) {
-    if (error instanceof ProjectError) throw error
-    throw new ProjectError("cli.project.invalid_manifest", "Cannot read norn.json; repair its JSON and check file permissions.")
-  }
+  const source = Effect.try({
+    try: () => JSON.parse(readFileSync(resolve(root, "norn.json"), "utf8")) as unknown,
+    catch: () => new ProjectError("cli.project.invalid_manifest", "Cannot read norn.json; repair its JSON and check file permissions."),
+  })
+  return { root, manifest: Effect.runSync(Effect.flatMap(source, decodeProject)) }
 }

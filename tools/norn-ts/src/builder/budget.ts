@@ -1,3 +1,4 @@
+import { Data } from "effect"
 /** Preflight shared data as its expanded tree before schema, text, or JSON materialization. */
 import type { Expr, Scope } from "./expr.ts"
 
@@ -7,7 +8,9 @@ export interface ExpansionLimits {
   readonly deadline?: number
 }
 
-export class BudgetExceeded extends Error {}
+export class BudgetExceeded extends Data.TaggedError("BudgetExceeded")<{ message: string }> {
+  constructor(message: string) { super({ message }) }
+}
 interface Cost { readonly work: number; readonly bytes: number; readonly lines: number; readonly height: number }
 const UTF8_ENCODER = new TextEncoder()
 const utf8 = (value: string): number => UTF8_ENCODER.encode(value).length

@@ -1,6 +1,7 @@
-export class CodegenError extends Error {
+import { Data } from "effect"
+export class CodegenError extends Data.TaggedError("CodegenError")<{ message: string }> {
   constructor(readonly at: string, message: string) {
-    super(`${at}: ${message}`)
+    super({ message: `${at}: ${message}` })
     this.name = "CodegenError"
   }
 }
