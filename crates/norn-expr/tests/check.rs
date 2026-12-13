@@ -161,56 +161,6 @@ fn exact_arithmetic_rates_temporal_ternary_and_guards() {
 #[test]
 fn signed_division_matches_the_reference_program() {
     use serde_json::json;
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/norn-ref");
-    let build = Command::new(env!("CARGO"))
-        .current_dir(&root)
-        .args([
-            "build",
-            "--locked",
-            "--bin",
-            "norn-ref",
-            "--message-format=json",
-        ])
-        .output()
-        .expect("build reference interpreter");
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
-    let binary = build
-        .stdout
-        .split(|byte| *byte == b'\n')
-        .find_map(|line| {
-            let msg = serde_json::from_slice::<serde_json::Value>(line).ok()?;
-            msg["executable"].as_str().map(str::to_owned)
-        })
-        .expect("reference binary");
-    let reference = |req: &serde_json::Value| {
-        let mut child = Command::new(&binary)
-            .arg("eval-program")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("reference evaluator");
-        child
-            .stdin
-            .take()
-            .expect("stdin")
-            .write_all(req.to_string().as_bytes())
-            .expect("send program");
-        let result = child.wait_with_output().expect("reference output");
-        if result.status.success() {
-            Ok(serde_json::from_slice::<serde_json::Value>(&result.stdout)
-                .expect("reference result"))
-        } else {
-            Err(serde_json::from_slice::<serde_json::Value>(&result.stderr)
-                .expect("reference refusal"))
-        }
-    };
     let int = json!({"kind":"int","lo":i64::MIN.to_string(),"hi":i64::MAX.to_string()});
     let dec = json!({"kind":"decimal","scale":0,"lo":"-1000000000000","hi":"1000000000000"});
     let operand = |id: u8, value: i64| json!({"id":id,"ty":int,"op":{"kind":"const","value":{"kind":"int","value":value}}});
@@ -224,14 +174,14 @@ fn signed_division_matches_the_reference_program() {
                     .evaluate_exact_metered(&Value::Null, EvaluationBudget::default(), None)
                     .result
                     .map(Evaluation::into_value);
-                match reference(&req) {
+                match norn_ref::execute("eval-program", &req) {
                     Ok(v) => assert_eq!(
                         actual.expect("expression"),
                         num(v["value"].as_str().expect("decimal")),
                         "{source}"
                     ),
                     Err(error) => {
-                        assert_eq!(error["trap"], "div-by-zero");
+                        assert_eq!(error.code(), "div-by-zero");
                         assert_eq!(d, 0);
                         assert!(actual.is_err(), "{source}");
                     }
