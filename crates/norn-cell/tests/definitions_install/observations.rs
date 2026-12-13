@@ -382,7 +382,7 @@ proptest::proptest! {
         assert_eq!((ev.document_digest.as_deref(), ev.mapping_pin.artifact_id.as_str()), (raw.input.get("payload_digest").and_then(Value::as_str), "quality.mapping"));
         assert!(ev.field_provenance.keys().any(|p| p.as_str() == "purity"));
         assert!(prov(&st, "other-world", &fact, 10_000_000, true).is_err());
-        assert!(prov(&st, MAIN_WORLD, &FactRef { version: fact.version + 1, ..fact }, 10_000_000, true).is_err());
+        assert!(prov(&st, MAIN_WORLD, &FactRef { version: fact.version.checked_add(1).expect("next version"), ..fact }, 10_000_000, true).is_err());
 
         let p2 = d.path().join("bg.sqlite");
         let mut big = braw(MID, "1.20");
