@@ -1,5 +1,6 @@
 use super::*;
 use crate::local_cell::evidence::{Evidence, OriginalBinding as Binding, RunPolicy};
+use crate::{clock::ManualClock, source_acl::SourceAclMirror};
 use norn_cell::engine::{NativeEngine, SqlEngine as _};
 use norn_checker::completeness::compare;
 use norn_ir::completeness::{Grade::*, Origin::Synthetic, Reason::*, Verdict::*};
@@ -86,6 +87,16 @@ fn original_versions_and_independent_decisions() -> TestResult {
         let sql = format!("DELETE FROM _norn_receipt WHERE commit_seq = {gap}");
         db.execute(&sql, &[])?;
         assert!(empty_batch()?.window.is_none());
+
+        let mut denied_cell = open_scoped_file(&dir.path().join("denied"), &docs)?;
+        assert!(denied_cell.evidence(&scope_query(), who, &pins).is_some());
+        let mirror = Arc::new(SourceAclMirror::new(Arc::new(ManualClock::at(0))));
+        let mapping = serde_json::from_str(
+            r#"{"connectorId":"fixture","sourceSystem":"fixture","dataset":"fixture","freshnessTtlMs":60000,"sourceObjectIdField":"id","aclVersionField":"version","syncedAtField":"syncedAt","bindings":[]}"#,
+        )?;
+        mirror.govern("demo.Item", &mapping).map_err(rerr)?;
+        denied_cell.host.source_acl = Some(mirror);
+        assert!(denied_cell.evidence(&scope_query(), who, &pins).is_none());
     }
     Ok(())
 }
