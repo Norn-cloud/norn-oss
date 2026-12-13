@@ -104,7 +104,7 @@ fn revision_sets_replay_atomically_by_definition_id() {
         .expect("runtime");
     norn_testkit::check_property(
         &norn_testkit::Settings::new(file!()).cases(3),
-        &("studio.dashboard.a[a-z]{1,14}"),
+        &("studio[.]dashboard[.]a[a-z]{1,14}"),
         |dashboard_id| {
             runtime.block_on(
                 revisions_install_atomically_compare_and_set_and_survive_restore(&dashboard_id),
