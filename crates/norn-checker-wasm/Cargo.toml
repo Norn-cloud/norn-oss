@@ -40,5 +40,9 @@ required-features = ["checker"]
 name = "suites"
 path = "tests/suites.rs"
 
+[[example]]
+name = "pack_admission"
+required-features = ["checker"]
+
 [lints]
 workspace = true

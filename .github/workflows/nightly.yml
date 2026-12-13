@@ -150,6 +150,11 @@ jobs:
           done
           node formal/spock/native.mjs capture "$out" "$GITHUB_SHA" "$RUNNER_TEMP/spock/spock"
           node formal/spock/native.mjs replay "$out" "$GITHUB_SHA" "$RUNNER_TEMP/spock/spock"
+          cargo build --locked -p norn-checker-wasm --example pack_admission
+          target=$(cargo metadata --locked --format-version 1 --no-deps | jq -er .target_directory)
+          for mode in capture replay; do
+            node formal/spock/reconciliation.mjs "$mode" "$out" "$GITHUB_SHA" "$RUNNER_TEMP/spock/spock" "$target/debug/examples/pack_admission"
+          done
       - name: Retain native observations and adverse prefixes
         if: always() && matrix.suite == 'deep-property-dst'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
