@@ -669,7 +669,7 @@ mod tests {
         assert_eq!(valid[0].literal("transition"), Some("post"));
         assert_eq!(valid[1].literal("op"), Some("patch"));
 
-        assert!(closed_fact_records("[]").expect("empty list").is_empty());
+        assert_eq!(closed_fact_records("[]").expect("empty list"), []);
 
         for source in cases().dynamic {
             for input in [&source, &format!("x ? [] : {source}")] {
