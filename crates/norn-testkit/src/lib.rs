@@ -41,6 +41,7 @@
 
 pub mod cell_host;
 pub mod compose;
+pub mod core_program;
 mod coverage;
 pub mod dpor;
 mod draw;

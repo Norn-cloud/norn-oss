@@ -1,6 +1,9 @@
 use super::{DECLASSIFICATION_SLOT, check};
 use crate::entity_scopes::ScopedViews;
-use norn_ir::ArtifactEnvelope;
+use norn_ir::v2::core::{BinOp, CoreProgram, Op};
+use norn_ir::v2::ty::CoreType;
+use norn_ir::{ArtifactEnvelope, PropertyId};
+use norn_testkit::core_program::Program;
 use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -16,6 +19,24 @@ const MARKINGS: &str = include_str!(
 const ACTION: &str = include_str!(
     "../../../../fixtures/packs/compartmented-ifc/artifacts/intel.dispatch.create_alpha_influenced.action.json"
 );
+const UNMARKED_ACTION: &str = include_str!(
+    "../../../../fixtures/packs/compartmented-ifc/artifacts/intel.dispatch.create_unmarked.action.json"
+);
+const TEXT: CoreType = CoreType::Text { max_bytes: 65_536 };
+fn compiled_dossier_precondition(property: &str) -> Value {
+    let unmarked: Value = serde_json::from_str(UNMARKED_ACTION).expect("fixture");
+    let raw = unmarked
+        .pointer("/payload/preconditions/0")
+        .expect("compiled precondition")
+        .clone();
+    let mut program: CoreProgram = serde_json::from_value(raw).expect("core program");
+    for binding in &mut program.body.lets {
+        if let Op::Read { path } = &mut binding.op {
+            path.property = PropertyId(property.to_owned());
+        }
+    }
+    json!([serde_json::to_value(program).expect("core program")])
+}
 fn findings(raw: Value, base: impl IntoIterator<Item = Value>) -> Vec<String> {
     let candidate = [serde_json::from_value::<ArtifactEnvelope>(raw).expect("candidate")];
     let base: Vec<ArtifactEnvelope> = base
@@ -51,7 +72,6 @@ enum ClearedSinkVariant {
 }
 fn build_cleared_action(
     call_policy_id: &str,
-    alpha_expr: &str,
     with_access: bool,
     variant: &ClearedSinkVariant,
 ) -> Value {
@@ -79,13 +99,13 @@ fn build_cleared_action(
         ClearedSinkVariant::DeriveLeak => {
             payload.insert(
                 "derive".into(),
-                json!([{"field": "summary", "expression": alpha_expr}]),
+                json!([{"field": "summary", "expression": Program::build(|p| p.read(TEXT, "slice", &["dossier"], "alpha_brief"))}]),
             );
         }
         ClearedSinkVariant::Command => {
             payload.insert(
                 "commands".into(),
-                json!([{"connector": "ex", "operation": "create", "doctype": "Dispatch", "fields": {"name": "'x'"}}]),
+                json!([{"connector": "ex", "operation": "create", "doctype": "Dispatch", "fields": {"name": Program::build(|p| p.text("x"))}}]),
             );
         }
         ClearedSinkVariant::QuantityEffect => {
@@ -121,7 +141,6 @@ fn caller_clearance_cannot_waive_data_flows() {
         let call_policy_id = ["intel", "call", "policy"].join(".");
         let reveal_policy_id = ["intel", "reveal", "policy"].join(".");
         let action_id = ["intel", "dispatch", "create_alpha_influenced"].join(".");
-        let alpha_expr = ["slice", "dossier", "alpha_brief"].join(".");
         let reveal_rule = |roles: &[&str]| {
             json!({
                 "ruleId": "reveal_alpha", "actions": ["norn.reveal"], "resourceType": "norn.Marking",
@@ -157,7 +176,7 @@ fn caller_clearance_cannot_waive_data_flows() {
                 variant,
                 ClearedSinkVariant::DeriveLeak | ClearedSinkVariant::Command
             );
-            let action = build_cleared_action(&call_policy_id, &alpha_expr, access, &variant);
+            let action = build_cleared_action(&call_policy_id, access, &variant);
             assert_eq!(
                 run_with(action, &policies).is_empty(),
                 can_clear && grant && access
@@ -173,13 +192,16 @@ fn explicit_declassification_requires_audit_scope_and_never_waives_pc() {
         let reason = tc.draw(gs::from_regex("[a-z]{1,18}"));
         let mut action: Value = serde_json::from_str(ACTION).expect("fixture");
         let payload = object(&mut action, "/payload");
-        payload.insert("preconditions".into(), json!(["slice.dossier.code != ''"]));
+        payload.insert(
+            "preconditions".into(),
+            compiled_dossier_precondition("code"),
+        );
         payload.insert("ledgerCategory".into(), json!("ifc.declassification"));
         payload.insert(
             "derive".into(),
             json!([
-                {"field":"alpha_note","expression":"(slice.dossier.alpha_brief)"},
-                {"field":"summary","expression":"input.alpha_note"}
+                {"field": "alpha_note", "expression": Program::build(|p| p.read(TEXT, "slice", &["dossier"], "alpha_brief"))},
+                {"field": "summary", "expression": Program::build(|p| p.read(TEXT, "input", &[], "alpha_note"))}
             ]),
         );
         let contract = json!({
@@ -195,17 +217,19 @@ fn explicit_declassification_requires_audit_scope_and_never_waives_pc() {
             object(&mut edited, "/payload").remove("ledgerCategory");
         }
         if residual {
-            object(&mut edited, "/payload/derive/1").insert(
-                "expression".into(),
-                json!("input.alpha_note + slice.dossier.beta_brief"),
-            );
+            let mut p = Program::default();
+            let a = p.read(TEXT, "input", &[], "alpha_note");
+            let b = p.read(TEXT, "slice", &["dossier"], "beta_brief");
+            let sum = p.binary(CoreType::Text { max_bytes: 131_072 }, BinOp::Add, a, b);
+            object(&mut edited, "/payload/derive/1")
+                .insert("expression".into(), json!(p.finish(sum)));
         }
         assert_eq!(run(edited).is_empty(), audited && !residual);
         let mut implicit_pc = action;
         let pc_payload = object(&mut implicit_pc, "/payload");
         pc_payload.insert(
             "preconditions".into(),
-            json!(["slice.dossier.alpha_brief != ''"]),
+            compiled_dossier_precondition("alpha_brief"),
         );
         pc_payload.insert(
             "commands".into(),
@@ -213,7 +237,7 @@ fn explicit_declassification_requires_audit_scope_and_never_waives_pc() {
                 "connector": "example",
                 "operation": "create",
                 "doctype": "Dispatch",
-                "fields": {"name": "'ok'"}
+                "fields": {"name": Program::build(|p| p.text("ok"))}
             }]),
         );
         pc_payload.insert(

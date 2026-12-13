@@ -128,6 +128,7 @@ pub mod pack_mbt_support {
     };
     pub use norn_checker::lifecycle_guard;
     pub use norn_expr::{EvaluationBudget, program_read_paths};
+    pub use norn_ir::LinkId;
     pub use norn_ir::UpsertWriteMode;
     pub use norn_ir::access::{
         AccessCondition, AccessIr, AccessLiteral, AccessRule, PolicyRoot, ResourceCompareOp,
@@ -135,7 +136,8 @@ pub mod pack_mbt_support {
     };
     pub use norn_ir::mapping::MappingIr;
     pub use norn_ir::v2::core::{BinOp, Block, CoreProgram, Let, Literal, Op, ReadPath, UnOp};
-    pub use norn_ir::v2::idx::ValueId;
+    pub use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
+    pub use norn_ir::v2::ty::CoreType;
     pub use norn_ir::{
         ActionEffectProgram, ActionRoot, ActionUiEffect, AggregateFunction, ArtifactEnvelope,
         ArtifactPayload, ConsumptionMode, DataQualityOutcome, DataQualityRuleRef, Decimal,

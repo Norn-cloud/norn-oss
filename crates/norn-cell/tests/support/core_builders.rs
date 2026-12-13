@@ -31,25 +31,9 @@ fn program_of(lets: Vec<Let>, result: u32) -> CoreProgram {
     }
 }
 
-fn input_path(field: &str) -> ReadPath {
-    ReadPath {
-        alias: "input".to_owned(),
-        hops: Vec::new(),
-        property: PropertyId(field.to_owned()),
-    }
-}
-
+use norn_testkit::core_program::Program;
 fn read_input(field: &str, ty: CoreType) -> CoreProgram {
-    program_of(
-        vec![Let {
-            id: ValueId::from_raw(0),
-            ty,
-            op: Op::Read {
-                path: input_path(field),
-            },
-        }],
-        0,
-    )
+    Program::build(|p| p.read(ty, "input", &[], field))
 }
 
 pub(crate) fn read_input_text(field: &str) -> CoreProgram {
@@ -74,75 +58,25 @@ pub(crate) fn read_input_instant(field: &str) -> CoreProgram {
 }
 
 pub(crate) fn prefix_input_text(prefix: &str, field: &str) -> CoreProgram {
-    let prefix_bytes = u32::try_from(prefix.len()).unwrap_or(u32::MAX);
-    program_of(
-        vec![
-            Let {
-                id: ValueId::from_raw(0),
-                ty: CoreType::Text {
-                    max_bytes: prefix_bytes,
-                },
-                op: Op::Const {
-                    value: Literal::Text(prefix.to_owned()),
-                },
-            },
-            Let {
-                id: ValueId::from_raw(1),
-                ty: text_ty(),
-                op: Op::Read {
-                    path: input_path(field),
-                },
-            },
-            Let {
-                id: ValueId::from_raw(2),
-                ty: CoreType::Text {
-                    max_bytes: TEXT_MAX_BYTES.saturating_add(prefix_bytes),
-                },
-                op: Op::Bin {
-                    fun: BinOp::Add,
-                    lhs: ValueId::from_raw(0),
-                    rhs: ValueId::from_raw(1),
-                },
-            },
-        ],
-        2,
-    )
+    concat_input(field, prefix, true)
 }
 
 pub(crate) fn suffix_input_text(field: &str, suffix: &str) -> CoreProgram {
-    let suffix_bytes = u32::try_from(suffix.len()).unwrap_or(u32::MAX);
-    program_of(
-        vec![
-            Let {
-                id: ValueId::from_raw(0),
-                ty: text_ty(),
-                op: Op::Read {
-                    path: input_path(field),
-                },
-            },
-            Let {
-                id: ValueId::from_raw(1),
-                ty: CoreType::Text {
-                    max_bytes: suffix_bytes,
-                },
-                op: Op::Const {
-                    value: Literal::Text(suffix.to_owned()),
-                },
-            },
-            Let {
-                id: ValueId::from_raw(2),
-                ty: CoreType::Text {
-                    max_bytes: TEXT_MAX_BYTES.saturating_add(suffix_bytes),
-                },
-                op: Op::Bin {
-                    fun: BinOp::Add,
-                    lhs: ValueId::from_raw(0),
-                    rhs: ValueId::from_raw(1),
-                },
-            },
-        ],
-        2,
-    )
+    concat_input(field, suffix, false)
+}
+
+fn concat_input(field: &str, text: &str, prefix: bool) -> CoreProgram {
+    let mut p = Program::default();
+    let read = p.read(text_ty(), "input", &[], field);
+    let literal = p.text(text);
+    let (a, b) = if prefix {
+        (literal, read)
+    } else {
+        (read, literal)
+    };
+    let max_bytes = TEXT_MAX_BYTES.saturating_add(u32::try_from(text.len()).unwrap_or(u32::MAX));
+    let result = p.binary(CoreType::Text { max_bytes }, BinOp::Add, a, b);
+    p.finish(result)
 }
 
 pub(crate) fn slice_len_non_negative(

@@ -5,6 +5,9 @@ use norn_checker::{
     check_artifact_set_entity_model,
 };
 use norn_ir::ArtifactEnvelope;
+use norn_ir::v2::core::{BinOp, Literal, Op};
+use norn_ir::v2::ty::{CoreType, widest_decimal};
+use norn_testkit::core_program::Program;
 use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -101,8 +104,20 @@ fn action(
         payload["createLinks"] = json!([{
             "link": "acme__secret_partner", "targetType": "retail.Partner", "targetIdField": "partner_id"
         }]);
-        payload["preconditions"] =
-            json!(["slice.sku.acme__secret_amount >= 0 and aggregates.secret_total >= 0"]);
+        let mut p = Program::default();
+        let amount = CoreType::Decimal(Box::new(widest_decimal(2)));
+        let sku = p.read(amount.clone(), "slice", &["sku"], "acme__secret_amount");
+        let agg = p.read(amount.clone(), "aggregates", &[], "secret_total");
+        let zero = p.bind(
+            amount,
+            Op::Const {
+                value: Literal::Decimal(norn_ir::DecimalLiteral("0.00".into())),
+            },
+        );
+        let a = p.binary(CoreType::Bool, BinOp::Ge, sku, zero);
+        let b = p.binary(CoreType::Bool, BinOp::Ge, agg, zero);
+        let result = p.binary(CoreType::Bool, BinOp::And, a, b);
+        payload["preconditions"] = json!([p.finish(result)]);
     } else {
         payload["inputSchema"] = ir::closed_schema(
             json!({
