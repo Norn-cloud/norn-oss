@@ -138,9 +138,10 @@ fn decode_inputs(admitted: &AdmittedCore, inputs_json: &str) -> Result<Validated
         }
         let value = match admitted.read_types().get(&path) {
             Some(ty) => norn_core::persisted::core(
-                match ty {
-                    CoreType::Option { inner } => inner.as_ref(),
-                    other => other,
+                if let CoreType::Option { inner } = ty {
+                    inner.as_ref()
+                } else {
+                    ty
                 },
                 &value,
             )

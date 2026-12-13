@@ -15,8 +15,8 @@ pub(super) fn coverage(projection: &Projection<'_>) -> Result<Value> {
         result.get("solution"),
         Some(&json!({"staffing.Shift.headcount":3}))
     );
-    assert_eq!(result.get("objectiveValue"), Some(&json!(3.0)));
-    assert_eq!(result.get("maxConstraintViolation"), Some(&json!(0.0)));
+    assert_eq!(result.get("objectiveValue"), Some(&json!(3)));
+    assert_eq!(result.get("maxConstraintViolation"), Some(&json!(0)));
     Ok(serde_json::to_value(solve)?)
 }
 
