@@ -1191,7 +1191,7 @@ pub struct ModelDefinitionSnapshot {
 
 #[cfg(test)]
 mod tests {
-    use crate::hegel_support::{assert_hegel, draw};
+    use crate::hegel_support::{TestCase, cases, draw};
     use std::collections::BTreeSet;
 
     use serde_json::json;
@@ -1253,68 +1253,63 @@ mod tests {
         Model::from_definitions(&object_types, &[]).expect("model projects")
     }
 
-    #[test]
-    fn naming_counter_attribution_unions_effective_scope_labels_and_keeps_public_counters_empty() {
-        assert_hegel(5, |tc| {
-            let label = draw(&tc, "pii[.]special_[a-z]{1,20}");
-            let model = naming_model(&label);
-            let invoice = model
-                .inner
-                .effective_objects
-                .get("marking.Invoice")
-                .expect("base invoice is projected");
-            let key = invoice
-                .keys
-                .iter()
-                .find(|key| key.name.as_str() == "business")
-                .expect("business key exists");
-            let declaration = key
-                .naming_series
-                .as_ref()
-                .expect("business key is generated")
-                .clone();
+    #[hegel::test(cases(5))]
+    fn naming_counter_attribution_unions_effective_scope_labels_and_keeps_public_counters_empty(
+        tc: TestCase,
+    ) {
+        let label = draw(&tc, "pii[.]special_[a-z]{1,20}");
+        let model = naming_model(&label);
+        let invoice = model
+            .inner
+            .effective_objects
+            .get("marking.Invoice")
+            .expect("base invoice is projected");
+        let key = invoice
+            .keys
+            .iter()
+            .find(|key| key.name.as_str() == "business")
+            .expect("business key exists");
+        let declaration = key
+            .naming_series
+            .as_ref()
+            .expect("business key is generated")
+            .clone();
 
-            assert_eq!(
-                model.naming_counter_markings(
-                    "marking.Invoice",
-                    "business",
-                    "number",
-                    &declaration,
-                ),
-                Some(BTreeSet::from([
-                    "pii.invoice".to_owned(),
-                    "pii.invoice_scope".to_owned(),
-                    "pii.special_invoice".to_owned(),
-                    label,
-                ])),
-                "base and descendant scope classifications protect the shared counter bucket"
-            );
+        assert_eq!(
+            model.naming_counter_markings("marking.Invoice", "business", "number", &declaration,),
+            Some(BTreeSet::from([
+                "pii.invoice".to_owned(),
+                "pii.invoice_scope".to_owned(),
+                "pii.special_invoice".to_owned(),
+                label,
+            ])),
+            "base and descendant scope classifications protect the shared counter bucket"
+        );
 
-            let public = model
-                .inner
-                .effective_objects
-                .get("marking.PublicInvoice")
-                .expect("public invoice is projected");
-            let public_key = public.keys.first().expect("public key is projected");
-            let public_declaration = public_key
-                .naming_series
-                .as_ref()
-                .expect("public key is generated");
-            assert_eq!(
-                model.naming_counter_markings(
-                    "marking.PublicInvoice",
-                    "business",
-                    "number",
-                    public_declaration,
-                ),
-                Some(BTreeSet::new()),
-                "an unclassified generated key remains public"
-            );
-            assert!(
-                model
-                    .naming_counter_markings("marking.Invoice", "other", "number", &declaration,)
-                    .is_none()
-            );
-        });
+        let public = model
+            .inner
+            .effective_objects
+            .get("marking.PublicInvoice")
+            .expect("public invoice is projected");
+        let public_key = public.keys.first().expect("public key is projected");
+        let public_declaration = public_key
+            .naming_series
+            .as_ref()
+            .expect("public key is generated");
+        assert_eq!(
+            model.naming_counter_markings(
+                "marking.PublicInvoice",
+                "business",
+                "number",
+                public_declaration,
+            ),
+            Some(BTreeSet::new()),
+            "an unclassified generated key remains public"
+        );
+        assert!(
+            model
+                .naming_counter_markings("marking.Invoice", "other", "number", &declaration,)
+                .is_none()
+        );
     }
 }

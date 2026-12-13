@@ -13,7 +13,7 @@ use super::{
     common,
     governed_create::{Outcome, action_request, commit},
 };
-use crate::hegel_support::{Gen, assert_hegel, draw, gs};
+use crate::hegel_support::{Gen, TestCase, cases, draw, gs};
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -431,312 +431,302 @@ fn bump(cell: &mut Sqlite, millis: u64) {
     .unwrap();
 }
 
-#[test]
-fn retained_receipt_commits_its_transition_and_consumption_atomically_across_a_crash() {
-    assert_hegel(8, |tc| {
-        let (key, retries) = draw(&tc, ("key-[a-z]{1,14}", 1usize..6));
-        let mut f = Fixture::new("delivered");
-        let [before, after] = ["before.sqlite", "after.sqlite"].map(|name| f.dir.path().join(name));
-        let digest = f.retain();
-        assert_eq!(
-            (&digest, f.retain()),
-            (&f.receipt.content_digest().unwrap(), digest.clone())
-        );
-        let base = count(&f.cell);
-        common::crash_image(&f.path, &before);
-        committed(confirm(&mut f.cell, &digest, &key));
-        check_run(&f.cell, "run-1", true);
-        assert_eq!(
-            run_values(&f.cell, "run-1")
-                .get("receipt")
-                .and_then(JsonValue::as_str),
-            Some(digest.0.as_str())
-        );
-        assert_eq!(count(&f.cell), base.saturating_add(1));
-        for _ in 0..retries {
-            assert!(matches!(
-                confirm(&mut f.cell, &digest, &key).unwrap(),
-                ActionOutcome::Replayed { .. }
-            ));
-        }
-        assert_eq!(count(&f.cell), base.saturating_add(1));
-        common::crash_image(&f.path, &after);
-        drop(f.cell);
+#[hegel::test(cases(8))]
+fn retained_receipt_commits_its_transition_and_consumption_atomically_across_a_crash(tc: TestCase) {
+    let (key, retries) = draw(&tc, ("key-[a-z]{1,14}", 1usize..6));
+    let mut f = Fixture::new("delivered");
+    let [before, after] = ["before.sqlite", "after.sqlite"].map(|name| f.dir.path().join(name));
+    let digest = f.retain();
+    assert_eq!(
+        (&digest, f.retain()),
+        (&f.receipt.content_digest().unwrap(), digest.clone())
+    );
+    let base = count(&f.cell);
+    common::crash_image(&f.path, &before);
+    committed(confirm(&mut f.cell, &digest, &key));
+    check_run(&f.cell, "run-1", true);
+    assert_eq!(
+        run_values(&f.cell, "run-1")
+            .get("receipt")
+            .and_then(JsonValue::as_str),
+        Some(digest.0.as_str())
+    );
+    assert_eq!(count(&f.cell), base.saturating_add(1));
+    for _ in 0..retries {
+        assert!(matches!(
+            confirm(&mut f.cell, &digest, &key).unwrap(),
+            ActionOutcome::Replayed { .. }
+        ));
+    }
+    assert_eq!(count(&f.cell), base.saturating_add(1));
+    common::crash_image(&f.path, &after);
+    drop(f.cell);
 
-        let mut recovered = open(&before, SCOPE, &f.receipt);
-        check_run(&recovered, "run-1", false);
-        assert_eq!(count(&recovered), base);
-        committed(confirm(&mut recovered, &digest, &key));
-        check_run(&recovered, "run-1", true);
-        for image in [&after, &f.path] {
-            let mut reopened = open(image, SCOPE, &f.receipt);
-            check_run(&reopened, "run-1", true);
-            let count_before = count(&reopened);
-            assert_eq!(count_before, base.saturating_add(1));
-            let version = reopened.load(&FactKey::new(RUN, "run-1")).unwrap().version;
-            reopened
-                .commit(waiting_proposal("run-1", Some(version)))
-                .unwrap();
-            refusal(
-                confirm(&mut reopened, &digest, "second"),
-                "action.receipt_replayed",
-            );
-            check_run(&reopened, "run-1", false);
-            assert_eq!(count(&reopened), count_before.saturating_add(1));
-        }
-    });
+    let mut recovered = open(&before, SCOPE, &f.receipt);
+    check_run(&recovered, "run-1", false);
+    assert_eq!(count(&recovered), base);
+    committed(confirm(&mut recovered, &digest, &key));
+    check_run(&recovered, "run-1", true);
+    for image in [&after, &f.path] {
+        let mut reopened = open(image, SCOPE, &f.receipt);
+        check_run(&reopened, "run-1", true);
+        let count_before = count(&reopened);
+        assert_eq!(count_before, base.saturating_add(1));
+        let version = reopened.load(&FactKey::new(RUN, "run-1")).unwrap().version;
+        reopened
+            .commit(waiting_proposal("run-1", Some(version)))
+            .unwrap();
+        refusal(
+            confirm(&mut reopened, &digest, "second"),
+            "action.receipt_replayed",
+        );
+        check_run(&reopened, "run-1", false);
+        assert_eq!(count(&reopened), count_before.saturating_add(1));
+    }
 }
 
-#[test]
-fn foreign_scope_or_world_evidence_is_never_retained_or_resolved() {
-    assert_hegel(8, |tc| {
-        let (other, fork) = draw(&tc, ("org_other[a-z]{1,8}/dev", "fork-[a-z]{1,10}"));
-        for (tenant, world) in [(other.as_str(), "main"), (SCOPE, fork.as_str())] {
-            let mut f = Fixture::with(SCOPE, dispatch(tenant, world), |d| answer(d, "delivered"));
-            let base = count(&f.cell);
-            let result = retain(&mut f.cell, &f.dispatch, &f.receipt);
-            assert!(
-                matches!(
-                    result,
-                    Err(ReceiptIntakeError::Refused {
-                        reason: RefusalReason::OutOfScope { .. },
-                        ..
-                    })
-                ),
-                "{tenant} {world}: {result:?}"
-            );
-            refusal(
-                confirm(&mut f.cell, &f.receipt.content_digest().unwrap(), "foreign"),
-                "action.receipt_unknown",
-            );
-            check_run(&f.cell, "run-1", false);
-            assert_eq!(count(&f.cell), base);
-        }
-        let mut local = Fixture::new("delivered");
-        let digest = local.retain();
-        let mut foreign = Fixture::with(other.as_str(), dispatch(other.as_str(), "main"), |d| {
-            answer(d, "delivered")
-        });
-        let base = count(&foreign.cell);
-        refusal(
-            confirm(&mut foreign.cell, &digest, "foreign"),
-            "action.receipt_unknown",
-        );
-        check_run(&foreign.cell, "run-1", false);
-        assert_eq!(count(&foreign.cell), base);
-        assert!(accepted(&local.cell, &digest));
-    });
-}
-
-#[test]
-fn dispatch_identity_and_retry_checks() {
-    assert_hegel(8, |tc| {
-        let (tracking, outcome) = draw(&tc, ("TRK-other[a-z]{1,12}", "other-[a-z]{1,10}"));
-        let mut f = Fixture::new("delivered");
-        f.cell.commit(waiting_proposal("run-2", None)).unwrap();
+#[hegel::test(cases(8))]
+fn foreign_scope_or_world_evidence_is_never_retained_or_resolved(tc: TestCase) {
+    let (other, fork) = draw(&tc, ("org_other[a-z]{1,8}/dev", "fork-[a-z]{1,10}"));
+    for (tenant, world) in [(other.as_str(), "main"), (SCOPE, fork.as_str())] {
+        let mut f = Fixture::with(SCOPE, dispatch(tenant, world), |d| answer(d, "delivered"));
         let base = count(&f.cell);
-        let mut invocation = f.dispatch.invocation.clone();
-        invocation
-            .inputs
-            .insert("trackingRef".into(), JsonValue::String(tracking));
-        let other = DispatchedCommand::pin(invocation, sha('7')).unwrap();
-        let mut forged = f.dispatch.clone();
-        forged.input_identity = sha('9');
-        let tampered = answer(&f.dispatch, &outcome);
-        for (dispatch, receipt) in [
-            (&other, &answer(&other, "delivered")),
-            (&forged, &f.receipt),
-            (&f.dispatch, &tampered),
-        ] {
-            assert!(matches!(
-                retain(&mut f.cell, dispatch, receipt),
-                Err(ReceiptIntakeError::DispatchMismatch)
-            ));
-        }
-        refusal(
-            confirm(&mut f.cell, &tampered.content_digest().unwrap(), "tampered"),
-            "action.receipt_unknown",
-        );
-        let digest = f.retain();
-        assert_eq!(f.retain(), digest);
-        for (executor, authorized) in [(None, true), (Some(EXECUTOR), false)] {
-            let result = retain_as(&mut f.cell, &f.dispatch, &f.receipt, executor, authorized);
-            assert!(
-                matches!(
-                    (executor, &result),
-                    (
-                        None,
-                        Err(ReceiptIntakeError::Refused {
-                            reason: RefusalReason::Unauthenticated,
-                            ..
-                        })
-                    ) | (
-                        Some(_),
-                        Err(ReceiptIntakeError::Refused {
-                            reason: RefusalReason::Unauthorized { .. },
-                            ..
-                        })
-                    )
-                ),
-                "{result:?}"
-            );
-        }
-        forged = f.dispatch.clone();
-        forged.dependency_token = sha('9');
-        for (dispatch, receipt) in [(&forged, &f.receipt), (&f.dispatch, &tampered)] {
-            assert!(matches!(
-                retain(&mut f.cell, dispatch, receipt),
-                Err(ReceiptIntakeError::DispatchMismatch)
-            ));
-        }
-        for (manifest, run, key, code) in [
-            (sha('e'), "run-1", "manifest", "action.receipt_unknown"),
-            (manifest(), "run-2", "run", "action.receipt_run_mismatch"),
-        ] {
-            refusal(call(&mut f.cell, &manifest, run, &digest, key, true), code);
-            check_run(&f.cell, run, false);
-        }
-        assert_eq!(count(&f.cell), base);
-        assert!(accepted(&f.cell, &digest));
-
-        let mut f = Fixture::with(SCOPE, dispatch(SCOPE, "main"), |d| {
-            let mut r = answer(d, "delivered");
-            r.input_identity = sha('8');
-            r
-        });
         let result = retain(&mut f.cell, &f.dispatch, &f.receipt);
         assert!(
             matches!(
                 result,
                 Err(ReceiptIntakeError::Refused {
-                    reason: RefusalReason::InputsDiffer,
+                    reason: RefusalReason::OutOfScope { .. },
                     ..
                 })
             ),
-            "{result:?}"
+            "{tenant} {world}: {result:?}"
         );
         refusal(
-            confirm(&mut f.cell, &f.receipt.content_digest().unwrap(), "inputs"),
+            confirm(&mut f.cell, &f.receipt.content_digest().unwrap(), "foreign"),
             "action.receipt_unknown",
         );
         check_run(&f.cell, "run-1", false);
+        assert_eq!(count(&f.cell), base);
+    }
+    let mut local = Fixture::new("delivered");
+    let digest = local.retain();
+    let mut foreign = Fixture::with(other.as_str(), dispatch(other.as_str(), "main"), |d| {
+        answer(d, "delivered")
     });
+    let base = count(&foreign.cell);
+    refusal(
+        confirm(&mut foreign.cell, &digest, "foreign"),
+        "action.receipt_unknown",
+    );
+    check_run(&foreign.cell, "run-1", false);
+    assert_eq!(count(&foreign.cell), base);
+    assert!(accepted(&local.cell, &digest));
 }
 
-#[test]
-fn evidence_is_fenced_at_intake_and_resolution() {
-    assert_hegel(8, |tc| {
-        let expired = draw(&tc, 1_000_001u64..2_000_000);
-        for fence in ["shipment", "local", "sibling", "authority", "unsupported"] {
-            let mut f = Fixture::new("delivered");
-            let digest = f.retain();
-            assert!(accepted(&f.cell, &digest));
-            match fence {
-                "shipment" => {
-                    f.cell
-                        .commit(Proposal {
-                            writes: vec![put(SHIPMENT, "ship-1", 1, json!({"note":"rerouted"}))],
-                            ..Proposal::empty()
-                        })
-                        .unwrap();
-                    assert!(!accepted(&f.cell, &digest));
-                }
-                "local" => f.cell.advance_to(LogicalTime::from_millis(expired)),
-                "sibling" => {
-                    bump(&mut f.sibling(), expired);
-                    assert!(f.cell.now() < LogicalTime::from_millis(DEADLINE));
-                }
-                "authority" => f
-                    .cell
-                    .set_result_authorizer(Some(Box::new(Contract(false)))),
-                "unsupported" => f.cell.set_result_authorizer(None),
-                _ => unreachable!(),
-            }
-            let base = count(&f.cell);
-            let code = if fence == "unsupported" {
-                "action.receipt_effect_unsupported"
-            } else {
-                "action.receipt_not_accepted"
-            };
-            refusal(confirm(&mut f.cell, &digest, fence), code);
-            check_run(&f.cell, "run-1", false);
-            assert_eq!((count(&f.cell), pending(&f.cell)), (base, 1));
-            if matches!(fence, "authority" | "unsupported") {
-                f.cell.set_result_authorizer(Some(Box::new(Contract(true))));
-                assert!(accepted(&f.cell, &digest));
-                if fence == "authority" {
-                    committed(confirm(&mut f.cell, &digest, "restored"));
-                    check_run(&f.cell, "run-1", true);
-                }
-            }
-        }
-        let mut f = Fixture::new("delivered");
-        let mut invocation = f.dispatch.invocation.clone();
-        invocation.freshness = norn_ir::function::FreshnessMode::DestinationCas;
-        let destination = DispatchedCommand::pin(invocation, sha('7')).unwrap();
-        let mut absent = open(&f.dir.path().join("no-dispatch.sqlite"), SCOPE, &f.receipt);
+#[hegel::test(cases(8))]
+fn dispatch_identity_and_retry_checks(tc: TestCase) {
+    let (tracking, outcome) = draw(&tc, ("TRK-other[a-z]{1,12}", "other-[a-z]{1,10}"));
+    let mut f = Fixture::new("delivered");
+    f.cell.commit(waiting_proposal("run-2", None)).unwrap();
+    let base = count(&f.cell);
+    let mut invocation = f.dispatch.invocation.clone();
+    invocation
+        .inputs
+        .insert("trackingRef".into(), JsonValue::String(tracking));
+    let other = DispatchedCommand::pin(invocation, sha('7')).unwrap();
+    let mut forged = f.dispatch.clone();
+    forged.input_identity = sha('9');
+    let tampered = answer(&f.dispatch, &outcome);
+    for (dispatch, receipt) in [
+        (&other, &answer(&other, "delivered")),
+        (&forged, &f.receipt),
+        (&f.dispatch, &tampered),
+    ] {
         assert!(matches!(
-            retain(
-                &mut absent,
-                &destination,
-                &answer(&destination, "delivered")
-            ),
-            Err(ReceiptIntakeError::Unsupported)
+            retain(&mut f.cell, dispatch, receipt),
+            Err(ReceiptIntakeError::DispatchMismatch)
         ));
-        bump(&mut f.sibling(), expired);
-        let result = retain(&mut f.cell, &f.dispatch, &f.receipt);
+    }
+    refusal(
+        confirm(&mut f.cell, &tampered.content_digest().unwrap(), "tampered"),
+        "action.receipt_unknown",
+    );
+    let digest = f.retain();
+    assert_eq!(f.retain(), digest);
+    for (executor, authorized) in [(None, true), (Some(EXECUTOR), false)] {
+        let result = retain_as(&mut f.cell, &f.dispatch, &f.receipt, executor, authorized);
         assert!(
             matches!(
-                result,
-                Err(ReceiptIntakeError::Refused {
-                    reason: RefusalReason::DeadlinePassed { .. },
-                    ..
-                })
+                (executor, &result),
+                (
+                    None,
+                    Err(ReceiptIntakeError::Refused {
+                        reason: RefusalReason::Unauthenticated,
+                        ..
+                    })
+                ) | (
+                    Some(_),
+                    Err(ReceiptIntakeError::Refused {
+                        reason: RefusalReason::Unauthorized { .. },
+                        ..
+                    })
+                )
             ),
             "{result:?}"
         );
-        refusal(
-            confirm(&mut f.cell, &f.receipt.content_digest().unwrap(), "expired"),
-            "action.receipt_unknown",
-        );
+    }
+    forged = f.dispatch.clone();
+    forged.dependency_token = sha('9');
+    for (dispatch, receipt) in [(&forged, &f.receipt), (&f.dispatch, &tampered)] {
+        assert!(matches!(
+            retain(&mut f.cell, dispatch, receipt),
+            Err(ReceiptIntakeError::DispatchMismatch)
+        ));
+    }
+    for (manifest, run, key, code) in [
+        (sha('e'), "run-1", "manifest", "action.receipt_unknown"),
+        (manifest(), "run-2", "run", "action.receipt_run_mismatch"),
+    ] {
+        refusal(call(&mut f.cell, &manifest, run, &digest, key, true), code);
+        check_run(&f.cell, run, false);
+    }
+    assert_eq!(count(&f.cell), base);
+    assert!(accepted(&f.cell, &digest));
+
+    let mut f = Fixture::with(SCOPE, dispatch(SCOPE, "main"), |d| {
+        let mut r = answer(d, "delivered");
+        r.input_identity = sha('8');
+        r
     });
+    let result = retain(&mut f.cell, &f.dispatch, &f.receipt);
+    assert!(
+        matches!(
+            result,
+            Err(ReceiptIntakeError::Refused {
+                reason: RefusalReason::InputsDiffer,
+                ..
+            })
+        ),
+        "{result:?}"
+    );
+    refusal(
+        confirm(&mut f.cell, &f.receipt.content_digest().unwrap(), "inputs"),
+        "action.receipt_unknown",
+    );
+    check_run(&f.cell, "run-1", false);
 }
 
-#[test]
-fn governing_law_and_caller_authority_still_decide_publication() {
-    assert_hegel(8, |tc| {
-        let (key, retries) = draw(&tc, ("refused-[a-z]{1,12}", 1usize..5));
-        for (outcome, allowed) in [("held", true), ("delivered", false)] {
-            let mut f = Fixture::new(outcome);
-            let (digest, base) = (f.retain(), count(&f.cell));
-            for i in 0..retries {
-                let err = call(
-                    &mut f.cell,
-                    &manifest(),
-                    "run-1",
-                    &digest,
-                    &format!("{key}-{i}"),
-                    allowed,
-                )
-                .unwrap_err();
-                assert!(!err.code().starts_with("action.receipt_"), "{err}");
+#[hegel::test(cases(8))]
+fn evidence_is_fenced_at_intake_and_resolution(tc: TestCase) {
+    let expired = draw(&tc, 1_000_001u64..2_000_000);
+    for fence in ["shipment", "local", "sibling", "authority", "unsupported"] {
+        let mut f = Fixture::new("delivered");
+        let digest = f.retain();
+        assert!(accepted(&f.cell, &digest));
+        match fence {
+            "shipment" => {
+                f.cell
+                    .commit(Proposal {
+                        writes: vec![put(SHIPMENT, "ship-1", 1, json!({"note":"rerouted"}))],
+                        ..Proposal::empty()
+                    })
+                    .unwrap();
+                assert!(!accepted(&f.cell, &digest));
             }
-            check_run(&f.cell, "run-1", false);
-            let commits = f.cell.commits().unwrap();
-            assert!(
-                commits
-                    .get(base..)
-                    .expect("commit suffix")
-                    .iter()
-                    .all(|c| c.consumed.is_none() && c.written.is_empty() && c.linked.is_empty())
-            );
+            "local" => f.cell.advance_to(LogicalTime::from_millis(expired)),
+            "sibling" => {
+                bump(&mut f.sibling(), expired);
+                assert!(f.cell.now() < LogicalTime::from_millis(DEADLINE));
+            }
+            "authority" => f
+                .cell
+                .set_result_authorizer(Some(Box::new(Contract(false)))),
+            "unsupported" => f.cell.set_result_authorizer(None),
+            _ => unreachable!(),
+        }
+        let base = count(&f.cell);
+        let code = if fence == "unsupported" {
+            "action.receipt_effect_unsupported"
+        } else {
+            "action.receipt_not_accepted"
+        };
+        refusal(confirm(&mut f.cell, &digest, fence), code);
+        check_run(&f.cell, "run-1", false);
+        assert_eq!((count(&f.cell), pending(&f.cell)), (base, 1));
+        if matches!(fence, "authority" | "unsupported") {
+            f.cell.set_result_authorizer(Some(Box::new(Contract(true))));
             assert!(accepted(&f.cell, &digest));
-            if !allowed {
-                committed(confirm(&mut f.cell, &digest, "authorized"));
+            if fence == "authority" {
+                committed(confirm(&mut f.cell, &digest, "restored"));
                 check_run(&f.cell, "run-1", true);
             }
         }
-    });
+    }
+    let mut f = Fixture::new("delivered");
+    let mut invocation = f.dispatch.invocation.clone();
+    invocation.freshness = norn_ir::function::FreshnessMode::DestinationCas;
+    let destination = DispatchedCommand::pin(invocation, sha('7')).unwrap();
+    let mut absent = open(&f.dir.path().join("no-dispatch.sqlite"), SCOPE, &f.receipt);
+    assert!(matches!(
+        retain(
+            &mut absent,
+            &destination,
+            &answer(&destination, "delivered")
+        ),
+        Err(ReceiptIntakeError::Unsupported)
+    ));
+    bump(&mut f.sibling(), expired);
+    let result = retain(&mut f.cell, &f.dispatch, &f.receipt);
+    assert!(
+        matches!(
+            result,
+            Err(ReceiptIntakeError::Refused {
+                reason: RefusalReason::DeadlinePassed { .. },
+                ..
+            })
+        ),
+        "{result:?}"
+    );
+    refusal(
+        confirm(&mut f.cell, &f.receipt.content_digest().unwrap(), "expired"),
+        "action.receipt_unknown",
+    );
+}
+
+#[hegel::test(cases(8))]
+fn governing_law_and_caller_authority_still_decide_publication(tc: TestCase) {
+    let (key, retries) = draw(&tc, ("refused-[a-z]{1,12}", 1usize..5));
+    for (outcome, allowed) in [("held", true), ("delivered", false)] {
+        let mut f = Fixture::new(outcome);
+        let (digest, base) = (f.retain(), count(&f.cell));
+        for i in 0..retries {
+            let err = call(
+                &mut f.cell,
+                &manifest(),
+                "run-1",
+                &digest,
+                &format!("{key}-{i}"),
+                allowed,
+            )
+            .unwrap_err();
+            assert!(!err.code().starts_with("action.receipt_"), "{err}");
+        }
+        check_run(&f.cell, "run-1", false);
+        let commits = f.cell.commits().unwrap();
+        assert!(
+            commits
+                .get(base..)
+                .expect("commit suffix")
+                .iter()
+                .all(|c| c.consumed.is_none() && c.written.is_empty() && c.linked.is_empty())
+        );
+        assert!(accepted(&f.cell, &digest));
+        if !allowed {
+            committed(confirm(&mut f.cell, &digest, "authorized"));
+            check_run(&f.cell, "run-1", true);
+        }
+    }
 }
 
 pub(super) struct InterceptedCell<'a> {
@@ -799,126 +789,120 @@ fn race(mut cell: Sqlite, digest: &Digest, race: impl FnOnce(&mut Sqlite)) -> (S
     (cell, outcome)
 }
 
-#[test]
-fn competing_consumptions_have_exactly_one_winner() {
-    assert_hegel(8, |tc| {
-        let winner = draw(&tc, "winner-[a-z]{1,10}");
-        for separate_handle in [false, true] {
-            let mut f = Fixture::new("delivered");
-            let (digest, base) = (f.retain(), count(&f.cell));
-            let mut sibling = separate_handle.then(|| f.sibling());
-            if let Some(cell) = &mut sibling {
-                cell.advance_to(LogicalTime::from_millis(WITHIN_DEADLINE));
-            }
-            let (mut cell, outcome) = race(f.cell, &digest, |cell| {
-                committed(confirm(sibling.as_mut().unwrap_or(cell), &digest, &winner));
-            });
-            refusal(outcome, "action.receipt_not_pending");
-            check_run(&cell, "run-1", true);
-            assert_eq!(count(&cell), base.saturating_add(1));
-            if !separate_handle {
-                assert!(matches!(
-                    confirm(&mut cell, &digest, &winner).unwrap(),
-                    ActionOutcome::Replayed { .. }
-                ));
-                assert_eq!(count(&cell), base.saturating_add(1));
-            }
+#[hegel::test(cases(8))]
+fn competing_consumptions_have_exactly_one_winner(tc: TestCase) {
+    let winner = draw(&tc, "winner-[a-z]{1,10}");
+    for separate_handle in [false, true] {
+        let mut f = Fixture::new("delivered");
+        let (digest, base) = (f.retain(), count(&f.cell));
+        let mut sibling = separate_handle.then(|| f.sibling());
+        if let Some(cell) = &mut sibling {
+            cell.advance_to(LogicalTime::from_millis(WITHIN_DEADLINE));
         }
-    });
+        let (mut cell, outcome) = race(f.cell, &digest, |cell| {
+            committed(confirm(sibling.as_mut().unwrap_or(cell), &digest, &winner));
+        });
+        refusal(outcome, "action.receipt_not_pending");
+        check_run(&cell, "run-1", true);
+        assert_eq!(count(&cell), base.saturating_add(1));
+        if !separate_handle {
+            assert!(matches!(
+                confirm(&mut cell, &digest, &winner).unwrap(),
+                ActionOutcome::Replayed { .. }
+            ));
+            assert_eq!(count(&cell), base.saturating_add(1));
+        }
+    }
 }
 
-#[test]
-fn resolved_receipts_recheck_command_state_clock_and_authority_at_commit() {
-    assert_hegel(8, |tc| {
-        let (within, expired) = draw(&tc, (500_000u64..999_999, 1_000_001u64..2_000_000));
-        for change in ["cancel", "within", "past", "revoke"] {
-            let mut f = Fixture::new("delivered");
-            let (digest, base, mut sibling) = (f.retain(), count(&f.cell), f.sibling());
-            let (mut cell, result) = race(f.cell, &digest, |cell| match change {
-                "cancel" => {
-                    let state = CommandState::dispatched(&f.dispatch).cancel().unwrap();
-                    sibling
-                        .commit(Proposal {
-                            writes: vec![put(
-                                FUNCTION_COMMAND_TYPE,
-                                "run-1/confirm",
-                                1,
-                                json!({"state":state}),
-                            )],
-                            ..Proposal::empty()
-                        })
-                        .unwrap();
-                }
-                "within" => bump(&mut sibling, within),
-                "past" => bump(&mut sibling, expired),
-                "revoke" => cell.set_result_authorizer(Some(Box::new(Contract(false)))),
-                _ => unreachable!(),
-            });
-            if change == "within" {
-                committed(result);
-                check_run(&cell, "run-1", true);
-                assert_eq!(pending(&cell), 0);
-                continue;
+#[hegel::test(cases(8))]
+fn resolved_receipts_recheck_command_state_clock_and_authority_at_commit(tc: TestCase) {
+    let (within, expired) = draw(&tc, (500_000u64..999_999, 1_000_001u64..2_000_000));
+    for change in ["cancel", "within", "past", "revoke"] {
+        let mut f = Fixture::new("delivered");
+        let (digest, base, mut sibling) = (f.retain(), count(&f.cell), f.sibling());
+        let (mut cell, result) = race(f.cell, &digest, |cell| match change {
+            "cancel" => {
+                let state = CommandState::dispatched(&f.dispatch).cancel().unwrap();
+                sibling
+                    .commit(Proposal {
+                        writes: vec![put(
+                            FUNCTION_COMMAND_TYPE,
+                            "run-1/confirm",
+                            1,
+                            json!({"state":state}),
+                        )],
+                        ..Proposal::empty()
+                    })
+                    .unwrap();
             }
+            "within" => bump(&mut sibling, within),
+            "past" => bump(&mut sibling, expired),
+            "revoke" => cell.set_result_authorizer(Some(Box::new(Contract(false)))),
+            _ => unreachable!(),
+        });
+        if change == "within" {
+            committed(result);
+            check_run(&cell, "run-1", true);
+            assert_eq!(pending(&cell), 0);
+            continue;
+        }
+        refusal(
+            result,
+            if change == "cancel" {
+                "decision.stale_state"
+            } else {
+                "action.receipt_not_accepted"
+            },
+        );
+        check_run(&cell, "run-1", false);
+        assert_eq!(
+            (pending(&cell), count(&cell)),
+            (1, base.saturating_add(usize::from(change != "revoke")))
+        );
+        if change == "cancel" {
             refusal(
-                result,
-                if change == "cancel" {
-                    "decision.stale_state"
-                } else {
-                    "action.receipt_not_accepted"
-                },
+                confirm(&mut cell, &digest, "retry"),
+                "action.receipt_not_accepted",
             );
             check_run(&cell, "run-1", false);
-            assert_eq!(
-                (pending(&cell), count(&cell)),
-                (1, base.saturating_add(usize::from(change != "revoke")))
-            );
-            if change == "cancel" {
-                refusal(
-                    confirm(&mut cell, &digest, "retry"),
-                    "action.receipt_not_accepted",
-                );
-                check_run(&cell, "run-1", false);
-            }
-            if change == "revoke" {
-                cell.set_result_authorizer(Some(Box::new(Contract(true))));
-                assert!(accepted(&cell, &digest));
-            }
         }
-    });
+        if change == "revoke" {
+            cell.set_result_authorizer(Some(Box::new(Contract(true))));
+            assert!(accepted(&cell, &digest));
+        }
+    }
 }
 
-#[test]
-fn a_fork_never_retains_or_resolves_evidence() {
-    assert_hegel(8, |tc| {
-        let world = draw(&tc, "what-if-[a-z]{1,12}");
-        let mut f = Fixture::new("delivered");
-        let digest = f.retain();
-        let store = f
-            .cell
-            .owner()
-            .fork(&world, &f.cell.owner().verified_head().unwrap())
-            .unwrap();
-        let mut fork = Sqlite::new(store, SCOPE, |_| panic!("a fork never performs")).unwrap();
-        fork.set_result_authorizer(Some(Box::new(Contract(true))));
-        let before = fork.owner().image().unwrap();
-        assert!(matches!(
-            retain(&mut fork, &f.dispatch, &f.receipt),
-            Err(ReceiptIntakeError::Unsupported)
-        ));
-        refusal(
-            confirm(&mut fork, &digest, "fork"),
-            "action.receipt_unknown",
-        );
-        check_run(&fork, "run-1", false);
-        assert_eq!(fork.owner().image().unwrap(), before);
-        assert!(accepted(&f.cell, &digest));
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(restore_evidence(&f, &digest, &world));
-    });
+#[hegel::test(cases(8))]
+fn a_fork_never_retains_or_resolves_evidence(tc: TestCase) {
+    let world = draw(&tc, "what-if-[a-z]{1,12}");
+    let mut f = Fixture::new("delivered");
+    let digest = f.retain();
+    let store = f
+        .cell
+        .owner()
+        .fork(&world, &f.cell.owner().verified_head().unwrap())
+        .unwrap();
+    let mut fork = Sqlite::new(store, SCOPE, |_| panic!("a fork never performs")).unwrap();
+    fork.set_result_authorizer(Some(Box::new(Contract(true))));
+    let before = fork.owner().image().unwrap();
+    assert!(matches!(
+        retain(&mut fork, &f.dispatch, &f.receipt),
+        Err(ReceiptIntakeError::Unsupported)
+    ));
+    refusal(
+        confirm(&mut fork, &digest, "fork"),
+        "action.receipt_unknown",
+    );
+    check_run(&fork, "run-1", false);
+    assert_eq!(fork.owner().image().unwrap(), before);
+    assert!(accepted(&f.cell, &digest));
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(restore_evidence(&f, &digest, &world));
 }
 
 #[rustfmt::skip]
@@ -935,125 +919,121 @@ async fn restore_evidence(f:&Fixture,digest:&Digest,key:&str) {
     assert!(accepted(&f.cell,digest));
 }
 
-#[test]
-fn only_a_bare_refusal_skips_the_embedded_acceptance_authority_check() {
-    assert_hegel(8, |tc| {
-        let (other, generation) = draw(&tc, ("other-[a-z]{1,12}", 2u64..100_000));
-        let mut f = Fixture::new("delivered");
-        let digest = f.retain();
-        let (_, _, acceptance) = f
-            .cell
-            .resolve_accepted_receipt(&reference(&digest), &manifest())
-            .unwrap()
-            .unwrap()
-            .into_parts();
-        let (base, cell) = (count(&f.cell), &mut f.cell);
-        cell.set_result_authorizer(Some(Box::new(Contract(false))));
-        let writes = vec![put(
-            RUN,
-            "run-1",
-            1,
-            json!({"run_id":"run-1","status":"awaiting_perform_confirm","outcome":"delivered"}),
-        )];
-        for writes in [writes, Vec::new()] {
-            let proposal = acceptance.commit(writes, Vec::new(), Vec::new()).unwrap();
-            assert!(matches!(
-                cell.commit(proposal),
-                Err(CommitError::ReceiptNotAccepted { .. })
-            ));
-        }
-        let event = FactEvent::CommandEnqueued {
-            command_id: "run-1/other".into(),
-            generation: 1,
-            idempotency_key: "other".into(),
-            action_call: "none".into(),
-            payload: JsonObject::new(),
-        };
-        let effect = Effect::CancelTimer(TimerId(other.clone()));
-        for (events, effects) in [(vec![event], vec![]), (vec![], vec![effect])] {
-            assert!(matches!(
-                cell.commit(Proposal {
-                    consumes: Some(acceptance.consumed.clone()),
-                    events,
-                    effects,
-                    ..Proposal::empty()
-                }),
-                Err(CommitError::ReceiptNotAccepted { .. })
-            ));
-        }
-        for consumed in [
-            Consumed::Result {
-                command: CommandId(other.clone()),
-                generation: Generation(generation),
-            },
-            Consumed::Timer {
-                id: TimerId(other),
-                incarnation: LedgerSeq(1),
-            },
-        ] {
-            assert!(matches!(
-                cell.commit_result_refusal(consumed),
-                Err(CommitError::ReceiptNotAccepted { .. })
-            ));
-        }
-        check_run(cell, "run-1", false);
-        assert_eq!((count(cell), pending(cell)), (base, 1));
-        let attached = cell.attributed(
-            vec![norn_ir::runtime_object! { "type" => "test.bookkeeping" }],
-            |cell| cell.commit_result_refusal(acceptance.consumed.clone()),
-        );
+#[hegel::test(cases(8))]
+fn only_a_bare_refusal_skips_the_embedded_acceptance_authority_check(tc: TestCase) {
+    let (other, generation) = draw(&tc, ("other-[a-z]{1,12}", 2u64..100_000));
+    let mut f = Fixture::new("delivered");
+    let digest = f.retain();
+    let (_, _, acceptance) = f
+        .cell
+        .resolve_accepted_receipt(&reference(&digest), &manifest())
+        .unwrap()
+        .unwrap()
+        .into_parts();
+    let (base, cell) = (count(&f.cell), &mut f.cell);
+    cell.set_result_authorizer(Some(Box::new(Contract(false))));
+    let writes = vec![put(
+        RUN,
+        "run-1",
+        1,
+        json!({"run_id":"run-1","status":"awaiting_perform_confirm","outcome":"delivered"}),
+    )];
+    for writes in [writes, Vec::new()] {
+        let proposal = acceptance.commit(writes, Vec::new(), Vec::new()).unwrap();
         assert!(matches!(
-            attached,
+            cell.commit(proposal),
             Err(CommitError::ReceiptNotAccepted { .. })
         ));
-        assert_eq!(pending(cell), 1);
-        cell.commit_result_refusal(acceptance.consumed).unwrap();
-        assert_eq!(pending(cell), 0);
-        check_run(cell, "run-1", false);
-    });
+    }
+    let event = FactEvent::CommandEnqueued {
+        command_id: "run-1/other".into(),
+        generation: 1,
+        idempotency_key: "other".into(),
+        action_call: "none".into(),
+        payload: JsonObject::new(),
+    };
+    let effect = Effect::CancelTimer(TimerId(other.clone()));
+    for (events, effects) in [(vec![event], vec![]), (vec![], vec![effect])] {
+        assert!(matches!(
+            cell.commit(Proposal {
+                consumes: Some(acceptance.consumed.clone()),
+                events,
+                effects,
+                ..Proposal::empty()
+            }),
+            Err(CommitError::ReceiptNotAccepted { .. })
+        ));
+    }
+    for consumed in [
+        Consumed::Result {
+            command: CommandId(other.clone()),
+            generation: Generation(generation),
+        },
+        Consumed::Timer {
+            id: TimerId(other),
+            incarnation: LedgerSeq(1),
+        },
+    ] {
+        assert!(matches!(
+            cell.commit_result_refusal(consumed),
+            Err(CommitError::ReceiptNotAccepted { .. })
+        ));
+    }
+    check_run(cell, "run-1", false);
+    assert_eq!((count(cell), pending(cell)), (base, 1));
+    let attached = cell.attributed(
+        vec![norn_ir::runtime_object! { "type" => "test.bookkeeping" }],
+        |cell| cell.commit_result_refusal(acceptance.consumed.clone()),
+    );
+    assert!(matches!(
+        attached,
+        Err(CommitError::ReceiptNotAccepted { .. })
+    ));
+    assert_eq!(pending(cell), 1);
+    cell.commit_result_refusal(acceptance.consumed).unwrap();
+    assert_eq!(pending(cell), 0);
+    check_run(cell, "run-1", false);
 }
 
-#[test]
-fn the_floor_classifier_meets_stale_generations_and_non_text_types() {
-    assert_hegel(8, |tc| {
-        let (stale, tag) = draw(&tc, (2u64..u64::MAX, Gen(gs::integers::<u32>())));
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("cell.sqlite");
-        let mut receipt = answer(&dispatch(SCOPE, "main"), "delivered");
-        receipt.command_id = "plain-1".into();
-        let mut cell = open(&path, SCOPE, &receipt);
-        let plain = CommandId("plain-1".into());
-        cell.commit(Proposal {
-            effects: vec![Effect::Perform(Command {
-                id: plain.clone(),
-                generation: Generation(1),
-                idempotency_key: IdempotencyKey("plain-1/1".into()),
-                freshness: FreshnessPolicy::AppendOnly,
-                deadline: None,
-                payload: decode(json!({"type":tag})),
-            })],
-            ..Proposal::empty()
+#[hegel::test(cases(8))]
+fn the_floor_classifier_meets_stale_generations_and_non_text_types(tc: TestCase) {
+    let (stale, tag) = draw(&tc, (2u64..u64::MAX, Gen(gs::integers::<u32>())));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cell.sqlite");
+    let mut receipt = answer(&dispatch(SCOPE, "main"), "delivered");
+    receipt.command_id = "plain-1".into();
+    let mut cell = open(&path, SCOPE, &receipt);
+    let plain = CommandId("plain-1".into());
+    cell.commit(Proposal {
+        effects: vec![Effect::Perform(Command {
+            id: plain.clone(),
+            generation: Generation(1),
+            idempotency_key: IdempotencyKey("plain-1/1".into()),
+            freshness: FreshnessPolicy::AppendOnly,
+            deadline: None,
+            payload: decode(json!({"type":tag})),
+        })],
+        ..Proposal::empty()
+    })
+    .unwrap();
+    assert!(cell.perform().unwrap().is_some());
+    bump(&mut open(&path, SCOPE, &receipt), WITHIN_DEADLINE);
+    let consume = |generation| {
+        Proposal::empty().consuming(Consumed::Result {
+            command: plain.clone(),
+            generation: Generation(generation),
         })
-        .unwrap();
-        assert!(cell.perform().unwrap().is_some());
-        bump(&mut open(&path, SCOPE, &receipt), WITHIN_DEADLINE);
-        let consume = |generation| {
-            Proposal::empty().consuming(Consumed::Result {
-                command: plain.clone(),
-                generation: Generation(generation),
-            })
-        };
-        for generation in [stale, 9_007_199_254_740_993, u64::MAX] {
-            assert!(
-                matches!(
-                    cell.commit(consume(generation)),
-                    Err(CommitError::NotPending { .. })
-                ),
-                "{generation}"
-            );
-        }
-        cell.advance_to(LogicalTime::from_millis(WITHIN_DEADLINE));
-        cell.commit(consume(1)).unwrap();
-        assert_eq!(pending(&cell), 0);
-    });
+    };
+    for generation in [stale, 9_007_199_254_740_993, u64::MAX] {
+        assert!(
+            matches!(
+                cell.commit(consume(generation)),
+                Err(CommitError::NotPending { .. })
+            ),
+            "{generation}"
+        );
+    }
+    cell.advance_to(LogicalTime::from_millis(WITHIN_DEADLINE));
+    cell.commit(consume(1)).unwrap();
+    assert_eq!(pending(&cell), 0);
 }

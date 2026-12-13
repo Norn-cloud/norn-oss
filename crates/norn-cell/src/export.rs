@@ -715,7 +715,7 @@ impl<S: ExportStorage> StorageExporter<S> {
         let manifest = self.read_manifest().await?;
         let mut address = manifest.head_hash.clone();
         let mut expected_seq = manifest.head_commit_seq;
-        let mut spool = RecordSpool::new(manifest.head_commit_seq)?;
+        let mut spool = RecordSpool::new(manifest.head_commit_seq);
         while expected_seq != 0 {
             let (record, bytes) = self.load_record_with_bytes(&address).await?;
             if record.receipt.body.commit_seq != expected_seq {

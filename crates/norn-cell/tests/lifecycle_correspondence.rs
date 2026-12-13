@@ -8,7 +8,7 @@
     reason = "bounded native correspondence"
 )]
 
-use crate::hegel_support::{Gen, assert_hegel, draw, gs};
+use crate::hegel_support::{Gen, TestCase, cases, draw, gs};
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell::test_door::TestCommit as _;
@@ -354,14 +354,12 @@ fn every_bounded_initialization_and_transition_matches_native_commit() {
     );
 }
 
-#[test]
-fn generated_frozen_contexts_preserve_native_correspondence() {
-    assert_hegel(8, |tc| {
-        let input = draw(&tc, 1_u8..6);
-        let joint = draw(&tc, Gen(gs::booleans()));
-        let disabled = draw(&tc, Gen(gs::booleans()));
-        assert_native_oracle(joint, disabled, input, "draft", None);
-    });
+#[hegel::test(cases(8))]
+fn generated_frozen_contexts_preserve_native_correspondence(tc: TestCase) {
+    let input = draw(&tc, 1_u8..6);
+    let joint = draw(&tc, Gen(gs::booleans()));
+    let disabled = draw(&tc, Gen(gs::booleans()));
+    assert_native_oracle(joint, disabled, input, "draft", None);
 }
 
 #[test]

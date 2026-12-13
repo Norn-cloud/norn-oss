@@ -6,7 +6,7 @@
 )]
 
 use super::common::delegate_sql_engine;
-use crate::hegel_support::{Gen, OptionOf, assert_hegel, draw, gs};
+use crate::hegel_support::{Gen, OptionOf, TestCase, assert_hegel, cases, draw, gs};
 use norn_cell::cell_identity::CellId;
 use norn_cell::engine::NativeEngine;
 use norn_cell::export::Exporter;
@@ -23,22 +23,20 @@ fn model() -> Model {
 fn a() -> CellId {
     id("00112233445566778899aabbccddeeff")
 }
-#[test]
-fn history_is_bound_to_one_identity() {
-    assert_hegel(12, |tc| {
-        let first = draw(&tc, "[a-f0-9]{32}");
-        let other = draw(&tc, "[a-f0-9]{32}");
-        tc.assume(first != other);
-        let source = id(&first);
-        let foreign = id(&other);
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("runtime")
-            .block_on(restore(&source, &foreign));
-        identity_drift(&source, &foreign);
-        journal_drift(&source, &foreign);
-    });
+#[hegel::test(cases(12))]
+fn history_is_bound_to_one_identity(tc: TestCase) {
+    let first = draw(&tc, "[a-f0-9]{32}");
+    let other = draw(&tc, "[a-f0-9]{32}");
+    tc.assume(first != other);
+    let source = id(&first);
+    let foreign = id(&other);
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(restore(&source, &foreign));
+    identity_drift(&source, &foreign);
+    journal_drift(&source, &foreign);
 }
 
 async fn restore(source: &CellId, foreign: &CellId) {
@@ -138,61 +136,58 @@ fn identity_drift(source: &CellId, foreign: &CellId) {
     ));
 }
 
-#[test]
-fn unqualified_local_history_can_record_external_results() {
-    assert_hegel(12, |tc| {
-        use norn_cell::engine::SqlEngine as _;
-        use norn_cell::{EffectRow, OutboxCommand};
-        let payload = draw(&tc, ".{0,80}");
-        let dir = tempfile::tempdir().expect("directory");
-        let path = dir.path().join("legacy.sqlite");
-        drop(HostStore::open(&path, model(), StoreOptions::default()).expect("empty store"));
-        let engine = NativeEngine::open(&path, StoreOptions::default()).expect("engine");
-        engine
-            .execute("DELETE FROM _norn_meta WHERE key IN ('binding:cell_id', 'binding:cell_identity_format')", &[])
-            .expect("legacy fixture");
-        let mut store = HostStore::from_engine(engine, model()).expect("legacy open");
+#[hegel::test(cases(12))]
+fn unqualified_local_history_can_record_external_results(tc: TestCase) {
+    use norn_cell::engine::SqlEngine as _;
+    use norn_cell::{EffectRow, OutboxCommand};
+    let payload = draw(&tc, ".{0,80}");
+    let dir = tempfile::tempdir().expect("directory");
+    let path = dir.path().join("legacy.sqlite");
+    drop(HostStore::open(&path, model(), StoreOptions::default()).expect("empty store"));
+    let engine = NativeEngine::open(&path, StoreOptions::default()).expect("engine");
+    engine
+        .execute("DELETE FROM _norn_meta WHERE key IN ('binding:cell_id', 'binding:cell_identity_format')", &[])
+        .expect("legacy fixture");
+    let mut store = HostStore::from_engine(engine, model()).expect("legacy open");
+    store
+        .commit(&CommitBatch {
+            effects: vec![EffectRow::Enqueue {
+                command: OutboxCommand {
+                    enqueue_position: None,
+                    command_id: "legacy-command".into(),
+                    generation: 0,
+                    idempotency_key: "legacy-operation".into(),
+                    deadline: None,
+                    command: norn_ir::RuntimeValue::Null,
+                },
+            }],
+            ..CommitBatch::default()
+        })
+        .expect("legacy enqueue");
+    assert!(
         store
-            .commit(&CommitBatch {
-                effects: vec![EffectRow::Enqueue {
-                    command: OutboxCommand {
-                        enqueue_position: None,
-                        command_id: "legacy-command".into(),
-                        generation: 0,
-                        idempotency_key: "legacy-operation".into(),
-                        deadline: None,
-                        command: norn_ir::RuntimeValue::Null,
-                    },
-                }],
-                ..CommitBatch::default()
-            })
-            .expect("legacy enqueue");
-        assert!(
-            store
-                .record_performed(
-                    "legacy-command",
-                    0,
-                    &norn_ir::RuntimeValue::String(payload.clone())
-                )
-                .expect("local result")
-        );
-        assert!(matches!(
-            store.export_record(1),
-            Err(CellError::BindingMismatch { .. })
-        ));
-        drop(store);
-        let store =
-            HostStore::open(&path, model(), StoreOptions::default()).expect("legacy reopen");
-        assert_eq!(
-            store
-                .read()
-                .head_command()
-                .expect("command")
-                .expect("pending")
-                .result,
-            Some(norn_ir::RuntimeValue::String(payload))
-        );
-    });
+            .record_performed(
+                "legacy-command",
+                0,
+                &norn_ir::RuntimeValue::String(payload.clone())
+            )
+            .expect("local result")
+    );
+    assert!(matches!(
+        store.export_record(1),
+        Err(CellError::BindingMismatch { .. })
+    ));
+    drop(store);
+    let store = HostStore::open(&path, model(), StoreOptions::default()).expect("legacy reopen");
+    assert_eq!(
+        store
+            .read()
+            .head_command()
+            .expect("command")
+            .expect("pending")
+            .result,
+        Some(norn_ir::RuntimeValue::String(payload))
+    );
 }
 fn journal_drift(source: &CellId, foreign: &CellId) {
     use norn_cell::engine::SqlEngine as _;

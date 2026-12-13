@@ -5,7 +5,7 @@
 #![cfg(feature = "native")]
 
 use super::query_support::{self, fork_conversion};
-use crate::hegel_support::{assert_hegel, draw};
+use crate::hegel_support::{TestCase, cases, draw};
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -278,24 +278,18 @@ fn assert_fork_world_pin_isolated(
     Ok(())
 }
 
-#[test]
-fn question_results_and_simulated_commands_are_scoped_to_the_pinned_world() {
-    assert_hegel(5, |tc| {
-        let decision = draw(&tc, "decision-[a-z0-9]{1,30}");
-        let run = || -> TestResult {
-            assert_fork_question_evaluates_under_world_pin_isolates_pins_and_enforces_pdp(
-                &decision,
-            )?;
-            assert_host_compare_composition_returns_frontiers_pins_and_exact_deltas(&decision)?;
-            assert_host_compare_rejects_incompatible_questions_scopes_and_forged_fork_pins(
-                &decision,
-            )?;
-            assert_main_only_compute_boundaries_refuse_forked_stores(&decision)?;
-            assert_nonempty_simulated_outbox_fork_isolation_and_noninterference(&decision)?;
-            Ok(())
-        };
-        run().unwrap_or_else(|error| panic!("{error}"));
-    });
+#[hegel::test(cases(5))]
+fn question_results_and_simulated_commands_are_scoped_to_the_pinned_world(tc: TestCase) {
+    let decision = draw(&tc, "decision-[a-z0-9]{1,30}");
+    let run = || -> TestResult {
+        assert_fork_question_evaluates_under_world_pin_isolates_pins_and_enforces_pdp(&decision)?;
+        assert_host_compare_composition_returns_frontiers_pins_and_exact_deltas(&decision)?;
+        assert_host_compare_rejects_incompatible_questions_scopes_and_forged_fork_pins(&decision)?;
+        assert_main_only_compute_boundaries_refuse_forked_stores(&decision)?;
+        assert_nonempty_simulated_outbox_fork_isolation_and_noninterference(&decision)?;
+        Ok(())
+    };
+    run().unwrap_or_else(|error| panic!("{error}"));
 }
 
 fn assert_fork_question_evaluates_under_world_pin_isolates_pins_and_enforces_pdp(

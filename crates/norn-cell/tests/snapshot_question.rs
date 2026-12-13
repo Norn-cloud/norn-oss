@@ -12,7 +12,7 @@
 //! histories are the oracle vectors every other engine's lowering must match.
 
 use super::builders::{delete_row, put_row};
-use crate::hegel_support::{Gen, TestCase, VecOf, With, assert_hegel, draw, gs};
+use crate::hegel_support::{Gen, TestCase, VecOf, With, cases, draw, gs};
 use norn_cell::test_door::TestCommit as _;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -212,101 +212,95 @@ fn load(store: &mut HostStore, southern: i64) {
 /// at each earlier commit, asked later, answers as it did then (a version
 /// committed since is not yet known), so a trace at the answer's frontier
 /// reads the members that answer named.
-#[test]
-fn a_stock_known_at_an_earlier_commit_answers_as_it_did_then() {
-    assert_hegel(12, |tc| {
-        let history = draw(&tc, VecOf(version(), 1..12));
-        let (mut store, plan) = question(false);
-        let mut given = Vec::new();
-        for (tick, (subject, quantity, at, north)) in (1u64..).zip(history) {
-            commit(
-                &mut store,
-                tick,
-                &format!("s{subject}"),
-                quantity,
-                INSTANTS[at],
-                if north { "north" } else { "south" },
-            );
-            let frontier = store.verified_head().expect("head").commits;
-            given.push((tick, frontier, answer(&store, &plan)));
-        }
-        for (tick, frontier, then) in given {
-            let at = CLOCK.checked_add(tick).expect("clock");
-            let mut context = context();
-            context.now_ms = at;
-            let cutoff = KnowledgeCutoff {
-                recorded_at: norn_kernel::LogicalTime::from_millis(at),
-                frontier,
-            };
-            let known = store
-                .evaluate_question_known_at(&plan, context, cutoff, |_| Ok(true))
-                .expect("known at the cutoff");
-            assert_eq!(weekly(known.result), then, "as known at commit {frontier}");
-        }
-    });
+#[hegel::test(cases(12))]
+fn a_stock_known_at_an_earlier_commit_answers_as_it_did_then(tc: TestCase) {
+    let history = draw(&tc, VecOf(version(), 1..12));
+    let (mut store, plan) = question(false);
+    let mut given = Vec::new();
+    for (tick, (subject, quantity, at, north)) in (1u64..).zip(history) {
+        commit(
+            &mut store,
+            tick,
+            &format!("s{subject}"),
+            quantity,
+            INSTANTS[at],
+            if north { "north" } else { "south" },
+        );
+        let frontier = store.verified_head().expect("head").commits;
+        given.push((tick, frontier, answer(&store, &plan)));
+    }
+    for (tick, frontier, then) in given {
+        let at = CLOCK.checked_add(tick).expect("clock");
+        let mut context = context();
+        context.now_ms = at;
+        let cutoff = KnowledgeCutoff {
+            recorded_at: norn_kernel::LogicalTime::from_millis(at),
+            frontier,
+        };
+        let known = store
+            .evaluate_question_known_at(&plan, context, cutoff, |_| Ok(true))
+            .expect("known at the cutoff");
+        assert_eq!(weekly(known.result), then, "as known at commit {frontier}");
+    }
 }
 
 /// "See the records" on a semi-additive card: the weekly stock answered,
 /// then moved by a later commit, traces at its answer's frontier and clock
 /// to every member of the week it named.
-#[test]
-fn a_stock_card_traces_at_its_answers_frontier() {
-    assert_hegel(5, |tc| {
-        let later = draw(&tc, 11u64..1000);
-        let (mut store, plan) = question(false);
-        load(&mut store, 3);
-        let mut context = context();
-        context.now_ms = CLOCK.checked_add(1_000_000).expect("clock");
-        let answer = store
-            .evaluate_question(&plan, context.clone(), |_| Ok(true))
-            .expect("answered");
-        let (bucket, members) = answer
-            .rows
-            .iter()
-            .find(|(_, row)| !row.members.is_empty())
-            .map(|(bucket, row)| (bucket.clone(), row.members.len()))
-            .expect("a week with members");
-        commit(
-            &mut store,
-            later,
-            "s1",
-            Some(1),
-            "2026-07-07T12:00:00Z",
-            "north",
-        );
-        let lineage = answer.lineage_ref.clone();
-        let traced = store
-            .trace_question_answered_matching(
-                &plan,
-                context,
-                answer.known_as_of,
-                &|handle| handle == lineage,
-                &bucket,
-                |_| Ok(true),
-                norn_cell::compute::lineage::LineageDisclosure {
-                    values: &mut |_| Ok(true),
-                    source: &mut |_| Ok(true),
-                },
-            )
-            .expect("traced at its frontier");
-        assert_eq!(traced.contributions.len(), members);
-    });
+#[hegel::test(cases(5))]
+fn a_stock_card_traces_at_its_answers_frontier(tc: TestCase) {
+    let later = draw(&tc, 11u64..1000);
+    let (mut store, plan) = question(false);
+    load(&mut store, 3);
+    let mut context = context();
+    context.now_ms = CLOCK.checked_add(1_000_000).expect("clock");
+    let answer = store
+        .evaluate_question(&plan, context.clone(), |_| Ok(true))
+        .expect("answered");
+    let (bucket, members) = answer
+        .rows
+        .iter()
+        .find(|(_, row)| !row.members.is_empty())
+        .map(|(bucket, row)| (bucket.clone(), row.members.len()))
+        .expect("a week with members");
+    commit(
+        &mut store,
+        later,
+        "s1",
+        Some(1),
+        "2026-07-07T12:00:00Z",
+        "north",
+    );
+    let lineage = answer.lineage_ref.clone();
+    let traced = store
+        .trace_question_answered_matching(
+            &plan,
+            context,
+            answer.known_as_of,
+            &|handle| handle == lineage,
+            &bucket,
+            |_| Ok(true),
+            norn_cell::compute::lineage::LineageDisclosure {
+                values: &mut |_| Ok(true),
+                source: &mut |_| Ok(true),
+            },
+        )
+        .expect("traced at its frontier");
+    assert_eq!(traced.contributions.len(), members);
 }
 
 /// Grouped by a non-time property, the stock is read as of the window's end,
 /// and each subject is in the group its as-of version names.
-#[test]
-fn a_stock_grouped_by_location_is_read_as_of_the_windows_end() {
-    assert_hegel(5, |tc| {
-        let southern = draw(&tc, 1i64..1000);
-        let (mut store, plan) = grouped(false, &json!([{"path": {"property": "location"}}]));
-        load(&mut store, southern);
-        let expected = BTreeMap::from([
-            ("north".to_owned(), ("102".to_owned(), 1)),
-            ("south".to_owned(), (southern.to_string(), 0)),
-        ]);
-        assert_eq!(answer(&store, &plan), expected);
-    });
+#[hegel::test(cases(5))]
+fn a_stock_grouped_by_location_is_read_as_of_the_windows_end(tc: TestCase) {
+    let southern = draw(&tc, 1i64..1000);
+    let (mut store, plan) = grouped(false, &json!([{"path": {"property": "location"}}]));
+    load(&mut store, southern);
+    let expected = BTreeMap::from([
+        ("north".to_owned(), ("102".to_owned(), 1)),
+        ("south".to_owned(), (southern.to_string(), 0)),
+    ]);
+    assert_eq!(answer(&store, &plan), expected);
 }
 
 /// Observation instants spanning the window, two before it and one at a week boundary.
@@ -345,50 +339,48 @@ fn version() -> With<fn(&TestCase) -> Version> {
 }
 
 /// METRIC-ASOF-ORACLE: the cell equals an independent per-subject fold.
-#[test]
-fn the_cell_equals_an_independent_per_subject_fold() {
-    assert_hegel(24, |tc| {
-        let history = draw(&tc, VecOf(version(), 1..14));
-        let north_only = draw(&tc, Gen(gs::booleans()));
-        let (mut store, plan) = question(north_only);
-        for (tick, (subject, quantity, at, north)) in (1u64..).zip(&history) {
-            let location = if *north { "north" } else { "south" };
-            commit(
-                &mut store,
-                tick,
-                &format!("s{subject}"),
-                *quantity,
-                INSTANTS[*at],
-                location,
-            );
-        }
-        let mut expected = BTreeMap::new();
-        for (week, end) in WEEKS.iter().zip(WEEK_ENDS) {
-            let (mut total, mut nulls, mut present) = (0i64, 0u64, false);
-            for subject in 0..3 {
-                let last = history
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, (s, _, at, _))| *s == subject && INSTANTS[*at] < end)
-                    .max_by_key(|(commit, (_, _, at, _))| (INSTANTS[*at], *commit));
-                let Some((_, (_, quantity, _, north))) = last else {
-                    continue;
-                };
-                if north_only && !north {
-                    continue;
-                }
-                present = true;
-                match quantity {
-                    Some(q) => total = total.checked_add(*q).expect("bounded total"),
-                    None => nulls = nulls.checked_add(1).expect("bounded nulls"),
-                }
+#[hegel::test(cases(24))]
+fn the_cell_equals_an_independent_per_subject_fold(tc: TestCase) {
+    let history = draw(&tc, VecOf(version(), 1..14));
+    let north_only = draw(&tc, Gen(gs::booleans()));
+    let (mut store, plan) = question(north_only);
+    for (tick, (subject, quantity, at, north)) in (1u64..).zip(&history) {
+        let location = if *north { "north" } else { "south" };
+        commit(
+            &mut store,
+            tick,
+            &format!("s{subject}"),
+            *quantity,
+            INSTANTS[*at],
+            location,
+        );
+    }
+    let mut expected = BTreeMap::new();
+    for (week, end) in WEEKS.iter().zip(WEEK_ENDS) {
+        let (mut total, mut nulls, mut present) = (0i64, 0u64, false);
+        for subject in 0..3 {
+            let last = history
+                .iter()
+                .enumerate()
+                .filter(|(_, (s, _, at, _))| *s == subject && INSTANTS[*at] < end)
+                .max_by_key(|(commit, (_, _, at, _))| (INSTANTS[*at], *commit));
+            let Some((_, (_, quantity, _, north))) = last else {
+                continue;
+            };
+            if north_only && !north {
+                continue;
             }
-            if present {
-                expected.insert((*week).to_owned(), (total.to_string(), nulls));
+            present = true;
+            match quantity {
+                Some(q) => total = total.checked_add(*q).expect("bounded total"),
+                None => nulls = nulls.checked_add(1).expect("bounded nulls"),
             }
         }
-        assert_eq!(answer(&store, &plan), expected);
-    });
+        if present {
+            expected.insert((*week).to_owned(), (total.to_string(), nulls));
+        }
+    }
+    assert_eq!(answer(&store, &plan), expected);
 }
 
 fn stock_put(key: &str, quantity: i64, at: &str) -> norn_cell::FactWriteRow {
@@ -431,61 +423,57 @@ fn eval_known_at(
     )
 }
 
-#[test]
-fn indexed_as_of_handles_over_10000_revisions_and_authenticates_only_winners() {
-    assert_hegel(2, |tc| {
-        let width = draw(&tc, 100i64..120);
-        let (mut store, plan) = question(false);
-        let weeks = [
-            ("2026-07-07T00:00:00Z", "2026-07-08T00:00:00Z", 111),
-            ("2026-07-14T00:00:00Z", "2026-07-15T00:00:00Z", 222),
-            ("2026-07-21T00:00:00Z", "2026-07-22T00:00:00Z", 333),
-            ("2026-07-28T00:00:00Z", "2026-07-29T00:00:00Z", 444),
-            ("2026-08-04T00:00:00Z", "2026-08-05T00:00:00Z", 555),
-        ];
-        let (mut tick, mut mid_cutoff) = (1_u64, None);
-        for (idx, (filler_at, win_at, win_qty)) in weeks.into_iter().enumerate() {
-            for _ in 0..20 {
-                let writes = (0..width).map(|j| stock_put("s1", j, filler_at)).collect();
-                let lt = CLOCK.checked_add(tick).expect("clock");
-                store
-                    .commit(&CommitBatch {
-                        world: WORLD.into(),
-                        scope: "synthetic".into(),
-                        logical_time: lt,
-                        writes,
-                        ..CommitBatch::default()
-                    })
-                    .expect("bulk");
-                tick = tick.checked_add(1).expect("tick");
-            }
-            commit(&mut store, tick, "s1", Some(win_qty), win_at, "north");
-            if idx == 1 {
-                mid_cutoff = Some((
-                    CLOCK.checked_add(tick).expect("clock"),
-                    store.verified_head().expect("h").commits,
-                ));
-            }
+#[hegel::test(cases(2))]
+fn indexed_as_of_handles_over_10000_revisions_and_authenticates_only_winners(tc: TestCase) {
+    let width = draw(&tc, 100i64..120);
+    let (mut store, plan) = question(false);
+    let weeks = [
+        ("2026-07-07T00:00:00Z", "2026-07-08T00:00:00Z", 111),
+        ("2026-07-14T00:00:00Z", "2026-07-15T00:00:00Z", 222),
+        ("2026-07-21T00:00:00Z", "2026-07-22T00:00:00Z", 333),
+        ("2026-07-28T00:00:00Z", "2026-07-29T00:00:00Z", 444),
+        ("2026-08-04T00:00:00Z", "2026-08-05T00:00:00Z", 555),
+    ];
+    let (mut tick, mut mid_cutoff) = (1_u64, None);
+    for (idx, (filler_at, win_at, win_qty)) in weeks.into_iter().enumerate() {
+        for _ in 0..20 {
+            let writes = (0..width).map(|j| stock_put("s1", j, filler_at)).collect();
+            let lt = CLOCK.checked_add(tick).expect("clock");
+            store
+                .commit(&CommitBatch {
+                    world: WORLD.into(),
+                    scope: "synthetic".into(),
+                    logical_time: lt,
+                    writes,
+                    ..CommitBatch::default()
+                })
+                .expect("bulk");
             tick = tick.checked_add(1).expect("tick");
         }
-        assert!(store.read().version(WORLD, TYPE, "s1").expect("v") > 10_000);
-        crate::history::reset_proven_snapshot_count();
-        assert_eq!(answer(&store, &plan), week_map([111, 222, 333, 444, 555]));
-        assert_eq!(crate::history::proven_snapshot_count(), 5);
-        crate::history::reset_proven_snapshot_count();
-        assert_eq!(
-            eval_known_at(&store, &plan, mid_cutoff.expect("mid")),
-            week_map([111, 222, 222, 222, 222])
-        );
-        assert!(crate::history::proven_snapshot_count() <= 3);
-    });
+        commit(&mut store, tick, "s1", Some(win_qty), win_at, "north");
+        if idx == 1 {
+            mid_cutoff = Some((
+                CLOCK.checked_add(tick).expect("clock"),
+                store.verified_head().expect("h").commits,
+            ));
+        }
+        tick = tick.checked_add(1).expect("tick");
+    }
+    assert!(store.read().version(WORLD, TYPE, "s1").expect("v") > 10_000);
+    crate::history::reset_proven_snapshot_count();
+    assert_eq!(answer(&store, &plan), week_map([111, 222, 333, 444, 555]));
+    assert_eq!(crate::history::proven_snapshot_count(), 5);
+    crate::history::reset_proven_snapshot_count();
+    assert_eq!(
+        eval_known_at(&store, &plan, mid_cutoff.expect("mid")),
+        week_map([111, 222, 222, 222, 222])
+    );
+    assert!(crate::history::proven_snapshot_count() <= 3);
 }
 
-#[test]
-fn indexed_as_of_preserves_tie_breaks_tombstones_backfill_and_tamper_refusal() {
-    assert_hegel(5, |tc| {
-        indexed_as_of_preserves_tie_breaks_tombstones_backfill_and_tamper_refusal_case(&tc);
-    });
+#[hegel::test(cases(5))]
+fn indexed_as_of_preserves_tie_breaks_tombstones_backfill_and_tamper_refusal(tc: TestCase) {
+    indexed_as_of_preserves_tie_breaks_tombstones_backfill_and_tamper_refusal_case(&tc);
 }
 
 #[allow(clippy::expect_used, reason = "test helper")]

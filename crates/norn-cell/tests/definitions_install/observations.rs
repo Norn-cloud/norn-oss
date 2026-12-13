@@ -3,7 +3,7 @@ use super::{
     storage::{CountedEngine, WriteCounter},
     *,
 };
-use crate::hegel_support::{assert_hegel, draw, gs};
+use crate::hegel_support::{TestCase, assert_hegel, cases, draw, gs};
 use norn_cell::MappingConflict;
 use norn_cell::mapping_bundle::{MappingBundle, MappingInput};
 use norn_cell::{Consumption, SqliteCell};
@@ -150,85 +150,83 @@ mod helpers {
 use helpers::*;
 
 #[rustfmt::skip]
-#[test]
-fn obs_recovery_upgrade_idempotent_cutoff_and_legacy_candidates() {
-    assert_hegel(4, |tc| {
-        let fraction = draw(&tc, 1u32..80);
-        let (seed, orig_id) = SeededStore::capture_with(|p| {
-            let mut c = purity_host(p, false);
-            capture(&mut c, "original", "1.20", true);
-            let orig = fnd(c.owner(), MID)[0].id.clone();
-            let prev = c.owner().defs(None).expect("d");
-            let mut arts: Vec<ArtifactEnvelope> = from_str(&prev.canonical_set).expect("a");
-            let mut snap = c.owner().model().definitions_snapshot();
-            let mut law = serde_json::to_value(&arts[1]).expect("l");
-            law["version"] = json!("0.2.0");
-        law["payload"]["response"]["expression"] = purity_expr("0.500000");
-            arts[1] = from_value(law).expect("l");
-            snap.law_artifacts = vec![arts[1].clone()];
-            let (m, old) = (Model::from_snapshot(&snap).expect("m"), c.owner().model().clone());
-            drop(c);
-            let mut st = ost(p, old);
-            inst(&mut st, "tight", prev.installed_at.saturating_add(1), m, &arts, Some(prev.version));
-            let mut c = qc(st);
-            capture(&mut c, "still-bad", &format!("1.{fraction:02}"), true);
-            assert!(fnd(c.owner(), MID).iter().all(|f| f.status == FStatus::Open));
-            (c.into_store(), orig)
-        });
-        assert_hegel(16, move |tc| {
-            let frac = tc.draw(gs::integers::<u16>().min_value(501).max_value(999));
-            let d = tempfile::tempdir().expect("d");
-            let p = d.path().join("up.sqlite");
-            let mut c = qc(seed.open(&p));
-            capture(&mut c, "old-ok", &format!("0.{frac:03}"), true);
-            let fs = fnd(c.owner(), MID);
-            assert_eq!(fs.iter().find(|f| f.id == orig_id).expect("o").status, FStatus::Resolved);
-            assert!(fs.iter().any(|f| f.status == FStatus::Open) && auth(c.owner(), MID).is_none());
-            capture(&mut c, "both-ok", "0.40", true);
-            assert!(fnd(c.owner(), MID).iter().all(|f| f.status == FStatus::Resolved));
-            assert!(auth(c.owner(), MID).is_some());
-            let ev = fevs(c.owner()).into_iter().find(|e| fstr(&e.event, "id") == Some(&orig_id)).expect("ev");
-            assert_eq!(fstr(&ev.event, "status"), Some("open"));
-            let sql = format!("UPDATE {} SET {} = {} + 1", quote_identifier("o:quality.Measurement"), quote_identifier(VERSION_COLUMN), quote_identifier(VERSION_COLUMN));
-            NativeEngine::open(&p, StoreOptions::default()).expect("e").execute(&sql, &[]).expect("t");
-            assert!(c.owner().read().observation_findings(MAIN_WORLD, MEAS, MID).is_err());
-        });
-
-        let dir = tempfile::tempdir().expect("d");
-        let path = dir.path().join("cut.sqlite");
-        let mut cell = purity_host(&path, false);
-        capture(&mut cell, "init", "1.20", true);
-        let (model, ev) = (cell.owner().model().clone(), fevs(cell.owner())[0].event.clone());
-        let orig: DataQualityFinding = rdec(ev.get("fact").expect("f")).expect("d");
-        let rule = DataQualityRuleRef::Builtin { id: "test.capture.retry".into(), version: "1".into() };
-        let finding = DataQualityFinding::v2(rule, orig.subjects, orig.severity, orig.message, orig.outcome, orig.provenance, orig.first_seen, orig.last_seen, orig.status).expect("f").with_evidence_digest(orig.evidence_digest.expect("d")).expect("id");
-        drop(cell);
-        let mut st = ost(&path, model);
-        let fact = renc(&finding).expect("e");
-        st.inject("retry-prod", &fact).expect("i");
-        let batch = CommitBatch {
-            world: MAIN_WORLD.into(), scope: SCOPE.into(), logical_time: st.read().clock_floor().expect("c"),
-            idempotency_key: Some("f-req".into()), consumes: Some(Consumption::Observation { observation_id: "retry-prod".into() }),
-            events: vec![runtime_object! {"op"=>"data_quality_finding","fact"=>fact}], ..CommitBatch::default()
-        };
-        assert!(matches!(st.commit(&batch).expect("1"), CommitOutcome::Committed(_)));
-        assert!(matches!(st.commit(&batch).expect("2"), CommitOutcome::Replayed(_)));
-        assert_eq!(fevs(&st).iter().filter(|e| fstr(&e.event, "id") == Some(&finding.id)).count(), 1);
-
-        let lp = dir.path().join("leg.sqlite");
-        let mut lst = ost(&lp, purity_host(&lp, false).owner().model().clone());
-        for i in 0..65 {
-            let cb = CommitBatch { world: MAIN_WORLD.into(), scope: SCOPE.into(), logical_time: lst.read().clock_floor().expect("c"), idempotency_key: Some(format!("l-{i}")), events: vec![ev.clone()], ..CommitBatch::default() };
-            lst.commit(&cb).expect("l");
-        }
-        let mut lc = qc(lst);
-        capture(&mut lc, "first", "1.20", true);
-        capture(&mut lc, "redel", "1.20", true);
-        let rd = lc.owner().read();
-        let vcnt = fevs(lc.owner()).iter().filter(|e| rd.verified_history_event(e).expect("p").is_some()).count();
-        assert_eq!((vcnt, fnd(lc.owner(), MID).len()), (1, 1));
-        assert!(rd.object(MAIN_WORLD, MEAS, MID).expect("o").is_some());
+#[hegel::test(cases(4))]
+fn obs_recovery_upgrade_idempotent_cutoff_and_legacy_candidates(tc: TestCase) {
+    let fraction = draw(&tc, 1u32..80);
+    let (seed, orig_id) = SeededStore::capture_with(|p| {
+        let mut c = purity_host(p, false);
+        capture(&mut c, "original", "1.20", true);
+        let orig = fnd(c.owner(), MID)[0].id.clone();
+        let prev = c.owner().defs(None).expect("d");
+        let mut arts: Vec<ArtifactEnvelope> = from_str(&prev.canonical_set).expect("a");
+        let mut snap = c.owner().model().definitions_snapshot();
+        let mut law = serde_json::to_value(&arts[1]).expect("l");
+        law["version"] = json!("0.2.0");
+    law["payload"]["response"]["expression"] = purity_expr("0.500000");
+        arts[1] = from_value(law).expect("l");
+        snap.law_artifacts = vec![arts[1].clone()];
+        let (m, old) = (Model::from_snapshot(&snap).expect("m"), c.owner().model().clone());
+        drop(c);
+        let mut st = ost(p, old);
+        inst(&mut st, "tight", prev.installed_at.saturating_add(1), m, &arts, Some(prev.version));
+        let mut c = qc(st);
+        capture(&mut c, "still-bad", &format!("1.{fraction:02}"), true);
+        assert!(fnd(c.owner(), MID).iter().all(|f| f.status == FStatus::Open));
+        (c.into_store(), orig)
     });
+    assert_hegel(16, move |tc| {
+        let frac = tc.draw(gs::integers::<u16>().min_value(501).max_value(999));
+        let d = tempfile::tempdir().expect("d");
+        let p = d.path().join("up.sqlite");
+        let mut c = qc(seed.open(&p));
+        capture(&mut c, "old-ok", &format!("0.{frac:03}"), true);
+        let fs = fnd(c.owner(), MID);
+        assert_eq!(fs.iter().find(|f| f.id == orig_id).expect("o").status, FStatus::Resolved);
+        assert!(fs.iter().any(|f| f.status == FStatus::Open) && auth(c.owner(), MID).is_none());
+        capture(&mut c, "both-ok", "0.40", true);
+        assert!(fnd(c.owner(), MID).iter().all(|f| f.status == FStatus::Resolved));
+        assert!(auth(c.owner(), MID).is_some());
+        let ev = fevs(c.owner()).into_iter().find(|e| fstr(&e.event, "id") == Some(&orig_id)).expect("ev");
+        assert_eq!(fstr(&ev.event, "status"), Some("open"));
+        let sql = format!("UPDATE {} SET {} = {} + 1", quote_identifier("o:quality.Measurement"), quote_identifier(VERSION_COLUMN), quote_identifier(VERSION_COLUMN));
+        NativeEngine::open(&p, StoreOptions::default()).expect("e").execute(&sql, &[]).expect("t");
+        assert!(c.owner().read().observation_findings(MAIN_WORLD, MEAS, MID).is_err());
+    });
+
+    let dir = tempfile::tempdir().expect("d");
+    let path = dir.path().join("cut.sqlite");
+    let mut cell = purity_host(&path, false);
+    capture(&mut cell, "init", "1.20", true);
+    let (model, ev) = (cell.owner().model().clone(), fevs(cell.owner())[0].event.clone());
+    let orig: DataQualityFinding = rdec(ev.get("fact").expect("f")).expect("d");
+    let rule = DataQualityRuleRef::Builtin { id: "test.capture.retry".into(), version: "1".into() };
+    let finding = DataQualityFinding::v2(rule, orig.subjects, orig.severity, orig.message, orig.outcome, orig.provenance, orig.first_seen, orig.last_seen, orig.status).expect("f").with_evidence_digest(orig.evidence_digest.expect("d")).expect("id");
+    drop(cell);
+    let mut st = ost(&path, model);
+    let fact = renc(&finding).expect("e");
+    st.inject("retry-prod", &fact).expect("i");
+    let batch = CommitBatch {
+        world: MAIN_WORLD.into(), scope: SCOPE.into(), logical_time: st.read().clock_floor().expect("c"),
+        idempotency_key: Some("f-req".into()), consumes: Some(Consumption::Observation { observation_id: "retry-prod".into() }),
+        events: vec![runtime_object! {"op"=>"data_quality_finding","fact"=>fact}], ..CommitBatch::default()
+    };
+    assert!(matches!(st.commit(&batch).expect("1"), CommitOutcome::Committed(_)));
+    assert!(matches!(st.commit(&batch).expect("2"), CommitOutcome::Replayed(_)));
+    assert_eq!(fevs(&st).iter().filter(|e| fstr(&e.event, "id") == Some(&finding.id)).count(), 1);
+
+    let lp = dir.path().join("leg.sqlite");
+    let mut lst = ost(&lp, purity_host(&lp, false).owner().model().clone());
+    for i in 0..65 {
+        let cb = CommitBatch { world: MAIN_WORLD.into(), scope: SCOPE.into(), logical_time: lst.read().clock_floor().expect("c"), idempotency_key: Some(format!("l-{i}")), events: vec![ev.clone()], ..CommitBatch::default() };
+        lst.commit(&cb).expect("l");
+    }
+    let mut lc = qc(lst);
+    capture(&mut lc, "first", "1.20", true);
+    capture(&mut lc, "redel", "1.20", true);
+    let rd = lc.owner().read();
+    let vcnt = fevs(lc.owner()).iter().filter(|e| rd.verified_history_event(e).expect("p").is_some()).count();
+    assert_eq!((vcnt, fnd(lc.owner(), MID).len()), (1, 1));
+    assert!(rd.object(MAIN_WORLD, MEAS, MID).expect("o").is_some());
 }
 
 #[rustfmt::skip]
@@ -296,168 +294,164 @@ fn mapping_bundle_identity_replay_mode_tamper_and_plan_parity() {
 }
 
 #[rustfmt::skip]
-#[test]
-fn mapping_bundle_tamper_and_plan_parity() {
-    assert_hegel(4, |tc| {
-        let fraction = draw(&tc, 1u32..80);
-        let dir = tempfile::tempdir().expect("d");
-        for alt_out in [false, true] {
-            let mut st = bundle_store(&dir.path().join(format!("s-{alt_out}.sqlite")));
-            let (id, _) = inj(&mut st, &braw(MID, "1.20"), &binp());
-            let (mut obs, mut bdl) = pbundle(&st);
-            obs.id.0 = "other-del".into();
-            let req = if alt_out {
-                bdl.records[0].invocations[0].input.insert("purity".into(), vj(&format!("0.{fraction:02}")));
-                obs.input = renc(&bdl).expect("e");
-                "other-del"
-            } else {
-                st = bundle_store(&dir.path().join("t.sqlite"));
-                st.inject(&id, &renc(&obs).expect("e")).expect("s");
-                &id
-            };
-            st.inject("other-del", &renc(&obs).expect("e")).expect("s2");
-            let bef = st.read().dump().expect("b");
-            let mut cell = qc(st);
-            assert_eq!(perr(&mut cell, req), "mismatch");
-            assert_eq!((cell.owner().read().dump().expect("a") == bef, pend(cell.owner()).len()), (true, 2));
-            assert!(cell.owner().obj(MAIN_WORLD, MEAS, MID).is_none());
-            if alt_out { assert!(cell.process_mapping_bundle(&id).expect("orig")); }
-        }
-
-        let run_tamp = |f: &dyn Fn(&HostStore, &NativeEngine, u64)| -> (String, String) {
-            let td = tempfile::tempdir().expect("d");
-            let tp = td.path().join("p.sqlite");
-            let mut st = bundle_store(&tp);
-            inj(&mut st, &braw("WARM", "1.250"), &binp());
-            let (_, b) = pbundle(&st);
-            st.read().recheck_mapping_bundle(&b).expect("w");
-            let cold = ost(&tp, st.model().clone());
-            let e = NativeEngine::open(&tp, StoreOptions::default()).expect("e");
-            f(&st, &e, b.definitions_version);
-            drop(e);
-            let w = st.read().recheck_mapping_bundle(&b).expect_err("w");
-            let c = cold.read().recheck_mapping_bundle(&b).expect_err("c");
-            if let Ok(re) = HostStore::open(&tp, st.model().clone(), StoreOptions::default()) {
-                assert!(re.read().recheck_mapping_bundle(&b).is_err());
-            }
-            (format!("{w:?}"), format!("{c:?}"))
+#[hegel::test(cases(4))]
+fn mapping_bundle_tamper_and_plan_parity(tc: TestCase) {
+    let fraction = draw(&tc, 1u32..80);
+    let dir = tempfile::tempdir().expect("d");
+    for alt_out in [false, true] {
+        let mut st = bundle_store(&dir.path().join(format!("s-{alt_out}.sqlite")));
+        let (id, _) = inj(&mut st, &braw(MID, "1.20"), &binp());
+        let (mut obs, mut bdl) = pbundle(&st);
+        obs.id.0 = "other-del".into();
+        let req = if alt_out {
+            bdl.records[0].invocations[0].input.insert("purity".into(), vj(&format!("0.{fraction:02}")));
+            obs.input = renc(&bdl).expect("e");
+            "other-del"
+        } else {
+            st = bundle_store(&dir.path().join("t.sqlite"));
+            st.inject(&id, &renc(&obs).expect("e")).expect("s");
+            &id
         };
-        #[rustfmt::skip]
-        let sqls = [
-            "UPDATE \"_norn_definition_version\" SET \"canonical_set\" = '[]' WHERE \"version\" = ?V".into(),
-            "UPDATE \"_norn_definition_version\" SET \"model_hash\" = 'f' || \"model_hash\" WHERE \"version\" = ?V".into(),
-            "UPDATE \"_norn_definition_version\" SET \"receipt_sha256\" = 'f' || \"receipt_sha256\" WHERE \"version\" = ?V".into(),
-            "UPDATE \"_norn_definition_version\" SET \"ddl_hash\" = 'f' || \"ddl_hash\" WHERE \"version\" = ?V".into(),
-            format!("UPDATE \"_norn_receipt\" SET \"receipt_hash\" = 'f' || \"receipt_hash\" WHERE \"commit_seq\" = {CM}"),
-            format!("DELETE FROM \"_norn_receipt\" WHERE \"commit_seq\" = {CM}"),
-            format!("DELETE FROM \"_norn_export_journal\" WHERE \"commit_seq\" = {CM}"),
-        ];
-        for sql in sqls {
-            let (w, c) = run_tamp(&|_, e, v| { e.definition_writes(|| e.execute(&sql.replace("?V", &v.to_string()), &[])).expect("t"); });
-            assert_eq!(w, c);
+        st.inject("other-del", &renc(&obs).expect("e")).expect("s2");
+        let bef = st.read().dump().expect("b");
+        let mut cell = qc(st);
+        assert_eq!(perr(&mut cell, req), "mismatch");
+        assert_eq!((cell.owner().read().dump().expect("a") == bef, pend(cell.owner()).len()), (true, 2));
+        assert!(cell.owner().obj(MAIN_WORLD, MEAS, MID).is_none());
+        if alt_out { assert!(cell.process_mapping_bundle(&id).expect("orig")); }
+    }
+
+    let run_tamp = |f: &dyn Fn(&HostStore, &NativeEngine, u64)| -> (String, String) {
+        let td = tempfile::tempdir().expect("d");
+        let tp = td.path().join("p.sqlite");
+        let mut st = bundle_store(&tp);
+        inj(&mut st, &braw("WARM", "1.250"), &binp());
+        let (_, b) = pbundle(&st);
+        st.read().recheck_mapping_bundle(&b).expect("w");
+        let cold = ost(&tp, st.model().clone());
+        let e = NativeEngine::open(&tp, StoreOptions::default()).expect("e");
+        f(&st, &e, b.definitions_version);
+        drop(e);
+        let w = st.read().recheck_mapping_bundle(&b).expect_err("w");
+        let c = cold.read().recheck_mapping_bundle(&b).expect_err("c");
+        if let Ok(re) = HostStore::open(&tp, st.model().clone(), StoreOptions::default()) {
+            assert!(re.read().recheck_mapping_bundle(&b).is_err());
         }
-        let (w, c) = run_tamp(&|st, e, v| {
-            let seq = st.read().installed_definitions(Some(v)).expect("d").expect("i").commit_seq;
-            let mut val = serde_json::to_value(st.export_record(seq).expect("j").expect("r")).expect("j");
-            assert!(val["definitionInstall"]["model"]["objectTypes"][0]["properties"].as_array_mut().expect("p").pop().is_some());
-            let tp: norn_cell::export::ExportRecord = from_value(val).expect("t");
-            let ps = [SqlValue::from(serde_json::to_string(&tp).expect("s")), SqlValue::from(tp.hash().expect("h")), SqlValue::from(i64::try_from(seq).expect("i"))];
-            e.execute("UPDATE \"_norn_export_journal\" SET \"record\" = ?1, \"hash\" = ?2 WHERE \"commit_seq\" = ?3", &ps).expect("u");
-        });
+        (format!("{w:?}"), format!("{c:?}"))
+    };
+    #[rustfmt::skip]
+    let sqls = [
+        "UPDATE \"_norn_definition_version\" SET \"canonical_set\" = '[]' WHERE \"version\" = ?V".into(),
+        "UPDATE \"_norn_definition_version\" SET \"model_hash\" = 'f' || \"model_hash\" WHERE \"version\" = ?V".into(),
+        "UPDATE \"_norn_definition_version\" SET \"receipt_sha256\" = 'f' || \"receipt_sha256\" WHERE \"version\" = ?V".into(),
+        "UPDATE \"_norn_definition_version\" SET \"ddl_hash\" = 'f' || \"ddl_hash\" WHERE \"version\" = ?V".into(),
+        format!("UPDATE \"_norn_receipt\" SET \"receipt_hash\" = 'f' || \"receipt_hash\" WHERE \"commit_seq\" = {CM}"),
+        format!("DELETE FROM \"_norn_receipt\" WHERE \"commit_seq\" = {CM}"),
+        format!("DELETE FROM \"_norn_export_journal\" WHERE \"commit_seq\" = {CM}"),
+    ];
+    for sql in sqls {
+        let (w, c) = run_tamp(&|_, e, v| { e.definition_writes(|| e.execute(&sql.replace("?V", &v.to_string()), &[])).expect("t"); });
         assert_eq!(w, c);
+    }
+    let (w, c) = run_tamp(&|st, e, v| {
+        let seq = st.read().installed_definitions(Some(v)).expect("d").expect("i").commit_seq;
+        let mut val = serde_json::to_value(st.export_record(seq).expect("j").expect("r")).expect("j");
+        assert!(val["definitionInstall"]["model"]["objectTypes"][0]["properties"].as_array_mut().expect("p").pop().is_some());
+        let tp: norn_cell::export::ExportRecord = from_value(val).expect("t");
+        let ps = [SqlValue::from(serde_json::to_string(&tp).expect("s")), SqlValue::from(tp.hash().expect("h")), SqlValue::from(i64::try_from(seq).expect("i"))];
+        e.execute("UPDATE \"_norn_export_journal\" SET \"record\" = ?1, \"hash\" = ?2 WHERE \"commit_seq\" = ?3", &ps).expect("u");
     });
+    assert_eq!(w, c);
 }
 
 #[rustfmt::skip]
-#[test]
-fn provenance_legacy_boundary_feed_conflict_and_unicode_lookup() {
-    assert_hegel(5, |tc| {
-        let padding = draw(&tc, 450_000usize..510_000);
-        let d = tempfile::tempdir().expect("d");
-        let p1 = d.path().join("lin.sqlite");
-        let raw = braw(MID, "1.20");
-        let (st, id) = inj_proc(&p1, bundle_store(&p1), &raw, &binp());
-        let fact = FactRef::new(MEAS, MID, st.obj(MAIN_WORLD, MEAS, MID).expect("i").version);
-        assert!(prov(&st, MAIN_WORLD, &fact, 10_000_000, false).expect("w").is_none());
-        let ev = prov(&st, MAIN_WORLD, &fact, 10_000_000, true).expect("ok").expect("ev");
-        assert_eq!(id, format!("mapping-bundle:{}", ev.bundle_digest.as_deref().expect("d")));
-        assert_eq!((ev.source_record_ref.record.as_str(), ev.document_ref.record.as_str()), ("Rows/MEAS-1", MID));
-        assert_eq!((ev.document_digest.as_deref(), ev.mapping_pin.artifact_id.as_str()), (raw.input.get("payload_digest").and_then(Value::as_str), "quality.mapping"));
-        assert!(ev.field_provenance.keys().any(|p| p.as_str() == "purity"));
-        assert!(prov(&st, "other-world", &fact, 10_000_000, true).is_err());
-        assert!(prov(&st, MAIN_WORLD, &FactRef { version: fact.version.checked_add(1).expect("next version"), ..fact }, 10_000_000, true).is_err());
+#[hegel::test(cases(5))]
+fn provenance_legacy_boundary_feed_conflict_and_unicode_lookup(tc: TestCase) {
+    let padding = draw(&tc, 450_000usize..510_000);
+    let d = tempfile::tempdir().expect("d");
+    let p1 = d.path().join("lin.sqlite");
+    let raw = braw(MID, "1.20");
+    let (st, id) = inj_proc(&p1, bundle_store(&p1), &raw, &binp());
+    let fact = FactRef::new(MEAS, MID, st.obj(MAIN_WORLD, MEAS, MID).expect("i").version);
+    assert!(prov(&st, MAIN_WORLD, &fact, 10_000_000, false).expect("w").is_none());
+    let ev = prov(&st, MAIN_WORLD, &fact, 10_000_000, true).expect("ok").expect("ev");
+    assert_eq!(id, format!("mapping-bundle:{}", ev.bundle_digest.as_deref().expect("d")));
+    assert_eq!((ev.source_record_ref.record.as_str(), ev.document_ref.record.as_str()), ("Rows/MEAS-1", MID));
+    assert_eq!((ev.document_digest.as_deref(), ev.mapping_pin.artifact_id.as_str()), (raw.input.get("payload_digest").and_then(Value::as_str), "quality.mapping"));
+    assert!(ev.field_provenance.keys().any(|p| p.as_str() == "purity"));
+    assert!(prov(&st, "other-world", &fact, 10_000_000, true).is_err());
+    assert!(prov(&st, MAIN_WORLD, &FactRef { version: fact.version.checked_add(1).expect("next version"), ..fact }, 10_000_000, true).is_err());
 
-        let p2 = d.path().join("bg.sqlite");
-        let mut big = braw(MID, "1.20");
-        let h = {
-            let pay = big.input.as_object_mut().expect("r").get_mut("payload").expect("p");
-            pay.as_object_mut().expect("o").insert("ddlSql".into(), Value::from("x".repeat(padding)));
-            HashProfile::Norn1.hash_json(serde_json::to_string(pay).expect("j")).expect("h")
-        };
-        sraw(&mut big, "payload_digest", Value::from(h));
-        let (bst, _) = inj_proc(&p2, bundle_store(&p2), &big, &binp());
-        let bf = FactRef::new(MEAS, MID, bst.obj(MAIN_WORLD, MEAS, MID).expect("i").version);
-        assert_eq!(etag(&prov(&bst, MAIN_WORLD, &bf, 100_000, true).expect_err("e")), "core.compute.bound_exceeded");
-        assert!(prov(&bst, MAIN_WORLD, &bf, 10_000_000, true).expect("ok").is_some());
+    let p2 = d.path().join("bg.sqlite");
+    let mut big = braw(MID, "1.20");
+    let h = {
+        let pay = big.input.as_object_mut().expect("r").get_mut("payload").expect("p");
+        pay.as_object_mut().expect("o").insert("ddlSql".into(), Value::from("x".repeat(padding)));
+        HashProfile::Norn1.hash_json(serde_json::to_string(pay).expect("j")).expect("h")
+    };
+    sraw(&mut big, "payload_digest", Value::from(h));
+    let (bst, _) = inj_proc(&p2, bundle_store(&p2), &big, &binp());
+    let bf = FactRef::new(MEAS, MID, bst.obj(MAIN_WORLD, MEAS, MID).expect("i").version);
+    assert_eq!(etag(&prov(&bst, MAIN_WORLD, &bf, 100_000, true).expect_err("e")), "core.compute.bound_exceeded");
+    assert!(prov(&bst, MAIN_WORLD, &bf, 10_000_000, true).expect("ok").is_some());
 
-        let mut oc = purity_host(&d.path().join("ord.sqlite"), false);
-        capture(&mut oc, "ord", "0.80", true);
-        let of = FactRef::new(MEAS, MID, oc.owner().obj(MAIN_WORLD, MEAS, MID).expect("i").version);
-        assert!(prov(oc.owner(), MAIN_WORLD, &of, 10_000_000, true).expect("ok").is_none());
+    let mut oc = purity_host(&d.path().join("ord.sqlite"), false);
+    capture(&mut oc, "ord", "0.80", true);
+    let of = FactRef::new(MEAS, MID, oc.owner().obj(MAIN_WORLD, MEAS, MID).expect("i").version);
+    assert!(prov(oc.owner(), MAIN_WORLD, &of, 10_000_000, true).expect("ok").is_none());
 
-        let (ret, inp) = governing_law_input("self.name != 'bad'", 1);
-        let mut leg = serde_json::to_value(ret.definitions_snapshot()).expect("s");
-        leg.as_object_mut().expect("o").remove("lawArtifacts");
-        let lm = Model::from_snapshot(&from_value(leg).expect("d")).expect("m");
-        let err = HostStore::open_in_memory(lm.clone()).expect("s").install_definitions(lm, inp, Some(0), SCOPE).expect_err("r");
-        assert_eq!(etag(&err), "legacy");
-        insta::allow_duplicates! { insta::assert_snapshot!(err.to_string(), @"core.boundary.legacy_law_snapshot: legacy stores must be recreated; migration is out of scope"); }
+    let (ret, inp) = governing_law_input("self.name != 'bad'", 1);
+    let mut leg = serde_json::to_value(ret.definitions_snapshot()).expect("s");
+    leg.as_object_mut().expect("o").remove("lawArtifacts");
+    let lm = Model::from_snapshot(&from_value(leg).expect("d")).expect("m");
+    let err = HostStore::open_in_memory(lm.clone()).expect("s").install_definitions(lm, inp, Some(0), SCOPE).expect_err("r");
+    assert_eq!(etag(&err), "legacy");
+    insta::allow_duplicates! { insta::assert_snapshot!(err.to_string(), @"core.boundary.legacy_law_snapshot: legacy stores must be recreated; migration is out of scope"); }
 
-        let um = purity_host(&d.path().join("adm.sqlite"), false).owner().model().clone();
-        let mut uc = qc(HostStore::open_in_memory(um).expect("s"));
-        capture(&mut uc, "unseeded", "1.20", false);
-        let urd = uc.owner().read();
-        let (uraw, uf) = (urd.object(MAIN_WORLD, MEAS, MID).expect("r").expect("i"), fevs(uc.owner())[0].clone());
-        assert_eq!(urd.receipt_at(uf.commit_seq).expect("r").expect("x").body.definitions_version, 0);
-        #[rustfmt::skip]
-        let unp = [urd.observation_findings(MAIN_WORLD, MEAS, MID).expect_err("f"), urd.observation_is_quarantined(MAIN_WORLD, &uraw).expect_err("q"), urd.authoritative_object(MAIN_WORLD, MEAS, MID).expect_err("o"), urd.authoritative_page(MAIN_WORLD, MEAS, None, 10).expect_err("p"), urd.verified_history_event(&uf).expect_err("v")];
-        for e in unp {
-            assert_eq!(etag(&e), "unpinned");
-            insta::allow_duplicates! { insta::assert_snapshot!(e.to_string(), @"core.boundary.unpinned_finding: legacy stores must be recreated; migration is out of scope"); }
-        }
+    let um = purity_host(&d.path().join("adm.sqlite"), false).owner().model().clone();
+    let mut uc = qc(HostStore::open_in_memory(um).expect("s"));
+    capture(&mut uc, "unseeded", "1.20", false);
+    let urd = uc.owner().read();
+    let (uraw, uf) = (urd.object(MAIN_WORLD, MEAS, MID).expect("r").expect("i"), fevs(uc.owner())[0].clone());
+    assert_eq!(urd.receipt_at(uf.commit_seq).expect("r").expect("x").body.definitions_version, 0);
+    #[rustfmt::skip]
+    let unp = [urd.observation_findings(MAIN_WORLD, MEAS, MID).expect_err("f"), urd.observation_is_quarantined(MAIN_WORLD, &uraw).expect_err("q"), urd.authoritative_object(MAIN_WORLD, MEAS, MID).expect_err("o"), urd.authoritative_page(MAIN_WORLD, MEAS, None, 10).expect_err("p"), urd.verified_history_event(&uf).expect_err("v")];
+    for e in unp {
+        assert_eq!(etag(&e), "unpinned");
+        insta::allow_duplicates! { insta::assert_snapshot!(e.to_string(), @"core.boundary.unpinned_finding: legacy stores must be recreated; migration is out of scope"); }
+    }
 
-        let mut fst = bundle_store(&d.path().join("fc.sqlite"));
-        let (fr, fi) = (braw(MID, "0.90"), binp());
-        inj(&mut fst, &fr, &fi);
-        let mut meta = fr.clone();
-        sraw(&mut meta, "cursor", Value::from("c2"));
-        sraw(&mut meta, "pipeline_version", Value::from("p2"));
-        assert!(inj(&mut fst, &meta, &fi).0.starts_with("mapping-bundle:"));
-        let red = runtime_object! {"policy_id"=>"s","policy_version"=>"1","redacted"=>Value::Array(Vec::new())};
-        for (k, v) in [("source_version", Value::from("2")), ("kind", Value::from("delete")), ("redaction", red)] {
-            let mut ch = fr.clone();
-            sraw(&mut ch, k, v);
-            assert!(inj(&mut fst, &ch, &fi).0.starts_with("mapping-conflict:"));
-        }
-        let mut pt = fi;
-        pt.partition.push('x');
-        assert!(inj(&mut fst, &braw(MID, "1.20"), &pt).0.starts_with("mapping-bundle:"));
+    let mut fst = bundle_store(&d.path().join("fc.sqlite"));
+    let (fr, fi) = (braw(MID, "0.90"), binp());
+    inj(&mut fst, &fr, &fi);
+    let mut meta = fr.clone();
+    sraw(&mut meta, "cursor", Value::from("c2"));
+    sraw(&mut meta, "pipeline_version", Value::from("p2"));
+    assert!(inj(&mut fst, &meta, &fi).0.starts_with("mapping-bundle:"));
+    let red = runtime_object! {"policy_id"=>"s","policy_version"=>"1","redacted"=>Value::Array(Vec::new())};
+    for (k, v) in [("source_version", Value::from("2")), ("kind", Value::from("delete")), ("redaction", red)] {
+        let mut ch = fr.clone();
+        sraw(&mut ch, k, v);
+        assert!(inj(&mut fst, &ch, &fi).0.starts_with("mapping-conflict:"));
+    }
+    let mut pt = fi;
+    pt.partition.push('x');
+    assert!(inj(&mut fst, &braw(MID, "1.20"), &pt).0.starts_with("mapping-bundle:"));
 
-        let mut ust = bundle_store(&d.path().join("uni.sqlite"));
-        let mut ur = bsrc(MID, "0.90", "é");
-        sraw(&mut ur, "event_id", Value::from("é"));
-        let mut ui = binp();
-        ui.partition = "é".into();
-        inj(&mut ust, &ur, &ui);
-        let found = ust.read().source_event_mapping_bundles("demo", "e\u{301}", "synthetic-erpnext", "e\u{301}", "e\u{301}").expect("f");
-        assert_eq!(found.len(), 1);
-        assert_eq!(ust.read().retained_mapping_root(found[0].definitions_version, MEAS).expect("r"), MEAS);
-        let prev = ust.defs(None).expect("d");
-        let nm = model_from_json(vec![item_type(vec![json!({"id":"name","type":{"kind":"text"}})])]);
-        ust.install_definitions(nm.clone(), install_input("noq", prev.installed_at.checked_add(1).expect("next installation timestamp"), &nm), Some(prev.version), SCOPE).expect("rm");
-        assert!(ust.read().object(MAIN_WORLD, MEAS, MID).is_err());
-        assert_eq!(ust.read().retained_mapping_root(prev.version, MEAS).expect("r"), MEAS);
-    });
+    let mut ust = bundle_store(&d.path().join("uni.sqlite"));
+    let mut ur = bsrc(MID, "0.90", "é");
+    sraw(&mut ur, "event_id", Value::from("é"));
+    let mut ui = binp();
+    ui.partition = "é".into();
+    inj(&mut ust, &ur, &ui);
+    let found = ust.read().source_event_mapping_bundles("demo", "e\u{301}", "synthetic-erpnext", "e\u{301}", "e\u{301}").expect("f");
+    assert_eq!(found.len(), 1);
+    assert_eq!(ust.read().retained_mapping_root(found[0].definitions_version, MEAS).expect("r"), MEAS);
+    let prev = ust.defs(None).expect("d");
+    let nm = model_from_json(vec![item_type(vec![json!({"id":"name","type":{"kind":"text"}})])]);
+    ust.install_definitions(nm.clone(), install_input("noq", prev.installed_at.checked_add(1).expect("next installation timestamp"), &nm), Some(prev.version), SCOPE).expect("rm");
+    assert!(ust.read().object(MAIN_WORLD, MEAS, MID).is_err());
+    assert_eq!(ust.read().retained_mapping_root(prev.version, MEAS).expect("r"), MEAS);
 }
 
 struct R2Authz(bool);
@@ -573,134 +567,128 @@ fn identity_dispute_guard_worlds_and_predicate_authz() {
 }
 
 #[rustfmt::skip]
-#[test]
-fn identity_dispute_predicate_authz() {
-    assert_hegel(5, |tc| {
-        let other = draw(&tc, "MEAS-2[a-z]{1,14}");
-        let d = tempfile::tempdir().expect("d");
-        let r2p = d.path().join("r2.sqlite");
-        let (mut r2s, _) = inj_proc(&r2p, bundle_store(&r2p), &bsrc(MID, "0.90", "é"), &binp());
-        let m = r2s.model().clone();
-        let (g1, _) = inj(&mut r2s, &bsrc(MID, "0.90", "e\u{301}"), &binp());
-        assert_eq!(perr(&mut qc(r2s), &g1), "unsupported");
-        let mut fc: FCell = SqliteCell::new(ost(&r2p, m.clone()), SCOPE, |c: &Command<JsonObject>| c.payload.clone()).expect("fc");
-        let w2 = FactWrite { key: mk(other.as_str()), expected: FactVersion(0), mutation: FactMutation::Put { values: from_str(r#"{"purity":"0.95"}"#).expect("v") } };
-        fc.commit(CellCommit { writes: vec![w2], ..CellCommit::empty() }).expect("s");
-        let mut host = R2Host(fc);
-        let act: ActionRoot = from_str(r#"{"actionId":"quality.measurement.check","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","additionalProperties":false,"properties":{"target_id":{"type":"string"},"purity":{"type":"string"}},"required":["target_id","purity"]},"outputSchema":{"type":"object","additionalProperties":false,"properties":{}},"slice":[{"name":"all_measurements","objectType":"quality.Measurement","key":{"predicate":{"maxItems":10}}}],"preconditions":["len(slice.all_measurements) >= 0"],"writes":[{"entityKind":"quality.Measurement","change":"modified"}],"effectProgram":{"kind":"upsert_input_object","objectIdField":"target_id","objectKind":"quality.Measurement","entityArtifactId":"quality.Measurement.entity","entityArtifactVersion":"1.0.0"}}"#).expect("a");
-        let req = ActionCall {
-            action: &act, action_artifact_id: "quality.measurement.check.action", action_version: "1.0.0",
-            scope: BTreeMap::from([("orgId".into(), "org_demo".into()), ("environmentId".into(), "dev".into())]),
-            actor: "auditor".into(), approved_intent: None, input: from_value(json!({"target_id":other,"purity":"0.96"})).expect("i"),
-            idempotency_key: "dp1".into(), object_type: None, trace: None,
-            turn: DecisionTurn { id: "t".into(), now: LogicalTime::from_millis(2_000), world: World::Main, consumes: None },
-        };
-        let cat = m.type_catalog();
-        assert!(matches!(commit_action(&mut host, &cat, &req, &R2Authz(false)), Err(ActionRefusal::TargetNotFound)));
-        assert!(matches!(commit_action(&mut host, &cat, &req, &R2Authz(true)), Err(ActionRefusal::Decision(DecisionRefusal::Host(CellError::SourceIdentityDisputed)))));
+#[hegel::test(cases(5))]
+fn identity_dispute_predicate_authz(tc: TestCase) {
+    let other = draw(&tc, "MEAS-2[a-z]{1,14}");
+    let d = tempfile::tempdir().expect("d");
+    let r2p = d.path().join("r2.sqlite");
+    let (mut r2s, _) = inj_proc(&r2p, bundle_store(&r2p), &bsrc(MID, "0.90", "é"), &binp());
+    let m = r2s.model().clone();
+    let (g1, _) = inj(&mut r2s, &bsrc(MID, "0.90", "e\u{301}"), &binp());
+    assert_eq!(perr(&mut qc(r2s), &g1), "unsupported");
+    let mut fc: FCell = SqliteCell::new(ost(&r2p, m.clone()), SCOPE, |c: &Command<JsonObject>| c.payload.clone()).expect("fc");
+    let w2 = FactWrite { key: mk(other.as_str()), expected: FactVersion(0), mutation: FactMutation::Put { values: from_str(r#"{"purity":"0.95"}"#).expect("v") } };
+    fc.commit(CellCommit { writes: vec![w2], ..CellCommit::empty() }).expect("s");
+    let mut host = R2Host(fc);
+    let act: ActionRoot = from_str(r#"{"actionId":"quality.measurement.check","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","additionalProperties":false,"properties":{"target_id":{"type":"string"},"purity":{"type":"string"}},"required":["target_id","purity"]},"outputSchema":{"type":"object","additionalProperties":false,"properties":{}},"slice":[{"name":"all_measurements","objectType":"quality.Measurement","key":{"predicate":{"maxItems":10}}}],"preconditions":["len(slice.all_measurements) >= 0"],"writes":[{"entityKind":"quality.Measurement","change":"modified"}],"effectProgram":{"kind":"upsert_input_object","objectIdField":"target_id","objectKind":"quality.Measurement","entityArtifactId":"quality.Measurement.entity","entityArtifactVersion":"1.0.0"}}"#).expect("a");
+    let req = ActionCall {
+        action: &act, action_artifact_id: "quality.measurement.check.action", action_version: "1.0.0",
+        scope: BTreeMap::from([("orgId".into(), "org_demo".into()), ("environmentId".into(), "dev".into())]),
+        actor: "auditor".into(), approved_intent: None, input: from_value(json!({"target_id":other,"purity":"0.96"})).expect("i"),
+        idempotency_key: "dp1".into(), object_type: None, trace: None,
+        turn: DecisionTurn { id: "t".into(), now: LogicalTime::from_millis(2_000), world: World::Main, consumes: None },
+    };
+    let cat = m.type_catalog();
+    assert!(matches!(commit_action(&mut host, &cat, &req, &R2Authz(false)), Err(ActionRefusal::TargetNotFound)));
+    assert!(matches!(commit_action(&mut host, &cat, &req, &R2Authz(true)), Err(ActionRefusal::Decision(DecisionRefusal::Host(CellError::SourceIdentityDisputed)))));
+}
+
+#[rustfmt::skip]
+#[hegel::test(cases(3))]
+fn source_dispute_index_caching_churn_and_arrival_race(tc: TestCase) {
+    let unrelated = draw(&tc, 16usize..32);
+    let d = tempfile::tempdir().expect("d");
+    let p = d.path().join("idx.sqlite");
+    let (mut st, _) = inj_proc(&p, bundle_store(&p), &braw(MID, "0.90"), &binp());
+    let (inp, m) = (binp(), st.model().clone());
+    for n in 0..unrelated {
+        let nm = format!("MEAS-{n}");
+        inj(&mut st, &braw(&nm, "0.90"), &inp);
+        inj(&mut st, &braw(&nm, "1.20"), &inp);
+    }
+    drop(st);
+    let ctr = WriteCounter::default();
+    let cc: SqliteCell<Value, Value, RuntimeObject, CountedEngine> = SqliteCell::new(cstore(&p, m, &ctr), SCOPE, |_| BTreeMap::new()).expect("h");
+    let (clean, disp) = (mk("unrelated"), mk(MID));
+    ctr.evidence_reads.set(0);
+    assert!(cc.load_reference(&disp, 0).expect("b").is_none() && ctr.evidence_reads.get() == 0);
+    cc.load(&clean).expect("warm");
+    assert_eq!(ctr.evidence_reads.get(), 2);
+    for _ in 0..32 { cc.load(&clean).expect("n"); assert_eq!(etag(&cc.load(&disp).expect_err("d")), "disputed"); }
+    assert_eq!(ctr.evidence_reads.get(), 2);
+    for (t, exp) in [(MID, "disputed"), ("MEAS-0", "disputed"), ("clean", "unknown_link")] {
+        let k = LinkKey::new(clean.clone(), "u", FactKey::new("quality.Measured", t));
+        assert_eq!(etag(&cc.load_link(&k).expect_err("l")), exp);
+    }
+    NativeEngine::open(&p, StoreOptions::default()).expect("e").execute("UPDATE _norn_inbox SET observed = json_set(observed, '$.input.finding.message', 'forged') WHERE observation_id LIKE 'mapping-conflict:%'", &[]).expect("t");
+    assert!(cc.load_bounded(&disp, 0).expect("b").is_none() && ctr.evidence_reads.get() == 2);
+    assert_eq!(etag(&cc.load(&clean).expect_err("e")), "mismatch");
+    assert!(ctr.evidence_reads.get() > 2);
+
+    assert_hegel(14, |tc| {
+        let pfx = format!("P{}", tc.draw(gs::integers::<u8>()));
+        let dels = tc.draw(gs::integers::<usize>().min_value(1).max_value(3));
+        let td = tempfile::tempdir().expect("d");
+        let mut st = bundle_store(&td.path().join("l.sqlite"));
+        let (inp, orig) = (binp(), braw(&pfx, "0.90"));
+        inj(&mut st, &orig, &inp);
+        inj(&mut st, &braw(&pfx, "1.20"), &inp);
+        let ak = format!("{pfx}-ALT");
+        assert_eq!(fnd(&st, &ak), []);
+        let mut alt = inp;
+        alt.mapping = "quality.alternate".into();
+        for _ in 0..dels { inj(&mut st, &orig, &alt); assert_eq!(fnd(&st, &ak).len(), 1); }
     });
 }
 
 #[rustfmt::skip]
-#[test]
-fn source_dispute_index_caching_churn_and_arrival_race() {
-    assert_hegel(3, |tc| {
-        let unrelated = draw(&tc, 16usize..32);
-        let d = tempfile::tempdir().expect("d");
-        let p = d.path().join("idx.sqlite");
-        let (mut st, _) = inj_proc(&p, bundle_store(&p), &braw(MID, "0.90"), &binp());
+#[hegel::test(cases(4))]
+fn source_dispute_churn_and_arrival_race(tc: TestCase) {
+    let fraction = draw(&tc, 1u32..80);
+    let d = tempfile::tempdir().expect("d");
+    let mem = NativeEngine::open_in_memory().expect("e");
+    mem.execute("CREATE TABLE cache_test (value INTEGER)", &[]).expect("t");
+    let bef = mem.read_cache_revision().expect("r").expect("c");
+    let rb = mem.transaction::<(), CellError>(|| {
+        mem.execute("INSERT INTO cache_test VALUES (1)", &[])?;
+        assert_eq!(mem.read_cache_revision()?, None);
+        Err(CellError::Engine("rb".into()))
+    });
+    assert!(rb.is_err() && bef != mem.read_cache_revision().expect("r").expect("c"));
+    assert_eq!(mem.query_row("SELECT COUNT(*) FROM cache_test", &[], |r| r.get::<i64>(0)).expect("c"), 0);
+
+    let churn_p = d.path().join("ch.sqlite");
+    let churn_ctr = WriteCounter::default();
+    let churn_st = cstore(&churn_p, bundle_store(&churn_p).model().clone(), &churn_ctr);
+    for ch in 1..=8 {
+        churn_ctr.revision_bumps.set(ch);
+        churn_ctr.evidence_reads.set(0);
+        let res = churn_st.read().observation_findings(MAIN_WORLD, MEAS, "clean");
+        assert!(churn_ctr.evidence_reads.get() <= 6);
+        if ch < 7 { assert_eq!(res.expect("ok"), []); } else { assert_eq!(etag(&res.expect_err("e")), "changed"); }
+    }
+
+    for ident in [false, true] {
+        let ap = d.path().join(format!("arr-{ident}.sqlite"));
+        let mut st = bundle_store(&ap);
         let (inp, m) = (binp(), st.model().clone());
-        for n in 0..unrelated {
-            let nm = format!("MEAS-{n}");
-            inj(&mut st, &braw(&nm, "0.90"), &inp);
-            inj(&mut st, &braw(&nm, "1.20"), &inp);
-        }
+        let orig = if ident { bsrc(MID, "0.90", "é") } else { braw(MID, "0.90") };
+        let (aid, _) = inj(&mut st, &orig, &inp);
         drop(st);
-        let ctr = WriteCounter::default();
-        let cc: SqliteCell<Value, Value, RuntimeObject, CountedEngine> = SqliteCell::new(cstore(&p, m, &ctr), SCOPE, |_| BTreeMap::new()).expect("h");
-        let (clean, disp) = (mk("unrelated"), mk(MID));
-        ctr.evidence_reads.set(0);
-        assert!(cc.load_reference(&disp, 0).expect("b").is_none() && ctr.evidence_reads.get() == 0);
-        cc.load(&clean).expect("warm");
-        assert_eq!(ctr.evidence_reads.get(), 2);
-        for _ in 0..32 { cc.load(&clean).expect("n"); assert_eq!(etag(&cc.load(&disp).expect_err("d")), "disputed"); }
-        assert_eq!(ctr.evidence_reads.get(), 2);
-        for (t, exp) in [(MID, "disputed"), ("MEAS-0", "disputed"), ("clean", "unknown_link")] {
-            let k = LinkKey::new(clean.clone(), "u", FactKey::new("quality.Measured", t));
-            assert_eq!(etag(&cc.load_link(&k).expect_err("l")), exp);
-        }
-        NativeEngine::open(&p, StoreOptions::default()).expect("e").execute("UPDATE _norn_inbox SET observed = json_set(observed, '$.input.finding.message', 'forged') WHERE observation_id LIKE 'mapping-conflict:%'", &[]).expect("t");
-        assert!(cc.load_bounded(&disp, 0).expect("b").is_none() && ctr.evidence_reads.get() == 2);
-        assert_eq!(etag(&cc.load(&clean).expect_err("e")), "mismatch");
-        assert!(ctr.evidence_reads.get() > 2);
-
-        assert_hegel(14, |tc| {
-            let pfx = format!("P{}", tc.draw(gs::integers::<u8>()));
-            let dels = tc.draw(gs::integers::<usize>().min_value(1).max_value(3));
-            let td = tempfile::tempdir().expect("d");
-            let mut st = bundle_store(&td.path().join("l.sqlite"));
-            let (inp, orig) = (binp(), braw(&pfx, "0.90"));
-            inj(&mut st, &orig, &inp);
-            inj(&mut st, &braw(&pfx, "1.20"), &inp);
-            let ak = format!("{pfx}-ALT");
-            assert_eq!(fnd(&st, &ak), []);
-            let mut alt = inp;
-            alt.mapping = "quality.alternate".into();
-            for _ in 0..dels { inj(&mut st, &orig, &alt); assert_eq!(fnd(&st, &ak).len(), 1); }
-        });
-    });
-}
-
-#[rustfmt::skip]
-#[test]
-fn source_dispute_churn_and_arrival_race() {
-    assert_hegel(4, |tc| {
-        let fraction = draw(&tc, 1u32..80);
-        let d = tempfile::tempdir().expect("d");
-        let mem = NativeEngine::open_in_memory().expect("e");
-        mem.execute("CREATE TABLE cache_test (value INTEGER)", &[]).expect("t");
-        let bef = mem.read_cache_revision().expect("r").expect("c");
-        let rb = mem.transaction::<(), CellError>(|| {
-            mem.execute("INSERT INTO cache_test VALUES (1)", &[])?;
-            assert_eq!(mem.read_cache_revision()?, None);
-            Err(CellError::Engine("rb".into()))
-        });
-        assert!(rb.is_err() && bef != mem.read_cache_revision().expect("r").expect("c"));
-        assert_eq!(mem.query_row("SELECT COUNT(*) FROM cache_test", &[], |r| r.get::<i64>(0)).expect("c"), 0);
-
-        let churn_p = d.path().join("ch.sqlite");
-        let churn_ctr = WriteCounter::default();
-        let churn_st = cstore(&churn_p, bundle_store(&churn_p).model().clone(), &churn_ctr);
-        for ch in 1..=8 {
-            churn_ctr.revision_bumps.set(ch);
-            churn_ctr.evidence_reads.set(0);
-            let res = churn_st.read().observation_findings(MAIN_WORLD, MEAS, "clean");
-            assert!(churn_ctr.evidence_reads.get() <= 6);
-            if ch < 7 { assert_eq!(res.expect("ok"), []); } else { assert_eq!(etag(&res.expect_err("e")), "changed"); }
-        }
-
-        for ident in [false, true] {
-            let ap = d.path().join(format!("arr-{ident}.sqlite"));
-            let mut st = bundle_store(&ap);
-            let (inp, m) = (binp(), st.model().clone());
-            let orig = if ident { bsrc(MID, "0.90", "é") } else { braw(MID, "0.90") };
-            let (aid, _) = inj(&mut st, &orig, &inp);
-            drop(st);
-            let (mut ext, actr) = (ost(&ap, m.clone()), WriteCounter::default());
-            let mut ac = SqliteCell::new(cstore(&ap, m.clone(), &actr), SCOPE, |_| BTreeMap::new()).expect("c");
-            let conf = if ident { bsrc(MID, "0.90", "e\u{301}") } else { braw(MID, "1.20") };
-            let fired = std::rc::Rc::new(std::cell::Cell::new(false));
-            let sig = std::rc::Rc::clone(&fired);
-            *actr.before_transaction.borrow_mut() = Some(Box::new(move || { ext.inject_mapping_bundle(&conf, &inp)?; sig.set(true); Ok(()) }));
-            assert!(matches!(ac.process_mapping_bundle(&aid), Err(CellError::ObservationCommit(ref e)) if matches!(e.as_ref(), CommitError::Host(CellError::UnsupportedMappingProfile))));
-            assert!(fired.get() && ac.owner().obj(MAIN_WORLD, MEAS, MID).is_none());
-            assert!(pend(ac.owner()).iter().any(|r| r.observation_id == aid));
-            let mut corr = if ident { bsrc(MID, &format!("0.{fraction:02}"), "é") } else { braw(MID, &format!("0.{fraction:02}")) };
-            sraw(&mut corr, "event_id", Value::from("next-event"));
-            let (cid, _) = inj(&mut ost(&ap, m), &corr, &binp());
-            assert!(ac.process_mapping_bundle(&cid).expect("corr"));
-        }
-    });
+        let (mut ext, actr) = (ost(&ap, m.clone()), WriteCounter::default());
+        let mut ac = SqliteCell::new(cstore(&ap, m.clone(), &actr), SCOPE, |_| BTreeMap::new()).expect("c");
+        let conf = if ident { bsrc(MID, "0.90", "e\u{301}") } else { braw(MID, "1.20") };
+        let fired = std::rc::Rc::new(std::cell::Cell::new(false));
+        let sig = std::rc::Rc::clone(&fired);
+        *actr.before_transaction.borrow_mut() = Some(Box::new(move || { ext.inject_mapping_bundle(&conf, &inp)?; sig.set(true); Ok(()) }));
+        assert!(matches!(ac.process_mapping_bundle(&aid), Err(CellError::ObservationCommit(ref e)) if matches!(e.as_ref(), CommitError::Host(CellError::UnsupportedMappingProfile))));
+        assert!(fired.get() && ac.owner().obj(MAIN_WORLD, MEAS, MID).is_none());
+        assert!(pend(ac.owner()).iter().any(|r| r.observation_id == aid));
+        let mut corr = if ident { bsrc(MID, &format!("0.{fraction:02}"), "é") } else { braw(MID, &format!("0.{fraction:02}")) };
+        sraw(&mut corr, "event_id", Value::from("next-event"));
+        let (cid, _) = inj(&mut ost(&ap, m), &corr, &binp());
+        assert!(ac.process_mapping_bundle(&cid).expect("corr"));
+    }
 }
 
 #[rustfmt::skip]

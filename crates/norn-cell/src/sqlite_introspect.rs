@@ -317,48 +317,46 @@ fn foreign_keys(connection: &Connection, name: &str) -> rusqlite::Result<Vec<Sql
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hegel_support::{assert_hegel, draw};
+    use crate::hegel_support::{TestCase, cases, draw};
 
-    #[test]
-    fn sampling_is_read_only_typed_and_cell_bounded() {
-        assert_hegel(6, |tc| {
-            let width = draw(&tc, 65_537usize..131_072);
-            let run = || -> Result<(), Box<dyn std::error::Error>> {
-                let ddl = "CREATE TABLE t (id INTEGER PRIMARY KEY, r REAL, b BLOB);";
-                let row = ["7", "2.0", "A"].map(|cell| Some(cell.to_owned())).to_vec();
-                let cap = ["1", "1.5", "A"].map(|cell| Some(cell.to_owned())).to_vec();
-                let err = "t.b: a sampled cell exceeds 64 KiB".to_owned();
-                let oversized = format!("INSERT INTO t VALUES (8, 0, zeroblob({width}));");
-                let cases = [
-                    (
-                        "typed",
-                        "INSERT INTO t VALUES (7, 2.0, x'41');",
-                        u32::MAX,
-                        Ok(vec![row]),
-                    ),
-                    (
-                        "cap",
-                        "INSERT INTO t VALUES (1,1.5,x'41'),(2,2.5,x'42');",
-                        1,
-                        Ok(vec![cap]),
-                    ),
-                    ("oversized", oversized.as_str(), 8, Err(err)),
-                ];
-                for (name, insert, limit, want) in cases {
-                    let dir = tempfile::tempdir()?;
-                    let path = dir.path().join(format!("{name}.sqlite"));
-                    Connection::open(&path)?.execute_batch(&format!("{ddl} {insert}"))?;
-                    let before = fs::read(&path)?;
-                    let got = sample_sqlite(&path, limit)
-                        .map(|samples| samples.into_iter().next().map_or_default(|s| s.rows));
-                    assert_eq!(got, want, "{name}");
-                    assert_eq!(fs::read(&path)?, before, "{name}");
-                    assert!(!dir.path().join(format!("{name}.sqlite-wal")).exists());
-                }
-                Ok(())
-            };
-            let result = run();
-            result.unwrap_or_else(|error| panic!("{error}"));
-        });
+    #[hegel::test(cases(6))]
+    fn sampling_is_read_only_typed_and_cell_bounded(tc: TestCase) {
+        let width = draw(&tc, 65_537usize..131_072);
+        let run = || -> Result<(), Box<dyn std::error::Error>> {
+            let ddl = "CREATE TABLE t (id INTEGER PRIMARY KEY, r REAL, b BLOB);";
+            let row = ["7", "2.0", "A"].map(|cell| Some(cell.to_owned())).to_vec();
+            let cap = ["1", "1.5", "A"].map(|cell| Some(cell.to_owned())).to_vec();
+            let err = "t.b: a sampled cell exceeds 64 KiB".to_owned();
+            let oversized = format!("INSERT INTO t VALUES (8, 0, zeroblob({width}));");
+            let cases = [
+                (
+                    "typed",
+                    "INSERT INTO t VALUES (7, 2.0, x'41');",
+                    u32::MAX,
+                    Ok(vec![row]),
+                ),
+                (
+                    "cap",
+                    "INSERT INTO t VALUES (1,1.5,x'41'),(2,2.5,x'42');",
+                    1,
+                    Ok(vec![cap]),
+                ),
+                ("oversized", oversized.as_str(), 8, Err(err)),
+            ];
+            for (name, insert, limit, want) in cases {
+                let dir = tempfile::tempdir()?;
+                let path = dir.path().join(format!("{name}.sqlite"));
+                Connection::open(&path)?.execute_batch(&format!("{ddl} {insert}"))?;
+                let before = fs::read(&path)?;
+                let got = sample_sqlite(&path, limit)
+                    .map(|samples| samples.into_iter().next().map_or_default(|s| s.rows));
+                assert_eq!(got, want, "{name}");
+                assert_eq!(fs::read(&path)?, before, "{name}");
+                assert!(!dir.path().join(format!("{name}.sqlite-wal")).exists());
+            }
+            Ok(())
+        };
+        let result = run();
+        result.unwrap_or_else(|error| panic!("{error}"));
     }
 }

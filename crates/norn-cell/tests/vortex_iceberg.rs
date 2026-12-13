@@ -3,7 +3,7 @@
 
 #![cfg(feature = "native")]
 
-use crate::hegel_support::{assert_hegel, draw};
+use crate::hegel_support::{TestCase, cases, draw};
 use std::collections::BTreeMap;
 
 use norn_cell::analytics::iceberg_federation::{
@@ -93,151 +93,147 @@ fn commit_sale(store: &mut HostStore, ts: u64, m: &DatasetManifest) -> Result<St
         .map(|(h, _)| h)
 }
 
-#[test]
-fn parquet_manifest_backward_compatibility_and_vortex_cache_id_isolation() {
-    assert_hegel(6, |tc| {
-        let at = draw(&tc, 1_000u64..100_000);
-        let run = || -> TestResult {
-            let mut store = open_sale_store()?;
-            let (dsha, hsha) = ("11".repeat(32), "22".repeat(32));
-            let p_data = ManifestFile::parquet(
-                "s3://datasets/sale.parquet".to_owned(),
-                dsha.clone(),
-                4,
-                128,
-            );
-            let p_held = ManifestFile::parquet(
-                "s3://datasets/sale.held.parquet".to_owned(),
-                hsha.clone(),
-                0,
-                0,
-            );
-            let pq = build_manifest(&store, p_data, p_held, Vec::new())?;
-            let legacy = dataset_cache_id(&pq.table, &dsha, &hsha);
-            assert_eq!(pq.load, legacy);
-            let ser = serde_json::to_value(&pq)?;
-            assert!(ser.get("data").and_then(|v| v.get("format")).is_none());
-            assert!(ser.get("held").and_then(|v| v.get("format")).is_none());
-            let rt: DatasetManifest = serde_json::from_value(ser)?;
-            assert_eq!(
-                (rt.data.format, rt.hash()?),
-                (ColumnarFormat::Parquet, pq.hash()?)
-            );
+#[hegel::test(cases(6))]
+fn parquet_manifest_backward_compatibility_and_vortex_cache_id_isolation(tc: TestCase) {
+    let at = draw(&tc, 1_000u64..100_000);
+    let run = || -> TestResult {
+        let mut store = open_sale_store()?;
+        let (dsha, hsha) = ("11".repeat(32), "22".repeat(32));
+        let p_data = ManifestFile::parquet(
+            "s3://datasets/sale.parquet".to_owned(),
+            dsha.clone(),
+            4,
+            128,
+        );
+        let p_held = ManifestFile::parquet(
+            "s3://datasets/sale.held.parquet".to_owned(),
+            hsha.clone(),
+            0,
+            0,
+        );
+        let pq = build_manifest(&store, p_data, p_held, Vec::new())?;
+        let legacy = dataset_cache_id(&pq.table, &dsha, &hsha);
+        assert_eq!(pq.load, legacy);
+        let ser = serde_json::to_value(&pq)?;
+        assert!(ser.get("data").and_then(|v| v.get("format")).is_none());
+        assert!(ser.get("held").and_then(|v| v.get("format")).is_none());
+        let rt: DatasetManifest = serde_json::from_value(ser)?;
+        assert_eq!(
+            (rt.data.format, rt.hash()?),
+            (ColumnarFormat::Parquet, pq.hash()?)
+        );
 
-            let v_data = vf("s3://datasets/sale.vortex", "11", 4, 96);
-            let v_held = vf("s3://datasets/sale.held.vortex", "22", 0, 0);
-            let vx = build_manifest(&store, v_data, v_held, Vec::new())?;
-            assert_ne!(vx.load, legacy);
-            let vx_json = serde_json::to_value(&vx)?;
-            assert_eq!(
-                vx_json.get("data").and_then(|v| v.get("format")),
-                Some(&json!("vortex"))
-            );
+        let v_data = vf("s3://datasets/sale.vortex", "11", 4, 96);
+        let v_held = vf("s3://datasets/sale.held.vortex", "22", 0, 0);
+        let vx = build_manifest(&store, v_data, v_held, Vec::new())?;
+        assert_ne!(vx.load, legacy);
+        let vx_json = serde_json::to_value(&vx)?;
+        assert_eq!(
+            vx_json.get("data").and_then(|v| v.get("format")),
+            Some(&json!("vortex"))
+        );
 
-            let mut bad = vx.clone();
-            bad.load = legacy;
-            let refused = commit_sale(&mut store, at, &bad);
-            assert!(matches!(
-                refused,
-                Err(CellError::DatasetRefused {
-                    code: "dataset.invalid",
-                    ..
-                })
-            ));
+        let mut bad = vx.clone();
+        bad.load = legacy;
+        let refused = commit_sale(&mut store, at, &bad);
+        assert!(matches!(
+            refused,
+            Err(CellError::DatasetRefused {
+                code: "dataset.invalid",
+                ..
+            })
+        ));
 
-            let hash = commit_sale(&mut store, at.saturating_add(1), &vx)?;
-            let loaded = store
-                .dataset_manifest(MAIN_WORLD, "shop.Sale")?
-                .ok_or("missing")?;
-            assert_eq!((loaded.hash, loaded.manifest), (hash, vx));
-            Ok(())
-        };
-        let result = run();
-        result.unwrap_or_else(|error| panic!("{error}"));
-    });
+        let hash = commit_sale(&mut store, at.saturating_add(1), &vx)?;
+        let loaded = store
+            .dataset_manifest(MAIN_WORLD, "shop.Sale")?
+            .ok_or("missing")?;
+        assert_eq!((loaded.hash, loaded.manifest), (hash, vx));
+        Ok(())
+    };
+    let result = run();
+    result.unwrap_or_else(|error| panic!("{error}"));
 }
 
-#[test]
-fn vortex_container_adaptive_encodings_projection_and_fail_closed_verification() {
-    assert_hegel(6, |tc| {
-        let pin = draw(&tc, "pin-[a-z]{1,14}");
-        let run = || -> TestResult {
-            let dec = VortexColumnType::Decimal128 {
+#[hegel::test(cases(6))]
+fn vortex_container_adaptive_encodings_projection_and_fail_closed_verification(tc: TestCase) {
+    let pin = draw(&tc, "pin-[a-z]{1,14}");
+    let run = || -> TestResult {
+        let dec = VortexColumnType::Decimal128 {
+            precision: 38,
+            scale: 2,
+        };
+        let defs = [
+            ("region", VortexColumnType::Utf8, false),
+            ("amount", dec, true),
+            ("seq", VortexColumnType::Int64, false),
+        ];
+        let fields: Vec<_> = defs
+            .into_iter()
+            .map(|(n, column_type, nullable)| VortexFieldMeta {
+                name: n.to_owned(),
+                column_type,
+                nullable,
+            })
+            .collect();
+        let regs = ["emea", "emea", "apac", "emea", "apac", "emea"].map(|s| Some(s.to_owned()));
+        let amts = vec![
+            Some(10_050),
+            Some(10_050),
+            None,
+            Some(10_050),
+            Some(-250),
+            Some(10_050),
+        ];
+        let segment = vec![
+            VortexColumnData::Utf8(regs.into()),
+            VortexColumnData::Decimal128 {
                 precision: 38,
                 scale: 2,
-            };
-            let defs = [
-                ("region", VortexColumnType::Utf8, false),
-                ("amount", dec, true),
-                ("seq", VortexColumnType::Int64, false),
-            ];
-            let fields: Vec<_> = defs
-                .into_iter()
-                .map(|(n, column_type, nullable)| VortexFieldMeta {
-                    name: n.to_owned(),
-                    column_type,
-                    nullable,
-                })
-                .collect();
-            let regs = ["emea", "emea", "apac", "emea", "apac", "emea"].map(|s| Some(s.to_owned()));
-            let amts = vec![
-                Some(10_050),
-                Some(10_050),
-                None,
-                Some(10_050),
-                Some(-250),
-                Some(10_050),
-            ];
-            let segment = vec![
-                VortexColumnData::Utf8(regs.into()),
-                VortexColumnData::Decimal128 {
-                    precision: 38,
-                    scale: 2,
-                    values: amts,
-                },
-                VortexColumnData::Int64((100..=105).map(Some).collect()),
-            ];
-            let segs = std::slice::from_ref(&segment);
-            let (bytes, sha, footer) = encode_vortex_container("shop.Sale", &pin, &fields, segs)?;
-            let magic = Some(VORTEX_MAGIC.as_slice());
-            assert_eq!(
-                (bytes.get(0..4), bytes.get(bytes.len().saturating_sub(4)..)),
-                (magic, magic)
-            );
-            let chunks = &footer.segments.first().ok_or("missing segment")?.chunks;
-            assert_eq!(
-                chunks.first().map(|c| c.encoding),
-                Some(VortexEncoding::Dictionary)
-            );
-            assert_eq!(
-                chunks.get(2).map(|c| c.encoding),
-                Some(VortexEncoding::BitPacked)
-            );
+                values: amts,
+            },
+            VortexColumnData::Int64((100..=105).map(Some).collect()),
+        ];
+        let segs = std::slice::from_ref(&segment);
+        let (bytes, sha, footer) = encode_vortex_container("shop.Sale", &pin, &fields, segs)?;
+        let magic = Some(VORTEX_MAGIC.as_slice());
+        assert_eq!(
+            (bytes.get(0..4), bytes.get(bytes.len().saturating_sub(4)..)),
+            (magic, magic)
+        );
+        let chunks = &footer.segments.first().ok_or("missing segment")?.chunks;
+        assert_eq!(
+            chunks.first().map(|c| c.encoding),
+            Some(VortexEncoding::Dictionary)
+        );
+        assert_eq!(
+            chunks.get(2).map(|c| c.encoding),
+            Some(VortexEncoding::BitPacked)
+        );
 
-            let (parsed, projected) = decode_vortex_container(&bytes, Some(&sha), Some(&[1]))?;
-            assert_eq!(
-                (parsed.row_count, projected.first().and_then(|s| s.first())),
-                (6, segment.get(1))
-            );
+        let (parsed, projected) = decode_vortex_container(&bytes, Some(&sha), Some(&[1]))?;
+        assert_eq!(
+            (parsed.row_count, projected.first().and_then(|s| s.first())),
+            (6, segment.get(1))
+        );
 
-            let mut tampered = bytes;
-            if let Some(slot) = tampered.get_mut(10) {
-                *slot ^= 0xFF;
-            }
-            let bad_digest = decode_vortex_container(&tampered, Some(&sha), None);
-            assert!(matches!(
-                bad_digest,
-                Err(VortexError::DigestMismatch { .. })
-            ));
-            assert!(matches!(
-                parse_vortex_footer(b"PAR1notvortexPAR1"),
-                Err(VortexError::InvalidMagic(_))
-            ));
-            Ok(())
-        };
-        let result = run();
-        result.unwrap_or_else(|error| panic!("{error}"));
-    });
+        let mut tampered = bytes;
+        if let Some(slot) = tampered.get_mut(10) {
+            *slot ^= 0xFF;
+        }
+        let bad_digest = decode_vortex_container(&tampered, Some(&sha), None);
+        assert!(matches!(
+            bad_digest,
+            Err(VortexError::DigestMismatch { .. })
+        ));
+        assert!(matches!(
+            parse_vortex_footer(b"PAR1notvortexPAR1"),
+            Err(VortexError::InvalidMagic(_))
+        ));
+        Ok(())
+    };
+    let result = run();
+    result.unwrap_or_else(|error| panic!("{error}"));
 }
 
 type SaleFixture = (DatasetManifest, String, ManifestFile, Vec<ValidRange>);
@@ -251,152 +247,148 @@ fn committed_vortex_sale_manifest(store: &mut HostStore) -> TestResult<SaleFixtu
     Ok((manifest, hash, held, vt))
 }
 
-#[test]
-fn iceberg_v2_export_and_import_round_trip() {
-    assert_hegel(6, |tc| {
-        let at = draw(&tc, 1_770_000_000_000i64..1_770_000_100_000);
-        let run = || -> TestResult {
-            let mut store = open_sale_store()?;
-            let (manifest, hash, held, vt) = committed_vortex_sale_manifest(&mut store)?;
-            let exp = export_manifest_to_iceberg_v2(&manifest, "s3://lake/shop_sale/", at)?;
-            assert_eq!(exp.metadata.format_version, ICEBERG_FORMAT_VERSION_V2);
-            for (k, want) in [
-                ("norn.manifest.hash", hash.as_str()),
-                ("norn.pins.definitions_version", "0"),
-                ("norn.pins.model_hash", manifest.pins.model_hash.as_str()),
-                ("norn.pins.laws", manifest.pins.laws.as_str()),
-                ("norn.valid_time.saleDate.from", "2026-01-01"),
-            ] {
-                assert_eq!(
-                    exp.metadata.properties.get(k).map(String::as_str),
-                    Some(want)
-                );
-            }
+#[hegel::test(cases(6))]
+fn iceberg_v2_export_and_import_round_trip(tc: TestCase) {
+    let at = draw(&tc, 1_770_000_000_000i64..1_770_000_100_000);
+    let run = || -> TestResult {
+        let mut store = open_sale_store()?;
+        let (manifest, hash, held, vt) = committed_vortex_sale_manifest(&mut store)?;
+        let exp = export_manifest_to_iceberg_v2(&manifest, "s3://lake/shop_sale/", at)?;
+        assert_eq!(exp.metadata.format_version, ICEBERG_FORMAT_VERSION_V2);
+        for (k, want) in [
+            ("norn.manifest.hash", hash.as_str()),
+            ("norn.pins.definitions_version", "0"),
+            ("norn.pins.model_hash", manifest.pins.model_hash.as_str()),
+            ("norn.pins.laws", manifest.pins.laws.as_str()),
+            ("norn.valid_time.saleDate.from", "2026-01-01"),
+        ] {
             assert_eq!(
-                exp.manifest_entries.first().map(|e| e.file_format.as_str()),
-                Some("VORTEX")
+                exp.metadata.properties.get(k).map(String::as_str),
+                Some(want)
             );
-            let again = export_manifest_to_iceberg_v2(&manifest, "s3://lake/shop_sale", at)?;
-            assert_eq!(exp.metadata_sha256, again.metadata_sha256);
+        }
+        assert_eq!(
+            exp.manifest_entries.first().map(|e| e.file_format.as_str()),
+            Some("VORTEX")
+        );
+        let again = export_manifest_to_iceberg_v2(&manifest, "s3://lake/shop_sale", at)?;
+        assert_eq!(exp.metadata_sha256, again.metadata_sha256);
 
-            let table = store.analytics_table("shop.Sale")?;
-            let snap = exp.metadata.current_snapshot_id;
-            let plan = import_iceberg_v2_to_dataset_plan(
-                &exp.metadata_json,
-                &exp.manifest_entries,
-                &table,
-                snap,
-            )?;
-            assert_eq!(
-                (plan.total_rows, plan.files.first().map(|f| f.format)),
-                (10, Some(ColumnarFormat::Vortex))
-            );
+        let table = store.analytics_table("shop.Sale")?;
+        let snap = exp.metadata.current_snapshot_id;
+        let plan = import_iceberg_v2_to_dataset_plan(
+            &exp.metadata_json,
+            &exp.manifest_entries,
+            &table,
+            snap,
+        )?;
+        assert_eq!(
+            (plan.total_rows, plan.files.first().map(|f| f.format)),
+            (10, Some(ColumnarFormat::Vortex))
+        );
 
-            let mut fresh = open_sale_store()?;
-            let binding = BTreeMap::new();
-            let pins = fresh.dataset_pins("shop.Sale", &binding, "iceberg.import@v1")?;
-            let markings = fresh.dataset_markings("shop.Sale", &table)?;
-            let imported = plan.to_dataset_manifest(pins, binding, markings, held, vt)?;
-            let ihash = commit_sale(&mut fresh, 4_000, &imported)?;
-            assert_eq!(
-                fresh
-                    .dataset_manifest(MAIN_WORLD, "shop.Sale")?
-                    .map(|c| c.hash),
-                Some(ihash)
-            );
-            Ok(())
-        };
-        let result = run();
-        result.unwrap_or_else(|error| panic!("{error}"));
-    });
+        let mut fresh = open_sale_store()?;
+        let binding = BTreeMap::new();
+        let pins = fresh.dataset_pins("shop.Sale", &binding, "iceberg.import@v1")?;
+        let markings = fresh.dataset_markings("shop.Sale", &table)?;
+        let imported = plan.to_dataset_manifest(pins, binding, markings, held, vt)?;
+        let ihash = commit_sale(&mut fresh, 4_000, &imported)?;
+        assert_eq!(
+            fresh
+                .dataset_manifest(MAIN_WORLD, "shop.Sale")?
+                .map(|c| c.hash),
+            Some(ihash)
+        );
+        Ok(())
+    };
+    let result = run();
+    result.unwrap_or_else(|error| panic!("{error}"));
 }
 
-#[test]
-fn iceberg_v2_import_fails_closed_on_drift_and_bad_inputs() {
-    assert_hegel(6, |tc| {
-        let at = draw(&tc, 1_770_000_000_000i64..1_770_000_100_000);
-        let run = || -> TestResult {
-            let mut store = open_sale_store()?;
-            let (manifest, _, _, _) = committed_vortex_sale_manifest(&mut store)?;
-            let exp = export_manifest_to_iceberg_v2(&manifest, "s3://lake/shop_sale", at)?;
-            let table = store.analytics_table("shop.Sale")?;
-            let base = exp.manifest_entries.first().cloned().ok_or("entry")?;
-            let check =
-                |json: &str, entries: &[IcebergDataFileEntry], snap: Option<i64>, code: &str| {
-                    let err = import_iceberg_v2_to_dataset_plan(json, entries, &table, snap).err();
-                    assert_eq!(err.as_ref().map(IcebergFederationError::code), Some(code));
-                    err
-                };
-            let meta = |f: fn(&mut _)| -> TestResult<String> {
-                let mut m = exp.metadata.clone();
-                f(&mut m);
-                Ok(serde_json::to_string(&m)?)
+#[hegel::test(cases(6))]
+fn iceberg_v2_import_fails_closed_on_drift_and_bad_inputs(tc: TestCase) {
+    let at = draw(&tc, 1_770_000_000_000i64..1_770_000_100_000);
+    let run = || -> TestResult {
+        let mut store = open_sale_store()?;
+        let (manifest, _, _, _) = committed_vortex_sale_manifest(&mut store)?;
+        let exp = export_manifest_to_iceberg_v2(&manifest, "s3://lake/shop_sale", at)?;
+        let table = store.analytics_table("shop.Sale")?;
+        let base = exp.manifest_entries.first().cloned().ok_or("entry")?;
+        let check =
+            |json: &str, entries: &[IcebergDataFileEntry], snap: Option<i64>, code: &str| {
+                let err = import_iceberg_v2_to_dataset_plan(json, entries, &table, snap).err();
+                assert_eq!(err.as_ref().map(IcebergFederationError::code), Some(code));
+                err
             };
-
-            let v1 = meta(|m| m.format_version = 1)?;
-            let err_v1 = check(
-                &v1,
-                &exp.manifest_entries,
-                None,
-                "iceberg.unsupported_format_version",
-            );
-            assert!(matches!(
-                err_v1,
-                Some(IcebergFederationError::UnsupportedFormatVersion(1))
-            ));
-            check(
-                &exp.metadata_json,
-                &exp.manifest_entries,
-                Some(999_999_999),
-                "iceberg.missing_snapshot",
-            );
-            let drifted = meta(|m| {
-                if let Some(f) = m
-                    .schemas
-                    .first_mut()
-                    .and_then(|s| s.fields.iter_mut().find(|f| f.name == "amount"))
-                {
-                    f.field_type = "decimal(38, 4)".to_owned();
-                }
-            })?;
-            check(
-                &drifted,
-                &exp.manifest_entries,
-                None,
-                "iceberg.schema_drift.incompatible_type",
-            );
-            let missing = meta(|m| {
-                if let Some(s) = m.schemas.first_mut() {
-                    s.fields.retain(|f| f.name != "sku");
-                }
-            })?;
-            check(
-                &missing,
-                &exp.manifest_entries,
-                None,
-                "iceberg.schema_drift.missing_column",
-            );
-            for (entry, code) in [
-                (
-                    IcebergDataFileEntry {
-                        file_format: "ORC".to_owned(),
-                        ..base.clone()
-                    },
-                    "iceberg.unsupported_file_format",
-                ),
-                (
-                    IcebergDataFileEntry {
-                        sha256: "not-a-valid-sha".to_owned(),
-                        ..base
-                    },
-                    "iceberg.invalid_data_file",
-                ),
-            ] {
-                check(&exp.metadata_json, &[entry], None, code);
-            }
-            Ok(())
+        let meta = |f: fn(&mut _)| -> TestResult<String> {
+            let mut m = exp.metadata.clone();
+            f(&mut m);
+            Ok(serde_json::to_string(&m)?)
         };
-        let result = run();
-        result.unwrap_or_else(|error| panic!("{error}"));
-    });
+
+        let v1 = meta(|m| m.format_version = 1)?;
+        let err_v1 = check(
+            &v1,
+            &exp.manifest_entries,
+            None,
+            "iceberg.unsupported_format_version",
+        );
+        assert!(matches!(
+            err_v1,
+            Some(IcebergFederationError::UnsupportedFormatVersion(1))
+        ));
+        check(
+            &exp.metadata_json,
+            &exp.manifest_entries,
+            Some(999_999_999),
+            "iceberg.missing_snapshot",
+        );
+        let drifted = meta(|m| {
+            if let Some(f) = m
+                .schemas
+                .first_mut()
+                .and_then(|s| s.fields.iter_mut().find(|f| f.name == "amount"))
+            {
+                f.field_type = "decimal(38, 4)".to_owned();
+            }
+        })?;
+        check(
+            &drifted,
+            &exp.manifest_entries,
+            None,
+            "iceberg.schema_drift.incompatible_type",
+        );
+        let missing = meta(|m| {
+            if let Some(s) = m.schemas.first_mut() {
+                s.fields.retain(|f| f.name != "sku");
+            }
+        })?;
+        check(
+            &missing,
+            &exp.manifest_entries,
+            None,
+            "iceberg.schema_drift.missing_column",
+        );
+        for (entry, code) in [
+            (
+                IcebergDataFileEntry {
+                    file_format: "ORC".to_owned(),
+                    ..base.clone()
+                },
+                "iceberg.unsupported_file_format",
+            ),
+            (
+                IcebergDataFileEntry {
+                    sha256: "not-a-valid-sha".to_owned(),
+                    ..base
+                },
+                "iceberg.invalid_data_file",
+            ),
+        ] {
+            check(&exp.metadata_json, &[entry], None, code);
+        }
+        Ok(())
+    };
+    let result = run();
+    result.unwrap_or_else(|error| panic!("{error}"));
 }

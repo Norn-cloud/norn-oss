@@ -5,7 +5,7 @@
 #![cfg(feature = "native")]
 
 use super::query_support;
-use crate::hegel_support::{assert_hegel, draw};
+use crate::hegel_support::{TestCase, cases, draw};
 use std::collections::BTreeMap;
 
 use norn_cell::compute::{ForkQuestionResult, QueryContext, QueryResult};
@@ -178,24 +178,22 @@ fn seed_card_scenario(decision: &str) -> TestResult<CardScenario> {
     })
 }
 
-#[test]
-fn simulated_decision_card_evidence_persists_on_main_and_outlives_discarded_fork() {
-    assert_hegel(5, |tc| {
-        let decision = draw(&tc, "decision-[a-z0-9]{1,30}");
-        let run = || -> TestResult {
-            assert_pin_bound_fork_writes_tag_receipts_rows_and_entries_across_nesting_depths(
-                &decision,
-            )?;
-            assert_lemma_l6_refuses_fork_evidence_as_main_at_depths_one_and_two(&decision)?;
-            assert_same_world_id_sibling_commit_cannot_pose_as_inherited_ancestry(&decision)?;
-            assert_simulated_decision_card_evidence_persists_on_main_and_outlives_discarded_fork(
-                &decision,
-            )?;
-            assert_simulated_decision_card_evidence_refuses_tampering_and_missing_tip(&decision)?;
-            Ok(())
-        };
-        run().unwrap_or_else(|error| panic!("{error}"));
-    });
+#[hegel::test(cases(5))]
+fn simulated_decision_card_evidence_persists_on_main_and_outlives_discarded_fork(tc: TestCase) {
+    let decision = draw(&tc, "decision-[a-z0-9]{1,30}");
+    let run = || -> TestResult {
+        assert_pin_bound_fork_writes_tag_receipts_rows_and_entries_across_nesting_depths(
+            &decision,
+        )?;
+        assert_lemma_l6_refuses_fork_evidence_as_main_at_depths_one_and_two(&decision)?;
+        assert_same_world_id_sibling_commit_cannot_pose_as_inherited_ancestry(&decision)?;
+        assert_simulated_decision_card_evidence_persists_on_main_and_outlives_discarded_fork(
+            &decision,
+        )?;
+        assert_simulated_decision_card_evidence_refuses_tampering_and_missing_tip(&decision)?;
+        Ok(())
+    };
+    run().unwrap_or_else(|error| panic!("{error}"));
 }
 
 fn assert_pin_bound_fork_writes_tag_receipts_rows_and_entries_across_nesting_depths(

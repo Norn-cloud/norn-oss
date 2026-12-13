@@ -1287,62 +1287,58 @@ pub fn runtime_value(value: &Value) -> Result<RuntimeValue, norn_ir::RuntimeValu
 #[allow(clippy::expect_used, reason = "digest property assertions")]
 mod tests {
     use super::*;
-    use crate::hegel_support::{Gen, OptionOf, VecOf, assert_hegel, draw, gs};
+    use crate::hegel_support::{Gen, OptionOf, TestCase, VecOf, cases, draw, gs};
 
     /// MEMBERSHIP-DIGEST-1: paging in any page size recomputes the digest.
-    #[test]
-    fn membership_digest_is_page_independent() {
-        assert_hegel(256, |tc| {
-            let mut members = draw(
-                &tc,
-                VecOf(
-                    (
-                        "[a-z0-9]{1,8}",
-                        1u64..5,
-                        VecOf(OptionOf(Gen(gs::integers::<i64>())), 1..3),
-                    ),
-                    0..60,
+    #[hegel::test(cases(256))]
+    fn membership_digest_is_page_independent(tc: TestCase) {
+        let mut members = draw(
+            &tc,
+            VecOf(
+                (
+                    "[a-z0-9]{1,8}",
+                    1u64..5,
+                    VecOf(OptionOf(Gen(gs::integers::<i64>())), 1..3),
                 ),
-            );
-            let page = draw(&tc, 1usize..9);
-            members.sort_by(|a, b| a.0.cmp(&b.0));
-            members.dedup_by(|a, b| a.0 == b.0);
-            let rows: Vec<MemberRow> = members
-                .into_iter()
-                .map(|(id, version, amounts)| MemberRow {
-                    id,
-                    version,
-                    amounts,
-                })
-                .collect();
-            let whole = MembershipDigest::of(&rows);
-            let mut paged = MembershipDigest::default();
-            for chunk in rows.chunks(page) {
-                for member in chunk {
-                    paged.push(member);
-                }
+                0..60,
+            ),
+        );
+        let page = draw(&tc, 1usize..9);
+        members.sort_by(|a, b| a.0.cmp(&b.0));
+        members.dedup_by(|a, b| a.0 == b.0);
+        let rows: Vec<MemberRow> = members
+            .into_iter()
+            .map(|(id, version, amounts)| MemberRow {
+                id,
+                version,
+                amounts,
+            })
+            .collect();
+        let whole = MembershipDigest::of(&rows);
+        let mut paged = MembershipDigest::default();
+        for chunk in rows.chunks(page) {
+            for member in chunk {
+                paged.push(member);
             }
-            assert_eq!(whole, paged.finish());
-        });
+        }
+        assert_eq!(whole, paged.finish());
     }
 
-    #[test]
-    fn tenant_ids_are_scope_digests_never_paths() {
-        assert_hegel(256, |tc| {
-            let scope = draw(&tc, ".{0,96}");
-            let index = draw(&tc, 0usize..64);
-            let tenant = TenantId::of_scope(&scope);
-            assert_eq!(tenant.as_str().len(), 64);
-            assert_eq!(
-                TenantId::try_from(tenant.as_str().to_owned()),
-                Ok(tenant.clone())
-            );
-            for invalid in ["/", ".", "A", "g", "\\"] {
-                let mut candidate = tenant.as_str().to_owned();
-                candidate.replace_range(index..=index, invalid);
-                assert!(TenantId::try_from(candidate).is_err());
-            }
-            assert!(TenantId::try_from(format!("../{scope}")).is_err());
-        });
+    #[hegel::test(cases(256))]
+    fn tenant_ids_are_scope_digests_never_paths(tc: TestCase) {
+        let scope = draw(&tc, ".{0,96}");
+        let index = draw(&tc, 0usize..64);
+        let tenant = TenantId::of_scope(&scope);
+        assert_eq!(tenant.as_str().len(), 64);
+        assert_eq!(
+            TenantId::try_from(tenant.as_str().to_owned()),
+            Ok(tenant.clone())
+        );
+        for invalid in ["/", ".", "A", "g", "\\"] {
+            let mut candidate = tenant.as_str().to_owned();
+            candidate.replace_range(index..=index, invalid);
+            assert!(TenantId::try_from(candidate).is_err());
+        }
+        assert!(TenantId::try_from(format!("../{scope}")).is_err());
     }
 }

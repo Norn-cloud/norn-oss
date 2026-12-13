@@ -2,7 +2,7 @@
 //! at install, check, reopen, and the cell's scope binding.
 
 use super::builders::install_input;
-use crate::hegel_support::{Gen, assert_hegel, draw, gs};
+use crate::hegel_support::{Gen, TestCase, cases, draw, gs};
 use norn_cell::engine::{NativeEngine, SqlEngine};
 use norn_cell::{
     AdmittedDefinitions, CellError, HostStore, InstalledDefinitionInput, Model, StoreOptions,
@@ -76,24 +76,20 @@ fn nullable_prop(id: &str, kind: &str) -> Result<norn_ir::Property, Box<dyn std:
     )?)
 }
 
-#[test]
-fn definitions_bind_to_the_exact_scope() {
-    assert_hegel(8, |tc| {
-        let org = draw(&tc, "org_other[a-z]{1,8}");
-        let tenant = draw(&tc, "tenant_[a-z]{1,8}");
-        scope_law(&org, &tenant).unwrap_or_else(|error| panic!("{error}"));
-    });
+#[hegel::test(cases(8))]
+fn definitions_bind_to_the_exact_scope(tc: TestCase) {
+    let org = draw(&tc, "org_other[a-z]{1,8}");
+    let tenant = draw(&tc, "tenant_[a-z]{1,8}");
+    scope_law(&org, &tenant).unwrap_or_else(|error| panic!("{error}"));
 }
 
-#[test]
-fn registered_models_are_exact_projections() {
-    assert_hegel(8, |tc| {
-        let field = draw(&tc, "extra[a-z]{1,10}");
-        let mask = draw(&tc, Gen(gs::integers::<u32>()));
-        projection_law(&field).unwrap_or_else(|error| panic!("{error}"));
-        kernel_forms(&field).unwrap_or_else(|error| panic!("{error}"));
-        reserved_names(mask, &field).unwrap_or_else(|error| panic!("{error}"));
-    });
+#[hegel::test(cases(8))]
+fn registered_models_are_exact_projections(tc: TestCase) {
+    let field = draw(&tc, "extra[a-z]{1,10}");
+    let mask = draw(&tc, Gen(gs::integers::<u32>()));
+    projection_law(&field).unwrap_or_else(|error| panic!("{error}"));
+    kernel_forms(&field).unwrap_or_else(|error| panic!("{error}"));
+    reserved_names(mask, &field).unwrap_or_else(|error| panic!("{error}"));
 }
 
 fn scope_law(org: &str, tenant: &str) -> TestResult {

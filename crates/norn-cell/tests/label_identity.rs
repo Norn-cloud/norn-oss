@@ -18,7 +18,7 @@
     missing_docs,
     reason = "property test over the retained three-systems set"
 )]
-use crate::hegel_support::{TestCase, assert_hegel, draw, gs};
+use crate::hegel_support::{TestCase, cases, draw, gs};
 use norn_cell::CatalogSnapshot;
 use norn_cell::{HostStore, InstalledDefinitionInput, Model};
 use norn_checker::{
@@ -231,15 +231,13 @@ fn layers(tc: &TestCase) -> (LabelCatalogRoot, LabelCatalogRoot) {
 
 /// LABEL-LOCALE-1: a set carrying label catalogs is admitted and installs
 /// with the same recorded model hash, DDL hash and governing laws.
-#[test]
-fn installing_labels_records_the_same_model() {
-    assert_hegel(24, |tc| {
-        let (upstream, overlay) = layers(&tc);
-        let mut labelled = definitions().to_vec();
-        labelled.push(envelope("core.labels", &upstream));
-        labelled.push(envelope("tenant.labels", &overlay));
-        let (errors, recorded) = admit_and_install(&labelled);
-        assert!(errors.is_empty(), "{errors:#?}");
-        assert_eq!(&recorded, baseline());
-    });
+#[hegel::test(cases(24))]
+fn installing_labels_records_the_same_model(tc: TestCase) {
+    let (upstream, overlay) = layers(&tc);
+    let mut labelled = definitions().to_vec();
+    labelled.push(envelope("core.labels", &upstream));
+    labelled.push(envelope("tenant.labels", &overlay));
+    let (errors, recorded) = admit_and_install(&labelled);
+    assert!(errors.is_empty(), "{errors:#?}");
+    assert_eq!(&recorded, baseline());
 }

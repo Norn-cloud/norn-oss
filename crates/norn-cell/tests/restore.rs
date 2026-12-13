@@ -10,7 +10,7 @@
 
 use super::builders::{add_link, put_row};
 use super::common::export_all;
-use crate::hegel_support::{assert_hegel, draw};
+use crate::hegel_support::{TestCase, assert_hegel, cases, draw};
 use norn_cell::test_door::TestCommit as _;
 use std::collections::BTreeMap;
 
@@ -163,26 +163,24 @@ async fn refuse_semantic_change(original: Model, changed: Model, transition: boo
     );
 }
 
-#[test]
-fn identical_ddl_cannot_authorize_changed_defaults_or_transitions() {
-    assert_hegel(4, |tc| {
-        let value = draw(&tc, "[a-z]{1,20}");
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("runtime");
-        let source = semantic_model(&value, "approved");
-        runtime.block_on(refuse_semantic_change(
-            source.clone(),
-            semantic_model("B", "approved"),
-            false,
-        ));
-        runtime.block_on(refuse_semantic_change(
-            source,
-            semantic_model(&value, "declined"),
-            true,
-        ));
-    });
+#[hegel::test(cases(4))]
+fn identical_ddl_cannot_authorize_changed_defaults_or_transitions(tc: TestCase) {
+    let value = draw(&tc, "[a-z]{1,20}");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let source = semantic_model(&value, "approved");
+    runtime.block_on(refuse_semantic_change(
+        source.clone(),
+        semantic_model("B", "approved"),
+        false,
+    ));
+    runtime.block_on(refuse_semantic_change(
+        source,
+        semantic_model(&value, "declined"),
+        true,
+    ));
 }
 
 #[test]

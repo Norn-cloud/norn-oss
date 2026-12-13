@@ -744,7 +744,7 @@ fn check_members(members: &[MemberRow], bucket: &BucketTotals) -> Result<(), Cel
 #[cfg(test)]
 mod exact_sum_tests {
     use super::*;
-    use crate::hegel_support::{Gen, VecOf, assert_hegel, draw, gs};
+    use crate::hegel_support::{Gen, TestCase, VecOf, assert_hegel, cases, draw, gs};
 
     #[allow(clippy::expect_used, reason = "bounded witness size")]
     fn bucket(members: Vec<MemberRow>, magnitude: i128) -> BucketTotals {
@@ -759,52 +759,49 @@ mod exact_sum_tests {
         }
     }
 
-    #[test]
-    fn bucket_capacity_depends_on_available_operands() {
-        assert_hegel(24, |tc| {
-            let present = draw(&tc, VecOf(Gen(gs::booleans()), 1..32));
-            let nulls = draw(&tc, 0u64..34);
-            let arity = draw(&tc, 0usize..5);
-            let members = present
-                .iter()
-                .enumerate()
-                .map(|(i, has)| MemberRow {
-                    id: format!("m{i:02}"),
-                    version: 1,
-                    amounts: vec![has.then_some(0)],
-                })
-                .collect();
-            let mut reported = bucket(members, 0);
-            let missing =
-                u64::try_from(present.iter().filter(|v| !**v).count()).unwrap_or_default();
-            reported.nulls = vec![nulls];
-            assert_eq!(
-                assemble_row(&reported, RuntimeValue::Null, 1, true).is_ok(),
-                nulls <= missing
+    #[hegel::test(cases(24))]
+    fn bucket_capacity_depends_on_available_operands(tc: TestCase) {
+        let present = draw(&tc, VecOf(Gen(gs::booleans()), 1..32));
+        let nulls = draw(&tc, 0u64..34);
+        let arity = draw(&tc, 0usize..5);
+        let members = present
+            .iter()
+            .enumerate()
+            .map(|(i, has)| MemberRow {
+                id: format!("m{i:02}"),
+                version: 1,
+                amounts: vec![has.then_some(0)],
+            })
+            .collect();
+        let mut reported = bucket(members, 0);
+        let missing = u64::try_from(present.iter().filter(|v| !**v).count()).unwrap_or_default();
+        reported.nulls = vec![nulls];
+        assert_eq!(
+            assemble_row(&reported, RuntimeValue::Null, 1, true).is_ok(),
+            nulls <= missing
+        );
+        reported.members = None;
+        reported.magnitude = vec!["2".into()];
+        assert_eq!(
+            assemble_row(&reported, RuntimeValue::Null, 1, false).is_ok(),
+            reported.count.saturating_sub(nulls) >= 2
+        );
+        let one = bucket(
+            vec![MemberRow {
+                id: "member".into(),
+                version: 1,
+                amounts: vec![Some(0); arity],
+            }],
+            0,
+        );
+        let result = assemble_row(&one, RuntimeValue::Null, 1, true);
+        if arity == 1 {
+            assert!(result.is_ok());
+        } else {
+            assert!(
+                matches!(result,Err(CellError::Engine(reason)) if reason=="member operand arity")
             );
-            reported.members = None;
-            reported.magnitude = vec!["2".into()];
-            assert_eq!(
-                assemble_row(&reported, RuntimeValue::Null, 1, false).is_ok(),
-                reported.count.saturating_sub(nulls) >= 2
-            );
-            let one = bucket(
-                vec![MemberRow {
-                    id: "member".into(),
-                    version: 1,
-                    amounts: vec![Some(0); arity],
-                }],
-                0,
-            );
-            let result = assemble_row(&one, RuntimeValue::Null, 1, true);
-            if arity == 1 {
-                assert!(result.is_ok());
-            } else {
-                assert!(
-                    matches!(result,Err(CellError::Engine(reason)) if reason=="member operand arity")
-                );
-            }
-        });
+        }
     }
 
     #[test]

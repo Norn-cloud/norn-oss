@@ -9,7 +9,7 @@
 //! Native SQLite integration coverage for atomic parent and ordered child-row action commits.
 
 use super::{common, quantity_support as qs};
-use crate::hegel_support::{assert_hegel, draw};
+use crate::hegel_support::{TestCase, cases, draw};
 use norn_cell::{CellError, SqliteCell};
 use norn_ir::{ActionRoot, ObjectTypeDef, ResourceLimitProfile};
 use norn_kernel::cell_host::{FactKey, FactState, JsonObject, JsonValue, LinkKey, LinkState};
@@ -238,395 +238,383 @@ impl ActionAuthorizer for Policy {
     fn authorize_read_type(&self, _: &ActionReadTypeAuthzRequest<'_>) -> Result<(), ActionDenial> { Ok(()) }
 }
 
-#[test]
-fn owned_row_finalization_quantity_reorder_and_cas_race() {
-    assert_hegel(5, |tc| {
-        let over = draw(&tc, 101i128..100_000);
-        let mut decl = base_act();
-        let mut sch: Value = parse(INPUT_SCHEMA);
-        sch["properties"]["versions"] = parse(QTY_VERS);
-        sch["properties"]["reservation"] = json!({"type":"string"});
-        sch["properties"]["amount"] = json!({"type":"string"});
-        decl.input_schema = dec(sch);
-        decl.quantity_effect = Some(parse(QTY_EFF));
-        for amt in [5, over] {
-            let mut x = Env::new(defs(2, "", None), decl.clone());
-            x.cell.commit_quantity(&qs::define(), "define").expect("d");
-            let mut f = qs::post(1, "fund", "fund", 100);
-            f.balance_versions = x
-                .cell
-                .owner()
-                .read()
-                .quantity_balance_versions("main", &f)
-                .expect("v");
-            x.cell.commit_quantity(&f, "fund").expect("f");
-            let rsv = qs::reserve(2, "hold", amt, 11000);
-            let vers = x
-                .cell
-                .owner()
-                .read()
-                .quantity_balance_versions("main", &rsv)
-                .expect("v");
-            let mut i = inp("0", Some("with hold"), &[add("row-a", "first", 5)]);
-            i["versions"] = serde_json::to_value(&vers).expect("s");
-            i["reservation"] = json!("hold");
-            i["amount"] = json!(amt.to_string());
-            let out = x.go("hold", i.clone());
-            let rd = x.cell.owner().read();
-            let qv = rd.quantity_version("main", "stock").expect("v");
-            let hold = rd
-                .quantity_reservation("main", "stock", "hold")
-                .expect("r")
-                .is_some();
-            if amt == 5 {
-                assert_eq!((tag(&out), hold, qv), ("committed", true, 3));
-                x.chk(1, "with hold", &[("row-a", 1, 1, "first", 5)]);
-                assert_eq!(tag(&x.go("hold", i)), "replayed");
-            } else {
-                assert!(out.is_err() && !hold && qv == 2);
-                assert!([pk(), rk("row-a"), mk()].iter().all(|k| x.absent(k)));
-            }
+#[hegel::test(cases(5))]
+fn owned_row_finalization_quantity_reorder_and_cas_race(tc: TestCase) {
+    let over = draw(&tc, 101i128..100_000);
+    let mut decl = base_act();
+    let mut sch: Value = parse(INPUT_SCHEMA);
+    sch["properties"]["versions"] = parse(QTY_VERS);
+    sch["properties"]["reservation"] = json!({"type":"string"});
+    sch["properties"]["amount"] = json!({"type":"string"});
+    decl.input_schema = dec(sch);
+    decl.quantity_effect = Some(parse(QTY_EFF));
+    for amt in [5, over] {
+        let mut x = Env::new(defs(2, "", None), decl.clone());
+        x.cell.commit_quantity(&qs::define(), "define").expect("d");
+        let mut f = qs::post(1, "fund", "fund", 100);
+        f.balance_versions = x
+            .cell
+            .owner()
+            .read()
+            .quantity_balance_versions("main", &f)
+            .expect("v");
+        x.cell.commit_quantity(&f, "fund").expect("f");
+        let rsv = qs::reserve(2, "hold", amt, 11000);
+        let vers = x
+            .cell
+            .owner()
+            .read()
+            .quantity_balance_versions("main", &rsv)
+            .expect("v");
+        let mut i = inp("0", Some("with hold"), &[add("row-a", "first", 5)]);
+        i["versions"] = serde_json::to_value(&vers).expect("s");
+        i["reservation"] = json!("hold");
+        i["amount"] = json!(amt.to_string());
+        let out = x.go("hold", i.clone());
+        let rd = x.cell.owner().read();
+        let qv = rd.quantity_version("main", "stock").expect("v");
+        let hold = rd
+            .quantity_reservation("main", "stock", "hold")
+            .expect("r")
+            .is_some();
+        if amt == 5 {
+            assert_eq!((tag(&out), hold, qv), ("committed", true, 3));
+            x.chk(1, "with hold", &[("row-a", 1, 1, "first", 5)]);
+            assert_eq!(tag(&x.go("hold", i)), "replayed");
+        } else {
+            assert!(out.is_err() && !hold && qv == 2);
+            assert!([pk(), rk("row-a"), mk()].iter().all(|k| x.absent(k)));
         }
-    });
+    }
 }
 
-#[test]
-fn owned_row_finalization_reorder_and_cas_race() {
-    assert_hegel(5, |tc| {
-        let row_id = draw(&tc, "row-a[a-z]{1,8}");
-        let mut x = Env::base();
-        let ops = [add(row_id.as_str(), "A", 1), add("row-b", "B", 2)];
-        let ActionOutcome::Committed {
-            receipt, record, ..
-        } = x.ok("ca", "0", Some("initial"), &ops)
-        else {
-            panic!("c")
-        };
-        assert_eq!((x.commits(), receipt.linked.len()), (1, 2));
-        assert_eq!(
-            serde_json::to_value(&record).expect("s")["rowOperations"]
-                .as_array()
-                .map(Vec::len),
-            Some(2)
-        );
-        assert!(
-            [pk(), rk(row_id.as_str()), rk("row-b"), mk()]
-                .iter()
-                .all(|k| receipt.written.iter().any(|w| &w.key == k))
-        );
-        x.chk(
-            1,
-            "initial",
-            &[(row_id.as_str(), 1, 1, "A", 1), ("row-b", 1, 2, "B", 2)],
-        );
-        assert!(
-            [row_id.as_str(), "row-b"].iter().all(|id| x
-                .cell
-                .load_link(&lk(id))
-                .expect("l")
-                .exists())
-        );
-        x.ok(
-            "re",
-            "1",
-            Some("reordered"),
-            &[reord(&[("row-b", "1"), (row_id.as_str(), "1")])],
-        );
-        x.chk(
-            2,
-            "reordered",
-            &[("row-b", 2, 1, "B", 2), (row_id.as_str(), 2, 2, "A", 1)],
-        );
+#[hegel::test(cases(5))]
+fn owned_row_finalization_reorder_and_cas_race(tc: TestCase) {
+    let row_id = draw(&tc, "row-a[a-z]{1,8}");
+    let mut x = Env::base();
+    let ops = [add(row_id.as_str(), "A", 1), add("row-b", "B", 2)];
+    let ActionOutcome::Committed {
+        receipt, record, ..
+    } = x.ok("ca", "0", Some("initial"), &ops)
+    else {
+        panic!("c")
+    };
+    assert_eq!((x.commits(), receipt.linked.len()), (1, 2));
+    assert_eq!(
+        serde_json::to_value(&record).expect("s")["rowOperations"]
+            .as_array()
+            .map(Vec::len),
+        Some(2)
+    );
+    assert!(
+        [pk(), rk(row_id.as_str()), rk("row-b"), mk()]
+            .iter()
+            .all(|k| receipt.written.iter().any(|w| &w.key == k))
+    );
+    x.chk(
+        1,
+        "initial",
+        &[(row_id.as_str(), 1, 1, "A", 1), ("row-b", 1, 2, "B", 2)],
+    );
+    assert!(
+        [row_id.as_str(), "row-b"]
+            .iter()
+            .all(|id| x.cell.load_link(&lk(id)).expect("l").exists())
+    );
+    x.ok(
+        "re",
+        "1",
+        Some("reordered"),
+        &[reord(&[("row-b", "1"), (row_id.as_str(), "1")])],
+    );
+    x.chk(
+        2,
+        "reordered",
+        &[("row-b", 2, 1, "B", 2), (row_id.as_str(), 2, 2, "A", 1)],
+    );
 
-        let (d, a) = (defs(2, "", None), base_act());
-        let (ct, ri) = (
-            TypeCatalog::new(d.iter().take(2)),
-            inp("0", Some("once"), &[add("race-row", "R", 3)]),
+    let (d, a) = (defs(2, "", None), base_act());
+    let (ct, ri) = (
+        TypeCatalog::new(d.iter().take(2)),
+        inp("0", Some("once"), &[add("race-row", "R", 3)]),
+    );
+    for rev in [false, true] {
+        let auth = Arc::new(AtomicBool::new(true));
+        let hook = Hook::Race {
+            raced: false,
+            revoke: rev.then(|| Arc::clone(&auth)),
+        };
+        let mut h = HookHost {
+            cell: Env::new(d.clone(), a.clone()).cell,
+            hook,
+        };
+        let az = Policy::child(None, rev.then_some(auth));
+        let res = commit_action(&mut h, &ct, &call(&a, "race", ri.clone()), &az);
+        assert_eq!(h.cell.commits().expect("l").len(), 1);
+        assert_eq!(
+            tag(&res),
+            if rev {
+                "action.permission_denied"
+            } else {
+                "replayed"
+            }
         );
-        for rev in [false, true] {
-            let auth = Arc::new(AtomicBool::new(true));
-            let hook = Hook::Race {
-                raced: false,
-                revoke: rev.then(|| Arc::clone(&auth)),
-            };
-            let mut h = HookHost {
-                cell: Env::new(d.clone(), a.clone()).cell,
-                hook,
-            };
-            let az = Policy::child(None, rev.then_some(auth));
-            let res = commit_action(&mut h, &ct, &call(&a, "race", ri.clone()), &az);
-            assert_eq!(h.cell.commits().expect("l").len(), 1);
+    }
+}
+
+#[hegel::test(cases(5))]
+fn row_derivations_defaults_and_lifecycle_invariants(tc: TestCase) {
+    let row_id = draw(&tc, "row-a[a-z]{1,8}");
+    let mut x = Env::new(defs(2, "didx qdef lc", None), base_act());
+    let add_def = json!({"collection":COL,"op":"add","rowId":row_id.as_str(),"expectedVersion":"0","values":{"label":"A"}});
+    let miss = x
+        .run(
+            "miss",
+            "0",
+            Some("req"),
+            &[add_def.clone(), add("row-b", "B", 2)],
+        )
+        .expect_err("e");
+    assert!(
+        matches!(miss, ActionRefusal::Decision(DecisionRefusal::Host(CellError::MissingValue { ref owner, ref property })) if owner == CHILD && property == "derived_idx")
+    );
+    assert_eq!((x.commits(), x.absent(&pk())), (0, true));
+
+    let der = json!({"double_quantity":"self.quantity * 2","derived_idx":"self.idx"});
+    x.act = act(
+        "test.order.edit.lc",
+        "self.status == \"draft\" and self.quantity > 0",
+        &der,
+    );
+    x.ok("add", "0", Some("ok"), &[add_def, add("row-b", "B", 2)]);
+    x.chk(
+        1,
+        "ok",
+        &[(row_id.as_str(), 1, 1, "A", 5), ("row-b", 1, 2, "B", 2)],
+    );
+    assert_eq!(
+        x.val(&rk(row_id.as_str())).get("status"),
+        Some(&sv("draft"))
+    );
+    assert_eq!(
+        x.val(&rk(row_id.as_str())).get("derived_idx"),
+        Some(&dec(json!(1)))
+    );
+
+    x.ok(
+        "ur",
+        "1",
+        Some("re"),
+        &[
+            upd(row_id.as_str(), "1", json!({"quantity":3})),
+            reord(&[("row-b", "1"), (row_id.as_str(), "1")]),
+        ],
+    );
+    x.chk(
+        2,
+        "re",
+        &[("row-b", 2, 1, "B", 2), (row_id.as_str(), 2, 2, "A", 3)],
+    );
+    assert_eq!(x.val(&rk("row-b")).get("derived_idx"), Some(&dec(json!(1))));
+    assert_eq!(
+        x.val(&rk(row_id.as_str())).get("derived_idx"),
+        Some(&dec(json!(2)))
+    );
+
+    x.ok("rm", "2", Some("rm"), &[rem("row-b", "2")]);
+    assert!(x.absent(&rk("row-b")));
+    assert_eq!(
+        x.val(&rk(row_id.as_str())).get("derived_idx"),
+        Some(&dec(json!(1)))
+    );
+    x.chk(3, "rm", &[(row_id.as_str(), 3, 1, "A", 3)]);
+
+    let (md, da) = (
+        defs(2, "didx qdef lc alt", None),
+        act("test.order.edit", "self.quantity > 0", &der),
+    );
+    for st in [Some("draft"), Some("alternate"), Some("done"), None] {
+        let mut mx = Env::new(md.clone(), da.clone());
+        let mut op = add(row_id.as_str(), "c", 1);
+        if let Some(s) = st {
+            op["values"]["status"] = json!(s);
+        }
+        let res = mx.run("raw", "0", Some("no"), &[op]);
+        if st.is_some() {
+            assert_eq!(tag(&res), "action.invalid_input");
+            assert_eq!(mx.commits(), 0);
+        } else {
+            res.expect("d");
             assert_eq!(
-                tag(&res),
-                if rev {
-                    "action.permission_denied"
-                } else {
-                    "replayed"
-                }
+                mx.val(&rk(row_id.as_str())).get("status"),
+                Some(&sv("draft"))
             );
         }
-    });
+    }
+
+    let cder = json!({"derived_idx":"self.idx","double_quantity":"self.derived_idx * 2"});
+    let mut cx = Env::new(
+        defs(2, "didx dec", None),
+        act("test.order.chain", "true", &cder),
+    );
+    assert_eq!(
+        tag(&cx.run("ch", "0", Some("i"), &[add(row_id.as_str(), "A", 1)])),
+        "decision.invalid_output"
+    );
+    assert!(cx.commits() == 0 && cx.absent(&rk(row_id.as_str())));
 }
 
-#[test]
-fn row_derivations_defaults_and_lifecycle_invariants() {
-    assert_hegel(5, |tc| {
-        let row_id = draw(&tc, "row-a[a-z]{1,8}");
-        let mut x = Env::new(defs(2, "didx qdef lc", None), base_act());
-        let add_def = json!({"collection":COL,"op":"add","rowId":row_id.as_str(),"expectedVersion":"0","values":{"label":"A"}});
-        let miss = x
-            .run(
-                "miss",
-                "0",
-                Some("req"),
-                &[add_def.clone(), add("row-b", "B", 2)],
-            )
-            .expect_err("e");
-        assert!(
-            matches!(miss, ActionRefusal::Decision(DecisionRefusal::Host(CellError::MissingValue { ref owner, ref property })) if owner == CHILD && property == "derived_idx")
-        );
-        assert_eq!((x.commits(), x.absent(&pk())), (0, true));
+#[hegel::test(cases(5))]
+fn collection_bounds_cascade_reorder_and_mixed_ops(tc: TestCase) {
+    let row_id = draw(&tc, "row-a[a-z]{1,8}");
+    let mut x = Env::base();
+    let three = [
+        add(row_id.as_str(), "A", 1),
+        add("row-b", "B", 2),
+        add("row-c", "C", 3),
+    ];
+    assert!(x.run("ob", "0", Some("3"), &three).is_err() && x.commits() == 0);
+    x.seed(&row_id);
+    let mx = [
+        upd(row_id.as_str(), "1", json!({"label":"A upd","quantity":3})),
+        rem("row-b", "1"),
+        add("row-c", "C", 4),
+        reord(&[("row-c", "0"), (row_id.as_str(), "1")]),
+    ];
+    let ActionOutcome::Committed {
+        receipt, record, ..
+    } = x.ok("mx", "1", Some("mx"), &mx)
+    else {
+        panic!("c")
+    };
+    x.chk(
+        2,
+        "mx",
+        &[("row-c", 1, 1, "C", 4), (row_id.as_str(), 2, 2, "A upd", 3)],
+    );
+    assert!(x.absent(&rk("row-b")));
+    assert_eq!(
+        serde_json::to_value(&record).expect("s")["rowOperations"]
+            .as_array()
+            .map(Vec::len),
+        Some(4)
+    );
+    let linked: BTreeSet<_> = receipt.linked.iter().map(|w| &w.key).collect();
+    assert_eq!(linked, BTreeSet::from([&lk("row-c"), &lk("row-b")]));
+    x.go("cas", del_i("2")).expect("d");
+    assert!(
+        x.absent(&pk())
+            && x.absent(&rk(row_id.as_str()))
+            && !x.cell.load_link(&lk("row-c")).expect("l").exists()
+    );
 
-        let der = json!({"double_quantity":"self.quantity * 2","derived_idx":"self.idx"});
-        x.act = act(
-            "test.order.edit.lc",
-            "self.status == \"draft\" and self.quantity > 0",
-            &der,
-        );
-        x.ok("add", "0", Some("ok"), &[add_def, add("row-b", "B", 2)]);
-        x.chk(
-            1,
-            "ok",
-            &[(row_id.as_str(), 1, 1, "A", 5), ("row-b", 1, 2, "B", 2)],
-        );
-        assert_eq!(
-            x.val(&rk(row_id.as_str())).get("status"),
-            Some(&sv("draft"))
-        );
-        assert_eq!(
-            x.val(&rk(row_id.as_str())).get("derived_idx"),
-            Some(&dec(json!(1)))
-        );
-
-        x.ok(
-            "ur",
-            "1",
-            Some("re"),
-            &[
-                upd(row_id.as_str(), "1", json!({"quantity":3})),
-                reord(&[("row-b", "1"), (row_id.as_str(), "1")]),
-            ],
-        );
-        x.chk(
-            2,
-            "re",
-            &[("row-b", 2, 1, "B", 2), (row_id.as_str(), 2, 2, "A", 3)],
-        );
-        assert_eq!(x.val(&rk("row-b")).get("derived_idx"), Some(&dec(json!(1))));
-        assert_eq!(
-            x.val(&rk(row_id.as_str())).get("derived_idx"),
-            Some(&dec(json!(2)))
-        );
-
-        x.ok("rm", "2", Some("rm"), &[rem("row-b", "2")]);
-        assert!(x.absent(&rk("row-b")));
-        assert_eq!(
-            x.val(&rk(row_id.as_str())).get("derived_idx"),
-            Some(&dec(json!(1)))
-        );
-        x.chk(3, "rm", &[(row_id.as_str(), 3, 1, "A", 3)]);
-
-        let (md, da) = (
-            defs(2, "didx qdef lc alt", None),
-            act("test.order.edit", "self.quantity > 0", &der),
-        );
-        for st in [Some("draft"), Some("alternate"), Some("done"), None] {
-            let mut mx = Env::new(md.clone(), da.clone());
-            let mut op = add(row_id.as_str(), "c", 1);
-            if let Some(s) = st {
-                op["values"]["status"] = json!(s);
-            }
-            let res = mx.run("raw", "0", Some("no"), &[op]);
-            if st.is_some() {
-                assert_eq!(tag(&res), "action.invalid_input");
-                assert_eq!(mx.commits(), 0);
-            } else {
-                res.expect("d");
-                assert_eq!(
-                    mx.val(&rk(row_id.as_str())).get("status"),
-                    Some(&sv("draft"))
-                );
-            }
-        }
-
-        let cder = json!({"derived_idx":"self.idx","double_quantity":"self.derived_idx * 2"});
-        let mut cx = Env::new(
-            defs(2, "didx dec", None),
-            act("test.order.chain", "true", &cder),
-        );
-        assert_eq!(
-            tag(&cx.run("ch", "0", Some("i"), &[add(row_id.as_str(), "A", 1)])),
-            "decision.invalid_output"
-        );
-        assert!(cx.commits() == 0 && cx.absent(&rk(row_id.as_str())));
-    });
-}
-
-#[test]
-fn collection_bounds_cascade_reorder_and_mixed_ops() {
-    assert_hegel(5, |tc| {
-        let row_id = draw(&tc, "row-a[a-z]{1,8}");
-        let mut x = Env::base();
-        let three = [
-            add(row_id.as_str(), "A", 1),
-            add("row-b", "B", 2),
-            add("row-c", "C", 3),
-        ];
-        assert!(x.run("ob", "0", Some("3"), &three).is_err() && x.commits() == 0);
-        x.seed(&row_id);
-        let mx = [
-            upd(row_id.as_str(), "1", json!({"label":"A upd","quantity":3})),
-            rem("row-b", "1"),
-            add("row-c", "C", 4),
-            reord(&[("row-c", "0"), (row_id.as_str(), "1")]),
-        ];
-        let ActionOutcome::Committed {
-            receipt, record, ..
-        } = x.ok("mx", "1", Some("mx"), &mx)
-        else {
-            panic!("c")
-        };
-        x.chk(
-            2,
-            "mx",
-            &[("row-c", 1, 1, "C", 4), (row_id.as_str(), 2, 2, "A upd", 3)],
-        );
-        assert!(x.absent(&rk("row-b")));
-        assert_eq!(
-            serde_json::to_value(&record).expect("s")["rowOperations"]
-                .as_array()
-                .map(Vec::len),
-            Some(4)
-        );
-        let linked: BTreeSet<_> = receipt.linked.iter().map(|w| &w.key).collect();
-        assert_eq!(linked, BTreeSet::from([&lk("row-c"), &lk("row-b")]));
-        x.go("cas", del_i("2")).expect("d");
-        assert!(
-            x.absent(&pk())
-                && x.absent(&rk(row_id.as_str()))
-                && !x.cell.load_link(&lk("row-c")).expect("l").exists()
-        );
-
-        let adds = |n: usize| {
-            (0..n)
-                .map(|i| add(&format!("row-{i}"), "child", 1))
-                .collect::<Vec<_>>()
-        };
-        let mut x31 = Env::new(defs(100, "", None), base_act());
-        x31.ok("s31", "0", Some("lg"), &adds(31));
-        x31.ok(
-            "u31",
-            "1",
-            None,
-            &[upd("row-0", "1", json!({"label":"updated"}))],
-        );
-        assert_eq!(x31.val(&rk("row-0")).get("label"), Some(&sv("updated")));
-        x31.go("d31", del_i("2")).expect("d");
-        assert!((0..31).all(|i| x31.absent(&rk(&format!("row-{i}")))));
-    });
+    let adds = |n: usize| {
+        (0..n)
+            .map(|i| add(&format!("row-{i}"), "child", 1))
+            .collect::<Vec<_>>()
+    };
+    let mut x31 = Env::new(defs(100, "", None), base_act());
+    x31.ok("s31", "0", Some("lg"), &adds(31));
+    x31.ok(
+        "u31",
+        "1",
+        None,
+        &[upd("row-0", "1", json!({"label":"updated"}))],
+    );
+    assert_eq!(x31.val(&rk("row-0")).get("label"), Some(&sv("updated")));
+    x31.go("d31", del_i("2")).expect("d");
+    assert!((0..31).all(|i| x31.absent(&rk(&format!("row-{i}")))));
 }
 
 #[rustfmt::skip]
-#[test]
-fn prepared_preconditions_proofs_and_shared_budgets() {
-    assert_hegel(5, |tc| {
-        let row_id = draw(&tc, "row-a[a-z]{1,8}");
-        let mut raw_pa = serde_json::to_value(base_act()).expect("s");
-        raw_pa["inputSchema"]["properties"]["guardId"] = json!({"type":"string"});
-        raw_pa["derive"] = parse(r#"[{"field":"parentId","expression":"trim(input.parentId)"},{"field":"guardId","expression":"\"guard-1\"","inputRequired":false}]"#);
-        raw_pa["slice"] = parse(r#"[{"name":"guard","objectType":"test.RowGuard","key":{"property":{"from":"input","property":"guardId"}}},{"name":"flags","objectType":"test.RowFlag","key":{"link":{"from":"guard","link":"flags"}}}]"#);
-        raw_pa["preconditions"] = json!(["slice.guard.active", "len(slice.flags) == 0"]);
-        raw_pa["effectProgram"]["collections"][0]["derive"]["double_quantity"] = json!("input.parentId == \"order-1\" ? self.quantity * 2 : 0");
-        let pa: ActionRoot = dec(raw_pa);
-        let gd = defs(2, "grd", None);
-        let ct = TypeCatalog::new(&gd);
-        let pi = || { let mut i = inp("0", Some("prep"), &[add(row_id.as_str(), "A", 2)]); i["parentId"] = json!(" order-1 "); i };
-        let seeded = |active: bool| { let mut cell = Env::new(gd.clone(), pa.clone()).cell; put(&mut cell, gk(), 0, json!({"active":active})); cell };
+#[hegel::test(cases(5))]
+fn prepared_preconditions_proofs_and_shared_budgets(tc: TestCase) {
+    let row_id = draw(&tc, "row-a[a-z]{1,8}");
+    let mut raw_pa = serde_json::to_value(base_act()).expect("s");
+    raw_pa["inputSchema"]["properties"]["guardId"] = json!({"type":"string"});
+    raw_pa["derive"] = parse(r#"[{"field":"parentId","expression":"trim(input.parentId)"},{"field":"guardId","expression":"\"guard-1\"","inputRequired":false}]"#);
+    raw_pa["slice"] = parse(r#"[{"name":"guard","objectType":"test.RowGuard","key":{"property":{"from":"input","property":"guardId"}}},{"name":"flags","objectType":"test.RowFlag","key":{"link":{"from":"guard","link":"flags"}}}]"#);
+    raw_pa["preconditions"] = json!(["slice.guard.active", "len(slice.flags) == 0"]);
+    raw_pa["effectProgram"]["collections"][0]["derive"]["double_quantity"] = json!("input.parentId == \"order-1\" ? self.quantity * 2 : 0");
+    let pa: ActionRoot = dec(raw_pa);
+    let gd = defs(2, "grd", None);
+    let ct = TypeCatalog::new(&gd);
+    let pi = || { let mut i = inp("0", Some("prep"), &[add(row_id.as_str(), "A", 2)]); i["parentId"] = json!(" order-1 "); i };
+    let seeded = |active: bool| { let mut cell = Env::new(gd.clone(), pa.clone()).cell; put(&mut cell, gk(), 0, json!({"active":active})); cell };
 
-        let mut host = HookHost { cell: seeded(true), hook: Hook::ExtraRead };
-        let req = call(&pa, "pr", pi());
-        let prep = prepare_action_input_for_call::<CellError>(&pa, &req.input, req.action_artifact_id, req.action_version, &req.actor).expect("p");
-        let ActionOutcome::Committed { record, .. } = commit_action_with_preparation(&mut host, &ct, &req, &Policy::prep(), prep).expect("c") else { panic!("c") };
-        assert_eq!(record.input, req.input);
-        assert_eq!(record.effective_input.as_ref().and_then(|i| i.get("parentId")), Some(&sv("order-1")));
-        assert!(record.derived_values.len() == 2 && record.precondition_outcomes.len() == 2);
-        assert!(record.precondition_outcomes.iter().all(|o| o.satisfied));
-        let stored = host.cell.load(&FactKey::new(ACTION_CALL_TYPE, "test.order.edit/pr")).expect("r").values.expect("v");
-        assert_eq!(ActionCallRecord::from_values(&stored), Some(record));
-        assert_eq!(tag(&commit_action(&mut host, &ct, &req, &Policy::prep())), "replayed");
-        let mut alt = req.clone();
-        alt.input.insert("parentId".into(), sv("order-1"));
-        assert_eq!(tag(&commit_action(&mut host, &ct, &alt, &Policy::prep())), "action.idempotency_conflict");
+    let mut host = HookHost { cell: seeded(true), hook: Hook::ExtraRead };
+    let req = call(&pa, "pr", pi());
+    let prep = prepare_action_input_for_call::<CellError>(&pa, &req.input, req.action_artifact_id, req.action_version, &req.actor).expect("p");
+    let ActionOutcome::Committed { record, .. } = commit_action_with_preparation(&mut host, &ct, &req, &Policy::prep(), prep).expect("c") else { panic!("c") };
+    assert_eq!(record.input, req.input);
+    assert_eq!(record.effective_input.as_ref().and_then(|i| i.get("parentId")), Some(&sv("order-1")));
+    assert!(record.derived_values.len() == 2 && record.precondition_outcomes.len() == 2);
+    assert!(record.precondition_outcomes.iter().all(|o| o.satisfied));
+    let stored = host.cell.load(&FactKey::new(ACTION_CALL_TYPE, "test.order.edit/pr")).expect("r").values.expect("v");
+    assert_eq!(ActionCallRecord::from_values(&stored), Some(record));
+    assert_eq!(tag(&commit_action(&mut host, &ct, &req, &Policy::prep())), "replayed");
+    let mut alt = req.clone();
+    alt.input.insert("parentId".into(), sv("order-1"));
+    assert_eq!(tag(&commit_action(&mut host, &ct, &alt, &Policy::prep())), "action.idempotency_conflict");
 
-        let mut cell = seeded(false);
-        let res = commit_action(&mut cell, &ct, &call(&pa, "g", pi()), &Policy::prep());
-        assert_eq!((tag(&res), cell.commits().expect("l").len()), ("action.precondition_failed", 1));
-        #[rustfmt::skip]
-        let hooks = [(Hook::FactRace, false, true), (Hook::LinkRace, true, true), (Hook::DropFact, false, false), (Hook::DropLink, true, false)];
-        for (hk, is_link, race) in hooks {
-            let mut hook_host = HookHost { cell: seeded(true), hook: hk };
-            let err = commit_action(&mut hook_host, &ct, &call(&pa, "t", pi()), &Policy::prep()).expect_err("e");
-            let cnt = hook_host.cell.commits().expect("l").len();
-            if race { assert!(matches!(err, ActionRefusal::StalePreconditionRead { ref key, ref link } if *key == gk() && link.is_some() == is_link) && cnt == 2); }
-            else { assert_eq!((err.code(), cnt), ("decision.invalid_output", 1)); }
+    let mut cell = seeded(false);
+    let res = commit_action(&mut cell, &ct, &call(&pa, "g", pi()), &Policy::prep());
+    assert_eq!((tag(&res), cell.commits().expect("l").len()), ("action.precondition_failed", 1));
+    #[rustfmt::skip]
+    let hooks = [(Hook::FactRace, false, true), (Hook::LinkRace, true, true), (Hook::DropFact, false, false), (Hook::DropLink, true, false)];
+    for (hk, is_link, race) in hooks {
+        let mut hook_host = HookHost { cell: seeded(true), hook: hk };
+        let err = commit_action(&mut hook_host, &ct, &call(&pa, "t", pi()), &Policy::prep()).expect_err("e");
+        let cnt = hook_host.cell.commits().expect("l").len();
+        if race { assert!(matches!(err, ActionRefusal::StalePreconditionRead { ref key, ref link } if *key == gk() && link.is_some() == is_link) && cnt == 2); }
+        else { assert_eq!((err.code(), cnt), ("decision.invalid_output", 1)); }
+    }
+
+    let title = "p".repeat(60 * 1024);
+    let upd_i = inp("1", Some("upd"), &[]);
+    for (db, ok) in [(140 * 1024, true), (200 * 1024, false)] {
+        let mut x = Env::new(gd.clone(), base_act());
+        x.big("s", "0", Some(&title), &[add(row_id.as_str(), "A", 2)]).expect("s");
+        put(&mut x.cell, gk(), 0, json!({"active":true,"notes":"g".repeat(db)}));
+        let az = Policy::prep();
+        let out = commit_action(&mut x.cell, &ct, &call(&pa, "sb", upd_i.clone()), &az);
+        if ok { out.expect("ok"); x.chk(2, "upd", &[(row_id.as_str(), 1, 1, "A", 2)]); assert_eq!(az.g.get(), 1); }
+        else { assert_eq!(tag(&out), "action.target_not_found"); assert_eq!((az.g.get(), az.f.get(), x.commits()), (0, 0, 2)); }
+    }
+
+    let mut rpa = pa.clone();
+    rpa.preconditions = dec(json!(["slice.guard.active"]));
+    let rem_n = ResourceLimitProfile::norn_limits_v1().slice.max_records.checked_sub(3).expect("records");
+    for (fl, ok) in [(rem_n, true), (rem_n.checked_add(1).expect("limit"), false)] {
+        let mut x = Env::new(gd.clone(), base_act());
+        x.big("s", "0", Some("orig"), &[add(row_id.as_str(), "A", 2)]).expect("s");
+        put(&mut x.cell, gk(), 0, json!({"active":true}));
+        let mut fc = CellCommit::default();
+        for i in 0..fl {
+            let k = FactKey::new(FLAG, format!("f-{i:04}"));
+            fc.writes.push(fw(k.clone(), 0, json!({"label":"f"})));
+            let lw = LinkWrite { key: LinkKey::new(gk(), "flags", k), expected: FactVersion::ABSENT, mutation: LinkMutation::Add { values: JsonObject::new() } };
+            fc.links.push(lw);
         }
+        x.cell.commit(fc).expect("f");
+        let az = Policy::prep();
+        let out = commit_action(&mut x.cell, &ct, &call(&rpa, "sb", upd_i.clone()), &az);
+        assert_eq!(az.g.get(), 1);
+        if ok { out.expect("ok"); assert_eq!(az.f.get(), usize::try_from(fl).expect("u")); }
+        else { assert_eq!((tag(&out), az.f.get(), x.commits()), ("action.slice_unavailable", 0, 3)); }
+    }
 
-        let title = "p".repeat(60 * 1024);
-        let upd_i = inp("1", Some("upd"), &[]);
-        for (db, ok) in [(140 * 1024, true), (200 * 1024, false)] {
-            let mut x = Env::new(gd.clone(), base_act());
-            x.big("s", "0", Some(&title), &[add(row_id.as_str(), "A", 2)]).expect("s");
-            put(&mut x.cell, gk(), 0, json!({"active":true,"notes":"g".repeat(db)}));
-            let az = Policy::prep();
-            let out = commit_action(&mut x.cell, &ct, &call(&pa, "sb", upd_i.clone()), &az);
-            if ok { out.expect("ok"); x.chk(2, "upd", &[(row_id.as_str(), 1, 1, "A", 2)]); assert_eq!(az.g.get(), 1); }
-            else { assert_eq!(tag(&out), "action.target_not_found"); assert_eq!((az.g.get(), az.f.get(), x.commits()), (0, 0, 2)); }
-        }
-
-        let mut rpa = pa.clone();
-        rpa.preconditions = dec(json!(["slice.guard.active"]));
-        let rem_n = ResourceLimitProfile::norn_limits_v1().slice.max_records.checked_sub(3).expect("records");
-        for (fl, ok) in [(rem_n, true), (rem_n.checked_add(1).expect("limit"), false)] {
-            let mut x = Env::new(gd.clone(), base_act());
-            x.big("s", "0", Some("orig"), &[add(row_id.as_str(), "A", 2)]).expect("s");
-            put(&mut x.cell, gk(), 0, json!({"active":true}));
-            let mut fc = CellCommit::default();
-            for i in 0..fl {
-                let k = FactKey::new(FLAG, format!("f-{i:04}"));
-                fc.writes.push(fw(k.clone(), 0, json!({"label":"f"})));
-                let lw = LinkWrite { key: LinkKey::new(gk(), "flags", k), expected: FactVersion::ABSENT, mutation: LinkMutation::Add { values: JsonObject::new() } };
-                fc.links.push(lw);
-            }
-            x.cell.commit(fc).expect("f");
-            let az = Policy::prep();
-            let out = commit_action(&mut x.cell, &ct, &call(&rpa, "sb", upd_i.clone()), &az);
-            assert_eq!(az.g.get(), 1);
-            if ok { out.expect("ok"); assert_eq!(az.f.get(), usize::try_from(fl).expect("u")); }
-            else { assert_eq!((tag(&out), az.f.get(), x.commits()), ("action.slice_unavailable", 0, 3)); }
-        }
-
-        let pd = defs(100, "grd", None);
-        let pct = TypeCatalog::new(&pd);
-        for (fev, max_ev, ok) in [(2, 2, false), (2, 3, true), (32, 32, false), (32, 33, true)] {
-            let mut c = Env::new(pd.clone(), pa.clone()).cell;
-            put(&mut c, gk(), 0, json!({"active":true}));
-            let mut h = HookHost { cell: c, hook: Hook::ExtraEvent };
-            let adds: Vec<_> = (1..fev).map(|i| add(&format!("row-{i}"), "c", 1)).collect();
-            let l = EnvelopeLimits { max_events: max_ev, ..EnvelopeLimits::V1 };
-            let req = call(&pa, "aud", inp("0", Some("aud"), &adds));
-            let out = commit_action_with_limits(&mut h, &pct, &req, &Policy::prep(), &l);
-            assert_eq!(tag(&out), if ok { "committed" } else { "decision.invalid_output" });
-            assert_eq!(h.cell.commits().expect("l").len(), if ok { 2 } else { 1 });
-        }
-    });
+    let pd = defs(100, "grd", None);
+    let pct = TypeCatalog::new(&pd);
+    for (fev, max_ev, ok) in [(2, 2, false), (2, 3, true), (32, 32, false), (32, 33, true)] {
+        let mut c = Env::new(pd.clone(), pa.clone()).cell;
+        put(&mut c, gk(), 0, json!({"active":true}));
+        let mut h = HookHost { cell: c, hook: Hook::ExtraEvent };
+        let adds: Vec<_> = (1..fev).map(|i| add(&format!("row-{i}"), "c", 1)).collect();
+        let l = EnvelopeLimits { max_events: max_ev, ..EnvelopeLimits::V1 };
+        let req = call(&pa, "aud", inp("0", Some("aud"), &adds));
+        let out = commit_action_with_limits(&mut h, &pct, &req, &Policy::prep(), &l);
+        assert_eq!(tag(&out), if ok { "committed" } else { "decision.invalid_output" });
+        assert_eq!(h.cell.commits().expect("l").len(), if ok { 2 } else { 1 });
+    }
 }

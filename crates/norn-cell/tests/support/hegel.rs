@@ -5,18 +5,21 @@ pub(crate) use norn_testkit::hegel::generators as gs;
 use norn_testkit::hegel::generators::PrintableGenerator;
 use norn_testkit::hegel::{Database, HealthCheck, Hegel, Settings};
 
-#[track_caller]
-pub(crate) fn assert_hegel(cases: u64, property: impl FnMut(TestCase)) {
-    let settings = Settings::new()
-        .test_cases(cases)
+pub(crate) fn cases(count: u64) -> Settings {
+    Settings::new()
+        .test_cases(count)
         .database(Database::Disabled)
         .derandomize(true)
         .suppress_health_check([
             HealthCheck::TooSlow,
             HealthCheck::TestCasesTooLarge,
             HealthCheck::LargeInitialTestCase,
-        ]);
-    Hegel::new(property).settings(settings).run();
+        ])
+}
+
+#[track_caller]
+pub(crate) fn assert_hegel(count: u64, property: impl FnMut(TestCase)) {
+    Hegel::new(property).settings(cases(count)).run();
 }
 
 #[allow(

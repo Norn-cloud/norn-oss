@@ -4,7 +4,7 @@
     reason = "assertion helpers for generated test histories"
 )]
 
-use crate::hegel_support::{assert_hegel, draw, gs};
+use crate::hegel_support::{TestCase, assert_hegel, cases, draw, gs};
 use std::path::Path;
 
 use norn_cell::engine::{NativeEngine, SqlEngine};
@@ -312,12 +312,10 @@ fn reservation_history(tc: &TestCase) -> Result {
 const BAD_POST_RES: &str =
     r#"{"kind":"post_reservation","reservation_id":"hold","posting_id":"bad"}"#;
 
-#[test]
-fn admission_boundaries_and_posting_history() {
-    assert_hegel(6, |tc| {
-        let received = draw(&tc, 1i128..70);
-        admission_boundaries(received).unwrap_or_else(|error| panic!("{error}"));
-    });
+#[hegel::test(cases(6))]
+fn admission_boundaries_and_posting_history(tc: TestCase) {
+    let received = draw(&tc, 1i128..70);
+    admission_boundaries(received).unwrap_or_else(|error| panic!("{error}"));
 }
 
 #[allow(
@@ -472,72 +470,70 @@ const PROJECTION_DAMAGE: &[(&str, &str)] = &[
 
 const SNAP_TABLES: &str = r"meta|clock|quantity_ledger|quantity_balance|quantity_history|quantity_reservation|quantity_posting|ledger|receipt|export_journal";
 
-#[test]
-fn projection_damage_refuses_without_repairing_the_file() {
-    assert_hegel(3, |tc| {
-        let amount = draw(&tc, 2i128..=20);
-        let run = || -> Result {
-            let dir = tempfile::tempdir()?;
-            let path = dir.path().join("original");
-            let mut cell = host(open(&path)?)?;
-            fund(&mut cell, define(), 100)?;
-            let reservation = commit(&mut cell, reserve(0, "r", 10, 100), "reserve")?;
-            commit(&mut cell, post(0, "a", "ship", 20), "a")?;
-            let reversal = commit(&mut cell, reverse("a", "u"), "undo")?;
-            commit(&mut cell, post(0, "b", "ship", 20), "b")?;
-            cell.advance_to(LogicalTime::from_millis(120));
-            let later = commit(&mut cell, post(0, "later", "fund", amount), "later")?;
-            let late = reject(&mut cell, settle("r", Some("late"), None), "late")?;
-            assert_eq!(reason(late), Refusal::Expired);
-            drop(cell);
-            let mut changed_pack = quantity_support::pack();
-            changed_pack.ontology_artifact.artifact_version = "2".into();
-            let changed = serde_json::to_string(&changed_pack)?;
-            let replace_pack = format!(r#"UPDATE "_norn_quantity_ledger" SET pack='{changed}'"#);
-            let extra = [("pack pin", replace_pack.as_str())];
-            let mut formats = Vec::new();
-            for (name, damage) in PROJECTION_DAMAGE.iter().copied().chain(extra) {
-                let copy = dir.path().join(name);
-                std::fs::copy(&path, &copy)?;
-                let mut cell = host(open(&copy)?)?;
-                replay(&mut cell, "undo", &reversal)?;
-                replay(&mut cell, "later", &later)?;
-                let engine = NativeEngine::open(&copy, StoreOptions::default())?;
-                engine.execute_batch(damage)?;
-                let snapshot = || -> Vec<_> {
-                    let read = |t| {
-                        engine
-                            .query(&format!("SELECT * FROM _norn_{t}"), &[])
-                            .expect(t)
-                    };
-                    SNAP_TABLES.split('|').map(read).collect()
+#[hegel::test(cases(3))]
+fn projection_damage_refuses_without_repairing_the_file(tc: TestCase) {
+    let amount = draw(&tc, 2i128..=20);
+    let run = || -> Result {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("original");
+        let mut cell = host(open(&path)?)?;
+        fund(&mut cell, define(), 100)?;
+        let reservation = commit(&mut cell, reserve(0, "r", 10, 100), "reserve")?;
+        commit(&mut cell, post(0, "a", "ship", 20), "a")?;
+        let reversal = commit(&mut cell, reverse("a", "u"), "undo")?;
+        commit(&mut cell, post(0, "b", "ship", 20), "b")?;
+        cell.advance_to(LogicalTime::from_millis(120));
+        let later = commit(&mut cell, post(0, "later", "fund", amount), "later")?;
+        let late = reject(&mut cell, settle("r", Some("late"), None), "late")?;
+        assert_eq!(reason(late), Refusal::Expired);
+        drop(cell);
+        let mut changed_pack = quantity_support::pack();
+        changed_pack.ontology_artifact.artifact_version = "2".into();
+        let changed = serde_json::to_string(&changed_pack)?;
+        let replace_pack = format!(r#"UPDATE "_norn_quantity_ledger" SET pack='{changed}'"#);
+        let extra = [("pack pin", replace_pack.as_str())];
+        let mut formats = Vec::new();
+        for (name, damage) in PROJECTION_DAMAGE.iter().copied().chain(extra) {
+            let copy = dir.path().join(name);
+            std::fs::copy(&path, &copy)?;
+            let mut cell = host(open(&copy)?)?;
+            replay(&mut cell, "undo", &reversal)?;
+            replay(&mut cell, "later", &later)?;
+            let engine = NativeEngine::open(&copy, StoreOptions::default())?;
+            engine.execute_batch(damage)?;
+            let snapshot = || -> Vec<_> {
+                let read = |t| {
+                    engine
+                        .query(&format!("SELECT * FROM _norn_{t}"), &[])
+                        .expect(t)
                 };
-                let before = snapshot();
-                let Err(err) = open(&copy) else {
-                    unreachable!("{name}: damaged file reopened")
-                };
-                if let CellError::StoreFormat { found, expected } = &err {
-                    let pair = (found.as_str(), expected.as_str());
-                    assert_eq!(pair, ("norn.cell.store/4", "norn.cell.store/8"));
-                    formats.push(name);
-                } else {
-                    assert!(
-                        matches!(
-                            err,
-                            CellError::Quantity(Refusal::Corrupt) | CellError::Json(_)
-                        ),
-                        "{name}: {err:?}"
-                    );
-                }
-                verify_live_refusals(&mut cell, name, [&later, &reservation, &reversal])?;
-                assert_eq!(snapshot(), before, "{name}");
+                SNAP_TABLES.split('|').map(read).collect()
+            };
+            let before = snapshot();
+            let Err(err) = open(&copy) else {
+                unreachable!("{name}: damaged file reopened")
+            };
+            if let CellError::StoreFormat { found, expected } = &err {
+                let pair = (found.as_str(), expected.as_str());
+                assert_eq!(pair, ("norn.cell.store/4", "norn.cell.store/8"));
+                formats.push(name);
+            } else {
+                assert!(
+                    matches!(
+                        err,
+                        CellError::Quantity(Refusal::Corrupt) | CellError::Json(_)
+                    ),
+                    "{name}: {err:?}"
+                );
             }
-            assert_eq!(formats, ["format downgraded", "coordinated downgrade"]);
-            Ok(())
-        };
-        let result = run();
-        result.unwrap_or_else(|error| panic!("{error}"));
-    });
+            verify_live_refusals(&mut cell, name, [&later, &reservation, &reversal])?;
+            assert_eq!(snapshot(), before, "{name}");
+        }
+        assert_eq!(formats, ["format downgraded", "coordinated downgrade"]);
+        Ok(())
+    };
+    let result = run();
+    result.unwrap_or_else(|error| panic!("{error}"));
 }
 
 fn verify_live_refusals(cell: &mut Host, name: &str, outcomes: [&CommitOutcome; 3]) -> Result {
@@ -763,61 +759,57 @@ fn quantity_upgrade_preserves_legacy_receipts_at_all_commit_seams(amount: i128) 
     Ok(())
 }
 
-#[test]
-fn same_vector_netting_requires_both_accounts_to_opt_in() {
-    assert_hegel(6, |tc| {
-        let amount = draw(&tc, 1i128..=10_000);
-        let run = || -> Result {
-            for (lot, transit) in [(Gross, Gross), (Gross, Net), (Net, Gross), (Net, Net)] {
-                let mut def = define();
-                let pack = pack(&mut def);
-                for (account, policy) in pack.accounts.iter_mut().skip(1).zip([lot, transit]) {
-                    account.funding = policy;
-                }
-                let mut circle = pack.templates.get(1).expect("ship").clone();
-                circle.template_id = "circle".into();
-                let mut returning = circle.legs.clone();
-                let [out, inc] = returning.as_mut_slice() else {
-                    unreachable!("two legs")
-                };
-                (out.leg_id, out.account_id) = ("back-out".into(), "transit".into());
-                (inc.leg_id, inc.account_id) = ("back-in".into(), "lot".into());
-                circle.legs.extend(returning);
-                pack.templates.push(circle);
-                let mut cell = memory()?;
-                commit(&mut cell, def, "define")?;
-                let before = cell.owner().read().dump()?;
-                if let Err(error) =
-                    commit(&mut cell, hold("circle", "circle", amount, 100), "circle")
-                {
-                    assert!(matches!(
-                        reason(error),
-                        Refusal::InsufficientAvailable { .. }
-                    ));
-                    assert_eq!(cell.owner().read().dump()?, before);
-                    assert_ne!((lot, transit), (Net, Net));
-                } else {
-                    assert_eq!(
-                        [balance(&cell, "lot")?, balance(&cell, "transit")?],
-                        [(0, 0); 2]
-                    );
-                    let err = reject(
-                        &mut cell,
-                        settle("circle", None, Some(amount)),
-                        "unfunded remainder",
-                    )?;
-                    assert!(matches!(reason(err), Refusal::InsufficientAvailable { .. }));
-                    commit(&mut cell, settle("circle", Some("finish"), None), "finish")?;
-                    cell.owner().read().verify_ledger()?;
-                    assert_eq!((lot, transit), (Net, Net));
-                }
+#[hegel::test(cases(6))]
+fn same_vector_netting_requires_both_accounts_to_opt_in(tc: TestCase) {
+    let amount = draw(&tc, 1i128..=10_000);
+    let run = || -> Result {
+        for (lot, transit) in [(Gross, Gross), (Gross, Net), (Net, Gross), (Net, Net)] {
+            let mut def = define();
+            let pack = pack(&mut def);
+            for (account, policy) in pack.accounts.iter_mut().skip(1).zip([lot, transit]) {
+                account.funding = policy;
             }
+            let mut circle = pack.templates.get(1).expect("ship").clone();
+            circle.template_id = "circle".into();
+            let mut returning = circle.legs.clone();
+            let [out, inc] = returning.as_mut_slice() else {
+                unreachable!("two legs")
+            };
+            (out.leg_id, out.account_id) = ("back-out".into(), "transit".into());
+            (inc.leg_id, inc.account_id) = ("back-in".into(), "lot".into());
+            circle.legs.extend(returning);
+            pack.templates.push(circle);
+            let mut cell = memory()?;
+            commit(&mut cell, def, "define")?;
+            let before = cell.owner().read().dump()?;
+            if let Err(error) = commit(&mut cell, hold("circle", "circle", amount, 100), "circle") {
+                assert!(matches!(
+                    reason(error),
+                    Refusal::InsufficientAvailable { .. }
+                ));
+                assert_eq!(cell.owner().read().dump()?, before);
+                assert_ne!((lot, transit), (Net, Net));
+            } else {
+                assert_eq!(
+                    [balance(&cell, "lot")?, balance(&cell, "transit")?],
+                    [(0, 0); 2]
+                );
+                let err = reject(
+                    &mut cell,
+                    settle("circle", None, Some(amount)),
+                    "unfunded remainder",
+                )?;
+                assert!(matches!(reason(err), Refusal::InsufficientAvailable { .. }));
+                commit(&mut cell, settle("circle", Some("finish"), None), "finish")?;
+                cell.owner().read().verify_ledger()?;
+                assert_eq!((lot, transit), (Net, Net));
+            }
+        }
 
-            Ok(())
-        };
-        let result = run();
-        result.unwrap_or_else(|error| panic!("{error}"));
-    });
+        Ok(())
+    };
+    let result = run();
+    result.unwrap_or_else(|error| panic!("{error}"));
 }
 
 fn sparse_vectors_and_pending_incoming_preserve_disjoint_fences(amount: i128) -> Result {

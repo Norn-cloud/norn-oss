@@ -1,7 +1,7 @@
 //! QUERY-ENGINE-1: frontier parity, bulk typing and staged dataset publication.
 use super::analytics_backend::{self, Engine, Settings};
 use super::query_support::{CLOCK, TYPE, fixture, fixture_model, load_batch, object_type};
-use crate::hegel_support::{assert_hegel, draw, gs};
+use crate::hegel_support::{TestCase, cases, draw, gs};
 const WORLD: &str = norn_cell::MAIN_WORLD;
 
 fn main_context() -> QueryContext {
@@ -316,24 +316,22 @@ fn mirror_histories_match_live_and_historical_envelopes() {
     }).settings(property_settings(24)).run();
 }
 
-#[test]
-fn original_yield_tracks_correction_and_retraction() {
-    assert_hegel(5, |tc| {
-        let corrected = draw(&tc, 68_000i64..75_000);
-        let (_dir, engine) = engine();
-        let (mut original, question, mut ctx) = fixture();
-        ctx.world = WORLD.into();
-        let mut initial = load_batch();
-        initial.world = WORLD.into();
-        original.commit(&initial).expect("yield population");
-        parity(&original, &engine, &question, &ctx).expect("initial yield");
-        let key = "SYN-MELT-15-1";
-        let fix = row(key, (75_000, Some(corrected)), TIMES[0], "gold", [3, 3]);
-        for fact in [fix, delete_row(TYPE, key)] {
-            apply(&mut original, 0, vec![fact], Vec::new());
-            parity(&original, &engine, &question, &ctx).expect("corrected yield");
-        }
-    });
+#[hegel::test(cases(5))]
+fn original_yield_tracks_correction_and_retraction(tc: TestCase) {
+    let corrected = draw(&tc, 68_000i64..75_000);
+    let (_dir, engine) = engine();
+    let (mut original, question, mut ctx) = fixture();
+    ctx.world = WORLD.into();
+    let mut initial = load_batch();
+    initial.world = WORLD.into();
+    original.commit(&initial).expect("yield population");
+    parity(&original, &engine, &question, &ctx).expect("initial yield");
+    let key = "SYN-MELT-15-1";
+    let fix = row(key, (75_000, Some(corrected)), TIMES[0], "gold", [3, 3]);
+    for fact in [fix, delete_row(TYPE, key)] {
+        apply(&mut original, 0, vec![fact], Vec::new());
+        parity(&original, &engine, &question, &ctx).expect("corrected yield");
+    }
 }
 
 fn profile(source: Source, column: &str, model_pin: String) -> ProfileRequest {
@@ -343,119 +341,117 @@ fn profile(source: Source, column: &str, model_pin: String) -> ProfileRequest {
     request
 }
 
-#[test]
-fn mirror_refusals_preserve_the_last_visible_generation() {
-    assert_hegel(5, |tc| {
-        let recovered = draw(&tc, 1i64..1000);
-        let (dir, engine) = engine();
-        let plan = metal_plan(100);
-        let mut store = cell(&[conversion([3, 3])]);
-        let ctx = main_context();
-        let fact = |key| row(key, (1000, Some(recovered)), TIMES[0], "gold", [3, 3]);
-        apply(&mut store, 0, vec![fact("a")], Vec::new());
-        sync(&store, &engine, WORLD);
-        let prepare = |store: &HostStore| {
-            let prepared = store
-                .analytics_prepare(&plan, ctx.clone(), &tenant())
-                .expect("prepared");
-            prepared.request().clone()
-        };
-        let saved = prepare(&store);
-        let first = response(&engine, &saved).expect("initial answer");
-        let frontier = store.analytics_frontier(&tenant(), WORLD).expect("mirror");
-        let visible = engine.frontier(&frontier).expect("frontier");
-        let rows = || analytics_backend::mirror_rows(dir.path(), &tenant(), TYPE);
-        let count = rows();
-        assert!(count > 0);
-        let changes = vec![fact("b"), delete_row(TYPE, "a")];
-        apply(&mut store, 1, changes, Vec::new());
-        let delta = store.analytics_delta(&tenant(), WORLD, visible.frontier, 10);
-        let mut update = delta.expect("delta").request;
+#[hegel::test(cases(5))]
+fn mirror_refusals_preserve_the_last_visible_generation(tc: TestCase) {
+    let recovered = draw(&tc, 1i64..1000);
+    let (dir, engine) = engine();
+    let plan = metal_plan(100);
+    let mut store = cell(&[conversion([3, 3])]);
+    let ctx = main_context();
+    let fact = |key| row(key, (1000, Some(recovered)), TIMES[0], "gold", [3, 3]);
+    apply(&mut store, 0, vec![fact("a")], Vec::new());
+    sync(&store, &engine, WORLD);
+    let prepare = |store: &HostStore| {
+        let prepared = store
+            .analytics_prepare(&plan, ctx.clone(), &tenant())
+            .expect("prepared");
+        prepared.request().clone()
+    };
+    let saved = prepare(&store);
+    let first = response(&engine, &saved).expect("initial answer");
+    let frontier = store.analytics_frontier(&tenant(), WORLD).expect("mirror");
+    let visible = engine.frontier(&frontier).expect("frontier");
+    let rows = || analytics_backend::mirror_rows(dir.path(), &tenant(), TYPE);
+    let count = rows();
+    assert!(count > 0);
+    let changes = vec![fact("b"), delete_row(TYPE, "a")];
+    apply(&mut store, 1, changes, Vec::new());
+    let delta = store.analytics_delta(&tenant(), WORLD, visible.frontier, 10);
+    let mut update = delta.expect("delta").request;
 
-        #[rustfmt::skip]
-           let cases: [(_, fn(&mut analytics::SyncRequest)); 4] = [
-               ("skipped", |r| r.after = r.after.saturating_add(5)),
-               ("missing schemas", |r| r.schema_pins.clear()),
-               ("changed schema", |r| r.schema_pins.values_mut().for_each(|pin| pin.push('x'))),
-               ("cast", |r| {
-                   let number = r.rows.iter_mut().filter_map(|row| row.values.as_mut()).flatten()
-                       .find(|v| matches!(v, analytics::Value::Number(_))).expect("numeric column");
-                   *number = analytics::Value::Number("invalid".into());
-               }),
-           ];
-        for (name, change) in cases {
-            let mut request = update.clone();
-            change(&mut request);
-            let error = engine.sync(&request).expect_err(name);
-            let refusal = if name == "cast" {
-                "refused"
-            } else {
-                &error.code
-            };
-            let expected = match name {
-                "skipped" => "analytics.frontier_moved",
-                "cast" => "refused",
-                _ => "core.compute.stale_input",
-            };
-            assert_eq!(refusal, expected, "{name}");
-            assert_eq!(engine.frontier(&frontier).expect("frontier"), visible);
-            assert_eq!(rows(), count);
-            let unchanged = response(&engine, &saved).expect("saved");
-            assert_eq!(unchanged.buckets, first.buckets);
-        }
-        let evaluate_code = |request: &EvaluateRequest| {
-            engine
-                .evaluate(request)
-                .expect_err("evaluation refused")
-                .code
+    #[rustfmt::skip]
+       let cases: [(_, fn(&mut analytics::SyncRequest)); 4] = [
+           ("skipped", |r| r.after = r.after.saturating_add(5)),
+           ("missing schemas", |r| r.schema_pins.clear()),
+           ("changed schema", |r| r.schema_pins.values_mut().for_each(|pin| pin.push('x'))),
+           ("cast", |r| {
+               let number = r.rows.iter_mut().filter_map(|row| row.values.as_mut()).flatten()
+                   .find(|v| matches!(v, analytics::Value::Number(_))).expect("numeric column");
+               *number = analytics::Value::Number("invalid".into());
+           }),
+       ];
+    for (name, change) in cases {
+        let mut request = update.clone();
+        change(&mut request);
+        let error = engine.sync(&request).expect_err(name);
+        let refusal = if name == "cast" {
+            "refused"
+        } else {
+            &error.code
         };
-        let future = prepare(&store);
-        assert_eq!(
-            evaluate_code(&future),
-            "analytics.frontier_behind",
-            "future"
-        );
-        sync(&store, &engine, WORLD);
-        let earlier = response(&engine, &saved).expect("earlier frontier");
-        assert_eq!(earlier.buckets, first.buckets);
+        let expected = match name {
+            "skipped" => "analytics.frontier_moved",
+            "cast" => "refused",
+            _ => "core.compute.stale_input",
+        };
+        assert_eq!(refusal, expected, "{name}");
+        assert_eq!(engine.frontier(&frontier).expect("frontier"), visible);
+        assert_eq!(rows(), count);
+        let unchanged = response(&engine, &saved).expect("saved");
+        assert_eq!(unchanged.buckets, first.buckets);
+    }
+    let evaluate_code = |request: &EvaluateRequest| {
+        engine
+            .evaluate(request)
+            .expect_err("evaluation refused")
+            .code
+    };
+    let future = prepare(&store);
+    assert_eq!(
+        evaluate_code(&future),
+        "analytics.frontier_behind",
+        "future"
+    );
+    sync(&store, &engine, WORLD);
+    let earlier = response(&engine, &saved).expect("earlier frontier");
+    assert_eq!(earlier.buckets, first.buckets);
 
-        let profile_code = |r: &EvaluateRequest| {
-            let request = profile(r.source.clone(), "recovered", r.model_pin.clone());
-            engine.profile(&request).expect_err("profile refused").code
-        };
-        let mut bad = saved;
-        let Source::Mirror { scope, .. } = &mut bad.source else {
-            panic!("mirror source")
-        };
-        *scope = "foreign".into();
-        assert_eq!(evaluate_code(&bad), STALE);
-        assert_eq!(profile_code(&bad), "core.compute.stale_input", "scope");
-        if let Source::Mirror { scope, model, .. } = &mut bad.source {
-            *scope = SCOPE.into();
-            *model = Some("foreign".into());
-        }
-        assert_eq!(
-            profile_code(&bad),
-            "core.compute.unsupported_engine",
-            "profile model"
-        );
-        bad.source = future.source;
-        bad.model_pin = "foreign".into();
-        assert_eq!(
-            evaluate_code(&bad),
-            "core.compute.stale_input",
-            "evaluation pin"
-        );
+    let profile_code = |r: &EvaluateRequest| {
+        let request = profile(r.source.clone(), "recovered", r.model_pin.clone());
+        engine.profile(&request).expect_err("profile refused").code
+    };
+    let mut bad = saved;
+    let Source::Mirror { scope, .. } = &mut bad.source else {
+        panic!("mirror source")
+    };
+    *scope = "foreign".into();
+    assert_eq!(evaluate_code(&bad), STALE);
+    assert_eq!(profile_code(&bad), "core.compute.stale_input", "scope");
+    if let Source::Mirror { scope, model, .. } = &mut bad.source {
+        *scope = SCOPE.into();
+        *model = Some("foreign".into());
+    }
+    assert_eq!(
+        profile_code(&bad),
+        "core.compute.unsupported_engine",
+        "profile model"
+    );
+    bad.source = future.source;
+    bad.model_pin = "foreign".into();
+    assert_eq!(
+        evaluate_code(&bad),
+        "core.compute.stale_input",
+        "evaluation pin"
+    );
 
-        let mut reset = frontier;
-        reset.model_pin = "foreign".into();
-        let other = engine.frontier(&reset).expect("reset");
-        update.after = other.frontier;
-        assert_eq!(engine.sync(&update).expect_err("generation").code, STALE);
-        assert_eq!(engine.frontier(&reset).expect("frontier"), other);
-        drop(engine);
-        assert_eq!(rows(), 0);
-    });
+    let mut reset = frontier;
+    reset.model_pin = "foreign".into();
+    let other = engine.frontier(&reset).expect("reset");
+    update.after = other.frontier;
+    assert_eq!(engine.sync(&update).expect_err("generation").code, STALE);
+    assert_eq!(engine.frontier(&reset).expect("frontier"), other);
+    drop(engine);
+    assert_eq!(rows(), 0);
 }
 
 fn bucket_key(group: &GroupKey) -> String {
@@ -476,71 +472,69 @@ fn bucket_matches(bucket: &analytics::BucketTotals, expected: &QueryResult) {
     assert_eq!(usize::try_from(bucket.count).ok(), Some(row.members.len()));
 }
 
-#[test]
-fn overflow_pages_reconstruct_member_digests() {
-    assert_hegel(5, |tc| {
-        let limit = draw(&tc, 20u32..200);
-        let (_dir, engine) = engine();
-        let (narrow, wide) = (metal_plan(3), metal_plan(limit));
-        let mut store = cell(&[conversion([3, 3])]);
-        let ctx = main_context();
-        let writes = (0..9)
-            .map(|i| {
-                let metal = if i % 2 == 0 { "gold" } else { "silver" };
-                let measures = (i, (i % 3 != 0).then_some(i));
-                row(&format!("m{i}"), measures, TIMES[0], metal, [3, 3])
-            })
-            .collect();
-        apply(&mut store, 0, writes, Vec::new());
-        let refused = store.evaluate_question(&narrow, ctx.clone(), |_| Ok(true));
-        let refusal = code(&refused.expect_err("narrow exact"));
-        assert_eq!(refusal, "core.compute.bound_exceeded");
-        let wide_answer = store.evaluate_question(&wide, ctx.clone(), |_| Ok(true));
-        let expected = wide_answer.expect("wide exact");
-        sync(&store, &engine, WORLD);
-        let prepared = store
-            .analytics_prepare(&narrow, ctx, &tenant())
-            .expect("prepared");
-        let wire = response(&engine, prepared.request()).expect("digest answer");
-        assert_eq!(wire.buckets.len(), expected.rows.len());
-        for bucket in &wire.buckets {
-            bucket_matches(bucket, &expected);
-            let exact = &expected.rows[&bucket_key(&bucket.group)];
-            assert!(bucket.members.is_none());
-            let mut digest = MembershipDigest::default();
-            let mut members = BTreeSet::new();
-            let mut after = None;
-            let query = prepared.request();
-            loop {
-                #[rustfmt::skip]
-                    let request = MembersRequest {
-                        tenant: tenant(), source: query.source.clone(), query: query.query.clone(),
-                        group: bucket.group.clone(), after, limit: 2, model_pin: Some(query.model_pin.clone()),
-                    };
-                let page = engine.members(&request).expect("members");
-                let Some(last) = page.members.last() else {
-                    break;
+#[hegel::test(cases(5))]
+fn overflow_pages_reconstruct_member_digests(tc: TestCase) {
+    let limit = draw(&tc, 20u32..200);
+    let (_dir, engine) = engine();
+    let (narrow, wide) = (metal_plan(3), metal_plan(limit));
+    let mut store = cell(&[conversion([3, 3])]);
+    let ctx = main_context();
+    let writes = (0..9)
+        .map(|i| {
+            let metal = if i % 2 == 0 { "gold" } else { "silver" };
+            let measures = (i, (i % 3 != 0).then_some(i));
+            row(&format!("m{i}"), measures, TIMES[0], metal, [3, 3])
+        })
+        .collect();
+    apply(&mut store, 0, writes, Vec::new());
+    let refused = store.evaluate_question(&narrow, ctx.clone(), |_| Ok(true));
+    let refusal = code(&refused.expect_err("narrow exact"));
+    assert_eq!(refusal, "core.compute.bound_exceeded");
+    let wide_answer = store.evaluate_question(&wide, ctx.clone(), |_| Ok(true));
+    let expected = wide_answer.expect("wide exact");
+    sync(&store, &engine, WORLD);
+    let prepared = store
+        .analytics_prepare(&narrow, ctx, &tenant())
+        .expect("prepared");
+    let wire = response(&engine, prepared.request()).expect("digest answer");
+    assert_eq!(wire.buckets.len(), expected.rows.len());
+    for bucket in &wire.buckets {
+        bucket_matches(bucket, &expected);
+        let exact = &expected.rows[&bucket_key(&bucket.group)];
+        assert!(bucket.members.is_none());
+        let mut digest = MembershipDigest::default();
+        let mut members = BTreeSet::new();
+        let mut after = None;
+        let query = prepared.request();
+        loop {
+            #[rustfmt::skip]
+                let request = MembersRequest {
+                    tenant: tenant(), source: query.source.clone(), query: query.query.clone(),
+                    group: bucket.group.clone(), after, limit: 2, model_pin: Some(query.model_pin.clone()),
                 };
-                after = Some(last.id.clone());
-                for member in &page.members {
-                    assert!(members.insert(member.id.clone()));
-                    digest.push(member);
-                }
+            let page = engine.members(&request).expect("members");
+            let Some(last) = page.members.last() else {
+                break;
+            };
+            after = Some(last.id.clone());
+            for member in &page.members {
+                assert!(members.insert(member.id.clone()));
+                digest.push(member);
             }
-            assert_eq!(members, exact.members.keys().cloned().collect());
-            assert_eq!(digest.finish(), bucket.digest);
         }
-        let answer = store
-            .analytics_answer(prepared, wire)
-            .expect("accepted digests");
-        for (key, actual) in answer.rows {
-            let expected = &expected.rows[&key];
-            assert_eq!(actual.null_counts, expected.null_counts);
-            let count = u64::try_from(expected.members.len()).ok();
-            assert_eq!(actual.member_count, count);
-            assert!(actual.members.is_empty());
-        }
-    });
+        assert_eq!(members, exact.members.keys().cloned().collect());
+        assert_eq!(digest.finish(), bucket.digest);
+    }
+    let answer = store
+        .analytics_answer(prepared, wire)
+        .expect("accepted digests");
+    for (key, actual) in answer.rows {
+        let expected = &expected.rows[&key];
+        assert_eq!(actual.null_counts, expected.null_counts);
+        let count = u64::try_from(expected.members.len()).ok();
+        assert_eq!(actual.member_count, count);
+        assert!(actual.members.is_empty());
+    }
 }
 
 fn csv(engine: &Engine, bytes: &str) -> (tempfile::NamedTempFile, String) {
@@ -578,98 +572,96 @@ const SILVER: &str = "silver,2026-10-21T08:00:00+02:00,2,1,0";
 const BAD_TIME: &str = "gold,not-a-time,1,1,0";
 const BAD_DECIMAL: &str = "gold,2026-10-23T12:00:00Z,abc,1,0";
 
-#[test]
-fn csv_typing_and_atomic_publication() {
-    assert_hegel(5, |tc| {
-        let invalid = draw(&tc, "[a-f0-9]{64}");
-        let (dir, engine) = engine();
-        let plan = metal_plan(100);
-        let bytes = format!(
-            "{HEADER}\n{GOOD}\ngold,2026-10-23T12:00:00Z,2,,0\n{BAD_TIME}\n{BAD_DECIMAL}\nsilver,2026-10-23T12:00:00+02:00,1.2345,1,0\ngold,2026-10-23T12:00:00Z,   ,1,0\n\"go,ld\",2026-02-30T00:00:00Z,1,1,0\n"
-        );
-        let (file, sha) = csv(&engine, &bytes);
-        let base = load_request(&plan, "base", sha);
-        let mut lawful = base.clone();
-        lawful.load = "laws".into();
-        for column in &mut lawful.table.columns {
-            use analytics::PointLaw::{Min, OneOf};
-            column.laws = match column.id.as_str() {
-                "metal" => vec![OneOf(vec!["gold".into()])],
-                "input" => vec![Min("1.6".into())],
-                _ => continue,
-            };
-        }
+#[hegel::test(cases(5))]
+fn csv_typing_and_atomic_publication(tc: TestCase) {
+    let invalid = draw(&tc, "[a-f0-9]{64}");
+    let (dir, engine) = engine();
+    let plan = metal_plan(100);
+    let bytes = format!(
+        "{HEADER}\n{GOOD}\ngold,2026-10-23T12:00:00Z,2,,0\n{BAD_TIME}\n{BAD_DECIMAL}\nsilver,2026-10-23T12:00:00+02:00,1.2345,1,0\ngold,2026-10-23T12:00:00Z,   ,1,0\n\"go,ld\",2026-02-30T00:00:00Z,1,1,0\n"
+    );
+    let (file, sha) = csv(&engine, &bytes);
+    let base = load_request(&plan, "base", sha);
+    let mut lawful = base.clone();
+    lawful.load = "laws".into();
+    for column in &mut lawful.table.columns {
+        use analytics::PointLaw::{Min, OneOf};
+        column.laws = match column.id.as_str() {
+            "metal" => vec![OneOf(vec!["gold".into()])],
+            "input" => vec![Min("1.6".into())],
+            _ => continue,
+        };
+    }
 
-        for request in [&base, &lawful] {
-            let got = engine.load(request, file.path()).expect("typed load");
-            let (id, rows, held, reasons) = (&request.load, got.rows, got.rejected, got.reasons);
-            let lawful = id == "laws";
-            assert_eq!((rows, held), if lawful { (1, 6) } else { (2, 5) });
-            let mut expected = std::collections::BTreeMap::from([
-                ("bulk.not_decimal".to_owned(), 1),
-                ("bulk.required".to_owned(), 1),
-                ("bulk.scale_exceeded".to_owned(), 1),
-            ]);
-            if lawful {
-                expected.insert("bulk.below_min".to_owned(), 3);
-            } else {
-                expected.insert("bulk.not_timestamp".to_owned(), 2);
-            }
-            assert_eq!(reasons, expected);
+    for request in [&base, &lawful] {
+        let got = engine.load(request, file.path()).expect("typed load");
+        let (id, rows, held, reasons) = (&request.load, got.rows, got.rejected, got.reasons);
+        let lawful = id == "laws";
+        assert_eq!((rows, held), if lawful { (1, 6) } else { (2, 5) });
+        let mut expected = std::collections::BTreeMap::from([
+            ("bulk.not_decimal".to_owned(), 1),
+            ("bulk.required".to_owned(), 1),
+            ("bulk.scale_exceeded".to_owned(), 1),
+        ]);
+        if lawful {
+            expected.insert("bulk.below_min".to_owned(), 3);
+        } else {
+            expected.insert("bulk.not_timestamp".to_owned(), 2);
         }
-        for name in ["unchecked", "digest"] {
-            let mut request = base.clone();
-            request.load = name.into();
+        assert_eq!(reasons, expected);
+    }
+    for name in ["unchecked", "digest"] {
+        let mut request = base.clone();
+        request.load = name.into();
+        if name == "unchecked" {
+            request.table.columns[0].laws = vec![analytics::PointLaw::Unchecked];
+        } else {
+            request.file.sha256 = invalid.clone();
+        }
+        let fault = engine.load(&request, file.path()).expect_err(name);
+        assert_eq!(
+            fault.code,
             if name == "unchecked" {
-                request.table.columns[0].laws = vec![analytics::PointLaw::Unchecked];
+                "bulk.unsupported_law"
             } else {
-                request.file.sha256 = invalid.clone();
+                "bulk.digest_mismatch"
             }
-            let fault = engine.load(&request, file.path()).expect_err(name);
-            assert_eq!(
-                fault.code,
-                if name == "unchecked" {
-                    "bulk.unsupported_law"
-                } else {
-                    "bulk.digest_mismatch"
-                }
-            );
-        }
+        );
+    }
 
-        let (quoted, sha) = csv(
-            &engine,
-            &format!(
-                "\u{feff}{HEADER}\n{GOOD}\n\"sil,\"\"ver\",2026-10-23T12:00:00Z,2,1,0\ngo\"ld,2026-10-23T12:00:00Z,1,1,0\n"
-            ),
-        );
-        let loaded = engine
-            .load(&load_request(&plan, "quoted", sha), quoted.path())
-            .expect("quotes and BOM");
-        assert_eq!((loaded.rows, loaded.rejected), (3, 0));
-        drop(engine);
-        analytics_backend::refuse_meta_key(dir.path(), &tenant(), "lineage:failed");
-        let engine = open_engine(dir.path());
-        let mut request = base;
-        request.load = "failed".into();
-        engine
-            .load(&request, file.path())
-            .expect_err("lineage rollback");
-        drop(engine);
-        let meta = |key: &str| analytics_backend::meta(dir.path(), &tenant(), key);
-        let latest = meta(&format!("load:{TYPE}"));
-        let lineage = (
-            meta("lineage:quoted").is_some(),
-            meta("lineage:failed").is_some(),
-        );
-        assert_eq!(
-            (latest.as_deref(), lineage),
-            (Some("quoted"), (true, false))
-        );
-        assert_eq!(
-            analytics_backend::dataset_rows(dir.path(), &tenant(), TYPE),
-            3
-        );
-    });
+    let (quoted, sha) = csv(
+        &engine,
+        &format!(
+            "\u{feff}{HEADER}\n{GOOD}\n\"sil,\"\"ver\",2026-10-23T12:00:00Z,2,1,0\ngo\"ld,2026-10-23T12:00:00Z,1,1,0\n"
+        ),
+    );
+    let loaded = engine
+        .load(&load_request(&plan, "quoted", sha), quoted.path())
+        .expect("quotes and BOM");
+    assert_eq!((loaded.rows, loaded.rejected), (3, 0));
+    drop(engine);
+    analytics_backend::refuse_meta_key(dir.path(), &tenant(), "lineage:failed");
+    let engine = open_engine(dir.path());
+    let mut request = base;
+    request.load = "failed".into();
+    engine
+        .load(&request, file.path())
+        .expect_err("lineage rollback");
+    drop(engine);
+    let meta = |key: &str| analytics_backend::meta(dir.path(), &tenant(), key);
+    let latest = meta(&format!("load:{TYPE}"));
+    let lineage = (
+        meta("lineage:quoted").is_some(),
+        meta("lineage:failed").is_some(),
+    );
+    assert_eq!(
+        (latest.as_deref(), lineage),
+        (Some("quoted"), (true, false))
+    );
+    assert_eq!(
+        analytics_backend::dataset_rows(dir.path(), &tenant(), TYPE),
+        3
+    );
 }
 
 #[test]
@@ -842,112 +834,109 @@ fn stored_object(file: &analytics::LandedFile) -> StoredObject {
     }
 }
 
-#[test]
-fn landing_cache_and_replay_bind_the_original_attempt() {
-    assert_hegel(5, |tc| {
-        let page = draw(&tc, 8u32..128);
-        let (dir, engine) = engine();
-        let plan = metal_plan(100);
-        let bytes = format!("{HEADER}\n{GOOD}\n{SILVER}\n{BAD_TIME}\n{BAD_DECIMAL}\n");
-        #[rustfmt::skip]
-            let request = LandRequest {
-                load: load_request(&plan, "landing", analytics::hex_digest(bytes.as_bytes())),
-                pins: ManifestPins {
-                    definitions_version: 1, model_hash: "m".into(), binding: "b".into(),
-                    mapping: "synthetic.mapping".into(), laws: "l".into(),
-                },
-                landing: "first".into(), attempt: String::new(), checks: Vec::new(), residue_page: page,
-            };
-        let mut named = request.clone();
-        named.attempt = "unissued".into();
-        let land_named = engine.land(&named, |_| panic!("unexpected fetch"));
-        let invalid = land_named.expect_err("caller token");
-        assert_eq!(invalid.code, "analytics.invalid");
-        let land = |engine: &Engine| {
-            engine
-                .land(&request, |mut out| {
-                    out.write_all(bytes.as_bytes()).expect("download");
-                    Ok(())
-                })
-                .expect("landing")
+#[hegel::test(cases(5))]
+fn landing_cache_and_replay_bind_the_original_attempt(tc: TestCase) {
+    let page = draw(&tc, 8u32..128);
+    let (dir, engine) = engine();
+    let plan = metal_plan(100);
+    let bytes = format!("{HEADER}\n{GOOD}\n{SILVER}\n{BAD_TIME}\n{BAD_DECIMAL}\n");
+    #[rustfmt::skip]
+        let request = LandRequest {
+            load: load_request(&plan, "landing", analytics::hex_digest(bytes.as_bytes())),
+            pins: ManifestPins {
+                definitions_version: 1, model_hash: "m".into(), binding: "b".into(),
+                mapping: "synthetic.mapping".into(), laws: "l".into(),
+            },
+            landing: "first".into(), attempt: String::new(), checks: Vec::new(), residue_page: page,
         };
-        let landed = land(&engine);
-        let another = land(&engine);
-        assert_ne!(another.attempt, landed.attempt);
-        assert_eq!((&another.data, &another.held), (&landed.data, &landed.held));
-        let data = landed.data.as_ref().expect("data");
-        let held = landed.held.as_ref().expect("held");
-        assert_eq!((data.rows, held.rows), (2, 2));
-        assert_eq!(
-            (landed.load.rows, landed.load.rejected),
-            (data.rows, held.rows)
-        );
-        let range = landed.valid_time.first().expect("valid-time range");
-        assert_eq!(landed.valid_time.len(), 1);
-        assert_eq!(range.column, "occurred_at");
-        let span = (range.from.as_str(), range.to.as_str());
-        assert_eq!(span, ("2026-10-21T08:00:00+02:00", TIMES[0]));
-        let tenant_dir = dir.path().join("t").join(tenant().as_str());
-        for (name, spec) in [("data.parquet", data), ("held.parquet", held)] {
-            let path = tenant_dir.join("scratch").join(&landed.attempt).join(name);
-            let content = std::fs::read(&path).expect("staged file");
-            assert!(content.starts_with(b"PAR1"));
-            assert_eq!(analytics::hex_digest(&content), spec.sha256);
-            assert_eq!(u64::try_from(content.len()).ok(), Some(spec.bytes));
-            let mode = std::fs::metadata(path).expect("sealed").permissions();
-            assert!(mode.readonly());
-        }
-        let cache = analytics::dataset_cache_id(&request.load.table, &data.sha256, &held.sha256);
-        for id in ["landing", cache.as_str()] {
-            let query = dataset_query(&plan, id);
-            let fault = engine.evaluate(&query).expect_err("cold");
-            assert_eq!(fault.code, analytics_backend::DATASET_COLD);
-        }
-        let mut leg = request;
-        leg.attempt.clone_from(&landed.attempt);
-        #[rustfmt::skip]
-            let honest = StoreRequest {
-                land: leg, landed: landed.clone(), data: stored_object(data), held: stored_object(held),
-            };
-        let replay = |body: &StoreRequest| engine.store(body, |_, _| panic!("unexpected upload"));
-        let mut edited = honest.clone();
-        edited.landed.load.rows = 99;
-        assert_eq!(replay(&edited).expect_err("forged counts").code, STALE);
-        let committed = engine.store(&honest, |_, _| Ok(())).expect("stored");
-        assert_eq!(committed.stored.as_deref(), Some(cache.as_str()));
-        assert!(!tenant_dir.join("scratch").join(&landed.attempt).exists());
-        #[rustfmt::skip]
-            let edits: [(_, fn(&mut StoreRequest)); 5] = [
-                (STALE, |r| r.landed.load.rows = 1000),
-                (STALE, |r| { r.land.landing = "other".into(); r.landed.landing = "other".into(); }),
-                (STALE, |r| { r.land.load.load = "other".into(); r.landed.load.load = "other".into(); }),
-                (STALE, |r| r.data.uri = "s3://synthetic/other.parquet".into()),
-                (analytics_backend::ATTEMPT_UNKNOWN, |r| { r.land.attempt = "unissued".into(); r.landed.attempt = "unissued".into(); }),
-            ];
-        for (refusal, edit) in edits {
-            let mut body = honest.clone();
-            edit(&mut body);
-            assert_eq!(replay(&body).expect_err("edited store").code, refusal);
-        }
-        let mut refreshed = honest;
-        refreshed.land.load.file.url = "https://synthetic/get?sig=2".into();
-        refreshed.data.url = "https://synthetic/put?sig=2".into();
-        assert_eq!(replay(&refreshed).expect("refreshed replay"), committed);
-        let object = format!("{}.parquet", data.sha256);
-        let kept = tenant_dir.join("objects").join(object);
-        let original = std::fs::read(&kept).expect("kept objects");
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o600))
-            .expect("operator edit");
-        std::fs::write(&kept, b"PAR1 changed").expect("changed object");
-        let query = dataset_query(&plan, &cache);
-        let fault = engine.evaluate(&query).expect_err("digest");
-        assert_eq!(fault.code, "bulk.digest_mismatch");
-        std::fs::write(&kept, original).expect("restore object");
-        let expected = response(&engine, &query).expect("stored answer");
-        drop(engine);
-        let reopened = open_engine(dir.path());
-        let actual = response(&reopened, &query).expect("cache rebuild");
-        assert_eq!(actual.buckets, expected.buckets);
-    });
+    let mut named = request.clone();
+    named.attempt = "unissued".into();
+    let land_named = engine.land(&named, |_| panic!("unexpected fetch"));
+    let invalid = land_named.expect_err("caller token");
+    assert_eq!(invalid.code, "analytics.invalid");
+    let land = |engine: &Engine| {
+        engine
+            .land(&request, |mut out| {
+                out.write_all(bytes.as_bytes()).expect("download");
+                Ok(())
+            })
+            .expect("landing")
+    };
+    let landed = land(&engine);
+    let another = land(&engine);
+    assert_ne!(another.attempt, landed.attempt);
+    assert_eq!((&another.data, &another.held), (&landed.data, &landed.held));
+    let data = landed.data.as_ref().expect("data");
+    let held = landed.held.as_ref().expect("held");
+    assert_eq!((data.rows, held.rows), (2, 2));
+    assert_eq!(
+        (landed.load.rows, landed.load.rejected),
+        (data.rows, held.rows)
+    );
+    let range = landed.valid_time.first().expect("valid-time range");
+    assert_eq!(landed.valid_time.len(), 1);
+    assert_eq!(range.column, "occurred_at");
+    let span = (range.from.as_str(), range.to.as_str());
+    assert_eq!(span, ("2026-10-21T08:00:00+02:00", TIMES[0]));
+    let tenant_dir = dir.path().join("t").join(tenant().as_str());
+    for (name, spec) in [("data.parquet", data), ("held.parquet", held)] {
+        let path = tenant_dir.join("scratch").join(&landed.attempt).join(name);
+        let content = std::fs::read(&path).expect("staged file");
+        assert!(content.starts_with(b"PAR1"));
+        assert_eq!(analytics::hex_digest(&content), spec.sha256);
+        assert_eq!(u64::try_from(content.len()).ok(), Some(spec.bytes));
+        let mode = std::fs::metadata(path).expect("sealed").permissions();
+        assert!(mode.readonly());
+    }
+    let cache = analytics::dataset_cache_id(&request.load.table, &data.sha256, &held.sha256);
+    for id in ["landing", cache.as_str()] {
+        let query = dataset_query(&plan, id);
+        let fault = engine.evaluate(&query).expect_err("cold");
+        assert_eq!(fault.code, analytics_backend::DATASET_COLD);
+    }
+    let mut leg = request;
+    leg.attempt.clone_from(&landed.attempt);
+    #[rustfmt::skip]
+        let honest = StoreRequest {
+            land: leg, landed: landed.clone(), data: stored_object(data), held: stored_object(held),
+        };
+    let replay = |body: &StoreRequest| engine.store(body, |_, _| panic!("unexpected upload"));
+    let mut edited = honest.clone();
+    edited.landed.load.rows = 99;
+    assert_eq!(replay(&edited).expect_err("forged counts").code, STALE);
+    let committed = engine.store(&honest, |_, _| Ok(())).expect("stored");
+    assert_eq!(committed.stored.as_deref(), Some(cache.as_str()));
+    assert!(!tenant_dir.join("scratch").join(&landed.attempt).exists());
+    #[rustfmt::skip]
+        let edits: [(_, fn(&mut StoreRequest)); 5] = [
+            (STALE, |r| r.landed.load.rows = 1000),
+            (STALE, |r| { r.land.landing = "other".into(); r.landed.landing = "other".into(); }),
+            (STALE, |r| { r.land.load.load = "other".into(); r.landed.load.load = "other".into(); }),
+            (STALE, |r| r.data.uri = "s3://synthetic/other.parquet".into()),
+            (analytics_backend::ATTEMPT_UNKNOWN, |r| { r.land.attempt = "unissued".into(); r.landed.attempt = "unissued".into(); }),
+        ];
+    for (refusal, edit) in edits {
+        let mut body = honest.clone();
+        edit(&mut body);
+        assert_eq!(replay(&body).expect_err("edited store").code, refusal);
+    }
+    let mut refreshed = honest;
+    refreshed.land.load.file.url = "https://synthetic/get?sig=2".into();
+    refreshed.data.url = "https://synthetic/put?sig=2".into();
+    assert_eq!(replay(&refreshed).expect("refreshed replay"), committed);
+    let object = format!("{}.parquet", data.sha256);
+    let kept = tenant_dir.join("objects").join(object);
+    let original = std::fs::read(&kept).expect("kept objects");
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o600)).expect("operator edit");
+    std::fs::write(&kept, b"PAR1 changed").expect("changed object");
+    let query = dataset_query(&plan, &cache);
+    let fault = engine.evaluate(&query).expect_err("digest");
+    assert_eq!(fault.code, "bulk.digest_mismatch");
+    std::fs::write(&kept, original).expect("restore object");
+    let expected = response(&engine, &query).expect("stored answer");
+    drop(engine);
+    let reopened = open_engine(dir.path());
+    let actual = response(&reopened, &query).expect("cache rebuild");
+    assert_eq!(actual.buckets, expected.buckets);
 }

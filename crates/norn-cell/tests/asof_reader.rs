@@ -19,7 +19,7 @@
     reason = "ASOF-KNOWLEDGE-1 regression suite"
 )]
 mod tests {
-    use crate::hegel_support::{assert_hegel, draw};
+    use crate::hegel_support::{TestCase, cases, draw};
     use std::collections::{BTreeMap, BTreeSet};
 
     use norn_cell::compute::QueryContext;
@@ -394,43 +394,41 @@ mod tests {
         assert_cutoff_refused_unsupported(cell, plan, k1);
     }
 
-    #[test]
-    fn linked_law_finding_recovery_at_cutoff_fails_closed_across_k2_mutations() {
-        assert_hegel(5, |tc| {
-            let record_id = draw(&tc, "id-[a-z0-9]{1,20}");
-            let artifacts = linked_law_artifacts();
-            let plan = admit_weekly_sum(
-                &artifacts,
-                "demo.Inspection",
-                "inspected_qty",
-                "demo.inspected_week",
-            );
-            let (mut cell, _dir) = open_cell(&artifacts, "linked_asof");
-            let r1 = json!({"id": record_id.as_str(), "received_qty": "10.00"});
-            let i1 = json!({"id": "I1", "receipt_id": record_id.as_str(), "inspected_qty": "15.00", "occurred_at": "2026-07-07T10:00:00Z"});
-            put_linked(&mut cell, "Receipt", record_id.as_str(), "1", &r1);
-            put_linked(&mut cell, "Inspection", "I1", "1", &i1);
-            let k1 = last_cutoff(&cell);
-            let live_k1 = cell
-                .owner()
-                .evaluate_question(&plan, query_context(k1.recorded_at.as_millis()), |_| {
-                    Ok(true)
-                })
-                .expect("live at K1");
-            assert!(live_k1.exclusions.contains_key("I1"), "{live_k1:?}");
-            assert_eq!(live_k1.rows.len(), 0);
-            assert_cutoff_refused_unsupported(&cell, &plan, k1);
-            let r1_2 = json!({"id": record_id.as_str(), "received_qty": "20.00"});
-            put_linked(&mut cell, "Receipt", record_id.as_str(), "2", &r1_2);
-            let live_k2 = cell
-                .owner()
-                .evaluate_question(&plan, query_context(CLOCK + 50_000), |_| Ok(true))
-                .expect("live after K2");
-            assert_eq!(live_k2.exclusions, BTreeMap::new());
-            assert_eq!(live_k2.rows.len(), 1);
-            assert_cutoff_refused_unsupported(&cell, &plan, k1);
-            assert_k3_to_k6_mutations_still_fail_closed(&mut cell, &plan, k1);
-        });
+    #[hegel::test(cases(5))]
+    fn linked_law_finding_recovery_at_cutoff_fails_closed_across_k2_mutations(tc: TestCase) {
+        let record_id = draw(&tc, "id-[a-z0-9]{1,20}");
+        let artifacts = linked_law_artifacts();
+        let plan = admit_weekly_sum(
+            &artifacts,
+            "demo.Inspection",
+            "inspected_qty",
+            "demo.inspected_week",
+        );
+        let (mut cell, _dir) = open_cell(&artifacts, "linked_asof");
+        let r1 = json!({"id": record_id.as_str(), "received_qty": "10.00"});
+        let i1 = json!({"id": "I1", "receipt_id": record_id.as_str(), "inspected_qty": "15.00", "occurred_at": "2026-07-07T10:00:00Z"});
+        put_linked(&mut cell, "Receipt", record_id.as_str(), "1", &r1);
+        put_linked(&mut cell, "Inspection", "I1", "1", &i1);
+        let k1 = last_cutoff(&cell);
+        let live_k1 = cell
+            .owner()
+            .evaluate_question(&plan, query_context(k1.recorded_at.as_millis()), |_| {
+                Ok(true)
+            })
+            .expect("live at K1");
+        assert!(live_k1.exclusions.contains_key("I1"), "{live_k1:?}");
+        assert_eq!(live_k1.rows.len(), 0);
+        assert_cutoff_refused_unsupported(&cell, &plan, k1);
+        let r1_2 = json!({"id": record_id.as_str(), "received_qty": "20.00"});
+        put_linked(&mut cell, "Receipt", record_id.as_str(), "2", &r1_2);
+        let live_k2 = cell
+            .owner()
+            .evaluate_question(&plan, query_context(CLOCK + 50_000), |_| Ok(true))
+            .expect("live after K2");
+        assert_eq!(live_k2.exclusions, BTreeMap::new());
+        assert_eq!(live_k2.rows.len(), 1);
+        assert_cutoff_refused_unsupported(&cell, &plan, k1);
+        assert_k3_to_k6_mutations_still_fail_closed(&mut cell, &plan, k1);
     }
 
     fn pure_property_law_artifacts() -> Vec<ArtifactEnvelope> {
@@ -481,52 +479,51 @@ mod tests {
         ]
     }
 
-    #[test]
-    fn non_linked_finding_at_cutoff_survives_k2_deletion_and_recreation() {
-        assert_hegel(5, |tc| {
-            let record_id = draw(&tc, "id-[a-z0-9]{1,20}");
-            let artifacts = pure_property_law_artifacts();
-            let plan = admit_weekly_sum(&artifacts, "demo.Invoice", "amount", "demo.invoice_week");
-            let (mut cell, _dir) = open_cell(&artifacts, "pure_prop_asof");
-            let bad = json!({"id": record_id.as_str(), "amount": "-50.00", "occurred_at": "2026-07-07T10:00:00Z"});
-            let good = json!({"id": "INV-GOOD", "amount": "100.00", "occurred_at": "2026-07-07T10:00:00Z"});
-            put_inv(&mut cell, record_id.as_str(), "1", &bad);
-            put_inv(&mut cell, "INV-GOOD", "1", &good);
-            let k1 = last_cutoff(&cell);
-            let before = eval_k(&cell, &plan, k1);
-            assert!(before.exclusions.contains_key(record_id.as_str()));
-            assert_eq!(
-                before.rows.values().next().expect("b").totals[0].canonical(),
-                "100"
-            );
-            let bad_ver = cell
-                .owner()
-                .read()
-                .version(MAIN_WORLD, "demo.Invoice", record_id.as_str())
-                .expect("v");
-            cell.advance_to(LogicalTime::from_millis(CLOCK + 50_000));
-            cell.commit(CellCommit {
-                writes: vec![FactWrite {
-                    key: FactKey::new("demo.Invoice", record_id.as_str()),
-                    expected: FactVersion(bad_ver),
-                    mutation: FactMutation::Delete,
-                }],
-                ..CellCommit::empty()
-            })
-            .expect("delete INV-BAD");
-            let bad2 = json!({"id": record_id.as_str(), "amount": "40.00", "occurred_at": "2026-07-07T10:00:00Z"});
-            put_inv(&mut cell, record_id.as_str(), "2", &bad2);
-            let live_after = cell
-                .owner()
-                .evaluate_question(&plan, query_context(CLOCK + 90_000), |_| Ok(true))
-                .expect("live after recreation");
-            assert_eq!(live_after.exclusions.len(), 0);
-            assert_eq!(
-                live_after.rows.values().next().expect("b").totals[0].canonical(),
-                "140"
-            );
-            assert_eq!(eval_k(&cell, &plan, k1), before);
-        });
+    #[hegel::test(cases(5))]
+    fn non_linked_finding_at_cutoff_survives_k2_deletion_and_recreation(tc: TestCase) {
+        let record_id = draw(&tc, "id-[a-z0-9]{1,20}");
+        let artifacts = pure_property_law_artifacts();
+        let plan = admit_weekly_sum(&artifacts, "demo.Invoice", "amount", "demo.invoice_week");
+        let (mut cell, _dir) = open_cell(&artifacts, "pure_prop_asof");
+        let bad = json!({"id": record_id.as_str(), "amount": "-50.00", "occurred_at": "2026-07-07T10:00:00Z"});
+        let good =
+            json!({"id": "INV-GOOD", "amount": "100.00", "occurred_at": "2026-07-07T10:00:00Z"});
+        put_inv(&mut cell, record_id.as_str(), "1", &bad);
+        put_inv(&mut cell, "INV-GOOD", "1", &good);
+        let k1 = last_cutoff(&cell);
+        let before = eval_k(&cell, &plan, k1);
+        assert!(before.exclusions.contains_key(record_id.as_str()));
+        assert_eq!(
+            before.rows.values().next().expect("b").totals[0].canonical(),
+            "100"
+        );
+        let bad_ver = cell
+            .owner()
+            .read()
+            .version(MAIN_WORLD, "demo.Invoice", record_id.as_str())
+            .expect("v");
+        cell.advance_to(LogicalTime::from_millis(CLOCK + 50_000));
+        cell.commit(CellCommit {
+            writes: vec![FactWrite {
+                key: FactKey::new("demo.Invoice", record_id.as_str()),
+                expected: FactVersion(bad_ver),
+                mutation: FactMutation::Delete,
+            }],
+            ..CellCommit::empty()
+        })
+        .expect("delete INV-BAD");
+        let bad2 = json!({"id": record_id.as_str(), "amount": "40.00", "occurred_at": "2026-07-07T10:00:00Z"});
+        put_inv(&mut cell, record_id.as_str(), "2", &bad2);
+        let live_after = cell
+            .owner()
+            .evaluate_question(&plan, query_context(CLOCK + 90_000), |_| Ok(true))
+            .expect("live after recreation");
+        assert_eq!(live_after.exclusions.len(), 0);
+        assert_eq!(
+            live_after.rows.values().next().expect("b").totals[0].canonical(),
+            "140"
+        );
+        assert_eq!(eval_k(&cell, &plan, k1), before);
     }
 
     fn mixed_law_artifacts() -> Vec<ArtifactEnvelope> {
@@ -541,113 +538,109 @@ mod tests {
         artifacts
     }
 
-    #[test]
-    fn pure_property_finding_on_mixed_law_entity_recovers_at_cutoff() {
-        assert_hegel(5, |tc| {
-            let record_id = draw(&tc, "id-[a-z0-9]{1,20}");
-            let artifacts = mixed_law_artifacts();
-            let plan = admit_weekly_sum(
-                &artifacts,
-                "demo.Inspection",
-                "inspected_qty",
-                "demo.inspected_mixed_week",
-            );
-            let (mut cell, _dir) = open_cell(&artifacts, "mixed_law_asof");
-            let r1 = json!({"id": "R1", "received_qty": "10.00"});
-            let bad = json!({"id": record_id.as_str(), "receipt_id": "R1", "inspected_qty": "-5.00", "occurred_at": "2026-07-07T10:00:00Z"});
-            let ok = json!({"id": "I-OK", "receipt_id": "R1", "inspected_qty": "8.00", "occurred_at": "2026-07-07T10:00:00Z"});
-            put_linked(&mut cell, "Receipt", "R1", "1", &r1);
-            put_linked(&mut cell, "Inspection", record_id.as_str(), "1", &bad);
-            put_linked(&mut cell, "Inspection", "I-OK", "1", &ok);
-            let k1 = last_cutoff(&cell);
-            let before = eval_k(&cell, &plan, k1);
-            assert!(before.exclusions.contains_key(record_id.as_str()));
-            assert_eq!(
-                before.rows.values().next().expect("b").totals[0].canonical(),
-                "8"
-            );
-            let fixed = json!({"id": record_id.as_str(), "receipt_id": "R1", "inspected_qty": "3.00", "occurred_at": "2026-07-07T10:00:00Z"});
-            put_linked(&mut cell, "Inspection", record_id.as_str(), "2", &fixed);
-            assert_eq!(eval_k(&cell, &plan, k1), before);
-        });
+    #[hegel::test(cases(5))]
+    fn pure_property_finding_on_mixed_law_entity_recovers_at_cutoff(tc: TestCase) {
+        let record_id = draw(&tc, "id-[a-z0-9]{1,20}");
+        let artifacts = mixed_law_artifacts();
+        let plan = admit_weekly_sum(
+            &artifacts,
+            "demo.Inspection",
+            "inspected_qty",
+            "demo.inspected_mixed_week",
+        );
+        let (mut cell, _dir) = open_cell(&artifacts, "mixed_law_asof");
+        let r1 = json!({"id": "R1", "received_qty": "10.00"});
+        let bad = json!({"id": record_id.as_str(), "receipt_id": "R1", "inspected_qty": "-5.00", "occurred_at": "2026-07-07T10:00:00Z"});
+        let ok = json!({"id": "I-OK", "receipt_id": "R1", "inspected_qty": "8.00", "occurred_at": "2026-07-07T10:00:00Z"});
+        put_linked(&mut cell, "Receipt", "R1", "1", &r1);
+        put_linked(&mut cell, "Inspection", record_id.as_str(), "1", &bad);
+        put_linked(&mut cell, "Inspection", "I-OK", "1", &ok);
+        let k1 = last_cutoff(&cell);
+        let before = eval_k(&cell, &plan, k1);
+        assert!(before.exclusions.contains_key(record_id.as_str()));
+        assert_eq!(
+            before.rows.values().next().expect("b").totals[0].canonical(),
+            "8"
+        );
+        let fixed = json!({"id": record_id.as_str(), "receipt_id": "R1", "inspected_qty": "3.00", "occurred_at": "2026-07-07T10:00:00Z"});
+        put_linked(&mut cell, "Inspection", record_id.as_str(), "2", &fixed);
+        assert_eq!(eval_k(&cell, &plan, k1), before);
     }
 
-    #[test]
-    fn linked_time_question_refuses_cutoff_in_evaluate_and_source_disagreements() {
-        assert_hegel(5, |tc| {
-            let age = draw(&tc, 1u32..60_000);
-            let types: [ObjectTypeDef; 2] = [
-                            serde_json::from_value(json!({"name": "demo.Event", "properties": [
-                                {"id": "occurred_at", "type": {"kind": "timestamp", "timezone": "utc"}}
-                            ]}))
-                            .expect("event"),
-                            serde_json::from_value(json!({"name": "demo.Entry", "properties": [
-                                {"id": "amount", "type": {"kind": "decimal", "scale": 2, "additivity": {"kind": "additive"}}}
-                            ], "links": [{"id": "event", "target": "demo.Event", "cardinality": {"to": "one", "from": "many"}}]}))
-                            .expect("entry"),
-                        ];
-            let artifacts: Vec<ArtifactEnvelope> = types
-                .iter()
-                .map(|ot| {
-                    envelope(
-                        &format!("{}.entity", ot.name.as_str()),
-                        "entity",
-                        "demo",
-                        json!({"entityVersion": "2.0", "objectType": ot}),
-                        json!([]),
-                    )
-                })
-                .collect();
-            let space = derive_metric_space(
-                &ScopedView::uniform(&artifacts, &BTreeSet::new()),
-                &LawRoot::Entity("demo.Entry".to_owned()),
-            )
-            .expect("space");
-            let metric = space
-                .candidates()
-                .iter()
-                .find(|c| {
-                    c.definition
-                        .norn
-                        .time_dimension
-                        .as_ref()
-                        .is_some_and(|t| t.links.len() == 1)
-                })
-                .expect("linked-time sum");
-            let question: QuestionIR = serde_json::from_value(json!({
-                            "irVersion": "0.1", "name": "demo.entry_week", "objectSet": "demo.Entry",
-                            "aggregate": [{"metric": metric.definition.name}],
-                            "groupBy": [{"path": {"links": ["event"], "property": "occurred_at"}, "grain": "week"}],
-                            "window": {"start": "2026-07-06T00:00:00Z", "end": "2026-08-10T00:00:00Z"},
-                            "freshness": {"kind": "live", "maxAgeMs": age},
-                        }))
-                        .expect("question");
-            let plan = space.admit(&question, 100).expect("plan");
-            let model = Model::from_definitions(&types, &[]).expect("model");
-            let store = HostStore::open_in_memory(model).expect("store");
-            let cutoff = KnowledgeCutoff {
-                recorded_at: LogicalTime::from_millis(CLOCK),
-                frontier: 0,
-            };
-            let eval_err = store
-                .evaluate_question_known_at(&plan, query_context(CLOCK), cutoff, |_| Ok(true))
-                .expect_err("linked-time evaluate_question_known_at must fail closed");
-            assert!(matches!(
-                eval_err,
-                CellError::ComputeRefused("core.compute.unsupported_engine")
-            ));
-            let disagree_err = store
-                .answer_source_disagreements(
-                    &plan,
-                    &query_context(CLOCK),
-                    (0, Some(cutoff)),
-                    &mut |_| Ok(true),
+    #[hegel::test(cases(5))]
+    fn linked_time_question_refuses_cutoff_in_evaluate_and_source_disagreements(tc: TestCase) {
+        let age = draw(&tc, 1u32..60_000);
+        let types: [ObjectTypeDef; 2] = [
+                        serde_json::from_value(json!({"name": "demo.Event", "properties": [
+                            {"id": "occurred_at", "type": {"kind": "timestamp", "timezone": "utc"}}
+                        ]}))
+                        .expect("event"),
+                        serde_json::from_value(json!({"name": "demo.Entry", "properties": [
+                            {"id": "amount", "type": {"kind": "decimal", "scale": 2, "additivity": {"kind": "additive"}}}
+                        ], "links": [{"id": "event", "target": "demo.Event", "cardinality": {"to": "one", "from": "many"}}]}))
+                        .expect("entry"),
+                    ];
+        let artifacts: Vec<ArtifactEnvelope> = types
+            .iter()
+            .map(|ot| {
+                envelope(
+                    &format!("{}.entity", ot.name.as_str()),
+                    "entity",
+                    "demo",
+                    json!({"entityVersion": "2.0", "objectType": ot}),
+                    json!([]),
                 )
-                .expect_err("linked-time answer_source_disagreements at cutoff must fail closed");
-            assert!(matches!(
-                disagree_err,
-                CellError::ComputeRefused("core.compute.unsupported_engine")
-            ));
-        });
+            })
+            .collect();
+        let space = derive_metric_space(
+            &ScopedView::uniform(&artifacts, &BTreeSet::new()),
+            &LawRoot::Entity("demo.Entry".to_owned()),
+        )
+        .expect("space");
+        let metric = space
+            .candidates()
+            .iter()
+            .find(|c| {
+                c.definition
+                    .norn
+                    .time_dimension
+                    .as_ref()
+                    .is_some_and(|t| t.links.len() == 1)
+            })
+            .expect("linked-time sum");
+        let question: QuestionIR = serde_json::from_value(json!({
+            "irVersion": "0.1", "name": "demo.entry_week", "objectSet": "demo.Entry",
+            "aggregate": [{"metric": metric.definition.name}],
+            "groupBy": [{"path": {"links": ["event"], "property": "occurred_at"}, "grain": "week"}],
+            "window": {"start": "2026-07-06T00:00:00Z", "end": "2026-08-10T00:00:00Z"},
+            "freshness": {"kind": "live", "maxAgeMs": age},
+        }))
+        .expect("question");
+        let plan = space.admit(&question, 100).expect("plan");
+        let model = Model::from_definitions(&types, &[]).expect("model");
+        let store = HostStore::open_in_memory(model).expect("store");
+        let cutoff = KnowledgeCutoff {
+            recorded_at: LogicalTime::from_millis(CLOCK),
+            frontier: 0,
+        };
+        let eval_err = store
+            .evaluate_question_known_at(&plan, query_context(CLOCK), cutoff, |_| Ok(true))
+            .expect_err("linked-time evaluate_question_known_at must fail closed");
+        assert!(matches!(
+            eval_err,
+            CellError::ComputeRefused("core.compute.unsupported_engine")
+        ));
+        let disagree_err = store
+            .answer_source_disagreements(
+                &plan,
+                &query_context(CLOCK),
+                (0, Some(cutoff)),
+                &mut |_| Ok(true),
+            )
+            .expect_err("linked-time answer_source_disagreements at cutoff must fail closed");
+        assert!(matches!(
+            disagree_err,
+            CellError::ComputeRefused("core.compute.unsupported_engine")
+        ));
     }
 }

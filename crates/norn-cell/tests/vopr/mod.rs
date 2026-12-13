@@ -3,7 +3,7 @@
 
 mod scenarios;
 
-use crate::hegel_support::{Gen, assert_hegel, draw, gs};
+use crate::hegel_support::{Gen, TestCase, cases, draw, gs};
 use std::fmt::Debug;
 
 use norn_cell::JournalMode;
@@ -227,66 +227,62 @@ fn vopr_seeded_simulation_meets_all_floors() -> VoprResult {
     check_floors(&c, 1)
 }
 
-#[test]
-fn vopr_sabotage_self_test_kills_every_mutant() {
-    assert_hegel(3, |tc| {
-        let seed = draw(&tc, Gen(gs::integers::<u64>()));
-        let run = || -> VoprResult {
-            let mut base = CoverageCounters::default();
-            run_oracle_steps(seed, base_steps(), &mut base, Sabotage::None, false)?;
-            for (mutant, want) in [
-                (Sabotage::DropCommitReplayCheck, "replay record"),
-                (Sabotage::AllowBackwardsClock, "clock floor"),
-                (Sabotage::LeakMarkedValueToPublic, "twin low bytes"),
-                (Sabotage::SkipDiskFullRollbackCheck, "disk rb"),
-                (Sabotage::AcceptStaleGenerationAck, "stale ACK"),
-                (Sabotage::CorruptModelHashOnReopen, "model hash"),
-                (Sabotage::IgnoreFuelExhaustion, "envelope rollback"),
-                (Sabotage::SkipSiblingCellIsolation, "idle"),
-            ] {
-                let mut c = CoverageCounters::default();
-                let e = run_oracle_steps(seed, base_steps(), &mut c, mutant, false).err();
-                req(want, e.is_some_and(|m| m.contains(want)))?;
-            }
-            Ok(())
-        };
-        let result = run();
-        result.unwrap_or_else(|error| panic!("{error}"));
-    });
+#[hegel::test(cases(3))]
+fn vopr_sabotage_self_test_kills_every_mutant(tc: TestCase) {
+    let seed = draw(&tc, Gen(gs::integers::<u64>()));
+    let run = || -> VoprResult {
+        let mut base = CoverageCounters::default();
+        run_oracle_steps(seed, base_steps(), &mut base, Sabotage::None, false)?;
+        for (mutant, want) in [
+            (Sabotage::DropCommitReplayCheck, "replay record"),
+            (Sabotage::AllowBackwardsClock, "clock floor"),
+            (Sabotage::LeakMarkedValueToPublic, "twin low bytes"),
+            (Sabotage::SkipDiskFullRollbackCheck, "disk rb"),
+            (Sabotage::AcceptStaleGenerationAck, "stale ACK"),
+            (Sabotage::CorruptModelHashOnReopen, "model hash"),
+            (Sabotage::IgnoreFuelExhaustion, "envelope rollback"),
+            (Sabotage::SkipSiblingCellIsolation, "idle"),
+        ] {
+            let mut c = CoverageCounters::default();
+            let e = run_oracle_steps(seed, base_steps(), &mut c, mutant, false).err();
+            req(want, e.is_some_and(|m| m.contains(want)))?;
+        }
+        Ok(())
+    };
+    let result = run();
+    result.unwrap_or_else(|error| panic!("{error}"));
 }
 
-#[test]
-fn vopr_ddmin_shrinker_produces_deterministic_1_minimal_trace() {
-    assert_hegel(3, |tc| {
-        let seed = draw(&tc, Gen(gs::integers::<u64>()));
-        let run = || -> VoprResult {
-            let vopr_fails = |steps: &[VoprStep]| {
-                let mut c = CoverageCounters::default();
-                run_oracle_steps(
-                    seed,
-                    steps,
-                    &mut c,
-                    Sabotage::AcceptStaleGenerationAck,
-                    false,
-                )
-                .is_err()
-            };
-            let min_vopr = ddmin_steps(base_steps(), vopr_fails);
-            eq(
-                "vopr ddmin",
-                min_vopr.as_slice(),
-                [VoprStep::HostileOutbox].as_slice(),
-            )?;
-            eq(
-                "vopr repeat",
-                &ddmin_steps(base_steps(), vopr_fails),
-                &min_vopr,
-            )?;
-            req("1-minimal vopr", !vopr_fails(&[]))
+#[hegel::test(cases(3))]
+fn vopr_ddmin_shrinker_produces_deterministic_1_minimal_trace(tc: TestCase) {
+    let seed = draw(&tc, Gen(gs::integers::<u64>()));
+    let run = || -> VoprResult {
+        let vopr_fails = |steps: &[VoprStep]| {
+            let mut c = CoverageCounters::default();
+            run_oracle_steps(
+                seed,
+                steps,
+                &mut c,
+                Sabotage::AcceptStaleGenerationAck,
+                false,
+            )
+            .is_err()
         };
-        let result = run();
-        result.unwrap_or_else(|error| panic!("{error}"));
-    });
+        let min_vopr = ddmin_steps(base_steps(), vopr_fails);
+        eq(
+            "vopr ddmin",
+            min_vopr.as_slice(),
+            [VoprStep::HostileOutbox].as_slice(),
+        )?;
+        eq(
+            "vopr repeat",
+            &ddmin_steps(base_steps(), vopr_fails),
+            &min_vopr,
+        )?;
+        req("1-minimal vopr", !vopr_fails(&[]))
+    };
+    let result = run();
+    result.unwrap_or_else(|error| panic!("{error}"));
 }
 
 #[test]

@@ -14,7 +14,7 @@
 //! hash chain that verifies.
 
 use super::common;
-use crate::hegel_support::{TestCase, With, assert_hegel, draw};
+use crate::hegel_support::{TestCase, With, assert_hegel, cases, draw};
 
 use norn_cell::test_door::TestCommit as _;
 use std::collections::BTreeMap;
@@ -130,59 +130,55 @@ fn reopen_after(sql: &str, first: u64, second: u64, inline: bool) -> Result<Host
     HostStore::open(&path, model(), StoreOptions::default())
 }
 
-#[test]
-fn out_of_band_ledger_and_receipt_edits_are_refused_on_reopen() {
-    assert_hegel(8, |tc| {
-        let (first, second, forged, event) =
-            draw(&tc, (1u64..10, 1u64..10, 3u32..100_000, 0u64..20));
-        let tamper = |sql: &str| reopen_after(sql, first, second, false);
-        let delete = "DELETE FROM _norn_receipt WHERE commit_seq = 2";
+#[hegel::test(cases(8))]
+fn out_of_band_ledger_and_receipt_edits_are_refused_on_reopen(tc: TestCase) {
+    let (first, second, forged, event) = draw(&tc, (1u64..10, 1u64..10, 3u32..100_000, 0u64..20));
+    let tamper = |sql: &str| reopen_after(sql, first, second, false);
+    let delete = "DELETE FROM _norn_receipt WHERE commit_seq = 2";
+    assert!(
+        matches!(tamper(delete),Err(CellError::LedgerCorrupt{seq:2,reason}) if reason.contains("receipt row is missing"))
+    );
+    assert!(
+        matches!(reopen_after(delete,first,second,true),Err(CellError::LedgerCorrupt{seq,reason}) if seq==first+1 && reason=="ledger events without a receipt")
+    );
+    let target = 1 + event % (first + second);
+    let wrong = if target <= first { 2 } else { 1 };
+    let replace =
+        format!(r#"UPDATE _norn_ledger SET event = '{{"type":"forged"}}' WHERE seq = {target}"#);
+    let inline = reopen_after(&replace, first, second, true);
+    assert!(
+        matches!(&inline, Err(CellError::LedgerCorrupt { seq, reason }) if *seq == target && reason == "entry hash does not verify"),
+        "{inline:?}"
+    );
+    let stored = tamper(&replace);
+    let expected = if target <= first {
+        (target, "entry hash does not verify")
+    } else {
+        (2, "export journal record does not verify")
+    };
+    assert!(
+        matches!(&stored, Err(CellError::LedgerCorrupt { seq, reason }) if (*seq, reason.as_str()) == expected),
+        "{stored:?}"
+    );
+    for sql in [
+        format!("UPDATE _norn_ledger SET commit_seq = {wrong} WHERE seq = {target}"),
+        format!("UPDATE _norn_receipt SET idempotency_key = NULL WHERE commit_seq = {wrong}"),
+        format!("UPDATE _norn_receipt SET commit_seq = {forged} WHERE commit_seq = 2"),
+    ] {
         assert!(
-            matches!(tamper(delete),Err(CellError::LedgerCorrupt{seq:2,reason}) if reason.contains("receipt row is missing"))
+            matches!(tamper(&sql), Err(CellError::LedgerCorrupt { .. })),
+            "{sql}"
         );
-        assert!(
-            matches!(reopen_after(delete,first,second,true),Err(CellError::LedgerCorrupt{seq,reason}) if seq==first+1 && reason=="ledger events without a receipt")
-        );
-        let target = 1 + event % (first + second);
-        let wrong = if target <= first { 2 } else { 1 };
-        let replace = format!(
-            r#"UPDATE _norn_ledger SET event = '{{"type":"forged"}}' WHERE seq = {target}"#
-        );
-        let inline = reopen_after(&replace, first, second, true);
-        assert!(
-            matches!(&inline, Err(CellError::LedgerCorrupt { seq, reason }) if *seq == target && reason == "entry hash does not verify"),
-            "{inline:?}"
-        );
-        let stored = tamper(&replace);
-        let expected = if target <= first {
-            (target, "entry hash does not verify")
-        } else {
-            (2, "export journal record does not verify")
-        };
-        assert!(
-            matches!(&stored, Err(CellError::LedgerCorrupt { seq, reason }) if (*seq, reason.as_str()) == expected),
-            "{stored:?}"
-        );
-        for sql in [
-            format!("UPDATE _norn_ledger SET commit_seq = {wrong} WHERE seq = {target}"),
-            format!("UPDATE _norn_receipt SET idempotency_key = NULL WHERE commit_seq = {wrong}"),
-            format!("UPDATE _norn_receipt SET commit_seq = {forged} WHERE commit_seq = 2"),
-        ] {
-            assert!(
-                matches!(tamper(&sql), Err(CellError::LedgerCorrupt { .. })),
-                "{sql}"
-            );
-        }
-        assert!(matches!(
-            tamper(
-                r#"INSERT INTO _norn_ledger (seq,commit_seq,world,event,prev_hash,hash) VALUES (0,1,'main','{"type":"orphan"}','unused','unused')"#
-            ),
-            Err(CellError::LedgerCorrupt { seq: 0, .. })
-        ));
-        for number in [1, u64::from(forged), 9_007_199_254_740_993] {
-            assert!(tamper(&format!("INSERT INTO _norn_receipt SELECT -{number},world,NULL,request_hash,receipt,receipt_hash FROM _norn_receipt WHERE commit_seq = 1")).is_err());
-        }
-    });
+    }
+    assert!(matches!(
+        tamper(
+            r#"INSERT INTO _norn_ledger (seq,commit_seq,world,event,prev_hash,hash) VALUES (0,1,'main','{"type":"orphan"}','unused','unused')"#
+        ),
+        Err(CellError::LedgerCorrupt { seq: 0, .. })
+    ));
+    for number in [1, u64::from(forged), 9_007_199_254_740_993] {
+        assert!(tamper(&format!("INSERT INTO _norn_receipt SELECT -{number},world,NULL,request_hash,receipt,receipt_hash FROM _norn_receipt WHERE commit_seq = 1")).is_err());
+    }
 }
 
 #[test]

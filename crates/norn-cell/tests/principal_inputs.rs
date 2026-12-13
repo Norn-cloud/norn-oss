@@ -2,7 +2,7 @@
 //! PRINCIPAL-INPUT-1: synthetic approval & governed-create decisions through
 //! `SqliteCell`, the kernel commit path, and the kernel PDP.
 
-use crate::hegel_support::{assert_hegel, draw};
+use crate::hegel_support::{TestCase, cases, draw};
 use std::cell::{Cell as Counter, RefCell};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -423,20 +423,18 @@ fn assert_approver_record(record: &ActionCallRecord, subject: &FactKey) -> TestR
     Ok(())
 }
 
-#[test]
-fn principal_inputs_are_scoped_and_replayed_by_turn() {
-    assert_hegel(5, |tc| {
-        let turn = draw(&tc, "turn-[a-z]{1,18}");
-        let run = || -> TestResult {
-            assert_approval_requires_the_role_in_the_subject_scope(&turn)?;
-            replay_reads_the_receipt_and_never_resolves_again_after_grants_change(&turn)?;
-            an_input_that_cannot_be_resolved_fails_closed_and_names_no_value(&turn)?;
-            a_governed_create_writer_reads_resolved_principal_inputs_and_fails_closed(&turn)?;
-            a_duplicate_create_only_refuses_before_resolving_principal_inputs(&turn)?;
-            Ok(())
-        };
-        run().unwrap_or_else(|error| panic!("{error}"));
-    });
+#[hegel::test(cases(5))]
+fn principal_inputs_are_scoped_and_replayed_by_turn(tc: TestCase) {
+    let turn = draw(&tc, "turn-[a-z]{1,18}");
+    let run = || -> TestResult {
+        assert_approval_requires_the_role_in_the_subject_scope(&turn)?;
+        replay_reads_the_receipt_and_never_resolves_again_after_grants_change(&turn)?;
+        an_input_that_cannot_be_resolved_fails_closed_and_names_no_value(&turn)?;
+        a_governed_create_writer_reads_resolved_principal_inputs_and_fails_closed(&turn)?;
+        a_duplicate_create_only_refuses_before_resolving_principal_inputs(&turn)?;
+        Ok(())
+    };
+    run().unwrap_or_else(|error| panic!("{error}"));
 }
 
 fn assert_approval_requires_the_role_in_the_subject_scope(turn: &str) -> TestResult {

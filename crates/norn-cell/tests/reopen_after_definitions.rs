@@ -11,7 +11,7 @@
 //! Reopened cells prove each creation against the definition set its commit pins.
 
 use super::builders::{install_input, put_row};
-use crate::hegel_support::{assert_hegel, draw, gs};
+use crate::hegel_support::{TestCase, assert_hegel, cases, draw, gs};
 use norn_cell::test_door::{
     BatchBudgets, BatchFallbacks, BatchStatements, EVIDENCE_ROW_BYTES, RECORD_READ_EVIDENCE_BYTES,
     TestCommit as _, with_batch_budgets, with_batch_budgets_charged,
@@ -135,53 +135,51 @@ fn defaulted(grade: &str) -> [J; 2] {
     ]
 }
 
-#[test]
-fn migrated_rows_remain_proven_under_their_writing_contract() {
-    assert_hegel(5, |tc| {
-        let grade = draw(&tc, "standard[a-z]{1,10}");
-        let cases = [
-            (
-                vec![j(
-                    r#"{"id":"started_on","type":{"kind":"text"},"default":"1970-01-01"}"#,
-                )],
-                vec![("started_on", Value::from("1970-01-01"))],
-            ),
-            (
-                vec![j(
-                    r#"{"id":"remark","type":{"kind":"text"},"constraints":{"nullable":true}}"#,
-                )],
-                vec![("remark", Value::Null)],
-            ),
-            (
-                defaulted(grade.as_str()).to_vec(),
-                vec![
-                    ("grade", Value::from(grade.as_str())),
-                    ("weight", Value::from(3_i64)),
-                ],
-            ),
-        ];
-        for (profile, values) in cases {
-            let dir = tempfile::tempdir().expect("dir");
-            let path = dir.path().join("cell.sqlite");
-            let (first, first_set) = definitions(&item(&[]));
-            let (second, second_set) = definitions(&item(&profile));
-            assert_ne!(first.model_hash(), second.model_hash());
-            let mut store = seeded(&path, &first, &first_set, 10);
-            store.commit(&creation("a", 15, None)).expect("create a");
-            install(&mut store, &second, &second_set, 20, 1);
-            store.commit(&creation("b", 25, None)).expect("create b");
+#[hegel::test(cases(5))]
+fn migrated_rows_remain_proven_under_their_writing_contract(tc: TestCase) {
+    let grade = draw(&tc, "standard[a-z]{1,10}");
+    let cases = [
+        (
+            vec![j(
+                r#"{"id":"started_on","type":{"kind":"text"},"default":"1970-01-01"}"#,
+            )],
+            vec![("started_on", Value::from("1970-01-01"))],
+        ),
+        (
+            vec![j(
+                r#"{"id":"remark","type":{"kind":"text"},"constraints":{"nullable":true}}"#,
+            )],
+            vec![("remark", Value::Null)],
+        ),
+        (
+            defaulted(grade.as_str()).to_vec(),
+            vec![
+                ("grade", Value::from(grade.as_str())),
+                ("weight", Value::from(3_i64)),
+            ],
+        ),
+    ];
+    for (profile, values) in cases {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("cell.sqlite");
+        let (first, first_set) = definitions(&item(&[]));
+        let (second, second_set) = definitions(&item(&profile));
+        assert_ne!(first.model_hash(), second.model_hash());
+        let mut store = seeded(&path, &first, &first_set, 10);
+        store.commit(&creation("a", 15, None)).expect("create a");
+        install(&mut store, &second, &second_set, 20, 1);
+        store.commit(&creation("b", 25, None)).expect("create b");
+        assert_proven_migrated_rows(&store, &values);
+        let mut active = second;
+        if values.iter().any(|(id, _)| *id == "grade") {
+            let (next, set) = definitions(&item(&defaulted("premium")));
+            install(&mut store, &next, &set, 30, 2);
             assert_proven_migrated_rows(&store, &values);
-            let mut active = second;
-            if values.iter().any(|(id, _)| *id == "grade") {
-                let (next, set) = definitions(&item(&defaulted("premium")));
-                install(&mut store, &next, &set, 30, 2);
-                assert_proven_migrated_rows(&store, &values);
-                active = next;
-            }
-            drop(store);
-            assert_proven_migrated_rows(&open(&path, active), &values);
+            active = next;
         }
-    });
+        drop(store);
+        assert_proven_migrated_rows(&open(&path, active), &values);
+    }
 }
 
 fn assert_proven_migrated_rows(store: &HostStore, values: &[(&str, Value)]) {
@@ -280,94 +278,91 @@ fn capture_observed_item(cell: &mut ItemCell, delivery: &str, key: &str, code: &
 }
 
 /// Edits to migrated columns cannot clear quarantine.
-#[test]
-fn a_quarantined_observation_cannot_escape_quarantine_via_migrated_column_edits() {
-    assert_hegel(5, |tc| {
-        let delivery = draw(&tc, "obs-[a-z]{1,16}");
-        let cases: [(&str, J, Option<J>, &str); 3] = [
-            (
-                "v2 default tampered to v3 default",
-                item(&defaulted("standard")),
-                Some(item(&defaulted("premium"))),
-                "\"p:grade\" = 'premium'",
-            ),
-            (
-                "nullable-with-default tampered to NULL",
-                item(&[nullable("grade", Some("standard"))]),
-                None,
-                "\"p:grade\" = NULL",
-            ),
-            (
-                "nullable-without-default tampered from NULL to v3-added default",
-                item(&[nullable("remark", None)]),
-                Some(item(&[nullable("remark", Some("premium"))])),
-                "\"p:remark\" = 'premium'",
-            ),
-        ];
-        for (label, v2_def, v3_def, tamper_sql) in cases {
-            let dir = tempfile::tempdir().expect("dir");
-            let path = dir.path().join("cell.sqlite");
-            let law = "ok";
-            let (first, first_set) = definitions_with_law(&item(&[]), "code_ok", law);
-            let (second, second_set) = definitions_with_law(&v2_def, "code_ok", law);
-            let store = seeded(&path, &first, &first_set, 10);
-            let mut cell =
-                norn_cell::SqliteCell::new(store, SCOPE, |_| BTreeMap::new()).expect("c");
-            capture_observed_item(&mut cell, delivery.as_str(), "a", "bad");
+#[hegel::test(cases(5))]
+fn a_quarantined_observation_cannot_escape_quarantine_via_migrated_column_edits(tc: TestCase) {
+    let delivery = draw(&tc, "obs-[a-z]{1,16}");
+    let cases: [(&str, J, Option<J>, &str); 3] = [
+        (
+            "v2 default tampered to v3 default",
+            item(&defaulted("standard")),
+            Some(item(&defaulted("premium"))),
+            "\"p:grade\" = 'premium'",
+        ),
+        (
+            "nullable-with-default tampered to NULL",
+            item(&[nullable("grade", Some("standard"))]),
+            None,
+            "\"p:grade\" = NULL",
+        ),
+        (
+            "nullable-without-default tampered from NULL to v3-added default",
+            item(&[nullable("remark", None)]),
+            Some(item(&[nullable("remark", Some("premium"))])),
+            "\"p:remark\" = 'premium'",
+        ),
+    ];
+    for (label, v2_def, v3_def, tamper_sql) in cases {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("cell.sqlite");
+        let law = "ok";
+        let (first, first_set) = definitions_with_law(&item(&[]), "code_ok", law);
+        let (second, second_set) = definitions_with_law(&v2_def, "code_ok", law);
+        let store = seeded(&path, &first, &first_set, 10);
+        let mut cell = norn_cell::SqliteCell::new(store, SCOPE, |_| BTreeMap::new()).expect("c");
+        capture_observed_item(&mut cell, delivery.as_str(), "a", "bad");
+        assert!(
+            cell.owner()
+                .read()
+                .authoritative_object(W, ITEM, "a")
+                .expect("a")
+                .is_none(),
+            "{label}: v1 observation should be quarantined"
+        );
+        cell.install_definitions(second.clone(), input(&second_set, 20), Some(1))
+            .expect("v2 install");
+        let served = if let Some(v3) = v3_def {
+            let (third, third_set) = definitions_with_law(&v3, "code_ok", law);
+            cell.install_definitions(third.clone(), input(&third_set, 30), Some(2))
+                .expect("v3 install");
+            third
+        } else {
+            second
+        };
+        {
+            let read = cell.owner().read();
+            let row = item_row(&read, "a");
+            assert_eq!(
+                read.observations_quarantined_batch(W, &[&row])
+                    .expect("batch"),
+                vec![true],
+                "{label}: batch retains finding"
+            );
+            let findings = read.observation_findings(W, ITEM, "a").expect("f");
+            assert_eq!(findings.len(), 1, "{label}: {findings:?}");
+            assert_eq!(findings[0].status, norn_ir::DataQualityFindingStatus::Open);
             assert!(
-                cell.owner()
-                    .read()
-                    .authoritative_object(W, ITEM, "a")
+                read.observation_is_quarantined(W, &row).expect("q"),
+                "{label}"
+            );
+            assert!(
+                read.authoritative_object(W, ITEM, "a")
                     .expect("a")
                     .is_none(),
-                "{label}: v1 observation should be quarantined"
+                "{label}"
             );
-            cell.install_definitions(second.clone(), input(&second_set, 20), Some(1))
-                .expect("v2 install");
-            let served = if let Some(v3) = v3_def {
-                let (third, third_set) = definitions_with_law(&v3, "code_ok", law);
-                cell.install_definitions(third.clone(), input(&third_set, 30), Some(2))
-                    .expect("v3 install");
-                third
-            } else {
-                second
-            };
-            {
-                let read = cell.owner().read();
-                let row = item_row(&read, "a");
-                assert_eq!(
-                    read.observations_quarantined_batch(W, &[&row])
-                        .expect("batch"),
-                    vec![true],
-                    "{label}: batch retains finding"
-                );
-                let findings = read.observation_findings(W, ITEM, "a").expect("f");
-                assert_eq!(findings.len(), 1, "{label}: {findings:?}");
-                assert_eq!(findings[0].status, norn_ir::DataQualityFindingStatus::Open);
-                assert!(
-                    read.observation_is_quarantined(W, &row).expect("q"),
-                    "{label}"
-                );
-                assert!(
-                    read.authoritative_object(W, ITEM, "a")
-                        .expect("a")
-                        .is_none(),
-                    "{label}"
-                );
-            }
-            drop(cell);
-            edit_rows(&path, tamper_sql);
-            let reopened = open(&path, served);
-            let read = reopened.read();
-            let row = item_row(&read, "a");
-            assert_unproven(
-                read.observations_quarantined_batch(W, &[&row]),
-                label,
-                "batch",
-            );
-            assert_unproven_item(&read, &row, label);
         }
-    });
+        drop(cell);
+        edit_rows(&path, tamper_sql);
+        let reopened = open(&path, served);
+        let read = reopened.read();
+        let row = item_row(&read, "a");
+        assert_unproven(
+            read.observations_quarantined_batch(W, &[&row]),
+            label,
+            "batch",
+        );
+        assert_unproven_item(&read, &row, label);
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -723,112 +718,106 @@ fn bounds(vals: Vec<usize>) -> Vec<Option<usize>> {
 }
 
 /// Batch results match point reads across every evidence and receipt budget threshold.
-#[test]
-fn batched_quarantine_matches_point_reads_across_splits_and_receipt_fallbacks() {
-    assert_hegel(5, |tc| {
-        let limit = draw(&tc, 16usize..128);
-        let dir = tempfile::tempdir().expect("dir");
-        let path = dir.path().join("cell.sqlite");
-        let cell = quarantine_mix(&path);
-        let read = cell.owner().read();
-        let listed = read.list(W, ITEM, limit).expect("rows");
-        assert_eq!(listed.len(), 6);
-        let rows: Vec<_> = listed.iter().chain(listed.iter().rev()).collect();
-        let point: Vec<bool> = rows
-            .iter()
-            .map(|r| read.observation_is_quarantined(W, r).expect("point"))
-            .collect();
-        assert_eq!(point.iter().filter(|h| **h).count(), 6, "{point:?}");
-        let (ev, rc) = evidence_sizes(&path);
-        let (ev_b, rc_b) = (bounds(ev), bounds(rc));
-        let mut taken = BatchFallbacks::default();
-        for &evidence_bytes in &ev_b {
-            for &receipt_prefetch_bytes in &rc_b {
-                let budgets = BatchBudgets {
-                    evidence_bytes,
-                    receipt_prefetch_bytes,
-                };
-                let (batch, fb, st) = quarantine_batch(&read, &rows, budgets);
-                assert_eq!(batch.expect("batch"), point, "{budgets:?}");
-                let lim = evidence_bytes.unwrap_or(RECORD_READ_EVIDENCE_BYTES);
-                assert!(st.max_bytes <= lim, "{budgets:?}: {st:?}");
-                if evidence_bytes.is_none() && receipt_prefetch_bytes.is_none() {
-                    assert_eq!(fb, BatchFallbacks::default(), "production budgets");
-                }
-                taken.deferred_records += fb.deferred_records;
-                taken.budget_point_reads += fb.budget_point_reads;
-                taken.receipt_point_reads += fb.receipt_point_reads;
+#[hegel::test(cases(5))]
+fn batched_quarantine_matches_point_reads_across_splits_and_receipt_fallbacks(tc: TestCase) {
+    let limit = draw(&tc, 16usize..128);
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("cell.sqlite");
+    let cell = quarantine_mix(&path);
+    let read = cell.owner().read();
+    let listed = read.list(W, ITEM, limit).expect("rows");
+    assert_eq!(listed.len(), 6);
+    let rows: Vec<_> = listed.iter().chain(listed.iter().rev()).collect();
+    let point: Vec<bool> = rows
+        .iter()
+        .map(|r| read.observation_is_quarantined(W, r).expect("point"))
+        .collect();
+    assert_eq!(point.iter().filter(|h| **h).count(), 6, "{point:?}");
+    let (ev, rc) = evidence_sizes(&path);
+    let (ev_b, rc_b) = (bounds(ev), bounds(rc));
+    let mut taken = BatchFallbacks::default();
+    for &evidence_bytes in &ev_b {
+        for &receipt_prefetch_bytes in &rc_b {
+            let budgets = BatchBudgets {
+                evidence_bytes,
+                receipt_prefetch_bytes,
+            };
+            let (batch, fb, st) = quarantine_batch(&read, &rows, budgets);
+            assert_eq!(batch.expect("batch"), point, "{budgets:?}");
+            let lim = evidence_bytes.unwrap_or(RECORD_READ_EVIDENCE_BYTES);
+            assert!(st.max_bytes <= lim, "{budgets:?}: {st:?}");
+            if evidence_bytes.is_none() && receipt_prefetch_bytes.is_none() {
+                assert_eq!(fb, BatchFallbacks::default(), "production budgets");
             }
+            taken.deferred_records += fb.deferred_records;
+            taken.budget_point_reads += fb.budget_point_reads;
+            taken.receipt_point_reads += fb.receipt_point_reads;
         }
-        assert!(
-            taken.deferred_records > 0
-                && taken.budget_point_reads > 0
-                && taken.receipt_point_reads > 0,
-            "fallbacks: {taken:?}"
-        );
-    });
+    }
+    assert!(
+        taken.deferred_records > 0 && taken.budget_point_reads > 0 && taken.receipt_point_reads > 0,
+        "fallbacks: {taken:?}"
+    );
 }
 
 /// A missing or altered emitting receipt fails closed on every batch path.
-#[test]
-fn batched_quarantine_refuses_a_missing_or_altered_emitting_receipt() {
-    assert_hegel(5, |tc| {
-        let limit = draw(&tc, 16usize..128);
-        let skipped = BatchFallbacks {
-            receipt_point_reads: 1,
-            ..BatchFallbacks::default()
+#[hegel::test(cases(5))]
+fn batched_quarantine_refuses_a_missing_or_altered_emitting_receipt(tc: TestCase) {
+    let limit = draw(&tc, 16usize..128);
+    let skipped = BatchFallbacks {
+        receipt_point_reads: 1,
+        ..BatchFallbacks::default()
+    };
+    let lone = BatchFallbacks {
+        budget_point_reads: 1,
+        ..BatchFallbacks::default()
+    };
+    let unproven: fn(&CellError) -> bool = |e| matches!(e, CellError::HistoricalValueUnproven(_));
+    let corrupt: fn(&CellError) -> bool =
+        |e| matches!(e, CellError::LedgerCorrupt { reason, .. } if reason.contains("receipt hash"));
+    let alt_sql = "UPDATE _norn_receipt SET receipt = replace(receipt, '\"logicalTime\":', '\"logicalTime\":1') WHERE commit_seq = ?1 AND instr(receipt, '\"logicalTime\":') > 0";
+    let damages = [
+        (
+            "DELETE FROM _norn_receipt WHERE commit_seq = ?1",
+            skipped,
+            unproven,
+        ),
+        (alt_sql, BatchFallbacks::default(), corrupt),
+    ];
+    for (damage, production, refusal) in damages {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("cell.sqlite");
+        let cell = quarantine_mix(&path);
+        let raw = rusqlite::Connection::open(&path).expect("seam");
+        let q = "SELECT commit_seq FROM _norn_fact_values WHERE world = ?1 AND id = 'k0'";
+        let commit: i64 = raw.query_row(q, [W], |r| r.get(0)).expect("k0");
+        assert_eq!(
+            raw.execute(damage, [commit]).expect("tamper"),
+            1,
+            "{damage}"
+        );
+        drop(raw);
+        let read = cell.owner().read();
+        let listed = read.list(W, ITEM, limit).expect("rows");
+        let rows: Vec<_> = listed.iter().collect();
+        assert_eq!(rows[0].id, "k0");
+        let refused = read
+            .observation_is_quarantined(W, rows[0])
+            .expect_err("ref");
+        assert!(refusal(&refused), "{damage}: {refused:?}");
+        let skip_b = BatchBudgets {
+            evidence_bytes: None,
+            receipt_prefetch_bytes: Some(0),
         };
-        let lone = BatchFallbacks {
-            budget_point_reads: 1,
-            ..BatchFallbacks::default()
-        };
-        let unproven: fn(&CellError) -> bool =
-            |e| matches!(e, CellError::HistoricalValueUnproven(_));
-        let corrupt: fn(&CellError) -> bool = |e| matches!(e, CellError::LedgerCorrupt { reason, .. } if reason.contains("receipt hash"));
-        let alt_sql = "UPDATE _norn_receipt SET receipt = replace(receipt, '\"logicalTime\":', '\"logicalTime\":1') WHERE commit_seq = ?1 AND instr(receipt, '\"logicalTime\":') > 0";
-        let damages = [
-            (
-                "DELETE FROM _norn_receipt WHERE commit_seq = ?1",
-                skipped,
-                unproven,
-            ),
-            (alt_sql, BatchFallbacks::default(), corrupt),
-        ];
-        for (damage, production, refusal) in damages {
-            let dir = tempfile::tempdir().expect("dir");
-            let path = dir.path().join("cell.sqlite");
-            let cell = quarantine_mix(&path);
-            let raw = rusqlite::Connection::open(&path).expect("seam");
-            let q = "SELECT commit_seq FROM _norn_fact_values WHERE world = ?1 AND id = 'k0'";
-            let commit: i64 = raw.query_row(q, [W], |r| r.get(0)).expect("k0");
-            assert_eq!(
-                raw.execute(damage, [commit]).expect("tamper"),
-                1,
-                "{damage}"
-            );
-            drop(raw);
-            let read = cell.owner().read();
-            let listed = read.list(W, ITEM, limit).expect("rows");
-            let rows: Vec<_> = listed.iter().collect();
-            assert_eq!(rows[0].id, "k0");
-            let refused = read
-                .observation_is_quarantined(W, rows[0])
-                .expect_err("ref");
-            assert!(refusal(&refused), "{damage}: {refused:?}");
-            let skip_b = BatchBudgets {
-                evidence_bytes: None,
-                receipt_prefetch_bytes: Some(0),
-            };
-            for (budgets, expected) in [
-                (BatchBudgets::default(), production),
-                (skip_b, skipped),
-                (evidence_budget(Some(0)), lone),
-            ] {
-                let (batch, fb) =
-                    with_batch_budgets(budgets, || read.observations_quarantined_batch(W, &rows));
-                assert_eq!(fb, expected, "{damage} {budgets:?}");
-                assert!(batch.as_ref().is_err_and(refusal), "{damage} {budgets:?}");
-            }
+        for (budgets, expected) in [
+            (BatchBudgets::default(), production),
+            (skip_b, skipped),
+            (evidence_budget(Some(0)), lone),
+        ] {
+            let (batch, fb) =
+                with_batch_budgets(budgets, || read.observations_quarantined_batch(W, &rows));
+            assert_eq!(fb, expected, "{damage} {budgets:?}");
+            assert!(batch.as_ref().is_err_and(refusal), "{damage} {budgets:?}");
         }
-    });
+    }
 }

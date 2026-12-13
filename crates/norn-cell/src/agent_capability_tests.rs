@@ -1,7 +1,7 @@
 //! Unit tests for Ring-0 capability-closed agent step enforcement
 //! ([`norn_kernel::agent_capability`]).
 
-use crate::hegel_support::{Gen, TestCase, assert_hegel, draw, gs, text};
+use crate::hegel_support::{Gen, TestCase, cases, draw, gs, text};
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::Effect as ToolEffect;
@@ -50,11 +50,9 @@ fn fixture() -> (AgentStepCapabilityManifest, HiddenActingPrincipal) {
     )
 }
 
-#[test]
-fn capabilities_are_closed_over_the_hidden_principal() {
-    assert_hegel(256, |tc| {
-        capabilities_are_closed_over_the_hidden_principal_case(&tc);
-    });
+#[hegel::test(cases(256))]
+fn capabilities_are_closed_over_the_hidden_principal(tc: TestCase) {
+    capabilities_are_closed_over_the_hidden_principal_case(&tc);
 }
 
 #[allow(clippy::indexing_slicing, reason = "test helper")]

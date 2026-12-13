@@ -1775,7 +1775,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
     reason = "SQLite index and budget regressions use fixture assertions"
 )]
 mod binding_read_tests {
-    use crate::hegel_support::{assert_hegel, draw};
+    use crate::hegel_support::{TestCase, assert_hegel, cases, draw};
     use crate::test_door::TestCommit as _;
     use std::collections::BTreeMap;
 
@@ -2013,101 +2013,99 @@ mod binding_read_tests {
         });
     }
 
-    #[test]
-    fn binding_sorted_boundary_snapshot_survives_delete_and_update() {
-        assert_hegel(5, |tc| {
-            let moved = draw(&tc, "z[a-z]{1,14}");
-            let mut store = HostStore::open_in_memory(model()).expect("store");
-            store
-                .commit(&CommitBatch {
-                    world: MAIN_WORLD.to_owned(),
-                    scope: "org_demo/dev".to_owned(),
-                    writes: vec![
-                        put("test.Customer", "C-anchor", "alpha"),
-                        put("test.Customer", "C-next", "beta"),
-                        put("test.Customer", "C-last", "omega"),
-                    ],
-                    ..CommitBatch::default()
-                })
-                .expect("boundary rows seed");
-            let mut budget = DecodeBudget::new(&limits());
-            let candidate_bytes = budget.remaining_bytes();
-            let anchor = store
-                .read()
-                .binding_sorted_candidate_after_with_budget(
-                    MAIN_WORLD,
-                    "test.Customer",
-                    "email",
-                    false,
-                    None,
-                    &mut budget,
-                    candidate_bytes,
-                )
-                .expect("first boundary")
-                .expect("candidate fits")
-                .position
-                .expect("first position");
-            assert_eq!(anchor.identity, "C-anchor");
+    #[hegel::test(cases(5))]
+    fn binding_sorted_boundary_snapshot_survives_delete_and_update(tc: TestCase) {
+        let moved = draw(&tc, "z[a-z]{1,14}");
+        let mut store = HostStore::open_in_memory(model()).expect("store");
+        store
+            .commit(&CommitBatch {
+                world: MAIN_WORLD.to_owned(),
+                scope: "org_demo/dev".to_owned(),
+                writes: vec![
+                    put("test.Customer", "C-anchor", "alpha"),
+                    put("test.Customer", "C-next", "beta"),
+                    put("test.Customer", "C-last", "omega"),
+                ],
+                ..CommitBatch::default()
+            })
+            .expect("boundary rows seed");
+        let mut budget = DecodeBudget::new(&limits());
+        let candidate_bytes = budget.remaining_bytes();
+        let anchor = store
+            .read()
+            .binding_sorted_candidate_after_with_budget(
+                MAIN_WORLD,
+                "test.Customer",
+                "email",
+                false,
+                None,
+                &mut budget,
+                candidate_bytes,
+            )
+            .expect("first boundary")
+            .expect("candidate fits")
+            .position
+            .expect("first position");
+        assert_eq!(anchor.identity, "C-anchor");
 
-            store
-                .commit(&CommitBatch {
-                    world: MAIN_WORLD.to_owned(),
-                    scope: "org_demo/dev".to_owned(),
-                    writes: vec![put("test.Customer", "C-anchor", &moved)],
-                    ..CommitBatch::default()
-                })
-                .expect("moves the boundary row after the snapshot");
-            let mut budget = DecodeBudget::new(&limits());
-            let candidate_bytes = budget.remaining_bytes();
-            let next = store
-                .read()
-                .binding_sorted_candidate_after_with_budget(
-                    MAIN_WORLD,
-                    "test.Customer",
-                    "email",
-                    false,
-                    Some(&anchor),
-                    &mut budget,
-                    candidate_bytes,
-                )
-                .expect("continue after changed boundary")
-                .expect("candidate fits");
-            assert_eq!(
-                next.identity,
-                Some(("C-next".to_owned(), "test.Customer".to_owned()))
-            );
-            let next_position = next.position.expect("next position");
-            store
-                .commit(&CommitBatch {
-                    world: MAIN_WORLD.to_owned(),
-                    scope: "org_demo/dev".to_owned(),
-                    writes: vec![FactWriteRow::Delete {
-                        object_type: "test.Customer".to_owned(),
-                        key: "C-next".to_owned(),
-                    }],
-                    ..CommitBatch::default()
-                })
-                .expect("deletes the next boundary row");
-            let mut budget = DecodeBudget::new(&limits());
-            let candidate_bytes = budget.remaining_bytes();
-            let after_delete = store
-                .read()
-                .binding_sorted_candidate_after_with_budget(
-                    MAIN_WORLD,
-                    "test.Customer",
-                    "email",
-                    false,
-                    Some(&next_position),
-                    &mut budget,
-                    candidate_bytes,
-                )
-                .expect("continue after deleted boundary")
-                .expect("candidate fits");
-            assert_eq!(
-                after_delete.identity,
-                Some(("C-last".to_owned(), "test.Customer".to_owned()))
-            );
-        });
+        store
+            .commit(&CommitBatch {
+                world: MAIN_WORLD.to_owned(),
+                scope: "org_demo/dev".to_owned(),
+                writes: vec![put("test.Customer", "C-anchor", &moved)],
+                ..CommitBatch::default()
+            })
+            .expect("moves the boundary row after the snapshot");
+        let mut budget = DecodeBudget::new(&limits());
+        let candidate_bytes = budget.remaining_bytes();
+        let next = store
+            .read()
+            .binding_sorted_candidate_after_with_budget(
+                MAIN_WORLD,
+                "test.Customer",
+                "email",
+                false,
+                Some(&anchor),
+                &mut budget,
+                candidate_bytes,
+            )
+            .expect("continue after changed boundary")
+            .expect("candidate fits");
+        assert_eq!(
+            next.identity,
+            Some(("C-next".to_owned(), "test.Customer".to_owned()))
+        );
+        let next_position = next.position.expect("next position");
+        store
+            .commit(&CommitBatch {
+                world: MAIN_WORLD.to_owned(),
+                scope: "org_demo/dev".to_owned(),
+                writes: vec![FactWriteRow::Delete {
+                    object_type: "test.Customer".to_owned(),
+                    key: "C-next".to_owned(),
+                }],
+                ..CommitBatch::default()
+            })
+            .expect("deletes the next boundary row");
+        let mut budget = DecodeBudget::new(&limits());
+        let candidate_bytes = budget.remaining_bytes();
+        let after_delete = store
+            .read()
+            .binding_sorted_candidate_after_with_budget(
+                MAIN_WORLD,
+                "test.Customer",
+                "email",
+                false,
+                Some(&next_position),
+                &mut budget,
+                candidate_bytes,
+            )
+            .expect("continue after deleted boundary")
+            .expect("candidate fits");
+        assert_eq!(
+            after_delete.identity,
+            Some(("C-last".to_owned(), "test.Customer".to_owned()))
+        );
     }
 
     #[test]
@@ -2286,153 +2284,143 @@ mod binding_read_tests {
         });
     }
 
-    #[test]
-    fn binding_pages_follow_the_root_stream_and_charge_only_fitting_rows() {
-        assert_hegel(256, |tc| {
-            let limit = draw(&tc, 1usize..6);
-            let missing_bytes = draw(&tc, 0u64..16);
-            let store = seeded_store("two@example.test");
-            let expected = [
-                ("C-1", "test.Customer"),
-                ("C-2", "test.KeyAccount"),
-                ("C-3", "test.Prospect"),
-            ]
-            .map(|(key, ty)| (key.to_owned(), ty.to_owned()));
-            for ty in ["test.Customer", "test.KeyAccount"] {
-                for start in 0..=expected.len() {
-                    let after = start.checked_sub(1).map(|i| expected[i].0.as_str());
-                    let mut budget = DecodeBudget::new(&limits());
-                    let (rows, complete) = store
-                        .read()
-                        .binding_rows_after_with_budget(MAIN_WORLD, ty, after, limit, &mut budget)
-                        .expect("keyset page");
-                    let stop = expected.len().min(start.saturating_add(limit));
-                    assert_eq!(rows, expected[start..stop]);
-                    assert_eq!(complete, stop == expected.len());
-                    let filtered: Vec<_> = rows
+    #[hegel::test(cases(256))]
+    fn binding_pages_follow_the_root_stream_and_charge_only_fitting_rows(tc: TestCase) {
+        let limit = draw(&tc, 1usize..6);
+        let missing_bytes = draw(&tc, 0u64..16);
+        let store = seeded_store("two@example.test");
+        let expected = [
+            ("C-1", "test.Customer"),
+            ("C-2", "test.KeyAccount"),
+            ("C-3", "test.Prospect"),
+        ]
+        .map(|(key, ty)| (key.to_owned(), ty.to_owned()));
+        for ty in ["test.Customer", "test.KeyAccount"] {
+            for start in 0..=expected.len() {
+                let after = start.checked_sub(1).map(|i| expected[i].0.as_str());
+                let mut budget = DecodeBudget::new(&limits());
+                let (rows, complete) = store
+                    .read()
+                    .binding_rows_after_with_budget(MAIN_WORLD, ty, after, limit, &mut budget)
+                    .expect("keyset page");
+                let stop = expected.len().min(start.saturating_add(limit));
+                assert_eq!(rows, expected[start..stop]);
+                assert_eq!(complete, stop == expected.len());
+                let filtered: Vec<_> = rows
+                    .iter()
+                    .filter(|(_, t)| store.read().model().is_a(t, "test.KeyAccount"))
+                    .collect();
+                assert_eq!(
+                    filtered,
+                    expected[start..stop]
                         .iter()
-                        .filter(|(_, t)| store.read().model().is_a(t, "test.KeyAccount"))
-                        .collect();
-                    assert_eq!(
-                        filtered,
-                        expected[start..stop]
-                            .iter()
-                            .filter(|(_, t)| t == "test.KeyAccount")
-                            .collect::<Vec<_>>()
-                    );
-                }
+                        .filter(|(_, t)| t == "test.KeyAccount")
+                        .collect::<Vec<_>>()
+                );
             }
-            let header = u64::try_from(std::mem::size_of::<(String, String)>()).expect("header");
-            let bytes = header.saturating_sub(missing_bytes);
-            let mut budget = DecodeBudget::new(&ReactiveLimits {
-                max_candidate_bytes_per_commit: bytes,
-                max_scan: limit,
-                ..limits()
-            });
-            let (rows, complete) = store
-                .read()
-                .binding_rows_after_with_budget(
-                    MAIN_WORLD,
-                    "test.Customer",
-                    None,
-                    limit,
-                    &mut budget,
-                )
-                .expect("metadata");
-            assert!(rows.is_empty() && !complete);
-            assert_eq!(budget.remaining_bytes(), bytes);
+        }
+        let header = u64::try_from(std::mem::size_of::<(String, String)>()).expect("header");
+        let bytes = header.saturating_sub(missing_bytes);
+        let mut budget = DecodeBudget::new(&ReactiveLimits {
+            max_candidate_bytes_per_commit: bytes,
+            max_scan: limit,
+            ..limits()
         });
+        let (rows, complete) = store
+            .read()
+            .binding_rows_after_with_budget(MAIN_WORLD, "test.Customer", None, limit, &mut budget)
+            .expect("metadata");
+        assert!(rows.is_empty() && !complete);
+        assert_eq!(budget.remaining_bytes(), bytes);
     }
 
-    #[test]
-    fn exact_declared_identity_lookup_uses_its_index_and_encodes_typed_values() {
-        assert_hegel(5, |tc| {
-            let email = draw(&tc, "[a-z]{4,20}@company[.]test");
-            let store = seeded_store(&email);
-            let key = [("email".to_owned(), Value::from(email.as_str()))];
-            let mut budget = DecodeBudget::new(&limits());
-            let (rows, complete) = store
-                .read()
-                .binding_key_rows_with_budget(
-                    MAIN_WORLD,
-                    "org_demo/dev",
-                    "test.Customer",
-                    &key,
-                    1,
-                    &mut budget,
-                )
-                .expect("identity lookup");
-            assert!(complete);
-            assert_eq!(rows, [("C-2".to_owned(), "test.KeyAccount".to_owned())]);
+    #[hegel::test(cases(5))]
+    fn exact_declared_identity_lookup_uses_its_index_and_encodes_typed_values(tc: TestCase) {
+        let email = draw(&tc, "[a-z]{4,20}@company[.]test");
+        let store = seeded_store(&email);
+        let key = [("email".to_owned(), Value::from(email.as_str()))];
+        let mut budget = DecodeBudget::new(&limits());
+        let (rows, complete) = store
+            .read()
+            .binding_key_rows_with_budget(
+                MAIN_WORLD,
+                "org_demo/dev",
+                "test.Customer",
+                &key,
+                1,
+                &mut budget,
+            )
+            .expect("identity lookup");
+        assert!(complete);
+        assert_eq!(rows, [("C-2".to_owned(), "test.KeyAccount".to_owned())]);
 
-            let reader = store.read();
-            let plan = reader
-                            .conn
-                            .query(
-                                "EXPLAIN QUERY PLAN SELECT k.\"_id\", r.\"_type\" FROM \"o:test.Customer\" AS k INDEXED BY \"o:test.Customer/key:by_email\" JOIN \"o:test.Customer\" AS r ON r.\"_world\" = k.\"_world\" AND r.\"_id\" = k.\"_id\" WHERE k.\"_scope\" = ?1 AND k.\"_world\" = ?2 AND k.\"p:email\" = ?3 AND r.\"_type\" IN ('test.Customer', 'test.KeyAccount', 'test.Prospect') LIMIT ?4",
-                                &[
-                                    SqlValue::from("org_demo/dev"),
-                                    SqlValue::from(MAIN_WORLD),
-                                    SqlValue::from(email.as_str()),
-                                    SqlValue::from(2_i64),
-                                ],
-                            )
-                            .expect("explains key lookup");
-            let details: Vec<String> = plan
-                .into_iter()
-                .map(|row| SqlRow(row).get(3))
-                .collect::<Result<_, _>>()
-                .expect("plan details");
-            assert!(
-                details.iter().any(|detail| {
-                    detail.contains("SEARCH k") && detail.contains("key:by_email")
-                }),
-                "identity lookup should search through its declared key index: {details:?}"
-            );
+        let reader = store.read();
+        let plan = reader
+                        .conn
+                        .query(
+                            "EXPLAIN QUERY PLAN SELECT k.\"_id\", r.\"_type\" FROM \"o:test.Customer\" AS k INDEXED BY \"o:test.Customer/key:by_email\" JOIN \"o:test.Customer\" AS r ON r.\"_world\" = k.\"_world\" AND r.\"_id\" = k.\"_id\" WHERE k.\"_scope\" = ?1 AND k.\"_world\" = ?2 AND k.\"p:email\" = ?3 AND r.\"_type\" IN ('test.Customer', 'test.KeyAccount', 'test.Prospect') LIMIT ?4",
+                            &[
+                                SqlValue::from("org_demo/dev"),
+                                SqlValue::from(MAIN_WORLD),
+                                SqlValue::from(email.as_str()),
+                                SqlValue::from(2_i64),
+                            ],
+                        )
+                        .expect("explains key lookup");
+        let details: Vec<String> = plan
+            .into_iter()
+            .map(|row| SqlRow(row).get(3))
+            .collect::<Result<_, _>>()
+            .expect("plan details");
+        assert!(
+            details
+                .iter()
+                .any(|detail| { detail.contains("SEARCH k") && detail.contains("key:by_email") }),
+            "identity lookup should search through its declared key index: {details:?}"
+        );
 
-            let root_plan = reader
-                            .conn
-                            .query(
-                                "EXPLAIN QUERY PLAN SELECT r.\"_id\", r.\"_type\" FROM \"o:test.Customer\" AS r WHERE r.\"_world\" = ?1 ORDER BY r.\"_id\" LIMIT ?2",
-                                &[SqlValue::from(MAIN_WORLD), SqlValue::from(2_i64)],
-                            )
-                            .expect("explains root scan");
-            let root_details: Vec<String> = root_plan
-                .into_iter()
-                .map(|row| SqlRow(row).get(3))
-                .collect::<Result<_, _>>()
-                .expect("root plan details");
-            assert!(
-                root_details
-                    .iter()
-                    .any(|detail| detail.contains("INDEX") && detail.contains("autoindex")),
-                "root scan should use the world/id primary index: {root_details:?}"
-            );
-            assert!(
-                root_details
-                    .iter()
-                    .all(|detail| !detail.contains("USE TEMP B-TREE FOR ORDER BY")),
-                "root scan order should come from its index: {root_details:?}"
-            );
+        let root_plan = reader
+                        .conn
+                        .query(
+                            "EXPLAIN QUERY PLAN SELECT r.\"_id\", r.\"_type\" FROM \"o:test.Customer\" AS r WHERE r.\"_world\" = ?1 ORDER BY r.\"_id\" LIMIT ?2",
+                            &[SqlValue::from(MAIN_WORLD), SqlValue::from(2_i64)],
+                        )
+                        .expect("explains root scan");
+        let root_details: Vec<String> = root_plan
+            .into_iter()
+            .map(|row| SqlRow(row).get(3))
+            .collect::<Result<_, _>>()
+            .expect("root plan details");
+        assert!(
+            root_details
+                .iter()
+                .any(|detail| detail.contains("INDEX") && detail.contains("autoindex")),
+            "root scan should use the world/id primary index: {root_details:?}"
+        );
+        assert!(
+            root_details
+                .iter()
+                .all(|detail| !detail.contains("USE TEMP B-TREE FOR ORDER BY")),
+            "root scan order should come from its index: {root_details:?}"
+        );
 
-            let unsupported_key = [("unindexed".to_owned(), Value::from("value"))];
-            let before_rows = budget.remaining_rows();
-            let before_bytes = budget.remaining_bytes();
-            let (fallback, fallback_complete) = store
-                .read()
-                .binding_key_rows_with_budget(
-                    MAIN_WORLD,
-                    "org_demo/dev",
-                    "test.Customer",
-                    &unsupported_key,
-                    1,
-                    &mut budget,
-                )
-                .expect("unsupported lookup falls back");
-            assert_eq!(fallback, []);
-            assert!(!fallback_complete);
-            assert_eq!(budget.remaining_rows(), before_rows);
-            assert_eq!(budget.remaining_bytes(), before_bytes);
-        });
+        let unsupported_key = [("unindexed".to_owned(), Value::from("value"))];
+        let before_rows = budget.remaining_rows();
+        let before_bytes = budget.remaining_bytes();
+        let (fallback, fallback_complete) = store
+            .read()
+            .binding_key_rows_with_budget(
+                MAIN_WORLD,
+                "org_demo/dev",
+                "test.Customer",
+                &unsupported_key,
+                1,
+                &mut budget,
+            )
+            .expect("unsupported lookup falls back");
+        assert_eq!(fallback, []);
+        assert!(!fallback_complete);
+        assert_eq!(budget.remaining_rows(), before_rows);
+        assert_eq!(budget.remaining_bytes(), before_bytes);
     }
 }

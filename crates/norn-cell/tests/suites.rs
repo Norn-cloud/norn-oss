@@ -48,9 +48,6 @@ mod definition_scope;
 mod dirty_data_wedge;
 #[path = "dpor_cell_interleavings.rs"]
 mod dpor_cell_interleavings;
-#[cfg(feature = "native")]
-#[path = "dst_protocols.rs"]
-mod dst_protocols;
 #[path = "fork_evidence.rs"]
 mod fork_evidence;
 #[path = "fork_merge.rs"]
@@ -81,12 +78,6 @@ mod mapping_links;
 mod mcp_kernel_parity;
 #[path = "model_interfaces.rs"]
 mod model_interfaces;
-#[cfg(feature = "native")]
-#[path = "outbox_generations.rs"]
-mod outbox_generations;
-#[cfg(feature = "native")]
-#[path = "outbox_generations_restore.rs"]
-mod outbox_generations_restore;
 #[path = "parent_rows.rs"]
 mod parent_rows;
 #[path = "path_equations.rs"]

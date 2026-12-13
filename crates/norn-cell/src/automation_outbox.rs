@@ -896,7 +896,7 @@ fn insert_candidate<E: SqlEngine>(
 
 #[cfg(all(test, feature = "native"))]
 mod tests {
-    use crate::hegel_support::{assert_hegel, draw};
+    use crate::hegel_support::{TestCase, assert_hegel, cases, draw};
 
     use super::trigger_index::{KIND_CREATED, KIND_LIFECYCLE_ENTERED};
     use super::*;
@@ -1218,18 +1218,16 @@ mod tests {
         }
     }
 
-    #[test]
-    fn automation_history_preserves_atomicity_at_each_trigger_time() {
-        assert_hegel(3, |tc| {
-            let at = draw(&tc, 90u64..140);
-            let run = || -> TestResult {
-                assert_rolls_back_before_commit_and_survives_crash_after_commit(at)?;
-                invalid_automation_revision_rolls_back_retained_state_and_trigger_index(at)?;
-                replay_dedupes_retire_voids_pending_and_lifecycle_captures_before_and_after(at)?;
-                Ok(())
-            };
-            run().unwrap_or_else(|error| panic!("{error}"));
-        });
+    #[hegel::test(cases(3))]
+    fn automation_history_preserves_atomicity_at_each_trigger_time(tc: TestCase) {
+        let at = draw(&tc, 90u64..140);
+        let run = || -> TestResult {
+            assert_rolls_back_before_commit_and_survives_crash_after_commit(at)?;
+            invalid_automation_revision_rolls_back_retained_state_and_trigger_index(at)?;
+            replay_dedupes_retire_voids_pending_and_lifecycle_captures_before_and_after(at)?;
+            Ok(())
+        };
+        run().unwrap_or_else(|error| panic!("{error}"));
     }
 
     fn assert_rolls_back_before_commit_and_survives_crash_after_commit(at: u64) -> TestResult {

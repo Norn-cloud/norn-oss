@@ -5,7 +5,7 @@
 #![cfg(feature = "native")]
 
 use super::query_support::{self, fork_conversion};
-use crate::hegel_support::{assert_hegel, draw};
+use crate::hegel_support::{TestCase, cases, draw};
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -296,24 +296,18 @@ fn run_scripted_scenario(
     Ok((scenario.context().clone(), early, stale_after, image))
 }
 
-#[test]
-fn scenario_replay_and_nested_isolation_hold_across_fork_ids() {
-    assert_hegel(5, |tc| {
-        let decision = draw(&tc, "decision-[a-z0-9]{1,30}");
-        let run = || -> TestResult {
-            assert_main_cell_refuses_fork_scenario_and_guards_clocks_scopes_and_fixtures(
-                &decision,
-            )?;
-            assert_deterministic_scenario_replay_produces_identical_entropy_images_and_metrics(
-                &decision,
-            )?;
-            assert_nested_scenario_s1_isolates_virtual_clock_and_fixtures_from_d1_and_main(
-                &decision,
-            )?;
-            Ok(())
-        };
-        run().unwrap_or_else(|error| panic!("{error}"));
-    });
+#[hegel::test(cases(5))]
+fn scenario_replay_and_nested_isolation_hold_across_fork_ids(tc: TestCase) {
+    let decision = draw(&tc, "decision-[a-z0-9]{1,30}");
+    let run = || -> TestResult {
+        assert_main_cell_refuses_fork_scenario_and_guards_clocks_scopes_and_fixtures(&decision)?;
+        assert_deterministic_scenario_replay_produces_identical_entropy_images_and_metrics(
+            &decision,
+        )?;
+        assert_nested_scenario_s1_isolates_virtual_clock_and_fixtures_from_d1_and_main(&decision)?;
+        Ok(())
+    };
+    run().unwrap_or_else(|error| panic!("{error}"));
 }
 
 fn assert_main_cell_refuses_fork_scenario_and_guards_clocks_scopes_and_fixtures(

@@ -1,7 +1,7 @@
 //! Wave 3 end-to-end runtime tests: effective-dated law settings, `createLinks`
 //! (`fire_transition` + `to: "many"` + `targetIdsField`), and Auto-OCC `balanceVersions`.
 
-use crate::hegel_support::{assert_hegel, draw};
+use crate::hegel_support::{TestCase, cases, draw};
 use std::collections::BTreeMap;
 
 use norn_cell::{HostStore, Model, SqliteCell};
@@ -190,16 +190,14 @@ fn action_cases(root: &Json, mut defs: Vec<ObjectTypeDef>) -> TestResult {
     Ok(())
 }
 
-#[test]
-fn wave3_spec_eq_app_runtime_end_to_end() {
-    assert_hegel(6, |tc| {
-        let id_ambiguous = draw(&tc, "ambig-[a-z]{1,16}");
-        let run = || -> TestResult {
-            let root: Json = serde_json::from_str(FIXTURE)?;
-            let defs: Vec<ObjectTypeDef> = dec(&root["objectTypes"])?;
-            law_and_lint_cases(&root, &defs, &id_ambiguous)?;
-            action_cases(&root, defs)
-        };
-        run().unwrap_or_else(|error| panic!("{error}"));
-    });
+#[hegel::test(cases(6))]
+fn wave3_spec_eq_app_runtime_end_to_end(tc: TestCase) {
+    let id_ambiguous = draw(&tc, "ambig-[a-z]{1,16}");
+    let run = || -> TestResult {
+        let root: Json = serde_json::from_str(FIXTURE)?;
+        let defs: Vec<ObjectTypeDef> = dec(&root["objectTypes"])?;
+        law_and_lint_cases(&root, &defs, &id_ambiguous)?;
+        action_cases(&root, defs)
+    };
+    run().unwrap_or_else(|error| panic!("{error}"));
 }

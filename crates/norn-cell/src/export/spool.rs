@@ -32,30 +32,17 @@ struct NativeSpoolFiles {
 impl RecordSpool {
     /// Create a spool expecting `total` commits pushed in reverse sequence
     /// order (`total` down to `1`).
-    #[cfg_attr(
-        not(feature = "native"),
-        allow(clippy::unnecessary_wraps, reason = "only native spools open files")
-    )]
-    pub(crate) fn new(total: u64) -> Result<Self, ExportError> {
-        #[cfg(feature = "native")]
-        let files = if total == 0 {
-            None
-        } else {
-            Some(NativeSpoolFiles {
-                data: tempfile::tempfile()?,
-                index: tempfile::tempfile()?,
-            })
-        };
-        Ok(Self {
+    pub(crate) const fn new(total: u64) -> Self {
+        Self {
             total,
             written: 0,
             #[cfg(feature = "native")]
-            files,
+            files: None,
             #[cfg(feature = "native")]
             data_bytes: 0,
             #[cfg(not(feature = "native"))]
             records: Vec::new(),
-        })
+        }
     }
 
     /// Stage one verified commit's canonical bytes at its 1-based sequence.
@@ -72,6 +59,12 @@ impl RecordSpool {
         #[cfg(feature = "native")]
         {
             use std::io::Write as _;
+            if self.files.is_none() {
+                self.files = Some(NativeSpoolFiles {
+                    data: tempfile::tempfile()?,
+                    index: tempfile::tempfile()?,
+                });
+            }
             let files = self
                 .files
                 .as_mut()
