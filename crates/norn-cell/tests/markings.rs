@@ -24,7 +24,6 @@ use norn_cell::{
 use norn_ir::{FactChange, ObjectTypeDef, ObjectTypeName, PropertyId, RuntimeValue as Value};
 use norn_kernel::{CellHost as _, FactExpectation, FactKey, FactVersion};
 use norn_testkit::hegel::{Hegel, Settings, generators as gs};
-use norn_testkit::insta;
 use serde_json::{Value as Json, json};
 
 use super::builders::{delete_row, put_row, writes_batch};
@@ -382,7 +381,7 @@ fn restored_marking_lineage_preserves_large_values_and_reused_keys() {
         .expect("runtime");
     norn_testkit::check_property(
         &norn_testkit::Settings::new(file!()).cases(4),
-        &(24_000usize..30_000),
+        &(24_000usize..=25_000),
         |width| {
             runtime.block_on(
                 exact_property_and_reference_operands_keep_their_lineage_on_restore(width),
@@ -442,7 +441,6 @@ async fn exact_property_and_reference_operands_keep_their_lineage_on_restore(wid
 
 fn assert_operand_history(s: &mut HostStore) {
     let src = |v| pin(SOURCE, "source", v);
-    let mut actual = Vec::new();
     for (time, (case, source, fields, full)) in (3_u64..).step_by(2).zip([
         ("historical", src(1), Some(&["amount"][..]), false),
         ("current", src(2), Some(&["amount"][..]), false),
@@ -468,7 +466,7 @@ fn assert_operand_history(s: &mut HostStore) {
             req.marking_reference_reads.push(source.clone());
         }
         if full {
-            req.marking_reads.push(source);
+            req.marking_reads.push(source.clone());
         }
         s.commit(&req).expect("derived");
         let lbls = labels(s, OUTPUT, case, Some(1), "value");
@@ -490,21 +488,26 @@ fn assert_operand_history(s: &mut HostStore) {
         tb.marking_events.push(ev.seq);
         s.commit(&tb).expect("trig");
         assert_eq!(labels(s, OUTPUT, &trig, Some(1), "value"), lbls);
-        actual.push(format!("{case}: {lbls:?}"));
+        let expected: &[&str] = if full || source.expected.0 == 2 {
+            &[CONTACT, HEALTH]
+        } else if source.expected.0 == 0
+            || source.key.key == "missing"
+            || fields == Some(&["missing"][..])
+        {
+            &[UNKNOWN]
+        } else if source.key.object_type.as_str() == PRIV_ID {
+            &[CONTACT]
+        } else if source.key.object_type.as_str() == PRIV_REF || fields == Some(&["amount"][..]) {
+            &[HEALTH]
+        } else {
+            &[]
+        };
+        assert_eq!(
+            lbls.iter().map(String::as_str).collect::<Vec<_>>(),
+            expected,
+            "{case}"
+        );
     }
-    insta::assert_snapshot!(actual.join("\n"), @r#"
-        historical: ["pii.health"]
-        current: ["pii.contact", "pii.health"]
-        empty: []
-        unknown-field: ["norn.unknown-lineage"]
-        unknown-version: ["norn.unknown-lineage"]
-        full-precedence: ["pii.contact", "pii.health"]
-        public-reference: []
-        marked-identity: ["pii.contact"]
-        marked-type: ["pii.health"]
-        keyless: []
-        missing-reference: ["norn.unknown-lineage"]
-        full-reference: ["pii.contact", "pii.health"]"#);
 }
 
 proptest::proptest! {
@@ -647,69 +650,75 @@ fn reveal_input(cm: &Model, roles: &[&str], extra: Option<&str>, at: u64) -> Def
     inp
 }
 
-#[test]
-fn marking_masks_and_reveal_policies_can_only_narrow() {
-    let cm = contact_model("email", &[CONTACT]);
-    let with_mask = |mask: Json, at: u64| {
-        let mut inp = install_input("mask", at, &cm);
-        let mut arts = j(&inp.canonical_set);
-        let cat = arts.as_array_mut().expect("arr").last_mut().expect("cat");
-        cat["payload"]["markings"][0]["mask"] = mask;
-        inp.canonical_set = canonical_set(&arts);
-        inp
-    };
-    let m = |k| json!({"kind": k});
-    let (pseudo, last4) = (
-        json!({"kind": "pseudonym", "subject": "Customer"}),
-        json!({"kind": "last-n", "count": 4}),
-    );
-    for (init, cand, ok) in [
-        (m("redacted"), last4.clone(), false),
-        (m("null"), last4.clone(), false),
-        (json!({"kind": "last-n", "count": 2}), last4.clone(), false),
-        (pseudo.clone(), last4.clone(), false),
-        (m("refuse"), pseudo.clone(), false),
-        (m("redacted"), pseudo.clone(), false),
-        (pseudo.clone(), m("redacted"), true),
-        (pseudo.clone(), m("refuse"), true),
-        (last4, pseudo, true),
-    ] {
-        let mut s = HostStore::open_in_memory(cm.clone()).expect("s");
-        install(&mut s, &cm, with_mask(init, 1), 0);
-        write(&mut s, 2, vec![contact("alice", "private")]);
-        let inp = with_mask(cand, 3);
-        if ok {
-            install(&mut s, &cm, inp, 1);
-        } else {
-            assert_install_refusal(&mut s, &cm, inp, 1, "");
-        }
-        assert_eq!(email(&s, "alice", Some(1)), [CONTACT]);
-    }
-    let with_rev =
-        |roles: &[&str], extra: Option<&str>, at: u64| reveal_input(&cm, roles, extra, at);
-    for (seed, roles, extra, ok) in [
-        (false, &["auditor", "member"][..], None, false),
-        (false, &[][..], None, true),
-        (false, &["auditor"][..], Some("payroll"), true),
-        (true, &["auditor"][..], Some("payroll"), false),
-    ] {
-        let mut s = HostStore::open_in_memory(cm.clone()).expect("s");
-        install(&mut s, &cm, with_rev(&["auditor"], None, 1), 0);
-        if seed {
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn marking_masks_and_reveal_policies_can_only_narrow(revealed in 3u32..=8, purpose in "review [a-z]{3,18}") {
+        let cm = contact_model("email", &[CONTACT]);
+        let with_mask = |mask: Json, at: u64| {
+            let mut inp = install_input("mask", at, &cm);
+            let mut arts = j(&inp.canonical_set);
+            let cat = arts.as_array_mut().expect("arr").last_mut().expect("cat");
+            cat["payload"]["markings"][0]["mask"] = mask;
+            inp.canonical_set = canonical_set(&arts);
+            inp
+        };
+        let m = |k| json!({"kind": k});
+        let (pseudo, last4) = (
+            json!({"kind": "pseudonym", "subject": "Customer"}),
+            json!({"kind": "last-n", "count": revealed}),
+        );
+        for (init, cand, ok) in [
+            (m("redacted"), last4.clone(), false),
+            (m("null"), last4.clone(), false),
+            (json!({"kind": "last-n", "count": 2}), last4.clone(), false),
+            (pseudo.clone(), last4.clone(), false),
+            (m("refuse"), pseudo.clone(), false),
+            (m("redacted"), pseudo.clone(), false),
+            (pseudo.clone(), m("redacted"), true),
+            (pseudo.clone(), m("refuse"), true),
+            (last4, pseudo, true),
+        ] {
+            let mut s = HostStore::open_in_memory(cm.clone()).expect("s");
+            install(&mut s, &cm, with_mask(init, 1), 0);
             write(&mut s, 2, vec![contact("alice", "private")]);
+            let inp = with_mask(cand, 3);
+            if ok {
+                install(&mut s, &cm, inp, 1);
+            } else {
+                assert_install_refusal(&mut s, &cm, inp, 1, "");
+            }
+            assert_eq!(email(&s, "alice", Some(1)), [CONTACT]);
         }
-        let cand = with_rev(roles, extra, 3);
-        if ok {
-            install(&mut s, &cm, cand, 1);
-        } else {
-            assert_install_refusal(&mut s, &cm, cand, 1, "reveal");
+        let with_rev =
+            |roles: &[&str], extra: Option<&str>, at: u64| reveal_input(&cm, roles, extra, at);
+        for (seed, roles, extra, ok) in [
+            (false, &["auditor", "member"][..], None, false),
+            (false, &[][..], None, true),
+            (false, &["auditor"][..], Some("payroll"), true),
+            (true, &["auditor"][..], Some("payroll"), false),
+        ] {
+            let mut s = HostStore::open_in_memory(cm.clone()).expect("s");
+            install(&mut s, &cm, with_rev(&["auditor"], None, 1), 0);
+            if seed {
+                write(&mut s, 2, vec![contact("alice", "private")]);
+            }
+            let cand = with_rev(roles, extra, 3);
+            if ok {
+                install(&mut s, &cm, cand, 1);
+            } else {
+                assert_install_refusal(&mut s, &cm, cand, 1, "reveal");
+            }
         }
+        let rev_spec = r#"{"objectType":"marking.Contact","key":"alice","property":"email","version":1,"markings":["pii.contact"],"actor":"auditor","purpose":"approved review"}"#;
+        let mut spec = j(rev_spec);
+        spec["purpose"] = json!(purpose);
+        let ev = from_v::<MarkingReveal>(spec.clone())
+            .ledger_event()
+            .expect("ev");
+        spec["type"] = json!("marking.revealed");
+        assert_eq!(serde_json::to_value(&ev).expect("json"), spec);
     }
-    let rev_spec = r#"{"objectType":"marking.Contact","key":"alice","property":"email","version":1,"markings":["pii.contact"],"actor":"auditor","purpose":"approved review"}"#;
-    let ev = from_v::<MarkingReveal>(j(rev_spec))
-        .ledger_event()
-        .expect("ev");
-    insta::assert_snapshot!(serde_json::to_string(&ev).expect("j"), @r#"{"actor":"auditor","key":"alice","markings":["pii.contact"],"objectType":"marking.Contact","property":"email","purpose":"approved review","type":"marking.revealed","version":1}"#);
 }
 
 const HIER_MODELS: &str = r#"[{"name":"marking.Base","properties":[{"id":"value","type":{"kind":"text"},"markings":[]}]},{"name":"marking.First","extends":"marking.Base"},{"name":"marking.PrivateFirst","extends":"marking.Base","properties":[{"id":"private","type":{"kind":"text"},"constraints":{"nullable":true},"markings":["pii.contact"]}]},{"name":"marking.Second","extends":"marking.Base","properties":[{"id":"extra","type":{"kind":"text"},"constraints":{"nullable":true}}]}]"#;

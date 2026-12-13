@@ -106,13 +106,16 @@ proptest::proptest! {
 }
 
 fn related(add: bool) -> LinkChange {
+    related_from("source", add)
+}
+fn related_from(source: &str, add: bool) -> LinkChange {
     if add {
-        return named_link("related", "source", "target");
+        return named_link("related", source, "target");
     }
     LinkChange::Remove {
         object_type: "test.Node".to_owned(),
         link: "related".to_owned(),
-        source: "source".to_owned(),
+        source: source.to_owned(),
         target: "target".to_owned(),
         target_type: None,
     }
@@ -441,7 +444,7 @@ proptest::proptest! {
         limits.max_candidate_bytes_per_commit = 4096;
         for stage in 0..3 {
             if stage > 0 {
-                link_commit(&mut store, related(stage == 1));
+                link_commit(&mut store, related_from(&source, stage == 1));
             }
             let mut decode = DecodeBudget::new(&limits);
             decode.capture();

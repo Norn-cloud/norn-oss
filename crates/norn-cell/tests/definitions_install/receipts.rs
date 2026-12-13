@@ -1,103 +1,106 @@
 use super::*;
 
-#[test]
-fn readmission_is_atomic_preserves_the_definition_set_and_ledgers_receipt_evidence() {
-    let original = model(false);
-    let mut store = HostStore::open_in_memory(original.clone()).expect("store opens");
-    let (old_receipt, old_hash) = admission_receipt("0.1.0", "norn-zen/4");
-    let mut first_input = install_input("v1", 1, &original);
-    first_input.receipt_sha256 = old_hash.clone();
-    first_input.admission_receipt = Some(old_receipt.clone());
-    let first = store
-        .install_definitions(original.clone(), first_input, Some(0), "org_demo/dev")
-        .expect("initial definitions install");
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn readmission_is_atomic_preserves_the_definition_set_and_ledgers_receipt_evidence(at in 2u64..100_000) {
+        let original = model(false);
+        let mut store = HostStore::open_in_memory(original.clone()).expect("store opens");
+        let (old_receipt, old_hash) = admission_receipt("0.1.0", "norn-zen/4");
+        let mut first_input = install_input("v1", 1, &original);
+        first_input.receipt_sha256 = old_hash.clone();
+        first_input.admission_receipt = Some(old_receipt.clone());
+        let first = store
+            .install_definitions(original.clone(), first_input, Some(0), "org_demo/dev")
+            .expect("initial definitions install");
 
-    let (new_receipt, new_hash) = admission_receipt("0.1.0", "norn-zen/6");
-    let readmission = DefinitionReadmission {
-        previous_receipt_sha256: old_hash.clone(),
-        previous_checker_version: "0.1.0".to_owned(),
-        previous_expr_profile: "norn-zen/4".to_owned(),
-        checker_version: "0.1.0".to_owned(),
-        expr_profile: "norn-zen/6".to_owned(),
-        layout_migration: false,
-    };
-    let mut input = install_input("readmit", 2, &original);
-    input.receipt_sha256 = new_hash.clone();
-    input.admission_receipt = Some(new_receipt.clone());
-    input.readmission = Some(readmission.clone());
-    let before = store.ledger_ok();
-    let mut diagnostics = Vec::new();
-    for wrong_previous in [false, true] {
-        let mut invalid = input.clone();
-        if wrong_previous {
-            invalid
-                .readmission
-                .as_mut()
-                .expect("readmission")
-                .previous_receipt_sha256 = "f".repeat(64);
-        } else {
-            invalid.admission_receipt = Some(new_receipt.replace("norn-zen/6", "norn-zen/4"));
+        let (new_receipt, new_hash) = admission_receipt("0.1.0", "norn-zen/6");
+        let readmission = DefinitionReadmission {
+            previous_receipt_sha256: old_hash.clone(),
+            previous_checker_version: "0.1.0".to_owned(),
+            previous_expr_profile: "norn-zen/4".to_owned(),
+            checker_version: "0.1.0".to_owned(),
+            expr_profile: "norn-zen/6".to_owned(),
+            layout_migration: false,
+        };
+        let mut input = install_input("readmit", at, &original);
+        input.receipt_sha256 = new_hash.clone();
+        input.admission_receipt = Some(new_receipt.clone());
+        input.readmission = Some(readmission.clone());
+        let before = store.ledger_ok();
+        let mut diagnostics = Vec::new();
+        for wrong_previous in [false, true] {
+            let mut invalid = input.clone();
+            if wrong_previous {
+                invalid
+                    .readmission
+                    .as_mut()
+                    .expect("readmission")
+                    .previous_receipt_sha256 = "f".repeat(64);
+            } else {
+                invalid.admission_receipt = Some(new_receipt.replace("norn-zen/6", "norn-zen/4"));
+            }
+            let error = store
+                .install_definitions(original.clone(), invalid, Some(first.version), SCOPE)
+                .expect_err("invalid readmission");
+            assert!(matches!(error, CellError::DefinitionReceiptInvalid(_)));
+            assert_eq!(store.ledger_ok(), before);
+            assert_eq!(store.defs(None).as_ref(), Some(&first));
+            diagnostics.push(error.to_string());
         }
-        let error = store
-            .install_definitions(original.clone(), invalid, Some(first.version), SCOPE)
-            .expect_err("invalid readmission");
-        assert!(matches!(error, CellError::DefinitionReceiptInvalid(_)));
-        assert_eq!(store.ledger_ok(), before);
-        assert_eq!(store.defs(None).as_ref(), Some(&first));
-        diagnostics.push(error.to_string());
-    }
-    insta::assert_snapshot!(diagnostics.join("\n"), @r"
-        definition admission receipt refused: stored receipt digest bd7cf3e41ad3c8de68e5eb6edf462e2ad0da614a8e6a5de3774d7453e860dce6 does not match recorded digest f369fcd16815a3719c7f93677fbb05e9cd52a962ba12a1492128ce69742683d8
-        definition admission receipt refused: readmission must preserve the active definition set and model and name its prior and current checker profiles");
+        insta::allow_duplicates! { insta::assert_snapshot!(diagnostics.join("\n"), @r"
+            definition admission receipt refused: stored receipt digest bd7cf3e41ad3c8de68e5eb6edf462e2ad0da614a8e6a5de3774d7453e860dce6 does not match recorded digest f369fcd16815a3719c7f93677fbb05e9cd52a962ba12a1492128ce69742683d8
+            definition admission receipt refused: readmission must preserve the active definition set and model and name its prior and current checker profiles"); }
 
-    let upgraded = store
-        .install_definitions(original, input, Some(first.version), SCOPE)
-        .expect("readmission commits");
-    assert_eq!(
-        upgraded.version,
-        first.version.checked_add(1).expect("next")
-    );
-    assert_eq!(
-        (
-            &upgraded.canonical_set,
-            &upgraded.registry,
-            &upgraded.model_hash,
-            &upgraded.ddl_hash,
-            upgraded.admission_receipt.as_deref(),
-        ),
-        (
-            &first.canonical_set,
-            &first.registry,
-            &first.model_hash,
-            &first.ddl_hash,
-            Some(new_receipt.as_str()),
-        )
-    );
-    let prior = store
-        .read()
-        .installed_definitions(Some(first.version))
-        .expect("prior")
-        .expect("prior set");
-    assert_eq!(
-        prior.admission_receipt.as_deref(),
-        Some(old_receipt.as_str())
-    );
-    let events = store.read().ledger(0).expect("ledger events");
-    let event = events.last().expect("readmission event");
-    for (field, want) in [
-        ("type", "definitions.readmitted"),
-        ("previousReceiptSha256", old_hash.as_str()),
-        ("receiptSha256", new_hash.as_str()),
-    ] {
-        assert_eq!(event.event.get(field).and_then(Value::as_str), Some(want));
+        let upgraded = store
+            .install_definitions(original, input, Some(first.version), SCOPE)
+            .expect("readmission commits");
+        assert_eq!(
+            upgraded.version,
+            first.version.checked_add(1).expect("next")
+        );
+        assert_eq!(
+            (
+                &upgraded.canonical_set,
+                &upgraded.registry,
+                &upgraded.model_hash,
+                &upgraded.ddl_hash,
+                upgraded.admission_receipt.as_deref(),
+            ),
+            (
+                &first.canonical_set,
+                &first.registry,
+                &first.model_hash,
+                &first.ddl_hash,
+                Some(new_receipt.as_str()),
+            )
+        );
+        let prior = store
+            .read()
+            .installed_definitions(Some(first.version))
+            .expect("prior")
+            .expect("prior set");
+        assert_eq!(
+            prior.admission_receipt.as_deref(),
+            Some(old_receipt.as_str())
+        );
+        let events = store.read().ledger(0).expect("ledger events");
+        let event = events.last().expect("readmission event");
+        for (field, want) in [
+            ("type", "definitions.readmitted"),
+            ("previousReceiptSha256", old_hash.as_str()),
+            ("receiptSha256", new_hash.as_str()),
+        ] {
+            assert_eq!(event.event.get(field).and_then(Value::as_str), Some(want));
+        }
+        let journal = store
+            .export_record(upgraded.commit_seq)
+            .expect("journal")
+            .expect("record");
+        let install = journal.definition_install.expect("typed readmission");
+        assert_eq!(install.readmission, Some(readmission));
+        assert_eq!(install.installed, upgraded);
     }
-    let journal = store
-        .export_record(upgraded.commit_seq)
-        .expect("journal")
-        .expect("record");
-    let install = journal.definition_install.expect("typed readmission");
-    assert_eq!(install.readmission, Some(readmission));
-    assert_eq!(install.installed, upgraded);
 }
 
 use crate::suites::quantity_support as quantity_v2_support;

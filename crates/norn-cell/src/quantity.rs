@@ -1231,7 +1231,7 @@ mod tests {
     proptest::proptest! {
         #![proptest_config(proptest::test_runner::Config::with_cases(5))]
         #[test]
-            fn quantity_integrity_lookups_seek_indexes(cutoff in 0i64..i64::MAX) {
+            fn quantity_integrity_lookups_seek_indexes(cutoff in 0i64..=crate::engine::MAX_SAFE_INTEGER) {
             let engine = NativeEngine::open_in_memory().expect("engine");
             for ddl in SYSTEM_DDL {
                 engine.execute(ddl, &[]).expect("schema");

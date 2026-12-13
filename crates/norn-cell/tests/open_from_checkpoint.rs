@@ -13,9 +13,9 @@ use norn_cell::{
     StoreOptions,
 };
 use norn_ir::{RuntimeValue, quantity_ledger::QuantityRequest, runtime_object};
-use norn_testkit::{hegel, insta};
+use norn_testkit::hegel;
 use std::path::{Path, PathBuf};
-use std::{cell::Cell, collections::BTreeMap, fmt::Write as _, rc::Rc};
+use std::{cell::Cell, collections::BTreeMap, rc::Rc};
 const EVERY: u64 = 128;
 const ITEM: &str = "fixture.Item";
 const DROP_CHECKPOINT: &str = "DELETE FROM _norn_open_checkpoint";
@@ -211,71 +211,59 @@ fn checkpoint_history_model() {
     .settings(hegel::Settings::new().test_cases(12).derandomize(true).database(None))
     .run();
 }
-#[test]
-fn checkpoint_and_suffix_refusals() {
-    let fixture = Fixture::new(138, false);
-    let mut report = String::new();
-    #[rustfmt::skip]
-    let malformed = [
-        ("text", "commits = 'invalid'"),
-        ("upper integer", "commits = 9223372036854775807"),
-        ("lower integer", "commits = -9223372036854775808"),
-        ("float", "commits = 1.5"),
-        ("infinite", "commits = 9e999"),
-        ("invalid UTF-8", "hash = CAST(X'fffe' AS TEXT)"),
-        ("blob", "commits = X'deadbeef'"),
-        ("partial export", "export_seq = 1, export_hash = NULL"),
-        ("invalid MAC", "mac = 'not-hex-zz'"),
-        ("unsigned change", "hash = '0000000000000000000000000000000000000000000000000000000000000000'"),
-    ];
-    for (name, change) in malformed {
-        let path = fixture.copy(name);
-        execute(&path, &format!("UPDATE _norn_open_checkpoint SET {change}"));
-        let store = open(&path).expect("genesis fallback");
-        writeln!(report, "{name} {}", status(store.read().ledger(0))).expect("report");
-        drop(store);
-        execute(&path, MISSING_VERSION);
-        assert!(
-            open(&path).is_err(),
-            "{name}: genesis missed covered corruption"
-        );
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+    #[test]
+    fn checkpoint_and_suffix_refusals(total in 134u64..150) {
+        let fixture = Fixture::new(total, false);
+
+        #[rustfmt::skip]
+        let malformed = [
+            ("text", "commits = 'invalid'"),
+            ("upper integer", "commits = 9223372036854775807"),
+            ("lower integer", "commits = -9223372036854775808"),
+            ("float", "commits = 1.5"),
+            ("infinite", "commits = 9e999"),
+            ("invalid UTF-8", "hash = CAST(X'fffe' AS TEXT)"),
+            ("blob", "commits = X'deadbeef'"),
+            ("partial export", "export_seq = 1, export_hash = NULL"),
+            ("invalid MAC", "mac = 'not-hex-zz'"),
+            ("unsigned change", "hash = '0000000000000000000000000000000000000000000000000000000000000000'"),
+        ];
+        for (name, change) in malformed {
+            let path = fixture.copy(name);
+            execute(&path, &format!("UPDATE _norn_open_checkpoint SET {change}"));
+            let store = open(&path).expect("genesis fallback");
+            assert_eq!(status(store.read().ledger(0)), "served", "{name}");
+            drop(store);
+            execute(&path, MISSING_VERSION);
+            assert!(
+                open(&path).is_err(),
+                "{name}: genesis missed covered corruption"
+            );
+        }
+        #[rustfmt::skip]
+        let damaged = [
+            ("tampered frontier", "UPDATE _norn_merkle_frontier SET peaks_json = '[]'; UPDATE _norn_receipt SET receipt_hash = 'bad' WHERE commit_seq = 7"),
+            ("suffix receipt digest", "UPDATE _norn_receipt SET receipt_hash = 'bad' WHERE commit_seq = 133"),
+            ("suffix ledger digest", "UPDATE _norn_ledger SET hash = 'bad' WHERE commit_seq = 133"),
+            ("suffix fact digest", "UPDATE _norn_fact_values SET hash = 'bad' WHERE commit_seq = 133"),
+            ("cell binding", "UPDATE _norn_meta SET value = '0123456789abcdef0123456789abcdef' WHERE key = 'binding:cell_id'"),
+        ];
+        for (name, sql) in damaged {
+            let path = fixture.copy(name);
+            execute(&path, sql);
+            let from_genesis = status(genesis(&path));
+            assert_eq!(status(open(&path)), from_genesis, "{name}");
+            let expected = match name {
+                "suffix fact digest" => "unproven",
+                "cell binding" => "binding",
+                _ => "corrupt",
+            };
+            assert_eq!(from_genesis, expected, "{name}");
+        }
+
     }
-    #[rustfmt::skip]
-    let damaged = [
-        ("tampered frontier", "UPDATE _norn_merkle_frontier SET peaks_json = '[]'; UPDATE _norn_receipt SET receipt_hash = 'bad' WHERE commit_seq = 7"),
-        ("suffix receipt digest", "UPDATE _norn_receipt SET receipt_hash = 'bad' WHERE commit_seq = 133"),
-        ("suffix ledger digest", "UPDATE _norn_ledger SET hash = 'bad' WHERE commit_seq = 133"),
-        ("suffix fact digest", "UPDATE _norn_fact_values SET hash = 'bad' WHERE commit_seq = 133"),
-        ("cell binding", "UPDATE _norn_meta SET value = '0123456789abcdef0123456789abcdef' WHERE key = 'binding:cell_id'"),
-    ];
-    for (name, sql) in damaged {
-        let path = fixture.copy(name);
-        execute(&path, sql);
-        writeln!(
-            report,
-            "{name} {} {}",
-            status(open(&path)),
-            status(genesis(&path))
-        )
-        .expect("report");
-    }
-    insta::assert_snapshot!(report, @r"
-        text served
-        upper integer served
-        lower integer served
-        float served
-        infinite served
-        invalid UTF-8 served
-        blob served
-        partial export served
-        invalid MAC served
-        unsigned change served
-        tampered frontier corrupt corrupt
-        suffix receipt digest corrupt corrupt
-        suffix ledger digest corrupt corrupt
-        suffix fact digest unproven unproven
-        cell binding binding binding
-    ");
 }
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(3))]

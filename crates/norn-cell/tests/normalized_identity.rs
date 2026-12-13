@@ -102,9 +102,9 @@ fn identity_proposal(
     commit
 }
 
-/// ID-AUTHORED-RECREATE / ID-TOMBSTONE-REPLAY: native and canonical Creates refuse atomically.
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    /// ID-AUTHORED-RECREATE / ID-TOMBSTONE-REPLAY: native and canonical Creates refuse atomically.
     #[test]
     fn authored_identity_reuse_refuses_before_writes_and_after_reopen(value in "alt-[a-z]{1,20}") {
         let directory = tempfile::tempdir().expect("directory");
@@ -407,9 +407,9 @@ fn delete_identity_retaining_reference(cell: &mut IdentityCell) {
     assert!(!cell.load_link(&link).expect("retired edge").exists());
 }
 
-/// ID-RENAME / ID-REF-1: recorded typed references retain A, even when B reuses A's old business key.
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    /// ID-RENAME / ID-REF-1: recorded typed references retain A, even when B reuses A's old business key.
     #[test]
     fn id_rename_retains_scoped_reference_after_tombstone_reopen_and_replay(value in "alt-[a-z]{1,20}") {
         let directory = tempfile::tempdir().expect("directory");

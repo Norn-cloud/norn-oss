@@ -104,7 +104,7 @@ fn revision_sets_replay_atomically_by_definition_id() {
         .expect("runtime");
     norn_testkit::check_property(
         &norn_testkit::Settings::new(file!()).cases(3),
-        &("studio.dashboard.a[a-z]{1,14}"),
+        &("studio[.]dashboard[.]a[a-z]{1,14}"),
         |dashboard_id| {
             runtime.block_on(
                 revisions_install_atomically_compare_and_set_and_survive_restore(&dashboard_id),
@@ -250,11 +250,11 @@ async fn revisions_install_atomically_compare_and_set_and_survive_restore(dashbo
     );
 }
 
-/// A retained revision never changes the kernel: installing one over another
-/// set or receipt is refused, so every definitions version a retained save
-/// commits has the kernel identity (receipt) of the one before it.
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    /// A retained revision never changes the kernel: installing one over another
+    /// set or receipt is refused, so every definitions version a retained save
+    /// commits has the kernel identity (receipt) of the one before it.
     #[test]
     fn a_retained_revision_cannot_change_the_kernel_set_or_receipt(altered in "b[0-9a-f]{63}") {
         let (mut store, model, canonical) = seeded_store();
@@ -281,12 +281,9 @@ proptest::proptest! {
         assert_eq!(installed.version, 2);
         assert_eq!(installed.receipt_sha256, before.receipt_sha256);
     }
-}
 
-/// A cell provisioned before the retained table existed gains it when the
-/// provisioning path reopens it, so retained installs and reads work.
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    /// A cell provisioned before the retained table existed gains it when the
+    /// provisioning path reopens it, so retained installs and reads work.
     #[test]
     fn provisioning_reopen_adds_the_retained_table_to_an_older_file(at in 11u64..1000) {
         use norn_cell::engine::{NativeEngine, SqlEngine};
@@ -445,12 +442,12 @@ impl norn_cell::engine::SqlEngine for ReadbackFault {
     }
 }
 
-/// an install answers the revision its own transaction committed,
-/// never a separate readback. A read that fails after the commit cannot turn
-/// a committed install into a refusal, so a host never keeps serving the
-/// old revision's policy over the new set.
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    /// an install answers the revision its own transaction committed,
+    /// never a separate readback. A read that fails after the commit cannot turn
+    /// a committed install into a refusal, so a host never keeps serving the
+    /// old revision's policy over the new set.
     #[test]
     fn an_install_answers_the_revision_its_transaction_committed(at in 11u64..30) {
         let (model, canonical) = definitions();

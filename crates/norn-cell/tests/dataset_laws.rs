@@ -27,7 +27,6 @@ use norn_cell::dataset_law_rule_key as rule_key;
 use norn_ir::RuntimeValue as Value;
 use norn_kernel::{LogicalTime, ObservationId, Observed, Provenance};
 use norn_testkit::hegel::{Hegel, Settings as HegelSettings, generators as gs};
-use norn_testkit::insta;
 use serde_json::json;
 
 const TYPE: &str = "bench.RetailLine";
@@ -766,42 +765,34 @@ proptest::proptest! {
             assert!(!scratch(root.path()).join(&pending.attempt).exists());
         }
     }
-}
 
-#[test]
-fn parquet_instants_import_with_every_nanosecond_and_their_instant() {
-    let (_dir, cell) = cell(&[]);
-    let (root, engine) = engine();
-    let mut actual = Vec::new();
-    for instants in [
-        "TIMESTAMP_NS '2026-10-01 09:30:00.123456789', TIMESTAMP_NS '1969-12-31 23:59:59.999999999'",
-        "TIMESTAMPTZ '2026-10-01 11:30:00.5+02:00', TIMESTAMPTZ '2026-10-01 04:30:00-05:00'",
-        "TIMESTAMP_NS '1677-09-21 00:12:43.9', TIMESTAMP_NS '1677-09-21 00:12:43.5'",
-    ] {
-        let bytes = parquet_query(&format!("SELECT 'line-' || CAST(i AS VARCHAR) AS id, 'A1' AS invoice,
-             'c' AS code, 1 AS quantity, CAST('1.5' AS DECIMAL(18,3)) AS price, CAST(NULL AS VARCHAR) AS customer,
-             'GB' AS country, [{instants}][i] AS occurred_at FROM range(1, 3) AS r(i)"));
-        let (_, landed) = land(&engine, &cell, &bytes, FileFormat::Parquet, 7);
-        let landed = landed.expect("land");
-        assert_eq!(landed.residue_total, 0);
-        let (data, _) = files(root.path(), &landed.attempt);
-        actual.extend(
-            parquet_rows(&data, "occurred_at, CAST(NULL AS BOOLEAN)")
-                .into_iter()
-                .map(|(_, text, _)| text.expect("instant")),
-        );
+    #[test]
+    fn parquet_instants_import_with_every_nanosecond_and_their_instant(fraction in 0u32..1_000_000_000) {
+        let (_dir, cell) = cell(&[]);
+        let (root, engine) = engine();
+        let mut actual = Vec::new();
+        for instants in [
+            "TIMESTAMP_NS '2026-10-01 09:30:00.123456789', TIMESTAMP_NS '1969-12-31 23:59:59.999999999'",
+            "TIMESTAMPTZ '2026-10-01 11:30:00.5+02:00', TIMESTAMPTZ '2026-10-01 04:30:00-05:00'",
+            "TIMESTAMP_NS '1677-09-21 00:12:43.9', TIMESTAMP_NS '1677-09-21 00:12:43.5'",
+        ] {
+            let instants = instants.replace("123456789", &format!("{fraction:09}")); let bytes = parquet_query(&format!("SELECT 'line-' || CAST(i AS VARCHAR) AS id, 'A1' AS invoice,
+                 'c' AS code, 1 AS quantity, CAST('1.5' AS DECIMAL(18,3)) AS price, CAST(NULL AS VARCHAR) AS customer,
+                 'GB' AS country, [{instants}][i] AS occurred_at FROM range(1, 3) AS r(i)"));
+            let (_, landed) = land(&engine, &cell, &bytes, FileFormat::Parquet, 7);
+            let landed = landed.expect("land");
+            assert_eq!(landed.residue_total, 0);
+            let (data, _) = files(root.path(), &landed.attempt);
+            actual.extend(
+                parquet_rows(&data, "occurred_at, CAST(NULL AS BOOLEAN)")
+                    .into_iter()
+                    .map(|(_, text, _)| text.expect("instant")),
+            );
+        }
+        let expected = [format!("2026-10-01T09:30:00.{fraction:09}Z"), "1969-12-31T23:59:59.999999999Z".to_owned(), "2026-10-01T09:30:00.500000Z".to_owned(), "2026-10-01T09:30:00.000000Z".to_owned(), "1677-09-21T00:12:43.900000000Z".to_owned(), "1677-09-21T00:12:43.500000000Z".to_owned()];
+     assert_eq!(actual, expected);
     }
-    insta::assert_snapshot!(actual.join("\n"), @r"
-        2026-10-01T09:30:00.123456789Z
-        1969-12-31T23:59:59.999999999Z
-        2026-10-01T09:30:00.500000Z
-        2026-10-01T09:30:00.000000Z
-        1677-09-21T00:12:43.900000000Z
-        1677-09-21T00:12:43.500000000Z");
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn residue_page_count_and_byte_ceiling_refuse_cleanly(sample in 256usize..4096) {
         use norn_cell::analytics::{

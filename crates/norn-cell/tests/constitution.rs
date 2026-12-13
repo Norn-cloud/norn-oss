@@ -347,33 +347,19 @@ proptest::proptest! {
             Err(ConstitutionError::MalformedDigest(_))
         ));
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn registry_core_admits_standalone_with_zero_errors(offset in 0usize..1000) {
         let errors = check(offset, privacy_base(), load_dir_values(&core_dir()));
-        assert_eq!(
-            errors,
-            Vec::<String>::new(),
-            "registry/core errors: {errors:#?}"
-        );
+        assert_eq!(errors, Vec::<String>::new(), "registry/core errors: {errors:#?}");
     }
 
     #[test]
     fn rea_profile_admits_over_core_and_exports_constitutional_laws(offset in 0usize..1000) {
         let rea = load_dir_values(&pack_dir("rea"));
         let errors = check(offset, core_base(), rea.clone());
-        assert_eq!(
-            errors,
-            Vec::<String>::new(),
-            "L2 REA profile errors: {errors:#?}"
-        );
-        let pin = rea
-            .iter()
-            .find(|v| v["artifactId"] == "rea.profile")
-            .expect("rea.profile");
+        assert_eq!(errors, Vec::<String>::new(), "L2 REA profile errors: {errors:#?}");
+        let pin = rea.iter().find(|v| v["artifactId"] == "rea.profile").expect("rea.profile");
         let exported: BTreeSet<&str> = pin["payload"]["extensions"]["norn.profile/1.0.0"]["laws"]
             .as_array()
             .expect("laws array")
@@ -428,32 +414,19 @@ proptest::proptest! {
                 req_link("output_event", "core.EconomicEvent"),
             ],
         );
-        assert_eq!(
-            check(offset, base.clone(), vec![exchange, conversion]),
-            Vec::<String>::new()
-        );
+        assert_eq!(check(offset, base.clone(), vec![exchange, conversion]), Vec::<String>::new());
         let refused = check(offset, base, vec![parse(BYPASS_DUALITY_JSON)]);
         let defeat = norn_checker::core_preservation::codes::CONSTITUTIONAL_DEFEAT;
-        assert!(
-            refused.iter().any(|l| l.starts_with(defeat)),
-            "{refused:#?}"
-        );
+        assert!(refused.iter().any(|l| l.starts_with(defeat)), "{refused:#?}");
     }
 
     #[test]
     fn place_profile_admits_over_core_and_enforces_wgs84_bounds(offset in 0usize..1000) {
         let mut base = core_base();
         let place = load_dir_values(&pack_dir("place"));
-        assert_eq!(
-            check(offset, base.clone(), place.clone()),
-            Vec::<String>::new()
-        );
+        assert_eq!(check(offset, base.clone(), place.clone()), Vec::<String>::new());
         base.extend(place);
-        assert!(refused_as_violation(&check(
-            offset,
-            base,
-            vec![parse(BAD_SITE_JSON)]
-        )));
+        assert!(refused_as_violation(&check(offset, base, vec![parse(BAD_SITE_JSON)])));
     }
 
     #[test]
@@ -462,17 +435,10 @@ proptest::proptest! {
         let mut data = load_dir_values(&pack_dir("data"));
         data.extend(load_dir_values(&profile_dir("lineage")));
         let errors = check(offset, base.clone(), data.clone());
-        assert_eq!(
-            errors,
-            Vec::<String>::new(),
-            "L2 Lineage errors: {errors:#?}"
-        );
+        assert_eq!(errors, Vec::<String>::new(), "L2 Lineage errors: {errors:#?}");
         base.extend(data.iter().cloned());
         let holds = witness_copy(&data, "data.quality_case.open.action", |_| {});
-        assert_eq!(
-            check(offset, base.clone(), vec![holds]),
-            Vec::<String>::new()
-        );
+        assert_eq!(check(offset, base.clone(), vec![holds]), Vec::<String>::new());
         let breaks = witness_copy(&data, "data.quality_case.open.action", |action| {
             let payload = &mut action["payload"];
             if let Some(props) = payload["inputSchema"]["properties"].as_object_mut() {
@@ -493,10 +459,7 @@ proptest::proptest! {
         let mut base = rea_base();
         let mut org = load_dir_values(&pack_dir("org"));
         org.extend(load_dir_values(&profile_dir("roles")));
-        assert_eq!(
-            check(offset, base.clone(), org.clone()),
-            Vec::<String>::new()
-        );
+        assert_eq!(check(offset, base.clone(), org.clone()), Vec::<String>::new());
         base.extend(org);
         let membership = |from: &str, to: &str| {
             let mut doc = parse(MEMBERSHIP_TMPL);
@@ -507,10 +470,7 @@ proptest::proptest! {
             doc
         };
         let ordered = membership("'2026-01-01'", "'2026-12-31'");
-        assert_eq!(
-            check(offset, base.clone(), vec![ordered]),
-            Vec::<String>::new()
-        );
+        assert_eq!(check(offset, base.clone(), vec![ordered]), Vec::<String>::new());
         let reversed = membership("'2026-12-31'", "'2026-01-01'");
         assert!(refused_as_violation(&check(offset, base, vec![reversed])));
     }
@@ -524,18 +484,11 @@ proptest::proptest! {
     fn c1_observation_is_never_a_change(offset in 0usize..1000) {
         let props = parse(OBS_PROPS_JSON);
         let ok_ent = implementing("witness.Reading", &["core.Observation"], &props);
-        assert_eq!(
-            check(offset, generated(), vec![ok_ent]),
-            Vec::<String>::new()
-        );
+        assert_eq!(check(offset, generated(), vec![ok_ent]), Vec::<String>::new());
         let mut both = props;
         let extra = parse(CHANGE_PROPS_JSON).as_array().expect("extra").clone();
         both.as_array_mut().expect("properties").extend(extra);
-        let bad = implementing(
-            "witness.Reading",
-            &["core.Observation", "core.Change"],
-            &both,
-        );
+        let bad = implementing("witness.Reading", &["core.Observation", "core.Change"], &both);
         let refused = check(offset, generated(), vec![bad]);
         let code = norn_checker::interfaces::codes::DISJOINT_VIOLATION;
         assert!(refused.iter().any(|l| l.starts_with(code)), "{refused:#?}");

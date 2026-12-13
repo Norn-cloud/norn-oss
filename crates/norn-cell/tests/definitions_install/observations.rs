@@ -366,92 +366,95 @@ proptest::proptest! {
 }
 
 #[rustfmt::skip]
-#[test]
-fn provenance_legacy_boundary_feed_conflict_and_unicode_lookup() {
-    let d = tempfile::tempdir().expect("d");
-    let p1 = d.path().join("lin.sqlite");
-    let raw = braw(MID, "1.20");
-    let (st, id) = inj_proc(&p1, bundle_store(&p1), &raw, &binp());
-    let fact = FactRef::new(MEAS, MID, st.obj(MAIN_WORLD, MEAS, MID).expect("i").version);
-    assert!(prov(&st, MAIN_WORLD, &fact, 10_000_000, false).expect("w").is_none());
-    let ev = prov(&st, MAIN_WORLD, &fact, 10_000_000, true).expect("ok").expect("ev");
-    assert_eq!(id, format!("mapping-bundle:{}", ev.bundle_digest.as_deref().expect("d")));
-    assert_eq!((ev.source_record_ref.record.as_str(), ev.document_ref.record.as_str()), ("Rows/MEAS-1", MID));
-    assert_eq!((ev.document_digest.as_deref(), ev.mapping_pin.artifact_id.as_str()), (raw.input.get("payload_digest").and_then(Value::as_str), "quality.mapping"));
-    assert!(ev.field_provenance.keys().any(|p| p.as_str() == "purity"));
-    assert!(prov(&st, "other-world", &fact, 10_000_000, true).is_err());
-    assert!(prov(&st, MAIN_WORLD, &FactRef { version: fact.version + 1, ..fact }, 10_000_000, true).is_err());
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn provenance_legacy_boundary_feed_conflict_and_unicode_lookup(padding in 450_000usize..510_000) {
+        let d = tempfile::tempdir().expect("d");
+        let p1 = d.path().join("lin.sqlite");
+        let raw = braw(MID, "1.20");
+        let (st, id) = inj_proc(&p1, bundle_store(&p1), &raw, &binp());
+        let fact = FactRef::new(MEAS, MID, st.obj(MAIN_WORLD, MEAS, MID).expect("i").version);
+        assert!(prov(&st, MAIN_WORLD, &fact, 10_000_000, false).expect("w").is_none());
+        let ev = prov(&st, MAIN_WORLD, &fact, 10_000_000, true).expect("ok").expect("ev");
+        assert_eq!(id, format!("mapping-bundle:{}", ev.bundle_digest.as_deref().expect("d")));
+        assert_eq!((ev.source_record_ref.record.as_str(), ev.document_ref.record.as_str()), ("Rows/MEAS-1", MID));
+        assert_eq!((ev.document_digest.as_deref(), ev.mapping_pin.artifact_id.as_str()), (raw.input.get("payload_digest").and_then(Value::as_str), "quality.mapping"));
+        assert!(ev.field_provenance.keys().any(|p| p.as_str() == "purity"));
+        assert!(prov(&st, "other-world", &fact, 10_000_000, true).is_err());
+        assert!(prov(&st, MAIN_WORLD, &FactRef { version: fact.version.checked_add(1).expect("next version"), ..fact }, 10_000_000, true).is_err());
 
-    let p2 = d.path().join("bg.sqlite");
-    let mut big = braw(MID, "1.20");
-    let h = {
-        let pay = big.input.as_object_mut().expect("r").get_mut("payload").expect("p");
-        pay.as_object_mut().expect("o").insert("ddlSql".into(), Value::from("x".repeat(500_000)));
-        HashProfile::Norn1.hash_json(serde_json::to_string(pay).expect("j")).expect("h")
-    };
-    sraw(&mut big, "payload_digest", Value::from(h));
-    let (bst, _) = inj_proc(&p2, bundle_store(&p2), &big, &binp());
-    let bf = FactRef::new(MEAS, MID, bst.obj(MAIN_WORLD, MEAS, MID).expect("i").version);
-    assert_eq!(etag(&prov(&bst, MAIN_WORLD, &bf, 100_000, true).expect_err("e")), "core.compute.bound_exceeded");
-    assert!(prov(&bst, MAIN_WORLD, &bf, 10_000_000, true).expect("ok").is_some());
+        let p2 = d.path().join("bg.sqlite");
+        let mut big = braw(MID, "1.20");
+        let h = {
+            let pay = big.input.as_object_mut().expect("r").get_mut("payload").expect("p");
+            pay.as_object_mut().expect("o").insert("ddlSql".into(), Value::from("x".repeat(padding)));
+            HashProfile::Norn1.hash_json(serde_json::to_string(pay).expect("j")).expect("h")
+        };
+        sraw(&mut big, "payload_digest", Value::from(h));
+        let (bst, _) = inj_proc(&p2, bundle_store(&p2), &big, &binp());
+        let bf = FactRef::new(MEAS, MID, bst.obj(MAIN_WORLD, MEAS, MID).expect("i").version);
+        assert_eq!(etag(&prov(&bst, MAIN_WORLD, &bf, 100_000, true).expect_err("e")), "core.compute.bound_exceeded");
+        assert!(prov(&bst, MAIN_WORLD, &bf, 10_000_000, true).expect("ok").is_some());
 
-    let mut oc = purity_host(&d.path().join("ord.sqlite"), false);
-    capture(&mut oc, "ord", "0.80", true);
-    let of = FactRef::new(MEAS, MID, oc.owner().obj(MAIN_WORLD, MEAS, MID).expect("i").version);
-    assert!(prov(oc.owner(), MAIN_WORLD, &of, 10_000_000, true).expect("ok").is_none());
+        let mut oc = purity_host(&d.path().join("ord.sqlite"), false);
+        capture(&mut oc, "ord", "0.80", true);
+        let of = FactRef::new(MEAS, MID, oc.owner().obj(MAIN_WORLD, MEAS, MID).expect("i").version);
+        assert!(prov(oc.owner(), MAIN_WORLD, &of, 10_000_000, true).expect("ok").is_none());
 
-    let (ret, inp) = governing_law_input("self.name != 'bad'", 1);
-    let mut leg = serde_json::to_value(ret.definitions_snapshot()).expect("s");
-    leg.as_object_mut().expect("o").remove("lawArtifacts");
-    let lm = Model::from_snapshot(&from_value(leg).expect("d")).expect("m");
-    let err = HostStore::open_in_memory(lm.clone()).expect("s").install_definitions(lm, inp, Some(0), SCOPE).expect_err("r");
-    assert_eq!(etag(&err), "legacy");
-    insta::assert_snapshot!(err.to_string(), @"core.boundary.legacy_law_snapshot: legacy stores must be recreated; migration is out of scope");
+        let (ret, inp) = governing_law_input("self.name != 'bad'", 1);
+        let mut leg = serde_json::to_value(ret.definitions_snapshot()).expect("s");
+        leg.as_object_mut().expect("o").remove("lawArtifacts");
+        let lm = Model::from_snapshot(&from_value(leg).expect("d")).expect("m");
+        let err = HostStore::open_in_memory(lm.clone()).expect("s").install_definitions(lm, inp, Some(0), SCOPE).expect_err("r");
+        assert_eq!(etag(&err), "legacy");
+        insta::allow_duplicates! { insta::assert_snapshot!(err.to_string(), @"core.boundary.legacy_law_snapshot: legacy stores must be recreated; migration is out of scope"); }
 
-    let um = purity_host(&d.path().join("adm.sqlite"), false).owner().model().clone();
-    let mut uc = qc(HostStore::open_in_memory(um).expect("s"));
-    capture(&mut uc, "unseeded", "1.20", false);
-    let urd = uc.owner().read();
-    let (uraw, uf) = (urd.object(MAIN_WORLD, MEAS, MID).expect("r").expect("i"), fevs(uc.owner())[0].clone());
-    assert_eq!(urd.receipt_at(uf.commit_seq).expect("r").expect("x").body.definitions_version, 0);
-    #[rustfmt::skip]
-    let unp = [urd.observation_findings(MAIN_WORLD, MEAS, MID).expect_err("f"), urd.observation_is_quarantined(MAIN_WORLD, &uraw).expect_err("q"), urd.authoritative_object(MAIN_WORLD, MEAS, MID).expect_err("o"), urd.authoritative_page(MAIN_WORLD, MEAS, None, 10).expect_err("p"), urd.verified_history_event(&uf).expect_err("v")];
-    for e in unp {
-        assert_eq!(etag(&e), "unpinned");
-        insta::allow_duplicates! { insta::assert_snapshot!(e.to_string(), @"core.boundary.unpinned_finding: legacy stores must be recreated; migration is out of scope"); }
+        let um = purity_host(&d.path().join("adm.sqlite"), false).owner().model().clone();
+        let mut uc = qc(HostStore::open_in_memory(um).expect("s"));
+        capture(&mut uc, "unseeded", "1.20", false);
+        let urd = uc.owner().read();
+        let (uraw, uf) = (urd.object(MAIN_WORLD, MEAS, MID).expect("r").expect("i"), fevs(uc.owner())[0].clone());
+        assert_eq!(urd.receipt_at(uf.commit_seq).expect("r").expect("x").body.definitions_version, 0);
+        #[rustfmt::skip]
+        let unp = [urd.observation_findings(MAIN_WORLD, MEAS, MID).expect_err("f"), urd.observation_is_quarantined(MAIN_WORLD, &uraw).expect_err("q"), urd.authoritative_object(MAIN_WORLD, MEAS, MID).expect_err("o"), urd.authoritative_page(MAIN_WORLD, MEAS, None, 10).expect_err("p"), urd.verified_history_event(&uf).expect_err("v")];
+        for e in unp {
+            assert_eq!(etag(&e), "unpinned");
+            insta::allow_duplicates! { insta::assert_snapshot!(e.to_string(), @"core.boundary.unpinned_finding: legacy stores must be recreated; migration is out of scope"); }
+        }
+
+        let mut fst = bundle_store(&d.path().join("fc.sqlite"));
+        let (fr, fi) = (braw(MID, "0.90"), binp());
+        inj(&mut fst, &fr, &fi);
+        let mut meta = fr.clone();
+        sraw(&mut meta, "cursor", Value::from("c2"));
+        sraw(&mut meta, "pipeline_version", Value::from("p2"));
+        assert!(inj(&mut fst, &meta, &fi).0.starts_with("mapping-bundle:"));
+        let red = runtime_object! {"policy_id"=>"s","policy_version"=>"1","redacted"=>Value::Array(Vec::new())};
+        for (k, v) in [("source_version", Value::from("2")), ("kind", Value::from("delete")), ("redaction", red)] {
+            let mut ch = fr.clone();
+            sraw(&mut ch, k, v);
+            assert!(inj(&mut fst, &ch, &fi).0.starts_with("mapping-conflict:"));
+        }
+        let mut pt = fi;
+        pt.partition.push('x');
+        assert!(inj(&mut fst, &braw(MID, "1.20"), &pt).0.starts_with("mapping-bundle:"));
+
+        let mut ust = bundle_store(&d.path().join("uni.sqlite"));
+        let mut ur = bsrc(MID, "0.90", "é");
+        sraw(&mut ur, "event_id", Value::from("é"));
+        let mut ui = binp();
+        ui.partition = "é".into();
+        inj(&mut ust, &ur, &ui);
+        let found = ust.read().source_event_mapping_bundles("demo", "e\u{301}", "synthetic-erpnext", "e\u{301}", "e\u{301}").expect("f");
+        assert_eq!(found.len(), 1);
+        assert_eq!(ust.read().retained_mapping_root(found[0].definitions_version, MEAS).expect("r"), MEAS);
+        let prev = ust.defs(None).expect("d");
+        let nm = model_from_json(vec![item_type(vec![json!({"id":"name","type":{"kind":"text"}})])]);
+        ust.install_definitions(nm.clone(), install_input("noq", prev.installed_at.checked_add(1).expect("next installation timestamp"), &nm), Some(prev.version), SCOPE).expect("rm");
+        assert!(ust.read().object(MAIN_WORLD, MEAS, MID).is_err());
+        assert_eq!(ust.read().retained_mapping_root(prev.version, MEAS).expect("r"), MEAS);
     }
-
-    let mut fst = bundle_store(&d.path().join("fc.sqlite"));
-    let (fr, fi) = (braw(MID, "0.90"), binp());
-    inj(&mut fst, &fr, &fi);
-    let mut meta = fr.clone();
-    sraw(&mut meta, "cursor", Value::from("c2"));
-    sraw(&mut meta, "pipeline_version", Value::from("p2"));
-    assert!(inj(&mut fst, &meta, &fi).0.starts_with("mapping-bundle:"));
-    let red = runtime_object! {"policy_id"=>"s","policy_version"=>"1","redacted"=>Value::Array(Vec::new())};
-    for (k, v) in [("source_version", Value::from("2")), ("kind", Value::from("delete")), ("redaction", red)] {
-        let mut ch = fr.clone();
-        sraw(&mut ch, k, v);
-        assert!(inj(&mut fst, &ch, &fi).0.starts_with("mapping-conflict:"));
-    }
-    let mut pt = fi;
-    pt.partition.push('x');
-    assert!(inj(&mut fst, &braw(MID, "1.20"), &pt).0.starts_with("mapping-bundle:"));
-
-    let mut ust = bundle_store(&d.path().join("uni.sqlite"));
-    let mut ur = bsrc(MID, "0.90", "é");
-    sraw(&mut ur, "event_id", Value::from("é"));
-    let mut ui = binp();
-    ui.partition = "é".into();
-    inj(&mut ust, &ur, &ui);
-    let found = ust.read().source_event_mapping_bundles("demo", "e\u{301}", "synthetic-erpnext", "e\u{301}", "e\u{301}").expect("f");
-    assert_eq!(found.len(), 1);
-    assert_eq!(ust.read().retained_mapping_root(found[0].definitions_version, MEAS).expect("r"), MEAS);
-    let prev = ust.defs(None).expect("d");
-    let nm = model_from_json(vec![item_type(vec![json!({"id":"name","type":{"kind":"text"}})])]);
-    ust.install_definitions(nm.clone(), install_input("noq", prev.installed_at.checked_add(1).expect("next installation timestamp"), &nm), Some(prev.version), SCOPE).expect("rm");
-    assert!(ust.read().object(MAIN_WORLD, MEAS, MID).is_err());
-    assert_eq!(ust.read().retained_mapping_root(prev.version, MEAS).expect("r"), MEAS);
 }
 
 struct R2Authz(bool);

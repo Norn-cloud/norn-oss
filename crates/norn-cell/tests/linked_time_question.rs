@@ -375,7 +375,7 @@ proptest::proptest! {
     }
 
     #[test]
-    fn polymorphic_linked_time_target_refuses_admission_as_unsupported_engine(subtype in "demo.Priority[A-Za-z]{1,15}") {
+    fn polymorphic_linked_time_target_refuses_admission_as_unsupported_engine(subtype in "demo[.]Priority[A-Za-z]{1,15}") {
         let base: ObjectTypeDef = serde_json::from_str(SELF_ORDER).expect("order");
         let priority: ObjectTypeDef = serde_json::from_value(serde_json::json!({"name":subtype,"extends":"demo.Order","properties":[]}))
         .expect("priority");

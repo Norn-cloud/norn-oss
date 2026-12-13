@@ -133,7 +133,7 @@ impl Env {
     fn run(&mut self, k: &str, pv: &str, t: Option<&str>, ops: &[Value]) -> Result<ActionOutcome, ActionRefusal<CellError>> { self.go(k, inp(pv, t, ops)) }
     fn ok(&mut self, k: &str, pv: &str, t: Option<&str>, ops: &[Value]) -> ActionOutcome { self.run(k, pv, t, ops).expect("ok") }
     fn big(&mut self, k: &str, pv: &str, t: Option<&str>, ops: &[Value]) -> Result<ActionOutcome, ActionRefusal<CellError>> { self.lim(k, inp(pv, t, ops), &big_lim()) }
-    fn seed(&mut self) { self.ok("seed", "0", Some("initial"), &[add("row-a", "A", 1), add("row-b", "B", 2)]); }
+    fn seed(&mut self, row: &str) { self.ok("seed", "0", Some("initial"), &[add(row, "A", 1), add("row-b", "B", 2)]); }
     fn commits(&self) -> usize { self.cell.commits().expect("l").len() }
     fn val(&self, k: &FactKey) -> JsonObject { self.cell.load(k).expect("f").values.expect("v") }
     fn absent(&self, k: &FactKey) -> bool { self.cell.load(k).expect("f").values.is_none() }
@@ -391,7 +391,7 @@ proptest::proptest! {
         let mut x = Env::base();
         let three = [add(row_id.as_str(), "A", 1), add("row-b", "B", 2), add("row-c", "C", 3)];
         assert!(x.run("ob", "0", Some("3"), &three).is_err() && x.commits() == 0);
-        x.seed();
+        x.seed(&row_id);
         let mx = [
             upd(row_id.as_str(), "1", json!({"label":"A upd","quantity":3})),
             rem("row-b", "1"),

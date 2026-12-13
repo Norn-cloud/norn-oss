@@ -208,12 +208,12 @@ fn load(store: &mut HostStore, southern: i64) {
     }
 }
 
-/// METRIC-SNAPSHOT-ASOF-1 at a knowledge cutoff: the stock as it was known
-/// at each earlier commit, asked later, answers as it did then (a version
-/// committed since is not yet known), so a trace at the answer's frontier
-/// reads the members that answer named.
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(12))]
+    /// METRIC-SNAPSHOT-ASOF-1 at a knowledge cutoff: the stock as it was known
+    /// at each earlier commit, asked later, answers as it did then (a version
+    /// committed since is not yet known), so a trace at the answer's frontier
+    /// reads the members that answer named.
     #[test]
     fn a_stock_known_at_an_earlier_commit_answers_as_it_did_then(history in proptest::collection::vec(version(), 1..12)) {
         let (mut store, plan) = question(false);
@@ -239,11 +239,11 @@ proptest::proptest! {
     }
 }
 
-/// "See the records" on a semi-additive card: the weekly stock answered,
-/// then moved by a later commit, traces at its answer's frontier and clock
-/// to every member of the week it named.
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    /// "See the records" on a semi-additive card: the weekly stock answered,
+    /// then moved by a later commit, traces at its answer's frontier and clock
+    /// to every member of the week it named.
     #[test]
     fn a_stock_card_traces_at_its_answers_frontier(later in 11u64..1000) {
         let (mut store, plan) = question(false);
@@ -276,12 +276,9 @@ proptest::proptest! {
             .expect("traced at its frontier");
         assert_eq!(traced.contributions.len(), members);
     }
-}
 
-/// Grouped by a non-time property, the stock is read as of the window's end,
-/// and each subject is in the group its as-of version names.
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    /// Grouped by a non-time property, the stock is read as of the window's end,
+    /// and each subject is in the group its as-of version names.
     #[test]
     fn a_stock_grouped_by_location_is_read_as_of_the_windows_end(southern in 1i64..1000) {
         let (mut store, plan) = grouped(false, &json!([{"path": {"property": "location"}}]));

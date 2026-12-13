@@ -366,9 +366,9 @@ fn writer_fixture(source: &str) -> (Vec<ObjectTypeDef>, ActionRoot, [Synchronous
     (definitions, action, [rule])
 }
 
-/// INV-OVERDRAW, TXN-TWO, TXN-READSET-1, TXN-ATOMIC-1, TXN-IDEMPOTENT-1.
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    /// INV-OVERDRAW, TXN-TWO, TXN-READSET-1, TXN-ATOMIC-1, TXN-IDEMPOTENT-1.
     #[test]
     fn two_deliveries_of_four_against_five_commit_exactly_one_stock_and_books(lot in "LOT-[0-9]{2,9}") {
         let (definitions, action, rules) =
@@ -662,9 +662,9 @@ fn quantity_action() -> (ActionRoot, SynchronousRule) {
     (action, rule)
 }
 
-/// TXN-ALL: facts, links, postings, outbox and timer cancellation share one receipt.
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    /// TXN-ALL: facts, links, postings, outbox and timer cancellation share one receipt.
     #[test]
     #[allow(
         clippy::too_many_lines,
