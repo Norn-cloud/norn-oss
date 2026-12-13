@@ -1,48 +1,34 @@
-use hegel::generators as gs;
 use std::io::Cursor;
 
+use hegel::generators as gs;
 use image::{DynamicImage, ImageFormat as Codec, Rgb, RgbImage};
-use norn_workers::{
-    EvidenceProvenance,
-    media::{
-        archive::{
-            self,
-            ArchiveFormat::{Tar, TarZstd, Zip},
-            Member,
-        },
-        audio::{self, AudioOutput, SampleRate},
-        image::{self as transforms, ImageFormat, Operation, Size},
-        table::{
-            self,
-            TableFormat::{self, JsonLines, Parquet, Xlsx},
-        },
-    },
-    parsers::table::Delimiter,
-};
+use norn_workers::media::archive::{self, ArchiveFormat as AF, Member};
+use norn_workers::media::audio::{self, AudioOutput, SampleRate};
+use norn_workers::media::image::{self as img, ImageFormat, Operation, Size};
+use norn_workers::media::table::{self, TableFormat as TF};
+use norn_workers::{EvidenceProvenance as EP, parsers::table::Delimiter};
 
 #[hegel::test(crate::hegel_cases(16))]
 fn deterministic_image_resize_crop_and_metadata_strip(tc: hegel::TestCase) {
     let pixel: [u8; 3] = tc.draw(gs::arrays(gs::integers::<u8>()));
     let size = tc.draw(crate::ints::<u32>(1, 8));
-    let image = RgbImage::from_pixel(8, 4, Rgb(pixel));
-    let mut original = Cursor::new(Vec::new());
-    DynamicImage::ImageRgb8(image)
-        .write_to(&mut original, Codec::Png)
-        .expect("fixture PNG");
-    let dims = |width, height| Size { width, height };
+    let mut orig = Cursor::new(Vec::new());
+    let rgb = DynamicImage::ImageRgb8(RgbImage::from_pixel(8, 4, Rgb(pixel)));
+    rgb.write_to(&mut orig, Codec::Png).expect("PNG");
+    let sz = |width, height| Size { width, height };
     let crop = Operation::Crop {
         x: 0,
         y: 0,
-        size: dims(size, 2),
+        size: sz(size, 2),
     };
-    for (operation, expected) in [(Operation::Thumbnail(dims(4, 4)), 4), (crop, size)] {
-        let edit = || transforms::transform(original.get_ref(), operation, ImageFormat::Png);
-        let edited = edit().expect("image");
-        assert_eq!(edited, edit().expect("image repeat"));
-        assert_eq!(edited.output, EvidenceProvenance::of(&edited.bytes));
-        let decoded = image::load_from_memory(&edited.bytes).expect("output PNG");
-        assert_eq!((decoded.width(), decoded.height()), (expected, 2));
-        assert!(decoded.to_rgb8().pixels().all(|p| p.0 == pixel));
+    for (op, width) in [(Operation::Thumbnail(sz(4, 4)), 4), (crop, size)] {
+        let run = || img::transform(orig.get_ref(), op, ImageFormat::Png).expect("img");
+        let edited = run();
+        assert_eq!(edited, run());
+        assert_eq!(edited.output, EP::of(&edited.bytes));
+        let dec = image::load_from_memory(&edited.bytes).expect("PNG");
+        assert_eq!((dec.width(), dec.height()), (width, 2));
+        assert!(dec.to_rgb8().pixels().all(|p| p.0 == pixel));
     }
 }
 
@@ -54,50 +40,36 @@ fn archive_and_tabular_formats_roundtrip(tc: hegel::TestCase) {
         name: "evidence/row.json".into(),
         bytes,
     }];
-    for format in [Zip, Tar, TarZstd] {
-        let packed = archive::pack(&members, format).expect("archive");
-        let unpacked = archive::unpack(&packed.bytes, format).expect("unpacked archive");
-        assert_eq!(unpacked.value, members);
+    for fmt in [AF::Zip, AF::Tar, AF::TarZstd] {
+        let packed = archive::pack(&members, fmt).expect("pack");
+        assert_eq!(
+            archive::unpack(&packed.bytes, fmt).expect("unpack").value,
+            members
+        );
     }
-    let source = format!("one,two,three\nArabic{n},  ,٤\n");
-    let raw = source.as_bytes();
-    let csv = TableFormat::Csv(Delimiter::Comma);
-    let input = table::read(raw, csv).expect("CSV");
-    for format in [JsonLines, Xlsx, Parquet] {
-        let converted = table::convert(raw, csv, format).expect("table transform");
-        let again = table::convert(raw, csv, format).expect("same table transform");
-        assert_eq!(converted, again);
-        let decoded = table::read(&converted.bytes, format).expect("read exported table");
-        assert_eq!(decoded.value, input.value);
+    let src = format!("one,two,three\nArabic{n},  ,٤\n");
+    let (raw, csv) = (src.as_bytes(), TF::Csv(Delimiter::Comma));
+    let input = table::read(raw, csv).expect("CSV").value;
+    for fmt in [TF::JsonLines, TF::Xlsx, TF::Parquet] {
+        let out = table::convert(raw, csv, fmt).expect("convert");
+        assert_eq!(out, table::convert(raw, csv, fmt).expect("repeat"));
+        assert_eq!(table::read(&out.bytes, fmt).expect("read").value, input);
     }
 }
 
 #[hegel::test(crate::hegel_cases(16))]
 fn signed_pcm_normalization_preserves_channel_and_frame_counts(tc: hegel::TestCase) {
     let samples: [i16; 4] = tc.draw(gs::arrays(gs::integers::<i16>()));
-    let mut wav = b"RIFF".to_vec();
-    wav.extend(44_u32.to_le_bytes());
-    wav.extend_from_slice(b"WAVEfmt ");
-    wav.extend(16_u32.to_le_bytes());
-    wav.extend([1_u16, 1].into_iter().flat_map(u16::to_le_bytes));
-    wav.extend([8_000_u32, 16_000].into_iter().flat_map(u32::to_le_bytes));
-    wav.extend([2_u16, 16].into_iter().flat_map(u16::to_le_bytes));
-    wav.extend_from_slice(b"data");
-    wav.extend(8_u32.to_le_bytes());
+    let hdr = b"RIFF\x2c\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x08\0\0\0";
+    let mut wav = hdr.to_vec();
     wav.extend(samples.into_iter().flat_map(i16::to_le_bytes));
-    let inspected = audio::inspect(&wav).expect("WAV").value;
-    let shape = (inspected.channels, inspected.frames, inspected.duration_us);
-    assert_eq!(shape, (1, 4, 500));
-    let normalized = audio::normalize(&wav, SampleRate::Hertz(16_000), AudioOutput::WavS16Le)
-        .expect("resampled audio");
-    let info = audio::inspect(&normalized.bytes)
-        .expect("resampled WAV")
-        .value;
-    let shape = (
-        info.channels,
-        info.sample_rate_hz,
-        info.frames,
-        info.duration_us,
+    let i = audio::inspect(&wav).expect("WAV").value;
+    assert_eq!((i.channels, i.frames, i.duration_us), (1, 4, 500));
+    let rate = SampleRate::Hertz(16_000);
+    let norm = audio::normalize(&wav, rate, AudioOutput::WavS16Le).expect("resample");
+    let o = audio::inspect(&norm.bytes).expect("WAV").value;
+    assert_eq!(
+        (o.channels, o.sample_rate_hz, o.frames, o.duration_us),
+        (1, 16_000, 8, 500)
     );
-    assert_eq!(shape, (1, 16_000, 8, 500));
 }

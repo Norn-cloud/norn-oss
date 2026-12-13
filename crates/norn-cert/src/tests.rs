@@ -11,7 +11,7 @@ const DEFINITIONS: [u8; 32] = [7; 32];
 const FRAME: [u8; 32] = [3; 32];
 const MULTIPLIER: &str = r"[-+]?([0-9]{1,3}|[1-9][0-9]{17,19})(/[-+]?[0-9]{0,3}){0,2}|[x. ]{0,2}";
 
-fn dot(left: impl IntoIterator<Item = i128>, right: impl IntoIterator<Item = &i64>) -> i128 {
+fn dot<'a>(left: impl IntoIterator<Item = i128>, right: impl IntoIterator<Item = &'a i64>) -> i128 {
     let terms = left.into_iter().zip(right);
     terms.map(|(a, b)| a.saturating_mul(i128::from(*b))).sum()
 }
