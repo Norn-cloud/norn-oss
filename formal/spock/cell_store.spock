@@ -28,6 +28,11 @@ impl State {
         self.result_of(Faulted)
     }
 
+    action late_fault(self, value: Payload) -> State {
+        require self.version == 0;
+        self.result_of(Faulted)
+    }
+
     action conflict(self, value: Payload) -> State {
         require self.version == 1;
         self.result_of(Conflict)
@@ -39,7 +44,7 @@ impl State {
     }
 
     action wrong_claim(self, id: Bit, generation: Bit) -> State {
-        require self.phase == Pending && (id != 0 || generation != 0);
+        require self.phase == Empty || self.phase == Pending && (id != 0 || generation != 0);
         self.result_of(NotPending)
     }
 
@@ -54,7 +59,7 @@ impl State {
     }
 
     action stale(self, id: Bit, generation: Bit, value: Payload) -> State {
-        require self.phase == Claimed && (id != 0 || generation != 0);
+        require self.phase == Empty || self.phase == Claimed && (id != 0 || generation != 0);
         self.result_of(Ignored)
     }
 
@@ -74,7 +79,6 @@ impl State {
     }
 
     action reopen(self) -> State {
-        require self.phase != Empty;
         self.result_of(Opened)
     }
 
@@ -108,7 +112,7 @@ impl State {
 
     action next(self) -> State {
         any {
-            any v: Payload { any { self.commit(v), self.conflict(v), self.duplicate(v), any p: Bit { self.fault(v,p) } } },
+            any v: Payload { any { self.commit(v), self.late_fault(v), self.conflict(v), self.duplicate(v), any p: Bit { self.fault(v,p) } } },
             any i: Bit { any g: Bit { any {
                 self.claim(i,g), self.wrong_claim(i,g),
                 any v: Payload { any { self.complete(i,g,v), self.stale(i,g,v) } }

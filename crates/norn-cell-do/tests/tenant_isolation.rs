@@ -836,15 +836,14 @@ fn an_outsider_at_a_cell_with_metrics_and_a_dataset_learns_nothing() {
         definition: "demo.metrics",
         question: analytics::QUESTION,
     };
-    assert!(
-        assert_differential(
-            &mut b,
-            &mut nowhere,
-            &ids,
-            &[at, String::new()],
-            &["b-dataset", &"ab".repeat(32)]
-        ) > 1000
+    let compared = assert_differential(
+        &mut b,
+        &mut nowhere,
+        &ids,
+        &[at, String::new()],
+        &["b-dataset", &"ab".repeat(32)],
     );
+    assert!(compared > 1000);
 }
 
 #[test]

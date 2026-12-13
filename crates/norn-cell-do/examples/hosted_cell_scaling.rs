@@ -432,9 +432,7 @@ fn main() -> Run<()> {
 #[test]
 fn hosted_scaling_runs() {
     for count in [1, 2, 4] {
-        assert_eq!(
-            assert_differential(count).map_err(|error| error.to_string()),
-            Ok(())
-        );
+        let result = assert_differential(count);
+        assert_eq!(result.map_err(|error| error.to_string()), Ok(()));
     }
 }

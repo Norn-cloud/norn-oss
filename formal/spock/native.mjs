@@ -1,3 +1,4 @@
+import { runStore } from "./cell_store.mjs";
 import { runWrites } from "./cell_write.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -30,7 +31,7 @@ const refusalCodes = {
 
 const artifacts = execFileSync("cargo", [
   "build", "--locked", "--message-format=json", "-p", "norn-testkit", "-p", "norn-cell",
-  "--example", "cell_write", "--example", "protocol_trace",
+  "-p", "norn-cell-do", "--example", "cell_store", "--example", "cell_write", "--example", "protocol_trace",
 ], { encoding: "utf8", maxBuffer: 64 << 20 }).trim().split("\n").map((line) => JSON.parse(line));
 function example(name) {
   const target = artifacts.find((item) => item.target?.name === name && item.executable);
@@ -131,7 +132,7 @@ function nativeObservations(protocol, seed, rows) {
   return result.refusals;
 }
 
-const digest = Object.fromEntries([...models, "commitment", "handoff", "cell_write"].map((id) =>
+const digest = Object.fromEntries([...models, "commitment", "handoff", "cell_write", "cell_store"].map((id) =>
   [id, hash(readFileSync(new URL(id + ".spock", import.meta.url)))]));
 const evidence = { revision, version, models: digest, captures: [] };
 const archive = (file, bytes) => {
@@ -773,6 +774,7 @@ function retainTransferFailure(error, rawBytes, rawSha256, lastTransfer) {
   });
 }
 
+evidence.store = runStore(bin, example("cell_store"), archive);
 evidence.writes = runWrites(bin, example("cell_write"), archive);
 const transfer = join(dir, "transfer.json");
 const transferRawBytes = readFileSync(transfer);
