@@ -303,7 +303,9 @@ impl<'a> Machine<'a> {
             self.charge(self.core.cost_of(binding.id))?;
             let raw = self.op(binding)?;
             let elided = BTreeSet::contains(self.elided, &binding.id);
-            let value = if elided && matches!(raw, Value::Int(_)) {
+            let value = if matches!(&binding.op, Op::List { .. })
+                || (elided && matches!(raw, Value::Int(_)))
+            {
                 raw
             } else {
                 conform(raw, &binding.ty).map_err(|error| fault(binding.id, error))?
@@ -386,13 +388,7 @@ impl<'a> Machine<'a> {
                 }
                 Ok(Value::Record(out))
             }
-            Op::List { items } => {
-                let mut out = Vec::with_capacity(items.len());
-                for id in items {
-                    out.push(self.get(*id)?.clone());
-                }
-                Ok(Value::List(out))
-            }
+            Op::List { items } => self.list(binding, items),
             Op::Field { record, field } => {
                 let Value::Record(fields) = self.get(*record)? else {
                     return Err(Stop::Internal("field"));
@@ -402,6 +398,44 @@ impl<'a> Machine<'a> {
             Op::Declassify { value, .. } | Op::Endorse { value, .. } => self.get(*value).cloned(),
             Op::ReadSetting { key, as_of } => self.setting(binding, key, *as_of),
         }
+    }
+
+    /// Conform elements before retaining them. Charge brackets and separators
+    /// once, then each canonical payload. Even after overflow, later element
+    /// traps must win over the aggregate size trap, as in ordinary conformance.
+    fn list(&self, binding: &Let, items: &[ValueId]) -> Result<Value, Stop> {
+        let CoreType::List { elem, max_len } = &binding.ty else {
+            return Err(Stop::Internal("list type"));
+        };
+        let limits = norn_ir::ValueLimits::DEFAULT;
+        let too_long = || fault(binding.id, TrapKind::ListTooLong.into());
+        let Ok(count) = u32::try_from(items.len()) else {
+            return Err(too_long());
+        };
+        if count > limits.effective_collection_max_items(Some(*max_len)) {
+            return Err(too_long());
+        }
+        let mut remaining = limits
+            .hard_collection_max_canonical_bytes
+            .checked_sub(2 + u64::from(count.saturating_sub(1)));
+        let mut out = Vec::with_capacity(items.len());
+        let mut checked = BTreeSet::new();
+        for id in items {
+            if remaining.is_none() && !checked.insert(*id) {
+                continue;
+            }
+            let item =
+                conform(self.get(*id)?.clone(), elem).map_err(|error| fault(binding.id, error))?;
+            remaining = remaining.and_then(|left| {
+                let single = crate::abs::core_list_bytes(std::slice::from_ref(&item))?;
+                left.checked_sub(single.checked_sub(2)?)
+            });
+            if remaining.is_some() {
+                out.push(item);
+            }
+        }
+        remaining.ok_or_else(too_long)?;
+        Ok(Value::List(out))
     }
 
     fn unwrap_value(&self, at: ValueId, value: ValueId) -> Result<Value, Stop> {

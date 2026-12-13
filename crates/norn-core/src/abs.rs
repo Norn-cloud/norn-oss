@@ -674,10 +674,15 @@ fn core_value_to_canonical(value: &Value) -> norn_canonical::JsonValue {
 }
 
 fn core_list_bytes_within(items: &[Value], max_bytes: u64) -> bool {
+    core_list_bytes(items).is_some_and(|len| len <= max_bytes)
+}
+
+/// Keep the outer array when measuring a single element so depth and
+/// normalization checks are identical to the final collection's.
+pub(crate) fn core_list_bytes(items: &[Value]) -> Option<u64> {
     let canonical =
         norn_canonical::JsonValue::Array(items.iter().map(core_value_to_canonical).collect());
-    norn_canonical::serialize_json(&canonical)
-        .is_ok_and(|bytes| u64::try_from(bytes.len()).is_ok_and(|len| len <= max_bytes))
+    u64::try_from(norn_canonical::serialize_json(&canonical).ok()?.len()).ok()
 }
 
 fn abs_list_worst_canonical_bytes(max_len: u32, elem: &Abs) -> u64 {

@@ -145,13 +145,16 @@ fn pair(lhs: CoreType, rhs: CoreType, out: CoreType, op: Op, budget: u64) -> Adm
     admit_core(program(&inputs, body, 2), &env(budget)).unwrap()
 }
 
-fn binary(lhs: CoreType, rhs: CoreType, out: CoreType, fun: BinOp) -> AdmittedCore {
-    let op = Op::Bin {
+fn operands(fun: BinOp) -> Op {
+    Op::Bin {
         fun,
         lhs: v(0),
         rhs: v(1),
-    };
-    pair(lhs, rhs, out, op, 1000)
+    }
+}
+
+fn binary(lhs: CoreType, rhs: CoreType, out: CoreType, fun: BinOp) -> AdmittedCore {
+    pair(lhs, rhs, out, operands(fun), 1000)
 }
 
 #[test]
@@ -295,15 +298,7 @@ fn branch_conditions_narrow_divisors() {
             vec![
                 param(0, 0, int(-5, 5)),
                 konst(1, int(0, 0), Literal::Int(0)),
-                bind(
-                    2,
-                    CoreType::Bool,
-                    Op::Bin {
-                        fun,
-                        lhs: v(0),
-                        rhs: v(1),
-                    },
-                ),
+                bind(2, CoreType::Bool, operands(fun)),
                 bind(
                     3,
                     int(-10, 10),
@@ -417,11 +412,7 @@ fn text_add_checks_utf8_bounds_and_charges_for_output() {
     assert_eq!(run(&core, vec![]), joined("norncore"));
 
     let concat = |lhs, rhs, out| {
-        let op = Op::Bin {
-            fun: BinOp::Add,
-            lhs: v(0),
-            rhs: v(1),
-        };
+        let op = operands(BinOp::Add);
         pair(text(lhs), text(rhs), text(out), op, 100_000)
     };
     let wide = concat(600_000, 600_000, 2_000_000);
@@ -671,6 +662,16 @@ fn footprints_fail_closed_on_undeclared_aliases_and_track_hops() {
 #[test]
 fn value_bound_hard_ceilings_never_admit_trapping_total_programs() {
     let list_ty = |max_len, elem_bytes| CoreType::List { elem: Box::new(CoreType::Text { max_bytes: elem_bytes }), max_len };
+    let text = CoreType::Text { max_bytes: 400_000 };
+    let list = Op::List { items: vec![v(0),v(0),v(0),v(1)] };
+    let core = pair(text.clone(), text, list_ty(4, 350_000), list, 1_000_000);
+    for (len, tail, trap) in [(349_521,0,None), (349_521,1,Some(TrapKind::ListTooLong)), (350_000,350_001,Some(TrapKind::TextTooLong))] {
+        let exit = run(&core, vec![Value::Text("x".repeat(len)),Value::Text("y".repeat(tail))]);
+        match trap {
+            Some(kind) => assert_eq!(exit, EvalExit::Trap(TrapSite { at:v(2), kind })),
+            None => assert!(matches!(exit, EvalExit::Value(Value::List(items)) if items.len()==4)),
+        }
+    }
     for (prog, expect_trap) in [
         (program(&[], vec![konst(0, CoreType::Text { max_bytes: 2_000_000 }, Literal::Text("x".repeat(1_100_000)))], 0), Some(TrapKind::TextTooLong)),
         (program(&[], vec![konst(0, CoreType::Text { max_bytes: 64 }, Literal::Text("ok".into()))], 0), None),
