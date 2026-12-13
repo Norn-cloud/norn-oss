@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import { homedir } from "node:os"
 import { join, relative, resolve, sep } from "node:path"
 import { canonicalJson, parseArtifactJson, toJson } from "../../tools/norn-ts/src/canonical.ts"
@@ -144,7 +145,39 @@ const FLOW_TWINS: Readonly<Record<string, FlowDef>> = {
   "route-message": routeMessage,
 }
 
+const RETAINED_FLOW_IR = new Set(["retry-timer"])
+
+const utf8 = new TextEncoder()
+const sha256 = (text: string) => createHash("sha256").update(utf8.encode(text)).digest("hex")
+
+function flowIrDigest(artifacts: readonly unknown[], canonical: string) {
+  return {
+    artifacts: artifacts.map((entry, index) => {
+      assert(typeof entry === "object" && entry !== null && !Array.isArray(entry), `artifact[${index}] must be an object`)
+      const record = entry as Record<string, unknown>
+      const id = record["artifactId"]
+      const kind = record["kind"]
+      const version = record["version"]
+      if (typeof id !== "string" || typeof kind !== "string" || typeof version !== "string") {
+        assert.fail(`artifact[${index}] missing identity fields`)
+      }
+      return {
+        artifactId: id,
+        kind,
+        sha256: sha256(canonicalJson(entry)),
+        version,
+      }
+    }),
+    bytes: utf8.encode(canonical).byteLength,
+    sha256: sha256(canonical),
+  }
+}
+
 export function refreshFlowGoldens(): void {
+  const digests: Record<"flows" | "vertical", Record<string, ReturnType<typeof flowIrDigest>>> = {
+    flows: {},
+    vertical: {},
+  }
   for (const [name, twin] of Object.entries(FLOW_TWINS)) {
     const vertical = name === "route-message"
     const folder = vertical ? "vertical" : "flows"
@@ -154,9 +187,17 @@ export function refreshFlowGoldens(): void {
       sourceRoot: root,
     }
     const built = lowerFlow(twin, options)
+    const builtRepeat = lowerFlow(twin, options)
     const compiled = compileFile(join(TOOL_ROOT, "fixtures", folder, name) + ".source.ts", options)
-    if (!compiled.ok || !built.ok) assert.fail(`${name}: ${JSON.stringify({ compiled, built })}`)
-    assert.equal(canonicalJson(compiled.artifacts), canonicalJson(built.artifacts), `${name}: typed source and builder twin must lower identically`)
-    writeFileSync(join(TOOL_ROOT, "fixtures", folder, name) + ".ir.json", canonicalJson(compiled.artifacts))
+    if (!compiled.ok || !built.ok || !builtRepeat.ok) assert.fail(`${name}: ${JSON.stringify({ compiled, built, builtRepeat })}`)
+    const canonical = canonicalJson(compiled.artifacts)
+    assert.equal(canonical, canonicalJson(built.artifacts), `${name}: typed source and builder twin must lower identically`)
+    assert.equal(canonical, canonicalJson(builtRepeat.artifacts), `${name}: builder lowering must be deterministic`)
+    digests[folder][name] = flowIrDigest(compiled.artifacts, canonical)
+    if (RETAINED_FLOW_IR.has(name)) {
+      writeFileSync(join(TOOL_ROOT, "fixtures", folder, name) + ".ir.json", compactCanonicalJson(compiled.artifacts))
+    }
   }
+  writeFileSync(join(TOOL_ROOT, "fixtures/flows/ir-digests.json"), canonicalJson(digests.flows))
+  writeFileSync(join(TOOL_ROOT, "fixtures/vertical/ir-digests.json"), canonicalJson(digests.vertical))
 }

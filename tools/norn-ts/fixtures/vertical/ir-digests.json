@@ -1,0 +1,20 @@
+{
+  "route-message": {
+    "artifacts": [
+      {
+        "artifactId": "crm.RouteMessageRun.entity",
+        "kind": "entity",
+        "sha256": "fd38d22554f1ed07c749e725f0b4068b33565f51ce969992aacd0d5cb16e42da",
+        "version": "1.0.0"
+      },
+      {
+        "artifactId": "crm.route_message.flow.rule",
+        "kind": "rule",
+        "sha256": "7d43ca6e1e4ad7ebd6d635eb1e5740a0ce5db7ee1f55c8e8d17d73461b5ee718",
+        "version": "1.0.0"
+      }
+    ],
+    "bytes": 349699,
+    "sha256": "60a8d4d03c1ac7c632ededdc561263bd251ced12a465f5ffe9e4cce627a493a0"
+  }
+}
