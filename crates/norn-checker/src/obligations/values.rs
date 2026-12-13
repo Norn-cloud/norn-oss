@@ -231,10 +231,14 @@ struct Normal {
     node: Node,
     scale: u32,
     reads: BTreeSet<String>,
-    source: String,
-    root: &'static str,
+    replay: Replay,
     negated: bool,
-    typed: Option<norn_ir::v2::core::CoreProgram>,
+}
+
+enum Replay {
+    Guard(Box<norn_core::AdmittedCore>),
+    Expression { source: String, root: &'static str },
+    Unconditional,
 }
 
 fn normalize(source: &str, root: &'static str, fields: &Table<'_>) -> Result<Normal, String> {
@@ -266,10 +270,11 @@ fn normalize(source: &str, root: &'static str, fields: &Table<'_>) -> Result<Nor
         node,
         scale,
         reads,
-        source: source.to_owned(),
-        root,
+        replay: Replay::Expression {
+            source: source.to_owned(),
+            root,
+        },
         negated: false,
-        typed: None,
     })
 }
 
@@ -555,7 +560,7 @@ fn revalidates(
         if !admitted {
             return Ok(false);
         }
-        if normal.typed.is_some() {
+        if matches!(&normal.replay, Replay::Guard(_)) {
             runtime_record.insert(name.clone(), stored);
         } else {
             let Ok(number) = text.parse::<norn_expr::Number>() else {
@@ -564,13 +569,18 @@ fn revalidates(
             record.insert(name.clone(), norn_expr::Value::Number(number));
         }
     }
-    if let Some(core) = &normal.typed {
-        let answer = crate::lifecycle_guard::evaluate_runtime_row(core, &runtime_record, work)?;
-        return Ok((answer != normal.negated) == expected);
-    }
-    linear::spend(work, normal.source.len().saturating_add(16))?;
-    let context = norn_expr::Value::object([(normal.root, norn_expr::Value::Object(record))]);
-    let Ok(compiled) = norn_expr::Expression::compile(&normal.source) else {
+    let (source, root) = match &normal.replay {
+        Replay::Guard(core) => {
+            let answer =
+                crate::lifecycle_guard::evaluate_admitted_runtime_row(core, &runtime_record, work)?;
+            return Ok((answer != normal.negated) == expected);
+        }
+        Replay::Unconditional => return Ok(expected != normal.negated),
+        Replay::Expression { source, root } => (source, *root),
+    };
+    linear::spend(work, source.len().saturating_add(16))?;
+    let context = norn_expr::Value::object([(root, norn_expr::Value::Object(record))]);
+    let Ok(compiled) = norn_expr::Expression::compile(source) else {
         return Ok(false);
     };
     let allowance = (*work).min(norn_expr::EvaluationBudget::default().units());
@@ -769,10 +779,8 @@ fn condition(law: &LawIR, fields: &Table<'_>) -> Result<Normal, String> {
             node: Node::Bool(true),
             scale: 0,
             reads: BTreeSet::new(),
-            source: "true".to_owned(),
-            root: "self",
+            replay: Replay::Unconditional,
             negated: false,
-            typed: None,
         }),
     }
 }

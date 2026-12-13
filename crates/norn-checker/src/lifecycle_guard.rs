@@ -235,44 +235,6 @@ pub fn evaluate_admitted_json_row(
     )
 }
 
-/// Evaluate an admitted lifecycle guard against values produced by the legacy
-/// checker row enumerator. This does not parse or execute the legacy source
-/// language; it only converts its JSON-shaped values to the declared Core
-/// read types.
-pub fn evaluate_expr_row(
-    program: &CoreProgram,
-    row: &BTreeMap<String, norn_expr::Value>,
-    work: &mut u64,
-) -> Result<bool, String> {
-    fn value(raw: &norn_expr::Value, ty: &CoreType) -> Option<Value> {
-        use norn_ir::RuntimeValue;
-        let stored = match raw {
-            norn_expr::Value::Null => RuntimeValue::Null,
-            norn_expr::Value::Bool(flag) => RuntimeValue::Bool(*flag),
-            norn_expr::Value::Number(number) => {
-                RuntimeValue::from_json_text(number.as_str()).ok()?
-            }
-            norn_expr::Value::String(text) => RuntimeValue::String(text.clone()),
-            norn_expr::Value::Object(_) | norn_expr::Value::Array(_) => return None,
-        };
-        norn_core::persisted::core(ty, &stored)
-    }
-
-    evaluate_with(
-        program,
-        |property, ty| {
-            row.get(property)
-                .map(|raw| {
-                    value(raw, ty).ok_or_else(|| {
-                        format!("state property `{property}` is outside the guard's type")
-                    })
-                })
-                .transpose()
-        },
-        work,
-    )
-}
-
 /// Evaluate an admitted guard directly against runtime values. This path
 /// keeps decimal amounts exact and does not round through JSON `f64` values.
 pub fn evaluate_runtime_row(
@@ -304,15 +266,6 @@ pub fn evaluate_admitted_runtime_row(
         },
         work,
     )
-}
-
-fn evaluate_with(
-    program: &CoreProgram,
-    read: impl FnMut(&str, &CoreType) -> Result<Option<Value>, String>,
-    work: &mut u64,
-) -> Result<bool, String> {
-    let core = admit(program)?;
-    evaluate_admitted_with(&core, read, work)
 }
 
 fn evaluate_admitted_with(

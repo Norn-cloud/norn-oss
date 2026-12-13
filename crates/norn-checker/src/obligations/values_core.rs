@@ -119,7 +119,7 @@ pub(super) fn typed_guard_normal(
     program: &norn_ir::v2::core::CoreProgram,
     fields: &Table<'_>,
 ) -> Result<Normal, String> {
-    crate::lifecycle_guard::admit(program)?;
+    let admitted = crate::lifecycle_guard::admit(program)?;
     let predicate = crate::lifecycle_guard::predicate(program)
         .ok_or("typed guard is outside the straight-line predicate fragment")?;
     let mut names = BTreeSet::new();
@@ -137,9 +137,7 @@ pub(super) fn typed_guard_normal(
         node: node(&predicate, fields, scale)?,
         scale,
         reads: names,
-        source: crate::lifecycle_guard::fingerprint(program)?,
-        root: "self",
+        replay: super::Replay::Guard(Box::new(admitted)),
         negated: false,
-        typed: Some(program.clone()),
     })
 }

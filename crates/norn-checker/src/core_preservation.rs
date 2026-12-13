@@ -104,15 +104,30 @@ pub(crate) fn finding(
 #[derive(Clone)]
 pub(crate) struct GoverningCoreRule {
     pub(crate) id: String,
-    pub(crate) condition: Option<String>,
-    pub(crate) expression: String,
-    /// Typed invariant program; laws retain their authored expression path.
-    pub(crate) core: Option<norn_ir::v2::core::CoreProgram>,
-    /// `true` for `always` laws and integrity invariants; `false` for `never`.
-    pub(crate) expected: bool,
+    body: RuleBody,
+    single_hop_fields: OnceCell<Option<BTreeSet<String>>>,
+}
+
+#[derive(Clone)]
+enum RuleBody {
+    Invariant(SnapshotInvariant),
+    Law(Box<PredicateLaw>),
+}
+
+#[derive(Clone)]
+struct SnapshotInvariant {
+    program: norn_ir::v2::core::CoreProgram,
+    admitted: OnceCell<Option<Box<norn_core::AdmittedCore>>>,
+}
+
+#[derive(Clone)]
+struct PredicateLaw {
+    condition: Option<String>,
+    expression: String,
+    /// Always requires true and never requires false.
+    expected: bool,
     compiled_condition: OnceCell<Option<Expression>>,
     compiled_response: OnceCell<Option<Expression>>,
-    single_hop_fields: OnceCell<Option<BTreeSet<String>>>,
 }
 
 /// Check core constitutional non-defeasibility, effective core-law enrollment,
@@ -394,12 +409,13 @@ pub(crate) fn governing_core_rules(
         {
             rules.push(GoverningCoreRule {
                 id: law.id.clone(),
-                condition: law.condition.as_ref().map(|c| c.as_str().to_owned()),
-                expression: expression.as_str().to_owned(),
-                core: None,
-                expected,
-                compiled_condition: OnceCell::new(),
-                compiled_response: OnceCell::new(),
+                body: RuleBody::Law(Box::new(PredicateLaw {
+                    condition: law.condition.as_ref().map(|c| c.as_str().to_owned()),
+                    expression: expression.as_str().to_owned(),
+                    expected,
+                    compiled_condition: OnceCell::new(),
+                    compiled_response: OnceCell::new(),
+                })),
                 single_hop_fields: OnceCell::new(),
             });
         }
@@ -418,13 +434,10 @@ fn push_core_invariant(
     if seen_ids.insert(rule_id.clone()) {
         rules.push(GoverningCoreRule {
             id: rule_id,
-            condition: None,
-            expression: crate::lifecycle_guard::fingerprint(&invariant.rule.program)
-                .unwrap_or_else(|_| "invalid-core-invariant".to_owned()),
-            core: Some(invariant.rule.program.clone()),
-            expected: true,
-            compiled_condition: OnceCell::new(),
-            compiled_response: OnceCell::new(),
+            body: RuleBody::Invariant(SnapshotInvariant {
+                program: invariant.rule.program.clone(),
+                admitted: OnceCell::new(),
+            }),
             single_hop_fields: OnceCell::new(),
         });
     }

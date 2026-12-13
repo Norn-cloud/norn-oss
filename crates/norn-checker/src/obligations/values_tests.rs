@@ -154,13 +154,9 @@ fn evaluator(source: &str, a: i128, b: i128) -> Option<bool> {
 }
 
 fn sources() -> impl Strategy<Value = String> {
+    let terms = vec!["self.a", "self.b", "self.a + self.b", "self.a - self.b"];
     let atom = (
-        prop::sample::select(vec![
-            "self.a",
-            "self.b",
-            "self.a + self.b",
-            "self.a - self.b",
-        ]),
+        prop::sample::select(terms),
         prop::sample::select(vec!["==", "!=", "<", "<=", ">", ">="]),
         -300_i64..300,
     )
@@ -236,27 +232,30 @@ fn storage_bounds_decide_what_unbounded_values_leave_contingent() {
 
 #[test]
 fn a_witness_that_fails_storage_or_the_evaluator_is_not_published() {
-    let fields = fields();
-    let normal = normalize("self.a > 5", "self", &fields).expect("linear");
-    let inside = BTreeMap::from([("a".to_owned(), "6".to_owned())]);
-    let mut work = u64::MAX;
-    assert_eq!(
-        revalidates(&inside, &normal, &fields, true, &mut work),
-        Ok(true)
-    );
-    assert_eq!(
-        revalidates(&inside, &normal, &fields, false, &mut work),
-        Ok(false)
-    );
-    let spent = u64::MAX.saturating_sub(work);
-    assert!(spent > 0);
-    let mut scarce = 4_u64;
-    assert!(revalidates(&inside, &normal, &fields, true, &mut scarce).is_err());
-    let malformed = BTreeMap::from([("a".to_owned(), "six".to_owned())]);
-    assert_eq!(
-        revalidates(&malformed, &normal, &fields, true, &mut work),
-        Ok(false)
-    );
+    let decimal = scaled(2);
+    let fields = table([("amount", decimal, None), ("paid", decimal, None)].into_iter());
+    let guard = serde_json::from_value(guards("decisions").remove(2)).expect("Core");
+    let typed = typed_guard_normal(&guard, &fields).expect("typed");
+    let law = normalize("self.amount > 5", "self", &fields).expect("linear");
+    for (normal, amount, paid, mut scarce) in [
+        (law, "6", "5", 4),
+        (typed, "9007199254740992.01", "9007199254740992.00", 0),
+    ] {
+        let row = |a: &str| {
+            BTreeMap::from([
+                ("amount".into(), a.to_owned()),
+                ("paid".into(), paid.to_owned()),
+            ])
+        };
+        let check =
+            |a, expected, work: &mut u64| revalidates(&row(a), &normal, &fields, expected, work);
+        let mut work = u64::MAX;
+        assert_eq!(check(amount, true, &mut work), Ok(true));
+        assert_eq!(check(amount, false, &mut work), Ok(false));
+        assert!(work < u64::MAX);
+        assert!(check(amount, true, &mut scarce).is_err());
+        assert_eq!(check("six", true, &mut work), Ok(false));
+    }
 }
 
 #[test]
