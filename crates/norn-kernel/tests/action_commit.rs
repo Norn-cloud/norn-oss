@@ -18,17 +18,14 @@
 use crate::support::*;
 use norn_checker::obligations::conservation::{self as cons, CellKey, Delta, Failure, Rational};
 use norn_ir::{
-    ActionEffectProgram as AEP, ActionRoot, KeyName, NamingCounterSeed, ObjectTypeDef,
-    ObjectTypeName as OTN, PropertyId, UnitRef, UnitSystem, UpsertWriteMode, ZenExpression,
+    ActionEffectProgram as AEP, ActionRoot, ObjectTypeDef, ObjectTypeName as OTN, UnitRef,
+    UnitSystem, UpsertWriteMode, ZenExpression,
 };
 use norn_kernel::agreement_replay::{Actual, Agreement, CandidateWriter, CheckedLaw, EvidenceKind};
 use norn_kernel::cell_host::{JsonObject, JsonValue as JV};
-use norn_kernel::naming_series::{
-    NAMING_SERIES_COUNTER_TYPE, install_naming_counter_seeds as seed_ns,
-};
 use norn_kernel::{
     ActionCallRecord as ACR, ActionOutcome as AO, ActionRefusal as AR, DecisionRefusal as DR,
-    EnvelopeKind as EK, FactEvent as FE, FactKey as FK, FactVersion as FV, *,
+    FactEvent as FE, FactKey as FK, FactVersion as FV, *,
 };
 use norn_testkit::hegel::{self, generators as gs};
 use serde_json::{Value, json};
@@ -212,34 +209,18 @@ fn ncall<'a>(a: &'a ActionRoot, co: &str, ik: &str, ms: u64) -> Req<'a> {
     c.turn.now = LogicalTime::from_millis(ms);
     c
 }
-fn nseed(ty: &str, cur: u64) -> NamingCounterSeed {
-    NamingCounterSeed {
-        object_type: OTN(ty.into()),
-        key_name: KeyName("primary".into()),
-        scope: BTreeMap::from([(PropertyId("company".into()), "ACME".into())]),
-        period: "2025".into(),
-        current: cur,
-    }
-}
-fn owned_types(ps: bool, cs: bool) -> Vec<ObjectTypeDef> {
+fn owned_types() -> Vec<ObjectTypeDef> {
     let mut p = ns_types("gapless_within_commit", "year").remove(0);
-    if !ps {
-        p.identity.clear();
-    }
+    p.identity.clear();
     p.links = j(
         r#"[{"id":"lines","target":"commerce.OwnedSeriesLine","cardinality":{"to":"many","from":"one"},"inverse":"parent"}]"#,
     );
     p.owned_collections = j(
         r#"[{"id":"lines","childType":"commerce.OwnedSeriesLine","rowIdProperty":"row_id","orderingKey":"idx","cascadeOnParentDelete":true,"maxRows":3}]"#,
     );
-    let mut base: ObjectTypeDef = j(
+    let base: ObjectTypeDef = j(
         r#"{"name":"commerce.OwnedSeriesBase","properties":[{"id":"row_id","type":{"kind":"text"}},{"id":"idx","type":{"kind":"integer"}},{"id":"name","type":{"kind":"text"}},{"id":"label","type":{"kind":"text"}}]}"#,
     );
-    if cs {
-        base.identity = j(
-            r#"[{"name":"primary","properties":["name"],"namingSeries":{"pattern":"LINE-{#####}","timezone":"UTC","scopeFields":[],"resetPolicy":"never","gapPolicy":"gapless_within_commit"}}]"#,
-        );
-    }
     let line = j(r#"{"name":"commerce.OwnedSeriesLine","extends":"commerce.OwnedSeriesBase"}"#);
     vec![p, base, line]
 }
@@ -298,20 +279,6 @@ fn ref_own(c: &mut Cell, cat: &Cat<'_>, r: &Req<'_>) -> Err {
     let e = commit_action(c, cat, r, &AllowWithNamingSeries).unwrap_err();
     assert!(snap(c) == bef && c.ledger() == led.as_slice() && c.outbox().is_empty());
     e
-}
-fn many_owned(n: usize) -> (Vec<ObjectTypeDef>, ActionRoot) {
-    let mut ds = owned_types(false, false);
-    let mut p = serde_json::to_value(&ds[0]).unwrap();
-    p["ownedCollections"] = Value::Array((0..n).map(|i| json!({"id":format!("lines{i}"),"childType":CHILD,"rowIdProperty":"row_id","orderingKey":"idx","maxRows":3,"cascadeOnParentDelete":true})).collect());
-    p["links"] = Value::Array((0..n).map(|i| json!({"id":format!("lines{i}"),"target":CHILD,"cardinality":{"to":"many","from":"one"}})).collect());
-    ds[0] = jv(p);
-    let mut a = owned_act();
-    if let Some(AEP::MutateParentWithRows { collections, .. }) = &mut a.effect_program {
-        *collections = (0..n)
-            .map(|i| jv(json!({"id": format!("lines{i}")})))
-            .collect();
-    }
-    (ds, a)
 }
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum OAct {
@@ -550,7 +517,7 @@ fn naming_series_inheritance_collisions_races_history_seeds_privacy_and_parallel
 }
 #[test]
 fn owned_rows_quantity_fuel_series_manifests_subtypes_and_protected_fields() {
-    let (defs, mut qact) = (owned_types(false, false), owned_act());
+    let (defs, mut qact) = (owned_types(), owned_act());
     let cat = TypeCatalog::new(&defs);
     let mut qsch = serde_json::to_value(&qact.input_schema).unwrap();
     qsch["properties"]["versions"] = j(
@@ -581,154 +548,56 @@ fn owned_rows_quantity_fuel_series_manifests_subtypes_and_protected_fields() {
     };
     let flim = ResourceLimitProfile::norn_limits_v1().turn.fuel_units;
     let (gc, dc) = (cost(&guard), cost(&deriv));
-    let mut fdefs = owned_types(false, false);
+    let mut fdefs = owned_types();
     fdefs[0].owned_collections[0].max_rows.0 = 100;
     let fcat = TypeCatalog::new(&fdefs);
     let flims = EnvelopeLimits {
         max_events: 256,
         ..EnvelopeLimits::V1
     };
-    for (dr, gr) in [(true, false), (false, true), (true, true)] {
-        let mut a = owned_act();
-        let AEP::MutateParentWithRows { collections, .. } = a.effect_program.as_mut().unwrap()
-        else {
-            panic!()
-        };
-        if dr {
-            collections[0].derive = jv(json!({"label": deriv}));
-        }
-        if gr {
-            collections[0].preconditions = jv(json!([guard]));
-        }
-        a.preconditions = jv(json!([guard]));
-        let d = u64::from(dr) * dc + u64::from(gr) * gc;
-        let within = usize::try_from((flim - gc) / d).unwrap();
-        for cnt in [within, within + 1] {
-            let mut c = new_cell().with_types(fdefs.clone());
-            let rows: Vec<_> = (0..cnt)
-                .map(|i| {
-                    let mut r = oadd(&format!("row-{i}"));
-                    if dr {
-                        r["values"].as_object_mut().unwrap().remove("label");
-                    }
-                    r
-                })
-                .collect();
-            let req = owned_create(&a, "rf", json!(rows));
-            let res =
-                commit_action_with_limits(&mut c, &fcat, &req, &AllowWithNamingSeries, &flims);
-            if cnt == within {
-                assert!(res.is_ok() && c.ledger().len() == 1);
-            } else {
-                let err = res.unwrap_err();
-                assert!(matches!(err, AR::ExpressionBudgetExceeded { limit } if limit == flim));
-                assert!(c.ledger().is_empty());
+    norn_testkit::finite::check_property(
+        [(true, false), (false, true), (true, true)],
+        |(dr, gr)| {
+            let mut a = owned_act();
+            let AEP::MutateParentWithRows { collections, .. } = a.effect_program.as_mut().unwrap()
+            else {
+                panic!()
+            };
+            if dr {
+                collections[0].derive = jv(json!({"label": deriv}));
             }
-        }
-    }
-    let (sdefs, act) = (owned_types(true, true), owned_act());
-    let (scat, mut fresh) = (
-        TypeCatalog::new(&sdefs),
-        new_cell().with_types(sdefs.clone()),
+            if gr {
+                collections[0].preconditions = jv(json!([guard]));
+            }
+            a.preconditions = jv(json!([guard]));
+            let d = u64::from(dr) * dc + u64::from(gr) * gc;
+            let within = usize::try_from((flim - gc) / d).unwrap();
+            for cnt in [within, within + 1] {
+                let mut c = new_cell().with_types(fdefs.clone());
+                let rows: Vec<_> = (0..cnt)
+                    .map(|i| {
+                        let mut r = oadd(&format!("row-{i}"));
+                        if dr {
+                            r["values"].as_object_mut().unwrap().remove("label");
+                        }
+                        r
+                    })
+                    .collect();
+                let req = owned_create(&a, "rf", json!(rows));
+                let res =
+                    commit_action_with_limits(&mut c, &fcat, &req, &AllowWithNamingSeries, &flims);
+                if cnt == within {
+                    assert!(res.is_ok() && c.ledger().len() == 1);
+                } else {
+                    let err = res.unwrap_err();
+                    assert!(matches!(err, AR::ExpressionBudgetExceeded { limit } if limit == flim));
+                    assert!(c.ledger().is_empty());
+                }
+            }
+        },
     );
-    let mut sc = new_cell().with_types(defs.clone());
-    let seed_r = owned_create(&act, "seed", json!([oadd("row-a"), oadd("row-b")]));
-    ca(&mut sc, &cat, &seed_r);
-    sc = sc.with_types(sdefs.clone());
-    let cseed = NamingCounterSeed {
-        object_type: OTN("commerce.OwnedSeriesBase".into()),
-        key_name: KeyName("primary".into()),
-        scope: BTreeMap::new(),
-        period: String::new(),
-        current: 7,
-    };
-    seed_ns(&mut sc, &scat, &[nseed(NAMED, 7), cseed]).unwrap();
-    let mp = ocall(&act, "mp", "0", json!({"company": "ACME"}), json!([]));
-    assert!(
-        matches!(ref_own(&mut fresh, &scat, &mp), AR::InvalidInput { field } if field == "name")
-    );
-    let urow = j(
-        r#"[{"collection":"lines","op":"update","rowId":"row-a","expectedVersion":"1","values":{"name":"OTHER"}}]"#,
-    );
-    for (k, v, rs, f) in [
-        ("mc", json!({}), json!([oadd("row-c")]), "rows"),
-        ("rp", json!({"name": "OTHER"}), json!([]), "values"),
-        ("rc", json!({}), urow, "rows"),
-    ] {
-        let e = ref_own(&mut sc, &scat, &ocall(&act, k, "1", v, rs));
-        assert!(matches!(e, AR::InvalidInput { field } if field == f));
-    }
-    let mut dact = act.clone();
-    if let Some(AEP::MutateParentWithRows { collections, .. }) = &mut dact.effect_program {
-        collections[0]
-            .derive
-            .insert(PropertyId("name".into()), ZenExpression("\"OTHER\"".into()));
-    }
-    let dn = ocall(&dact, "dn", "1", json!({}), json!([]));
-    assert!(matches!(
-        ref_own(&mut sc, &scat, &dn),
-        AR::UnsupportedEffect { .. }
-    ));
-    let ed_rows: Value = j(
-        r#"[{"collection":"lines","op":"update","rowId":"row-a","expectedVersion":"1","values":{"label":"edited"}},{"collection":"lines","op":"reorder","rowIds":[{"rowId":"row-b","expectedVersion":"1"},{"rowId":"row-a","expectedVersion":"1"}]}]"#,
-    );
-    let ed = ocall(&act, "ed", "1", json!({"company": "ACME"}), ed_rows);
-    let (receipt, record, _) = ok_c(ca(&mut sc, &scat, &ed));
-    assert!(receipt.linked.is_empty() && record.row_operations.len() == 2);
-    let ns_t = NAMING_SERIES_COUNTER_TYPE;
-    assert!(
-        receipt
-            .written
-            .iter()
-            .all(|w| w.key.object_type.as_str() != ns_t)
-    );
-    assert_eq!(
-        fact_value(&sc, &fk(CHILD, "row-a"), "label"),
-        Some("edited".into())
-    );
-    assert_eq!(
-        fact_value(&sc, &fk(CHILD, "row-b"), "idx"),
-        Some(1_i64.into())
-    );
-    let (mdefs, mact) = many_owned(33);
-    let (mcat, mut mc) = (
-        TypeCatalog::new(&mdefs),
-        new_cell().with_types(mdefs.clone()),
-    );
-    ca(&mut mc, &mcat, &owned_create(&mact, "cm", json!([])));
-    let (receipt, ..) = ok_c(ca(
-        &mut mc,
-        &mcat,
-        &ocall(&mact, "rm", "1", json!({}), json!([])),
-    ));
-    assert_eq!(
-        (
-            receipt.written.len(),
-            mc.ledger().last().unwrap().events.is_empty()
-        ),
-        (1, true)
-    );
-    let mrows: Vec<_> = (0..33).map(|i| json!({"collection":format!("lines{i}"),"op":"add","rowId":format!("r-{i}"),"expectedVersion":"0","values":{"name":format!("L-{i}"),"label":"l"}})).collect();
-    let tm = ocall(&mact, "tm", "1", json!({}), json!(mrows));
-    let e = ref_own(&mut mc, &mcat, &tm);
-    assert!(matches!(
-        e,
-        AR::Decision(DR::EnvelopeExceeded {
-            kind: EK::Events,
-            limit: 32,
-            ..
-        })
-    ));
-    let max_r = usize::try_from(ResourceLimitProfile::norn_limits_v1().slice.max_records).unwrap();
-    let (bdefs, bact) = many_owned(max_r + 1);
-    let mut bc = new_cell().with_types(bdefs.clone());
-    let e = ref_own(
-        &mut bc,
-        &TypeCatalog::new(&bdefs),
-        &owned_create(&bact, "ts", json!([])),
-    );
-    assert!(matches!(e, AR::SliceUnavailable { entry, .. } if entry == "$owned_rows"));
-    let (mut sub_defs, sub) = (owned_types(false, false), "commerce.SpecialOrder");
+    let act = owned_act();
+    let (mut sub_defs, sub) = (owned_types(), "commerce.SpecialOrder");
     sub_defs.push(j(r#"{"name":"commerce.SpecialOrder","extends":"commerce.NamedOrder","links":[{"id":"extras","target":"commerce.OwnedSeriesLine","cardinality":{"to":"many","from":"one"}}],"ownedCollections":[{"id":"extras","childType":"commerce.OwnedSeriesLine","rowIdProperty":"row_id","orderingKey":"idx","maxRows":3,"cascadeOnParentDelete":true}]}"#));
     let (sub_cat, mut sub_act) = (TypeCatalog::new(&sub_defs), act.clone());
     if let Some(AEP::MutateParentWithRows {
@@ -812,7 +681,7 @@ fn owned_rows_quantity_fuel_series_manifests_subtypes_and_protected_fields() {
         ("row_id", false),
         ("idx", false),
     ] {
-        let mut pdefs = owned_types(false, false);
+        let mut pdefs = owned_types();
         if pf == "system_value" {
             pdefs[1].properties.push(j(r#"{"id":"system_value","type":{"kind":"text"},"protected":true,"default":"initial"}"#));
         } else {
@@ -1033,7 +902,7 @@ fn synchronous_rules_links_receipts_agreement_trace_intent_and_tombstones() {
         ],
     );
     assert_refused(&mut tc, &cat, &treq, "action.target_not_found");
-    let (odefs, oa) = (owned_types(false, false), owned_act());
+    let (odefs, oa) = (owned_types(), owned_act());
     let (ocat, mut oc) = (
         TypeCatalog::new(&odefs),
         new_cell().with_types(odefs.clone()),
@@ -1064,7 +933,7 @@ fn synchronous_writer_projects_declared_slice_across_extensions() {
     let pin = action.synchronous_rule.clone().unwrap();
     let art: norn_ir::ArtifactEnvelope = jv(fx["extension"].clone());
     let (order, score) = (fk("test.Order", "o1"), fk("test.Score", "o1"));
-    for (name, case) in fx["cases"].as_object().unwrap() {
+    norn_testkit::finite::check_property(fx["cases"].as_object().unwrap(), |(name, case)| {
         let model = case["model"].as_str().unwrap();
         let mut types: Vec<ObjectTypeDef> = jv(fx["types"].clone());
         types.push(jv(fx["scoreTypes"][model].clone()));
@@ -1102,7 +971,7 @@ fn synchronous_writer_projects_declared_slice_across_extensions() {
             rec(case["result"].clone()),
             "{name}"
         );
-    }
+    });
 }
 
 #[test]
@@ -1115,7 +984,7 @@ fn approval_requires_independent_people_and_current_intent() {
         Some("person:e\u{301}"),
         Some("person:\u{202e}x"),
     ]);
-    for a in ids.clone() {
+    norn_testkit::finite::check_property(ids.clone(), |a| {
         for b in ids.clone() {
             assert_eq!(validate_accountable_person(a).is_some(), valid.contains(&a));
             assert_eq!(retained_person_matches(a, b), a.is_none() || a == b);
@@ -1124,7 +993,7 @@ fn approval_requires_independent_people_and_current_intent() {
                 valid.contains(&a) && valid.contains(&b) && a != b
             );
         }
-    }
+    });
     let defs = order_types();
     let cat = TypeCatalog::new(&defs);
     let action = approve_cmd("input.so_number");

@@ -392,6 +392,20 @@ impl Dec {
 
 #[cfg(test)]
 mod tests {
+
+    fn check_property<T>(domain: impl IntoIterator<Item = T>, law: impl FnMut(T)) {
+        let mut cases = domain.into_iter().peekable();
+        assert!(cases.peek().is_some(), "empty property domain");
+        cases.for_each(law);
+    }
+    fn check_oracle<T, E>(
+        domain: impl IntoIterator<Item = T>,
+        law: impl FnMut(T) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let mut cases = domain.into_iter().peekable();
+        assert!(cases.peek().is_some(), "empty oracle domain");
+        cases.try_for_each(law)
+    }
     use super::{Dec, MAX_SCALED_MANTISSA, Rounding, rounded_quotient};
     use crate::ir::ScaledOp;
 
@@ -405,50 +419,50 @@ mod tests {
 
     #[test]
     fn scaling_handles_full_width_and_deep_fractional_places() -> crate::Result<()> {
-        let smallest = Dec {
-            mantissa: 1,
-            scale: u8::MAX,
-        };
-        assert_eq!(smallest.to_string().parse::<Dec>()?, smallest);
-        let extreme = Dec {
-            mantissa: i128::MIN,
-            scale: 0,
-        };
-        assert_eq!(
-            extreme.div(extreme, 2, Rounding::Refuse)?.to_string(),
-            "1.00"
-        );
-        assert_eq!(extreme.div(Dec::from(1), 0, Rounding::Refuse)?, extreme);
-        assert!(smallest < Dec::from(1));
-        assert_eq!(smallest.rescale(0, Rounding::HalfEven)?, Dec::from(0));
-        assert_eq!(
-            smallest.rescale(0, Rounding::Refuse).unwrap_err().code(),
-            "rounding-required"
-        );
-        assert_eq!(
-            extreme
-                .div(Dec::from(-1), 0, Rounding::Refuse)
-                .unwrap_err()
-                .code(),
-            "overflow"
-        );
-        let zero = smallest.div(Dec::from(0), 0, Rounding::Floor);
-        assert_eq!(zero.unwrap_err().code(), "div-by-zero");
-        let coarse = Dec {
-            mantissa: i128::MAX / 10 + 1,
-            scale: 0,
-        };
-        let correction = Dec {
-            mantissa: 3,
-            scale: 1,
-        };
-        assert_eq!(coarse.checked_sub(correction)?.mantissa, i128::MAX);
+        check_oracle(40..=u8::MAX, |scale| -> crate::Result<()> {
+            let smallest = Dec { mantissa: 1, scale };
+            assert_eq!(smallest.to_string().parse::<Dec>()?, smallest);
+            let extreme = Dec {
+                mantissa: i128::MIN,
+                scale: 0,
+            };
+            assert_eq!(
+                extreme.div(extreme, 2, Rounding::Refuse)?.to_string(),
+                "1.00"
+            );
+            assert_eq!(extreme.div(Dec::from(1), 0, Rounding::Refuse)?, extreme);
+            assert!(smallest < Dec::from(1));
+            assert_eq!(smallest.rescale(0, Rounding::HalfEven)?, Dec::from(0));
+            assert_eq!(
+                smallest.rescale(0, Rounding::Refuse).unwrap_err().code(),
+                "rounding-required"
+            );
+            assert_eq!(
+                extreme
+                    .div(Dec::from(-1), 0, Rounding::Refuse)
+                    .unwrap_err()
+                    .code(),
+                "overflow"
+            );
+            let zero = smallest.div(Dec::from(0), 0, Rounding::Floor);
+            assert_eq!(zero.unwrap_err().code(), "div-by-zero");
+            let coarse = Dec {
+                mantissa: i128::MAX / 10 + 1,
+                scale: 0,
+            };
+            let correction = Dec {
+                mantissa: 3,
+                scale: 1,
+            };
+            assert_eq!(coarse.checked_sub(correction)?.mantissa, i128::MAX);
+            Ok(())
+        })?;
         Ok(())
     }
 
     #[test]
     fn payroll_rounding_matches_integer_quotient_and_remainder() -> crate::Result<()> {
-        for minutes in 1..=240_i64 {
+        check_oracle(1..=240_i64, |minutes| -> crate::Result<()> {
             for cents_per_hour in [1250, 1305, 1473, 1860] {
                 let numerator = minutes * cents_per_hour;
                 let (whole, remainder) = (numerator / 60, numerator % 60);
@@ -457,13 +471,14 @@ mod tests {
                 let paid = Dec::from(numerator).div(Dec::from(60), 0, Rounding::HalfEven)?;
                 assert_eq!(paid, Dec::from(expected));
             }
-        }
+            Ok(())
+        })?;
         Ok(())
     }
 
     #[test]
     fn scaled_rounded_quotient_covers_small_domain_and_i128_min() {
-        for rounding in ALL_ROUNDINGS {
+        check_property(ALL_ROUNDINGS, |rounding| {
             for n in i8::MIN..=i8::MAX {
                 let n = i128::from(n);
                 for d in i8::MIN..=i8::MAX {
@@ -510,7 +525,7 @@ mod tests {
                     }
                 }
             }
-        }
+        });
         let half = 1_i128 << 126;
         for n in [i128::MIN, i128::MIN + 1, -half, -1, 0, 1, half, i128::MAX] {
             for d in [i128::MIN, 3] {
@@ -645,14 +660,14 @@ mod tests {
         // Precise trap mapping across scale limit, operand precision, 96-bit operand
         // validation at declared scale (including cancelling pairs), 96-bit final bound,
         // intermediate overflow, and div-by-zero precedence.
-        for rounding in ALL_ROUNDINGS {
+        check_property(ALL_ROUNDINGS, |rounding| {
             assert_eq!(
                 fine.scaled_binary(Dec::from(1), ScaledOp::Add, 2, rounding)
                     .unwrap_err()
                     .code(),
                 "rounding-required"
             );
-        }
+        });
         for (a, b, op, scale, code) in [
             (Dec::from(1), Dec::from(1), ScaledOp::Add, 19, "type"),
             (over_max, under_min, ScaledOp::Add, 0, "overflow"),

@@ -36,7 +36,7 @@ fn every_authority_bearing_kind_requires_governed_approval_and_activation() {
         ArtifactKind::Model,
     ];
 
-    for kind in authority_bearing {
+    crate::check_property(authority_bearing, |kind| {
         assert!(direct_artifact_write_allowed(
             &kind,
             &ArtifactLifecycle::Draft
@@ -53,41 +53,44 @@ fn every_authority_bearing_kind_requires_governed_approval_and_activation() {
             &kind,
             &ArtifactLifecycle::Active
         ));
-    }
+    });
 }
 
 #[test]
 fn non_authoritative_lifecycles_remain_directly_writable() {
-    for kind in [
-        ArtifactKind::Entity,
-        ArtifactKind::Relation,
-        ArtifactKind::Action,
-        ArtifactKind::Rule,
-        ArtifactKind::Connector,
-        ArtifactKind::Customization,
-        ArtifactKind::Setting,
-        ArtifactKind::BusinessPack,
-        ArtifactKind::Policy,
-        ArtifactKind::Widget,
-        ArtifactKind::Derived,
-        ArtifactKind::SourceSchema,
-        ArtifactKind::Mapping,
-        ArtifactKind::Law,
-        ArtifactKind::DefinedConcept,
-        ArtifactKind::Labels,
-        ArtifactKind::Model,
-    ] {
-        assert!(direct_artifact_write_allowed(
-            &kind,
-            &ArtifactLifecycle::Deprecated
-        ));
-        assert!(direct_artifact_write_allowed(
-            &kind,
-            &ArtifactLifecycle::Superseded
-        ));
-        assert!(direct_artifact_write_allowed(
-            &kind,
-            &ArtifactLifecycle::Rejected
-        ));
-    }
+    crate::check_property(
+        [
+            ArtifactKind::Entity,
+            ArtifactKind::Relation,
+            ArtifactKind::Action,
+            ArtifactKind::Rule,
+            ArtifactKind::Connector,
+            ArtifactKind::Customization,
+            ArtifactKind::Setting,
+            ArtifactKind::BusinessPack,
+            ArtifactKind::Policy,
+            ArtifactKind::Widget,
+            ArtifactKind::Derived,
+            ArtifactKind::SourceSchema,
+            ArtifactKind::Mapping,
+            ArtifactKind::Law,
+            ArtifactKind::DefinedConcept,
+            ArtifactKind::Labels,
+            ArtifactKind::Model,
+        ],
+        |kind| {
+            assert!(direct_artifact_write_allowed(
+                &kind,
+                &ArtifactLifecycle::Deprecated
+            ));
+            assert!(direct_artifact_write_allowed(
+                &kind,
+                &ArtifactLifecycle::Superseded
+            ));
+            assert!(direct_artifact_write_allowed(
+                &kind,
+                &ArtifactLifecycle::Rejected
+            ));
+        },
+    );
 }

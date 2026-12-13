@@ -11,11 +11,11 @@ fn fold_aggregate_preserves_exactness_and_checks_the_final_range() {
     let amount = |text| member(number(text));
     let max = "79228162514264337593543950335";
     let mut terms = [max, "1", "-1"];
-    for _ in 0..terms.len() {
+    crate::check_property(0..terms.len(), |_| {
         let [a, b, c] = terms;
         for order in [terms, [a, c, b]] { assert_eq!(sum(&order.map(amount)), Ok(number(max)), "{order:?}"); }
         terms.rotate_left(1);
-    }
+    });
     assert!(matches!(sum(&[max, "1"].map(amount)), Err(AggregateError::Overflow { .. })));
     let members = ["0.1", "0.2", "10.25"].map(amount);
     assert_eq!(sum(&members), Ok(number("10.55")));

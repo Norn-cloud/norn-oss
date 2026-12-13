@@ -398,7 +398,7 @@ mod tests {
 
     #[test]
     fn full_width_cancellation_and_minimum_result() {
-        for a in [i128::MIN, i128::MAX, -i128::MAX, -1, 0, 1] {
+        crate::check_property([i128::MIN, i128::MAX, -i128::MAX, -1, 0, 1], |a| {
             for b in (-128..=128).chain([i128::MIN, i128::MAX]) {
                 let prefix = ExactSum::ZERO.add(a);
                 let sum = prefix.and_then(|s| s.add(b));
@@ -406,7 +406,7 @@ mod tests {
                 assert_eq!(sum.and_then(|s| s.retract(b)), prefix);
             }
             assert_eq!(Amount::new(a).is_some(), a != i128::MIN);
-        }
+        });
         let limbs =
             [(0, 0), (0, u128::MAX), (1, 0), (u32::MAX, u128::MAX)].map(|(hi, lo)| U160 { hi, lo });
         for (pos, neg, terms) in limbs.into_iter().flat_map(|p| {

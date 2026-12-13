@@ -90,11 +90,11 @@ mod tests {
     #[test]
     fn kernel_record_kind_roundtrip_and_case_folding() {
         let mut names = BTreeSet::new();
-        for &k in KernelRecordKind::ALL {
+        norn_testkit::finite::check_property(KernelRecordKind::ALL, |&k| {
             let n = k.as_str();
             assert!(n.starts_with("norn.") && names.insert(n), "{n}");
             assert_eq!((KernelRecordKind::from_name(n), KernelRecordKind::from_name_ignore_ascii_case(&n.to_ascii_lowercase()), KernelRecordKind::from_name_ignore_ascii_case(&n.to_ascii_uppercase())), (Some(k), Some(k), Some(k)));
-        }
+        });
         for u in ["", "norn.", "norn.Unknown", "acme.Order", "norn.ActionCall "] {
             assert_eq!((KernelRecordKind::from_name(u), KernelRecordKind::from_name_ignore_ascii_case(u)), (None, None), "{u}");
         }

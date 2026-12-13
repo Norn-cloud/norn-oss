@@ -35,23 +35,23 @@ fn manifest_maps_twenty_five_live_suites_both_targets_and_shift_two() {
     let manifest: Json = serde_json::from_str(MANIFEST).unwrap();
     let [targets, suites, acceptance] = ["targets", "suites", "acceptance"].map(|key| manifest[key].as_array().unwrap());
     let mut ids = BTreeSet::new();
-    for (kind, all) in [("target", targets), ("suite", suites), ("acceptance", acceptance)] {
+    crate::check_property([("target", targets), ("suite", suites), ("acceptance", acceptance)], |(kind, all)| {
         for entry in all {
             assert!(ids.insert(entry["id"].as_str().unwrap()), "{entry}");
             let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../").to_owned() + entry["file"].as_str().unwrap();
             let live = std::fs::read_to_string(file).map(|s| s.contains(&format!("fn {}(", entry["test"].as_str().unwrap())));
             assert!(cfg!(target_arch = "wasm32") || live.unwrap(), "{kind}: {entry}");
         }
-    }
+    });
     assert_eq!((suites.len(), targets.iter().map(|t| t["id"].as_str().unwrap()).collect::<Vec<_>>()), (25, vec!["native", "wasm32"]));
     assert!(acceptance[0]["suites"].as_array().unwrap().iter().all(|s| ids.contains(s.as_str().unwrap())));
 }
 #[test]
 fn typed_programs_and_refused_text_table() {
     let manifest: Json = serde_json::from_str(MANIFEST).unwrap();
-    for row in manifest["parity"].as_array().unwrap() {
+    crate::check_property(manifest["parity"].as_array().unwrap(), |row| {
         assert_eq!(v2(row), row["want"], "{row}");
-    }
+    });
     for version in ["1.0", "2.0", "3"] {
         for row in manifest["unsupported"].as_array().unwrap() {
             let wire = json!({"ruleId":"test","ruleVersion":version,"params":{},"output":{"kind":"bool"},"body":row["source"]});

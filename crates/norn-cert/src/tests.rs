@@ -56,7 +56,7 @@ fn check(goal: &CertGoal, multipliers: &[&str]) -> Result<(), CertError> {
 fn valid_certificates_pass_and_seal_their_goal() {
     let goal = linear_goal(2);
     let mut refs = std::collections::BTreeSet::new();
-    for n in 1_i64..=16 {
+    crate::check_property(1_i64..=16, |n| {
         let x = n.to_string();
         let twice = n.saturating_mul(2).to_string();
         let bound = farkas(&goal, &[&x, &twice, &x]);
@@ -78,14 +78,14 @@ fn valid_certificates_pass_and_seal_their_goal() {
                 .binding(),
             finite.binding()
         );
-    }
+    });
 }
 
 #[test]
 fn substituted_certificates_are_rejected() {
     let issued = linear_goal(2);
     let bound = farkas(&issued, &["1/2", "1", "1/2"]);
-    for mask in 0..32_u8 {
+    crate::check_property(0..32_u8, |mask| {
         let target = CertGoal::new(
             if mask & 1 == 0 { DEFINITIONS } else { [8; 32] },
             if mask & 2 == 0 { FRAME } else { [9; 32] },
@@ -106,13 +106,13 @@ fn substituted_certificates_are_rejected() {
             result.err(),
             (mask != 0).then_some(CertError::BindingMismatch)
         );
-    }
+    });
 }
 
 #[test]
 fn adversarial_farkas_certificates_fail_closed() {
     let goal = linear_goal(2);
-    for a in -1_i64..=3 {
+    crate::check_property(-1_i64..=3, |a| {
         for b in 0..=6 {
             for c in 0..=3 {
                 let result = check(&goal, &[&a.to_string(), &b.to_string(), &c.to_string()]);
@@ -130,7 +130,7 @@ fn adversarial_farkas_certificates_fail_closed() {
                 assert_eq!(result, expected);
             }
         }
-    }
+    });
     for n in 0..=6 {
         if n != 3 {
             assert_eq!(
@@ -147,22 +147,10 @@ fn adversarial_farkas_certificates_fail_closed() {
             Err(CertError::ArithmeticOverflow)
         );
     }
-    for malformed in [
-        "2/4",
-        "1/0",
-        "01",
-        "-0",
-        "0/3",
-        "1/1",
-        "+1",
-        "1.5",
-        "",
-        "-",
-        "1/-2",
-        "1/2/3",
-        "x",
-        "9223372036854775808",
-    ] {
+    for malformed in "2/4 1/0 01 -0 0/3 1/1 +1 1.5 - 1/-2 1/2/3 x 9223372036854775808"
+        .split(' ')
+        .chain([""])
+    {
         for index in 0..3 {
             let mut values = ["1/2", "1", "1/2"];
             values[index] = malformed;
@@ -179,7 +167,7 @@ fn budgets_and_kinds_fail_closed() {
     let goal = linear_goal(2);
     let bound = farkas(&goal, &["1/2", "1", "1/2"]);
     let base = CertBudget::default();
-    for steps in 0..=10 {
+    crate::check_property(0..=10, |steps| {
         for hypotheses in 2..=3 {
             for variables in 1..=2 {
                 for multiplier_bytes in 2..=3 {
@@ -199,7 +187,7 @@ fn budgets_and_kinds_fail_closed() {
                 }
             }
         }
-    }
+    });
     for last in -1..=3 {
         let finite = finite_goal(vec![vec![0], vec![last]], vec![row(&[1], -2)]);
         for cases in 1..=3 {
@@ -288,7 +276,7 @@ fn trusted_base_log_audits_source_drift_and_taint() {
         .into_iter()
         .map(|(module, source)| (module.to_owned(), source_sha256(source)))
         .collect();
-    for mask in 0..32_u8 {
+    crate::check_property(0..32_u8, |mask| {
         let mut entries = vec![
             entry("a.rs", b"a", &[]),
             entry("b.rs", b"b", &[]),
@@ -322,5 +310,5 @@ fn trusted_base_log_audits_source_drift_and_taint() {
             });
         }
         assert_eq!(TrustedBaseLog { entries }.audit(&current), expected);
-    }
+    });
 }

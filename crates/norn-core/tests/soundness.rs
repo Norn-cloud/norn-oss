@@ -142,13 +142,13 @@ proptest! {
 fn generator_reaches_every_trap_kind_and_total_programs() {
     let mut kinds = BTreeSet::new();
     let mut totals = 0_usize;
-    for start in [0_u64, 1000, 2000] {
+    crate::check_property([0_u64, 1000, 2000], |start| {
         for offset in 0..1000 {
             let (seen, total) = check(start + offset);
             kinds.extend(seen);
             totals = totals.saturating_add(usize::from(total));
         }
-    }
+    });
     let expected = BTreeSet::from([
         TrapKind::Overflow,
         TrapKind::DivByZero,

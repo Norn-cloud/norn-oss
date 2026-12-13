@@ -3103,111 +3103,6 @@ mod field_authority_tests {
 
     #[test]
     fn protected_and_refused_effective_view_rules_table() {
-        let obj = counter();
-        let cat = TypeCatalog::new([&obj]);
-        let key = FactKey::new("test.Counter", "one");
-        let vals = JsonObject::from([("total".into(), JsonValue::from(2_i64))]);
-        let ch: [FactChange; 5] = serde_json::from_str(r#"[{"op":"delete","objectType":"test.Counter","key":"one"},{"op":"create","objectType":"test.Counter","key":"one","values":{"total":1}},{"op":"set","objectType":"test.Counter","key":"one","property":"total","value":3},{"op":"transition","objectType":"test.Counter","key":"one","lifecycle":"total","transition":"close"},{"op":"create","objectType":"test.Counter","key":"one","values":{}}]"#).unwrap();
-        for origin in [
-            AdmissionOrigin::Command,
-            AdmissionOrigin::Observation,
-            AdmissionOrigin::OwnedRows,
-        ] {
-            let mut w = working(&key, &vals);
-            for (c, code) in [
-                (&ch[0], "decision.invalid_output"),
-                (&ch[4], "decision.object_exists"),
-            ] {
-                assert_eq!(
-                    apply(&cat, &mut w, c, origin, None).unwrap_err().code(),
-                    code
-                );
-                let e = w.get(&key).unwrap();
-                assert!(e.values.as_ref() == Some(&vals) && !e.written);
-            }
-        }
-        let ref_cat = refused_catalog(&obj);
-        assert!(ref_cat.effective_view_refused(&obj.name));
-        for c in &ch[..4] {
-            let mut w = working(&key, &vals);
-            assert_eq!(
-                apply(&ref_cat, &mut w, c, AdmissionOrigin::Command, None)
-                    .unwrap_err()
-                    .code(),
-                "decision.invalid_output"
-            );
-            let e = w.get(&key).unwrap();
-            assert!(e.values.as_ref() == Some(&vals) && !e.written);
-        }
-    }
-
-    fn refused_catalog(object: &ObjectTypeDef) -> TypeCatalog<'_> {
-        let catalog = TypeCatalog::new([object]);
-        assert!(catalog.refuse_effective_view_for_test());
-        catalog
-    }
-
-    /// ACTOR-STAMP-1: a creator stamp admits exactly its own create, of its
-    /// own protected property, with its own principal, on the command path.
-    /// Every other protected write keeps refusing (FA-PROTECT-1).
-    #[test]
-    fn creator_stamp_admits_only_its_principal_on_its_own_create() {
-        let object: ObjectTypeDef = serde_json::from_value(serde_json::json!({
-            "name": "test.Note", "properties": [{ "id": "owner",
-                "type": { "kind": "text" }, "protected": true }]
-        }))
-        .unwrap();
-        let catalog = TypeCatalog::new([&object]);
-        let key = FactKey::new("test.Note", "one");
-        let stamp = super::CreatorStamp {
-            key: key.clone(),
-            properties: BTreeSet::from(["owner".to_owned()]),
-            principal: "person:creator".to_owned(),
-        };
-        let create = |key: &FactKey, owner: &str| FactChange::Create {
-            object_type: key.object_type.clone(),
-            key: key.key.clone(),
-            values: JsonObject::from([("owner".to_owned(), JsonValue::String(owner.into()))]),
-        };
-        let command = AdmissionOrigin::Command;
-        let principal = stamp.principal.as_str();
-        let mut empty = BTreeMap::new();
-        assert!(
-            apply(
-                &catalog,
-                &mut empty,
-                &create(&key, principal),
-                command,
-                Some(&stamp)
-            )
-            .is_ok()
-        );
-        let other = FactKey::new("test.Note", "two");
-        for (target, owner, origin, stamp) in [
-            (&key, principal, command, None),
-            (&key, "person:spoofed", command, Some(&stamp)),
-            (&other, principal, command, Some(&stamp)),
-            (&key, principal, AdmissionOrigin::Observation, Some(&stamp)),
-        ] {
-            let change = create(target, owner);
-            let error = apply(&catalog, &mut BTreeMap::new(), &change, origin, stamp).unwrap_err();
-            assert_eq!(error.code(), "decision.invalid_output", "{change:?}");
-        }
-        let values = JsonObject::from([("owner".into(), JsonValue::String(principal.into()))]);
-        let mut working = working(&key, &values);
-        let overwrite = FactChange::Set {
-            object_type: key.object_type.clone(),
-            key: key.key.clone(),
-            property: norn_ir::PropertyId("owner".into()),
-            value: JsonValue::String("person:creator".into()),
-        };
-        let error = apply(&catalog, &mut working, &overwrite, command, Some(&stamp)).unwrap_err();
-        assert_eq!(error.code(), "decision.invalid_output");
-        assert!(!working.get(&key).unwrap().written);
-    }
-
-    #[test]
-    fn refused_effective_view_keeps_the_implicit_checks() {
         let object: ObjectTypeDef = serde_json::from_value(serde_json::json!({
             "name": "test.Counter", "properties": [{ "id": "total",
                 "type": { "kind": "integer" } }]
@@ -3234,5 +3129,120 @@ mod field_authority_tests {
         let unknown = ObjectTypeName("test.Missing".to_owned());
         assert!(!refused.effective_view_refused(&unknown));
         assert!(!refused.has_invariants(&unknown).unwrap());
+        let obj = counter();
+        let cat = TypeCatalog::new([&obj]);
+        let key = FactKey::new("test.Counter", "one");
+        let vals = JsonObject::from([("total".into(), JsonValue::from(2_i64))]);
+        let ch: [FactChange; 5] = serde_json::from_str(r#"[{"op":"delete","objectType":"test.Counter","key":"one"},{"op":"create","objectType":"test.Counter","key":"one","values":{"total":1}},{"op":"set","objectType":"test.Counter","key":"one","property":"total","value":3},{"op":"transition","objectType":"test.Counter","key":"one","lifecycle":"total","transition":"close"},{"op":"create","objectType":"test.Counter","key":"one","values":{}}]"#).unwrap();
+        norn_testkit::finite::check_property(
+            [
+                AdmissionOrigin::Command,
+                AdmissionOrigin::Observation,
+                AdmissionOrigin::OwnedRows,
+            ],
+            |origin| {
+                let mut w = working(&key, &vals);
+                for (c, code) in [
+                    (&ch[0], "decision.invalid_output"),
+                    (&ch[4], "decision.object_exists"),
+                ] {
+                    assert_eq!(
+                        apply(&cat, &mut w, c, origin, None).unwrap_err().code(),
+                        code
+                    );
+                    let e = w.get(&key).unwrap();
+                    assert!(e.values.as_ref() == Some(&vals) && !e.written);
+                }
+            },
+        );
+        let ref_cat = refused_catalog(&obj);
+        assert!(ref_cat.effective_view_refused(&obj.name));
+        for c in &ch[..4] {
+            let mut w = working(&key, &vals);
+            assert_eq!(
+                apply(&ref_cat, &mut w, c, AdmissionOrigin::Command, None)
+                    .unwrap_err()
+                    .code(),
+                "decision.invalid_output"
+            );
+            let e = w.get(&key).unwrap();
+            assert!(e.values.as_ref() == Some(&vals) && !e.written);
+        }
+    }
+
+    fn refused_catalog(object: &ObjectTypeDef) -> TypeCatalog<'_> {
+        let catalog = TypeCatalog::new([object]);
+        assert!(catalog.refuse_effective_view_for_test());
+        catalog
+    }
+
+    /// ACTOR-STAMP-1: a creator stamp admits exactly its own create, of its
+    /// own protected property, with its own principal, on the command path.
+    /// Every other protected write keeps refusing (FA-PROTECT-1).
+    #[test]
+    fn creator_stamp_admits_only_its_principal_on_its_own_create() {
+        norn_testkit::finite::check_property(
+            ["person:creator", "person:user", "person:other"],
+            |creator| {
+                let object: ObjectTypeDef = serde_json::from_value(serde_json::json!({
+                    "name": "test.Note", "properties": [{ "id": "owner",
+                        "type": { "kind": "text" }, "protected": true }]
+                }))
+                .unwrap();
+                let catalog = TypeCatalog::new([&object]);
+                let key = FactKey::new("test.Note", "one");
+                let stamp = super::CreatorStamp {
+                    key: key.clone(),
+                    properties: BTreeSet::from(["owner".to_owned()]),
+                    principal: creator.to_owned(),
+                };
+                let create = |key: &FactKey, owner: &str| FactChange::Create {
+                    object_type: key.object_type.clone(),
+                    key: key.key.clone(),
+                    values: JsonObject::from([(
+                        "owner".to_owned(),
+                        JsonValue::String(owner.into()),
+                    )]),
+                };
+                let command = AdmissionOrigin::Command;
+                let principal = stamp.principal.as_str();
+                let mut empty = BTreeMap::new();
+                assert!(
+                    apply(
+                        &catalog,
+                        &mut empty,
+                        &create(&key, principal),
+                        command,
+                        Some(&stamp)
+                    )
+                    .is_ok()
+                );
+                let other = FactKey::new("test.Note", "two");
+                for (target, owner, origin, stamp) in [
+                    (&key, principal, command, None),
+                    (&key, "person:spoofed", command, Some(&stamp)),
+                    (&other, principal, command, Some(&stamp)),
+                    (&key, principal, AdmissionOrigin::Observation, Some(&stamp)),
+                ] {
+                    let change = create(target, owner);
+                    let error =
+                        apply(&catalog, &mut BTreeMap::new(), &change, origin, stamp).unwrap_err();
+                    assert_eq!(error.code(), "decision.invalid_output", "{change:?}");
+                }
+                let values =
+                    JsonObject::from([("owner".into(), JsonValue::String(principal.into()))]);
+                let mut working = working(&key, &values);
+                let overwrite = FactChange::Set {
+                    object_type: key.object_type.clone(),
+                    key: key.key.clone(),
+                    property: norn_ir::PropertyId("owner".into()),
+                    value: JsonValue::String(creator.into()),
+                };
+                let error =
+                    apply(&catalog, &mut working, &overwrite, command, Some(&stamp)).unwrap_err();
+                assert_eq!(error.code(), "decision.invalid_output");
+                assert!(!working.get(&key).unwrap().written);
+            },
+        );
     }
 }

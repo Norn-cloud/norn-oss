@@ -1,5 +1,6 @@
 mod support;
 
+mod finite;
 use norn_ref::{Rat, execute};
 use serde_json::json;
 use support::{bind, constant, dec, int, program};
@@ -11,7 +12,7 @@ fn seeded_melt_preserves_fine_mass_and_weighted_assay() {
         seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
         i64::try_from((seed >> 24) % bound + 1).unwrap()
     };
-    for _ in 0..128 {
+    finite::check_property(0..128, |_| {
         let (w1, w2, a1, a2) = (draw(1000), draw(1000), draw(999), draw(999));
         let part = |w: i64, a: i64| {
             Rat::new(w.into(), 1)
@@ -50,12 +51,12 @@ fn seeded_melt_preserves_fine_mass_and_weighted_assay() {
             .parse()
             .unwrap();
         assert_eq!(Rat::new(milli, 1000).unwrap(), fine);
-    }
+    });
 }
 
 #[test]
 fn rounding_an_order_once_kills_the_per_line_rounding_mutant() {
-    for lines in 2..=64 {
+    finite::check_property(2..=64, |lines| {
         // Each line contributes half a cent. The mutant rounds every line to even first.
         let calc = |n: i64| {
             let p = program(
@@ -82,5 +83,5 @@ fn rounding_an_order_once_kills_the_per_line_rounding_mutant() {
         let expected = lines / 2 + i64::from(lines % 4 == 3);
         assert_eq!(calc(lines), expected);
         assert_ne!(calc(1) * lines, expected);
-    }
+    });
 }

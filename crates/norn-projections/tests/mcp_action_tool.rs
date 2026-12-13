@@ -23,31 +23,35 @@ fn command(operation: &str) -> ActionCommand {
 }
 #[test]
 fn commands_drive_open_world_and_conservative_mutation_hints() {
-    let mut create_only = fixture_action();
-    create_only.ledgered = norn_ir::action::ActionLedgerEffect::NoEvent;
-    create_only.writes.clear();
-    create_only.commands = vec![command("create")];
-    let read = ann(&create_only);
-    assert_eq!(read.effects.read_only_hint, Some(false));
-    assert_eq!(read.effects.destructive_hint, Some(false));
-    assert_eq!(read.effects.idempotent_hint, Some(true));
-    assert_eq!(read.open_world_hint, Some(true));
-    let mut update = fixture_action();
-    update.commands = vec![command("update")];
-    let write = ann(&update);
-    assert_eq!(write.effects.read_only_hint, Some(false));
-    assert_eq!(write.effects.destructive_hint, Some(true));
-    assert_eq!(write.open_world_hint, Some(true));
+    crate::check_property(1..=4, |count| {
+        let mut create_only = fixture_action();
+        create_only.ledgered = norn_ir::action::ActionLedgerEffect::NoEvent;
+        create_only.writes.clear();
+        create_only.commands = (0..count).map(|_| command("create")).collect();
+        let read = ann(&create_only);
+        assert_eq!(read.effects.read_only_hint, Some(false));
+        assert_eq!(read.effects.destructive_hint, Some(false));
+        assert_eq!(read.effects.idempotent_hint, Some(true));
+        assert_eq!(read.open_world_hint, Some(true));
+        let mut update = fixture_action();
+        update.commands = (0..count).map(|_| command("update")).collect();
+        let write = ann(&update);
+        assert_eq!(write.effects.read_only_hint, Some(false));
+        assert_eq!(write.effects.destructive_hint, Some(true));
+        assert_eq!(write.open_world_hint, Some(true));
+    });
 }
 fn effect(raw: Value) -> ActionEffectProgram {
     serde_json::from_value(raw).expect("effect decodes")
 }
 #[test]
 fn non_object_input_schema_does_not_project() {
-    let mut action = fixture_action();
-    action.input_schema = serde_json::from_value(json!({"type": "string"})).expect("schema");
-    let err = Err(McpProjectionError::InputSchemaNotObject);
-    assert_eq!(action_tool(&action), err);
+    crate::check_property(["string", "boolean", "number", "integer"], |kind| {
+        let mut action = fixture_action();
+        action.input_schema = serde_json::from_value(json!({"type": kind})).expect("schema");
+        let err = Err(McpProjectionError::InputSchemaNotObject);
+        assert_eq!(action_tool(&action), err);
+    });
 }
 #[test]
 fn destructive_hint_covers_deleted_writes_and_writes_alongside_create_only_effect() {
@@ -58,10 +62,10 @@ fn destructive_hint_covers_deleted_writes_and_writes_alongside_create_only_effec
     assert_eq!(ann(&parent_delete).effects.destructive_hint, Some(true));
     let raw = json!({"kind": "upsert_input_object", "objectIdField": "requestId", "objectKind": "retail.PurchaseRequest", "entityArtifactId": "retail.PurchaseRequest.entity", "entityArtifactVersion": "0.1.0", "writeMode": {"kind": "create_only"}});
     let create = effect(raw);
-    for change in [WriteChange::Modified, WriteChange::Deleted] {
+    crate::check_property([WriteChange::Modified, WriteChange::Deleted], |change| {
         let mut act = fixture_action();
         act.writes[0].change = change;
         act.effect_program = Some(create.clone());
         assert_eq!(ann(&act).effects.destructive_hint, Some(true), "{change:?}");
-    }
+    });
 }

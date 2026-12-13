@@ -864,39 +864,41 @@ mod stamped_replay_tests {
 
     #[test]
     fn the_stamp_admits_exactly_the_stamped_value_on_the_stamped_object() {
-        let stamp = CreatorStamp {
-            key: FactKey::new("test.Note", "N-1"),
-            properties: BTreeSet::from(["written_by".to_owned()]),
-            principal: PRINCIPAL.to_owned(),
-        };
-        let stamped = KernelTrust::Stamped(&stamp);
-        let row = json!({ "written_by": PRINCIPAL });
-        assert_eq!(replay("N-1", row.clone(), stamped), Ok(()));
-        for (key, row, trust, property) in [
-            ("N-1", row.clone(), KernelTrust::Plain, "written_by"),
-            (
-                "N-1",
-                json!({ "written_by": "person:other" }),
-                stamped,
-                "written_by",
-            ),
-            (
-                "N-1",
-                json!({ "written_by": PRINCIPAL, "checked_by": PRINCIPAL }),
-                stamped,
-                "checked_by",
-            ),
-            ("N-2", row, stamped, "written_by"),
-        ] {
-            assert!(
-                matches!(
-                    replay(key, row, trust),
-                    Err(LifecycleInitRefusal::UnrecordedChange { reason })
-                        if reason == format!("{property} is writable only by rules")
+        norn_testkit::finite::check_property(["a", "actor-42", "tenant:other", "é"], |impostor| {
+            let stamp = CreatorStamp {
+                key: FactKey::new("test.Note", "N-1"),
+                properties: BTreeSet::from(["written_by".to_owned()]),
+                principal: PRINCIPAL.to_owned(),
+            };
+            let stamped = KernelTrust::Stamped(&stamp);
+            let row = json!({ "written_by": PRINCIPAL });
+            assert_eq!(replay("N-1", row.clone(), stamped), Ok(()));
+            for (key, row, trust, property) in [
+                ("N-1", row.clone(), KernelTrust::Plain, "written_by"),
+                (
+                    "N-1",
+                    json!({ "written_by": impostor }),
+                    stamped,
+                    "written_by",
                 ),
-                "{key} {property}"
-            );
-        }
+                (
+                    "N-1",
+                    json!({ "written_by": PRINCIPAL, "checked_by": PRINCIPAL }),
+                    stamped,
+                    "checked_by",
+                ),
+                ("N-2", row, stamped, "written_by"),
+            ] {
+                assert!(
+                    matches!(
+                        replay(key, row, trust),
+                        Err(LifecycleInitRefusal::UnrecordedChange { reason })
+                            if reason == format!("{property} is writable only by rules")
+                    ),
+                    "{key} {property}"
+                );
+            }
+        });
     }
 }
 
@@ -1029,7 +1031,7 @@ mod update_replay_tests {
             key: key.clone(),
             values: values(draft.clone()),
         };
-        for state in ["published", "submitted"] {
+        norn_testkit::finite::check_property(["published", "submitted"], |state| {
             for events in [
                 vec![FactEvent::Deleted { key: key.clone() }, created.clone()],
                 vec![created.clone()],
@@ -1041,34 +1043,36 @@ mod update_replay_tests {
                     "{state}: unexpected result {refusal:?}"
                 );
             }
-        }
+        });
     }
 
     /// B3: an existing object whose lifecycle does not resolve to a state machine
     /// fails closed with `Unresolved`, even when the lifecycle value is preserved.
     #[test]
     fn existing_object_with_unresolved_lifecycle_fails_closed() {
-        let definition = decode_type(json!({
-            "name": "test.Broken",
-            "properties": [
-                { "id": "status", "type": { "kind": "text" } },
-                { "id": "pages", "type": { "kind": "integer" } }
-            ],
-            "lifecycles": [{
-                "property": "status", "initial": ["draft"], "terminal": ["closed"],
-                "immutable": ["closed"],
-                "transitions": [{ "id": "close", "from": ["draft"], "to": "closed" }]
-            }]
-        }));
-        let stored = json!({ "status": "closed", "pages": 3 });
-        let written = json!({ "status": "closed", "pages": 99 });
-        let unresolved = LifecycleInitRefusal::Unresolved {
-            lifecycle: "status".to_owned(),
-        };
-        assert_eq!(
-            check(&definition, stored, written, Vec::new()),
-            (false, Some(unresolved))
-        );
+        norn_testkit::finite::check_property(-8..=8, |pages| {
+            let definition = decode_type(json!({
+                "name": "test.Broken",
+                "properties": [
+                    { "id": "status", "type": { "kind": "text" } },
+                    { "id": "pages", "type": { "kind": "integer" } }
+                ],
+                "lifecycles": [{
+                    "property": "status", "initial": ["draft"], "terminal": ["closed"],
+                    "immutable": ["closed"],
+                    "transitions": [{ "id": "close", "from": ["draft"], "to": "closed" }]
+                }]
+            }));
+            let stored = json!({ "status": "closed", "pages": 3 });
+            let written = json!({ "status": "closed", "pages": pages });
+            let unresolved = LifecycleInitRefusal::Unresolved {
+                lifecycle: "status".to_owned(),
+            };
+            assert_eq!(
+                check(&definition, stored, written, Vec::new()),
+                (false, Some(unresolved))
+            );
+        });
     }
 
     /// S1: a forged `Set` satisfying a guard while `written` differs is refused,
@@ -1076,51 +1080,53 @@ mod update_replay_tests {
     /// edits in the mutable target state) is admitted.
     #[test]
     fn forged_set_satisfying_guard_without_matching_written_value_is_refused() {
-        let definition = decode_type(json!({
-            "name": "test.MutableTarget",
-            "properties": [
-                { "id": "status", "default": "draft",
-                  "type": { "kind": "enum", "values": [{ "value": "draft" }, { "value": "active" }] } },
-                { "id": "pages", "type": { "kind": "integer" } },
-                { "id": "note", "type": { "kind": "text" }, "constraints": { "nullable": true } }
-            ],
-            "lifecycles": [{
-                "property": "status", "initial": ["draft"],
-                "transitions": [{
-                    "id": "activate", "from": ["draft"], "to": "active", "guards":[{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":i64::MIN.to_string(),"hi":i64::MAX.to_string()},"op":{"kind":"read","path":{"alias":"self","property":"pages"}}},{"id":1,"ty":{"kind":"int","lo":i64::MIN.to_string(),"hi":i64::MAX.to_string()},"op":{"kind":"const","value":{"kind":"int","value":0}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}}],"result":2}}]
+        norn_testkit::finite::check_property(-8..=0, |pages| {
+            let definition = decode_type(json!({
+                "name": "test.MutableTarget",
+                "properties": [
+                    { "id": "status", "default": "draft",
+                      "type": { "kind": "enum", "values": [{ "value": "draft" }, { "value": "active" }] } },
+                    { "id": "pages", "type": { "kind": "integer" } },
+                    { "id": "note", "type": { "kind": "text" }, "constraints": { "nullable": true } }
+                ],
+                "lifecycles": [{
+                    "property": "status", "initial": ["draft"],
+                    "transitions": [{
+                        "id": "activate", "from": ["draft"], "to": "active", "guards":[{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":i64::MIN.to_string(),"hi":i64::MAX.to_string()},"op":{"kind":"read","path":{"alias":"self","property":"pages"}}},{"id":1,"ty":{"kind":"int","lo":i64::MIN.to_string(),"hi":i64::MAX.to_string()},"op":{"kind":"const","value":{"kind":"int","value":0}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}}],"result":2}}]
+                    }]
                 }]
-            }]
-        }));
-        let key = FactKey::new("test.MutableTarget", "X-1");
-        let stored = json!({ "status": "draft", "pages": 0, "note": null });
-        let events = vec![
-            FactEvent::Set {
-                key: key.clone(),
-                property: PropertyId("pages".into()),
-                value: JsonValue::from(5_i64),
-            },
-            FactEvent::Transitioned {
-                key,
-                lifecycle: PropertyId("status".into()),
-                transition: TransitionId("activate".into()),
-                from: "draft".into(),
-                to: "active".into(),
-            },
-        ];
-        let forged = json!({ "status": "active", "pages": 0, "note": null });
-        let (_, refusal) = check(&definition, stored.clone(), forged, events.clone());
-        assert!(
-            matches!(
-                &refusal,
-                Some(LifecycleInitRefusal::UnrecordedChange { reason }) if reason.contains("pages")
-            ),
-            "unexpected result {refusal:?}"
-        );
+            }));
+            let key = FactKey::new("test.MutableTarget", "X-1");
+            let stored = json!({ "status": "draft", "pages": pages, "note": null });
+            let events = vec![
+                FactEvent::Set {
+                    key: key.clone(),
+                    property: PropertyId("pages".into()),
+                    value: JsonValue::from(5_i64),
+                },
+                FactEvent::Transitioned {
+                    key,
+                    lifecycle: PropertyId("status".into()),
+                    transition: TransitionId("activate".into()),
+                    from: "draft".into(),
+                    to: "active".into(),
+                },
+            ];
+            let forged = json!({ "status": "active", "pages": pages, "note": null });
+            let (_, refusal) = check(&definition, stored.clone(), forged, events.clone());
+            assert!(
+                matches!(
+                    &refusal,
+                    Some(LifecycleInitRefusal::UnrecordedChange { reason }) if reason.contains("pages")
+                ),
+                "unexpected result {refusal:?}"
+            );
 
-        let truthful = json!({ "status": "active", "pages": 5, "note": "updated" });
-        assert!(
-            check(&definition, stored, truthful, events).0,
-            "truthful Set plus unrecorded mutable-state edit must be admitted"
-        );
+            let truthful = json!({ "status": "active", "pages": 5, "note": "updated" });
+            assert!(
+                check(&definition, stored, truthful, events).0,
+                "truthful Set plus unrecorded mutable-state edit must be admitted"
+            );
+        });
     }
 }

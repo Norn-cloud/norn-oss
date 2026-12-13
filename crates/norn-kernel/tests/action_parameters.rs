@@ -232,77 +232,79 @@ fn seeded(invoices: &[&str]) -> Cell {
 }
 #[test]
 fn parameter_windows_pin_exact_tax_and_survive_revisions() {
-    let types = types();
-    let rules = [tax_rule()];
-    let catalog = TypeCatalog::new(&types).with_action_rules(&rules);
-    let action = action(false);
-    let mut store = seeded(&["before", "boundary"]);
-    let mut records = Vec::new();
-    for (id, at, selected, tax, gross) in [
-        ("before", JUNE_END, "june", "10", "110"),
-        ("boundary", JULY, "july", "12", "112"),
-    ] {
-        let call = request(&action, id, at);
-        let ActionOutcome::Committed { record, .. } =
-            commit_action(&mut store, &catalog, &call, &Allow).unwrap()
-        else {
-            panic!("parameterized action must commit")
-        };
-        let values = fact_values(&store, &FactKey::new(INVOICE, id));
-        assert_eq!(values["status"].as_str(), Some("posted"));
-        assert_eq!(
-            (&values["tax"], &values["gross"]),
-            (&decimal(tax), &decimal(gross))
+    norn_testkit::finite::check_property([JUNE, "2026-06-15T12:00:00Z", JUNE_END], |instant| {
+        let types = types();
+        let rules = [tax_rule()];
+        let catalog = TypeCatalog::new(&types).with_action_rules(&rules);
+        let action = action(false);
+        let mut store = seeded(&["before", "boundary"]);
+        let mut records = Vec::new();
+        for (id, at, selected, tax, gross) in [
+            ("before", instant, "june", "10", "110"),
+            ("boundary", JULY, "july", "12", "112"),
+        ] {
+            let call = request(&action, id, at);
+            let ActionOutcome::Committed { record, .. } =
+                commit_action(&mut store, &catalog, &call, &Allow).unwrap()
+            else {
+                panic!("parameterized action must commit")
+            };
+            let values = fact_values(&store, &FactKey::new(INVOICE, id));
+            assert_eq!(values["status"].as_str(), Some("posted"));
+            assert_eq!(
+                (&values["tax"], &values["gross"]),
+                (&decimal(tax), &decimal(gross))
+            );
+            let [pin] = record.parameter_pins.as_slice() else {
+                panic!("one parameter pin")
+            };
+            assert_eq!(
+                (
+                    pin.entry.as_str(),
+                    pin.setting_key.as_str(),
+                    pin.effective_at.as_str()
+                ),
+                ("tax", "billing.vat_rate", at)
+            );
+            assert_eq!(
+                (pin.setting.clone(), pin.version),
+                (FactKey::new(SETTING, selected), 1)
+            );
+            assert!(pin.digest.starts_with("sha256:"));
+            records.push((call, record));
+        }
+        assert_ne!(
+            records[0].1.parameter_pins[0].digest,
+            records[1].1.parameter_pins[0].digest
         );
-        let [pin] = record.parameter_pins.as_slice() else {
-            panic!("one parameter pin")
-        };
-        assert_eq!(
-            (
-                pin.entry.as_str(),
-                pin.setting_key.as_str(),
-                pin.effective_at.as_str()
+        setting(&mut store, "june", "0.15", JUNE, Some(JULY), "superseded");
+        setting(&mut store, "july", "0.20", JULY, None, "active");
+        for (call, record) in records {
+            let key = FactKey::new(
+                ACTION_CALL_TYPE,
+                format!("billing.invoice.post/{}", call.idempotency_key),
+            );
+            assert_eq!(
+                ActionCallRecord::from_values(&fact_values(&store, &key))
+                    .unwrap()
+                    .parameter_pins,
+                record.parameter_pins
+            );
+            assert_eq!(
+                commit_action(&mut store, &catalog, &call, &Allow).unwrap(),
+                ActionOutcome::Replayed { record }
+            );
+        }
+        assert!(matches!(
+            commit_action(
+                &mut store,
+                &catalog,
+                &request(&action, "before", JULY),
+                &Allow
             ),
-            ("tax", "billing.vat_rate", at)
-        );
-        assert_eq!(
-            (pin.setting.clone(), pin.version),
-            (FactKey::new(SETTING, selected), 1)
-        );
-        assert!(pin.digest.starts_with("sha256:"));
-        records.push((call, record));
-    }
-    assert_ne!(
-        records[0].1.parameter_pins[0].digest,
-        records[1].1.parameter_pins[0].digest
-    );
-    setting(&mut store, "june", "0.15", JUNE, Some(JULY), "superseded");
-    setting(&mut store, "july", "0.20", JULY, None, "active");
-    for (call, record) in records {
-        let key = FactKey::new(
-            ACTION_CALL_TYPE,
-            format!("billing.invoice.post/{}", call.idempotency_key),
-        );
-        assert_eq!(
-            ActionCallRecord::from_values(&fact_values(&store, &key))
-                .unwrap()
-                .parameter_pins,
-            record.parameter_pins
-        );
-        assert_eq!(
-            commit_action(&mut store, &catalog, &call, &Allow).unwrap(),
-            ActionOutcome::Replayed { record }
-        );
-    }
-    assert!(matches!(
-        commit_action(
-            &mut store,
-            &catalog,
-            &request(&action, "before", JULY),
-            &Allow
-        ),
-        Err(ActionRefusal::IdempotencyConflict { .. })
-    ));
+            Err(ActionRefusal::IdempotencyConflict { .. })
+        ));
+    });
 }
 #[test]
 fn parameter_resolution_fences_candidate_edits_and_phantom_links() {
@@ -311,7 +313,7 @@ fn parameter_resolution_fences_candidate_edits_and_phantom_links() {
     let catalog = TypeCatalog::new(&types).with_action_rules(&rules);
     let action = action(false);
     let call = request(&action, "raced", JUNE_END);
-    for phantom in [false, true] {
+    norn_testkit::finite::check_property([false, true], |phantom| {
         let mut host = HookCell::on_commit_once(seeded(&["raced"]), move |store| {
             let key = setting(
                 store,
@@ -338,29 +340,31 @@ fn parameter_resolution_fences_candidate_edits_and_phantom_links() {
             fact_values(&*host.cell(), &FactKey::new(INVOICE, "raced"))["status"].as_str(),
             Some("draft")
         );
-    }
+    });
 }
 #[test]
 fn omitted_parent_keeps_type_authorization_and_intent_binds_parameter_version() {
-    let types = types();
-    let rules = [tax_rule()];
-    let catalog = TypeCatalog::new(&types).with_action_rules(&rules);
-    let parented = action(true);
-    let mut call = request(&parented, "omitted", JUNE_END);
-    call.input.remove("registry_id");
-    assert!(matches!(
-        commit_action(&mut seeded(&["omitted"]), &catalog, &call, &DenySettingType),
-        Err(ActionRefusal::TargetNotFound)
-    ));
-    let action = action(false);
-    let mut store = seeded(&["approved"]);
-    let mut call = request(&action, "approved", JUNE_END);
-    crate::support::grant(&store, &catalog, &mut call, &Allow);
-    setting(&mut store, "june", "0.10", JUNE, Some(JULY), "approved");
-    let result = commit_action(&mut store, &catalog, &call, &Allow);
-    assert!(matches!(result, Err(ActionRefusal::ApprovedIntentChanged)));
-    assert_eq!(
-        fact_values(&store, &FactKey::new(INVOICE, "approved"))["tax"],
-        decimal("0")
-    );
+    norn_testkit::finite::check_property(["a", "actor-42", "tenant:other", "é"], |invoice| {
+        let types = types();
+        let rules = [tax_rule()];
+        let catalog = TypeCatalog::new(&types).with_action_rules(&rules);
+        let parented = action(true);
+        let mut call = request(&parented, invoice, JUNE_END);
+        call.input.remove("registry_id");
+        assert!(matches!(
+            commit_action(&mut seeded(&[invoice]), &catalog, &call, &DenySettingType),
+            Err(ActionRefusal::TargetNotFound)
+        ));
+        let action = action(false);
+        let mut store = seeded(&["approved"]);
+        let mut call = request(&action, "approved", JUNE_END);
+        crate::support::grant(&store, &catalog, &mut call, &Allow);
+        setting(&mut store, "june", "0.10", JUNE, Some(JULY), "approved");
+        let result = commit_action(&mut store, &catalog, &call, &Allow);
+        assert!(matches!(result, Err(ActionRefusal::ApprovedIntentChanged)));
+        assert_eq!(
+            fact_values(&store, &FactKey::new(INVOICE, "approved"))["tax"],
+            decimal("0")
+        );
+    });
 }

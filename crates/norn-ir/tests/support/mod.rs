@@ -41,10 +41,7 @@ const UPDATE_SCHEMAS_ENV: &str = "NORN_IR_UPDATE_PAYLOAD_SCHEMAS";
     reason = "CI schema output when artifact storage is full"
 )]
 #[track_caller]
-pub(crate) fn assert_schemas_current<const N: usize>(
-    cases: [(&str, schemars::Schema); N],
-    test: &str,
-) {
+pub(crate) fn assert_oracle<const N: usize>(cases: [(&str, schemars::Schema); N], test: &str) {
     let schema_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("schema");
     let update = std::env::var_os(UPDATE_SCHEMAS_ENV).is_some();
     if update {

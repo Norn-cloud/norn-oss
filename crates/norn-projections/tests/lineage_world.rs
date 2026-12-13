@@ -14,7 +14,7 @@ use norn_projections::{LineageError, explain, explain_latest};
 #[test]
 fn lineage_rejects_foreign_world_collisions_and_newer_versions() {
     let fact = FactRef::new("commerce.SalesOrder", "1001", 2);
-    for version in [2, 99] {
+    crate::check_property([2, 99], |version| {
         let mut input = input();
         let mut fork = input.commits[0].clone();
         fork.world = "scenario".to_owned();
@@ -33,15 +33,15 @@ fn lineage_rejects_foreign_world_collisions_and_newer_versions() {
             );
             input.commits.reverse();
         }
-    }
+    });
 }
 #[test]
 fn lineage_explicit_fork_queries_stay_in_the_selected_world() {
     let mut input = input();
     input.world = "scenario".to_owned();
-    for commit in &mut input.commits {
+    crate::check_property(&mut input.commits, |commit| {
         commit.world.clone_from(&input.world);
-    }
+    });
     let chain = explain_latest(
         &input,
         &ObjectTypeName("commerce.SalesOrder".to_owned()),
@@ -55,17 +55,20 @@ fn lineage_explicit_fork_queries_stay_in_the_selected_world() {
 }
 #[test]
 fn lineage_requires_an_explicit_world_even_without_commits() {
-    let mut input = input();
-    input.world.clear();
-    input.commits.clear();
-    let fact = FactRef::new("commerce.SalesOrder", "1001", 2);
-    assert_eq!(explain(&input, &fact), Err(LineageError::MissingWorld));
-    assert_eq!(
-        explain_latest(&input, &fact.object_type, &fact.key),
-        Err(LineageError::MissingWorld)
-    );
-    let mut wire: serde_json::Value = serde_json::from_str(ORDER_ON_HOLD).expect("fixture is JSON");
-    let object = wire.as_object_mut().expect("fixture is an object");
-    object.remove("world");
-    assert!(serde_json::from_value::<LineageInput>(wire).is_err());
+    crate::check_property(1..=8, |version| {
+        let mut input = input();
+        input.world.clear();
+        input.commits.clear();
+        let fact = FactRef::new("commerce.SalesOrder", "1001", version);
+        assert_eq!(explain(&input, &fact), Err(LineageError::MissingWorld));
+        assert_eq!(
+            explain_latest(&input, &fact.object_type, &fact.key),
+            Err(LineageError::MissingWorld)
+        );
+        let mut wire: serde_json::Value =
+            serde_json::from_str(ORDER_ON_HOLD).expect("fixture is JSON");
+        let object = wire.as_object_mut().expect("fixture is an object");
+        object.remove("world");
+        assert!(serde_json::from_value::<LineageInput>(wire).is_err());
+    });
 }

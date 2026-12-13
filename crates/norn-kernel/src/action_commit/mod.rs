@@ -998,19 +998,25 @@ fn replay<X>(
 #[cfg(test)]
 #[test]
 fn replay_refuses_a_deleted_call_record() -> Result<(), serde_json::Error> {
-    let call: ActionCallRecord = serde_json::from_str(
-        r#"{"actionId":"test.close","object":{"objectType":"test.Item","key":"one"},
+    norn_testkit::finite::check_oracle(
+        (1..=32).chain([u64::MAX]),
+        |prior| -> Result<(), serde_json::Error> {
+            let call: ActionCallRecord = serde_json::from_str(
+                r#"{"actionId":"test.close","object":{"objectType":"test.Item","key":"one"},
             "input":{},"actor":"operator","turn":"one","transition":"close","from":"open","to":"closed"}"#,
+            )?;
+            let [deleted, absent] = [prior, 0].map(|version| FactState {
+                version: crate::cell_host::FactVersion(version),
+                values: None,
+            });
+            assert!(replay_slot_occupied(&deleted));
+            assert!(!replay_slot_occupied(&absent));
+            assert!(
+                matches!(replay::<()>(&deleted, &call, "key"), Err(ActionRefusal::IdempotencyConflict { key }) if key == "key")
+            );
+            Ok(())
+        },
     )?;
-    let [deleted, absent] = [2, 0].map(|version| FactState {
-        version: crate::cell_host::FactVersion(version),
-        values: None,
-    });
-    assert!(replay_slot_occupied(&deleted));
-    assert!(!replay_slot_occupied(&absent));
-    assert!(
-        matches!(replay::<()>(&deleted, &call, "key"), Err(ActionRefusal::IdempotencyConflict { key }) if key == "key")
-    );
     Ok(())
 }
 

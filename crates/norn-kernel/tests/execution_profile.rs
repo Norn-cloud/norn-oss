@@ -97,13 +97,13 @@ fn explicit_and_discovered_dependencies_must_be_owned_locally() {
     let model = CommitModel::new(&catalog);
     let read = foreign_reads(1);
     let delete = commit_writes::<(), (), ()>(vec![delete_fact(law_key(1), FactVersion::ABSENT)]);
-    for ownership in [Local, Foreign, Unknown] {
+    norn_testkit::finite::check_property([Local, Foreign, Unknown], |ownership| {
         assert_eq!(supports_local(ownership), ownership == Local);
         assert_boundary(&read, model, &view(ownership, false));
         if ownership != Local {
             assert_boundary(&delete, model, &view(ownership, true));
         }
-    }
+    });
 }
 #[test]
 fn predicate_partition_ownership_is_checked_even_with_zero_members() {
@@ -112,26 +112,29 @@ fn predicate_partition_ownership_is_checked_even_with_zero_members() {
     types.push(jv(json!({"name":"test.PartitionChild","extends":parent})));
     let catalog = TypeCatalog::new(&types);
     let model = CommitModel::new(&catalog);
-    for ty in [parent, ObjectTypeName("test.PartitionChild".into())] {
-        let proposal = CellCommit::<(), (), ()> {
-            predicate_reads: vec![PredicateReadExpectation {
-                predicate: PredicateQuery {
-                    object_type: ty.clone(),
-                    filter: BTreeMap::new(),
-                    window: None,
-                },
-                members: Vec::new(),
-            }],
-            ..CellCommit::empty()
-        };
-        for ownership in [Local, Foreign, Unknown] {
-            let boundary = View {
-                partition: Some(ty.clone()),
-                ..view(ownership, false)
+    norn_testkit::finite::check_property(
+        [parent, ObjectTypeName("test.PartitionChild".into())],
+        |ty| {
+            let proposal = CellCommit::<(), (), ()> {
+                predicate_reads: vec![PredicateReadExpectation {
+                    predicate: PredicateQuery {
+                        object_type: ty.clone(),
+                        filter: BTreeMap::new(),
+                        window: None,
+                    },
+                    members: Vec::new(),
+                }],
+                ..CellCommit::empty()
             };
-            assert_boundary(&proposal, model, &boundary);
-        }
-    }
+            for ownership in [Local, Foreign, Unknown] {
+                let boundary = View {
+                    partition: Some(ty.clone()),
+                    ..view(ownership, false)
+                };
+                assert_boundary(&proposal, model, &boundary);
+            }
+        },
+    );
 }
 #[test]
 fn foreign_delivery_and_shape_refusals_precede_pending_probes_and_keep_their_codes() {
@@ -151,7 +154,7 @@ fn foreign_delivery_and_shape_refusals_precede_pending_probes_and_keep_their_cod
             id: norn_kernel::ObservationId("observation".into()),
         },
     ];
-    for consumed in deliveries {
+    norn_testkit::finite::check_property(deliveries, |consumed| {
         let proposal = CellCommit::<(), (), ()>::empty().consuming(consumed.clone());
         for ownership in [Foreign, Unknown] {
             let boundary = view(ownership, false);
@@ -168,7 +171,7 @@ fn foreign_delivery_and_shape_refusals_precede_pending_probes_and_keep_their_cod
         let local = view(Local, false);
         check_commit(&proposal, &model, &local).expect("co-located delivery");
         assert_eq!(local.pending_calls.get(), 1);
-    }
+    });
     let boundary = view(Foreign, false);
     let result = check_commit(&foreign_reads(2), &model, &boundary);
     assert!(

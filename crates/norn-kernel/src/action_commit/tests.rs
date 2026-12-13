@@ -38,7 +38,9 @@ norn_testkit::proptest::proptest! {
 #[test]
 #[rustfmt::skip]
 fn reference_proof_rejects_changed_outputs_and_keeps_added_guards_full() {
-    let reference = FactExpectation { key: FactKey::new("example.Customer", "customer"), expected: FactVersion(1) };
+
+norn_testkit::finite::check_property(["a", "actor-42", "tenant:other", "é"], |customer| {
+        let reference = FactExpectation { key: FactKey::new("example.Customer", customer), expected: FactVersion(1) };
     let commit = CellCommit::<(), (), ()> {
         reads: vec![reference.clone()],
         writes: vec![FactWrite { key: FactKey::new("example.Order", "order"), expected: FactVersion(0), mutation: FactMutation::Put { values: JsonObject::new() } }],
@@ -63,6 +65,7 @@ fn reference_proof_rejects_changed_outputs_and_keeps_added_guards_full() {
     assert!((guarded_proof.reference_reads().is_empty(), guarded_proof.property_reads().is_empty(), guarded_proof.validates(&guarded)) == (true, true, true));
     let mismatch = FactExpectation { key: commit.reads[0].key.clone(), expected: FactVersion(3) };
     assert!(proof().with_read_guards(&mut commit.clone(), &[mismatch]).is_none());
+    });
 }
 
 #[test]
@@ -78,35 +81,40 @@ fn receipt_pins_merge_with_writes_by_canonical_identity() -> Result<(), serde_js
             values: JsonObject::new(),
         },
     }];
-    for (id, version, result) in [
-        ("k", 3, Some(false)),
-        ("k", 2, None),
-        ("other", 1, Some(true)),
-    ] {
-        let pin = FactExpectation {
-            key: FactKey::new("receipt.Base", id),
-            expected: FactVersion(version),
-        };
-        let mut reads = Vec::new();
-        let merged = super::receipt::merge_receipt_pins::<()>(
-            &catalog,
-            std::slice::from_ref(&pin),
-            &writes,
-            &mut reads,
-        );
-        match result {
-            Some(added) => {
-                assert!(merged.is_ok());
-                assert_eq!(reads, if added { vec![pin] } else { Vec::new() });
-            }
-            None => {
-                assert!(
-                    matches!(merged,Err(ActionRefusal::StalePreconditionRead { key,link:None }) if key == pin.key)
-                );
-                assert_eq!(reads, []);
+    norn_testkit::finite::check_property(0..=6, |version| {
+        for id in ["k", "other"] {
+            let result = if id != "k" {
+                Some(true)
+            } else if version == 3 {
+                Some(false)
+            } else {
+                None
+            };
+            let pin = FactExpectation {
+                key: FactKey::new("receipt.Base", id),
+                expected: FactVersion(version),
+            };
+            let mut reads = Vec::new();
+            let merged = super::receipt::merge_receipt_pins::<()>(
+                &catalog,
+                std::slice::from_ref(&pin),
+                &writes,
+                &mut reads,
+            );
+            match result {
+                Some(added) => {
+                    assert!(merged.is_ok());
+                    assert_eq!(reads, if added { vec![pin] } else { Vec::new() });
+                }
+                None => {
+                    assert!(
+                        matches!(merged,Err(ActionRefusal::StalePreconditionRead { key,link:None }) if key == pin.key)
+                    );
+                    assert_eq!(reads, []);
+                }
             }
         }
-    }
+    });
     Ok(())
 }
 
@@ -145,16 +153,18 @@ fn approved_intent_binds_each_piece_of_decision_evidence() {
     }).collect();
     assert_eq!(digests.iter().collect::<BTreeSet<_>>().len(), preparations.len());
     let approved = ActionCall { approved_intent: digests.first().cloned(), ..call.clone() };
-    for (index, decided) in preparations.iter().enumerate() {
+    norn_testkit::finite::check_property(preparations.iter().enumerate(), |(index, decided)| {
         let bound = bind_approved_intent::<()>(&approved, decided, None);
         if index == 0 { assert!(bound.is_ok(), "{bound:?}"); } else { assert!(matches!(bound, Err(ActionRefusal::ApprovedIntentChanged)), "{index}: {bound:?}"); }
-    }
+    });
 }
 
 #[rustfmt::skip]
 #[test]
 fn create_slice_property_reads_fail_closed_for_opaque_dependencies() {
-    let types: Vec<norn_ir::ObjectTypeDef> = serde_json::from_value(json!([
+
+norn_testkit::finite::check_property(["a", "actor-42", "tenant:other", "é"], |leave| {
+        let types: Vec<norn_ir::ObjectTypeDef> = serde_json::from_value(json!([
         {"name":"hr.Person","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"national_id","type":{"kind":"text"}}]},
         {"name":"hr.Employee","extends":"hr.Person","properties":[{"id":"summary","type":{"kind":"text"},"constraints":{"maxLength":350000},"computed":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"text","maxBytes":350000},"op":{"kind":"read","path":{"alias":"self","property":"national_id"}}}],"result":0}}}]},
         {"name":"hr.LeaveRequest","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"days","type":{"kind":"integer"}}],"links":[{"id":"employee","target":"hr.Person","inverse":"leave_requests","cardinality":{"to":"one","from":"many"}}]}
@@ -166,7 +176,7 @@ fn create_slice_property_reads_fail_closed_for_opaque_dependencies() {
     })).expect("law");
     let mut scoped_link = json!({"link":"employee","targetType":"hr.Employee","targetIdField":"employee_id"});
     scoped_link["source"] = json!({"objectType":"hr.LeaveRequest","idField":"id"});
-    let target = FactKey::new("hr.LeaveRequest", "L1");
+    let target = FactKey::new("hr.LeaveRequest", leave);
     for (guard, ty, links, laws) in [
         (Some("slice.emp != null"), "hr.Employee", json!([]), &[][..]),
         (Some("slice.emp.summary != ''"), "hr.Employee", json!([]), &[][..]),
@@ -184,4 +194,5 @@ fn create_slice_property_reads_fail_closed_for_opaque_dependencies() {
         })).expect("action");
         assert!(super::receipt::create_slice_property_reads(&catalog, &action, &target).is_none());
     }
+    });
 }

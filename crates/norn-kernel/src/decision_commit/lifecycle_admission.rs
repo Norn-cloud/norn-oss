@@ -179,39 +179,42 @@ mod tests {
 
     #[test]
     fn guards_share_fuel() -> Result<(), serde_json::Error> {
-        let guard: norn_ir::v2::core::CoreProgram = serde_json::from_value(json!({
-            "params": [],
-            "body": {
-                "lets": [{
-                    "id": 0,
-                    "ty": {"kind": "bool"},
-                    "op": {"kind": "const", "value": {"kind": "bool", "value": true}}
-                }],
-                "result": 0
-            }
-        }))?;
-        let mut transition = Transition {
-            id: TransitionId("close".to_owned()),
-            from: vec!["open".to_owned()],
-            to: "closed".to_owned(),
-            guards: vec![guard],
-            trigger: None,
-            guard_refusal_code: None,
-            mode: None,
-            compensated_by: None,
-            description: None,
-        };
-        let key = FactKey::new("test.Item", "one");
-        let values = JsonObject::new();
-        let mut probe = TurnFuel::default();
-        assert!(check_guards::<()>(&key, &values, &transition, &mut probe).is_ok());
-        transition.guards.extend(transition.guards.first().cloned());
-        let mut fuel = TurnFuel::new(probe.spent());
-        assert!(matches!(
-            check_guards::<()>(&key, &values, &transition, &mut fuel),
-            Err(DecisionRefusal::GuardError { reason, .. }) if reason.contains("budget exhausted")
-        ));
-        assert_eq!(fuel.remaining(), 0);
+        norn_testkit::finite::check_oracle(1..=8, |count| -> Result<(), serde_json::Error> {
+            let guard: norn_ir::v2::core::CoreProgram = serde_json::from_value(json!({
+                "params": [],
+                "body": {
+                    "lets": [{
+                        "id": 0,
+                        "ty": {"kind": "bool"},
+                        "op": {"kind": "const", "value": {"kind": "bool", "value": true}}
+                    }],
+                    "result": 0
+                }
+            }))?;
+            let mut transition = Transition {
+                id: TransitionId("close".to_owned()),
+                from: vec!["open".to_owned()],
+                to: "closed".to_owned(),
+                guards: vec![guard; count],
+                trigger: None,
+                guard_refusal_code: None,
+                mode: None,
+                compensated_by: None,
+                description: None,
+            };
+            let key = FactKey::new("test.Item", "one");
+            let values = JsonObject::new();
+            let mut probe = TurnFuel::default();
+            assert!(check_guards::<()>(&key, &values, &transition, &mut probe).is_ok());
+            transition.guards.extend(transition.guards.first().cloned());
+            let mut fuel = TurnFuel::new(probe.spent());
+            assert!(matches!(
+                check_guards::<()>(&key, &values, &transition, &mut fuel),
+                Err(DecisionRefusal::GuardError { reason, .. }) if reason.contains("budget exhausted")
+            ));
+            assert_eq!(fuel.remaining(), 0);
+            Ok(())
+        })?;
         Ok(())
     }
 }

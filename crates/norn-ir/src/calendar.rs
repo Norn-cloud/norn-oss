@@ -80,7 +80,7 @@ mod tests {
     #[test]
     fn civil_calendar_roundtrip_and_boundaries() {
         let mut expected = -719_528_i64;
-        for year in 0..=9999 {
+        crate::check_property(0..=9999, |year| {
             let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
             for month in 1..=12 {
                 let days = match month {
@@ -95,7 +95,7 @@ mod tests {
                     expected = expected.saturating_add(1);
                 }
             }
-        }
+        });
         assert_eq!(days_from_civil(i64::MIN, 1, 1), None);
         assert_eq!(days_from_civil(i64::MAX, 12, 31), None);
         assert_eq!(civil_from_days(i64::MAX), None);

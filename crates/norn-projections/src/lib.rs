@@ -101,3 +101,13 @@ pub use sqlite_ddl::{
     LinkTable, ObjectTable, PropertyColumn, SqliteDdlError, SqliteDdlInput, SqliteSchema,
     SubtypeKeyTable, ValueEncoding, project_logical_sqlite_ddl, project_sqlite_ddl,
 };
+
+#[cfg(test)]
+fn check_oracle<T, E>(
+    domain: impl IntoIterator<Item = T>,
+    law: impl FnMut(T) -> Result<(), E>,
+) -> Result<(), E> {
+    let mut cases = domain.into_iter().peekable();
+    assert!(cases.peek().is_some(), "empty oracle domain");
+    cases.try_for_each(law)
+}

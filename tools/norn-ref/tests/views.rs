@@ -1,3 +1,4 @@
+mod finite;
 use norn_ref::execute;
 use serde_json::{Value, json};
 
@@ -47,18 +48,21 @@ fn filter_then_group_then_order_then_limit_visible_rows() {
             {"region":"west","copy":"west","n":1,"total":"9.00","smallest":"9.00","largest":"9.00"}
         ])
     );
-    for (field, value, code) in [
-        ("body", json!("true"), "rule-body"),
-        ("body", Value::Null, "rule-body"),
-        ("params", json!({"unused":{"kind":"bool"}}), "rule-params"),
-    ] {
-        let mut mixed = req.clone();
-        let filter =
-            &mut mixed["pack"][1]["payload"]["extensions"]["norn.v2/1.0.0"]["views"][0]["filter"];
-        filter[field] = value;
-        assert_eq!(execute("eval-program", filter).unwrap_err().code(), code);
-        assert_eq!(execute("eval-view", &mixed).unwrap_err().code(), code);
-    }
+    finite::check_property(
+        [
+            ("body", json!("true"), "rule-body"),
+            ("body", Value::Null, "rule-body"),
+            ("params", json!({"unused":{"kind":"bool"}}), "rule-params"),
+        ],
+        |(field, value, code)| {
+            let mut mixed = req.clone();
+            let filter = &mut mixed["pack"][1]["payload"]["extensions"]["norn.v2/1.0.0"]["views"]
+                [0]["filter"];
+            filter[field] = value;
+            assert_eq!(execute("eval-program", filter).unwrap_err().code(), code);
+            assert_eq!(execute("eval-view", &mixed).unwrap_err().code(), code);
+        },
+    );
     req["limit"] = json!(1);
     assert_eq!(
         execute("eval-view", &req).unwrap()["rows"],
@@ -72,93 +76,99 @@ fn filter_then_group_then_order_then_limit_visible_rows() {
 
 #[test]
 fn unknown_markings_and_withheld_filter_or_aggregate_columns_fail_closed() {
-    let mut req = summary();
-    req["clearance"]["overflow"] = json!([]);
-    assert_eq!(
-        execute("eval-view", &req).unwrap_err().code(),
-        "unrevealable"
-    );
-    req["clearance"]["bits"] = json!(1);
-    assert!(execute("eval-view", &req).is_ok());
-    req["rows"]["Sale"]["1"]["label"] = json!({"level":0,"bits":8,"localOnly":false});
-    assert_eq!(
-        execute("eval-view", &req).unwrap_err().code(),
-        "unknown-marking"
-    );
-    req["rows"] = json!({});
-    let obj = &mut req["pack"][1]["payload"]["extensions"]["norn.v2/1.0.0"]["object"];
-    obj["properties"]["open"]["markings"] = json!(["finance.cashiers"]);
-    assert_eq!(
-        execute("eval-view", &req).unwrap_err().code(),
-        "unknown-marking"
-    );
-    req["pack"][0]["payload"]["markings"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({
+    finite::check_property(1..=16, |bit| {
+        let mut req = summary();
+        req["clearance"]["overflow"] = json!([]);
+        assert_eq!(
+            execute("eval-view", &req).unwrap_err().code(),
+            "unrevealable"
+        );
+        req["clearance"]["bits"] = json!(1);
+        assert!(execute("eval-view", &req).is_ok());
+        req["rows"]["Sale"]["1"]["label"] = json!({"level":0,"bits":1_u64<<bit,"localOnly":false});
+        assert_eq!(
+            execute("eval-view", &req).unwrap_err().code(),
+            "unknown-marking"
+        );
+        req["rows"] = json!({});
+        let obj = &mut req["pack"][1]["payload"]["extensions"]["norn.v2/1.0.0"]["object"];
+        obj["properties"]["open"]["markings"] = json!(["finance.cashiers"]);
+        assert_eq!(
+            execute("eval-view", &req).unwrap_err().code(),
+            "unknown-marking"
+        );
+        req["pack"][0]["payload"]["markings"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
         "id":"finance.cashiers","category":"finance","severity":"low"}));
-    assert_eq!(
-        execute("eval-view", &req).unwrap_err().code(),
-        "unrevealable"
-    );
+        assert_eq!(
+            execute("eval-view", &req).unwrap_err().code(),
+            "unrevealable"
+        );
+    });
 }
 
 #[test]
 fn residency_and_level_apply_to_every_counted_row() {
-    let mut req = summary();
-    req["rows"]["Sale"]["1"]["label"] = json!({"level":2,"bits":1,"localOnly":true});
-    let out = execute("eval-view", &req).unwrap();
-    assert_eq!(out["rows"][0]["region"], "west");
-    req["clearance"]["localOnly"] = json!(true);
-    assert_eq!(
-        execute("eval-view", &req).unwrap()["rows"][0]["region"],
-        "east"
-    );
+    finite::check_property(0..=2, |level| {
+        let mut req = summary();
+        req["rows"]["Sale"]["1"]["label"] = json!({"level":level,"bits":1,"localOnly":true});
+        let out = execute("eval-view", &req).unwrap();
+        assert_eq!(out["rows"][0]["region"], "west");
+        req["clearance"]["localOnly"] = json!(true);
+        assert_eq!(
+            execute("eval-view", &req).unwrap()["rows"][0]["region"],
+            "east"
+        );
+    });
 }
 
 #[test]
 fn marked_source_object_and_bare_core_program_filter_fail_closed() {
-    let mut req = summary();
-    req["rows"] = json!({});
-    let obj = &mut req["pack"][1]["payload"]["extensions"]["norn.v2/1.0.0"]["object"];
-    obj["markings"] = json!(["finance.cash"]);
-    let count_only = json!({
-        "viewId": "counts",
-        "from": "Sale",
-        "defaultLimit": 4,
-        "maxLimit": 10,
-        "select": [{"name": "n", "ty": {"kind": "int", "lo": 0, "hi": 100},
-                    "value": {"kind": "aggregate", "fun": "count"}}]
-    });
-    req["pack"][1]["payload"]["extensions"]["norn.v2/1.0.0"]["views"] = json!([count_only]);
-    req["view"] = json!("counts");
-    req["clearance"]["overflow"] = json!([]);
-    assert_eq!(
-        execute("eval-view", &req).unwrap_err().code(),
-        "unrevealable"
-    );
+    finite::check_property(1..=10, |limit| {
+        let mut req = summary();
+        req["rows"] = json!({});
+        let obj = &mut req["pack"][1]["payload"]["extensions"]["norn.v2/1.0.0"]["object"];
+        obj["markings"] = json!(["finance.cash"]);
+        let count_only = json!({
+            "viewId": "counts",
+            "from": "Sale",
+            "defaultLimit":limit,
+            "maxLimit": 10,
+            "select": [{"name": "n", "ty": {"kind": "int", "lo": 0, "hi": 100},
+                        "value": {"kind": "aggregate", "fun": "count"}}]
+        });
+        req["pack"][1]["payload"]["extensions"]["norn.v2/1.0.0"]["views"] = json!([count_only]);
+        req["view"] = json!("counts");
+        req["clearance"]["overflow"] = json!([]);
+        assert_eq!(
+            execute("eval-view", &req).unwrap_err().code(),
+            "unrevealable"
+        );
 
-    let mut bare = summary();
-    bare["rows"] = json!({});
-    let bare_filter = json!({
-        "params": [],
-        "body": {
-            "lets": [
-                {"id": 0, "ty": {"kind": "decimal", "scale": 2, "lo": "0", "hi": "10000"},
-                 "op": {"kind": "read", "path": {"alias": "r", "property": "amount"}}},
-                {"id": 1, "ty": {"kind": "bool"},
-                 "op": {"kind": "const", "value": {"kind": "bool", "value": true}}}
-            ],
-            "result": 1
-        }
-    });
-    let view = &mut bare["pack"][1]["payload"]["extensions"]["norn.v2/1.0.0"]["views"][0];
-    view["filter"] = bare_filter;
-    view["select"] = json!([{"name": "region", "ty": {"kind": "text", "maxBytes": 16},
+        let mut bare = summary();
+        bare["rows"] = json!({});
+        let bare_filter = json!({
+            "params": [],
+            "body": {
+                "lets": [
+                    {"id": 0, "ty": {"kind": "decimal", "scale": 2, "lo": "0", "hi": "10000"},
+                     "op": {"kind": "read", "path": {"alias": "r", "property": "amount"}}},
+                    {"id": 1, "ty": {"kind": "bool"},
+                     "op": {"kind": "const", "value": {"kind": "bool", "value": true}}}
+                ],
+                "result": 1
+            }
+        });
+        let view = &mut bare["pack"][1]["payload"]["extensions"]["norn.v2/1.0.0"]["views"][0];
+        view["filter"] = bare_filter;
+        view["select"] = json!([{"name": "region", "ty": {"kind": "text", "maxBytes": 16},
                              "value": {"kind": "field", "path": {"property": "region"}}}]);
-    bare["clearance"]["overflow"] = json!([]);
-    assert_eq!(
-        execute("eval-view", &bare).unwrap_err().code(),
-        "unrevealable"
-    );
+        bare["clearance"]["overflow"] = json!([]);
+        assert_eq!(
+            execute("eval-view", &bare).unwrap_err().code(),
+            "unrevealable"
+        );
+    });
 }

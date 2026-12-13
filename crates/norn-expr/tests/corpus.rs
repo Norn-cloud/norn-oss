@@ -153,7 +153,7 @@ fn zen_corpus_verdicts_are_pinned() {
     let env = support::Model::retail().env();
     let mut actual = String::new();
     let (mut admitted, mut rejected) = (0_usize, 0_usize);
-    for case in corpus["cases"].as_array().expect("cases") {
+    crate::check_property(corpus["cases"].as_array().expect("cases"), |case| {
         let verdict = verdict(&env, case);
         if verdict == "ok" {
             admitted += 1;
@@ -169,7 +169,7 @@ fn zen_corpus_verdicts_are_pinned() {
             verdict
         )
         .expect("write");
-    }
+    });
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(GOLDEN);
     if std::env::var_os("NORN_BLESS").is_some() {
         std::fs::write(&path, &actual).expect("bless golden");
