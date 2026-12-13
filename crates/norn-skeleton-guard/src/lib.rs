@@ -23,6 +23,7 @@
 mod ascent;
 mod baseline_shrink;
 mod cli_compat;
+mod examples;
 pub mod ci {
     pub mod cache;
     pub(crate) mod facts;

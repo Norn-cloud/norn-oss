@@ -473,6 +473,11 @@ fn render_human(
     let mut remaining = limit;
     let mut rules = std::collections::BTreeSet::new();
     let mut prose = std::collections::BTreeSet::new();
+    if verbose {
+        for (package, [base, current]) in &report.examples {
+            writeln!(out, "examples {package} {base} -> {current}")?;
+        }
+    }
     for check in &report.checks {
         if let Some(skipped) = check.skipped {
             if verbose {
