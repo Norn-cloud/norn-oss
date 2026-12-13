@@ -166,7 +166,7 @@ proptest::proptest! {
             let (m, old) = (Model::from_snapshot(&snap).expect("m"), c.owner().model().clone());
             drop(c);
             let mut st = ost(p, old);
-            inst(&mut st, "tight", prev.installed_at + 1, m, &arts, Some(prev.version));
+            inst(&mut st, "tight", prev.installed_at.saturating_add(1), m, &arts, Some(prev.version));
             let mut c = qc(st);
             capture(&mut c, "still-bad", &format!("1.{fraction:02}"), true);
             assert!(fnd(c.owner(), MID).iter().all(|f| f.status == FStatus::Open));

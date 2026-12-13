@@ -724,7 +724,7 @@ proptest::proptest! {
         };
         store.commit(&batch("org_a", "main", vec![row("a", " abc ", number)])).expect("first");
         store
-            .commit(&batch("org_a", "main", vec![row("b", "ABC", number - 1)]))
+            .commit(&batch("org_a", "main", vec![row("b", "ABC", number.saturating_sub(1))]))
             .expect("adjacent full-range integers stay distinct");
         assert!(matches!(
             store.commit(&batch("org_a", "main", vec![row("c", "ABC", number)])),

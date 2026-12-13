@@ -2537,7 +2537,7 @@ mod indexed_receipt_tests {
                 object_type: "Leaf".to_owned(),
                 lineage: vec!["Leaf".to_owned(), "Base".to_owned()],
                 model_hash: String::new(),
-                key: id.clone(),
+                key: id,
                 scope: String::new(),
                 version: 2,
                 values: None,

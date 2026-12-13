@@ -487,8 +487,8 @@ proptest::proptest! {
 
         let mut rpa = pa.clone();
         rpa.preconditions = dec(json!(["slice.guard.active"]));
-        let rem_n = ResourceLimitProfile::norn_limits_v1().slice.max_records - 3;
-        for (fl, ok) in [(rem_n, true), (rem_n + 1, false)] {
+        let rem_n = ResourceLimitProfile::norn_limits_v1().slice.max_records.checked_sub(3).expect("records");
+        for (fl, ok) in [(rem_n, true), (rem_n.checked_add(1).expect("limit"), false)] {
             let mut x = Env::new(gd.clone(), base_act());
             x.big("s", "0", Some("orig"), &[add(row_id.as_str(), "A", 2)]).expect("s");
             put(&mut x.cell, gk(), 0, json!({"active":true}));
@@ -513,7 +513,7 @@ proptest::proptest! {
             let mut c = Env::new(pd.clone(), pa.clone()).cell;
             put(&mut c, gk(), 0, json!({"active":true}));
             let mut h = HookHost { cell: c, hook: Hook::ExtraEvent };
-            let adds: Vec<_> = (0..fev - 1).map(|i| add(&format!("row-{i}"), "c", 1)).collect();
+            let adds: Vec<_> = (1..fev).map(|i| add(&format!("row-{i}"), "c", 1)).collect();
             let l = EnvelopeLimits { max_events: max_ev, ..EnvelopeLimits::V1 };
             let req = call(&pa, "aud", inp("0", Some("aud"), &adds));
             let out = commit_action_with_limits(&mut h, &pct, &req, &Policy::prep(), &l);

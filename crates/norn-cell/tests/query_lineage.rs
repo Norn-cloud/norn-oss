@@ -140,7 +140,7 @@ proptest::proptest! {
         for change in 0..5 {
             let mut changed = context.clone();
             match change {
-                0 => changed.authorization_epoch += 1,
+                0 => changed.authorization_epoch = changed.authorization_epoch.saturating_add(1),
                 1 => changed.population_pin.push_str("/new"),
                 2 => changed.watermarks.clear(),
                 3 => {
@@ -150,7 +150,7 @@ proptest::proptest! {
                         .expect("source")
                         .insert("measurements".into(), "new-frontier".into());
                 }
-                _ => changed.now_ms += 1,
+                _ => changed.now_ms = changed.now_ms.saturating_add(1),
             }
             let expected = if change < 2 {
                 "core.projection.answer_moved"

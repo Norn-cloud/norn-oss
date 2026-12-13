@@ -250,7 +250,7 @@ fn vopr_sabotage_self_test_kills_every_mutant() -> VoprResult {
                 Ok(())
             };
             let result = run();
-            result.map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
+            result.map_err(proptest::test_runner::TestCaseError::fail)
         },
     );
     Ok(())
@@ -288,7 +288,7 @@ fn vopr_ddmin_shrinker_produces_deterministic_1_minimal_trace() -> VoprResult {
                 req("1-minimal vopr", !vopr_fails(&[]))
             };
             let result = run();
-            result.map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
+            result.map_err(proptest::test_runner::TestCaseError::fail)
         },
     );
     Ok(())

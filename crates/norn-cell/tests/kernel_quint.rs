@@ -1043,7 +1043,7 @@ proptest::proptest! {
             .expect("workflow obligations");
         assert_eq!(workflow.goals.len(), inventory.len());
         assert_eq!(workflow.goals.iter().filter(|goal| goal.is_ok()).count(), 0);
-        let mut lifecycle_goals = 0;
+        let mut lifecycle_goals = 0usize;
         for (goal, result) in inventory.iter().zip(&workflow.goals) {
             let kind = goal
                 .get("goal")
@@ -1054,7 +1054,7 @@ proptest::proptest! {
                 "lifecycle_terminal_reachability"
                 | "lifecycle_no_stuck_non_terminal"
                 | "lifecycle_transition_non_vacuity" => {
-                    lifecycle_goals += 1;
+                    lifecycle_goals = lifecycle_goals.saturating_add(1);
                     assert_eq!(goal.get("assessment").and_then(Value::as_str), Some("unknown"));
                     assert_eq!(
                         goal.get("reason").and_then(Value::as_str),

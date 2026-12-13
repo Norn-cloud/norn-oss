@@ -482,7 +482,7 @@ async fn tampered_object_missing_object_broken_previous_receipt_and_sequence_are
     let cell_id = original.bindings["cell_id"].clone();
     let address = original.hash().expect("hash");
     let mut tampered = original.clone();
-    tampered.batch.logical_time += 1;
+    tampered.batch.logical_time = tampered.batch.logical_time.saturating_add(1);
     write_record(&export, &tampered, &address);
     assert!(matches!(
         restore(&export, &target, &cell_id).await,
@@ -573,7 +573,9 @@ async fn wrong_model_scope_bindings_existing_target_and_self_consistent_false_re
     assert_eq!(std::fs::read_to_string(&target).expect("preserved"), "keep");
     std::fs::remove_file(&target).expect("remove");
     let mut false_receipt = original.clone();
-    false_receipt.receipt.body.written[0].version += 1;
+    false_receipt.receipt.body.written[0].version = false_receipt.receipt.body.written[0]
+        .version
+        .saturating_add(1);
     false_receipt.receipt.hash = hash(&false_receipt.receipt.body);
     let false_export = dir.path().join("false-receipt");
     Exporter::local(&false_export)

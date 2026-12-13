@@ -2141,7 +2141,7 @@ mod binding_read_tests {
                 .read()
                 .version(MAIN_WORLD, "test.Customer", "C-1")
                 .expect("updated high-water version");
-            assert_eq!(updated_version, initial_version + 1);
+            assert_eq!(updated_version, initial_version.checked_add(1).expect("next version"));
             assert_eq!(
                 store
                     .read()
@@ -2166,7 +2166,7 @@ mod binding_read_tests {
                 .read()
                 .version(MAIN_WORLD, "test.Customer", "C-1")
                 .expect("deleted high-water version");
-            assert_eq!(deleted_version, updated_version + 1);
+            assert_eq!(deleted_version, updated_version.checked_add(1).expect("next version"));
             assert_eq!(
                 store
                     .read()
@@ -2203,7 +2203,7 @@ mod binding_read_tests {
                 .read()
                 .version(MAIN_WORLD, "test.Customer", "C-1")
                 .expect("recreated high-water version");
-            assert_eq!(recreated_version, deleted_version + 1);
+            assert_eq!(recreated_version, deleted_version.checked_add(1).expect("next version"));
             assert_eq!(
                 store
                     .read()

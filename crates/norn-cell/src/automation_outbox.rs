@@ -1271,15 +1271,16 @@ mod tests {
             .read()
             .pending_automation_triggers(MAIN_WORLD, 10)?;
         assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].key.automation_id, "ops.on_create");
-        assert_eq!(pending[0].key.revision, 1);
-        assert_eq!(pending[0].key.object_type, "demo.Ticket");
-        assert_eq!(pending[0].key.object_id, "t-1");
-        assert_eq!(pending[0].key.object_version, 1);
-        assert_eq!(pending[0].before_values, None);
-        assert_eq!(pending[0].voided_commit_seq(), None);
+        let trigger = pending.first().ok_or("missing committed trigger")?;
+        assert_eq!(trigger.key.automation_id, "ops.on_create");
+        assert_eq!(trigger.key.revision, 1);
+        assert_eq!(trigger.key.object_type, "demo.Ticket");
+        assert_eq!(trigger.key.object_id, "t-1");
+        assert_eq!(trigger.key.object_version, 1);
+        assert_eq!(trigger.before_values, None);
+        assert_eq!(trigger.voided_commit_seq(), None);
         assert_eq!(
-            pending[0]
+            trigger
                 .after_values
                 .as_ref()
                 .and_then(|values| values.get("status")),

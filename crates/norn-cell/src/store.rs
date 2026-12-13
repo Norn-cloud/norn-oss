@@ -3690,7 +3690,7 @@ mod identity_history_tests {
             let base = main.verified_head().expect("head");
             let fork = main.fork(world.as_str(), &base).expect("forks");
             let mut pin = fork.fork_pin().cloned().expect("pin");
-            pin.base.commits += 1;
+            pin.base.commits = pin.base.commits.saturating_add(1);
             crate::fork::write_pin(&fork.conn, &pin).expect("rewrites the pin");
             assert!(matches!(
                 HostStore::provision_definitions(fork.conn, current, &input, "s"),

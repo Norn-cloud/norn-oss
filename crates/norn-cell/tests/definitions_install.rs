@@ -1161,7 +1161,7 @@ mod mitosis_split {
             assert_eq!((provisioned, proof.left_count, proof.right_count), ([true, false, false], 2, 2));
             assert_eq!(proof.cross_boundary_links, Vec::<norn_kernel::LinkKey>::new());
             assert_eq!(mitosis(&parent, &plan, partition).expect("repeat").2, proof);
-            let (hash, seq) = (forgery, proof.right_head_seq + 1);
+            let (hash, seq) = (forgery, proof.right_head_seq.saturating_add(1));
             for forged in [MitosisReceipt { left_head_hash: hash.clone(), ..proof.clone() }, MitosisReceipt { right_head_seq: seq, ..proof.clone() },
                 MitosisReceipt { logical_time: 9, ..proof.clone() }, MitosisReceipt { definition_history: hash.clone(), ..proof.clone() }, MitosisReceipt { parent_commits: hash, ..proof.clone() }] {
                 assert!(matches!(verify_mitosis(&parent, &left, &right, &forged), Err(CellError::ComputeRefused("mitosis.receipt_mismatch"))), "{forged:?}");

@@ -897,7 +897,7 @@ mod tests {
         }
 
         fork.commit(&empty())?;
-        let minted = base.commits + 1;
+        let minted = base.commits.saturating_add(1);
         assert!(fork.local_export_record(minted)?.is_some());
         assert!(matches!(
             fork.export_record(minted),
