@@ -747,7 +747,7 @@ impl Site<'_> {
 }
 
 /// The slice alias a law names its governed row by.
-fn trigger(rule: &Value) -> String {
+pub(crate) fn trigger(rule: &Value) -> String {
     array(at(rule, "/slice"))
         .iter()
         .find(|entry| at(entry, "/key").as_str() == Some("triggerObject"))

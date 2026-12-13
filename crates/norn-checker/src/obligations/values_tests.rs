@@ -59,6 +59,11 @@ fn find<'a>(checks: &'a [ValueCheck], member: &str) -> &'a ValueCheck {
         .unwrap_or_else(|| panic!("no check {member}: {checks:?}"))
 }
 
+fn bounded_amount(gs: &[Value]) -> Vec<ValueCheck> {
+    let amount = json!({"min":"0","max":"10"});
+    run(&[bounded_entity(gs, &amount, &json!({}))])
+}
+
 fn codes(check: &ValueCheck) -> Vec<&'static str> {
     check.findings.iter().map(|finding| finding.code).collect()
 }
@@ -225,11 +230,7 @@ fn storage_bounds_decide_what_unbounded_values_leave_contingent() {
             Vec::<&str>::new()
         );
     }
-    let bounded = run(&[bounded_entity(
-        &guards,
-        &json!({"min": "0", "max": "10"}),
-        &json!({}),
-    )]);
+    let bounded = bounded_amount(&guards);
     assert_eq!(codes(find(&bounded, "status.close guard 0")), [NEVER_TRUE]);
     assert_eq!(codes(find(&bounded, "status.close guard 1")), [ALWAYS_TRUE]);
     let contingent = find(&bounded, "status.close guard 2");
@@ -291,20 +292,21 @@ fn value_work_is_one_shared_budget_and_exhaustion_is_unknown() {
 
 #[test]
 fn a_proof_whose_intermediates_can_leave_the_native_range_is_unknown() {
-    let checks = run(&[bounded_entity(
-        &guards("range"),
-        &json!({"min":"0","max":"10"}),
-        &json!({}),
-    )]);
-    let unbounded = find(&checks, "status.close guard 0");
+    let programs = guards("range");
+    let checks = bounded_amount(&programs);
+    let [unbounded] = checks.as_slice() else {
+        panic!("{checks:?}")
+    };
+    assert_eq!(unbounded.kind, "admission");
     assert_eq!(unbounded.grade, Grade::Unknown);
-    assert!(
-        unbounded.reason.contains("must be total"),
-        "{}",
-        unbounded.reason
-    );
+    let reason = &unbounded.reason;
+    assert!(reason.contains("must be total"), "{reason}");
     assert_eq!(codes(unbounded), Vec::<&str>::new());
-    let bounded = find(&checks, "status.close guard 1");
+    let [_, safe] = programs.as_slice() else {
+        panic!("guard pair")
+    };
+    let checks = bounded_amount(std::slice::from_ref(safe));
+    let bounded = find(&checks, "status.close guard 0");
     assert_eq!(codes(bounded), [NEVER_TRUE]);
 }
 

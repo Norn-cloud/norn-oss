@@ -225,14 +225,7 @@ pub(crate) fn v2_commit_checked(artifacts: &[ArtifactEnvelope]) -> BTreeSet<(Str
             continue;
         }
         for (_, rule) in crate::v2_ext::laws(&payload) {
-            let triggered = rule
-                .get("slice")
-                .and_then(Value::as_array)
-                .is_some_and(|slice| {
-                    slice.iter().any(|entry| {
-                        entry.get("key").and_then(Value::as_str) == Some("triggerObject")
-                    })
-                });
+            let triggered = !crate::v2_ext::trigger(&rule).is_empty();
             if triggered && let Some(id) = rule.get("ruleId").and_then(Value::as_str) {
                 checked.insert((artifact.artifact_id.clone(), id.to_owned()));
             }

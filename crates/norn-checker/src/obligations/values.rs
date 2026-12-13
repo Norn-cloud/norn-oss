@@ -938,7 +938,21 @@ pub fn check_values_within(
         work,
         out: Vec::new(),
     };
-    if run_checks(&mut values, &objects, &artifacts).is_err() {
+    let admission = catalog.by_artifact.iter().try_for_each(|(id, result)| {
+        if let Err(finding) = result {
+            values.push(ValueCheck::unknown(
+                "admission",
+                id,
+                finding.code.as_str(),
+                finding.message.clone(),
+            ))?;
+        }
+        Ok(())
+    });
+    if admission
+        .and_then(|()| run_checks(&mut values, &objects, &artifacts))
+        .is_err()
+    {
         values
             .out
             .push(ValueCheck::unknown("budget", "", "", EXHAUSTED.to_owned()));
