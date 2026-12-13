@@ -1,7 +1,7 @@
 //! Direct `norn-core` domain-typing alignment and metered evaluation against
 //! [`ZenTypeEnv`] and [`EvaluationBudget`].
 
-use norn_core::{AdmittedCore, EvalExit, ValidatedInputs, eval};
+use norn_core::{AdmittedCore, EvalExit, ValidatedInputs, eval_with_budget};
 use norn_ir::v2::core::ReadPath;
 use norn_ir::v2::ty::CoreType;
 
@@ -121,9 +121,14 @@ pub fn check_core_reads(
     Ok(())
 }
 
-/// Evaluates an [`AdmittedCore`] on [`ValidatedInputs`] via [`norn_core::eval`]
-/// under an explicit [`EvaluationBudget`], returning an [`EvaluationAttempt`]
-/// compatible with [`TurnFuel::spend`](crate::TurnFuel::spend).
+/// Evaluates an [`AdmittedCore`] on [`ValidatedInputs`] via
+/// [`norn_core::eval_with_budget`] under an explicit [`EvaluationBudget`],
+/// returning an [`EvaluationAttempt`] compatible with
+/// [`TurnFuel::spend`](crate::TurnFuel::spend).
+///
+/// Exhaustion drains the full lent budget (`units_used == budget.units()`) so
+/// subsequent calls on the same [`TurnFuel`](crate::TurnFuel) observe zero
+/// remaining fuel and short-circuit immediately.
 #[must_use]
 pub fn evaluate_core_metered(
     core: &AdmittedCore,
@@ -137,7 +142,7 @@ pub fn evaluate_core_metered(
             units_used: 0,
         };
     }
-    let report = match eval(core, inputs) {
+    let report = match eval_with_budget(core, inputs, limit) {
         Ok(report) => report,
         Err(error) => {
             return EvaluationAttempt {
@@ -148,11 +153,11 @@ pub fn evaluate_core_metered(
             };
         }
     };
-    if report.fuel_used > limit {
+    if matches!(report.exit, EvalExit::OutOfFuel) || report.fuel_used > limit {
         return EvaluationAttempt {
             result: Err(ExprError::BudgetExhausted {
-                limit,
-                used: report.fuel_used,
+                limit: limit.min(core.budget()),
+                used: report.fuel_used.max(limit.saturating_add(1)),
             }),
             units_used: limit,
         };
@@ -245,4 +250,89 @@ fn format_read_path(path: &ReadPath) -> String {
     }
     parts.push(path.property.as_str());
     parts.join(".")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use norn_core::{CoreEnv, ValidatedInputs, admit_core};
+    use norn_ir::v2::core::{BinOp, Block, CoreProgram, Let, Literal, Op};
+    use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
+    use norn_ir::v2::ty::{CoreType, IntRange};
+
+    use super::evaluate_core_metered;
+    use crate::{EvaluationBudget, ExprError, TurnFuel, Value};
+
+    const INT_TY: CoreType = CoreType::Int(IntRange {
+        lo: i64::MIN,
+        hi: i64::MAX,
+    });
+
+    fn add_chain(steps: u32) -> CoreProgram {
+        let mut lets = vec![Let {
+            id: ValueId::from_raw(0),
+            ty: INT_TY,
+            op: Op::Const {
+                value: Literal::Int(1),
+            },
+        }];
+        for idx in 1..=steps {
+            lets.push(Let {
+                id: ValueId::from_raw(idx),
+                ty: INT_TY,
+                op: Op::Bin {
+                    fun: BinOp::Add,
+                    lhs: ValueId::from_raw(idx.saturating_sub(1)),
+                    rhs: ValueId::from_raw(0),
+                },
+            });
+        }
+        CoreProgram {
+            params: IdxVec::new(),
+            tables: IdxVec::new(),
+            body: Block {
+                lets,
+                result: ValueId::from_raw(steps),
+            },
+        }
+    }
+
+    #[test]
+    fn evaluate_core_metered_enforces_zero_short_circuit_and_sticky_drain() {
+        let env = CoreEnv {
+            aliases: BTreeMap::new(),
+            budget: 1_000,
+        };
+        let heavy = admit_core(add_chain(6), &env).expect("admit heavy");
+        let cheap = admit_core(add_chain(1), &env).expect("admit cheap");
+        let heavy_in = ValidatedInputs::new(&heavy, Vec::new(), BTreeMap::new()).expect("inputs");
+        let cheap_in = ValidatedInputs::new(&cheap, Vec::new(), BTreeMap::new()).expect("inputs");
+
+        let zero = evaluate_core_metered(&cheap, &cheap_in, EvaluationBudget::new(0));
+        assert_eq!(zero.units_used, 0);
+        assert!(matches!(
+            zero.result,
+            Err(ExprError::BudgetExhausted { limit: 0, used: 1 })
+        ));
+
+        let mut fuel = TurnFuel::new(3);
+        let first = fuel.spend(|budget| evaluate_core_metered(&heavy, &heavy_in, budget));
+        assert_eq!(first.units_used, 3);
+        assert!(matches!(
+            first.result,
+            Err(ExprError::BudgetExhausted { limit: 3, .. })
+        ));
+        assert_eq!(fuel.remaining(), 0);
+
+        let second = fuel.spend(|budget| evaluate_core_metered(&cheap, &cheap_in, budget));
+        assert_eq!(second.units_used, 0);
+        assert!(matches!(
+            second.result,
+            Err(ExprError::BudgetExhausted { limit: 0, used: 1 })
+        ));
+
+        let ok = evaluate_core_metered(&cheap, &cheap_in, EvaluationBudget::new(100));
+        assert_eq!(ok.result.expect("enough fuel").value(), &Value::from(2_i64));
+    }
 }
