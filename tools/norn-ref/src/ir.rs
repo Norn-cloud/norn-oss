@@ -236,6 +236,48 @@ pub(crate) enum Op {
         key: String,
         as_of: Option<u32>,
     },
+    Tally {
+        list: u32,
+        #[serde(default)]
+        filter: Option<TallyFilter>,
+        measure: TallyMeasure,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum RowComparison {
+    Equal,
+    NotEqual,
+    Less,
+    LessOrEqual,
+    Greater,
+    GreaterOrEqual,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TallyFilter {
+    pub field: String,
+    pub cmp: RowComparison,
+    pub rhs: u32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub(crate) enum TallyMeasure {
+    Count,
+    SumCompare {
+        #[serde(default)]
+        field: Option<String>,
+        cmp: RowComparison,
+        rhs: u32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]

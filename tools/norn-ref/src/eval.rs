@@ -1,4 +1,5 @@
 mod bounds;
+mod tally;
 mod validate;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -476,6 +477,11 @@ impl Machine<'_> {
                     .transpose()?;
                 self.ctx.setting(key, date, ty)
             }
+            Op::Tally {
+                list,
+                filter,
+                measure,
+            } => tally::eval(*list, filter.as_ref(), measure, ty, regs, fuel),
             Op::Fold {
                 list,
                 init,

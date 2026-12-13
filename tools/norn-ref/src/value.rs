@@ -359,6 +359,14 @@ impl Ty {
         )
     }
 
+    pub(crate) fn numeric_scale(&self) -> Option<u8> {
+        match self {
+            Self::Int { .. } => Some(0),
+            Self::Decimal(t) | Self::Quantity { amount: t, .. } => Some(t.scale),
+            _ => None,
+        }
+    }
+
     pub(crate) fn unit(&self) -> Option<&UnitRef> {
         match self {
             Self::Quantity { unit, .. } => Some(unit),

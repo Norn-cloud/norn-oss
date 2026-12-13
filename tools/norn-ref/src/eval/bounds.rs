@@ -3,7 +3,7 @@ use crate::ir::{Op, Param};
 use crate::value::{MAX_TEXT_BYTES, Ty, text_weight};
 
 // Mirror value::MAX_LIST_ITEMS / norn-ir's hard collection item limit without linking the engine.
-const MAX_LIST_ITEMS: usize = 10_000;
+pub(super) const MAX_LIST_ITEMS: usize = 10_000;
 
 // Static structural walk weight matching norn-core's Abs::weight formula under
 // clamped hard limits (MAX_TEXT_BYTES, MAX_LIST_ITEMS). norn-ref keeps its

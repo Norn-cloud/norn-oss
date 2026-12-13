@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value as Json;
 
-use super::Context;
+use super::{Context, tally};
 use crate::ir::{Block, Literal, MAX_SCALED_SCALE, MAX_TAKE_SCALARS, Op, Program, ScaledOp};
 use crate::value::{Ty, UnitRef, Value};
 use crate::{Fault, Result, tzdb};
@@ -213,6 +213,17 @@ impl Validator<'_> {
                     ..
                 } => {
                     validate_scaled_binary_ops(&env, &binding.ty, *fun, (*lhs, *rhs), *scale)?;
+                }
+                Op::Tally {
+                    list,
+                    filter,
+                    measure,
+                } => {
+                    tally::plan(*list, filter.as_ref(), measure, &binding.ty, |id| {
+                        env.get(&id)
+                            .map(|info| &info.ty)
+                            .ok_or(Fault::Code("unbound"))
+                    })?;
                 }
                 Op::ResolveLocalTimestamp {
                     local,
