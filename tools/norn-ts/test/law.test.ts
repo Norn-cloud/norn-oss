@@ -174,13 +174,17 @@ test("typed law lambdas compile to norn-zen/6 and lifecycle guards remain typed 
   const compiled = compileDefinitions(join(TOOL_ROOT, "corpus/accept/law-closures.ts"), { scope: options.scope, sourcePath: "corpus/accept/law-closures.ts" })
   if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics))
   const byId = new Map(compiled.artifacts.map((a) => [(a as { artifactId: string }).artifactId, a as { payload: Record<string, any> }]))
-  const law = byId.get("books.JournalEntry.balanced.law")!.payload
-  expect(law.condition).toBe("self.status == 'posted'")
-  expect(law.response.expression).toBe("(((sum(map([{amount: self.debit, sku: self.debit_sku}, {amount: self.credit, sku: self.credit_sku}] as b0, b0.amount)) == 0) and all([{amount: self.debit, sku: self.debit_sku}, {amount: self.credit, sku: self.credit_sku}] as b0, b0.amount != 0)) and (not some([{amount: self.debit, sku: self.debit_sku}, {amount: self.credit, sku: self.credit_sku}] as b0, startsWith(b0.sku, 'VOID-') and some([1, 2] as b1, b0.amount == b1)))) and (add_days(date(self.issue_date), 30) >= date(self.due_date))")
+  for (const [artifactId, line, expression] of [
+    ["books.JournalEntry.balanced.law", 59, "(((sum(map([{amount: self.debit, sku: self.debit_sku}, {amount: self.credit, sku: self.credit_sku}] as b0, b0.amount)) == 0) and all([{amount: self.debit, sku: self.debit_sku}, {amount: self.credit, sku: self.credit_sku}] as b0, b0.amount != 0)) and (not some([{amount: self.debit, sku: self.debit_sku}, {amount: self.credit, sku: self.credit_sku}] as b0, startsWith(b0.sku, 'VOID-') and some([1, 2] as b1, b0.amount == b1)))) and (add_days(date(self.issue_date), 30) >= date(self.due_date))"],
+    ["books.JournalEntry.posting_window.law", 89, "(count(self.lines as b0, b0.amount != 0) >= 2) and (days_between(date(self.issue_date), date(self.due_date)) <= 90)"],
+  ] as const) {
+    const law = byId.get(artifactId)!.payload
+    expect(law.condition).toBe("self.status == 'posted'")
+    expect(law.response.expression).toBe(expression)
+    expect(compiled.sourceMap.some((s) => s.artifactId === artifactId && s.pointer === "/payload/response/expression" && s.at.line === line)).toBe(true)
+  }
   const guard = byId.get("books.JournalEntry.entity")!.payload.objectType.lifecycles[0].transitions[0].guards[0]
   expect(guard).toEqual({ params: [], body: { lets: [{ id: 0, ty: { kind: "int", lo: "-9223372036854775808", hi: "9223372036854775807" }, op: { kind: "read", path: { alias: "self", property: "debit" } } }, { id: 1, ty: { kind: "int", lo: 0, hi: 0 }, op: { kind: "const", value: { kind: "int", value: 0 } } }, { id: 2, ty: { kind: "bool" }, op: { kind: "bin", fun: "ne", lhs: 0, rhs: 1 } }], result: 2 } })
-  expect(byId.get("books.JournalEntry.posting_window.law")!.payload.response.expression).toBe("(count(self.lines as b0, b0.amount != 0) >= 2) and (days_between(date(self.issue_date), date(self.due_date)) <= 90)")
-  expect(compiled.sourceMap.some((s) => s.artifactId === "books.JournalEntry.balanced.law" && s.pointer === "/payload/response/expression" && s.at.line === 59)).toBe(true)
   if (checker) {
     const checked = checker.checkArtifactSet(compiled.artifacts)
     expect(checked.diagnostics.diagnostics).toEqual([]); expect(checked.admitted).toBe(true)
