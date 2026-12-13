@@ -3670,10 +3670,7 @@ mod identity_history_tests {
                 Err(CellError::WorldPerformForbidden)
             ));
         }
-    }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(5))]
         /// FORK-PIN-1: provisioning refuses a fork whose pinned base is past
         /// its store's head, as `open` does.
         #[test]

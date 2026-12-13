@@ -352,10 +352,7 @@ proptest::proptest! {
         assert_eq!(invoice["status"], "approved");
         assert_eq!(invoice["submitted_by"], SUBMITTER);
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn custodian_authority_is_current_at_commit_and_independent_of_the_requester(document in "id-[a-z0-9]{1,20}") {
         let fixture = Definitions::new();

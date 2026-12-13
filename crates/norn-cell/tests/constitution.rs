@@ -347,10 +347,7 @@ proptest::proptest! {
             Err(ConstitutionError::MalformedDigest(_))
         ));
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn registry_core_admits_standalone_with_zero_errors(offset in 0usize..1000) {
         let errors = check(offset, privacy_base(), load_dir_values(&core_dir()));

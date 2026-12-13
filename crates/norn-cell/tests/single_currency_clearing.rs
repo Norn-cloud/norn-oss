@@ -838,10 +838,7 @@ proptest::proptest! {
         assert_eq!(err.code(), "action.receipt_replayed", "{err}");
         assert_eq!(balances(&cell)[0], 750_000);
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn cedar_roles_scope_independence_and_receipt_authority_are_enforced(payment_id in "PMT-[0-9]{4,8}") {
         let pack = Pack::load();

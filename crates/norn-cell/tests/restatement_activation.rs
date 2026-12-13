@@ -815,10 +815,7 @@ proptest::proptest! {
             run_restatement_marking_world(&secret, true, false)
         );
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     /// S2c: revalidating slice markings inside `stage_restatement`'s commit
     /// transaction closes the window between `prepare_restatement` and staging.
     #[test]

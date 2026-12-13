@@ -281,10 +281,7 @@ proptest::proptest! {
         assert_eq!(installed.version, 2);
         assert_eq!(installed.receipt_sha256, before.receipt_sha256);
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     /// A cell provisioned before the retained table existed gains it when the
     /// provisioning path reopens it, so retained installs and reads work.
     #[test]

@@ -80,10 +80,7 @@ proptest::proptest! {
         ));
         assert_eq!(head, store.verified_head().expect("unchanged"));
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     /// a single-write commit (no consumes, no idempotency key) has a
     /// receipt hash that commits to its values, so a reader without the Values
     /// grant could test guesses offline. A restricted bucket withholds it; an

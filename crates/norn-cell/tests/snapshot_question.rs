@@ -276,10 +276,7 @@ proptest::proptest! {
             .expect("traced at its frontier");
         assert_eq!(traced.contributions.len(), members);
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     /// Grouped by a non-time property, the stock is read as of the window's end,
     /// and each subject is in the group its as-of version names.
     #[test]

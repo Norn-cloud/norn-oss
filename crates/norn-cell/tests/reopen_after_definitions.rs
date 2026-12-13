@@ -743,10 +743,7 @@ proptest::proptest! {
             "fallbacks: {taken:?}"
         );
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     /// A missing or altered emitting receipt fails closed on every batch path.
     #[test]
     fn batched_quarantine_refuses_a_missing_or_altered_emitting_receipt(limit in 16usize..128) {

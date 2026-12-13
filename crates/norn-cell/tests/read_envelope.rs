@@ -144,10 +144,7 @@ proptest::proptest! {
         token.completeness = Completeness::Partial;
         assert!(token.validate(&context, ReadRequirement::Exact).is_err());
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     /// Refused envelopes (unknown type, another resource kind or id, unqualified
     /// legacy history) issue nothing and leave the complete store state unchanged.
     #[test]

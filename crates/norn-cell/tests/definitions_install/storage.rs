@@ -458,10 +458,7 @@ proptest::proptest! {
         assert_eq!(after.version, 2);
         assert_eq!(after.receipt_sha256, "receipt-v2");
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn check_is_read_only_even_at_engine_boundary(id in "live-[a-z]{1,14}") {
         let original = model(false);
