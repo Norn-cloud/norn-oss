@@ -217,76 +217,76 @@ mod tests {
     #[test]
     fn empty_terminal_page_advances_cursor_atomically() {
         proptest::proptest!(proptest::test_runner::Config::with_cases(4), |(generated in "law_[a-z]{4,10}")| {
-        let connector = rest::artifact("fixtures/packs/erpnext-rest/artifacts/erpnext.rest.connector.json").unwrap();
-        let mut doc = serde_json::to_value(connector).unwrap();
-        let mut profile = profile_of("erpnext");
-        profile.feeds.truncate(1);
-        let feed = &mut profile.feeds[0];
-        feed.paging = norn_api::pull::Paging::Cursor {
-            size: 2,
-            next_cursor_path: "/pageInfo/endCursor".into(),
-            has_next_path: "/pageInfo/hasNextPage".into(),
-        };
-        feed.request.query.insert("after".into(), "{{cursor}}".into());
-        feed.version_kind = Some(norn_ir::VersionKind::Uint64);
-        feed.initial.version = "0".into();
-        feed.version_path = "content:/created".into();
-        let feed = feed.clone();
-        let id = "erpnext.cursor";
-        doc["artifactId"] = json!("erpnext.cursor.connector");
-        doc["payload"]["extensions"]["norn.pull/1"] = json!(profile);
-        let host = native(&[serde_json::from_value(doc).unwrap()], None);
-        let mut config: Value = serde_json::from_str(ERPNEXT_CONFIG).unwrap();
-        config[0]["id"] = json!(id);
-        config[0]["connector"] = json!("erpnext.cursor.connector");
-        config[0]["baseUrl"] = json!("http://cursor-mock:8000");
-        let mut sources = rest_sources(&config.to_string());
-        claim(&mut sources, id, T0);
-        let (_, mut first) = recorded_pages("erpnext").remove(&feed.dataset).unwrap();
-        let data = first["data"].as_array_mut().unwrap();
-        let greatest = data.len();
-        for (i, row) in data.iter_mut().enumerate() {
-            row["created"] = json!(i + 1);
-        }
-        let mut pages = 0;
-        let summary = drive(&host, id, &mut sources, T0, |_| {
-            pages += 1;
-            let mut page = if pages == 1 { first.clone() } else { json!({"data": []}) };
-            page["pageInfo"] = json!({"hasNextPage": true, "endCursor": format!("cur-{pages}")});
-            (200, page)
-        });
-        assert_eq!((summary.outcome, pages), ("ok", 1000));
-        let checkpoint = cursors(&host, id)[&feed.dataset].cursor_json.clone();
-        claim(&mut sources, id, T0 + 1);
-        request(sources.step(&host, id, None, T0 + 1));
-        let malformed = json!({"data": [], "pageInfo": {"hasNextPage": "false"}});
-        failure(&done(respond(&mut sources, &host, id, T0 + 2, 200, &malformed)), "source.response_shape");
-        assert_eq!(cursors(&host, id)[&feed.dataset].cursor_json, checkpoint);
-        let mut sources = rest_sources(&config.to_string());
-        claim(&mut sources, id, T0 + 3);
-        let resumed = request(sources.step(&host, id, None, T0 + 3));
-        assert!(resumed.url.contains("after=cur-1000"));
-        let mut page = json!({"data": [], "pageInfo": {"hasNextPage": false}});
-        let ended = done(respond(&mut sources, &host, id, T0 + 4, 200, &page));
-        assert_eq!(ended.outcome, "ok");
-        let checkpoint = cursors(&host, id)[&feed.dataset].cursor_json.clone();
-        let bound: Value = serde_json::from_str(&checkpoint).unwrap();
-        assert_eq!(bound["cursor"]["version"], greatest.to_string());
-        page["data"] = json!([first["data"][0]]);
-        let mut ids = Vec::new();
-        for (i, name) in ["Owner", generated.as_str(), "Owner", "Owner"].into_iter().enumerate() {
-            let now = T0 + 10 + u64::try_from(i).unwrap();
-            claim(&mut sources, id, now);
-            page["data"][0]["customer_name"] = json!(name);
-            let run = drive(&host, id, &mut sources, now, |_| (200, page.clone()));
-            assert_eq!(run.outcome, "ok", "{run:?}");
-            let obj = host.host_object("canon.Party", "demo/party/owner").unwrap().unwrap();
-            assert_eq!(obj.get("display_name").and_then(RuntimeValue::as_str), Some(name));
-            ids.push(cursors(&host, id)[&feed.dataset].records.clone());
-        }
-        assert!(!ids[0].is_empty() && ids[0] != ids[1] && ids[0] != ids[2]);
-        assert_eq!(ids[2], ids[3]);
+            let connector = rest::artifact("fixtures/packs/erpnext-rest/artifacts/erpnext.rest.connector.json").unwrap();
+            let mut doc = serde_json::to_value(connector).unwrap();
+            let mut profile = profile_of("erpnext");
+            profile.feeds.truncate(1);
+            let feed = &mut profile.feeds[0];
+            feed.paging = norn_api::pull::Paging::Cursor {
+                size: 2,
+                next_cursor_path: "/pageInfo/endCursor".into(),
+                has_next_path: "/pageInfo/hasNextPage".into(),
+            };
+            feed.request.query.insert("after".into(), "{{cursor}}".into());
+            feed.version_kind = Some(norn_ir::VersionKind::Uint64);
+            feed.initial.version = "0".into();
+            feed.version_path = "content:/created".into();
+            let feed = feed.clone();
+            let id = "erpnext.cursor";
+            doc["artifactId"] = json!("erpnext.cursor.connector");
+            doc["payload"]["extensions"]["norn.pull/1"] = json!(profile);
+            let host = native(&[serde_json::from_value(doc).unwrap()], None);
+            let mut config: Value = serde_json::from_str(ERPNEXT_CONFIG).unwrap();
+            config[0]["id"] = json!(id);
+            config[0]["connector"] = json!("erpnext.cursor.connector");
+            config[0]["baseUrl"] = json!("http://cursor-mock:8000");
+            let mut sources = rest_sources(&config.to_string());
+            claim(&mut sources, id, T0);
+            let (_, mut first) = recorded_pages("erpnext").remove(&feed.dataset).unwrap();
+            let data = first["data"].as_array_mut().unwrap();
+            let greatest = data.len();
+            for (i, row) in data.iter_mut().enumerate() {
+                row["created"] = json!(i + 1);
+            }
+            let mut pages = 0;
+            let summary = drive(&host, id, &mut sources, T0, |_| {
+                pages += 1;
+                let mut page = if pages == 1 { first.clone() } else { json!({"data": []}) };
+                page["pageInfo"] = json!({"hasNextPage": true, "endCursor": format!("cur-{pages}")});
+                (200, page)
             });
+            assert_eq!((summary.outcome, pages), ("ok", 1000));
+            let checkpoint = cursors(&host, id)[&feed.dataset].cursor_json.clone();
+            claim(&mut sources, id, T0 + 1);
+            request(sources.step(&host, id, None, T0 + 1));
+            let malformed = json!({"data": [], "pageInfo": {"hasNextPage": "false"}});
+            failure(&done(respond(&mut sources, &host, id, T0 + 2, 200, &malformed)), "source.response_shape");
+            assert_eq!(cursors(&host, id)[&feed.dataset].cursor_json, checkpoint);
+            let mut sources = rest_sources(&config.to_string());
+            claim(&mut sources, id, T0 + 3);
+            let resumed = request(sources.step(&host, id, None, T0 + 3));
+            assert!(resumed.url.contains("after=cur-1000"));
+            let mut page = json!({"data": [], "pageInfo": {"hasNextPage": false}});
+            let ended = done(respond(&mut sources, &host, id, T0 + 4, 200, &page));
+            assert_eq!(ended.outcome, "ok");
+            let checkpoint = cursors(&host, id)[&feed.dataset].cursor_json.clone();
+            let bound: Value = serde_json::from_str(&checkpoint).unwrap();
+            assert_eq!(bound["cursor"]["version"], greatest.to_string());
+            page["data"] = json!([first["data"][0]]);
+            let mut ids = Vec::new();
+            for (i, name) in ["Owner", generated.as_str(), "Owner", "Owner"].into_iter().enumerate() {
+                let now = T0 + 10 + u64::try_from(i).unwrap();
+                claim(&mut sources, id, now);
+                page["data"][0]["customer_name"] = json!(name);
+                let run = drive(&host, id, &mut sources, now, |_| (200, page.clone()));
+                assert_eq!(run.outcome, "ok", "{run:?}");
+                let obj = host.host_object("canon.Party", "demo/party/owner").unwrap().unwrap();
+                assert_eq!(obj.get("display_name").and_then(RuntimeValue::as_str), Some(name));
+                ids.push(cursors(&host, id)[&feed.dataset].records.clone());
+            }
+            assert!(!ids[0].is_empty() && ids[0] != ids[1] && ids[0] != ids[2]);
+            assert_eq!(ids[2], ids[3]);
+        });
     }
 
     proptest::proptest! {
@@ -315,8 +315,8 @@ mod tests {
             let old = host.source_lease(ERP).unwrap().unwrap();
             assert_eq!(old.generation, 1);
             assert!(matches!(
-                host.acquire_source_lease(ERP, "early", T0 + generated, RUN_LEASE_MS),
-                Err(SourceCaptureError::LeaseFenced(_))
+                    host.acquire_source_lease(ERP, "early", T0 + generated, RUN_LEASE_MS),
+                    Err(SourceCaptureError::LeaseFenced(_))
             ));
             let now = T0 + RUN_LEASE_MS;
             let mut winner = rest_sources(ERPNEXT_CONFIG);
@@ -336,50 +336,50 @@ mod tests {
     #[test]
     fn cursor_commit_fault_matrix_rolls_back_or_recovers_pending_rows() {
         proptest::proptest!(proptest::test_runner::Config::with_cases(4), |(generated in 10_u64..=100)| {
-        let artifacts = rest_artifacts(&[]);
-        let profile = profile_of("erpnext");
-        for after in [false, true] {
-            let db = TempDb::new("cursor-commit-recovery").unwrap();
-            let (host, cursor_fault, ledger_fault) = open_faultable_host(&artifacts, after.then(|| db.path()));
-            let mut sources = rest_sources(ERPNEXT_CONFIG);
-            claim(&mut sources, ERP, T0);
-            let req = request(sources.step(&host, ERP, None, T0));
-            let dataset = dataset(&profile, &req.url);
-            let (status, page) = recorded_pages("erpnext").remove(dataset).unwrap();
-            let count = u64::try_from(page["data"].as_array().unwrap().len()).unwrap();
-            let fault = if after { ledger_fault } else { cursor_fault };
-            fault.store(true, Ordering::Release);
-            failure(&done(respond(&mut sources, &host, ERP, T0 + 1, status, &page)), "source.ingest");
-            let captured = cursors(&host, ERP);
-            assert_eq!(captured.contains_key(dataset), after);
-            assert_eq!(captured.is_empty(), !after);
-            let pending = host.pending_source_captures(ERP).unwrap();
-            assert_eq!(pending.is_empty(), !after);
-            let party = ("canon.Party", "demo/party/owner");
-            assert!(host.host_object(party.0, party.1).unwrap().is_none());
-            fault.store(false, Ordering::Release);
-            let mut retry = rest_sources(ERPNEXT_CONFIG);
-            let now = T0 + generated;
-            claim(&mut retry, ERP, now);
-            let summary = if after {
-                drop(host);
-                let next = native(&[], Some((db.path(), false)));
-                let summary = sync(&next, ERP, &mut retry, now, false);
-                assert_eq!(summary.rows_landed, count);
-                assert_eq!(next.pending_source_captures(ERP).unwrap().as_slice(), []);
-                assert!(next.host_object(party.0, party.1).unwrap().is_some());
-                summary
-            } else {
-                assert_eq!(connection(&host, ERP, "watermark").as_str(), Some("{}"));
-                let summary = sync(&host, ERP, &mut retry, now, true);
-                assert!(summary.rows_read > 0);
-                assert_eq!(summary.rows_landed, summary.rows_read);
-                assert_eq!(cursors(&host, ERP).len(), profile.feeds.len());
-                summary
-            };
-            assert_eq!(summary.outcome, "ok");
-        }
-            });
+            let artifacts = rest_artifacts(&[]);
+            let profile = profile_of("erpnext");
+            for after in [false, true] {
+                let db = TempDb::new("cursor-commit-recovery").unwrap();
+                let (host, cursor_fault, ledger_fault) = open_faultable_host(&artifacts, after.then(|| db.path()));
+                let mut sources = rest_sources(ERPNEXT_CONFIG);
+                claim(&mut sources, ERP, T0);
+                let req = request(sources.step(&host, ERP, None, T0));
+                let dataset = dataset(&profile, &req.url);
+                let (status, page) = recorded_pages("erpnext").remove(dataset).unwrap();
+                let count = u64::try_from(page["data"].as_array().unwrap().len()).unwrap();
+                let fault = if after { ledger_fault } else { cursor_fault };
+                fault.store(true, Ordering::Release);
+                failure(&done(respond(&mut sources, &host, ERP, T0 + 1, status, &page)), "source.ingest");
+                let captured = cursors(&host, ERP);
+                assert_eq!(captured.contains_key(dataset), after);
+                assert_eq!(captured.is_empty(), !after);
+                let pending = host.pending_source_captures(ERP).unwrap();
+                assert_eq!(pending.is_empty(), !after);
+                let party = ("canon.Party", "demo/party/owner");
+                assert!(host.host_object(party.0, party.1).unwrap().is_none());
+                fault.store(false, Ordering::Release);
+                let mut retry = rest_sources(ERPNEXT_CONFIG);
+                let now = T0 + generated;
+                claim(&mut retry, ERP, now);
+                let summary = if after {
+                    drop(host);
+                    let next = native(&[], Some((db.path(), false)));
+                    let summary = sync(&next, ERP, &mut retry, now, false);
+                    assert_eq!(summary.rows_landed, count);
+                    assert_eq!(next.pending_source_captures(ERP).unwrap().as_slice(), []);
+                    assert!(next.host_object(party.0, party.1).unwrap().is_some());
+                    summary
+                } else {
+                    assert_eq!(connection(&host, ERP, "watermark").as_str(), Some("{}"));
+                    let summary = sync(&host, ERP, &mut retry, now, true);
+                    assert!(summary.rows_read > 0);
+                    assert_eq!(summary.rows_landed, summary.rows_read);
+                    assert_eq!(cursors(&host, ERP).len(), profile.feeds.len());
+                    summary
+                };
+                assert_eq!(summary.outcome, "ok");
+            }
+        });
     }
 
     fn raw_input(row: &mut SealedRow) -> &mut norn_ir::RuntimeObject {
@@ -606,11 +606,11 @@ mod tests {
             claim(&mut sources, ERP, started);
             let mut seen = 0;
             let summary = drive(&host, ERP, &mut sources, started, |url| {
-                seen += 1;
-                if seen == profile.feeds.len() {
-                    fault.store(true, Ordering::Release);
-                }
-                (200, empty_page(&profile, dataset(&profile, url)))
+                    seen += 1;
+                    if seen == profile.feeds.len() {
+                        fault.store(true, Ordering::Release);
+                    }
+                    (200, empty_page(&profile, dataset(&profile, url)))
             });
             assert_eq!(summary.outcome,"failed");
             assert!(summary.error.is_some());
@@ -675,7 +675,7 @@ mod tests {
             siblings[1]["id"] = json!(generated.as_str());
             let mut sources = rest_sources(&json!(siblings).to_string());
             for (id, now, held, outcome) in
-                [("erpnext.a", T0 + 10, true, "partial"), (generated.as_str(), T0 + 20, false, "ok")]
+            [("erpnext.a", T0 + 10, true, "partial"), (generated.as_str(), T0 + 20, false, "ok")]
             {
                 assert_eq!(unresolved(&host, id), held);
                 claim(&mut sources, id, now);

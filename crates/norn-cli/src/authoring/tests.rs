@@ -189,12 +189,12 @@ proptest::proptest! {
             let scratch = TempWorkspace::new("zero-ci")?;
             scratch.write(
                     "norn.json",
-                    &json!({"format":"norn-project/1","name":"zero-ci-app","sources":["src"],"scope":{"orgId":"local","environmentId":"dev"},"dev":{"port":4174,"actor":"local:developer"},"cell":".norn/cell.sqlite"}).to_string(),
-                )?;
+                &json!({"format":"norn-project/1","name":"zero-ci-app","sources":["src"],"scope":{"orgId":"local","environmentId":"dev"},"dev":{"port":4174,"actor":"local:developer"},"cell":".norn/cell.sqlite"}).to_string(),
+            )?;
             let app_ts = scratch.write(
-                    generated.as_str(),
+                generated.as_str(),
                     "import { Schema } from \"effect\"; import { Norn } from \"@norn/authoring\";\nexport const Note = Norn.type({ name: \"app.Note\", title: \"Note\", version: \"0.1.0\", properties: Schema.Struct({ id: Schema.String, body: Schema.String }), identity: [{ name: \"primary\", properties: [\"id\"] }] });\n",
-                )?;
+            )?;
             scratch.write(".github/workflows/ci.yml", "name: ci\non: push\n")?;
             std::fs::create_dir_all(scratch.path().join("crates/norn-checker"))?;
             let ts_root = tools_norn_ts_root();
@@ -217,11 +217,7 @@ proptest::proptest! {
         };
         check().expect("boundary law");
     }
-}
-
-#[cfg(unix)]
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+    #[cfg(unix)]
     #[test]
     fn compile_and_fmt_refuse_symlink_inputs(generated in "link[a-z]{5}[.]ts") {
         let check = || -> TestResult {

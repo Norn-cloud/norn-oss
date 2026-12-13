@@ -79,9 +79,9 @@ proptest::proptest! {
     }
 }
 
-#[cfg(unix)]
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+    #[cfg(unix)]
     #[test]
     fn zero_ci_fails_closed_on_github_symlinks_and_non_dir_workflows(generated in "src[a-z]{4}") {
         let check = || -> TestResult {
@@ -209,13 +209,13 @@ proptest::proptest! {
             scratch.write("support/charge.ts", charge)?;
             scratch.write("sequence.ts", seq)?;
             let billing = &format!("{billing}{}", " ".repeat(generated));
-            let expected = u64::try_from(billing.len() + charge.len() + seq.len())?;
+            let expected = u64::try_from(billing.len().saturating_add(charge.len()).saturating_add(seq.len()))?;
             let mut budget = InvocationBudget::with_limits(4, 3, 65_536, expected, 65_536);
             let compiled = compile_path_to_json(scratch.path(), "local", "dev", false, Some(&ts_root), None, &mut budget)
                 .map_err(|e| match e {
                     AuthoringFailure::Diagnostics(d) => format!("unexpected TS diagnostics: {d}"),
                     AuthoringFailure::Io(m) => m,
-                })?;
+            })?;
             assert_eq!((budget.scanned_entries(), budget.bytes_read()), (4, expected));
             let parsed: Value = serde_json::from_str(&compiled)?;
             let items = parsed.as_array().ok_or("expected JSON artifact array")?;

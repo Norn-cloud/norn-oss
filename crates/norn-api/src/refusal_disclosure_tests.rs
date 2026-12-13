@@ -146,7 +146,7 @@ proptest::proptest! {
         let authorizer = PdpRefusalAuthorizer::new(DenyAll, allow_pdp(), claims);
         assert!(authorizer.disclose_refusal_detail(&request));
         let mut source = refused();
-        source.explanation.clone_from(&generated);
+        source.message.clone_from(&generated);
         let expected = source.reason.clone();
         let actual = project_refusal(&authorizer, &request, source);
         assert_eq!(actual.code, "core.laws.violated");
@@ -184,9 +184,9 @@ proptest::proptest! {
             assert!(!authorizer.disclose_refusal_detail(&bad));
         }
         let viewer = PdpRefusalAuthorizer::new(DenyAll, allow_pdp(), |r: &RefusalDetailRequest<'_>| {
-            let mut access = claim(r)?;
-            access.principal.roles = vec!["Viewer".into()];
-            Some(access.build())
+                let mut access = claim(r)?;
+                access.principal.roles = vec!["Viewer".into()];
+                Some(access.build())
         });
         assert!(!viewer.disclose_refusal_detail(&request));
     }
@@ -200,17 +200,17 @@ proptest::proptest! {
         for field in 0..7 {
             let generated = generated.clone();
             let authorizer = PdpRefusalAuthorizer::new(DenyAll, allow_pdp(), move |r: &RefusalDetailRequest<'_>| {
-                let mut access = claim(r)?;
-                match field {
-                    0 => access.principal.subject_id = generated.clone(),
-                    1 => access.action_id = "norn.read".into(),
-                    2 => access.resource.id = "inventory.cycle.transfer".into(),
-                    3 => access.resource.scope.org = generated.clone(),
-                    4 => access.context.clear(),
-                    5 => access.capability = "norn.read".into(),
-                    _ => access.delegation = Delegation::Biscuit("unverified".into()),
-                }
-                Some(access.build())
+                    let mut access = claim(r)?;
+                    match field {
+                        0 => access.principal.subject_id = generated.clone(),
+                        1 => access.action_id = "norn.read".into(),
+                        2 => access.resource.id = "inventory.cycle.transfer".into(),
+                        3 => access.resource.scope.org = generated.clone(),
+                        4 => access.context.clear(),
+                        5 => access.capability = "norn.read".into(),
+                        _ => access.delegation = Delegation::Biscuit("unverified".into()),
+                    }
+                    Some(access.build())
             });
             assert!(!authorizer.disclose_refusal_detail(&request));
         }

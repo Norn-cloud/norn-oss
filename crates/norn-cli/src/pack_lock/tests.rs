@@ -72,9 +72,9 @@ impl World {
     }
 }
 
-#[cfg(unix)]
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+    #[cfg(unix)]
     #[test]
     fn symlinked_state_target_or_ancestor_directories_are_refused(generated in "v[a-z]{4,10}") {
         let world = world();
@@ -163,7 +163,7 @@ proptest::proptest! {
                     key.to_string_lossy().into_owned(),
                     value.map_or_else(String::new, |value| value.to_string_lossy().into_owned()),
                 )
-            })
+        })
             .collect();
         for (key, value) in [
             ("GIT_CONFIG_NOSYSTEM", "1"),

@@ -128,11 +128,11 @@ proptest::proptest! {
             let ver = installed(&first)?;
             let body = json!({"artifacts": [act, pol], "expectedVersion": ver}).to_string();
             super::AFTER_ACTION_AUTHORITY.with(|slot| {
-                *slot.borrow_mut() = Some(Box::new(move |_| {
-                    let own = LocalActor::owner("owner");
-                    let res = first.apply_definitions(&scope_query(), Some(&own), &body);
-                    assert!(res.is_ok(), "{:?}", res.err().map(rerr));
-                }));
+                    *slot.borrow_mut() = Some(Box::new(move |_| {
+                                let own = LocalActor::owner("owner");
+                                let res = first.apply_definitions(&scope_query(), Some(&own), &body);
+                                assert!(res.is_ok(), "{:?}", res.err().map(rerr));
+                    }));
             });
             for (action, key, code) in [(orig, "raced", "defs.stale"), (repl, "after", "authz.denied")] {
                 assert_eq!(inv(&mem, action, key).err().ok_or("refusal")?.code, code);
@@ -348,21 +348,19 @@ proptest::proptest! {
         };
         check().expect("boundary law");
     }
-}
-proptest::proptest! {
+
     #[test]
-    fn read_before_loading_requires_an_independent_grant(relation in proptest::bool::ANY) {
-        assert_action_reads(relation).expect("guarded load");
+    fn read_before_loading_requires_an_independent_grant(actor_id in "user_[a-z]{3,8}", role in "runner_[a-z]{3,8}") {
+        assert_action_reads(&actor_id, &role).map_err(|e| proptest::test_runner::TestCaseError::fail(e.to_string()))?;
     }
 }
 
-fn assert_action_reads(relation_only: bool) -> TestResult {
+fn assert_action_reads(actor_id: &str, role: &str) -> TestResult {
     use crate::authz::{ReadCapability, ReadRequest};
     use norn_kernel::{ActionReadAuthzRequest, ActionReadTypeAuthzRequest};
     let (scope, input, ds) = (demo_scope_map(), RuntimeObject::new(), demo_scope());
     let target = &FactKey::new("demo.Item", "private");
-    let actor_id = "u";
-    let mut slice = base_rule(read_rule("role", &["payroll_runner"], None).all_of);
+    let mut slice = base_rule(read_rule("role", &[role], None).all_of);
     slice.actions = vec!["norn.read.slice".into()];
     let editor = base_rule(read_rule("role", &["editor"], None).all_of);
     let relation = serde_json::from_value(
@@ -377,13 +375,10 @@ fn assert_action_reads(relation_only: bool) -> TestResult {
     for (rule, who, granted) in [
         (&editor, user(&["editor"]), false),
         (&editor, user(&["editor", "member"]), true),
-        (&slice, user(&["payroll_runner"]), true),
+        (&slice, user(&[role]), true),
         (&slice, user(&["member"]), false),
         (&relation, staff, false),
     ] {
-        if (rule == &relation) != relation_only {
-            continue;
-        }
         let (pol, mut a) = build_policy_from_rule(rule.clone())?;
         a.slice_read_policy = norn_ir::SliceReadPolicy::ExplicitGrant;
         let (action, scope, input, actor) = (&a, &scope, &input, actor_id);
@@ -578,7 +573,7 @@ proptest::proptest! {
             use norn_cell::engine::{NativeEngine, SqlEngine as _};
             let mut public = Vec::new();
             let private =
-                ["public-guard", "public-derive", "guard", "whole", "identity", "occurrence", "row-policy", "missing"];
+            ["public-guard", "public-derive", "guard", "whole", "identity", "occurrence", "row-policy", "missing"];
             let public_cases = [false, true]
                 .into_iter()
                 .flat_map(|flag| [generated.as_str(), "second@example.test"].map(|email| ("public", email, flag)));
@@ -668,48 +663,48 @@ proptest::proptest! {
     #[test]
     fn subtype_rows_obey_every_declared_read_policy_in_their_lineage(generated in "law_[a-z]{4,10}") {
         let check =
-            || -> TestResult {
-                let (item, upsert) = item_with_field("flag", "boolean", "boolean")?;
-                let (sp, sp_up) = subtype(&upsert);
-                let base = flagged_read("visible");
-                let mut child = read_rule("child", &["member", "reviewer"], None);
-                child.resource_type = ObjectTypeName("demo.SpecialItem".into());
-                let pol = item_policy(vec![base, child])?;
-                let docs = [item, sp, upsert, sp_up, pol];
-                let arts: Vec<_> = serde_json::from_value(json!(docs))?;
-                let empty_reg = BTreeSet::new();
-                let ctx = norn_checker::EntityArtifactSetContext { registry: &empty_reg, base: &[], tenant: None };
-                let diags = norn_checker::check_entity_artifacts(&arts, &ctx);
-                let warn = norn_ir::DiagnosticSeverity::Warning;
-                let code = "artifact_set.access.subtype_read_intersection";
-                assert!(diags.iter().any(|d| d.code.as_str() == code
+        || -> TestResult {
+            let (item, upsert) = item_with_field("flag", "boolean", "boolean")?;
+            let (sp, sp_up) = subtype(&upsert);
+            let base = flagged_read("visible");
+            let mut child = read_rule("child", &["member", "reviewer"], None);
+            child.resource_type = ObjectTypeName("demo.SpecialItem".into());
+            let pol = item_policy(vec![base, child])?;
+            let docs = [item, sp, upsert, sp_up, pol];
+            let arts: Vec<_> = serde_json::from_value(json!(docs))?;
+            let empty_reg = BTreeSet::new();
+            let ctx = norn_checker::EntityArtifactSetContext { registry: &empty_reg, base: &[], tenant: None };
+            let diags = norn_checker::check_entity_artifacts(&arts, &ctx);
+            let warn = norn_ir::DiagnosticSeverity::Warning;
+            let code = "artifact_set.access.subtype_read_intersection";
+            assert!(diags.iter().any(|d| d.code.as_str() == code
                     && d.severity == warn
                     && d.message.contains("demo.Item (reviewer)")));
-                let (cell, mem, sq) = (open_cell(&docs)?, actor("m", &["member"]), scope_query());
-                let seed = [
-                    ("demo.special.upsert", "hidden", false, generated.as_str()),
-                    ("demo.special.upsert", "shown", true, "subtype-visible"),
-                    ("demo.item.upsert", "base-hidden", false, "base-secret"),
-                ];
-                for (act, id, flag, tier) in seed {
-                    let i = json!({"item_id":id,"tier":tier,"priority":1,"flag":flag});
-                    call_in(&cell, &mem, act, id, i).map_err(rerr)?;
-                }
-                let qp = crate::object_query::ObjectQueryParams::default();
-                for q in ["demo.Item", "demo.SpecialItem"] {
-                    let get = |id| cell.get_object(&sq, Some(&mem), q, id);
-                    let deny = |id| get(id).err().ok_or("expected hidden row");
-                    let hidden = serde_json::to_string(&deny("hidden")?)?;
-                    assert_eq!(hidden, serde_json::to_string(&deny("absent")?)?, "{q}");
-                    let shown = get("shown").map_err(rerr)?;
-                    assert!(serde_json::to_string(&shown)?.contains("subtype-visible"));
-                    let raw = cell.query_objects(&sq, Some(&mem), q, &qp).map_err(rerr)?;
-                    let page = serde_json::to_string(&raw)?;
-                    assert!(page.contains("subtype-visible"), "{q}: {page}");
-                    assert!(!page.contains(generated.as_str()) && !page.contains("base-secret"), "{q}: {page}");
-                }
-                Ok(())
-            };
+            let (cell, mem, sq) = (open_cell(&docs)?, actor("m", &["member"]), scope_query());
+            let seed = [
+                ("demo.special.upsert", "hidden", false, generated.as_str()),
+                ("demo.special.upsert", "shown", true, "subtype-visible"),
+                ("demo.item.upsert", "base-hidden", false, "base-secret"),
+            ];
+            for (act, id, flag, tier) in seed {
+                let i = json!({"item_id":id,"tier":tier,"priority":1,"flag":flag});
+                call_in(&cell, &mem, act, id, i).map_err(rerr)?;
+            }
+            let qp = crate::object_query::ObjectQueryParams::default();
+            for q in ["demo.Item", "demo.SpecialItem"] {
+                let get = |id| cell.get_object(&sq, Some(&mem), q, id);
+                let deny = |id| get(id).err().ok_or("expected hidden row");
+                let hidden = serde_json::to_string(&deny("hidden")?)?;
+                assert_eq!(hidden, serde_json::to_string(&deny("absent")?)?, "{q}");
+                let shown = get("shown").map_err(rerr)?;
+                assert!(serde_json::to_string(&shown)?.contains("subtype-visible"));
+                let raw = cell.query_objects(&sq, Some(&mem), q, &qp).map_err(rerr)?;
+                let page = serde_json::to_string(&raw)?;
+                assert!(page.contains("subtype-visible"), "{q}: {page}");
+                assert!(!page.contains(generated.as_str()) && !page.contains("base-secret"), "{q}: {page}");
+            }
+            Ok(())
+        };
         check().expect("boundary law");
     }
 }
@@ -768,19 +763,19 @@ proptest::proptest! {
             let init = raw_docs(&role_read_documents("member")?)?;
             let (first, member) = (open_scoped_file(&path, &init)?, actor("m", &["member"]));
             let upsert =
-                |k: &str| json!({"input":{"item_id":k,"tier":"gold","priority":5},"idempotencyKey":k}).to_string();
+            |k: &str| json!({"input":{"item_id":k,"tier":"gold","priority":5},"idempotencyKey":k}).to_string();
             for (role, pinned) in [("manager", false), ("member", true)] {
                 let racer = open_scoped_file(&path, &[])?;
                 let exp = installed(&first)?;
                 let next = exp.saturating_add(1);
                 let body = json!({"artifacts": role_read_documents(role)?, "expectedVersion": exp}).to_string();
                 super::AFTER_ACTION_AUTHORITY.with(|slot| {
-                    *slot.borrow_mut() = Some(Box::new(move |raced: &LocalCell| {
-                        let owner = LocalActor::owner("owner");
-                        let res = racer.apply_definitions(&scope_query(), Some(&owner), &body);
-                        assert!(res.is_ok(), "racing install: {:?}", res.err().map(rerr));
-                        assert!(raced.refresh_policies().is_ok());
-                    }));
+                        *slot.borrow_mut() = Some(Box::new(move |raced: &LocalCell| {
+                                    let owner = LocalActor::owner("owner");
+                                    let res = racer.apply_definitions(&scope_query(), Some(&owner), &body);
+                                    assert!(res.is_ok(), "racing install: {:?}", res.err().map(rerr));
+                                    assert!(raced.refresh_policies().is_ok());
+                        }));
                 });
                 let key = format!("{generated}-{role}");
                 let aq = action_query(pinned.then_some(next));
@@ -830,7 +825,7 @@ proptest::proptest! {
         let check = || -> TestResult {
             let mut other = sample_action_json(None);
             (other["artifactId"], other["payload"]["actionId"]) =
-                (json!("demo.item.other.action"), json!("demo.item.other"));
+            (json!("demo.item.other.action"), json!("demo.item.other"));
             let cell = open_cell(&[sample_entity_json(), sample_action_json(None), other])?;
             seed_approval_gate(&cell, "gate.item.upsert", "demo.item.upsert")?;
             let mem = actor("m", &["member"]);
@@ -878,26 +873,26 @@ proptest::proptest! {
     #[test]
     fn a_gated_v2_call_parks_then_commits_once_on_approval(generated in "law_[a-z]{4,10}") {
         let check = || -> TestResult {
-                let cell = open_cell(&serde_json::from_str::<Vec<_>>(include_str!("../../../norn-checker/tests/fixtures/v2/stock.json"))?)?;
-                let (bin, mut commit, values) = (FactKey::new("stock.Bin", "b1"), norn_kernel::CellCommit::empty(), serde_json::from_value(json!({"on_hand":10,"reserved":2,"blocked":false}))?);
-                commit.writes.push(norn_kernel::FactWrite { key: bin.clone(), expected: norn_kernel::FactVersion(0), mutation: norn_kernel::FactMutation::Put { values } });
-                cell.host.cell().map_err(rerr)?.commit(commit).map_err(|e| format!("{e:?}"))?;
-                seed_approval_gate(&cell, "gate.stock.pick", "stock.pick")?;
-                let (picker, pick) = (actor("p1", &["picker"]), json!({"ids":{"bin":"b1"},"input":{"qty":3}}));
-                let on_hand = |c: &LocalCell| -> Result<_, Box<dyn Error>> { Ok(c.host.cell().map_err(rerr)?.load(&bin).map_err(|e| format!("{e:?}"))?.values.and_then(|v| v.get("on_hand").cloned())) };
-                let ActionAnswer::Pending(parked) = call_in(&cell, &picker, "stock.pick", generated.as_str(), pick.clone()).map_err(rerr)? else { return Err("a gated v2 call parks".into()) };
-                assert_pick_catalog(&cell, &picker)?;
-                assert_eq!(parked.outcome, "pending");
-                let ((_, snapshot), scope, body) = (cell.prepare_read().map_err(rerr)?, scope_query(), crate::decisions::DecideRequest { choice: crate::approvals::APPROVE.into(), note: None, idempotency_key: "d1".into() });
-                let decide = crate::decisions::DecideCall { scope: &scope, actor: Some("boss"), id: &parked.decision.id, body: &body, now: cell.clock.now() };
-                super::policy::with_authority(Some(&actor("boss", &["admin"])), &cell.policies, &snapshot, || crate::decisions::decide(&cell.host, &decide, &|_, _| unreachable!("a call decision reads no run"), &cell.disclosure, &|_, _| None)).map_err(|r| rerr(r.refusal))?;
-                assert_eq!(on_hand(&cell)?, Some(RuntimeValue::from(10)), "parking and deciding run nothing");
-                for outcome in [ActionCallOutcome::Committed, ActionCallOutcome::Replayed] {
-                    let ActionAnswer::Receipt(rc) = call_in(&cell, &picker, "stock.pick", generated.as_str(), pick.clone()).map_err(rerr)? else { return Err("an approved v2 call commits on retry".into()) };
-                    assert_eq!((rc.outcome, on_hand(&cell)?), (outcome, Some(RuntimeValue::from(7))));
-                }
-                Ok(())
-            };
+            let cell = open_cell(&serde_json::from_str::<Vec<_>>(include_str!("../../../norn-checker/tests/fixtures/v2/stock.json"))?)?;
+            let (bin, mut commit, values) = (FactKey::new("stock.Bin", "b1"), norn_kernel::CellCommit::empty(), serde_json::from_value(json!({"on_hand":10,"reserved":2,"blocked":false}))?);
+            commit.writes.push(norn_kernel::FactWrite { key: bin.clone(), expected: norn_kernel::FactVersion(0), mutation: norn_kernel::FactMutation::Put { values } });
+            cell.host.cell().map_err(rerr)?.commit(commit).map_err(|e| format!("{e:?}"))?;
+            seed_approval_gate(&cell, "gate.stock.pick", "stock.pick")?;
+            let (picker, pick) = (actor("p1", &["picker"]), json!({"ids":{"bin":"b1"},"input":{"qty":3}}));
+            let on_hand = |c: &LocalCell| -> Result<_, Box<dyn Error>> { Ok(c.host.cell().map_err(rerr)?.load(&bin).map_err(|e| format!("{e:?}"))?.values.and_then(|v| v.get("on_hand").cloned())) };
+            let ActionAnswer::Pending(parked) = call_in(&cell, &picker, "stock.pick", generated.as_str(), pick.clone()).map_err(rerr)? else { return Err("a gated v2 call parks".into()) };
+            assert_pick_catalog(&cell, &picker)?;
+            assert_eq!(parked.outcome, "pending");
+            let ((_, snapshot), scope, body) = (cell.prepare_read().map_err(rerr)?, scope_query(), crate::decisions::DecideRequest { choice: crate::approvals::APPROVE.into(), note: None, idempotency_key: "d1".into() });
+            let decide = crate::decisions::DecideCall { scope: &scope, actor: Some("boss"), id: &parked.decision.id, body: &body, now: cell.clock.now() };
+            super::policy::with_authority(Some(&actor("boss", &["admin"])), &cell.policies, &snapshot, || crate::decisions::decide(&cell.host, &decide, &|_, _| unreachable!("a call decision reads no run"), &cell.disclosure, &|_, _| None)).map_err(|r| rerr(r.refusal))?;
+            assert_eq!(on_hand(&cell)?, Some(RuntimeValue::from(10)), "parking and deciding run nothing");
+            for outcome in [ActionCallOutcome::Committed, ActionCallOutcome::Replayed] {
+                let ActionAnswer::Receipt(rc) = call_in(&cell, &picker, "stock.pick", generated.as_str(), pick.clone()).map_err(rerr)? else { return Err("an approved v2 call commits on retry".into()) };
+                assert_eq!((rc.outcome, on_hand(&cell)?), (outcome, Some(RuntimeValue::from(7))));
+            }
+            Ok(())
+        };
         check().expect("boundary law");
     }
 }
@@ -906,13 +901,13 @@ proptest::proptest! {
     #[test]
     fn app_packs_above_the_request_bound_install_through_a_stage_within_its_cap(generated in 0_usize..128) {
         let check = || -> TestResult {
-                let (docs, mut versions) = (serde_json::from_str::<Vec<serde_json::Value>>(include_str!("../../../norn-checker/tests/fixtures/v2/stock.json"))?, Vec::new());
-                for (pad, refused) in [(generated, ""), (crate::provision::MAX_PROVISION_BYTES, ""), (crate::definition_staging::MAX_STAGE_TOTAL_BYTES, "stage.bundle_too_large")] {
-                    let arts = docs.iter().map(|doc| RawValue::from_string(doc.to_string().replacen('{', &format!("{{{}", " ".repeat(pad / docs.len())), 1))).collect::<Result<Vec<_>, _>>()?;
-                    match LocalCell::open_in_memory(demo_scope(), DEFAULT_LOCAL_CLOCK_MS, &LocalCellPacks { base_artifacts: &[], app_artifacts: &arts }) { Ok(cell) if refused.is_empty() => versions.push(cell.active_definitions_version().map_err(rerr)?), Err(refusal) if refusal.code == refused => {}, other => return Err(format!("pad {pad}: {:?}", other.map(drop).map_err(rerr)).into()) }
-                }
-                assert!(matches!(versions.as_slice(), [Some(fast), Some(staged)] if fast == staged && *fast > 1), "{versions:?}"); Ok(())
-            };
+            let (docs, mut versions) = (serde_json::from_str::<Vec<serde_json::Value>>(include_str!("../../../norn-checker/tests/fixtures/v2/stock.json"))?, Vec::new());
+            for (pad, refused) in [(generated, ""), (crate::provision::MAX_PROVISION_BYTES, ""), (crate::definition_staging::MAX_STAGE_TOTAL_BYTES, "stage.bundle_too_large")] {
+                let arts = docs.iter().map(|doc| RawValue::from_string(doc.to_string().replacen('{', &format!("{{{}", " ".repeat(pad / docs.len())), 1))).collect::<Result<Vec<_>, _>>()?;
+                match LocalCell::open_in_memory(demo_scope(), DEFAULT_LOCAL_CLOCK_MS, &LocalCellPacks { base_artifacts: &[], app_artifacts: &arts }) { Ok(cell) if refused.is_empty() => versions.push(cell.active_definitions_version().map_err(rerr)?), Err(refusal) if refusal.code == refused => {}, other => return Err(format!("pad {pad}: {:?}", other.map(drop).map_err(rerr)).into()) }
+            }
+            assert!(matches!(versions.as_slice(), [Some(fast), Some(staged)] if fast == staged && *fast > 1), "{versions:?}"); Ok(())
+        };
         check().expect("boundary law");
     }
 }
@@ -1021,8 +1016,8 @@ proptest::proptest! {
             let values = RuntimeObject::from([("state".into(), st)]);
             let write = FactWrite { key, expected: FactVersion::ABSENT, mutation: FactMutation::Put { values } };
             let payload = RuntimeObject::from([
-                ("type".into(), RuntimeValue::from(FUNCTION_PAYLOAD_TYPE)),
-                ("invocation".into(), inv),
+                    ("type".into(), RuntimeValue::from(FUNCTION_PAYLOAD_TYPE)),
+                    ("invocation".into(), inv),
             ]);
             let cmd = Command {
                 id: d.command_id(),
@@ -1196,22 +1191,22 @@ proptest::proptest! {
             for (rule, pre, scopes) in [(wrong, false, &[&scope][..]), (tenant, true, &[&scope, &spoofed])] {
                 let (pol, action) = build_policy_from_rule(rule)?;
                 with_actor(Some(&who), || {
-                    if pre {
-                        let operation = Operation::CallAction("demo.item.upsert".into());
-                        let req = AccessRequest { scope: &cs, actor: Some("u1"), operation };
-                        assert!(pol.authorize(&req).is_err());
-                    }
-                    for s in scopes {
-                        let r = ActionAuthzRequest {
-                            action: &action,
-                            scope: s,
-                            actor: "u1",
-                            input: &empty,
-                            target: &tgt,
-                            target_values: None,
-                        };
-                        assert!(matches!(pol.action(&r), Err(ActionDenial::Forbidden { .. })));
-                    }
+                        if pre {
+                            let operation = Operation::CallAction("demo.item.upsert".into());
+                            let req = AccessRequest { scope: &cs, actor: Some("u1"), operation };
+                            assert!(pol.authorize(&req).is_err());
+                        }
+                        for s in scopes {
+                            let r = ActionAuthzRequest {
+                                action: &action,
+                                scope: s,
+                                actor: "u1",
+                                input: &empty,
+                                target: &tgt,
+                                target_values: None,
+                            };
+                            assert!(matches!(pol.action(&r), Err(ActionDenial::Forbidden { .. })));
+                        }
                 });
             }
             for dim in ["tenantId", "workspaceId", "businessUnitId", "unknown"] {
@@ -1341,15 +1336,15 @@ proptest::proptest! {
                 let (uid, snapshot) = (who.user_id.as_str(), Arc::clone(&snap));
                 let acc = super::policy::LocalObjectAccess { snapshot, host: h, version };
                 let out = super::policy::with_authority(Some(who), &cell.policies, &snap, || {
-                    let pg = ol::get_object_links(h, &sq, Some(uid), "demo.Item", "child", &lp, &acc)?;
-                    use crate::object_review::get_object_findings;
-                    let f = get_object_findings(h, &sq, Some(uid), "demo.Item", "parent", &acc)?;
-                    let (mut s1, mut s2) = (None, None);
-                    let nb = crate::inbox::neighbors((h, &acc, uid), &prow, &mut s1)?;
-                    let flt = ol::VisibleLinkFilter::default();
-                    let target = ("demo.Item", "parent");
-                    let vis = ol::visible_links_touching((h, &acc, uid), target, dir, 64, &mut s2, flt)?;
-                    Ok::<_, Refusal>((pg, f, nb, vis))
+                        let pg = ol::get_object_links(h, &sq, Some(uid), "demo.Item", "child", &lp, &acc)?;
+                        use crate::object_review::get_object_findings;
+                        let f = get_object_findings(h, &sq, Some(uid), "demo.Item", "parent", &acc)?;
+                        let (mut s1, mut s2) = (None, None);
+                        let nb = crate::inbox::neighbors((h, &acc, uid), &prow, &mut s1)?;
+                        let flt = ol::VisibleLinkFilter::default();
+                        let target = ("demo.Item", "parent");
+                        let vis = ol::visible_links_touching((h, &acc, uid), target, dir, 64, &mut s2, flt)?;
+                        Ok::<_, Refusal>((pg, f, nb, vis))
                 });
                 let (pg, f, (nb, ev, _), vis) = out.map_err(rerr)?;
                 let hf = f.evidence.iter().any(|e| e.id == "child");
@@ -1450,38 +1445,38 @@ proptest::proptest! {
     #[test]
     fn synchronous_rule_narrowed_slice_preserves_unmarked_lineage(generated in "law_[a-z]{4,10}") {
         let check = || -> Result<(), Box<dyn std::error::Error>> {
-                for (include_secret, expect_blind_ok) in [(false, true), (true, false)] {
-                    let (insp_props, insp_req) = if include_secret { (r#"{"id":{"type":"string"},"status":{"type":"string"},"secret":{"type":"string"}}"#, r#"["id","status","secret"]"#) } else { (r#"{"id":{"type":"string"},"status":{"type":"string"}}"#, r#"["id","status"]"#) };
-                    let sc = r#""scope":{"orgId":"org_demo","environmentId":"dev"},"provenance":{"source":"authoring_sdk"},"irVersion":"0.1","namespace":"demo","version":"0.1.0","lifecycle":"draft""#;
-                    let bundle = format!(concat!(
+            for (include_secret, expect_blind_ok) in [(false, true), (true, false)] {
+                let (insp_props, insp_req) = if include_secret { (r#"{"id":{"type":"string"},"status":{"type":"string"},"secret":{"type":"string"}}"#, r#"["id","status","secret"]"#) } else { (r#"{"id":{"type":"string"},"status":{"type":"string"}}"#, r#"["id","status"]"#) };
+                let sc = r#""scope":{"orgId":"org_demo","environmentId":"dev"},"provenance":{"source":"authoring_sdk"},"irVersion":"0.1","namespace":"demo","version":"0.1.0","lifecycle":"draft""#;
+                let bundle = format!(concat!(
                         r#"[{{"artifactId":"demo.markings","kind":"entity","name":"M",{sc},"dependencies":[],"payload":{{"entityVersion":"2.0","markings":[{{"id":"sec","label":"S","severity":"high","category":"confidential","mask":{{"kind":"redacted"}}}}]}}}},"#,
                         r#"{{"artifactId":"demo.Acct.entity","kind":"entity","name":"A",{sc},"dependencies":[],"payload":{{"entityVersion":"2.0","objectType":{{"name":"demo.Acct","properties":[{{"id":"id","type":{{"kind":"text"}}}},{{"id":"bal","type":{{"kind":"integer"}}}},{{"id":"shift_status","type":{{"kind":"enum","values":[{{"value":"counted"}},{{"value":"closed"}}]}},"default":"counted"}}],"identity":[{{"name":"primary","properties":["id"]}}],"lifecycles":[{{"property":"shift_status","initial":["counted"],"terminal":[],"transitions":[{{"id":"close","from":["counted"],"to":"closed"}},{{"id":"reopen","from":["closed"],"to":"counted"}}]}}]}}}}}},"#,
                         r#"{{"artifactId":"demo.Insp.entity","kind":"entity","name":"I",{sc},"dependencies":[{{"artifactId":"demo.markings","version":"0.1.0","kind":"entity","required":true}}],"payload":{{"entityVersion":"2.0","objectType":{{"name":"demo.Insp","properties":[{{"id":"id","type":{{"kind":"text"}}}},{{"id":"status","type":{{"kind":"enum","values":[{{"value":"reconciled"}},{{"value":"closed"}}]}},"default":"reconciled"}},{{"id":"secret","type":{{"kind":"text"}},"markings":["sec"]}}],"identity":[{{"name":"primary","properties":["id"]}}],"lifecycles":[{{"property":"status","initial":["reconciled"],"terminal":["closed"],"transitions":[{{"id":"close","from":["reconciled"],"to":"closed"}}]}}]}}}}}},"#,
                         r#"{{"artifactId":"demo.close.rule","kind":"rule","name":"R",{sc},"dependencies":[{{"artifactId":"demo.Acct.entity","version":"0.1.0","kind":"entity","required":true}},{{"artifactId":"demo.Insp.entity","version":"0.1.0","kind":"entity","required":true}}],"payload":{{"ruleVersion":"2.0","ruleId":"demo.close.rule","contract":"decide","scopeRequired":["orgId","environmentId"],"inputSchema":{{"type":"object","additionalProperties":false,"required":["slice","event"],"properties":{{"slice":{{"type":"object","additionalProperties":false,"required":["acct","insp"],"properties":{{"acct":{{"type":"object","additionalProperties":false,"required":["id","shift_status"],"properties":{{"id":{{"type":"string"}},"shift_status":{{"type":"string"}}}}}},"insp":{{"type":"object","additionalProperties":false,"required":{insp_req},"properties":{insp_props}}}}}}},"event":{{"type":"object","additionalProperties":false,"required":["input","actor","operationId"],"properties":{{"actor":{{"type":"string"}},"operationId":{{"type":"string"}},"input":{{"type":"object","additionalProperties":false,"required":["id","acct_id"],"properties":{{"id":{{"type":"string"}},"acct_id":{{"type":"string"}}}}}}}}}}}}}},"outputSchema":{{"type":"object","additionalProperties":false,"required":["facts","commands","timers"],"properties":{{"facts":{{"type":"array","items":{{"type":"object","additionalProperties":false,"required":["op","objectType","key","lifecycle","transition"],"properties":{{"op":{{"type":"string","enum":["transition"]}},"objectType":{{"type":"string","enum":["demo.Acct"]}},"key":{{"type":"string"}},"lifecycle":{{"type":"string","enum":["shift_status"]}},"transition":{{"type":"string","enum":["close"]}}}}}}}},"commands":{{"type":"array","items":{{"type":"object","additionalProperties":false,"properties":{{}}}}}},"timers":{{"type":"array","items":{{"type":"object","additionalProperties":false,"properties":{{}}}}}}}}}},"graph":{{"contentType":"application/vnd.gorules.decision","nodes":[{{"id":"in","name":"in","type":"inputNode"}},{{"id":"d","name":"d","type":"decisionTableNode","content":{{"hitPolicy":"first","inputs":[{{"id":"c","name":"c","type":"expression"}}],"outputs":[{{"id":"f","field":"facts","name":"f"}},{{"id":"cm","field":"commands","name":"cm"}},{{"id":"t","field":"timers","name":"t"}}],"rules":[{{"_id":"r0","c":"","f":"[{{op:'transition',objectType:'demo.Acct',key:slice.acct.id,lifecycle:'shift_status',transition:'close'}}]","cm":"[]","t":"[]"}}]}}}},{{"id":"out","name":"out","type":"outputNode"}}],"edges":[{{"id":"e0","sourceId":"in","targetId":"d"}},{{"id":"e1","sourceId":"d","targetId":"out"}}]}}}}}}]"#
                     ), sc = sc, insp_req = insp_req, insp_props = insp_props);
-                    let pd = r#"{"artifactId":"demo.access.policy","version":"0.1.0","kind":"policy","required":true}"#;
-                    let access_and_actions = format!(concat!(
+                let pd = r#"{"artifactId":"demo.access.policy","version":"0.1.0","kind":"policy","required":true}"#;
+                let access_and_actions = format!(concat!(
                         r#"[{{"artifactId":"demo.access.policy","kind":"policy","name":"P",{sc},"dependencies":[],"payload":{{"accessVersion":"0.1","policyId":"demo.access","rules":[{{"ruleId":"s_acct","actions":["norn.read.slice"],"resourceType":"demo.Acct","scope":{{"dimensions":["org","environment"]}},"allOf":[{{"role":{{"anyOf":["reconciler","cashier"]}}}}]}},{{"ruleId":"r_acct","actions":["norn.read"],"resourceType":"demo.Acct","scope":{{"dimensions":["org","environment"]}},"allOf":[{{"role":{{"anyOf":["reconciler"]}}}},{{"resource":{{"name":"shift_status","op":"eq","value":"closed"}}}}]}},{{"ruleId":"s_insp","actions":["norn.read.slice","norn.read"],"resourceType":"demo.Insp","scope":{{"dimensions":["org","environment"]}},"allOf":[{{"role":{{"anyOf":["reconciler"]}}}}]}},{{"ruleId":"r_rev","actions":["norn.reveal"],"resourceType":"norn.Marking","scope":{{"dimensions":["org","environment"]}},"allOf":[{{"role":{{"anyOf":["reconciler"]}}}},{{"marking":{{"anyOf":["sec"]}}}}]}},{{"ruleId":"a_sa","actions":["demo.seed_acct"],"resourceType":"demo.Acct","scope":{{"dimensions":["org","environment"]}},"allOf":[{{"role":{{"anyOf":["reconciler"]}}}}]}},{{"ruleId":"a_si","actions":["demo.seed_insp"],"resourceType":"demo.Insp","scope":{{"dimensions":["org","environment"]}},"allOf":[{{"role":{{"anyOf":["reconciler"]}}}}]}},{{"ruleId":"a_ca","actions":["demo.close"],"resourceType":"demo.Acct","scope":{{"dimensions":["org","environment"]}},"allOf":[{{"role":{{"anyOf":["reconciler"]}}}}]}},{{"ruleId":"a_ci","actions":["demo.close"],"resourceType":"demo.Insp","scope":{{"dimensions":["org","environment"]}},"allOf":[{{"role":{{"anyOf":["reconciler"]}}}}]}},{{"ruleId":"a_ns","actions":["demo.next_shift"],"resourceType":"demo.Acct","scope":{{"dimensions":["org","environment"]}},"allOf":[{{"role":{{"anyOf":["cashier"]}}}}]}}]}}}},"#,
                         r#"{{"artifactId":"demo.seed_acct.action","kind":"action","name":"SA",{sc},"dependencies":[{{"artifactId":"demo.Acct.entity","version":"0.1.0","kind":"entity","required":true}},{pd}],"payload":{{"actionId":"demo.seed_acct","title":"SA","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{{"type":"object","additionalProperties":false,"required":["id","bal"],"properties":{{"id":{{"type":"string"}},"bal":{{"type":"integer"}}}}}},"outputSchema":{{"type":"object","additionalProperties":false,"required":["id"],"properties":{{"id":{{"type":"string"}}}}}},"writes":[{{"entityKind":"demo.Acct","change":"created"}}],"effectProgram":{{"kind":"upsert_input_object","objectKind":"demo.Acct","objectIdField":"id","entityArtifactId":"demo.Acct.entity","entityArtifactVersion":"0.1.0","writeMode":{{"kind":"create_only"}}}},"access":{{"artifactId":"demo.access.policy","version":"0.1.0"}}}}}},"#,
                         r#"{{"artifactId":"demo.seed_insp.action","kind":"action","name":"SI",{sc},"dependencies":[{{"artifactId":"demo.Insp.entity","version":"0.1.0","kind":"entity","required":true}},{pd}],"payload":{{"actionId":"demo.seed_insp","title":"SI","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{{"type":"object","additionalProperties":false,"required":["id","secret"],"properties":{{"id":{{"type":"string"}},"secret":{{"type":"string"}}}}}},"outputSchema":{{"type":"object","additionalProperties":false,"required":["id"],"properties":{{"id":{{"type":"string"}}}}}},"writes":[{{"entityKind":"demo.Insp","change":"created"}}],"effectProgram":{{"kind":"upsert_input_object","objectKind":"demo.Insp","objectIdField":"id","entityArtifactId":"demo.Insp.entity","entityArtifactVersion":"0.1.0","writeMode":{{"kind":"create_only"}}}},"access":{{"artifactId":"demo.access.policy","version":"0.1.0"}}}}}},"#,
                         r#"{{"artifactId":"demo.close.action","kind":"action","name":"C",{sc},"dependencies":[{{"artifactId":"demo.Acct.entity","version":"0.1.0","kind":"entity","required":true}},{{"artifactId":"demo.Insp.entity","version":"0.1.0","kind":"entity","required":true}},{{"artifactId":"demo.close.rule","version":"0.1.0","kind":"rule","required":true}},{pd}],"payload":{{"actionId":"demo.close","title":"C","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{{"type":"object","additionalProperties":false,"required":["id","acct_id"],"properties":{{"id":{{"type":"string"}},"acct_id":{{"type":"string"}}}}}},"outputSchema":{{"type":"object","additionalProperties":false,"required":["id"],"properties":{{"id":{{"type":"string"}}}}}},"slice":[{{"name":"acct","objectType":"demo.Acct","key":{{"property":{{"from":"input","property":"acct_id"}}}}}},{{"name":"insp","objectType":"demo.Insp","key":{{"property":{{"from":"input","property":"id"}}}}}}],"preconditions":["slice.acct.shift_status == 'counted' and slice.insp.status == 'reconciled'"],"writes":[{{"entityKind":"demo.Insp","change":"modified"}},{{"entityKind":"demo.Acct","change":"modified"}}],"effectProgram":{{"kind":"fire_transition","objectKind":"demo.Insp","objectIdField":"id","entityArtifactId":"demo.Insp.entity","entityArtifactVersion":"0.1.0","lifecycle":"status","transition":"close"}},"synchronousRule":{{"artifactId":"demo.close.rule","version":"0.1.0"}},"access":{{"artifactId":"demo.access.policy","version":"0.1.0"}}}}}},"#,
                         r#"{{"artifactId":"demo.next_shift.action","kind":"action","name":"N",{sc},"dependencies":[{{"artifactId":"demo.Acct.entity","version":"0.1.0","kind":"entity","required":true}},{pd}],"payload":{{"actionId":"demo.next_shift","title":"N","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{{"type":"object","additionalProperties":false,"required":["id"],"properties":{{"id":{{"type":"string"}}}}}},"outputSchema":{{"type":"object","additionalProperties":false,"required":["id"],"properties":{{"id":{{"type":"string"}}}}}},"slice":[{{"name":"acct","objectType":"demo.Acct","key":{{"property":{{"from":"input","property":"id"}}}}}}],"preconditions":["slice.acct.shift_status == 'closed'"],"writes":[{{"entityKind":"demo.Acct","change":"modified"}}],"effectProgram":{{"kind":"fire_transition","objectKind":"demo.Acct","objectIdField":"id","entityArtifactId":"demo.Acct.entity","entityArtifactVersion":"0.1.0","lifecycle":"shift_status","transition":"reopen"}},"access":{{"artifactId":"demo.access.policy","version":"0.1.0"}}}}}}]"#
                     ), sc = sc, pd = pd);
-                    let mut raw: Vec<Box<RawValue>> = serde_json::from_str(&bundle)?;
-                    raw.extend(serde_json::from_str::<Vec<Box<RawValue>>>(&access_and_actions)?);
-                    let packs = LocalCellPacks { base_artifacts: &[], app_artifacts: &raw };
-                    let cell = LocalCell::open_in_memory(demo_scope(), DEFAULT_LOCAL_CLOCK_MS, &packs).map_err(rerr)?;
-                    let (rec, cash, q) = (actor(generated.as_str(), &["reconciler"]), actor("c1", &["cashier"]), ActionQuery { org_id: Some("org_demo".into()), environment_id: Some("dev".into()), version: None });
-                    cell.call_action(&q, Some(&rec), "demo.seed_acct", r#"{"input":{"id":"t1","bal":42},"idempotencyKey":"k1"}"#).map_err(rerr)?;
-                    cell.call_action(&q, Some(&rec), "demo.seed_insp", r#"{"input":{"id":"i1","secret":"top"},"idempotencyKey":"k2"}"#).map_err(rerr)?;
-                    cell.call_action(&q, Some(&rec), "demo.close", r#"{"input":{"id":"i1","acct_id":"t1"},"idempotencyKey":"k3"}"#).map_err(rerr)?;
-                    let acct = cell.get_object(&scope_query(), Some(&rec), "demo.Acct", "t1").map_err(rerr)?;
-                    assert!(serde_json::to_string(&acct)?.contains("\"bal\":42"));
-                    let blind = cell.call_action(&q, Some(&cash), "demo.next_shift", r#"{"input":{"id":"t1"},"idempotencyKey":"k4"}"#);
-                    assert_eq!(blind.is_ok(), expect_blind_ok, "include_secret={include_secret}: {blind:?}");
-                }
-                Ok(())
-            };
+                let mut raw: Vec<Box<RawValue>> = serde_json::from_str(&bundle)?;
+                raw.extend(serde_json::from_str::<Vec<Box<RawValue>>>(&access_and_actions)?);
+                let packs = LocalCellPacks { base_artifacts: &[], app_artifacts: &raw };
+                let cell = LocalCell::open_in_memory(demo_scope(), DEFAULT_LOCAL_CLOCK_MS, &packs).map_err(rerr)?;
+                let (rec, cash, q) = (actor(generated.as_str(), &["reconciler"]), actor("c1", &["cashier"]), ActionQuery { org_id: Some("org_demo".into()), environment_id: Some("dev".into()), version: None });
+                cell.call_action(&q, Some(&rec), "demo.seed_acct", r#"{"input":{"id":"t1","bal":42},"idempotencyKey":"k1"}"#).map_err(rerr)?;
+                cell.call_action(&q, Some(&rec), "demo.seed_insp", r#"{"input":{"id":"i1","secret":"top"},"idempotencyKey":"k2"}"#).map_err(rerr)?;
+                cell.call_action(&q, Some(&rec), "demo.close", r#"{"input":{"id":"i1","acct_id":"t1"},"idempotencyKey":"k3"}"#).map_err(rerr)?;
+                let acct = cell.get_object(&scope_query(), Some(&rec), "demo.Acct", "t1").map_err(rerr)?;
+                assert!(serde_json::to_string(&acct)?.contains("\"bal\":42"));
+                let blind = cell.call_action(&q, Some(&cash), "demo.next_shift", r#"{"input":{"id":"t1"},"idempotencyKey":"k4"}"#);
+                assert_eq!(blind.is_ok(), expect_blind_ok, "include_secret={include_secret}: {blind:?}");
+            }
+            Ok(())
+        };
         check().expect("boundary law");
     }
     #[test]

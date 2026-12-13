@@ -60,7 +60,7 @@ mod tests {
             let (sha, zero) = (norn_formats::contract::sha256_hex(xsd), "0".repeat(64));
             let pin = generated.as_str();
             for (pin, sha256, admitted) in
-                [(pin, &sha, Some(true)), (pin, &zero, Some(false)), ("https://example.test/x.xsd", &sha, None)]
+            [(pin, &sha, Some(true)), (pin, &zero, Some(false)), ("https://example.test/x.xsd", &sha, None)]
             {
                 admission["files"] = json!([{"path": pin, "sha256": sha256}]);
                 let manifest = json!({"format": "xsd", "originalsBase": "https://example.test/doc/", "observedAt": "2026-11-11T00:00:00Z", "admission": admission, "projection": {"contract": "c.json", "select": ["x"]}});

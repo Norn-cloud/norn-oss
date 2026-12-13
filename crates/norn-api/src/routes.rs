@@ -615,13 +615,13 @@ mod tests {
         #[test]
         fn a_workspace_record_page_replaces_the_builtin(generated in proptest::bool::ANY) {
             let page = crate::builtin_pages::PAGES[0].1;
-                let mut inputs = [SOURCE,page.trim()]; if generated { inputs.reverse(); }
+            let mut inputs = [SOURCE,page.trim()]; if generated { inputs.reverse(); }
             let host = host_with(&inputs).with_authorizer(Fixture);
-                let served = get_defs(&host, &query(), Some("reviewer@demo")).unwrap();
-                assert_eq!(served.artifacts.len(), 2);
-                let id = crate::builtin_pages::RECORD_PAGE_ID;
-                assert!(served.artifacts.iter().any(|a| a.get().contains(id)));
-                assert!(served.builtins.is_empty());
+            let served = get_defs(&host, &query(), Some("reviewer@demo")).unwrap();
+            assert_eq!(served.artifacts.len(), 2);
+            let id = crate::builtin_pages::RECORD_PAGE_ID;
+            assert!(served.artifacts.iter().any(|a| a.get().contains(id)));
+            assert!(served.builtins.is_empty());
         }
     }
     #[test]
@@ -762,7 +762,7 @@ mod tests {
             };
             assert!(verify(&inst).is_ok());
             let cases: [(&str, serde_json::Value, &str); 6] =
-                serde_json::from_str(include_str!("../tests/fixtures/retained-receipt-mutations.json")).unwrap();
+            serde_json::from_str(include_str!("../tests/fixtures/retained-receipt-mutations.json")).unwrap();
             for (k, v, exp) in cases {
                 let mut bad = inst.clone();
                 rewrite(&mut bad, k, v);

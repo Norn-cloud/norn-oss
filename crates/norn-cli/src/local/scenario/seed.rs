@@ -963,7 +963,7 @@ mod tests {
             let p_evt = r#"{"entityVersion":"2.0","objectType":{"name":"demo.Evt","immutable":true,"implements":["core.ReversibleEvent"],"properties":[{"id":"id","type":{"kind":"text"}}],"identity":[{"name":"primary","properties":["id"]}]}}"#;
             let arts = vec![ent("demo.Order.entity", "[]", &p_ord.replace("orphan",&generated)), a_ind, ent("core.ReversibleEvent.interface", "[]", p_rev), ent("demo.Evt.entity", "[]", p_evt)];
             let mk = |ty: &str, links: Vec<(&str, Option<&str>)>, vals: &[(&str, &str)]| SeedTargetKey { object_type: ty.into(), id_field: None, links: links.into_iter().map(|(l, t)| (l.into(), t.map(str::to_owned))).collect(), string_values: vals.iter().map(|&(k, v)| (k.into(), v.into())).collect() };
-            for (vals, want) in [(&[("status", "draft")][..], Ok(Vec::<&str>::new())), (&[("status", "fulfilled"), ("approval", "ok")][..], Ok(vec!["clear", "approve", "fulfill"])), (&[("status", "orphan")][..], Err("orphan"))] {
+            for (vals, want) in [(&[("status", "draft")][..], Ok(Vec::<&str>::new())), (&[("status", "fulfilled"), ("approval", "ok")][..], Ok(vec!["clear", "approve", "fulfill"])), (&[("status", generated.as_str())][..], Err(generated.as_str()))] {
                 let res = synthesize_seed_artifacts("org", "dev", &arts, &[], &[mk("demo.Order", vec![], vals)]);
                 match want {
                     Ok(hops) => {

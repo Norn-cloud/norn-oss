@@ -408,9 +408,9 @@ mod tests {
                 let scratch = TempWorkspace::new("targets")?;
                 scratch.write(
                             "norn.json",
-                            &json!({"format": "norn-project/1", "name": "demo-app", "sources": ["src"], "scope": {"orgId": "org_fallback", "environmentId": "dev_fallback"}, "defaultTarget": "dev", "targets": {"dev": {"url": "http://127.0.0.1:8787", "org": generated.as_str(), "env": "dev", "tokenEnv": "NORN_DEV_TOKEN"}, "staging": {"url": "https://staging.example.com", "org": "org_stage", "env": "staging"}}})
-                            .to_string(),
-                        )?;
+                    &json!({"format": "norn-project/1", "name": "demo-app", "sources": ["src"], "scope": {"orgId": "org_fallback", "environmentId": "dev_fallback"}, "defaultTarget": "dev", "targets": {"dev": {"url": "http://127.0.0.1:8787", "org": generated.as_str(), "env": "dev", "tokenEnv": "NORN_DEV_TOKEN"}, "staging": {"url": "https://staging.example.com", "org": "org_stage", "env": "staging"}}})
+                        .to_string(),
+                )?;
                 let src_dir = scratch.path().join("src");
                 std::fs::create_dir_all(&src_dir)?;
                 let mut req = base_target();
@@ -440,12 +440,12 @@ mod tests {
                 let scratch = TempWorkspace::new("bad-targets")?;
                 scratch.write(
                             "norn.json",
-                            &json!({"format": "norn-project/1", "name": "bad-secret-app", "sources": ["src"], "defaultTarget": "dev", "targets": {"dev": {"url": "https://cells.example.com", "token": generated.as_str()}}})
-                            .to_string(),
-                        )?;
+                    &json!({"format": "norn-project/1", "name": "bad-secret-app", "sources": ["src"], "defaultTarget": "dev", "targets": {"dev": {"url": "https://cells.example.com", "token": generated.as_str()}}})
+                        .to_string(),
+                )?;
                 let lonely = TempWorkspace::new("no-manifest")?;
                 for (source, needles) in
-                    [(scratch.path(), &["tokenEnv"][..]), (lonely.path(), &["--url", "Example norn.json"][..])]
+                [(scratch.path(), &["tokenEnv"][..]), (lonely.path(), &["--url", "Example norn.json"][..])]
                 {
                     let mut req = base_target();
                     req.source_input.source = Some(source.to_path_buf());

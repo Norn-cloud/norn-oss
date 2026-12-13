@@ -12,7 +12,7 @@ proptest::proptest! {
         let row = format!("{},12\n", "x".repeat(8192));
         large.extend_from_slice(row.repeat(generated).as_bytes());
         let jsonl = br#"{"id":"A","units":" "}
-            {"id":"B","units":12}"#;
+        {"id":"B","units":12}"#;
         let mut parquet = Vec::new();
         for (format, bytes) in [
             (Format::Csv, large.as_slice()),

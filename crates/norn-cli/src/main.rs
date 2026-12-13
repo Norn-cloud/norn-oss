@@ -871,11 +871,7 @@ mod tests {
                 assert_eq!(digest(&workspace).unwrap() == base, skipped, "{files:?}");
             }
         }
-    }
-
-    #[cfg(unix)]
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+        #[cfg(unix)]
         #[test]
         fn hidden_links_are_skipped_and_visible_links_specials_and_non_utf8_names_refuse(generated in "link[a-z]{4}") {
             use std::ffi::OsStr;

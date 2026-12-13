@@ -417,13 +417,13 @@ proptest::proptest! {
             &BTreeMap::from([("NORN_SECRET_ERPNEXT_REST_TOKEN".into(), "key:secret".into())]),
             HOSTS,
         )
-        .unwrap();
+            .unwrap();
         ps.claim("erpnext.rest", Trigger::Manual, "user:a", T0).unwrap();
         assert!(request(ps.step(&host(), "erpnext.rest", None, T0)).url.contains("limit_page_length=250"));
         let legacy: Vec<ArtifactEnvelope> = serde_json::from_str(
             &std::fs::read_to_string(root().join("fixtures/demo/explorer/three-systems.definitions.json")).unwrap(),
         )
-        .unwrap();
+            .unwrap();
         for (h, has_c, rec_run, id) in [
             (host_with(&legacy), false, false, "erpnext.rest"),
             (host(), true, false, "erpnext.rest"),
@@ -685,9 +685,9 @@ proptest::proptest! {
         let m = current_manifest(&dataset_host, "upload.Items").unwrap().unwrap();
         assert!(
             m.hash == ld.manifest
-                && m.commit_seq == ld.commit_seq
-                && m.manifest.data.rows == 3
-                && m.manifest.held.rows == 1
+            && m.commit_seq == ld.commit_seq
+            && m.manifest.data.rows == 3
+            && m.manifest.held.rows == 1
         );
         let data = "cd".repeat(32);
         let path = format!("s3://uploads/datasets/{scope}/upload.Items/{data}.parquet");
@@ -709,16 +709,16 @@ proptest::proptest! {
         let inst = Arc::clone(&rh);
         let leng = ThreeAndOne {
             between: Some(Box::new(move || {
-                inst.install_artifacts(&[serde_json::from_str(LAW_ENT).unwrap()], T0 + 1).unwrap();
+                        inst.install_artifacts(&[serde_json::from_str(LAW_ENT).unwrap()], T0 + 1).unwrap();
             })),
-            ..ThreeAndOne::default()
+                ..ThreeAndOne::default()
         };
         let e = load_items(&rh, &leng, "u1", None).unwrap_err();
         assert!(
             e.status == 409
-                && e.code == "dataset.stale_pins"
-                && leng.landed.lock().unwrap()[0].checks.is_empty()
-                && current_manifest(&rh, "upload.Items").unwrap().is_none()
+            && e.code == "dataset.stale_pins"
+            && leng.landed.lock().unwrap()[0].checks.is_empty()
+            && current_manifest(&rh, "upload.Items").unwrap().is_none()
         );
         let pin = |s| dataset_mapping_pin("m", &serde_json::from_str::<Value>(s).unwrap()).unwrap();
         let p1 = pin(r#"{"b":2,"a":1}"#);
@@ -744,23 +744,23 @@ proptest::proptest! {
         let fr = json!({"landing":"other", "attempt":"a0", "stored":"l-other", "validTime":[], "findings":{}, "heldByRules":0, "residueTotal":0, "residue":[], "load":{"load":"l-other","rows":99,"rejected":0,"reasons":{},"bytes":1,"millis":1}, "data":{"sha256":"00".repeat(32),"rows":99,"bytes":1}, "held":{"sha256":"11".repeat(32),"rows":0,"bytes":1}});
         let feng = ThreeAndOne {
             resumed: Mutex::new(Some(EngineAnswer {
-                op: "store".into(),
-                digest: "other".into(),
-                status: 200,
-                body: fr.to_string(),
+                        op: "store".into(),
+                        digest: "other".into(),
+                        status: 200,
+                        body: fr.to_string(),
             })),
-            ..ThreeAndOne::default()
+                ..ThreeAndOne::default()
         };
         let resumed_load = load_items(&install_items(host(), false), &feng, "u1", None).unwrap();
         assert!(
             resumed_load.rows == 3
-                && resumed_load.data.sha256 == "cd".repeat(32)
-                && feng.landed.lock().unwrap().len() == 1
+            && resumed_load.data.sha256 == "cd".repeat(32)
+            && feng.landed.lock().unwrap().len() == 1
         );
         let (ah, ae) = (install_items(host(), false), ThreeAndOne::default());
         let up = MockUploads::one();
         let refuse =
-            |host, actor, body: Value| load_dataset(host, &sq(), actor, &body.to_string(), &up, &ae, 0).unwrap_err();
+        |host, actor, body: Value| load_dataset(host, &sq(), actor, &body.to_string(), &up, &ae, 0).unwrap_err();
         let item = json!({"uploadId":"u1", "objectType":"upload.Items"});
         for actor in [None, Some("viewer"), Some("uploader")] {
             assert_eq!(refuse(&ah, actor, item.clone()).status, 403);
@@ -781,9 +781,9 @@ proptest::proptest! {
         let ld = load_items(&ah, &ae, "u1", None).unwrap();
         assert!(
             ld.connection_id == "upload.items"
-                && ld.rows == 3
-                && ld.rejected == 1
-                && ae.landed.lock().unwrap()[0].load.file.url == "https://objects.example/uploads/demo/u1.csv"
+            && ld.rows == 3
+            && ld.rejected == 1
+            && ae.landed.lock().unwrap()[0].load.file.url == "https://objects.example/uploads/demo/u1.csv"
         );
         let conn = record(&ah, "source.Connection", "upload.items");
         let fields = json!({"system": "upload", "label": "items.csv", "target": "s3://uploads/demo/u1.csv", "auth": "presigned_upload", "status": "partial", "last_trigger": "upload", "quarantine_reasons": "bulk.type=1", "mapping_id": "upload.items.mapping"});
@@ -809,12 +809,12 @@ proptest::proptest! {
             &fe_eng,
             T0,
         )
-        .unwrap_err();
+            .unwrap_err();
         assert!(
             fe.status == 404
-                && fe.code == "dataset.not_found"
-                && *ups.signed.lock().unwrap() == 0
-                && fe_eng.landed.lock().unwrap().is_empty()
+            && fe.code == "dataset.not_found"
+            && *ups.signed.lock().unwrap() == 0
+            && fe_eng.landed.lock().unwrap().is_empty()
         );
     }
 }

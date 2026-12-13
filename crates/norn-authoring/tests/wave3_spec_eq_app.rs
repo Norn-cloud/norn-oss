@@ -20,18 +20,18 @@ proptest::proptest! {
             vfs.add_file("/app/spec.ts", include_str!("fixtures/wave3-spec.ts"))?;
             let checker = ProfileChecker::new(profile);
             let scope =
-                BTreeMap::from([("environmentId".into(), "dev".into()), ("orgId".into(), generated.as_str().into())]);
+            BTreeMap::from([("environmentId".into(), "dev".into()), ("orgId".into(), generated.as_str().into())]);
             let outcomes =
-                compile_definitions_vfs(&checker, vfs, &["/app/spec.ts"], Some(PINNED_EFFECT_DIST_PREFIX), |_| {
+            compile_definitions_vfs(&checker, vfs, &["/app/spec.ts"], Some(PINNED_EFFECT_DIST_PREFIX), |_| {
                     DefinitionsCompileOptions {
                         envelope: EnvelopeOptions {
                             scope: scope.clone(),
                             source_path: "app/spec.ts".into(),
                             registry_package_path: None,
                         },
-                        ..DefinitionsCompileOptions::default()
+                            ..DefinitionsCompileOptions::default()
                     }
-                })?;
+            })?;
             let outcome = outcomes.into_iter().next().ok_or("no outcome")?;
             let DefinitionsCompileOutcome::Ok(ok) = outcome else {
                 return Err(format!("wave3-spec.ts failed: {outcome:?}").into());

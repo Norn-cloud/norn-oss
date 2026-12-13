@@ -59,11 +59,11 @@ proptest::proptest! {
             vfs.add_file(generated.as_str(), STANDALONE_DEFS_TS)?;
             vfs.add_file("/app/inexact.ts", STANDALONE_INEXACT_TS)?;
             let outcomes = compile_definitions_vfs(&checker, vfs, &[generated.as_str(), "/app/inexact.ts"], None, |f| {
-                def_opts(f.trim_start_matches('/').to_owned())
+                    def_opts(f.trim_start_matches('/').to_owned())
             })?;
             let [DefinitionsCompileOutcome::Ok(ok_out), DefinitionsCompileOutcome::Err { diagnostics }] =
-                outcomes.as_slice()
-            else {
+            outcomes.as_slice()
+                else {
                 return Err(format!("unexpected outcomes: {outcomes:?}").into());
             };
             assert_eq!(ok_out.artifacts.len(), 3);
@@ -434,7 +434,7 @@ proptest::proptest! {
             }
             let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
             let program =
-                AuthoringProgram::new(vfs, &refs, profile.clone())?.with_effect_dist_prefix(PINNED_EFFECT_DIST_PREFIX);
+            AuthoringProgram::new(vfs, &refs, profile.clone())?.with_effect_dist_prefix(PINNED_EFFECT_DIST_PREFIX);
             let tight = CompilerLimits { max_nodes: 250, max_modules: 4, ..CompilerLimits::default() };
             let opts = |file: &str| DefinitionsCompileOptions {
                 envelope: EnvelopeOptions {
@@ -443,7 +443,7 @@ proptest::proptest! {
                     registry_package_path: None,
                 },
                 limits: tight,
-                ..DefinitionsCompileOptions::default()
+                    ..DefinitionsCompileOptions::default()
             };
             let outcomes = compile_definitions_program(&checker, &program, &refs, opts)?;
             assert_eq!(outcomes.len(), generated);
@@ -458,7 +458,7 @@ proptest::proptest! {
             big_src.push_str(" }), identity: [\"id\"] })\n");
             big_vfs.add_file("/batch/big.ts", big_src)?;
             let big_res =
-                compile_definitions_vfs(&checker, big_vfs, &["/batch/big.ts"], Some(PINNED_EFFECT_DIST_PREFIX), opts)?;
+            compile_definitions_vfs(&checker, big_vfs, &["/batch/big.ts"], Some(PINNED_EFFECT_DIST_PREFIX), opts)?;
             let Some(DefinitionsCompileOutcome::Err { diagnostics }) = big_res.first() else {
                 return Err("oversized single module must still refuse with NORN-FLOW-UNBOUNDED".into());
             };

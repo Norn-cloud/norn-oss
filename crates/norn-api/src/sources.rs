@@ -1298,15 +1298,15 @@ mod tests {
                                 "orgId": org, "environmentId": environment, "secretRefs": refs})
                 };
                 let config = serde_json::json!([
-                    one("a", "org_a", "prod", &["erp_a"]),
-                    one("b", generated.as_str(), "prod", &["erp_b"]),
-                    one("c", "org_a", "dev", &["erp_c"]),
+                        one("a", "org_a", "prod", &["erp_a"]),
+                        one("b", generated.as_str(), "prod", &["erp_b"]),
+                        one("c", "org_a", "dev", &["erp_c"]),
                 ])
-                .to_string();
+                    .to_string();
                 let secrets = BTreeMap::from([
-                    ("NORN_SECRET_ERP_A".to_owned(), "a".to_owned()),
-                    ("NORN_SECRET_ERP_B".to_owned(), "b".to_owned()),
-                    ("NORN_SECRET_ERP_C".to_owned(), "c".to_owned()),
+                        ("NORN_SECRET_ERP_A".to_owned(), "a".to_owned()),
+                        ("NORN_SECRET_ERP_B".to_owned(), "b".to_owned()),
+                        ("NORN_SECRET_ERP_C".to_owned(), "c".to_owned()),
                 ]);
                 let sources = Sources::new(&scope("org_a", "prod"), &config, &secrets)?;
                 let ids: Vec<_> = sources.connections().iter().map(|c| c.id.as_str()).collect();
@@ -1315,10 +1315,10 @@ mod tests {
                 let other = Sources::new(&scope(generated.as_str(), "dev"), &config, &secrets)?;
                 assert!(other.connections().is_empty() && other.secrets.is_empty());
                 let shared = serde_json::json!([
-                    one("a", "org_a", "prod", &["erp_shared"]),
-                    one("b", generated.as_str(), "prod", &["erp-shared"]),
+                        one("a", "org_a", "prod", &["erp_shared"]),
+                        one("b", generated.as_str(), "prod", &["erp-shared"]),
                 ])
-                .to_string();
+                    .to_string();
                 let refused = Sources::new(&scope("org_a", "prod"), &shared, &secrets)
                     .err()
                     .ok_or("a secret in two scopes was accepted")?;
@@ -1341,8 +1341,8 @@ mod tests {
         fn a_connector_resolves_only_secrets_its_connection_binds(generated in "law_[a-z]{4,10}") {
             let check = || -> Result<(), String> {
                 let secrets = BTreeMap::from([
-                    ("NORN_SECRET_SHOP_TOKEN".to_owned(), "mine".to_owned()),
-                    ("NORN_SECRET_OTHER_CELL".to_owned(), generated.as_str().to_owned()),
+                        ("NORN_SECRET_SHOP_TOKEN".to_owned(), "mine".to_owned()),
+                        ("NORN_SECRET_OTHER_CELL".to_owned(), generated.as_str().to_owned()),
                 ]);
                 let header = |reference: &str| {
                     serde_json::json!({"auth": {"kind": "api_key", "placement": "header",
@@ -1350,7 +1350,7 @@ mod tests {
                                 "extraHeaders": [{"name": "X-Key", "secretRef": reference}]}})
                 };
                 let wire =
-                    r#"{"method":"GET","url":"u","headers":[["Authorization","Bearer mine"],["X-Key","mine"]],"body":null}"#;
+                r#"{"method":"GET","url":"u","headers":[["Authorization","Bearer mine"],["X-Key","mine"]],"body":null}"#;
                 let read: HttpRequest = serde_json::from_str(wire).map_err(|e| e.to_string())?;
                 let json = serde_json::to_string(&read).ok();
                 let headers = auth::auth_headers(&header("shop_token"), &secrets, &config());

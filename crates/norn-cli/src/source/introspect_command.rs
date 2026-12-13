@@ -422,7 +422,7 @@ mod tests {
         fn cli_out_allows_paths_outside_cwd_while_confined_mode_refuses_escapes(generated in "[.][.]/[a-z]{5}[.]ts") {
             let check = || -> Result<(), Box<dyn std::error::Error>> {
                 let (root_ws, ext_ws) =
-                    (TempWorkspace::new("introspect-out-root")?, TempWorkspace::new("introspect-out-ext")?);
+                (TempWorkspace::new("introspect-out-root")?, TempWorkspace::new("introspect-out-ext")?);
                 let (cwd, ext) = (root_ws.path().canonicalize()?, ext_ws.path().canonicalize()?);
                 fs::write(cwd.join("employees.csv"), "id,name,salary\n1,Ada,120.50\n")?;
                 let rel_out = PathBuf::from("../").join(ext.file_name().ok_or("missing ext dir name")?).join("rel_draft.ts");

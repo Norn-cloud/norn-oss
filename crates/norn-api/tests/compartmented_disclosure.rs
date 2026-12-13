@@ -877,7 +877,7 @@ mod tests {
                         &format!("disp-ok-{actor}"),
                         dispatch_input(&disp_id, "D1", "public status confirmed"),
                     )
-                    .expect("unmarked ACTION-REF-IFC-1 createLinks must commit cleanly");
+                        .expect("unmarked ACTION-REF-IFC-1 createLinks must commit cleanly");
                     let links = cell
                         .owner()
                         .read()
@@ -895,7 +895,7 @@ mod tests {
                     "disp-joint-1",
                     dispatch_input("DISP-JOINT", "D1", "derived from both alpha and beta"),
                 )
-                .expect("joint-tainted non-link create commits");
+                    .expect("joint-tainted non-link create commits");
             }
             let host = open_pack_host(&path, &model, policy);
             assert_dispatch_reveal_conjunction(&host, &path, &model);

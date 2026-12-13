@@ -310,9 +310,9 @@ mod tests {
             let host = open_host(&erpnext_artifacts());
             let patch_profile = holding_profile(FeedMode::Patch, VersionKind::Lexicographical);
             let mut incomplete: Value = serde_json::from_str(
-                        r#"{"name":"WLB-BRAND-NEW","modified":"2026-11-12 20:00:00.000000","custom_norn_ref":"demo/holding/brand/new","quantity":5.0}"#,
-                    )
-                    .expect("incomplete");
+                r#"{"name":"WLB-BRAND-NEW","modified":"2026-11-12 20:00:00.000000","custom_norn_ref":"demo/holding/brand/new","quantity":5.0}"#,
+            )
+                .expect("incomplete");
             incomplete["quantity"] = json!(generated);
             let outcome = ingest_patch_row(&host, &patch_profile, &incomplete, T0.saturating_add(3));
             assert!(matches!(outcome, MappingOutcome::Quarantined(_)), "{outcome:?}");
@@ -321,7 +321,7 @@ mod tests {
         fn patch_omitting_an_expression_input_fails_closed(generated in "[A-Z]{3,6}") {
             let patch_arts = erpnext_patch_artifacts();
             let repinned =
-                patch_arts.iter().find(|a| a.artifact_id == "erpnext.rest.mapping").expect("repinned mapping").clone();
+            patch_arts.iter().find(|a| a.artifact_id == "erpnext.rest.mapping").expect("repinned mapping").clone();
             let cases = [
                 (
                     erpnext_artifacts(),
@@ -429,8 +429,8 @@ mod tests {
             let mut exact = Pull::new(exact_profile, BTreeMap::new(), Limits::default());
             let _req = exact.next_request().expect("req1");
             let p1 = exact
-                        .accept(200, r#"{"data":[{"name":9007199254740992.1,"modified":"100","custom_norn_ref":"demo/h/1"}]}"#.replace("9007199254740992",&generated).as_bytes())
-                        .expect("accept 9007199254740992.1");
+                .accept(200, r#"{"data":[{"name":9007199254740992.1,"modified":"100","custom_norn_ref":"demo/h/1"}]}"#.replace("9007199254740992",&generated).as_bytes())
+                .expect("accept 9007199254740992.1");
             exact.confirm(&p1.advance);
             let req2 = exact.next_request().expect("req2");
             let req2_body = req2.body.as_deref().expect("body");
@@ -438,8 +438,8 @@ mod tests {
             let parsed_req2: Value = serde_json::from_str(req2_body).expect("valid json");
             assert_eq!(parsed_req2["huge"], json!(1e100));
             let p2 = exact
-                        .accept(200, r#"{"data":[{"name":9007199254740992.2,"modified":"100","custom_norn_ref":"demo/h/2"}]}"#.replace("9007199254740992",&generated).as_bytes())
-                        .expect("9007199254740992.2 advances");
+                .accept(200, r#"{"data":[{"name":9007199254740992.2,"modified":"100","custom_norn_ref":"demo/h/2"}]}"#.replace("9007199254740992",&generated).as_bytes())
+                .expect("9007199254740992.2 advances");
             exact.confirm(&p2.advance);
             assert_eq!(exact.watermarks()[WLB].id, RuntimeValue::from_json_text(format!("{generated}.2")).expect("exact"));
         }
@@ -570,15 +570,15 @@ mod tests {
         #[test]
         fn installed_connector_preserves_exact_decimal_initial_id_in_first_request(generated in "9007199254741[0-9]{3}") {
             let base_conn =
-                std::fs::read_to_string(root().join("fixtures/packs/erpnext-rest/artifacts/erpnext.rest.connector.json"))
-                    .expect("connector json");
+            std::fs::read_to_string(root().join("fixtures/packs/erpnext-rest/artifacts/erpnext.rest.connector.json"))
+                .expect("connector json");
             let lossy = base_conn.replacen(r#""id": """#, r#""id": 9007199254740992.1"#, 1);
             let serde_lossy = base_conn.replacen(r#""id": """#, r#""id": 1000000000000000.1"#, 1);
             let conn_v1 = base_conn.replacen(r#""id": """#, r#""idDecimal": "9007199254740992""#, 1);
             let conn_v2 = base_conn.replacen(r#""id": """#, &format!(r#""idDecimal": "{generated}.1""#), 1);
             let scope = crate::cell_fixture::demo_scope();
             let join_all =
-                |b: &[String], t: &[String]| format!("[{}]", b.iter().chain(t).cloned().collect::<Vec<_>>().join(","));
+            |b: &[String], t: &[String]| format!("[{}]", b.iter().chain(t).cloned().collect::<Vec<_>>().join(","));
             let (base_json, lossy_t) = erpnext_with_sources_raw_json(&lossy);
             let (_, serde_lossy_t) = erpnext_with_sources_raw_json(&serde_lossy);
             assert!(admit_kernel_set_json(&join_all(&base_json, &lossy_t)).is_err());

@@ -190,7 +190,7 @@ proptest::proptest! {
         assert!(coverage.non_conforming.contains(&loan));
         assert!(!coverage.mapped.contains_key(&loan));
         assert_eq!(
-            coverage.mapped.len() + coverage.residual.len() + coverage.canon_gaps.len() + coverage.non_conforming.len(),
+            [coverage.mapped.len(), coverage.residual.len(), coverage.canon_gaps.len(), coverage.non_conforming.len()].into_iter().sum::<usize>(),
             coverage.active_terms,
             "the link is total"
         );

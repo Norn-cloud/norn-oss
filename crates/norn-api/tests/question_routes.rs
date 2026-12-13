@@ -466,7 +466,7 @@ proptest::proptest! {
         const UNSUPPORTED: &str = "core.compute.unsupported_engine";
         assert_eq!(bad.ans(Some("reader")).unwrap_err().code, STALE);
         let cases =
-            [(Mode::Fresh, Freshness::Fresh), (Mode::Stale, Freshness::Stale), (Mode::Incomplete, Freshness::Incomplete)];
+        [(Mode::Fresh, Freshness::Fresh), (Mode::Stale, Freshness::Stale), (Mode::Incomplete, Freshness::Incomplete)];
         for (mode, expected) in cases {
             let fixture = cfg(mode);
             let result = fixture.live("reader");
@@ -614,11 +614,11 @@ fn oracle_live_route_documents_conform_to_the_generated_sdk() {
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(3))]
     #[test]
-    fn historical_cutoff_withholds_the_receipt_of_a_restricted_eventless_write(generated in 1000_u64..=1500) {
+    fn historical_cutoff_withholds_the_receipt_of_a_restricted_eventless_write(seconds in 1_u64..60) {
         let (mut store, plan, mut context) = base_fix();
         cev(&mut store, &context.scope, CLOCK, fixture_writes(), vec![]);
-        let receipt = cev(&mut store, &context.scope, CLOCK.saturating_add(generated), vec![correction()], vec![]);
-        let plan = asof_plan(&store, &plan, K2_T);
+        let receipt = cev(&mut store, &context.scope, CLOCK.saturating_add(seconds.saturating_mul(1000)), vec![correction()], vec![]);
+        let plan = asof_plan(&store, &plan, &format!("2026-10-26T00:00:{seconds:02}Z"));
         context.now_ms = receipt.body.logical_time;
         let cutoff = cut(&receipt);
         let hash = receipt.hash;
@@ -869,7 +869,7 @@ proptest::proptest! {
             "core.time",
         ];
         let mut set: Vec<_> =
-            core.iter().map(|n| load(&root.join(format!("registry/core/artifacts/{n}.json")))).collect();
+        core.iter().map(|n| load(&root.join(format!("registry/core/artifacts/{n}.json")))).collect();
         let mut packs: Vec<_> = fs::read_dir(root.join("registry/packs"))
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -882,8 +882,8 @@ proptest::proptest! {
             set.extend(files.iter().map(|p| load(p)));
         }
         let space =
-            derive_metric_space(&ScopedView::uniform(&set, &BTreeSet::new()), &LawRoot::Entity("canon.Holding".into()))
-                .unwrap();
+        derive_metric_space(&ScopedView::uniform(&set, &BTreeSet::new()), &LawRoot::Entity("canon.Holding".into()))
+            .unwrap();
         let mut linked = false;
         for c in space.candidates() {
             let s = metric_summary(&c.definition, Vec::new());
@@ -902,7 +902,7 @@ proptest::proptest! {
                     s.time_property.as_deref(),
                     Some(if s.object_type.as_deref() == Some("supply.Inspection") {
                         "received_at"
-                    } else {
+                        } else {
                         "occurred_at"
                     })
                 );
@@ -913,7 +913,7 @@ proptest::proptest! {
         let dels = fkeys().into_iter().map(|key| FactWriteRow::Delete { object_type: TYPE.into(), key }).collect();
         cev(&mut store, &ctx.scope, CLOCK.saturating_add(generated), dels, vec![]);
         let gold: Vec<MetricFilter> =
-            serde_json::from_str(r#"[{"path":{"property":"metal"},"operator":"eq","value":"gold"}]"#).unwrap();
+        serde_json::from_str(r#"[{"path":{"property":"metal"},"operator":"eq","value":"gold"}]"#).unwrap();
         let mut defs = base.definitions().to_vec();
         for d in &mut defs {
             if d.metric_type != MetricType::Ratio {
@@ -922,7 +922,7 @@ proptest::proptest! {
         }
         let mut question = base.question().clone();
         (question.dimensions, question.filters, question.freshness) =
-            (vec![], vec![], FreshnessPolicy::AsOf { at: UtcTimestamp(K1_T.into()) });
+        (vec![], vec![], FreshnessPolicy::AsOf { at: UtcTimestamp(K1_T.into()) });
         let def_plan = admit_on(&store, &defs, &question);
         assert!(def_plan.sums().iter().all(|x| x.filters == gold));
         let plans = [(asof_plan(&store, &base, K1_T), None), (def_plan, Some("/norn/defaultFilters/0"))];
@@ -931,7 +931,7 @@ proptest::proptest! {
             let d = get_answer(&host, &dsq(), Some("reader"), Q, &Rt::new(p, ctx.clone()).cut(Some(ccut))).unwrap_err();
             assert_refusal(&d, 422, MARKED_HISTORY);
             assert!(d.diagnostics.iter().any(|x| x.code == MARKED_HISTORY
-                && ptr.is_none_or(|p| x.span.as_ref().is_some_and(|sp| sp.pointer.ends_with(p)))));
+                    && ptr.is_none_or(|p| x.span.as_ref().is_some_and(|sp| sp.pointer.ends_with(p)))));
         }
         let live = Fx(host, Rt::new(base, ctx));
         let mut tr = tq("any", WEEK);
@@ -960,8 +960,8 @@ proptest::proptest! {
         for c in &tr.contributions {
             assert!(
                 c.fact_digest.is_none()
-                    && matches!(c.source, ContributionSource::Restricted)
-                    && c.receipt_hash.as_deref() == Some(kr.as_str())
+                && matches!(c.source, ContributionSource::Restricted)
+                && c.receipt_hash.as_deref() == Some(kr.as_str())
             );
             assert_eq!(c.values.as_ref().unwrap().get("loss"), Some(&RuntimeValue::String(REDACTED_TEXT.to_owned())));
         }
@@ -969,10 +969,10 @@ proptest::proptest! {
         let mut uq = bp.question().clone();
         (uq.dimensions, uq.filters) = (vec![], vec![]);
         let ent: ArtifactEnvelope =
-            serde_json::from_value(conv_art(serde_json::to_value(object_type()).unwrap(), false)).unwrap();
+        serde_json::from_value(conv_art(serde_json::to_value(object_type()).unwrap(), false)).unwrap();
         let uplan =
-            admit(bp.definitions(), &uq, &ScopedView::uniform(&[ent], &BTreeSet::new()).into_catalog(), bp.max_items())
-                .unwrap();
+        admit(bp.definitions(), &uq, &ScopedView::uniform(&[ent], &BTreeSet::new()).into_catalog(), bp.max_items())
+            .unwrap();
         assert!(
             matches!(s.read().check_question_markings(&uplan, MAIN_WORLD, false, true).unwrap(), Some(MarkedQuestionPath::Live { ref pointer }) if pointer.ends_with("/measure"))
         );

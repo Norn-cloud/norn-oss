@@ -579,13 +579,13 @@ mod tests {
                         scope: &cell_scope,
                         actor: Some(generated.as_str()),
                         operation: Operation::ReadDefinitions
-                    })
+                })
                     .is_ok()
             );
             let kernel = KernelAuthorizer(&ReadMetadata, &cell_scope, None);
             let envelope: serde_json::Value =
-                serde_json::from_str(include_str!("../../../fixtures/ir/commerce-sales-order-submit-invoice.action.json"))
-                    .expect("fixture");
+            serde_json::from_str(include_str!("../../../fixtures/ir/commerce-sales-order-submit-invoice.action.json"))
+                .expect("fixture");
             let action = serde_json::from_value(envelope["payload"].clone()).expect("action");
             let scope = std::collections::BTreeMap::new();
             let input = std::collections::BTreeMap::new();
@@ -634,7 +634,7 @@ mod tests {
                     action: &action,
                     object_type: "demo.Order",
                     matched_types: &matched_types,
-                })
+            })
                 .expect_err("automation author grant must deny by default");
             assert_eq!(grant_refusal.code, codes::AUTHZ_DENIED);
             use norn_kernel::ActionAuthorizer as _;
@@ -648,7 +648,7 @@ mod tests {
                 }
             }
             let cases: [(&dyn Authorizer, &str, bool); 3] =
-                [(&Disclose, "hr", true), (&Disclose, generated.as_str(), false), (&ReadMetadata, "hr", false)];
+            [(&Disclose, "hr", true), (&Disclose, generated.as_str(), false), (&ReadMetadata, "hr", false)];
             for (policy, actor, granted) in cases {
                 let inspect = norn_kernel::NamingSeriesInspectionRequest {
                     action: &action,

@@ -33,7 +33,7 @@ proptest::proptest! {
 }
 
 proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(4))]
+    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
     #[test]
     fn lookalike_node_modules_effect_does_not_receive_profile_id(generated in "/app/use[a-z]{4}[.]ts") {
         let check = || -> TestResult {
@@ -47,7 +47,7 @@ proptest::proptest! {
             let program = AuthoringProgram::new(vfs, &[file.as_str()], profile)?
                 .with_effect_dist_prefix("/__norn_pinned__/effect/dist/");
             let ids: std::collections::BTreeMap<_, _> =
-                program.resolve_initializer_identities(&file)?.into_iter().collect();
+            program.resolve_initializer_identities(&file)?.into_iter().collect();
             assert!(ids["spoofed"].is_none());
             let pinned = ids["pinned"].as_ref().ok_or("pinned")?;
             assert_eq!(pinned.id, "effect/Effect#gen");
@@ -110,7 +110,7 @@ fn fresh_dir(name: &str) -> std::io::Result<std::path::PathBuf> {
 }
 
 proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(4))]
+    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
     #[test]
     fn failed_pinned_effect_mount_leaves_vfs_unmodified(generated in "0[.]0[.]0-wrong[a-z]{6}") {
         let check = || -> Result<(), Box<dyn std::error::Error>> {
@@ -130,11 +130,7 @@ proptest::proptest! {
         };
         check().expect("boundary law");
     }
-}
-
-#[cfg(unix)]
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+    #[cfg(unix)]
     #[test]
     fn pinned_mount_ignores_internal_symlinks(generated in "file[a-z]{4}[.]d[.]ts") {
         let check = || -> Result<(), Box<dyn std::error::Error>> {
@@ -157,10 +153,6 @@ proptest::proptest! {
         };
         check().expect("boundary law");
     }
-}
-
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(4))]
     #[test]
     fn generic_mount_and_pinned_file_reject_reserved_and_overlapping_roots(generated in "/node_modules/effect/sub[a-z]{6}") {
         let check = || -> TestResult {
@@ -170,20 +162,14 @@ proptest::proptest! {
             for forbidden in [PINNED_EFFECT_VIRTUAL_ROOT, generated.as_str(), "/node_modules"] {
                 assert_invalid_path(&vfs.mount_pinned_package_dir(forbidden, &pkg_dir));
             }
-            for forbidden in [
-                PINNED_EFFECT_VIRTUAL_ROOT,
-                "/node_modules/effect/dist/Effect.d.ts",
-                "/node_modules",
-                "/@norn/authoring",
-                "/@norn/authoring/extra.d.ts",
-                "/@norn",
-            ] {
+            for forbidden in [PINNED_EFFECT_VIRTUAL_ROOT, "/node_modules/effect/dist/Effect.d.ts", "/node_modules",
+                               "/@norn/authoring", "/@norn/authoring/extra.d.ts", "/@norn"] {
                 assert_invalid_path(&vfs.add_pinned_file(forbidden, "export declare function gen(): void\n"));
             }
             vfs.add_file("/caller_dir/a.ts", "export const x = 1;\n")?;
             assert_invalid_path(&vfs.add_pinned_file("/caller_dir", "export {};\n"));
             for (first, overlap) in
-                [("/__norn_pinned__/a", "/__norn_pinned__/a/b"), ("/__norn_pinned__/c/d", "/__norn_pinned__/c")]
+            [("/__norn_pinned__/a", "/__norn_pinned__/a/b"), ("/__norn_pinned__/c/d", "/__norn_pinned__/c")]
             {
                 vfs.mount_pinned_package_dir(first, &pkg_dir)?;
                 assert_invalid_path(&vfs.mount_pinned_package_dir(overlap, &pkg_dir));
@@ -193,11 +179,7 @@ proptest::proptest! {
         };
         check().expect("boundary law");
     }
-}
-
-#[cfg(unix)]
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(4))]
+    #[cfg(unix)]
     #[test]
     fn confined_effect_mount_refuses_a_package_that_resolves_outside_the_boundary(generated in "outside-[a-z]{5}") {
         let check = || -> Result<(), Box<dyn std::error::Error>> {

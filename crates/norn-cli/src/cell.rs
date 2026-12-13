@@ -893,9 +893,9 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     proptest::proptest! {
         #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+        #[cfg(unix)]
         #[test]
         fn linked_or_oversized_packs_are_refused_not_followed(generated in 550000_usize..700000) {
             let check = || -> TestResult {
@@ -924,7 +924,7 @@ mod tests {
                     (file.join("."), &["not a directory"][..]),
                 ] {
                     let refused =
-                        artifacts(std::slice::from_ref(&path)).err().ok_or_else(|| format!("read {}", path.display()))?;
+                    artifacts(std::slice::from_ref(&path)).err().ok_or_else(|| format!("read {}", path.display()))?;
                     assert!(needles.iter().all(|needle| refused.contains(needle)), "{refused}");
                 }
                 assert!(artifacts(&[pack.join("b.json")]).is_err());
@@ -933,16 +933,12 @@ mod tests {
             };
             check().expect("boundary law");
         }
-    }
-
-    #[cfg(unix)]
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+        #[cfg(unix)]
         #[test]
         fn directory_listing_memory_is_bounded_while_enumerating(generated in "ab[a-z]{3,12}[.]json") {
             let check = || -> TestResult {
                 let pack = scratch("dir-names")?;
-                let one = generated.as_str().len() + std::mem::size_of::<std::ffi::CString>();
+                let one = generated.len().saturating_add(std::mem::size_of::<std::ffi::CString>());
                 std::fs::write(pack.join(generated.as_str()), "{}")?;
                 assert_eq!(collect_json_names(&open_no_follow(rustix::fs::CWD, &pack)?, &pack, one)?.len(), 1);
                 std::fs::write(pack.join("bravo.json"), "{}")?;
@@ -955,21 +951,17 @@ mod tests {
             };
             check().expect("boundary law");
         }
-    }
-
-    #[cfg(target_os = "linux")]
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+        #[cfg(target_os = "linux")]
         #[test]
         fn a_fifo_artifact_is_refused_without_blocking(generated in "[a-z]{5}[.]json") {
             let check = || -> TestResult {
-                    let pack = scratch("fifo")?;
-                    rustix::fs::mkfifoat(rustix::fs::CWD, pack.join(generated.as_str()), rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR)?;
-                    let refused = artifacts(std::slice::from_ref(&pack)).err().ok_or("a FIFO artifact was read")?;
-                    assert!(refused.contains("not a regular file"), "{refused}");
-                    std::fs::remove_dir_all(&pack)?;
-                    Ok(())
-                };
+                let pack = scratch("fifo")?;
+                rustix::fs::mkfifoat(rustix::fs::CWD, pack.join(generated.as_str()), rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR)?;
+                let refused = artifacts(std::slice::from_ref(&pack)).err().ok_or("a FIFO artifact was read")?;
+                assert!(refused.contains("not a regular file"), "{refused}");
+                std::fs::remove_dir_all(&pack)?;
+                Ok(())
+            };
             check().expect("boundary law");
         }
     }

@@ -243,20 +243,20 @@ proptest::proptest! {
         let t2_e = ("_norn_definition_admission_receipt", "receipt", e2);
         for (tbl, col, edit) in [t1_e, t2_e] {
             let f = Box::new(move |p: &Path| {
-                let r = raw(p);
-                let q_sha = "SELECT \"receipt_sha256\" FROM \"_norn_definition_version\" WHERE \"version\" = 1";
-                let held: String = r.query_row(q_sha, &[], |row| row.get(0)).unwrap();
-                let q_col = format!("SELECT \"{col}\" FROM \"{tbl}\" WHERE \"version\" = 1");
-                let txt: String = r.query_row(&q_col, &[], |row| row.get(0)).unwrap();
-                let mut val = j(&txt);
-                edit(&mut val);
-                let edited = serde_json::to_string(&val).unwrap();
-                assert_ne!(edited, txt);
-                let q_up = format!("UPDATE \"{tbl}\" SET \"{col}\" = ?1 WHERE \"version\" = 1");
-                let par = [SqlValue::Text(edited)];
-                r.definition_writes(|| r.execute(&q_up, &par)).unwrap();
-                let got: String = r.query_row(q_sha, &[], |row| row.get(0)).unwrap();
-                assert_eq!(got, held);
+                    let r = raw(p);
+                    let q_sha = "SELECT \"receipt_sha256\" FROM \"_norn_definition_version\" WHERE \"version\" = 1";
+                    let held: String = r.query_row(q_sha, &[], |row| row.get(0)).unwrap();
+                    let q_col = format!("SELECT \"{col}\" FROM \"{tbl}\" WHERE \"version\" = 1");
+                    let txt: String = r.query_row(&q_col, &[], |row| row.get(0)).unwrap();
+                    let mut val = j(&txt);
+                    edit(&mut val);
+                    let edited = serde_json::to_string(&val).unwrap();
+                    assert_ne!(edited, txt);
+                    let q_up = format!("UPDATE \"{tbl}\" SET \"{col}\" = ?1 WHERE \"version\" = 1");
+                    let par = [SqlValue::Text(edited)];
+                    r.definition_writes(|| r.execute(&q_up, &par)).unwrap();
+                    let got: String = r.query_row(q_sha, &[], |row| row.get(0)).unwrap();
+                    assert_eq!(got, held);
             });
             chk_tamper(f, false);
         }
@@ -463,7 +463,7 @@ proptest::proptest! {
             let mut p = j(ps);
             if let Some(req) = derive {
                 p["derive"] =
-                    j(&format!(r#"[{{"field":"stamped_at","expression":"clock.nowIso","inputRequired":{req}}}]"#));
+                j(&format!(r#"[{{"field":"stamped_at","expression":"clock.nowIso","inputRequired":{req}}}]"#));
             }
             let e = mk_doc("test.ClockOrder.entity|entity", oe);
             let m = "test.ClockOrder.create.action|action|test.ClockOrder.entity";
@@ -517,8 +517,8 @@ proptest::proptest! {
             e.diagnostics.iter().any(|d| d.message.contains("clock"))
         };
         let bp =
-            json!({"artifacts": cdocs, "approvals": [{"kind": "approval", "id": "gate.clock_order", "payload": gate_p}]})
-                .to_string();
+        json!({"artifacts": cdocs, "approvals": [{"kind": "approval", "id": "gate.clock_order", "payload": gate_p}]})
+            .to_string();
         assert!(plan_has_clk(&ch, &bp));
         let ph = w_host(&clock_docs(None));
         seed_gate(&ph, "gate.clock_order", &gate_p);

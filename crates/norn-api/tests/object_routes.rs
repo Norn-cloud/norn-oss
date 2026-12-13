@@ -137,7 +137,7 @@ proptest::proptest! {
                 assert!(!wire.contains(HIDDEN), "limit {limit}: {wire}");
             }
             let total: usize = pages.iter().map(|p| p.records.len()).sum();
-            assert_eq!(total, fixture_writes().len() - 2, "limit {limit}");
+            assert_eq!(total, fixture_writes().len().saturating_sub(2), "limit {limit}");
         }
     }
     #[test]
@@ -149,7 +149,7 @@ proptest::proptest! {
         assert_eq!(absent.status, 404);
         let absent = serde_json::to_value(absent).unwrap();
         for (actor, kind, id) in
-            [("partial", TYPE, HIDDEN), ("reader", TYPE, QUARANTINED), ("reader", "demo.Other", HIDDEN)]
+        [("partial", TYPE, HIDDEN), ("reader", TYPE, QUARANTINED), ("reader", "demo.Other", HIDDEN)]
         {
             assert_eq!(serde_json::to_value(get(actor, kind, id).unwrap_err()).unwrap(), absent);
         }

@@ -153,7 +153,7 @@ proptest::proptest! {
         for (name, staged) in [("staged.parquet", true), ("final.parquet", false)] {
             let path = dir.path().join(name);
             let mut sink =
-                if staged { Sink::staged(&path, &schema) } else { Sink::create(&path, &schema) }.expect("sink");
+            if staged { Sink::staged(&path, &schema) } else { Sink::create(&path, &schema) }.expect("sink");
             sink.write(&batch).expect("write");
             sink.finish().expect("finish");
             let file = std::fs::File::open(&path).expect("open");

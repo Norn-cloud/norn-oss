@@ -227,21 +227,21 @@ mod tests {
             let injected = Human::current_dir()
                 .call(
                     "norn.capabilities",
-                    RuntimeObject::from([("cursor".into(), RuntimeValue::String(generated.as_str().into()))]),
-                    RuntimeObject::new(),
-                )
+                RuntimeObject::from([("cursor".into(), RuntimeValue::String(generated.as_str().into()))]),
+                RuntimeObject::new(),
+            )
                 .map(|_| ())
                 .unwrap_err();
             assert!(injected.explanation.contains("restart"));
             let escaped = Human::current_dir()
                 .call(
                     "norn.check",
-                    RuntimeObject::from([
+                RuntimeObject::from([
                         ("artifacts".into(), RuntimeValue::String("/etc/hosts".into())),
                         ("context".into(), RuntimeValue::String("/etc/hosts".into())),
-                    ]),
-                    RuntimeObject::new(),
-                )
+                ]),
+                RuntimeObject::new(),
+            )
                 .map(|_| ())
                 .unwrap_err();
             assert!(escaped.explanation.contains("working directory"));
@@ -259,7 +259,7 @@ mod tests {
             let mut out = Vec::new();
             super::serve_io(&mut session, &mut backend, &mut cursor, &mut out).unwrap();
             let replies: Vec<serde_json::Value> =
-                String::from_utf8(out).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+            String::from_utf8(out).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
             let codes: Vec<_> = replies.iter().map(|reply| reply.pointer("/error/code")?.as_i64()).collect();
             assert_eq!(codes, [Some(-32600), Some(-32700), None]);
             let last = replies.last().unwrap();
@@ -309,8 +309,8 @@ mod tests {
             let parent = TempWorkspace::new("confinement-parent").unwrap();
             parent.write(
                             "norn.json",
-                            r#"{"format":"norn-project/1","name":"outside","sources":["workspace/src"],"scope":{"orgId":"org_outside","environmentId":"prod"}}"#,
-                        ).unwrap();
+                r#"{"format":"norn-project/1","name":"outside","sources":["workspace/src"],"scope":{"orgId":"org_outside","environmentId":"prod"}}"#,
+            ).unwrap();
             parent.write(".github/workflows/ci.yml", "name: outside-ci\non: push\n").unwrap();
             let workspace_root = parent.path().join("workspace");
             std::fs::create_dir_all(&workspace_root).unwrap();
@@ -328,13 +328,13 @@ mod tests {
             let with_scope = crate::mcp_tools::call_tool(
                 "norn.check",
                 RuntimeObject::from([
-                    ("source".into(), RuntimeValue::String("src/model.ts".into())),
-                    ("org".into(), RuntimeValue::String(generated.as_str().into())),
-                    ("env".into(), RuntimeValue::String("dev".into())),
+                        ("source".into(), RuntimeValue::String("src/model.ts".into())),
+                        ("org".into(), RuntimeValue::String(generated.as_str().into())),
+                        ("env".into(), RuntimeValue::String("dev".into())),
                 ]),
                 &workspace_root,
             )
-            .unwrap();
+                .unwrap();
             assert!(!with_scope.is_error, "confined check with explicit scope failed: {:?}", with_scope.value);
             assert_eq!(with_scope.value.as_object().and_then(|obj| obj.get("admitted")), Some(&RuntimeValue::Bool(true)));
         }

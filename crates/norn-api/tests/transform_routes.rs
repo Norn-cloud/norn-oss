@@ -211,7 +211,7 @@ proptest::proptest! {
             .expect_err("an identity is never reused as another type");
         assert!(format!("{reused:?}").contains("IdentityReuse"), "{reused:?}");
         let host =
-            DevHost::from_store(store, physical(), |command| command.payload.clone()).unwrap().with_authorizer(Policy);
+        DevHost::from_store(store, physical(), |command| command.payload.clone()).unwrap().with_authorizer(Policy);
         let lineage = |key| get_object_lineage_at(&host, &scope(), Some("full"), key, &Mapping);
         let absent = lineage(("shop.Order", generated.as_str(), 1)).expect_err("absent");
         assert_eq!(absent.status, 404, "{absent:?}");
@@ -270,7 +270,7 @@ proptest::proptest! {
         let members: Vec<(&str, &str)> = lineage.members.iter().map(|m| (m.input.as_str(), m.id.as_str())).collect();
         assert_eq!(members, [("customer", "c-north"), ("order", "o1"), ("order", "o2")]);
         let destinations: Vec<_> =
-            lineage.members.iter().filter_map(|m| m.drill_to.as_ref()).map(|d| (&*d.object_type, &*d.id)).collect();
+        lineage.members.iter().filter_map(|m| m.drill_to.as_ref()).map(|d| (&*d.object_type, &*d.id)).collect();
         assert_eq!(destinations, [("shop.Customer", "c-north")]);
         let plan = get_transform_plan(&host, &scope(), Some("full"), TRANSFORM, &Mapping).expect("plan");
         let ops: Vec<&str> = plan.nodes.iter().map(|node| node.op.as_str()).collect();
@@ -294,11 +294,11 @@ proptest::proptest! {
                     sql: sql.into(),
                 },
             )
-            .expect("compiled")
+                .expect("compiled")
         };
         let admitted = compile(
             "SELECT c.region AS region, SUM(o.amount) AS revenue \
-                     FROM \"shop.Order\" o LEFT JOIN \"shop.Customer\" c ON o.customer = c.id GROUP BY c.region",
+            FROM \"shop.Order\" o LEFT JOIN \"shop.Customer\" c ON o.customer = c.id GROUP BY c.region",
         );
         assert!(admitted.admitted, "{:?}", admitted.diagnostics);
         let plan = admitted.plan.expect("plan");
@@ -323,7 +323,7 @@ proptest::proptest! {
         assert_eq!(denied.status, 403);
         let denial = serde_json::to_vec(&denied).unwrap();
         for (actor, transform) in
-            [(None, TRANSFORM), (None, STORED), (Some("nocust"), TRANSFORM), (Some("nocust"), STORED)]
+        [(None, TRANSFORM), (None, STORED), (Some("nocust"), TRANSFORM), (Some("nocust"), STORED)]
         {
             let refused = rows(actor, transform).expect_err("denied");
             assert_eq!(serde_json::to_vec(&refused).unwrap(), denial);
@@ -424,7 +424,7 @@ proptest::proptest! {
         let limit = generated.to_string();
         let p = params(Some(&limit), None);
         let page =
-            get_transform_rows(&host, &scope(), Some("full"), TRANSFORM, &p, &Mapping, NOW).expect("projected rows");
+        get_transform_rows(&host, &scope(), Some("full"), TRANSFORM, &p, &Mapping, NOW).expect("projected rows");
         assert_eq!(page.rows[0].values["region"], V::from(REDACTED_TEXT));
         assert!(page.columns.iter().any(|c| c.name == "region" && c.markings.contains(&"pii.region".to_owned())));
         let lineage = full_lineage(&host, &page.rows[0].row_id);
@@ -515,14 +515,14 @@ proptest::proptest! {
                 assert!(!rows[0].values.contains_key("region"), "{rows:?}");
             }
             let _ =
-                refresh_transform(&host, &scope(), Some("full"), STORED, &Mapping, NOW).expect("refresh after delete");
+            refresh_transform(&host, &scope(), Some("full"), STORED, &Mapping, NOW).expect("refresh after delete");
             let denied = read("full", Some("1"), Some(cursor)).expect_err("stale cursor must move after refresh");
             assert_refused(&denied, 409, "transform.snapshot_moved");
             writer
                 .commit(&CommitBatch {
                     events: vec![V::from_json(json!({"type": "note.recorded"})).unwrap()],
-                    ..crate::cell_fixture::main_batch(physical().key(), CLOCK.saturating_add(generated))
-                })
+                        ..crate::cell_fixture::main_batch(physical().key(), CLOCK.saturating_add(generated))
+            })
                 .unwrap();
             let exact = read("full", None, None).expect("exact materialization after unrelated commit");
             assert!(exact.materialization.as_ref().is_some_and(|m| !m.stale));
