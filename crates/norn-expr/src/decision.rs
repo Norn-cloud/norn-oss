@@ -1,19 +1,21 @@
 //! Synchronous, metered JDM rule evaluation behind the Norn-owned
 //! `decide(slice, event) -> { facts, commands, timers }` API.
 //!
-//! A Norn-owned graph engine runs admitted `RuleIR` v2 graphs on this
-//! crate's expression VM under the Norn profile: no JavaScript, HTTP,
-//! JSON Schema, or OS randomness, strict errors, ordered maps and one
-//! operation meter. No `zen-*` type crosses this boundary; the kernel
-//! consumes only [`AdmittedDecision`], [`ValidatedSlice`], [`TypedEvent`],
-//! [`EvaluationBudget`](crate::EvaluationBudget), [`Evaluated`] (the canonical
-//! `norn_ir::DecisionOutput` plus the units used), and [`DecisionError`].
+//! A Norn-owned graph engine runs admitted `RuleIR` v2 graphs whose executable
+//! slots carry typed [`CoreProgram`](norn_ir::v2::core::CoreProgram)s executed
+//! by `norn_core`: no JavaScript, HTTP, JSON Schema, text expression fallback,
+//! or OS randomness, strict errors, ordered maps, and one shared fuel meter.
+//! Callers consume only [`AdmittedDecision`], [`ValidatedSlice`],
+//! [`TypedEvent`], [`EvaluationBudget`](crate::EvaluationBudget),
+//! [`Evaluated`] (the canonical `norn_ir::DecisionOutput` plus the units used),
+//! [`AssignmentFuel`], [`FuelBound`], and [`DecisionError`].
 //!
 //! - [`AdmittedDecision::admit`] loads a `RuleIR` v2 `decide` graph and its
-//!   exact sub-decision closure, re-checking the Norn profile (fail closed).
+//!   exact sub-decision closure, admitting every typed Core program and
+//!   strict field path (fail closed).
 //! - [`AdmittedDecision::validate_slice`] / [`AdmittedDecision::type_event`]
 //!   check the inputs against the decide input schema.
-//! - [`evaluate`] runs the graph once, synchronously, under an operation
+//! - [`evaluate`] runs the graph once, synchronously, under a shared fuel
 //!   budget, and validates the output against the declared output schema
 //!   (fact-change, command, and timer item records, including the string
 //!   enums that declare write sets and lifecycle transitions).
@@ -28,13 +30,15 @@
 //! its result, does no IO, and builds for `wasm32-unknown-unknown`.
 //!
 //! The kernel commits validated decision outputs (`norn_kernel::commit_decision`),
-//! while `norn-checker` owns admission-time expression type checking, the profile
-//! corpus, and static table checks.
+//! while `norn-checker` owns admission-time type checking, the profile corpus,
+//! and static table checks.
 
 mod admit;
 mod aggregate;
+mod compile;
 mod contract;
 mod convert;
+mod core_eval;
 mod engine;
 mod error;
 mod evaluate;
@@ -44,7 +48,8 @@ mod schema;
 mod step;
 
 pub use admit::{
-    AdmittedDecision, DecisionBinding, ENGINE_TAG, MAX_SUB_DECISION_CLOSURE, MAX_SUB_DECISION_DEPTH,
+    AdmittedDecision, AssignmentFuel, DecisionBinding, ENGINE_TAG, FuelBound,
+    MAX_SUB_DECISION_CLOSURE, MAX_SUB_DECISION_DEPTH,
 };
 pub use aggregate::{AggregateError, fold_aggregate};
 pub use convert::{value_from_canonical, value_from_runtime, value_to_canonical, value_to_runtime};

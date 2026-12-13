@@ -1,30 +1,39 @@
-//! The JDM graph engine: runs an admitted decision graph on the shared
-//! expression VM, with strict errors, one operation meter shared by the whole
-//! sub-decision closure, and the host contracts at every sub-decision
-//! boundary.
+//! The JDM graph engine: runs an admitted decision graph on [`norn_core`],
+//! with strict errors, one shared fuel meter across the whole sub-decision and
+//! ordered-fold closure, and the host contracts at every sub-decision boundary.
 //!
 //! Graph orchestration (walk order, switch pruning, data merging, transform
 //! attributes and table hit policies) follows the JDM graph semantics the
 //! rules were authored against. Every node is synchronous; nothing here reads
-//! a clock, does IO, or names a `zen-*` type outside this crate.
+//! a clock or performs IO.
 
 mod nodes;
 mod walker;
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::error::Error as StdError;
 use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use zen_expression::meter::{BudgetExhausted, Meter, cost};
-use zen_expression::temporal::TzdbLookup;
-use zen_expression::{Isolate, OpcodeCache, Variable};
+use norn_core::AdmittedCore;
 
+use crate::Value;
+
+use super::core_eval::{
+    BudgetExhausted, DecisionMeter, FieldPath, NODE_VISIT_COST, clean_nodes_member, dot_insert,
+};
 use super::evaluate::MatchedRow;
 use super::step::StepContracts;
 use walker::{GraphWalker, NodeData, Topology};
+
+/// An admitted typed Core program bundled with its canonical digest label.
+#[derive(Clone, Debug)]
+pub(crate) struct CompiledProgram {
+    pub(crate) core: Arc<AdmittedCore>,
+    pub(crate) digest: Arc<str>,
+}
 
 /// One graph node.
 #[derive(Debug)]
@@ -58,14 +67,15 @@ pub(crate) enum NodeKind {
 #[derive(Debug)]
 pub(crate) struct Assignment {
     pub(crate) key: Arc<str>,
-    pub(crate) value: Arc<str>,
+    pub(crate) program: CompiledProgram,
 }
 
-/// One switch statement; an empty condition always holds.
+/// One switch statement; a default statement always holds.
 #[derive(Debug)]
 pub(crate) struct Statement {
     pub(crate) id: Arc<str>,
-    pub(crate) condition: Arc<str>,
+    pub(crate) is_default: bool,
+    pub(crate) condition: CompiledProgram,
 }
 
 /// Whether a node evaluates its selected input once or iterates over array items.
@@ -79,27 +89,36 @@ pub(crate) enum ExecutionMode {
 /// Where a node reads its input from and writes its output to.
 #[derive(Debug, Default)]
 pub(crate) struct Transform {
-    pub(crate) input_field: Option<Arc<str>>,
+    pub(crate) input_field: Option<FieldPath>,
     pub(crate) output_path: Option<Arc<str>>,
     pub(crate) execution: ExecutionMode,
     pub(crate) pass_through: bool,
 }
 
+/// One row of an admitted decision table: stable `_id` and present cells.
+/// An absent input cell is a wildcard; an absent output cell emits nothing.
+#[derive(Debug)]
+pub(crate) struct TableRow {
+    pub(crate) id: Arc<str>,
+    pub(crate) cells: BTreeMap<Arc<str>, CompiledProgram>,
+}
+
 /// A decision table. `unique` runs as `first` (admission proves rows disjoint).
 #[derive(Debug)]
 pub(crate) struct Table {
-    pub(crate) rules: Vec<BTreeMap<Arc<str>, Arc<str>>>,
+    pub(crate) rules: Vec<TableRow>,
     pub(crate) inputs: Vec<TableInput>,
     pub(crate) outputs: Vec<TableOutput>,
     pub(crate) collect: bool,
     pub(crate) transform: Transform,
 }
 
-/// A table input column: a unary test over `field`, or a full expression.
+/// A table input column: a unary predicate over strict path `field` (subject
+/// bound exclusively to `Op::Param` index 0 named `"$"`), or a full predicate.
 #[derive(Debug)]
 pub(crate) struct TableInput {
     pub(crate) id: Arc<str>,
-    pub(crate) field: Option<Arc<str>>,
+    pub(crate) field: Option<FieldPath>,
 }
 
 /// A table output column writing `path` (`collect` for a `path[]` column).
@@ -132,92 +151,20 @@ pub(crate) struct Edge {
     pub(crate) handle: Option<Arc<str>>,
 }
 
-/// An admitted graph and the bytecode of its literal expression sources.
+/// An admitted graph whose executable slots hold admitted Core programs.
+#[derive(Debug)]
 pub(crate) struct Graph {
     nodes: Vec<Arc<Node>>,
     edges: Vec<Edge>,
-    cache: Arc<OpcodeCache>,
-}
-
-impl fmt::Debug for Graph {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Graph")
-            .field("nodes", &self.nodes)
-            .field("edges", &self.edges)
-            .finish_non_exhaustive()
-    }
 }
 
 impl Graph {
-    /// Builds a graph and precompiles every expression source it holds. A
-    /// source that does not compile is left to fail at evaluation.
     pub(crate) fn new(nodes: Vec<Node>, edges: Vec<Edge>) -> Self {
-        let mut cache = OpcodeCache::default();
-        let mut isolate = Isolate::new();
-        for node in &nodes {
-            let mut compile = |source: &Arc<str>, unary: bool| {
-                let map = if unary {
-                    &mut cache.unary
-                } else {
-                    &mut cache.standard
-                };
-                if map.contains_key(source) {
-                    return;
-                }
-                let bytecode = if unary {
-                    isolate
-                        .compile_unary(source)
-                        .ok()
-                        .map(|compiled| Arc::clone(compiled.bytecode()))
-                } else {
-                    isolate
-                        .compile_standard(source)
-                        .ok()
-                        .map(|compiled| Arc::clone(compiled.bytecode()))
-                };
-                if let Some(bytecode) = bytecode {
-                    map.insert(Arc::clone(source), bytecode);
-                }
-            };
-            match &node.kind {
-                NodeKind::Expression { assignments, .. } => assignments
-                    .iter()
-                    .filter(|a| !a.key.is_empty() && !a.value.is_empty())
-                    .for_each(|a| compile(&a.value, false)),
-                NodeKind::Table(table) => {
-                    for rule in &table.rules {
-                        for input in &table.inputs {
-                            if let Some(cell) = rule.get(&input.id) {
-                                compile(cell, input.field.is_some());
-                            }
-                        }
-                        for output in &table.outputs {
-                            if let Some(cell) = rule.get(&output.id) {
-                                compile(cell, false);
-                            }
-                        }
-                    }
-                }
-                NodeKind::Input
-                | NodeKind::Output
-                | NodeKind::Switch { .. }
-                | NodeKind::Decision { .. } => {}
-            }
-        }
         Self {
             nodes: nodes.into_iter().map(Arc::new).collect(),
             edges,
-            cache: Arc::new(cache),
         }
     }
-}
-
-/// One host-checked expression binding: the source the shared VM runs in
-/// place of the authored one, and whether it runs in exact arithmetic.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ExpressionContract {
-    pub(crate) source: String,
-    pub(crate) exact: bool,
 }
 
 /// Sub-decision graphs by `decisionNode` key.
@@ -248,18 +195,15 @@ impl Decision {
     /// most `max_depth` deep, pushing matched table rows to `rows` if given.
     pub(crate) fn evaluate(
         &self,
-        context: &Variable,
-        meter: Meter,
+        context: &Value,
+        meter: DecisionMeter,
         max_depth: u8,
-        tzdb: Option<Arc<dyn TzdbLookup>>,
         rows: Option<Rc<RefCell<Vec<MatchedRow>>>>,
-    ) -> Result<Variable, Box<EvaluationError>> {
+    ) -> Result<Value, Box<EvaluationError>> {
         let extensions = Extensions {
             loader: Arc::clone(&self.loader),
             contracts: Arc::clone(&self.contracts),
-            cache: Arc::clone(&self.graph.cache),
             meter,
-            tzdb,
             rows,
         };
         DecisionGraph::try_new(&self.graph, extensions, 0, max_depth)?.evaluate(context)
@@ -271,21 +215,8 @@ impl Decision {
 pub(crate) struct Extensions {
     loader: Arc<Loader>,
     contracts: Arc<StepContracts>,
-    cache: Arc<OpcodeCache>,
-    meter: Meter,
-    tzdb: Option<Arc<dyn TzdbLookup>>,
+    meter: DecisionMeter,
     rows: Option<Rc<RefCell<Vec<MatchedRow>>>>,
-}
-
-impl Extensions {
-    fn isolate(&self, input: &Variable, nodes: &Variable) -> Isolate {
-        let mut isolate =
-            Isolate::with_environment(input.clone()).with_cache(Some(Arc::clone(&self.cache)));
-        isolate.set_local(Variable::nodes_key(), nodes.clone());
-        isolate.set_meter(Some(self.meter.clone()));
-        isolate.set_tzdb(self.tzdb.clone());
-        isolate
-    }
 }
 
 /// Where a [`StrictEvaluationError`] was raised.
@@ -317,7 +248,7 @@ pub(crate) struct StrictEvaluationError {
 }
 
 impl StrictEvaluationError {
-    fn new(site: StrictErrorSite, id: &str, expression: &str, message: String) -> Self {
+    pub(super) fn new(site: StrictErrorSite, id: &str, expression: &str, message: String) -> Self {
         Self {
             site,
             id: Arc::from(id),
@@ -407,7 +338,7 @@ pub(crate) struct DecisionGraph {
     extensions: Extensions,
     iteration: u8,
     max_depth: u8,
-    parent_nodes: Option<Variable>,
+    parent_nodes: Option<Value>,
 }
 
 impl DecisionGraph {
@@ -451,20 +382,21 @@ impl DecisionGraph {
         Ok(())
     }
 
-    fn evaluate(&mut self, context: &Variable) -> Result<Variable, Box<EvaluationError>> {
+    fn evaluate(&mut self, context: &Value) -> Result<Value, Box<EvaluationError>> {
         self.validate()?;
         if self.iteration >= self.max_depth {
             return Err(Box::new(EvaluationError::DepthLimitExceeded));
         }
         let meter = self.extensions.meter.clone();
-        let mut walker = GraphWalker::new(&self.graph, meter.clone(), self.extensions.tzdb.clone());
-        let exhausted = |meter: &Meter| meter.exhausted().map(EvaluationError::BudgetExhausted);
+        let mut walker = GraphWalker::new(&self.graph, meter.clone());
+        let exhausted =
+            |meter: &DecisionMeter| meter.exhausted().map(EvaluationError::BudgetExhausted);
         while let Some(index) = walker.next(&mut self.graph) {
             if walker.has_data(index) {
                 continue;
             }
             meter
-                .charge(cost::NODE_VISIT)
+                .charge(NODE_VISIT_COST)
                 .map_err(EvaluationError::BudgetExhausted)?;
             let Some(node) = self.graph.node(index).map(Arc::clone) else {
                 break;
@@ -514,8 +446,8 @@ impl DecisionGraph {
             })?;
             let nodes_view = match (&node.kind, &self.parent_nodes) {
                 (NodeKind::Input, Some(parent_nodes)) => {
-                    let view = output.depth_clone(1);
-                    view.dot_insert(Variable::nodes_key().as_ref(), parent_nodes.clone());
+                    let mut view = output.clone();
+                    dot_insert(&mut view, "$nodes", parent_nodes.clone());
                     Some(view)
                 }
                 _ => None,
@@ -544,40 +476,10 @@ impl DecisionGraph {
                 source: Box::new(error),
             }));
         }
-        let result = walker.ending_variables(&self.graph);
+        let mut result = walker.ending_variables(&self.graph);
         if self.iteration == 0 {
-            clean(&result, &mut BTreeSet::new());
+            clean_nodes_member(&mut result);
         }
         Ok(result)
-    }
-}
-
-/// Removes the reserved `$nodes` member from every object reachable from a
-/// root result, visiting each shared container once.
-fn clean(value: &Variable, visited: &mut BTreeSet<usize>) {
-    match value {
-        Variable::Array(items) => {
-            if !visited.insert(Rc::as_ptr(items).addr()) {
-                return;
-            }
-            for item in items.borrow().iter() {
-                clean(item, visited);
-            }
-        }
-        Variable::Object(members) => {
-            if !visited.insert(Rc::as_ptr(members).addr()) {
-                return;
-            }
-            let mut members = members.borrow_mut();
-            members.remove_str("$nodes");
-            for (_, item) in members.iter() {
-                clean(item, visited);
-            }
-        }
-        Variable::Null
-        | Variable::Bool(_)
-        | Variable::Number(_)
-        | Variable::String(_)
-        | Variable::Dynamic(_) => {}
     }
 }
