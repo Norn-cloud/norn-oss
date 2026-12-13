@@ -91,20 +91,34 @@ function cmpPathLex(a: ReadonlyArray<string>, b: ReadonlyArray<string>): number 
 type Obj = Readonly<Record<string, unknown>>
 const obj = (v: unknown): Obj | undefined => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Obj) : undefined)
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [])
-// Lifecycle guards are typed CorePrograms. Fingerprints compare structure without
-// interpreting a program; legacy expression strings are rejected at this boundary.
+// Compare compiled guards, including match arms. Admission and totality belong to the checker.
+function guardBlock(value: unknown): boolean {
+  const block = obj(value)
+  return Array.isArray(block?.lets) && Number.isSafeInteger(block?.result) && Number(block?.result) >= 0
+}
+
+function guardTable(value: unknown): boolean {
+  const table = obj(value)
+  if (!table || typeof table.hitPolicy !== "string" || !["unique", "first", "collect"].includes(table.hitPolicy)) return false
+  const columns = table.columns
+  return Array.isArray(columns) && Array.isArray(table.arms) && table.arms.every((entry: unknown) => {
+    const arm = obj(entry)
+    return !!arm && Array.isArray(arm.pats) && arm.pats.length === columns.length
+      && (arm.guard === undefined || guardBlock(arm.guard)) && guardBlock(arm.body)
+  })
+}
+
 const guardFingerprints = (value: unknown): string[] => {
   if (value === undefined) return []
   if (!Array.isArray(value)) throw new TypeError("lifecycle guards must be a list of typed CorePrograms")
   return value.map((guard) => {
     const program = obj(guard)
-    const body = obj(program?.body)
     if (!program || !Array.isArray(program.params) || program.params.length !== 0
-      || !body || !Array.isArray(body.lets) || typeof body.result !== "number"
-      || (program.tables !== undefined && (!Array.isArray(program.tables) || program.tables.length !== 0))) {
+      || !guardBlock(program.body)
+      || (program.tables !== undefined && (!Array.isArray(program.tables) || !program.tables.every(guardTable)))) {
       throw new TypeError("lifecycle guards must be parameter-free typed CorePrograms")
     }
-    return canonicalJson(program)
+    return canonicalJson({ ...program, tables: program.tables ?? [] })
   })
 }
 const same = (a: unknown, b: unknown): boolean => canonicalJson(a ?? null) === canonicalJson(b ?? null)

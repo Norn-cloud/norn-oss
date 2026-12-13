@@ -57,7 +57,16 @@ function widget(artifactId: string, widgetId: string, actionArtifactId: string, 
 
 test.each([true, false])("lifecycle planning checks typed guard %s and rejects legacy strings", value => {
   const entityWithGuards = (guards: unknown[]) => envelope("demo.Work.entity", "entity", [], { entityVersion: "2.0", objectType: { name: "demo.Work", properties: [{ id: "status", type: { kind: "enum", values: [{ value: "open" }, { value: "closed" }] } }], lifecycles: [{ property: "status", initial: ["open"], transitions: [{ id: "close", from: ["open"], to: "closed", guards }] }] } }) as unknown as Parameters<typeof lifecycleWarnings>[1]
-  const typed = { params: [], body: { lets: [{ id: 0, ty: { kind: "bool" }, op: { kind: "const", value: { kind: "bool", value } } }], result: 0 } }
+  const literal = (id: number, value: boolean) => ({ id, ty: { kind: "bool" }, op: { kind: "const", value: { kind: "bool", value } } })
+  const typed = { params: [], body: { lets: [literal(0, value)], result: 0 } }
+  const match = (result: number) => ({
+    params: [], body: { lets: [literal(0, value), literal(1, !value), { id: 2, ty: { kind: "bool" }, op: { kind: "match", table: 0, scrutinees: [0] } }], result: 2 },
+    tables: [{ hitPolicy: "unique", columns: [{ kind: "bool" }], arms: [{ pats: [{ kind: "wild" }], body: { lets: [], result } }] }],
+  })
+  const compare = (a: unknown, b: unknown) => lifecycleWarnings("demo.Work.entity", entityWithGuards([a]), entityWithGuards([b])).map(w => w.category)
+  expect(compare(typed, { ...typed, tables: [] })).toEqual([])
+  expect(compare(match(0), match(1))).toEqual(["lifecycle_guard_removed", "lifecycle_guard_added"])
+  expect(() => compare(typed, { ...typed, tables: ["legacy"] })).toThrow("typed CorePrograms")
   expect(lifecycleWarnings("demo.Work.entity", entityWithGuards([]), entityWithGuards([typed])).map((w) => w.category)).toContain("lifecycle_guard_added")
   expect(() => lifecycleWarnings("demo.Work.entity", entityWithGuards([]), entityWithGuards(["self.status == 'open'"]))).toThrow("typed CorePrograms")
 })
