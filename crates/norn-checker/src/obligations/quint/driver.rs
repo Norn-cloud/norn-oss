@@ -817,19 +817,16 @@ mod tests {
             json!({"level":"exhaustive-finite/bounded"}),
         )
         .expect("protected contract");
-        let profile: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(
-                root.join("verification/profiles/constitution-one-create.json"),
-            )
-            .expect("profile"),
-        )
-        .expect("bounds");
+        let profile_path = root.join("verification/profiles/constitution-one-create.json");
+        let profile_bytes = std::fs::read_to_string(profile_path).expect("profile");
+        let profile: serde_json::Value = serde_json::from_str(&profile_bytes).expect("bounds");
         let bounds = Bounds {
             action: profile["action"].as_str().expect("action").into(),
             identity: profile["identity"].as_str().expect("identity").into(),
             inputs: serde_json::from_value(profile["inputs"].clone()).expect("intervals"),
             seed: 0,
         };
+        assert_eq!(profile["seed"], bounds.seed);
         for (label, text) in [
             ("original", sources.with_loss.get()),
             ("mutant", sources.without_loss.get()),
@@ -841,7 +838,7 @@ mod tests {
             let path = root.join(format!(
                 "fixtures/demo/guarantees/constitution.{label}.guarantees.json"
             ));
-            let bytes = std::fs::read_to_string(&path).expect("captured real binder document");
+            let bytes = std::fs::read_to_string(path).expect("captured real binder document");
             for host_path in ["/home/", "/usr/bin/", "/tmp/", "agent-scratch"] {
                 assert!(!bytes.contains(host_path), "recording contains {host_path}");
             }
@@ -852,16 +849,25 @@ mod tests {
             let shared = shared_bounds(&profile, &batch.bounds, &retained_shared["toolchain"])
                 .expect("complete shared profile");
             assert_eq!(retained_shared, shared);
+            let implementation = &shared["toolchain"];
+            let driver = implementation["driver"].as_str().expect("driver digest");
+            assert_eq!(driver.len(), 64);
             assert!(
-                shared["toolchain"]["driver"]
-                    .as_str()
-                    .is_some_and(|value| value.len() == 64)
+                driver
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
             );
-            assert!(
-                shared["toolchain"]["toolchain"]
-                    .as_object()
-                    .is_some_and(|value| !value.is_empty())
-            );
+            let tools = implementation["toolchain"]
+                .as_object()
+                .expect("tool hashes");
+            assert!(!tools.is_empty());
+            let canonical =
+                norn_canonical::canonical_json_exact_of(implementation).expect("toolchain");
+            let tool = super::EvidenceTool {
+                id: "norn.generated-quint".into(),
+                version: "quint-0.35.0/veil".into(),
+                implementation_sha256: format!("{:x}", Sha256::digest(canonical)),
+            };
             let challenge = batch.challenge.body();
             let expected = norn_canonical::canonical_json_exact_of(challenge).expect("challenge");
             let mut goals = Vec::new();
@@ -883,6 +889,8 @@ mod tests {
                 let sha = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
                 let program = model.as_ref().expect("supported");
                 assert_eq!(pinned["modelSha256"], sha(program.as_bytes()));
+                assert_eq!(record.pins.tool, tool);
+                assert_eq!(record.pins.seed, bounds.seed);
                 let matches = record.challenge_json.as_bytes() == expected.as_slice();
                 if !matches {
                     let saved: serde_json::Value =
@@ -906,12 +914,7 @@ mod tests {
                 assert_eq!(record.pins.challenge_sha256, batch.challenge.sha256());
                 let fresh = batch
                     .challenge
-                    .evidence_pins(
-                        index32,
-                        record.pins.tool.clone(),
-                        &record.pins.bounds_json,
-                        record.pins.seed,
-                    )
+                    .evidence_pins(index32, tool.clone(), &record.pins.bounds_json, bounds.seed)
                     .expect("fresh pins");
                 assert_eq!(fresh, record.pins);
                 assert_eq!(
@@ -945,9 +948,7 @@ mod tests {
                     record.pins.bounds_json.as_bytes(),
                     norn_canonical::canonical_json_exact_of(&pinned).expect("canonical bounds")
                 );
-                let implementation = norn_canonical::canonical_json_exact_of(&pinned["toolchain"])
-                    .expect("canonical implementation");
-                assert_eq!(record.pins.tool.implementation_sha256, sha(&implementation));
+                assert_eq!(pinned["toolchain"], shared["toolchain"]);
                 let (invariant, step) = match kind {
                     "non_vacuity" => ("unreachable", "step"),
                     "initialization" => ("law", "idle"),
@@ -1000,11 +1001,11 @@ mod tests {
             let schema = norn_ir::verification::guarantees::guarantees_document_schema();
             let validator = jsonschema::validator_for(schema.as_value()).expect("schema");
             assert!(validator.is_valid(&serde_json::to_value(document).expect("wire value")));
-            let mut bytes = norn_canonical::serialize_json_verbatim(document)
+            let mut rendered_bytes = norn_canonical::serialize_json_verbatim(document)
                 .expect("exact binder serialization");
-            bytes.push(b'\n');
+            rendered_bytes.push(b'\n');
             assert!(
-                std::fs::read(path).expect("recorded bytes") == bytes,
+                bytes.as_bytes() == rendered_bytes.as_slice(),
                 "{label}: regenerate with the proof binder after a fully passing backend run"
             );
         }
