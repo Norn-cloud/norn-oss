@@ -23,7 +23,8 @@ function refresh(file: string, sources: Record<string, string>) {
     assert.equal(matches.length, 1, id)
     const target = matches[0]
     assert(target)
-    assert.equal(target.provenance.sourcePath, path)
+    const origin = id === "core.profile" ? "registry/core/src/constitution.rs" : path
+    assert.equal(target.provenance.sourcePath, origin)
     const source = read(path) as Entry
     assert.equal(source.artifactId, id)
     assert.equal(source.version, target.version)
@@ -44,6 +45,7 @@ export function refreshBundles() {
   refresh("crates/norn-cell/tests/fixtures/mapping-bundle-main-definitions.json", shared)
   refresh("fixtures/demo/explorer/three-systems.definitions.json", {
     ...shared,
+    "core.profile": "core",
     "core.TimeInterval.interface": "core",
     ...Object.fromEntries(["Claim", "Commitment", "EconomicEvent", "Hold", "LedgerEffect", "Resource"]
       .map(name => [`core.${name}.interface`, "packs/rea"])),
