@@ -6,7 +6,7 @@ use norn_cell::federation::{
     CellSplitHandoff as H, FederationError as Fe, NornCell, PartitionTopology as Topo,
 };
 use norn_cell::{CellError::LedgerCorrupt, HostStore, Model, StoreOptions};
-use norn_cell_do::federation::{DELIVER_PATH, HostedActor, PlacementReview, StoreSource};
+use norn_cell_do::federation::{DELIVER_PATH, HostedActor, PlacementReview, StoreSource as Src};
 use norn_cell_do::{policy::DEMO_GRANTS, principal::NoPrincipals, tenant as tn};
 use norn_checker::partition_analysis::{PartitionConstraints, PartitionGraph, TopologyApproval};
 use norn_kernel::cell_commitment::{self as cc, CellId, CellOwnership, CommitmentState as State};
@@ -26,7 +26,6 @@ fn both(cell: &mut Cell, host: &mut Host, key: u64, at: u64, cmd: Cmd<'_>) -> Re
 }
 #[test]
 fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
-    use StoreSource::{Current, Restore};
     use cc::OwnershipGeneration as Gen;
     let (dir, faults) = (tempfile::tempdir()?, FaultSwitch::default());
     let path = |name: &str| dir.path().join(name);
@@ -81,12 +80,12 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
         Ok((nat, hs))
     };
     let cause = |err: Option<Box<dyn std::error::Error>>| err?.downcast::<Fe>().ok().map(|fe| *fe);
-    let dev = |file: &str, seed, gen_a| mount(file, seed, gen_a, "dev", Current);
+    let dev = |file: &str, seed, gen_a| mount(file, seed, gen_a, "dev", Src::Current);
     let open = |file: &str, seed| dev(file, seed, 0);
-    let mk = |file, env| mount(file, 1, 0, env, Current);
-    let c1 = actor(&mut mk("nfc", "caf\u{e9}")?.1)?.dispatch_cursor_identity()?;
-    let c2 = actor(&mut mk("nfd", "cafe\u{301}")?.1)?.dispatch_cursor_identity()?;
-    assert!(c1 != c2 && mk("large", &"\\ ".repeat(6000)).is_err());
+    let mk = |file, seed, env| mount(file, seed, 0, env, Src::Current);
+    let c1 = actor(&mut mk("nfc", 1, "caf\u{e9}")?.1)?.dispatch_cursor_identity()?;
+    let c2 = actor(&mut mk("nfd", 1, "cafe\u{301}")?.1)?.dispatch_cursor_identity()?;
+    assert!(c1 != c2 && mk("large", 1, &"\\ ".repeat(6000)).is_err());
     let ((mut x, mut a), (mut y, mut b)) = (open("a", 1)?, open("b", 2)?);
     let post = |to: &mut Host, body: &str, now| {
         let req = request("POST", DELIVER_PATH, "", None, 0, body);
@@ -190,9 +189,10 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
     let (earlier, resume) = act.prepare_sweep(0, Some(first.commit_seq))?;
     assert_eq!((earlier.len(), resume), (1, None));
     let (one, two) = (stale.body(), later.body());
-    assert!(post(&mut mount("foreign", 2, 0, "prod", Current)?.1, one, 3).status == 403);
-    assert!(post(&mut mount("stale", 2, 1, "dev", Current)?.1, one, 3).status == 403);
-    assert!(post(&mut b, &one.replace("\"amount\":7", "\"amount\":8"), 3).status == 403);
+    assert_eq!(post(&mut mk("foreign", 2, "prod")?.1, one, 3).status, 403);
+    assert_eq!(post(&mut dev("stale", 2, 1)?.1, one, 3).status, 403);
+    let tampered = one.replace("\"amount\":7", "\"amount\":8");
+    assert_eq!(post(&mut b, &tampered, 3).status, 403);
     faults.arm(crash);
     assert_eq!((post(&mut b, two, 3).status, faults.fired()), (409, true));
     drop((y, b));
@@ -211,7 +211,8 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
     let act = actor(&mut fork)?;
     act.submit(1, 1, Cmd::Install(&genesis))?;
     act.submit(2, 2, reserve(8))?;
-    assert!(act.actor().recovery_checkpoint()?.head().seq == anchored.head().seq);
+    let diverged = act.actor().recovery_checkpoint()?;
+    assert_eq!(diverged.head().seq, anchored.head().seq);
     assert!(act.actor().verify_recovery(&anchored).is_err_and(corrupt));
     act.dispatch(4, 0, |_, req| {
         assert_eq!(post(&mut b, req.body, 4).status, 409);
@@ -228,7 +229,7 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
         "DELETE FROM _norn_actor_inbox; DELETE FROM _norn_actor_outbox; DELETE FROM _norn_actor_quota;",
     )?;
     let (mut x, mut a) = open("a", 1)?;
-    let (mut y, mut b) = mount("restored", 2, 0, "dev", Restore(&checkpoint))?;
+    let (mut y, mut b) = mount("restored", 2, 0, "dev", Src::Restore(&checkpoint))?;
     assert_eq!(post(&mut b, one, 6), reply);
     check("restore", &x, &mut a, &y, &mut b)?;
     let sw = actor(&mut a)?.dispatch(6, 0, |_, _| Some(second.clone()))?;
@@ -272,7 +273,7 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
     let resp = ack(reply.status, reply.body);
     assert!(!actor(&mut a)?.acknowledge_dispatch(12, stale, Some(resp))?);
     let latest = actor(&mut b)?.actor().recovery_checkpoint()?;
-    assert!(cause(mount("b", 2, 0, "dev", Restore(&latest)).err()).is_some_and(corrupt));
+    assert!(cause(mount("b", 2, 0, "dev", Src::Restore(&latest)).err()).is_some_and(corrupt));
     drop((y, b));
     actor(&mut dev("restored", 2, 1)?.1)?.submit(3, 14, res(&origin, budget, 1, 30))?;
     let prep = |gen_a| -> Result<String> {
