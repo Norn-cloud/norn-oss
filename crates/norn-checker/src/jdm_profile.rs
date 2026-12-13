@@ -796,6 +796,23 @@ fn check_standard_admitted(
     path: &str,
     sink: &mut Sink<'_>,
 ) -> Option<norn_core::AdmittedCore> {
+    check_program(
+        program,
+        path,
+        sink,
+        crate::core_expr::admit_program_standalone,
+    )
+}
+
+fn check_program(
+    program: &norn_ir::v2::core::CoreProgram,
+    path: &str,
+    sink: &mut Sink<'_>,
+    admit: impl FnOnce(
+        &norn_ir::v2::core::CoreProgram,
+        u64,
+    ) -> Result<norn_core::AdmittedCore, crate::core_expr::CoreAdmissionError>,
+) -> Option<norn_core::AdmittedCore> {
     if !program.params.is_empty() {
         sink.push(
             codes::JDM_INVALID_EXPRESSION,
@@ -804,10 +821,9 @@ fn check_standard_admitted(
         );
         return None;
     }
-    let budget = norn_ir::ResourceLimitProfile::norn_limits_v1()
-        .turn
-        .fuel_units;
-    match crate::core_expr::admit_program_standalone(program, budget) {
+    let limits = norn_ir::ResourceLimitProfile::norn_limits_v1();
+    let budget = limits.turn.fuel_units.min(limits.decide.fuel_units);
+    match admit(program, budget) {
         Ok(admitted) => Some(admitted),
         Err(error) => {
             sink.push(
@@ -821,7 +837,7 @@ fn check_standard_admitted(
 }
 
 fn check_standard(program: &norn_ir::v2::core::CoreProgram, path: &str, sink: &mut Sink<'_>) {
-    let _ = check_standard_admitted(program, path, sink);
+    let _ = check_program(program, path, sink, crate::core_expr::admit_decision_output);
 }
 
 fn check_boolean_standard(

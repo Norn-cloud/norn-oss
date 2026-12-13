@@ -306,21 +306,29 @@ fn check_totality_and_ops(
     program: &CoreProgram,
     core: &AdmittedCore,
 ) -> Result<(), CoreAdmissionError> {
+    check_budget_and_ops(program, core)?;
+    if let Totality::Fallible { kinds, .. } = core.totality() {
+        return Err(CoreAdmissionError::invalid(format!(
+            "program must be total within its declared fuel bound (worst-case fuel {}, budget {}, possible traps {kinds:?})",
+            core.report().cost_bound,
+            core.budget()
+        )));
+    }
+    Ok(())
+}
+
+fn check_budget_and_ops(
+    program: &CoreProgram,
+    core: &AdmittedCore,
+) -> Result<(), CoreAdmissionError> {
     if !core.settings().is_empty() {
         return Err(CoreAdmissionError::invalid(
             "program cannot read law settings at this site",
         ));
     }
-    if let Totality::Fallible { kinds, over_budget } = core.totality() {
-        if over_budget {
-            return Err(CoreAdmissionError::over_budget(format!(
-                "static worst-case fuel {} exceeds budget {}",
-                core.report().cost_bound,
-                core.budget()
-            )));
-        }
-        return Err(CoreAdmissionError::invalid(format!(
-            "program must be total within its declared fuel bound (worst-case fuel {}, budget {}, possible traps {kinds:?})",
+    if core.report().cost_bound > core.budget() {
+        return Err(CoreAdmissionError::over_budget(format!(
+            "static worst-case fuel {} exceeds budget {}",
             core.report().cost_bound,
             core.budget()
         )));
@@ -426,7 +434,17 @@ pub(crate) fn admit_unary_cell_program(
     Ok(core)
 }
 
-/// Admit a standalone [`CoreProgram`] (e.g., JDM decision graph cell or switch condition)
+pub(crate) fn admit_decision_output(
+    program: &CoreProgram,
+    budget: u64,
+) -> Result<AdmittedCore, CoreAdmissionError> {
+    let core = admit_core(program.clone(), &core_env_for_program(program, budget))
+        .map_err(|error| CoreAdmissionError::invalid(error.to_string()))?;
+    check_budget_and_ops(program, &core)?;
+    Ok(core)
+}
+
+/// Admit a standalone [`CoreProgram`] (e.g., a switch condition)
 /// under its own read aliases and fuel budget.
 pub(crate) fn admit_program_standalone(
     program: &CoreProgram,
