@@ -87,5 +87,71 @@
       ],
       "/evidence/0/observations/10/commitRef": "late-commit"
     }
+  },
+  "settlement coverage contradicted last": {
+    "assertion": "settlement",
+    "trigger": "instance-5",
+    "verdict": "missing_evidence",
+    "reason": "incomplete_window",
+    "set": {
+      "/evidence/4/window/coverage": [
+        {
+          "requirementId": "payment",
+          "assertionId": "settlement",
+          "kind": "original",
+          "causalLinksComplete": true
+        },
+        {
+          "requirementId": "payment",
+          "assertionId": "settlement",
+          "kind": "original",
+          "causalLinksComplete": false
+        }
+      ]
+    }
+  },
+  "settlement coverage contradicted first": {
+    "assertion": "settlement",
+    "trigger": "instance-5",
+    "verdict": "missing_evidence",
+    "reason": "incomplete_window",
+    "set": {
+      "/evidence/4/window/coverage": [
+        {
+          "requirementId": "payment",
+          "assertionId": "settlement",
+          "kind": "original",
+          "causalLinksComplete": false
+        },
+        {
+          "requirementId": "payment",
+          "assertionId": "settlement",
+          "kind": "original",
+          "causalLinksComplete": true
+        }
+      ]
+    }
+  },
+  "same settlement coverage delivered twice": {
+    "assertion": "settlement",
+    "trigger": "instance-5",
+    "verdict": "satisfied",
+    "reason": "matched",
+    "set": {
+      "/evidence/4/window/coverage": [
+        {
+          "requirementId": "payment",
+          "assertionId": "settlement",
+          "kind": "original",
+          "causalLinksComplete": true
+        },
+        {
+          "requirementId": "payment",
+          "assertionId": "settlement",
+          "kind": "original",
+          "causalLinksComplete": true
+        }
+      ]
+    }
   }
 }

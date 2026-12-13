@@ -428,14 +428,23 @@ fn effect_kind(analysis: Analysis) -> Option<Kind> {
 }
 
 fn covers(w: &Window, a: &Assertion) -> bool {
-    w.through_commit >= a.deadline_commit
-        && w.sources == a.sources
-        && w.coverage.iter().any(|c| {
-            c.requirement_id == a.requirement_id
-                && c.assertion_id == a.assertion_id
-                && c.causal_links_complete
-                && Some(c.kind) == effect_kind(a.analysis)
-        })
+    if w.through_commit < a.deadline_commit || w.sources != a.sources {
+        return false;
+    }
+    let kind = effect_kind(a.analysis);
+    let mut found = false;
+    for c in &w.coverage {
+        if c.requirement_id == a.requirement_id
+            && c.assertion_id == a.assertion_id
+            && Some(c.kind) == kind
+        {
+            if !c.causal_links_complete {
+                return false;
+            }
+            found = true;
+        }
+    }
+    found
 }
 
 fn validate_pins(p: &Pins) -> Result<(), &'static str> {
