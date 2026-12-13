@@ -363,11 +363,10 @@ pub fn retained_law_membership(
             }
         }
     }
-    let first = instances.get(root).ok_or_else(refused)?;
-    let initial = norn_ir::PackInstanceRef {
-        instance_id: root.clone(),
-        pack: first.pack.clone(),
-    };
+    let initial = instances
+        .get(&norn_canonical::nfc(root))
+        .ok_or_else(refused)?
+        .reference();
     scope_members(base, &packs, &instances, initial, budget).ok_or_else(refused)
 }
 

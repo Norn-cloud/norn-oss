@@ -235,10 +235,16 @@ pub struct EffectContract {
     pub compensation: String,
 }
 
+/// Match canonical receipt identity before resolving declarations and graph edges.
+fn instance_identity<'de, D: serde::Deserializer<'de>>(input: D) -> Result<String, D::Error> {
+    String::deserialize(input).map(|id| norn_canonical::nfc(&id))
+}
+
 /// PACK-PIN-1: an opaque instance identity, pinned separately from its release.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PackInstanceRef {
+    #[serde(deserialize_with = "instance_identity")]
     pub instance_id: String,
     pub pack: InterpretationEndpoint,
 }
@@ -325,6 +331,7 @@ impl PackInstance {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PackInstance {
+    #[serde(deserialize_with = "instance_identity")]
     pub instance_id: String,
     #[serde(
         deserialize_with = "instance_scope",

@@ -147,10 +147,10 @@ fn instance_case(cycle: bool, suffix: &str) -> Value {
     let pin = norn_checker::receipt::ArtifactRef::of(&artifact(&entry)).expect("pin");
     let pin = json!({"artifactId":pin.artifact_id,"version":pin.version,"sha256":pin.sha256});
     let a = json!({"instanceId":format!("a:{suffix}"), "pack":pin});
-    let b = json!({"instanceId":format!("b:{suffix}"), "pack":pin});
+    let b = json!({"instanceId":format!("b:e\u{301}:{suffix}"), "pack":pin});
     let declarations = json!([
         {"instanceId":a["instanceId"],"scope":original["scope"],"pack":pin,"imports":{},"instances":[b]},
-        {"instanceId":b["instanceId"],"scope":original["scope"],"pack":pin,
+        {"instanceId":format!("b:é:{suffix}"),"scope":original["scope"],"pack":pin,
          "imports":if cycle {json!({"back":a})} else {json!({})},"instances":[]}
     ]);
     let entries = case["artifacts"].as_array_mut().expect("artifacts");
@@ -163,7 +163,7 @@ fn instance_case(cycle: bool, suffix: &str) -> Value {
 proptest::proptest! {
     #[test]
     fn pack_pin_1_generated_graph_cycles_refuse(cycle in proptest::bool::ANY, suffix in "[a-z0-9]{1,12}") {
-        let case = instance_case(cycle, &suffix);
+        let mut case = instance_case(cycle, &suffix);
         let findings = run(&case);
         proptest::prop_assert_eq!(findings.iter().any(|finding| finding[1] == "core.composition.instance_cycle"), cycle);
         if !cycle {
@@ -171,6 +171,8 @@ proptest::proptest! {
             let set = artifacts(&case, "artifacts");
             let sealed = norn_checker::artifact_set::protected_closure(&set, &["retail.pack.core".to_owned()].into()).expect("resolved");
             proptest::prop_assert!(sealed.iter().any(|a| a.artifact_id == "retail.pack.leaf"));
+            case["artifacts"][0]["patch"]["payload"]["instances"][0]["instanceId"] = json!(format!("b:e\u{301}:{suffix}"));
+            proptest::prop_assert!(run(&case).iter().any(|f| f[1] == "core.composition.duplicate_instance"));
         }
     }
 
