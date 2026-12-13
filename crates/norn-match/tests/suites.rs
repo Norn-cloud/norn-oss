@@ -599,8 +599,7 @@ mod cases {
         let tiers = |names: &[&str]| Pat::EnumIn {
             values: names.iter().map(|name| (*name).to_owned()).collect(),
         };
-        let arms = &lowered.table.arms;
-        let pats: Vec<_> = arms.iter().map(|arm| arm.pats.clone()).collect();
+        let pats: Vec<_> = lowered.table.arms.iter().map(|a| a.pats.clone()).collect();
         assert_eq!(
             pats,
             [
@@ -636,10 +635,8 @@ mod cases {
             imports: Vec::new(),
             settings: None,
         };
-        assert_eq!(
-            lower_graph(&graph, &types),
-            [("table".to_owned(), Ok(lowered))]
-        );
+        let expected = [("table".to_owned(), Ok(lowered))];
+        assert_eq!(lower_graph(&graph, &types), expected);
     }
 
     fn jdm_columns() -> Vec<CoreType> {
@@ -661,23 +658,28 @@ mod cases {
         let some = Pat::Some {
             inner: Box::new(Pat::IntRange(IntRange { lo: 3, hi: 5 })),
         };
-        let arms = &lowered.table.arms;
-        let pats: Vec<_> = arms.iter().map(|arm| arm.pats.clone()).collect();
+        let pats: Vec<_> = lowered.table.arms.iter().map(|a| a.pats.clone()).collect();
         assert_eq!(pats, [vec![Pat::None], vec![some]]);
+        let invalid = CellReason::Unrepresentable;
         for (input, cell, reason) in [
             ("tier", "gold", CellReason::NotLiteral),
-            ("amount", "> x", CellReason::Unrepresentable),
+            ("amount", "> x", invalid),
+            ("amount", "01", invalid),
+            ("amount", "== 01.25", invalid),
+            ("amount", "> 0.00000000000000000000000000001", invalid),
+            ("amount", "<= 79228162514264337593543950336", invalid),
+            ("amount", "[01..2]", invalid),
+            ("amount", "(-1..79228162514264337593543950335.0)", invalid),
         ] {
             let fields = ["amount", "tier"];
             let row = fields.map(|name| if name == input { cell } else { "" });
             let table = jdm_table(JdmHitPolicy::First, &fields, &[&row]);
-            let error = LowerError::UnsupportedCell {
-                row: "r0".into(),
-                input: input.into(),
-                cell: cell.into(),
-                reason,
-            };
-            assert_eq!(lower_decision_table(&table, &columns), Err(error));
+            let err = lower_decision_table(&table, &columns).unwrap_err();
+            assert!(
+                matches!(err, LowerError::UnsupportedCell { row, input: key, cell: raw, reason: why }
+                if row == "r0" && key == input && raw == cell && why == reason),
+                "{cell}"
+            );
         }
     }
 

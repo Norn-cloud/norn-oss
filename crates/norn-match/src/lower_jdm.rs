@@ -263,6 +263,17 @@ fn row_body(row: &JdmTableRow, output: Option<&str>, slot: u32) -> Result<Block,
     })
 }
 
+/// Check the source coefficient before rounding an endpoint onto a column
+/// grid. Otherwise an out-of-range literal can become a plausible bound.
+fn literal_scale(text: &str) -> Option<u8> {
+    if !norn_ir::Decimal::is_wire_decimal(text) {
+        return None;
+    }
+    let digits = text.split_once('.').map_or(0, |(_, frac)| frac.len());
+    let scale = u8::try_from(digits).ok()?;
+    DecimalTy::fits_exact(to_units(text, scale, Round::Floor)?, scale).then_some(scale)
+}
+
 /// The exact type and value of a literal output cell.
 fn output_literal(cell: &str) -> Option<(CoreType, Literal)> {
     if cell == "true" || cell == "false" {
@@ -272,18 +283,12 @@ fn output_literal(cell: &str) -> Option<(CoreType, Literal)> {
         let max_bytes = u32::try_from(text.len()).ok()?;
         return Some((CoreType::Text { max_bytes }, Literal::Text(text.to_owned())));
     }
-    if !norn_ir::Decimal::is_wire_decimal(cell) {
-        return None;
-    }
+    let scale = literal_scale(cell)?;
     if let Ok(int) = cell.parse::<i64>() {
         let range = IntRange { lo: int, hi: int };
         return Some((CoreType::Int(range), Literal::Int(int)));
     }
-    if let Some((_, frac)) = cell.split_once('.') {
-        let scale = u8::try_from(frac.len()).ok()?;
-        if !DecimalTy::fits_exact(to_units_exact(cell, scale)?, scale) {
-            return None;
-        }
+    if scale > 0 {
         let literal = DecimalLiteral(cell.to_owned());
         let ty = DecimalTy {
             scale,
@@ -370,8 +375,11 @@ fn decimal_cell(cell: &str, ty: &DecimalTy) -> Result<Pat, CellReason> {
 /// The inclusive unit bounds of a numeric cell at `scale`, with the column's
 /// own bounds for an open side.
 fn numeric(cell: &str, scale: u8, column: (i128, i128)) -> Result<(i128, i128), CellReason> {
-    let units =
-        |text: &str, round| to_units(text.trim(), scale, round).ok_or(CellReason::Unrepresentable);
+    let units = |text: &str, round| {
+        let text = text.trim();
+        literal_scale(text).ok_or(CellReason::Unrepresentable)?;
+        to_units(text, scale, round).ok_or(CellReason::Unrepresentable)
+    };
     let above = |text: &str| {
         units(text, Round::Floor)?
             .checked_add(1)
@@ -412,6 +420,7 @@ fn numeric(cell: &str, scale: u8, column: (i128, i128)) -> Result<(i128, i128), 
         return Ok((column.0, below(rest)?));
     }
     let point = cell.strip_prefix("==").unwrap_or(cell).trim();
+    literal_scale(point).ok_or(CellReason::Unrepresentable)?;
     let exact = to_units_exact(point, scale).ok_or(CellReason::Unrepresentable)?;
     Ok((exact, exact))
 }
