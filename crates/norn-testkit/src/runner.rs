@@ -172,7 +172,7 @@ pub(crate) fn drive<T>(
         Hegel::new(|tc: TestCase| {
             let recording = RefCell::new(Recording::default());
             if let Err(panic) = catch_unwind(AssertUnwindSafe(|| body(&tc, &recording))) {
-                failing.replace(Some(recording.into_inner()));
+                *failing.borrow_mut() = Some(recording.into_inner());
                 resume_unwind(panic);
             }
         })
@@ -243,6 +243,7 @@ struct Running<'a, M: MachineTest> {
 }
 
 impl<M: MachineTest> Running<'_, M> {
+    #[expect(clippy::needless_pass_by_value, reason = "hegel rule signature")]
     fn step(&mut self, tc: TestCase) {
         let Some(reference) = &self.reference else {
             return;

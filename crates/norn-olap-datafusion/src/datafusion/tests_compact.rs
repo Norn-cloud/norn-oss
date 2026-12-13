@@ -91,10 +91,11 @@ fn history(engine: &Engine, count: u64) -> Vec<PathBuf> {
 /// Streaming merge matches whole-history resolution within its memory bound.
 #[test]
 fn oracle_streaming_merge_matches_whole_history() {
-    proptest::proptest!(proptest::test_runner::Config::with_cases(3), |(width in 8192_usize..9216, last in 30_u64..34, gap in 4_u64..100)| {
-        check_merge_refusals(width);
-        check_compaction(last);
-        check_sync_rollback(gap);
+    norn_testkit::assert_hegel(3, |tc| {
+        use norn_testkit::hegel::generators as gs;
+        check_merge_refusals(tc.draw(gs::integers::<usize>().min_value(8_192).max_value(9_215)));
+        check_compaction(tc.draw(gs::integers::<u64>().min_value(30).max_value(33)));
+        check_sync_rollback(tc.draw(gs::integers::<u64>().min_value(4).max_value(99)));
     });
     let (dir, engine) = engine("64MB");
     let table = table();
