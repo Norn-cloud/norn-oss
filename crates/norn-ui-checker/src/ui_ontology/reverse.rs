@@ -609,10 +609,6 @@ fn client_side_aggregation(program: &CoreProgram) -> bool {
             if collections.contains(value) {
                 collections.insert(binding.id);
             }
-        } else if let Op::Take { list, .. } = &binding.op {
-            if collections.contains(list) {
-                collections.insert(binding.id);
-            }
         } else if let Op::ListConcat { lhs, rhs } = &binding.op {
             if collections.contains(lhs) || collections.contains(rhs) {
                 collections.insert(binding.id);
