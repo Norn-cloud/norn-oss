@@ -896,6 +896,7 @@ fn check_version_contract(
     }
     for (key, path) in [
         ("production", VERSION_SOURCE),
+        ("publicCaller", "crates/norn-kernel/src/cell_host.rs"),
         ("formal", "verification/kernel-l1/VersionProof.lean"),
         ("reference", "verification/kernel-l1/Reference.lean"),
         ("audit", "verification/kernel-l1/Audit.lean"),

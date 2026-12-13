@@ -7,6 +7,11 @@ symbol = "checked_next_version"
 sha256 = "bfcdd0738b42ae761725217b458c9ebd25c7284e1f993151f1c885f2075d2bb2"
 required = ["version.checked_add(1)"]
 
+[publicCaller]
+path = "crates/norn-kernel/src/cell_host.rs"
+sha256 = "cb6c99ec719396932b73d251562048e99e3bc33981e420886d36e21fe99f1cfe"
+required = ["pub const fn checked_next(self) -> Option<Self>", "match crate::version_check::checked_next_version(self.0)", "Some(value) => Some(Self(value))", "None => None", "assert!(FactVersion(u64::MAX).checked_next().is_none())"]
+
 # Changed production modules are selected from this manifest for Verus.
 [verus]
 manifest = "crates/norn-skeleton-guard/verus-manifest.json"
@@ -41,6 +46,10 @@ bits = 64
 boundaryCases = ["0", "1", "MAX-2", "MAX-1", "MAX"]
 
 [evidence]
-grade = "structural; successor uniqueness is added to the selected Verus module. Verus and Lean execution remain unconfirmed"
+grade = "checked proof for the production Verus module at the recorded revision. Structural correspondence for the public caller. Lean extraction replay remains unconfirmed."
+revision = "a5e4f0c06de92a1719a5436e4aa2372d62cb7553"
+run = "https://github.com/Norn-cloud/norn-oss/actions/runs/49046593497/job/150865375313"
+verifier = "Verus 0.2026.11.22.1ce6a59 with --no-cheating and verus::untrusted, four verified and zero errors in version_check.rs"
+assumptions = "Verus checked_add specification and solver. FactVersion delegates to the checked function and preserves both Option branches. The five public boundary assertions are compile-time samples, not a proof of extraction."
 negativeControl = "version_contract_rejects_drift checks detached or weakened postconditions, wrapping, and missing Verus selection independently of the source hash. Wrapping must also fail the compile-time MAX assertion."
 retirement = "retain VersionProof.lean until an executable replacement checks the same theorem and failure semantics"
