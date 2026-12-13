@@ -117,7 +117,8 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
     let (page, bound) = actor(&mut src)?.prepare_sweep(0, None)?;
     assert_eq!((page.len(), bound), (64, Some(66)));
     let lost = page.first().ok_or("empty page")?;
-    let received = post(&mut dst, lost.body(), 3);
+    let req = request("POST", DELIVER_PATH, "", None, 0, lost.body());
+    let received = dst.handle_with_web_fetch_at(&NoPrincipals(dst.caller()), &req, None, 3);
     assert_eq!(received.status, 200);
     let crash = EngineFault {
         transaction: 1,
@@ -165,8 +166,7 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
             Ok((rights, states, row))
         };
         let due = |host: &Host| host.next_due_with_dispatch(20).map_err(|e| e.code);
-        let wakes = [due(a)?, due(b)?];
-        for (native, wake) in [x, y].into_iter().zip(wakes) {
+        for (native, wake) in [(x, due(a)?), (y, due(b)?)] {
             let retry = (!native.outbox(0, 1)?.value.is_empty()).then_some(20);
             assert_eq!(wake, native.next_expiry()?.into_iter().chain(retry).min());
         }

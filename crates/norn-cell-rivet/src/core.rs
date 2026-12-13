@@ -535,10 +535,11 @@ impl CellCore {
             .tenant
             .handle_analytics(self.principals.resolver(), uploads, &request)
             .unwrap_or_else(|| {
-                self.tenant.handle_with_web_fetch(
+                self.tenant.handle_with_web_fetch_at(
                     self.principals.resolver(),
                     &request,
                     Some(&mut exchange),
+                    call.now_ms,
                 )
             });
         let policy_error = self
