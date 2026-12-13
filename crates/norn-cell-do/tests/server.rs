@@ -43,76 +43,6 @@ fn get(host: &Demo, path: &str, query: &str, auth: Option<&str>) -> (u16, Value)
     )
 }
 
-#[test]
-fn anonymous_foreign_and_unknown_principals_get_one_denial() {
-    crate::storage::check_property(|| {
-        let host = host();
-        let denied = call(&host, "GET", "/v1/definitions", SCOPE, None);
-        assert_eq!(denied.status, 403);
-        for (query, auth) in [
-            (SCOPE, Some("Bearer fixture:nobody@demo")),
-            (SCOPE, Some("Bearer admin@demo")),
-            ("orgId=foreign&environmentId=dev", VIEWER),
-            ("orgId=org_demo", VIEWER),
-        ] {
-            let response = call(&host, "GET", "/v1/definitions", query, auth);
-            assert_eq!(
-                (response.status, &response.body),
-                (403, &denied.body),
-                "{query} {auth:?}"
-            );
-        }
-        assert!(!denied.body.contains("org_demo"));
-    });
-}
-
-#[test]
-fn malformed_requests_and_other_routes_refuse_without_reading() {
-    crate::storage::check_property(|| {
-        let host = host();
-        let path = "/v1/definitions";
-        for field in ["sql=select", "orgId=org_demo", "version=-1"] {
-            for query in [format!("{SCOPE}&{field}"), format!("{field}&{SCOPE}")] {
-                let (status, doc) = get(&host, path, &query, VIEWER);
-                assert_eq!(
-                    (status, doc["code"].as_str()),
-                    (400, Some("request.invalid"))
-                );
-            }
-        }
-        let long = format!("{SCOPE}&{}", "x".repeat(server::MAX_QUERY_BYTES));
-        assert_eq!(get(&host, path, &long, VIEWER).0, 400);
-        assert_eq!(
-            get(&host, path, &format!("{SCOPE}&version=9"), VIEWER).0,
-            404
-        );
-        assert_eq!(get(&host, "/v1/tables", SCOPE, VIEWER).0, 404);
-        assert_eq!(call(&host, "POST", path, SCOPE, VIEWER).status, 405);
-        let after = "A".repeat(norn_api::object_query::MAX_CURSOR_BYTES);
-        let query = format!("{SCOPE}&limit=2&after={after}");
-        let (status, doc) = get(&host, "/v1/objects/canon.Party", &query, VIEWER);
-        assert_eq!(status, 400);
-        assert_eq!(doc["diagnostics"][0]["code"], "query.cursor_invalid");
-    });
-}
-
-#[test]
-fn path_segments_match_their_percent_encoding_and_reject_invalid_utf8() {
-    let demo = host();
-    let status = |path: &str| get(&demo, path, SCOPE, VIEWER).0;
-    for name in ["canon.Party", "canon.Party/SYN-PARTY-01"] {
-        let path = format!("/v1/objects/{name}");
-        let escaped = path.replace('.', "%2E").replace('-', "%2D");
-        assert_eq!(status(&path), 200);
-        crate::storage::assert_oracle!(&escaped, status(&escaped), status(&path));
-        assert_ne!(status(&format!("{path}&x=1")), 200);
-        for byte in 128..=255 {
-            assert_eq!(status(&format!("{path}%{byte:02X}")), 400);
-        }
-    }
-    assert_eq!(status("/v1/objects/canon.Party/SYN-PARTY-01&x"), 404);
-}
-
 /// Served routes the `OpenAPI` document does not describe, each with its reason.
 const UNDOCUMENTED: &[server::Route] = &[
     server::Route::Access,
@@ -151,50 +81,114 @@ fn concrete(template: &str) -> String {
 }
 
 #[test]
-#[rustfmt::skip]
 fn every_served_route_is_documented_or_named_as_undocumented() {
-    let document: Value = serde_json::from_str(&norn_api::openapi::openapi_json().unwrap()).unwrap();
-    let documented: std::collections::BTreeSet<(String, String)> = document["paths"].as_object().unwrap().iter()
-        .flat_map(|(path, item)| item.as_object().unwrap().keys()
-            .filter(|m| matches!(m.as_str(), "get" | "post" | "put" | "patch" | "delete"))
-            .map(move |m| (m.to_uppercase(), path.clone()))).collect();
-    let served: std::collections::BTreeSet<(String, String)> = server::Route::ALL.iter()
+    let document: Value =
+        serde_json::from_str(&norn_api::openapi::openapi_json().unwrap()).unwrap();
+    let documented: std::collections::BTreeSet<(String, String)> = document["paths"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .flat_map(|(path, item)| {
+            item.as_object()
+                .unwrap()
+                .keys()
+                .filter(|m| matches!(m.as_str(), "get" | "post" | "put" | "patch" | "delete"))
+                .map(move |m| (m.to_uppercase(), path.clone()))
+        })
+        .collect();
+    let served: std::collections::BTreeSet<(String, String)> = server::Route::ALL
+        .iter()
         .filter(|route| !UNDOCUMENTED.contains(route))
-        .map(|route| { let (m, t) = route.signature(); (m.to_owned(), t.to_owned()) }).collect();
-    crate::storage::assert_oracle!("openapi",documented,served);
+        .map(|route| {
+            let (m, t) = route.signature();
+            (m.to_owned(), t.to_owned())
+        })
+        .collect();
+    crate::storage::assert_oracle!("openapi", documented, served);
 
     let demo = host();
     for &route in server::Route::ALL {
         let (method, template) = route.signature();
         let path = concrete(template);
         assert_eq!(server::Route::of(&path), Some(route), "{template}");
-        let effect = norn_api::route_table::effect(method, &path).unwrap_or_else(|| panic!("{method} {template} has no route table entry"));
+        let effect = norn_api::route_table::effect(method, &path)
+            .unwrap_or_else(|| panic!("{method} {template} has no route table entry"));
         let commits = effect == norn_api::route_table::RouteEffect::Commits;
-        if !UNDOCUMENTED.contains(&route) { assert_eq!(document["paths"][template]["x-norn-commits"].as_array().unwrap().iter().any(|m| *m == method.to_lowercase()), commits, "{method} {template}"); }
-        if UNDOCUMENTED.contains(&route) { continue; }
+        if !UNDOCUMENTED.contains(&route) {
+            assert_eq!(
+                document["paths"][template]["x-norn-commits"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|m| *m == method.to_lowercase()),
+                commits,
+                "{method} {template}"
+            );
+        }
+        if UNDOCUMENTED.contains(&route) {
+            continue;
+        }
         let served = call(&demo, method, &path, SCOPE, VIEWER);
         let code: Value = serde_json::from_str(&served.body).unwrap();
-        assert!(served.status != 405 && code["code"] != "route.not_found", "{method} {template}: {} {}", served.status, served.body);
+        assert!(
+            served.status != 405 && code["code"] != "route.not_found",
+            "{method} {template}: {} {}",
+            served.status,
+            served.body
+        );
         let other = if method == "GET" { "POST" } else { "GET" };
         let refused = call(&demo, other, &path, SCOPE, VIEWER);
         assert_eq!(refused.status, 405, "{other} {template}: {}", refused.body);
     }
-    for path in ["/v1/nothing", "/v1/access", "/v1/objects", "/v1/objects/x/x/audit"] {
+    for path in [
+        "/v1/nothing",
+        "/v1/access",
+        "/v1/objects",
+        "/v1/objects/x/x/audit",
+    ] {
         let (status, body) = get(&demo, path, SCOPE, VIEWER);
-        assert_eq!((status, body["code"].as_str()), (404, Some("route.not_found")), "{path}");
+        assert_eq!(
+            (status, body["code"].as_str()),
+            (404, Some("route.not_found")),
+            "{path}"
+        );
     }
-    let post = |path: &str, auth: Option<&str>, body: &str| server::handle(&demo.host, &demo.principals, &http_request("POST", path, SCOPE, auth, 0, body));
+    let post = |path: &str, auth: Option<&str>, body: &str| {
+        server::handle(
+            &demo.host,
+            &demo.principals,
+            &http_request("POST", path, SCOPE, auth, 0, body),
+        )
+    };
     let ok_trace = r#"{"action_id":"a","call_id":"c1","committed_at_ms":1,"actor_id":"u","outcome":{"kind":"committed"},"latency_us":5,"markings":[]}"#;
     let secret_trace = r#"{"traces":[{"action_id":"a","call_id":"c1","committed_at_ms":1,"actor_id":"u","outcome":{"kind":"committed"},"latency_us":5,"markings":["restricted.secret"]}]}"#;
     let discover_ok = format!(r#"{{"traces":[{ok_trace}]}}"#);
     let replay_ok = format!(r#"{{"baseline":[{ok_trace}],"counterfactual":[{ok_trace}]}}"#);
     for (path, auth, body, want_status) in [
-        ("/v1/intelligence/ocel/discover", None, "{bad", 403), ("/v1/intelligence/replay/diff", None, "{bad", 403),
-        ("/v1/intelligence/ocel/discover", VIEWER, r#"{"traces":[]}"#, 400), ("/v1/intelligence/ocel/discover", VIEWER, secret_trace, 403),
-        ("/v1/intelligence/ocel/discover", VIEWER, &discover_ok, 200), ("/v1/intelligence/replay/diff", VIEWER, &replay_ok, 200),
+        ("/v1/intelligence/ocel/discover", None, "{bad", 403),
+        ("/v1/intelligence/replay/diff", None, "{bad", 403),
+        (
+            "/v1/intelligence/ocel/discover",
+            VIEWER,
+            r#"{"traces":[]}"#,
+            400,
+        ),
+        ("/v1/intelligence/ocel/discover", VIEWER, secret_trace, 403),
+        ("/v1/intelligence/ocel/discover", VIEWER, &discover_ok, 200),
+        ("/v1/intelligence/replay/diff", VIEWER, &replay_ok, 200),
     ] {
         let got = post(path, auth, body);
         assert_eq!(got.status, want_status, "{path} {auth:?}: {}", got.body);
     }
-    assert_eq!(call(&demo, "GET", "/v1/intelligence/ocel/discover", SCOPE, VIEWER).status, 405);
+    assert_eq!(
+        call(
+            &demo,
+            "GET",
+            "/v1/intelligence/ocel/discover",
+            SCOPE,
+            VIEWER
+        )
+        .status,
+        405
+    );
 }

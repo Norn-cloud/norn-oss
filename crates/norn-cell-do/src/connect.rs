@@ -1026,7 +1026,11 @@ mod tests {
 
     #[test]
     fn deployment_secrets_never_reach_connector_auth() {
-        crate::storage::run_property(|sample| {
+        crate::property::assert_hegel(4, |case| {
+            let sample: &str = &format!(
+                "sample-{}",
+                case.draw(norn_testkit::hegel::generators::integers::<u64>())
+            );
             let vars = serde_json::from_value::<BTreeMap<String, String>>(json!({
                 "NORN_S3_SECRET_ACCESS_KEY": "s3-secret",
                 "NORN_S3_DOCUMENTS_SECRET_ACCESS_KEY": "documents-secret",
@@ -1057,7 +1061,11 @@ mod tests {
 
     #[test]
     fn a_sealed_upload_id_survives_a_restart_and_stays_in_its_scope() {
-        crate::storage::run_property(|sample| {
+        crate::property::assert_hegel(4, |case| {
+            let sample: &str = &format!(
+                "sample-{}",
+                case.draw(norn_testkit::hegel::generators::integers::<u64>())
+            );
             let cell = connect(sample);
             let s3 = cell.store(Store::Uploads).expect("uploads store");
             let key = "uploads/org_a/prod/0123456789abcdef0123-orders.csv";
@@ -1095,7 +1103,11 @@ mod tests {
     /// tenant may read the host's shared fixtures.
     #[test]
     fn a_tenant_never_signs_another_scopes_key_or_writes_a_fixture() {
-        crate::storage::run_property(|sample| {
+        crate::property::assert_hegel(4, |case| {
+            let sample: &str = &format!(
+                "sample-{}",
+                case.draw(norn_testkit::hegel::generators::integers::<u64>())
+            );
             let mut cell = connect(sample);
             let body = |prefix: Option<&str>| {
                 json!({"fileName": "rows.csv", "contentType": "text/csv", "size": 3, "prefix": prefix})

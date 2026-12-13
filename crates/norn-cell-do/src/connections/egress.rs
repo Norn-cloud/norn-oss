@@ -772,6 +772,7 @@ fn strip_cross_origin(headers: &mut HeaderMap) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use norn_testkit::hegel::generators::{booleans, integers, sampled_from};
 
     fn url(text: &str) -> url::Url {
         url::Url::parse(text).expect("a test URL")
@@ -779,58 +780,62 @@ mod tests {
 
     #[test]
     fn redirects_preserve_transport_security_and_body_isolation() {
-        for status in [301, 302, 303, 307, 308] {
-            for source in ["https", "http"] {
-                let from = url(&format!("{source}://api.example.com/a"));
-                for scheme in ["https", "http"] {
-                    for host in ["api.example.com", "other.example.com"] {
-                        let to = url(&format!("{scheme}://{host}/b"));
-                        let same = source == scheme && host == "api.example.com";
-                        let secure = source == "http" || scheme == "https";
-                        for body in [true, false] {
-                            let method = if body { Method::POST } else { Method::GET };
-                            let result = redirect_hop(&from, &to, status, &method, body);
-                            crate::storage::assert_oracle!(
-                                (status, source, scheme, host, body),
-                                result.is_ok(),
-                                secure && (same || !body || status <= 303),
-                            );
-                        }
-                    }
-                }
-            }
-        }
+        crate::property::assert_hegel(64, |case| {
+            let status = case.draw(sampled_from(vec![301_u16, 302, 303, 307, 308]));
+            let (from_tls, to_tls, same_host, body) = (
+                case.draw(booleans()),
+                case.draw(booleans()),
+                case.draw(booleans()),
+                case.draw(booleans()),
+            );
+            let scheme = |tls: bool| if tls { "https" } else { "http" };
+            let from = url(&format!("{}://api.example.com/a", scheme(from_tls)));
+            let host = if same_host {
+                "api.example.com"
+            } else {
+                "other.example.com"
+            };
+            let to = url(&format!("{}://{host}/b", scheme(to_tls)));
+            let method = if body { Method::POST } else { Method::GET };
+            let secure = !from_tls || to_tls;
+            let same = from_tls == to_tls && same_host;
+            assert_eq!(
+                redirect_hop(&from, &to, status, &method, body).is_ok(),
+                secure && (same || !body || status <= 303),
+                "{status} {from} -> {to} body={body}"
+            );
+        });
     }
 
     #[test]
     fn proxy_configuration_accepts_only_absence_or_whitespace() {
-        for n in 0..16 {
-            let pad = " ".repeat(n);
-            for value in ["", "http://proxy.internal:3128", "x"] {
-                let raw = format!("{pad}{value}{pad}");
-                let result = refuse_proxy(Some(&raw));
-                crate::storage::assert_oracle!(n, result.is_ok(), value.is_empty());
-                if let Err(EgressError::Config(why)) = result {
-                    assert!(why.contains(PROXY_VAR) && why.contains("not supported"));
-                }
+        crate::property::assert_hegel(64, |case| {
+            let pad = " ".repeat(usize::from(case.draw(integers::<u8>().max_value(15))));
+            let value = case.draw(sampled_from(vec!["", "http://proxy.internal:3128", "x"]));
+            let raw = format!("{pad}{value}{pad}");
+            let result = refuse_proxy(Some(&raw));
+            assert_eq!(result.is_ok(), value.is_empty(), "{raw:?}");
+            if let Err(EgressError::Config(why)) = result {
+                assert!(why.contains(PROXY_VAR) && why.contains("not supported"));
             }
-        }
-        assert!(refuse_proxy(None).is_ok());
+            assert!(refuse_proxy(None).is_ok());
+        });
     }
 
     #[test]
     fn loopback_resolution_agrees_with_the_url_allowlist() {
-        for listed in [false, true] {
+        crate::property::assert_hegel(8, |case| {
+            let listed = case.draw(booleans());
             let hosts = listed.then(|| "[::1]".to_owned()).into_iter().collect();
             let resolver = Egress::new(hosts, Arc::new(SystemLookup)).resolver;
             let verdict = resolver.policy.check_url(&url("http://[::1]:8080/token"));
-            crate::storage::assert_oracle!("loopback", verdict.is_ok(), listed);
+            assert_eq!(verdict.is_ok(), listed);
             let answer = resolver.checked("::1", 8080, Duration::from_secs(1));
             if listed {
                 assert_eq!(answer, Ok(vec![IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)]));
             } else {
                 assert!(matches!(answer, Err(EgressError::Forbidden(_))));
             }
-        }
+        });
     }
 }

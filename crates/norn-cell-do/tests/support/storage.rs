@@ -5,6 +5,8 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Termination};
 
+pub(crate) use crate::property::{assert_hegel, assert_oracle};
+
 struct Run {
     root: tempfile::TempDir,
     options: StoreOptions,
@@ -91,16 +93,6 @@ pub(crate) fn check_property<T: Termination>(law: impl Fn() -> T) {
     });
 }
 
-pub(crate) fn assert_hegel(cases: u64, property: impl FnMut(norn_testkit::hegel::TestCase)) {
-    use norn_testkit::hegel::{Database, HealthCheck, Hegel, Settings};
-
-    let settings = Settings::new()
-        .test_cases(cases)
-        .database(Database::Disabled)
-        .suppress_health_check([HealthCheck::TooSlow]);
-    Hegel::new(property).settings(settings).run();
-}
-
 pub(crate) fn run_property<T: Termination>(mut check: impl FnMut(&str) -> T) {
     assert_hegel(4, |case| {
         let n = case.draw(integers::<u32>());
@@ -113,10 +105,3 @@ pub(crate) fn assert_laws<T: Termination>(laws: &[fn() -> T]) {
         check_property(*law);
     }
 }
-
-macro_rules! assert_oracle {
-    ($input:expr, $observed:expr, $model:expr $(,)?) => {
-        assert_eq!($observed, $model, "oracle divergence for {:?}", $input)
-    };
-}
-pub(crate) use assert_oracle;

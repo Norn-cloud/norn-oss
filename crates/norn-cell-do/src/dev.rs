@@ -1068,6 +1068,8 @@ mod tests {
     use std::fs::File;
     use std::os::unix::fs::{PermissionsExt as _, symlink};
 
+    use norn_testkit::hegel::generators::{booleans, integers, sampled_from};
+
     fn project() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
@@ -1076,7 +1078,8 @@ mod tests {
 
     #[test]
     fn principal_token_cleanup_matches_live_indices() {
-        for keep in 0..=4 {
+        crate::property::assert_hegel(8, |case| {
+            let keep = usize::from(case.draw(integers::<u8>().max_value(4)));
             let (_dir, root) = project();
             let state = private_dir(&root).unwrap();
             let token = |i| state.join(format!("dev.principal.{i}.token"));
@@ -1091,10 +1094,10 @@ mod tests {
             symlink(&target, token(6)).unwrap();
             remove_stale_principal_tokens(&state, keep).unwrap();
             for index in 0..=6 {
-                crate::storage::assert_oracle!(
-                    (keep, index),
+                assert_eq!(
                     token(index).exists(),
                     (1..=keep).contains(&index),
+                    "keep {keep}, token {index}"
                 );
             }
             for path in [
@@ -1104,44 +1107,33 @@ mod tests {
             ] {
                 assert_eq!(std::fs::read_to_string(path).unwrap(), "keep");
             }
-        }
+        });
     }
 
     #[test]
     fn worker_environment_matches_the_secret_namespaces() {
         let (_dir, root) = project();
-        for suffix in [
-            "KEK",
-            "KEK_ID",
-            "KEKS_PREVIOUS",
-            "GITHUB_CLIENT_SECRET",
-            "REDIRECT_URL",
-            "ALLOWED_HOSTS",
-        ] {
+        crate::property::assert_hegel(16, |case| {
+            let suffix = format!("KEY_{}", case.draw(integers::<u32>()));
             let secrets = ["NORN_VAULT_", "NORN_OAUTH_"]
                 .map(|p| std::ffi::OsString::from(format!("{p}{suffix}")));
             let public = ["PATH".into(), format!("NORN_SOURCE_{suffix}").into()];
             let inherited = secrets.iter().cloned().chain(public);
             let worker = worker_command("worker", &[], &root, inherited);
-            let removed = worker
+            let removed: std::collections::BTreeSet<_> = worker
                 .get_envs()
-                .filter_map(|(k, v)| v.is_none().then_some(k.to_owned()));
-            crate::storage::assert_oracle!(
-                suffix,
-                removed.collect::<std::collections::BTreeSet<_>>(),
-                secrets.into_iter().collect(),
-            );
-        }
+                .filter_map(|(k, v)| v.is_none().then_some(k.to_owned()))
+                .collect();
+            assert_eq!(removed, secrets.into_iter().collect(), "{suffix}");
+        });
     }
 
     #[test]
     fn cell_paths_cannot_escape_through_any_component() {
-        crate::storage::run_property(|segment| {
-            let (_dir, root) = project();
-            let outside = tempfile::tempdir().unwrap();
-            symlink(outside.path(), root.join("linked")).unwrap();
-            symlink(outside.path().join("x.sqlite"), root.join("cell.sqlite")).unwrap();
-            for path in [
+        crate::property::assert_hegel(8, |case| {
+            let segment = format!("s{}", case.draw(integers::<u32>()));
+            let depth = case.draw(integers::<usize>().max_value(4));
+            let escape = case.draw(sampled_from(vec![
                 "/tmp/other.sqlite",
                 "../other.sqlite",
                 ".norn/../../other.sqlite",
@@ -1149,53 +1141,57 @@ mod tests {
                 ".norn/.",
                 "",
                 "cell.sqlite",
-            ] {
-                assert_eq!(
-                    cell_path(&root, path).err().unwrap().code,
-                    "norn.project.cell_outside"
-                );
-            }
-            for depth in 0..5 {
-                let name = format!("{}cell.sqlite", format!("{segment}/").repeat(depth));
-                assert!(cell_path(&root, &format!(".norn/{name}")).is_ok());
-                let escaped = cell_path(&root, &format!("linked/{name}"));
-                crate::storage::assert_oracle!(
-                    depth,
-                    escaped.err().unwrap().code.to_string(),
-                    "norn.project.cell_outside".to_owned(),
-                );
-            }
-            assert!(!outside.path().join(segment).exists());
+            ]));
+            let (_dir, root) = project();
+            let outside = tempfile::tempdir().unwrap();
+            symlink(outside.path(), root.join("linked")).unwrap();
+            symlink(outside.path().join("x.sqlite"), root.join("cell.sqlite")).unwrap();
+            assert_eq!(
+                cell_path(&root, escape).err().map(|refused| refused.code),
+                Some("norn.project.cell_outside"),
+                "{escape:?}"
+            );
+            let name = format!("{}cell.sqlite", format!("{segment}/").repeat(depth));
+            assert!(cell_path(&root, &format!(".norn/{name}")).is_ok(), "{name}");
+            assert_eq!(
+                cell_path(&root, &format!("linked/{name}"))
+                    .err()
+                    .map(|refused| refused.code),
+                Some("norn.project.cell_outside"),
+                "{name}"
+            );
+            assert!(!outside.path().join(&segment).exists());
         });
     }
 
     #[test]
     fn token_rotation_replaces_the_inode_and_restricts_access() {
-        let (_dir, root) = project();
-        let state = private_dir(&root).unwrap();
-        let token = state.join("dev.token");
-        write_private(&token, "initial").unwrap();
-        let mut previous = String::from("initial");
-        for mode in 0o600..=0o677 {
-            assert_eq!(
-                std::fs::metadata(&token).unwrap().permissions().mode() & 0o777,
-                0o600
-            );
+        crate::property::assert_hegel(16, |case| {
+            let mode = case.draw(integers::<u32>().min_value(0o600).max_value(0o677));
+            let (_dir, root) = project();
+            let state = private_dir(&root).unwrap();
+            let token = state.join("dev.token");
+            write_private(&token, "initial").unwrap();
             std::fs::set_permissions(&token, std::fs::Permissions::from_mode(mode)).unwrap();
             let mut reader = File::open(&token).unwrap();
             let next = format!("secret-{mode}");
             write_private(&token, &next).unwrap();
             let mut seen = String::new();
             std::io::Read::read_to_string(&mut reader, &mut seen).unwrap();
-            crate::storage::assert_oracle!(mode, seen, previous);
+            assert_eq!(seen, "initial", "mode {mode:o}");
             assert_eq!(std::fs::read_to_string(&token).unwrap(), next);
-            previous = next;
-        }
+            assert_eq!(
+                std::fs::metadata(&token).unwrap().permissions().mode() & 0o777,
+                0o600,
+                "mode {mode:o}"
+            );
+        });
     }
 
     #[test]
     fn state_paths_refuse_symlinks_without_touching_targets() {
-        for exists in [false, true] {
+        crate::property::assert_hegel(8, |case| {
+            let exists = case.draw(booleans());
             let (_dir, root) = project();
             let outside = tempfile::tempdir().unwrap();
             let target = outside.path().join("victim");
@@ -1221,10 +1217,11 @@ mod tests {
                     .code,
                 "norn.dev.unsafe_state"
             );
-            crate::storage::assert_oracle!(&target, target.exists(), exists);
-            if exists {
-                assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
-            }
-        }
+            assert_eq!(target.exists(), exists);
+            assert_eq!(
+                std::fs::read_to_string(&target).ok(),
+                exists.then(|| "keep".to_owned())
+            );
+        });
     }
 }

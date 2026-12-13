@@ -35,10 +35,6 @@ filter = '''
 '''
 priority = 100
 
-[[profile.ci.overrides]]
-filter = 'test(=hosted_scaling_runs)'
-success-output = "immediate"
-
 [profile.ci-rest-1]
 inherits = "ci"
 

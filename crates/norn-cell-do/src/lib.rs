@@ -42,8 +42,8 @@ mod connector_policy;
 pub mod dev;
 pub mod federation;
 #[cfg(all(test, not(target_arch = "wasm32")))]
-#[path = "../tests/support/storage.rs"]
-mod storage;
+#[path = "../tests/support/property.rs"]
+mod property;
 pub use norn_kernel::timer_schedule::earliest;
 #[cfg(all(
     any(feature = "native", feature = "datafusion", feature = "duckdb"),

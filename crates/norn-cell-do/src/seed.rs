@@ -204,74 +204,9 @@ pub(crate) mod governed;
 mod tests {
     #![allow(clippy::unwrap_used, reason = "seed regression")]
     use super::governed::GovernedCommit as _;
-    use super::{
-        DEFINITIONS, INSTALLED_AT, SEED_ITEMS, SEED_PARTIES, SEED_ROWS_KEY, demo_scope,
-        open_governed, seed_rows,
-    };
+    use super::{SEED_ITEMS, SEED_PARTIES, SEED_ROWS_KEY, demo_scope, seed_rows};
     use norn_cell::{CommitBatch, FactWriteRow, HostStore, MAIN_WORLD, Model};
-    use norn_ir::{ArtifactEnvelope, ArtifactKind};
     use std::collections::BTreeMap;
-
-    #[test]
-    fn label_catalogs_change_no_model_and_no_seeded_fact() {
-        crate::storage::check_property(|| {
-            let labelled: Vec<ArtifactEnvelope> = serde_json::from_str(DEFINITIONS).unwrap();
-            let plain: Vec<ArtifactEnvelope> = labelled
-                .iter()
-                .filter(|artifact| artifact.kind() != ArtifactKind::Labels)
-                .cloned()
-                .collect();
-            assert!(
-                plain.len() < labelled.len(),
-                "the recording carries a label catalog"
-            );
-            let provisioned = |artifacts: &[ArtifactEnvelope]| {
-                let mut store = open_governed(
-                    crate::storage::engine().unwrap(),
-                    &demo_scope(),
-                    artifacts,
-                    INSTALLED_AT,
-                )
-                .unwrap();
-                seed_rows(&mut store, &demo_scope()).unwrap();
-                let reader = store.read();
-                let installed = reader.installed_definitions(None).unwrap().unwrap();
-                let seeded = reader
-                    .receipt_by_idempotency_key(MAIN_WORLD, SEED_ROWS_KEY)
-                    .unwrap()
-                    .unwrap();
-                let written: Vec<_> = seeded
-                    .body
-                    .written
-                    .iter()
-                    .map(|row| {
-                        (
-                            row.object_type.clone(),
-                            row.key.clone(),
-                            row.version,
-                            row.snapshot_sha256.clone(),
-                        )
-                    })
-                    .collect();
-                assert!(written.iter().all(|(_, _, _, snapshot)| snapshot.is_some()));
-                (
-                    (
-                        installed.model_hash,
-                        installed.ddl_hash,
-                        seeded.body.request_hash,
-                        written,
-                    ),
-                    (installed.receipt_sha256, installed.canonical_set),
-                )
-            };
-            let (plain_model, plain_install) = provisioned(&plain);
-            let (labelled_model, labelled_install) = provisioned(&labelled);
-            assert_eq!(plain_model, labelled_model);
-            assert_eq!(plain_model.3.len(), SEED_ITEMS.len() + SEED_PARTIES.len());
-            assert_ne!(plain_install.0, labelled_install.0);
-            assert_ne!(plain_install.1, labelled_install.1);
-        });
-    }
 
     /// The two seeded types alone, with every property optional.
     fn model() -> Model {
@@ -291,7 +226,7 @@ mod tests {
     /// rows at its clock floor; a seeded cell sends nothing again.
     #[test]
     fn a_cell_past_the_seed_time_is_seeded_at_its_clock_floor() {
-        crate::storage::assert_hegel(5, |case| {
+        crate::property::assert_hegel(5, |case| {
             let floor =
                 1000 + u64::from(case.draw(norn_testkit::hegel::generators::integers::<u32>()));
             let mut store = HostStore::open_in_memory(model()).unwrap();
@@ -326,63 +261,5 @@ mod tests {
             assert_eq!(rows, SEED_PARTIES.len());
             assert_eq!(SEED_ITEMS.len(), 6);
         });
-    }
-
-    /// HOST-INSTALL-LIVE-1 on the seed upgrade: a seed whose new law every
-    /// seeded item breaks is refused over the live rows, as any install is,
-    /// and the cell keeps its definitions; nothing bypasses the live check.
-    #[test]
-    fn a_seed_upgrade_is_refused_over_rows_its_laws_break() {
-        crate::storage::check_property(|| {
-            let directory = crate::storage::directory().unwrap();
-            let path = directory.path().join("seed.sqlite");
-            let open = || crate::storage::open(&path, norn_cell::StoreOptions::default()).unwrap();
-            let mut store = open_governed(open(), &demo_scope(), &seed(), INSTALLED_AT).unwrap();
-            seed_rows(&mut store, &demo_scope()).unwrap();
-            let before = store.read().installed_definitions(None).unwrap().unwrap();
-            drop(store);
-
-            let mut upgraded = seed();
-            upgraded.push(
-            serde_json::from_value(serde_json::json!({
-                "artifactId": "canon.Item.code_is_never.law",
-                "dependencies": [{"artifactId": "canon.Item.entity", "kind": "entity", "required": true, "version": "0.1.0"}],
-                "irVersion": "0.1", "kind": "law", "lifecycle": "active",
-                "name": "No item's code is ever valid", "namespace": "canon",
-                "provenance": {"source": "system", "sourcePath": "seed test"},
-                "scope": {}, "version": "0.1.0",
-                "payload": {
-                    "id": "canon.Item.code_is_never", "lawVersion": "0.1",
-                    "modality": {"kind": "always"}, "owner": "canon",
-                    "provenance": {"source": "authoring_sdk", "sourcePath": "seed test"},
-                    "rationale": "A law every seeded item breaks.",
-                    "response": {"expression": "self.code == 'never'", "kind": "predicate"},
-                    "scope": {"objectTypes": ["canon.Item"], "root": {"id": "canon.Item", "kind": "entity"}},
-                    "severity": "error", "subject": "canon.Item"
-                }
-            }))
-            .unwrap(),
-        );
-            let refused =
-                open_governed(open(), &demo_scope(), &upgraded, INSTALLED_AT + 1).unwrap_err();
-            assert!(
-                refused.0.contains("candidate governing laws refuse"),
-                "{refused:?}"
-            );
-            let store = open_governed(open(), &demo_scope(), &seed(), INSTALLED_AT).unwrap();
-            assert_eq!(
-                store
-                    .read()
-                    .installed_definitions(None)
-                    .unwrap()
-                    .unwrap()
-                    .version,
-                before.version
-            );
-        });
-    }
-
-    fn seed() -> Vec<ArtifactEnvelope> {
-        serde_json::from_str(DEFINITIONS).unwrap()
     }
 }

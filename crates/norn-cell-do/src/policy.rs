@@ -1038,7 +1038,12 @@ mod caller_slot_tests {
 
     #[test]
     fn caller_slots_match_thread_local_request_histories() {
-        for count in 2..=6 {
+        crate::property::assert_hegel(8, |case| {
+            let count = case.draw(
+                norn_testkit::hegel::generators::integers::<usize>()
+                    .min_value(2)
+                    .max_value(6),
+            );
             let slot = CallerSlot::default();
             let barrier = std::sync::Barrier::new(count);
             std::thread::scope(|scope| {
@@ -1056,17 +1061,14 @@ mod caller_slot_tests {
                                 slot.record(None);
                             }
                         }
-                        for (turn, value) in seen.into_iter().enumerate() {
-                            crate::storage::assert_oracle!(
-                                (turn, id),
-                                value,
-                                (turn <= id).then(|| subject.clone()),
-                            );
-                        }
+                        let model: Vec<_> = (0..=count)
+                            .map(|turn| (turn <= id).then(|| subject.clone()))
+                            .collect();
+                        assert_eq!(seen, model, "{count} callers, caller {id}");
                     });
                 }
             });
             assert_eq!(slot.current(), None);
-        }
+        });
     }
 }

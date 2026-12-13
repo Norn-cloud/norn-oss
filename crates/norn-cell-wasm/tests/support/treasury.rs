@@ -2,102 +2,75 @@ use std::collections::BTreeMap;
 
 use ed25519_dalek::SigningKey;
 use norn_cell::{HostStore, InstalledDefinitionInput, Model, SqliteCell};
-use norn_cell_wasm::{ActionMsg, Policies, Principal, hex};
+use norn_cell_wasm::{ActionMsg, Policies, hex};
 use norn_ir::{ObjectTypeDef, RuntimeValue};
 use norn_kernel::{CellCommit, CellHost, FactKey, FactMutation, FactWrite};
-use serde_json::{Value, from_value, json};
+use serde_json::{Value, from_str, from_value, json};
 
 pub(crate) type Cell = SqliteCell<norn_kernel::FactEvent, (), ()>;
-
 pub(crate) const SCOPE: &str = "example/dev";
-const COMPILED: &str = include_str!("../../../../fixtures/authoring_v2/treasury/compiled.json");
 pub(crate) const BLIND: &str = "treasury.blind_count";
+const COMPILED: &str = include_str!("../../../../fixtures/authoring_v2/treasury/compiled.json");
+const CEDAR: &str = "namespace treasury { entity CashShift = { scope: Norn::Scope }; }\nnamespace Norn {\n  entity Actor in [Role] = { scope: Scope };\n  action \"treasury.reconcile_count\", \"treasury.begin_count\" appliesTo { principal: [Actor], resource: [treasury::CashShift], context: { scope: Scope } };\n}";
+const ACCESS: &str = r#"[{"accessVersion":"0.1","policyId":"treasury.cash_office","rules":[{"ruleId":"count","actions":["treasury.reconcile_count","treasury.begin_count"],"resourceType":"treasury.CashShift","scope":{"dimensions":["org"]},"allOf":[{"role":{"anyOf":["cashier","supervisor"]}}]}]}]"#;
+const TYPES: &str = r#"[{"name":"treasury.CashShift","properties":[{"id":"status","type":{"kind":"enum","values":[{"value":"open"},{"value":"counting"},{"value":"closed"}]},"constraints":{"nullable":false}},{"id":"opened_on","type":{"kind":"text"},"constraints":{"nullable":true},"markings":[]},{"id":"drawer","type":{"kind":"text"},"constraints":{"nullable":true},"markings":[]}],"lifecycles":[{"property":"status","initial":["open","counting"],"terminal":["closed"],"transitions":[{"id":"begin","from":["open"],"to":"counting"},{"id":"close","from":["counting"],"to":"closed"}]}],"consumption":"affine"},{"name":"treasury.CashDrawer","properties":[{"id":"expected_balance","type":{"kind":"decimal","scale":2},"constraints":{"nullable":true},"markings":["treasury.blind_count"]},{"id":"currency","type":{"kind":"text"},"constraints":{"nullable":true},"markings":[]}]},{"name":"treasury.CashCount","properties":[{"id":"counted","type":{"kind":"decimal","scale":2},"constraints":{"nullable":true},"markings":[]},{"id":"variance","type":{"kind":"decimal","scale":2},"constraints":{"nullable":true},"markings":["treasury.blind_count"]},{"id":"band","type":{"kind":"text"},"constraints":{"nullable":true},"markings":[]}]}]"#;
+const SET: &str = r#"[{"irVersion":"0.1","artifactId":"treasury.markings.entity","kind":"entity","namespace":"treasury","name":"treasury.markings.entity","version":"1.0.0","lifecycle":"draft","scope":{},"dependencies":[],"provenance":{"source":"system"},"payload":{"entityVersion":"2.0","markings":[{"id":"treasury.blind_count","label":"Blind count","severity":"high","category":"restricted","mask":{"kind":"redacted"}}]}},{"irVersion":"0.1","artifactId":"treasury.CashShift.entity","kind":"entity","namespace":"treasury","name":"treasury.CashShift.entity","version":"1.0.0","lifecycle":"draft","scope":{},"dependencies":[],"provenance":{"source":"system"},"payload":{"entityVersion":"2.0","objectType":{"name":"treasury.CashShift","properties":[{"id":"status","type":{"kind":"enum","values":[{"value":"open"},{"value":"counting"},{"value":"closed"}]},"constraints":{"nullable":false}},{"id":"opened_on","type":{"kind":"text"},"constraints":{"nullable":true},"markings":[]},{"id":"drawer","type":{"kind":"text"},"constraints":{"nullable":true},"markings":[]}],"lifecycles":[{"property":"status","initial":["open","counting"],"terminal":["closed"],"transitions":[{"id":"begin","from":["open"],"to":"counting"},{"id":"close","from":["counting"],"to":"closed"}]}],"consumption":"affine"}}},{"irVersion":"0.1","artifactId":"treasury.CashDrawer.entity","kind":"entity","namespace":"treasury","name":"treasury.CashDrawer.entity","version":"1.0.0","lifecycle":"draft","scope":{},"dependencies":[],"provenance":{"source":"system"},"payload":{"entityVersion":"2.0","objectType":{"name":"treasury.CashDrawer","properties":[{"id":"expected_balance","type":{"kind":"decimal","scale":2},"constraints":{"nullable":true},"markings":["treasury.blind_count"]},{"id":"currency","type":{"kind":"text"},"constraints":{"nullable":true},"markings":[]}]}}},{"irVersion":"0.1","artifactId":"treasury.CashCount.entity","kind":"entity","namespace":"treasury","name":"treasury.CashCount.entity","version":"1.0.0","lifecycle":"draft","scope":{},"dependencies":[],"provenance":{"source":"system"},"payload":{"entityVersion":"2.0","objectType":{"name":"treasury.CashCount","properties":[{"id":"counted","type":{"kind":"decimal","scale":2},"constraints":{"nullable":true},"markings":[]},{"id":"variance","type":{"kind":"decimal","scale":2},"constraints":{"nullable":true},"markings":["treasury.blind_count"]},{"id":"band","type":{"kind":"text"},"constraints":{"nullable":true},"markings":[]}]}}}]"#;
+const BUNDLE: &str = r#"{"markings":[{"id":"treasury.blind_count","label":"Blind count","severity":"high","category":"restricted","mask":{"kind":"redacted"}}],"declassify":{"ledgerCategory":"treasury","rules":{"treasury.blind_count/variance_review":[]}},"checkerReceipt":"norn-checker/receipt@2:treasury-fixture"}"#;
+const ROWS: &str = r#"[["treasury.CashDrawer","d1",{"expected_balance":1000.00,"currency":"EGP"}],["treasury.CashShift","s1",{"status":"counting","opened_on":"2026-12-09","drawer":"d1"}]]"#;
 
 #[allow(clippy::expect_used, reason = "the fixture JSON is static")]
-#[rustfmt::skip]
 pub(crate) fn fixture(key: &SigningKey) -> (String, Policies) {
-    let cedar = r#"namespace treasury { entity CashShift = { scope: Norn::Scope }; }
-namespace Norn {
-  entity Actor in [Role] = { scope: Scope };
-  action "treasury.reconcile_count", "treasury.begin_count", "treasury.probe_count" appliesTo { principal: [Actor], resource: [treasury::CashShift], context: { scope: Scope } };
-}"#;
-    let access: Vec<_> = from_value(json!([{"accessVersion": "0.1", "policyId": "treasury.cash_office", "rules": [{"ruleId": "count", "actions": ["treasury.reconcile_count", "treasury.begin_count", "treasury.probe_count"],
-        "resourceType": "treasury.CashShift", "scope": {"dimensions": ["org"]}, "allOf": [{"role": {"anyOf": ["cashier", "supervisor"]}}]}]}])).expect("access");
-    let scope = BTreeMap::from([("org".to_owned(), "branch-1".to_owned())]);
-    let policies = Policies::compile(cedar, &access, &scope).expect("policies");
-    let mut authoring = serde_json::from_str::<Value>(COMPILED).expect("compiled treasury");
-    let defs = authoring.get_mut("definitions").and_then(Value::as_array_mut).expect("definitions");
-    let mut probe = defs.iter().find(|d| d.pointer("/payload/contract/actionId") == Some(&json!("treasury.reconcile_count"))).expect("reconcile").clone();
-    let variance = probe.pointer("/payload/writes").and_then(Value::as_array).and_then(|w| w.iter().find(|w| w.get("property") == Some(&json!("variance")))).cloned().expect("variance");
-    for (pointer, value) in [("/payload/contract/actionId", json!("treasury.probe_count")), ("/payload/contract/bindings/0/mode", json!("pin")), ("/payload/writes", json!([variance])),
-        ("/payload/writes/0/rule/output/lo", json!("0")), ("/payload/preconditions", json!([])), ("/payload/refusals", json!([]))] {
-        *probe.pointer_mut(pointer).expect("probe field") = value;
-    }
-    let shift = |name: &str| json!({"mode": "consume", "name": name, "objectType": "treasury.CashShift"});
-    defs.extend([probe, json!({"kind": "action", "payload": {"access": "treasury.cash_office", "scope": ["branch"], "contract": {"actionId": "treasury.merge_shifts", "actionVersion": "2", "bindings": [shift("a"), shift("b")]}}})]);
-    (json!({
-        "authoring": authoring,
-        "markings": [{"id": BLIND, "label": "Blind count", "severity": "high", "category": "restricted", "mask": {"kind": "redacted"}}],
-        "declassify": {"ledgerCategory": "treasury", "rules": {"treasury.blind_count/variance_review": []}},
-        "authz": {"key": hex(key.verifying_key().as_bytes()), "policies": policies.hashes()},
-        "scope": scope,
-        "checkerReceipt": "norn-checker/receipt@2:treasury-fixture",
-    }).to_string(), policies)
+    let sc = BTreeMap::from([("org".to_owned(), "branch-1".to_owned())]);
+    let pol = Policies::compile(CEDAR, &from_str::<Vec<_>>(ACCESS).expect("a"), &sc).expect("p");
+    let mut b: Value = from_str(BUNDLE).expect("b");
+    let m = b.as_object_mut().expect("obj");
+    m.insert("authoring".into(), from_str(COMPILED).expect("c"));
+    let pk = hex(key.verifying_key().as_bytes());
+    m.insert("authz".into(), json!({"key": pk, "policies": pol.hashes()}));
+    m.insert("scope".into(), json!(sc));
+    (b.to_string(), pol)
 }
 
-#[rustfmt::skip]
 pub(crate) fn seeded() -> Result<Cell, Box<dyn std::error::Error>> {
-    let (text, money) = (json!({"kind": "text"}), json!({"kind": "decimal", "scale": 2}));
-    let prop = |id: &str, ty: &Value, marked: bool| json!({"id": id, "type": ty, "constraints": {"nullable": true}, "markings": if marked { vec![BLIND] } else { vec![] }});
-    let status = json!({"id": "status", "type": {"kind": "enum", "values": [{"value": "open"}, {"value": "counting"}, {"value": "closed"}]}, "constraints": {"nullable": false}});
-    let lifecycle = json!({"property": "status", "initial": ["open", "counting"], "terminal": ["closed"], "transitions": [{"id": "begin", "from": ["open"], "to": "counting"}, {"id": "close", "from": ["counting"], "to": "closed"}]});
-    let types = [
-        json!({"name": "treasury.CashShift", "properties": [status, prop("opened_on", &text, false), prop("drawer", &text, false)], "lifecycles": [lifecycle], "consumption": "affine"}),
-        json!({"name": "treasury.CashDrawer", "properties": [prop("expected_balance", &money, true), prop("currency", &text, false)]}),
-        json!({"name": "treasury.CashCount", "properties": [prop("counted", &money, false), prop("variance", &money, true), prop("band", &text, false)]}),
-    ];
     let mut defs = norn_cell::kernel_record_types_recording_claim_deltas();
-    let env = |id: &str, payload: Value| json!({"irVersion": "0.1", "artifactId": id, "kind": "entity", "namespace": "treasury", "name": id,
-        "version": "1.0.0", "lifecycle": "draft", "scope": {}, "dependencies": [], "provenance": {"source": "system"}, "payload": payload});
-    let mut set = vec![env("treasury.markings.entity", json!({"entityVersion": "2.0", "markings": [{"id": BLIND, "label": "Blind count", "severity": "high", "category": "restricted", "mask": {"kind": "redacted"}}]}))];
-    for ty in types {
-        defs.push(from_value::<ObjectTypeDef>(ty.clone())?);
-        set.push(env(&format!("{}.entity", ty.get("name").and_then(Value::as_str).ok_or("name")?), json!({"entityVersion": "2.0", "objectType": ty})));
-    }
-    let canonical = String::from_utf8(RuntimeValue::from_json(Value::Array(set))?.canonical_json()?)?;
-    let (model, mut store) = (Model::from_definitions(&defs, &[])?, HostStore::open_in_memory(Model::from_definitions(&defs, &[])?)?);
-    let input: InstalledDefinitionInput = from_value(json!({"canonicalSet": canonical, "receiptSha256": "treasury", "diff": {}, "installedAt": 1}))?;
-    store.install_definitions(model, input, Some(0), SCOPE)?;
+    defs.extend(from_str::<Vec<ObjectTypeDef>>(TYPES)?);
+    let cs = String::from_utf8(RuntimeValue::from_json_text(SET)?.canonical_json()?)?;
+    let model = Model::from_definitions(&defs, &[])?;
+    let mut store = HostStore::open_in_memory(model.clone())?;
+    let i = json!({"canonicalSet": cs, "receiptSha256": "treasury", "diff": {}, "installedAt": 1});
+    let inp: InstalledDefinitionInput = from_value(i)?;
+    store.install_definitions(model, inp, Some(0), SCOPE)?;
     let mut cell = SqliteCell::new(store, SCOPE, |_| ())?;
     let mut writes = Vec::new();
-    for (ty, id, text) in [("treasury.CashDrawer", "d1", r#"{"expected_balance": 1000.00, "currency": "EGP"}"#), ("treasury.CashShift", "s1", r#"{"status": "counting", "opened_on": "2026-12-09", "drawer": "d1"}"#)] {
-        let RuntimeValue::Object(values) = RuntimeValue::from_json_text(text)? else { return Err("row".into()) };
+    for (ty, id, raw) in from_str::<Vec<(String, String, Value)>>(ROWS)? {
+        let RuntimeValue::Object(values) = RuntimeValue::from_json(raw)? else {
+            return Err("row".into());
+        };
         let key = FactKey::new(ty, id);
-        writes.push(FactWrite { expected: cell.load(&key)?.version, key, mutation: FactMutation::Put { values } });
+        let expected = cell.load(&key)?.version;
+        let mutation = FactMutation::Put { values };
+        writes.push(FactWrite {
+            expected,
+            key,
+            mutation,
+        });
     }
-    cell.commit(CellCommit { writes, ..CellCommit::empty() })?;
+    let mut commit = CellCommit::empty();
+    commit.writes = writes;
+    cell.commit(commit)?;
     Ok(cell)
 }
 
-#[rustfmt::skip]
-pub(crate) fn principal(subject: &str, roles: &[&str], cleared: bool) -> Principal {
-    let clearance = if cleared { vec![norn_ir::MarkingId(BLIND.into())] } else { Vec::new() };
-    Principal { subject: subject.into(), kind: "user".into(), roles: roles.iter().map(|role| (*role).to_owned()).collect(), clearance }
-}
-
 #[allow(clippy::expect_used, reason = "the fixture JSON is static")]
-#[rustfmt::skip]
-pub(crate) fn msg(action: &str, turn: &str) -> ActionMsg {
-    let (ids, input) = match action {
-        "begin_count" => (json!({"shift": "s1"}), json!({})),
-        "merge_shifts" => (json!({"a": "s1", "b": "s1"}), json!({})),
-        _ => (json!({"shift": "s1", "drawer": "d1", "count": format!("c-{turn}")}), json!({"counted": "990.00"})),
+pub(crate) fn msg(act: &str, turn: &str) -> ActionMsg {
+    let c = format!("c-{turn}");
+    let (ids, inp) = if act == "begin_count" {
+        (json!({"shift": "s1"}), json!({}))
+    } else {
+        let i = json!({"shift": "s1", "drawer": "d1", "count": c});
+        (i, json!({"counted": "990.00"}))
     };
-    from_value(json!({"actionId": format!("treasury.{action}"), "ids": ids, "input": input, "idempotencyKey": turn})).expect("action message")
-}
-
-#[rustfmt::skip]
-pub(crate) fn keys() -> Vec<FactKey> {
-    let turns = ["t1", "t2", "t3"].into_iter().flat_map(|turn| [("treasury.CashCount", format!("c-{turn}")), ("norn.ActionCall", format!("treasury.reconcile_count/{turn}"))]);
-    [("treasury.CashShift", "s1"), ("treasury.CashDrawer", "d1")].map(|(ty, key)| (ty, key.to_owned())).into_iter().chain(turns).map(|(ty, key)| FactKey::new(ty, key)).collect()
+    let id = format!("treasury.{act}");
+    from_value(json!({"actionId": id, "ids": ids, "input": inp, "idempotencyKey": turn}))
+        .expect("m")
 }
