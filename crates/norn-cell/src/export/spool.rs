@@ -240,7 +240,9 @@ mod tests {
         let mut verifier = StorageExporter::from_storage(storage.clone());
         let (manifest, mut spool) = verifier.verify_spooled().await.expect("verify");
         assert_eq!(manifest.head_commit_seq, commits);
-        assert!(spool.on_disk_bytes() >= commits.saturating_mul(2_048));
+        assert!(
+            spool.on_disk_bytes() >= commits.saturating_mul(u64::try_from(width).expect("width"))
+        );
         assert_eq!(spool.read(1).expect("first").receipt.body.commit_seq, 1);
         assert_eq!(
             spool.read(commits).expect("last").receipt.body.commit_seq,

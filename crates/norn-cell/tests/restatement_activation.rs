@@ -375,7 +375,7 @@ fn assert_clock_slice(
 #[test]
 fn clock_ahead_cutoff_survives_lower_receipts_and_failed_preparation_restart() {
     norn_testkit::check_property(
-        &norn_testkit::Settings::new(file!()).cases(8),
+        &norn_testkit::Settings::new(file!()).cases(16),
         &(1u64..1000, 1u64..1000),
         |(offset, lead)| {
             assert_clock_ahead_restatement_sequence(offset, lead);
