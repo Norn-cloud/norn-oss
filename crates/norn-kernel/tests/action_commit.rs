@@ -84,13 +84,13 @@ fn approve() -> ActionRoot {
     act("commerce.sales_order.approve", "approve")
 }
 #[rustfmt::skip]
-fn approve_cmd(name: Value) -> ActionRoot {
+fn approve_cmd(name: &Value) -> ActionRoot {
     let mut a = approve();
     a.commands = jv(json!([{"connector":"erpnext","operation":"submit","doctype":"Sales Order","name":name,"fields":{}}]));
     a
 }
 #[rustfmt::skip]
-fn approve_guarded(m: Value, o: Value, rs: Value) -> ActionRoot {
+fn approve_guarded(m: &Value, o: &Value, rs: &Value) -> ActionRoot {
     let mut p = base_act();
     p["actionId"] = json!("commerce.sales_order.approve");
     p["effectProgram"]["transition"] = json!("approve");
@@ -301,7 +301,7 @@ fn assert_order_trace(steps: &[OStep], with_cmd: bool) {
     let defs = imm_types();
     let cat = TypeCatalog::new(&defs);
     let mut ap = if with_cmd {
-        approve_cmd(core_read("input", &[], "so_number", core_text_ty()))
+        approve_cmd(&core_read("input", &[], "so_number", core_text_ty()))
     } else {
         approve()
     };
@@ -865,7 +865,7 @@ fn synchronous_rules_links_receipts_agreement_trace_intent_and_tombstones() {
         EvidenceKind::Unknown
     );
     let (mut ic, _) = draft_order("SO-1");
-    let iact = approve_cmd(core_read("input", &[], "so_number", core_text_ty()));
+    let iact = approve_cmd(&core_read("input", &[], "so_number", core_text_ty()));
     let mut gr = call(&iact, "SO-1", "a1");
     grant(&ic, &cat, &mut gr, &AllowWithNamingSeries);
     gr.turn.id = "other".into();
@@ -874,9 +874,9 @@ fn synchronous_rules_links_receipts_agreement_trace_intent_and_tombstones() {
     let row_ty =
         json!({"kind": "record", "members": {"item_code": core_text_ty(), "qty": core_int_ty()}});
     let guarded = approve_guarded(
-        core_read("input", &[], "modified", core_text_ty()),
-        core_read("input", &[], "owner", core_text_ty()),
-        core_read(
+        &core_read("input", &[], "modified", core_text_ty()),
+        &core_read("input", &[], "owner", core_text_ty()),
+        &core_read(
             "input",
             &[],
             "rows",
@@ -1020,7 +1020,7 @@ fn approval_requires_independent_people_and_current_intent() {
     });
     let defs = order_types();
     let cat = TypeCatalog::new(&defs);
-    let action = approve_cmd("input.so_number");
+    let action = approve_cmd(&core_read("input", &[], "so_number", core_text_ty()));
     for revisions in 0..=4 {
         let mut req = call(&action, "SO-1", "a1");
         let (mut cell, key) = draft_order("SO-1");

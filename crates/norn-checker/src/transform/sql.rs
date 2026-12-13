@@ -1634,7 +1634,7 @@ mod properties {
                 RowExpr::Column(scope.column(alias.as_deref(), column, 0).ok()?)
             }
             Ex::Number(text) => {
-                RowExpr::Number(Decimal::parse_wire(&super::zen_number(text)).ok()?)
+                RowExpr::Number(Decimal::parse_wire(&super::scope::zen_number(text)).ok()?)
             }
             Ex::Text(text) => RowExpr::Text(text.clone()),
             Ex::Bool(flag) => RowExpr::Bool(*flag),

@@ -722,7 +722,7 @@ pub(crate) fn is_dst_policy_enum(values: &BTreeSet<String>) -> bool {
 
 pub(crate) fn resolve_local_timestamp(
     (local, zone, policy): (&Abs, &Abs, &Abs),
-    policy_const: Option<&Literal>,
+    (local_const, zone_const, policy_const): (Option<&Literal>, Option<&Literal>, Option<&Literal>),
     traps: &mut Traps,
 ) -> Result<(Abs, u64), String> {
     if !matches!((local, zone), (Abs::Text { .. }, Abs::Text { .. })) {
@@ -752,11 +752,25 @@ pub(crate) fn resolve_local_timestamp(
             "resolve-local-timestamp requires a DST policy enum or valid policy text literal, got {policy:?}"
         ));
     }
-    traps.insert(TrapKind::InvalidLocalTimestamp);
-    traps.insert(TrapKind::InvalidTimezone);
-    traps.insert(TrapKind::NonexistentLocalTime);
-    traps.insert(TrapKind::AmbiguousLocalTime);
-    traps.insert(TrapKind::DateOverflow);
+    let static_utc_ok = matches!(
+        (local_const, zone_const, policy_const),
+        (
+            Some(Literal::Text(local_text)),
+            Some(Literal::Text(zone_text)),
+            Some(Literal::Text(policy_text)),
+        ) if zone_text == "UTC"
+            && crate::temporal::DstPolicy::parse(policy_text).is_some_and(|parsed_policy| {
+                crate::temporal::resolve_local_timestamp(local_text, zone_text, parsed_policy)
+                    .is_ok()
+            })
+    );
+    if !static_utc_ok {
+        traps.insert(TrapKind::InvalidLocalTimestamp);
+        traps.insert(TrapKind::InvalidTimezone);
+        traps.insert(TrapKind::NonexistentLocalTime);
+        traps.insert(TrapKind::AmbiguousLocalTime);
+        traps.insert(TrapKind::DateOverflow);
+    }
     let cost = TZ_RESOLVE_COST
         .saturating_add(local.weight())
         .saturating_add(zone.weight())

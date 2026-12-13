@@ -129,6 +129,30 @@ pub fn generated_transition_enabled_when(
             .max(256);
         CoreType::Text { max_bytes }
     };
+    let expression = build_transition_enabled_program(
+        property,
+        enum_values.is_some(),
+        &state_ty,
+        &transition.from,
+    )?;
+    Ok(Some(WidgetCondition {
+        expression,
+        inputs: WidgetExpressionInputs {
+            record_binding_id: Some(record_binding_id.to_owned()),
+            draft_form_id: None,
+            selection_binding_id: None,
+            context_page_id: None,
+            row_grid_id: None,
+        },
+    }))
+}
+
+fn build_transition_enabled_program(
+    property: &str,
+    is_enum: bool,
+    state_ty: &CoreType,
+    from_states: &[String],
+) -> Result<CoreProgram, GeneratedTransitionEnabledWhenError> {
     let mut lets = Vec::new();
     let record_id = ValueId::from_raw(0);
     lets.push(Let {
@@ -155,12 +179,12 @@ pub fn generated_transition_enabled_when(
     });
     let mut next_raw = 2_u32;
     let mut combined: Option<ValueId> = None;
-    for state in &transition.from {
+    for state in from_states {
         let lit_id = ValueId::from_raw(next_raw);
         next_raw = next_raw
             .checked_add(1)
             .ok_or(GeneratedTransitionEnabledWhenError::StateEncoding)?;
-        let value = if enum_values.is_some() {
+        let value = if is_enum {
             Literal::Enum(state.clone())
         } else {
             Literal::Text(state.clone())
@@ -203,20 +227,11 @@ pub fn generated_transition_enabled_when(
         };
     }
     let result = combined.ok_or(GeneratedTransitionEnabledWhenError::NoSourceStates)?;
-    Ok(Some(WidgetCondition {
-        expression: CoreProgram {
-            params: IdxVec::new(),
-            tables: IdxVec::new(),
-            body: Block { lets, result },
-        },
-        inputs: WidgetExpressionInputs {
-            record_binding_id: Some(record_binding_id.to_owned()),
-            draft_form_id: None,
-            selection_binding_id: None,
-            context_page_id: None,
-            row_grid_id: None,
-        },
-    }))
+    Ok(CoreProgram {
+        params: IdxVec::new(),
+        tables: IdxVec::new(),
+        body: Block { lets, result },
+    })
 }
 
 #[derive(Clone, Copy)]

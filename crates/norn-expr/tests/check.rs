@@ -394,7 +394,7 @@ fn core_program_reads_literals_row_tree_and_action_derivations() {
                 },
                 Let {
                     id: ValueId::from_raw(2),
-                    ty: int_ty.clone(),
+                    ty: int_ty,
                     op: Op::Bin {
                         fun: BinOp::Add,
                         lhs: ValueId::from_raw(0),

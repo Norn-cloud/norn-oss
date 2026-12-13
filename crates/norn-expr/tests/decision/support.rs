@@ -16,8 +16,8 @@ pub(crate) fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 pub(crate) fn read_json(path: &Path) -> Json {
-    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
-    serde_json::from_str(&text).unwrap_or_else(|e| panic!("{path:?}: {e}"))
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 pub(crate) fn value(json: &Json) -> Value {
     Value::try_from(&RV::from_json_text(json.to_string()).unwrap()).unwrap()
@@ -97,7 +97,7 @@ pub(crate) fn run(decision: &AD, slice: Value, event: Value, budget: Eb) -> Resu
 }
 type Reads<'a> = &'a [(ReadPath, CoreValue)];
 /// Admits (`Err`) then meters one standalone typed program; every read alias reads the input.
-pub(crate) fn eva(p: &Json, params: Vec<CoreValue>, reads: Reads, budget: Eb) -> Ran {
+pub(crate) fn eva(p: &Json, params: Vec<CoreValue>, reads: Reads<'_>, budget: Eb) -> Ran {
     let failed = |e: String| ExprError::Evaluation { message: e };
     let program = serde_json::from_value::<CoreProgram>(p.clone());
     let program = program.map_err(|e| failed(e.to_string()))?;
@@ -168,7 +168,7 @@ fn case_problem(decision: &AD, case: &Json) -> Option<String> {
     }
     let encoded = encode(&output.output).unwrap();
     for (pointer, text) in at.into_iter().flatten() {
-        let wanted = RV::from_json_text(text.as_str().expect("JSON text")).ok();
+        let wanted = text.as_str().and_then(|s| RV::from_json_text(s).ok());
         let actual = encoded.pointer(pointer);
         (actual != wanted.as_ref()).then(|| found.push(format!("{pointer} = {actual:?}")));
     }
@@ -187,7 +187,8 @@ pub(crate) fn check_suite(name: &str, fixture: &Json, failures: &mut Vec<String>
     let problem = match (admit_fixture(fixture), refusal) {
         (Err(e), Some(k)) if exact.is_some() && snake(&e) == k => return 1,
         (Err(e), Some(k)) if matches.is_some() && fits(&e, k) => return 1,
-        (Ok(d), k) if k.is_none() || (matches.is_some() && !cases.is_empty()) => Ok(d),
+        (Ok(d), None) => Ok(d),
+        (Ok(d), Some(_)) if matches.is_some() && !cases.is_empty() => Ok(d),
         (Ok(_), Some(k)) => Err(format!("admitted, expected {k}")),
         (Err(e), k) => Err(format!("refused as {e:?}, expected {k:?}")),
     };

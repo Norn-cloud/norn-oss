@@ -30,7 +30,17 @@ enum ExprKind {
 
 #[allow(clippy::unwrap_used, reason = "valid CoreProgram JSON builder")]
 fn core_prog(lets: Value, result: u32) -> CoreProgram {
-    serde_json::from_value(json!({"params":[],"body":{"lets":lets,"result":result}})).unwrap()
+    serde_json::from_value(Value::Object(serde_json::Map::from_iter([
+        ("params".into(), Value::Array(Vec::new())),
+        (
+            "body".into(),
+            Value::Object(serde_json::Map::from_iter([
+                ("lets".into(), lets),
+                ("result".into(), Value::from(result)),
+            ])),
+        ),
+    ])))
+    .unwrap()
 }
 
 impl ExprKind {
@@ -319,11 +329,12 @@ fn schema_keys(schema: &JsonObject) -> (BTreeSet<String>, BTreeSet<String>) {
     (props, required)
 }
 
-fn prep_call(
-    action: &ActionRoot,
-    input: &RuntimeObject,
-) -> Result<norn_kernel::ActionInputPreparation<'_>, ActionRefusal<()>> {
+fn prep_call<'a>(
+    action: &'a ActionRoot,
+    input: &'a RuntimeObject,
+) -> Result<norn_kernel::ActionInputPreparation<'a>, Box<ActionRefusal<()>>> {
     prepare_action_input_for_call::<()>(action, input, "test.action", "0.1.0", "user:alice")
+        .map_err(Box::new)
 }
 
 fn check_decimal_wire_parity(
@@ -346,8 +357,8 @@ fn check_decimal_wire_parity(
     with_num.insert("amount".into(), RuntimeValue::Number(raw_dec));
     prop_assert!(
         matches!(
-            prep_call(action, &with_num),
-            Err(ActionRefusal::InvalidInput { .. })
+            prep_call(action, &with_num).as_ref().err().map(Box::as_ref),
+            Some(ActionRefusal::InvalidInput { .. })
         ),
         "kernel accepted raw JSON number for decimal input"
     );
@@ -362,7 +373,10 @@ fn check_decimal_wire_parity(
         );
     } else {
         prop_assert!(
-            matches!(r_null, Err(ActionRefusal::InvalidInput { .. })),
+            matches!(
+                r_null.as_ref().err().map(Box::as_ref),
+                Some(ActionRefusal::InvalidInput { .. })
+            ),
             "kernel accepted null for non-nullable scalar decimal schema"
         );
     }
@@ -390,7 +404,10 @@ fn check_preparation_parity(
     let prepared = prep_call(action, &valid);
     if runtime_fails {
         prop_assert!(
-            matches!(prepared, Err(ActionRefusal::DerivationFailed { .. })),
+            matches!(
+                prepared.as_ref().err().map(Box::as_ref),
+                Some(ActionRefusal::DerivationFailed { .. })
+            ),
             "kernel accepted malformed or null-trim derivation step: {prepared:?}"
         );
     } else {
@@ -436,7 +453,7 @@ proptest! {
             let spoofed = RuntimeObject::from([(field.clone(), RuntimeValue::String("spoof".into()))]);
             let result = prep_call(&action, &spoofed);
             prop_assert!(
-                matches!(result, Err(ActionRefusal::InvalidInput { field: ref r }) if actor_fields.contains(r)),
+                matches!(result.as_ref().err().map(Box::as_ref), Some(ActionRefusal::InvalidInput { field: r }) if actor_fields.contains(r)),
                 "kernel accepted spoofed actor-derived field `{field}`: {result:?}"
             );
         }
@@ -456,7 +473,7 @@ proptest! {
                 .collect();
             let result = prep_call(&action, &missing);
             prop_assert!(
-                matches!(result, Err(ActionRefusal::InvalidInput { .. })),
+                matches!(result.as_ref().err().map(Box::as_ref), Some(ActionRefusal::InvalidInput { .. })),
                 "kernel accepted missing required field `{field}`: {result:?}"
             );
         }

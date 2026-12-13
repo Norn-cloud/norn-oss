@@ -46,8 +46,8 @@ fn plan_input(slots: bool) -> Value {
     scalar_schema(&fields)
 }
 fn rule(
-    facts: Value,
-    links: Value,
+    facts: &Value,
+    links: &Value,
     ops: &[&str],
     roles: &[&str],
     all_agents: bool,
@@ -136,18 +136,37 @@ fn rule(
     )
     .unwrap()
 }
+type LinkRow<'a> = (
+    &'a str,
+    String,
+    &'a str,
+    &'a str,
+    Option<&'a str>,
+    Option<&'a str>,
+);
+
 #[rustfmt::skip]
-fn links_prog(rows: &[(&str, String, &str, &str, Option<&str>, Option<&str>)]) -> Value {
-    let (t, mut lets, mut reads, mut items) = (core_text_ty(), Vec::new(), BTreeMap::new(), Vec::new());
-    let lt = json!({"kind":"record","members":{"link":t,"op":t,"sourceKey":t,"sourceType":t,"targetKey":t,"targetType":t}});
+fn links_prog(rows: &[LinkRow<'_>]) -> Value {
+    let (text_ty, mut lets, mut reads, mut items) = (core_text_ty(), Vec::new(), BTreeMap::new(), Vec::new());
+    let link_ty = json!({"kind":"record","members":{"link":text_ty,"op":text_ty,"sourceKey":text_ty,"sourceType":text_ty,"targetKey":text_ty,"targetType":text_ty}});
     let mut push = |ty: Value, op: Value| -> u32 { let id = u32::try_from(lets.len()).unwrap(); lets.push(json!({"id":id,"ty":ty,"op":op})); id };
     let txt = |v: &str| json!({"kind":"const","value":{"kind":"text","value":v}});
     for (op, src, role, tty, in_prop, lit) in rows {
-        let (a, b, c, d, e) = (push(t.clone(), txt(op)), push(t.clone(), txt(ITEM)), push(t.clone(), txt(src)), push(t.clone(), txt(role)), push(t.clone(), txt(tty)));
-        let f = in_prop.map_or_else(|| push(t.clone(), txt(lit.unwrap())), |p| *reads.entry(p).or_insert_with(|| push(t.clone(), json!({"kind":"read","path":{"alias":"event","hops":["input"],"property":p}}))));
-        items.push(push(lt.clone(), json!({"kind":"record","fields":{"link":d,"op":a,"sourceKey":c,"sourceType":b,"targetKey":f,"targetType":e}})));
+        let (op_id, src_ty_id, src_id, role_id, target_ty_id) = (push(text_ty.clone(), txt(op)), push(text_ty.clone(), txt(ITEM)), push(text_ty.clone(), txt(src)), push(text_ty.clone(), txt(role)), push(text_ty.clone(), txt(tty)));
+        let target_id = if let Some(prop) = in_prop {
+            if let Some(&cached) = reads.get(prop) {
+                cached
+            } else {
+                let id = push(text_ty.clone(), json!({"kind":"read","path":{"alias":"event","hops":["input"],"property":prop}}));
+                reads.insert(prop, id);
+                id
+            }
+        } else {
+            push(text_ty.clone(), txt(lit.unwrap()))
+        };
+        items.push(push(link_ty.clone(), json!({"kind":"record","fields":{"link":role_id,"op":op_id,"sourceKey":src_id,"sourceType":src_ty_id,"targetKey":target_id,"targetType":target_ty_id}})));
     }
-    let out = push(json!({"kind":"list","elem":lt,"maxLen":items.len().max(1)}), json!({"kind":"list","items":items}));
+    let out = push(json!({"kind":"list","elem":link_ty,"maxLen":items.len().max(1)}), json!({"kind":"list","items":items}));
     core_prog(lets, out)
 }
 #[rustfmt::skip]
@@ -157,7 +176,7 @@ fn batch(count: usize, two_roles: bool) -> (Value, Value) {
     let ft = json!({"kind":"record","members":{"key":t,"objectType":t,"op":t,"values":vt}});
     let mut push = |ty: Value, op: Value| -> u32 { let id = u32::try_from(lets.len()).unwrap(); lets.push(json!({"id":id,"ty":ty,"op":op})); id };
     let txt = |v: &str| json!({"kind":"const","value":{"kind":"text","value":v}});
-    let (aid, cop, tyc, smin, emin, hrs) = (push(t.clone(), json!({"kind":"read","path":{"alias":"event","hops":["input"],"property":"agent_id"}})), push(t.clone(), txt("create")), push(t.clone(), txt(ITEM)), push(it.clone(), json!({"kind":"const","value":{"kind":"int","value":660}})), push(it.clone(), json!({"kind":"const","value":{"kind":"int","value":690}})), push(d2, json!({"kind":"const","value":{"kind":"decimal","value":"0.50"}})));
+    let (aid, cop, tyc, smin, emin, hrs) = (push(t.clone(), json!({"kind":"read","path":{"alias":"event","hops":["input"],"property":"agent_id"}})), push(t.clone(), txt("create")), push(t.clone(), txt(ITEM)), push(it.clone(), json!({"kind":"const","value":{"kind":"int","value":660}})), push(it, json!({"kind":"const","value":{"kind":"int","value":690}})), push(d2, json!({"kind":"const","value":{"kind":"decimal","value":"0.50"}})));
     let mut lrows = Vec::new();
     for i in 1..=count {
         let key = format!("C-batch-{i:02}");
@@ -177,7 +196,7 @@ fn batch_rule(count: usize, two_roles: bool) -> SynchronousRule {
     } else {
         &["for_agent"][..]
     };
-    rule(facts, links, &["add"], roles, false)
+    rule(&facts, &links, &["add"], roles, false)
 }
 fn window() -> Value {
     json!({"property":"starts_at","start":"window_start","end":"window_end","startInclusive":true,"endInclusive":false})
@@ -532,19 +551,35 @@ fn decision_writer_enforces_target_cardinality_and_source_write_permission() {
             doc["slice"].as_array_mut().unwrap().push(
                 json!({"name":"all_agents","objectType":AGENT,"key":{"predicate":{"maxItems":10}}}),
             );
-            #[rustfmt::skip]
-            links_prog(&[("add", "C-batch-01".into(), "for_agent", AGENT, None, Some("A1")), ("add", "C-batch-01".into(), "for_agent", AGENT, None, Some("A2"))])
+            links_prog(&[
+                (
+                    "add",
+                    "C-batch-01".into(),
+                    "for_agent",
+                    AGENT,
+                    None,
+                    Some("A1"),
+                ),
+                (
+                    "add",
+                    "C-batch-01".into(),
+                    "for_agent",
+                    AGENT,
+                    None,
+                    Some("A2"),
+                ),
+            ])
         } else {
-            #[rustfmt::skip]
-            links_prog(&[("add", "C-batch-01".into(), "for_agent", AGENT, None, Some("A-MISSING"))])
+            links_prog(&[(
+                "add",
+                "C-batch-01".into(),
+                "for_agent",
+                AGENT,
+                None,
+                Some("A-MISSING"),
+            )])
         };
-        let rules = [rule(
-            facts.clone(),
-            links,
-            &["add"],
-            &["for_agent"],
-            cardinality,
-        )];
+        let rules = [rule(&facts, &links, &["add"], &["for_agent"], cardinality)];
         let catalog = TypeCatalog::new(&types).with_action_rules(&rules);
         let refusal =
             commit_action(&mut cell, &catalog, &standard_call(&jv(doc)), &ALLOW).unwrap_err();
@@ -571,7 +606,13 @@ fn decision_writer_enforces_target_cardinality_and_source_write_permission() {
         let ledger = cell.ledger().len();
         let op = op.as_str();
         let links = links_prog(&[(op, "C0".into(), "for_agent", AGENT, None, Some("A1"))]);
-        let rules = [rule(core_empty_list(), links, &[op], &["for_agent"], false)];
+        let rules = [rule(
+            &core_empty_list(),
+            &links,
+            &[op],
+            &["for_agent"],
+            false,
+        )];
         let catalog = TypeCatalog::new(&types).with_action_rules(&rules);
         let result = commit_action(
             &mut cell,

@@ -401,7 +401,7 @@ mod cases {
             assert_eq!(
                 analyze_match(&tbl(P::First, cs, vec![arm(ps, false)]), DEFAULT_BUDGET),
                 Err(e)
-            )
+            );
         };
         chk(int_col(), vec![Pat::Wild; 2], M::Arity { arm: a0 });
         chk(
@@ -554,22 +554,28 @@ mod cases {
         };
         let cols = vec![dec_col(2, "0", "1000"), tier];
         let (fs, dv) = (["amount", "tier"], |s: &str| L::Decimal(dec(s)));
-        let b = |fun, l, r| Op::Bin {
+        let bin = |fun, lhs, rhs| Op::Bin {
             fun,
-            lhs: vid(l),
-            rhs: vid(r),
+            lhs: vid(lhs),
+            rhs: vid(rhs),
         };
-        let k = |value: Literal| Op::Const { value };
-        let (g, s) = (L::Text("gold".into()), L::Text("silver".into()));
+        let lit = |value: Literal| Op::Const { value };
+        let (gold, silver) = (L::Text("gold".into()), L::Text("silver".into()));
         let pair = |ty: &T, (o1, v1), (o2, v2), join| {
             mk_prog(
                 Some(ty),
-                &[k(v1), b(o1, 0, 1), k(v2), b(o2, 0, 3), b(join, 2, 4)],
+                &[
+                    lit(v1),
+                    bin(o1, 0, 1),
+                    lit(v2),
+                    bin(o2, 0, 3),
+                    bin(join, 2, 4),
+                ],
             )
         };
         let r0 = [
             Some(cmp(&cols[0], B::Lt, dv("100"))),
-            Some(cmp(&cols[1], B::Eq, g.clone())),
+            Some(cmp(&cols[1], B::Eq, gold.clone())),
         ];
         let r1 = [
             Some(pair(
@@ -582,7 +588,7 @@ mod cases {
         ];
         let r2 = [
             Some(cmp(&cols[0], B::Ge, dv("500"))),
-            Some(pair(&cols[1], (B::Eq, g), (B::Eq, s), B::Or)),
+            Some(pair(&cols[1], (B::Eq, gold), (B::Eq, silver), B::Or)),
         ];
         let content = jtbl(H::First, &fs, &[&r0, &r1, &r2]);
         let lowered = lower_decision_table(&content, &cols).unwrap();
@@ -630,12 +636,12 @@ mod cases {
         let s_ops = [
             un(UnOp::IsSome, 0),
             Op::Unwrap { value: vid(0) },
-            k(L::Int(2)),
-            b(B::Gt, 2, 3),
-            k(L::Int(5)),
-            b(B::Le, 2, 5),
-            b(B::And, 4, 6),
-            b(B::And, 1, 7),
+            lit(L::Int(2)),
+            bin(B::Gt, 2, 3),
+            lit(L::Int(5)),
+            bin(B::Le, 2, 5),
+            bin(B::And, 4, 6),
+            bin(B::And, 1, 7),
         ];
         let opt_r = [&[Some(null_c)][..], &[Some(mk_prog(Some(&opt), &s_ops))]];
         let opt_l = lower_decision_table(&jtbl(H::Unique, &["n"], &opt_r), &[opt]).unwrap();
@@ -685,14 +691,14 @@ mod cases {
             t.rules[0].cells.insert("out".into(), p);
             lt(&t, &ty)
         };
-        for lit in [
+        for val in [
             L::Text("a.b,c".into()),
             dv("7922816251426433759354395033.5"),
             dv("-7922816251426433759354395033.5"),
             dv("0.0000000000000000000000000001"),
         ] {
-            let arms = lo(cc(lit.clone())).unwrap().table.arms;
-            assert_eq!(arms.get(id(0)).unwrap().body.lets[0].op, k(lit));
+            let arms = lo(cc(val.clone())).unwrap().table.arms;
+            assert_eq!(arms.get(id(0)).unwrap().body.lets[0].op, lit(val));
         }
         for raw in include_str!("fixtures/invalid-outputs.txt").lines().skip(3) {
             assert!(matches!(lo(cc(dv(raw))), Err(E::UnsupportedCell { .. })));
@@ -714,7 +720,7 @@ mod cases {
             ]
             .into();
             let f = [("result".into(), sl(0)), ("amount".into(), sl(1))].into();
-            assert_eq!(arm.body.lets[1].op, k(dv(amt)));
+            assert_eq!(arm.body.lets[1].op, lit(dv(amt)));
             assert_eq!(arm.body.lets[2].ty, T::Record { members: m });
             assert_eq!(
                 (arm.body.result, &arm.body.lets[2].op),

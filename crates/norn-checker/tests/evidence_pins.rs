@@ -141,7 +141,7 @@ fn mapping_pool() -> Vec<Value> {
                 tables: norn_ir::v2::idx::IdxVec::new(),
                 body: norn_ir::v2::core::Block {
                     lets: vec![norn_ir::v2::core::Let {
-                        id: norn_ir::v2::idx::Idx::new(0),
+                        id: <norn_ir::v2::idx::ValueId as norn_ir::v2::idx::Idx>::from_raw(0),
                         ty: norn_ir::v2::ty::CoreType::Text { max_bytes: 256 },
                         op: norn_ir::v2::core::Op::Read {
                             path: norn_ir::v2::core::ReadPath {
@@ -151,7 +151,7 @@ fn mapping_pool() -> Vec<Value> {
                             },
                         },
                     }],
-                    result: norn_ir::v2::idx::Idx::new(0),
+                    result: <norn_ir::v2::idx::ValueId as norn_ir::v2::idx::Idx>::from_raw(0),
                 },
             },
             nested: None,

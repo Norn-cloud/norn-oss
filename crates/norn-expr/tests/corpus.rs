@@ -43,10 +43,11 @@ fn ci(id: u32, n: i64) -> Let { b(id, INT, Op::Const { value: Literal::Int(n) })
 fn dec2() -> CoreType { CoreType::Decimal(Box::new(DecimalTy { scale: 2, lo: DecimalLiteral("-999999.99".into()), hi: DecimalLiteral("999999.99".into()), rounding: None })) }
 #[rustfmt::skip]
 fn eval(lets: Vec<Let>, result: u32, params: Vec<(Param, CoreValue)>) -> Result<Value, ExprError> {
+    let fail = |e: String| ExprError::Evaluation { message: e };
     let (mut pdefs, mut pvals) = (IdxVec::new(), Vec::with_capacity(params.len()));
-    for (p, val) in params { pdefs.push(p).expect("param"); pvals.push(val); }
-    let core = admit_core(CoreProgram { params: pdefs, tables: IdxVec::new(), body: Block { lets, result: v(result) } }, &CoreEnv { aliases: BTreeMap::new(), budget: 10_000 }).expect("admit");
-    let inputs = ValidatedInputs::new(&core, pvals, BTreeMap::new()).expect("inputs");
+    for (p, val) in params { pdefs.push(p).map_err(|e| fail(e.to_string()))?; pvals.push(val); }
+    let core = admit_core(CoreProgram { params: pdefs, tables: IdxVec::new(), body: Block { lets, result: v(result) } }, &CoreEnv { aliases: BTreeMap::new(), budget: 10_000 }).map_err(|e| fail(e.to_string()))?;
+    let inputs = ValidatedInputs::new(&core, pvals, BTreeMap::new()).map_err(|e| fail(e.to_string()))?;
     evaluate_core_metered(&core, &inputs, EvaluationBudget::new(10_000)).result.map(norn_expr::Evaluation::into_value)
 }
 

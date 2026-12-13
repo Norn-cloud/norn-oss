@@ -54,7 +54,7 @@ pub(super) fn property_core_type(property: &crate::entity_instance::EffectivePro
 }
 
 /// A SQL number's canonical decimal literal text without leading zeros (`007.50` -> `7.50`).
-fn zen_number(number: &str) -> String {
+pub(super) fn zen_number(number: &str) -> String {
     let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
     let whole = whole.trim_start_matches('0');
     let whole = if whole.is_empty() { "0" } else { whole };

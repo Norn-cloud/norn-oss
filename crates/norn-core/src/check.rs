@@ -650,17 +650,19 @@ impl<'p> Analyzer<'p> {
                 zone,
                 policy,
             } => {
-                let policy_const = self.defs.get(policy).copied().and_then(|op| {
-                    if let Op::Const { value } = op {
-                        Some(value)
-                    } else {
-                        None
-                    }
-                });
+                let const_of = |id: &ValueId| {
+                    self.defs.get(id).copied().and_then(|op| {
+                        if let Op::Const { value } = op {
+                            Some(value)
+                        } else {
+                            None
+                        }
+                    })
+                };
                 weighted(
                     ops::resolve_local_timestamp(
                         (get(*local)?, get(*zone)?, get(*policy)?),
-                        policy_const,
+                        (const_of(local), const_of(zone), const_of(policy)),
                         kinds,
                     )
                     .map_err(typed)?,

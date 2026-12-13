@@ -220,10 +220,10 @@ fn inspect_documents(aggregate: bool) -> TestResult<Vec<Value>> {
     ins["payload"]["sliceReadPolicy"] = json!("explicit_grant");
     if aggregate {
         ins["payload"]["aggregates"] = json!([{"name":"rows","objectType":"demo.Item","filter":{"tier":"tier"},"aggregate":{"kind":"count"},"maxItems":10},{"name":"total","objectType":"demo.Item","filter":{"tier":"tier"},"aggregate":{"kind":"sum","property":"priority"},"maxItems":10}]);
-        ins["payload"]["preconditions"] = json!([{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":0,"hi":10},"op":{"kind":"read","path":{"alias":"aggregates","property":"rows"}}},{"id":1,"ty":{"kind":"int","lo":1,"hi":1},"op":{"kind":"const","value":{"kind":"int","value":1}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":1}},{"id":3,"ty":{"kind":"int","lo":-1000000,"hi":1000000},"op":{"kind":"read","path":{"alias":"aggregates","property":"total"}}},{"id":4,"ty":{"kind":"int","lo":5,"hi":5},"op":{"kind":"const","value":{"kind":"int","value":5}}},{"id":5,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":3,"rhs":4}},{"id":6,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"and","lhs":2,"rhs":5}}],"result":6}}]);
+        ins["payload"]["preconditions"] = json!([{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":0,"hi":10},"op":{"kind":"read","path":{"alias":"aggregates","property":"rows"}}},{"id":1,"ty":{"kind":"int","lo":1,"hi":1},"op":{"kind":"const","value":{"kind":"int","value":1}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":1}},{"id":3,"ty":{"kind":"int","lo":-1_000_000,"hi":1_000_000},"op":{"kind":"read","path":{"alias":"aggregates","property":"total"}}},{"id":4,"ty":{"kind":"int","lo":5,"hi":5},"op":{"kind":"const","value":{"kind":"int","value":5}}},{"id":5,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":3,"rhs":4}},{"id":6,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"and","lhs":2,"rhs":5}}],"result":6}}]);
     } else {
         ins["payload"]["slice"] = json!([{"name":"source","objectType":"demo.Item","key":{"property":{"from":"input","property":"source_id"}}}]);
-        ins["payload"]["preconditions"] = json!([{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":-1000000,"hi":1000000},"op":{"kind":"read","path":{"alias":"slice","hops":["source"],"property":"priority"}}},{"id":1,"ty":{"kind":"int","lo":5,"hi":5},"op":{"kind":"const","value":{"kind":"int","value":5}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":1}}],"result":2}}]);
+        ins["payload"]["preconditions"] = json!([{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":-1_000_000,"hi":1_000_000},"op":{"kind":"read","path":{"alias":"slice","hops":["source"],"property":"priority"}}},{"id":1,"ty":{"kind":"int","lo":5,"hi":5},"op":{"kind":"const","value":{"kind":"int","value":5}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":1}}],"result":2}}]);
     }
     let priority = Some(("priority", AccessLiteral::Long(5)));
     let manager = read_rule("r1", &["manager"], priority);
@@ -544,7 +544,7 @@ fn lineage_documents(case: &str, explicit: bool) -> TestResult<Vec<Value>> {
             match case {
                 "public-guard" => payload["preconditions"] = json!([row_active]),
                 "public-derive" => {
-                    payload["derive"] = json!([{"field":"active","expression":row_active}])
+                    payload["derive"] = json!([{"field":"active","expression":row_active}]);
                 }
                 "guard" => payload["preconditions"] = guard,
                 "whole" => payload["preconditions"] = whole,

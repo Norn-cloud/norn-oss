@@ -189,7 +189,7 @@ mod hegel {
         let r = m.canonical_field().map_or(String::new(), field);
         serde_json::from_str(&format!(r#"{{"kind":"decimal","scale":2{r}}}"#)).unwrap()
     }
-    pub(super) fn rounding_rates_capacity_and_folds(div: Div, rd: &AD) {
+    pub(super) fn rounding_rates_capacity_and_folds(div: Div<'_>, rd: &AD) {
         let (mul, cd) = (typed("/programs/mul"), suite("/suites/capacity"));
         let dt = ty(&mul, "/body/lets/1/ty");
         let val = |r: Result<Ev, ExprError>| r.ok().map(Ev::into_value);

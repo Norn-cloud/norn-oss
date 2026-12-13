@@ -69,7 +69,7 @@ export function valueSchemaToCoreType(schema: ValueSchema): CoreType {
       return { kind: "decimal", ...widestDecimal(DEFAULT_NUMBER_SCALE) }
     }
     case "string":
-      if (schema.enum && schema.enum.length > 0) return { kind: "enum", values: [...schema.enum] }
+      if (schema.enum && schema.enum.length > 0) return { kind: "enum", values: [...new Set(schema.enum)].sort() }
       return { kind: "text", maxBytes: DEFAULT_TEXT_MAX_BYTES }
     case "null":
       return untypedNone()

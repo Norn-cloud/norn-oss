@@ -63,7 +63,10 @@ pub(crate) fn core_type_matches_zen(actual: &CoreType, declared: &Type, env: &Ze
         | (CoreType::Date, Type::Date)
         | (CoreType::Duration, Type::Duration)
         | (CoreType::Instant, Type::Timestamp { .. })
-        | (CoreType::Text { .. } | CoreType::Currency, Type::Text { .. })
+        | (
+            CoreType::Text { .. } | CoreType::Currency | CoreType::Instant | CoreType::Date,
+            Type::Text { .. },
+        )
         | (CoreType::Int(_), Type::Integer)
         | (CoreType::Int(_) | CoreType::Decimal(_), Type::Number)
         | (CoreType::Decimal(_) | CoreType::Quantity(_), Type::DecimalBinding { .. })
@@ -121,7 +124,7 @@ pub(crate) fn abs_matches_zen(actual: &Abs, expected: &Type, env: &ZenTypeEnv) -
         | (Abs::Date { .. }, Type::Date)
         | (Abs::Duration, Type::Duration)
         | (Abs::Instant, Type::Timestamp { .. })
-        | (Abs::Text { .. } | Abs::Currency, Type::Text { .. })
+        | (Abs::Text { .. } | Abs::Currency | Abs::Instant | Abs::Date { .. }, Type::Text { .. })
         | (Abs::Int { .. }, Type::Integer)
         | (Abs::Int { .. } | Abs::Dec { unit: None, .. }, Type::Number)
         | (Abs::Dec { .. }, Type::DecimalBinding { .. })

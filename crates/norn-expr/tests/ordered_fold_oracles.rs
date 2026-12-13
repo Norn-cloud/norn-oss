@@ -368,7 +368,7 @@ fn scaled_arithmetic_rescale_oracle_bypass_fuel_and_tzdb_bundles() -> Res {
         assert!(matches!(AdmittedDecision::admit(&r, &s, binding()), Err(AdmissionError::InvalidExpression { code: ref c, .. }) if c == code));
     }
 
-    let (r_ok, s_ok) = fold_rule("oracle.scale2", &sit, &sst, sty.clone(), FoldArithmetic { scale: 2, rounding: R::Refuse }, vec![("total", build(|b| { let (a, n) = (b.r(d2.clone(), "accumulator", "total"), b.r(d2.clone(), "item", "n")); b.e(d2.clone(), Op::ScaledBinary { fun: SO::Add, lhs: a, rhs: n, scale: 2, rounding: R::Refuse }) }))], false)?;
+    let (r_ok, s_ok) = fold_rule("oracle.scale2", &sit, &sst, sty, FoldArithmetic { scale: 2, rounding: R::Refuse }, vec![("total", build(|b| { let (a, n) = (b.r(d2.clone(), "accumulator", "total"), b.r(d2.clone(), "item", "n")); b.e(d2.clone(), Op::ScaledBinary { fun: SO::Add, lhs: a, rhs: n, scale: 2, rounding: R::Refuse }) }))], false)?;
     let d_s2 = AdmittedDecision::admit(&r_ok, &s_ok, binding())?;
     assert!(run_fold(&d_s2, &json!({"total": 1}), &json!([{"id": "a", "n": 1.005}])).is_err());
     assert!(run_fold(&d_s2, &json!({"total": 1.005}), &json!([])).is_err());
