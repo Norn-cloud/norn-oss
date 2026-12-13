@@ -21,7 +21,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::decimal::{Round, format_units, to_units, to_units_exact};
-use norn_ir::DecimalLiteral;
 use norn_ir::jdm::{
     JdmDecisionTableContent, JdmGraph, JdmHitPolicy, JdmNode, JdmTableOutput, JdmTableRow,
 };

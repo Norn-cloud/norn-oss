@@ -276,7 +276,7 @@ fn merge_at(doc: &mut Value, patch: &Value, top_level: bool, depth: usize) {
             return;
         }
     }
-    if let (Value::Object(doc_map), Value::Object(patch_map)) = (doc, patch) {
+    if let (Value::Object(doc_map), Value::Object(patch_map)) = (&mut *doc, patch) {
         let next = depth.saturating_add(1);
         for (key, value) in patch_map {
             if matches!(value, Value::Null) {
@@ -464,7 +464,6 @@ const fn check_error_code(code: norn_core::ErrorCode) -> &'static str {
 pub(crate) enum CoreEvalError {
     Budget(BudgetExhausted),
     Contract(String),
-    UnsupportedValue { type_name: String },
     Decision(DecisionError),
 }
 
@@ -473,10 +472,6 @@ impl fmt::Display for CoreEvalError {
         match self {
             Self::Budget(exhausted) => write!(f, "{exhausted}"),
             Self::Contract(message) => f.write_str(message),
-            Self::UnsupportedValue { type_name } => write!(
-                f,
-                "unsupported core value type `{type_name}` has no Norn value representation"
-            ),
             Self::Decision(error) => write!(f, "{error}"),
         }
     }
@@ -530,12 +525,6 @@ pub(crate) fn eval_core_program(
         }
         Err(ExprError::BudgetExhausted { used, .. }) => {
             Err(CoreEvalError::Budget(meter.drain_exhausted(used)))
-        }
-        Err(ExprError::UnsupportedResult { type_name }) => {
-            if let Err(exhausted) = meter.charge(attempt.units_used) {
-                return Err(CoreEvalError::Budget(exhausted));
-            }
-            Err(CoreEvalError::UnsupportedValue { type_name })
         }
         Err(ExprError::InvalidNumber { input, reason }) => {
             if let Err(exhausted) = meter.charge(attempt.units_used) {

@@ -244,16 +244,19 @@ pub fn direct_input_column(program: &CoreProgram) -> Option<&str> {
     if only.id.raw() != 0 || program.body.result != only.id {
         return None;
     }
-    match &only.op {
-        Op::Read {
-            path:
-                ReadPath {
-                    alias,
-                    hops,
-                    property,
-                },
-        } if alias == "input" && hops.is_empty() => Some(property.as_str()),
-        _ => None,
+    if let Op::Read {
+        path: ReadPath {
+            alias,
+            hops,
+            property,
+        },
+    } = &only.op
+        && alias == "input"
+        && hops.is_empty()
+    {
+        Some(property.as_str())
+    } else {
+        None
     }
 }
 

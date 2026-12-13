@@ -494,11 +494,6 @@ fn map_engine_error(error: &EvaluationError) -> DecisionError {
                         used: exhausted.used,
                     };
                 }
-                CoreEvalError::UnsupportedValue { type_name } => {
-                    return DecisionError::UnsupportedValue {
-                        type_name: type_name.clone(),
-                    };
-                }
                 CoreEvalError::Decision(decision_error) => return decision_error.clone(),
                 CoreEvalError::Contract(_) => {}
             }

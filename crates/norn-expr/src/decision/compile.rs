@@ -83,7 +83,7 @@ pub(crate) fn graph_scope(
             allowed.insert(key.clone());
         }
     }
-    let mut insert_root = |path: &str| {
+    fn insert_root(allowed: &mut BTreeSet<String>, path: &str) {
         let trimmed = path.trim();
         let trimmed = trimmed.strip_suffix("[]").unwrap_or(trimmed).trim();
         if let Some(first) = trimmed.split('.').next()
@@ -91,17 +91,17 @@ pub(crate) fn graph_scope(
         {
             allowed.insert(first.to_owned());
         }
-    };
+    }
     for node in &graph.nodes {
         match node {
             JdmNode::ExpressionNode { content, .. } => {
                 if let Some(path) = content.output_path.as_deref()
                     && !path.trim().is_empty()
                 {
-                    insert_root(path);
+                    insert_root(&mut allowed, path);
                 } else {
                     for expr in &content.expressions {
-                        insert_root(&expr.key);
+                        insert_root(&mut allowed, &expr.key);
                     }
                 }
             }
@@ -109,10 +109,10 @@ pub(crate) fn graph_scope(
                 if let Some(path) = content.output_path.as_deref()
                     && !path.trim().is_empty()
                 {
-                    insert_root(path);
+                    insert_root(&mut allowed, path);
                 } else {
                     for output in &content.outputs {
-                        insert_root(&output.field);
+                        insert_root(&mut allowed, &output.field);
                     }
                 }
             }
@@ -120,7 +120,7 @@ pub(crate) fn graph_scope(
                 if let Some(path) = content.output_path.as_deref()
                     && !path.trim().is_empty()
                 {
-                    insert_root(path);
+                    insert_root(&mut allowed, path);
                 } else if let Some(sub) = sub_decisions.get(&content.key)
                     && let Some(properties) = sub
                         .output_schema

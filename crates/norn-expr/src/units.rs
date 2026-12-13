@@ -211,9 +211,9 @@ fn is_resolved_decimal_dimension(
     per: Option<&UnitRef>,
 ) -> bool {
     match (unit, source, per) {
-        (Some(_), None, None) | (None, None, None) => true,
+        (Some(_) | None, None, None) => true,
         (None, Some(path), _) => currency(env, owner, path).is_some(),
-        (Some(_), Some(_), _) | (Some(_), None, Some(_)) | (None, None, Some(_)) => false,
+        (Some(_), Some(_), _) | (Some(_) | None, None, Some(_)) => false,
     }
 }
 
