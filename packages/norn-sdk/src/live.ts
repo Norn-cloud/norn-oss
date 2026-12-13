@@ -1,3 +1,4 @@
+import { Option, Result, Schema } from "effect"
 import type { components } from "./generated/norn-api.ts"
 import { routeRefusalOf, type Refusal } from "./client.ts"
 import { parseExactJson, type ExactJson } from "./exact-json.ts"
@@ -62,6 +63,8 @@ interface Subscriber {
   readonly listener: LiveListener
   readonly onRefused?: (refusal: LiveRefusal) => void
 }
+
+const decodeMessage = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))
 
 interface Entry {
   readonly id: string
@@ -213,13 +216,12 @@ export class LiveClient {
 
   #open(url: string) {
     const connect = this.#options.connect ?? ((target: string) => new WebSocket(target, LIVE_PROTOCOL) as unknown as SocketLike)
-    let socket: SocketLike
-    try {
-      socket = connect(url)
-    } catch {
+    const opened = Result.try(() => connect(url))
+    if (Result.isFailure(opened)) {
       this.#lost(1006)
       return
     }
+    const socket = opened.success
     this.#socket = socket
     socket.addEventListener("open", () => {
       if (this.#socket !== socket) return
@@ -238,12 +240,9 @@ export class LiveClient {
     })
     socket.addEventListener("message", (event) => {
       if (this.#socket !== socket || typeof event.data !== "string") return
-      let message: { type?: unknown; id?: unknown; status?: unknown; digest?: unknown; body?: unknown; code?: unknown; message?: unknown }
-      try {
-        message = JSON.parse(event.data) as typeof message
-      } catch {
-        return
-      }
+      const decoded = decodeMessage(event.data)
+      if (Option.isNone(decoded)) return
+      const message = decoded.value
       if (message.type === "refused" && typeof message.code === "string" && typeof message.message === "string") {
         const id = typeof message.id === "string" ? message.id : null
         const entry = id !== null ? this.#byId.get(id) : undefined

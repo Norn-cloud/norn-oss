@@ -1,3 +1,4 @@
+import { Data, Effect } from "effect"
 import { canonicalJson } from "./norn1.ts"
 export { canonicalJson } from "./norn1.ts"
 
@@ -205,15 +206,17 @@ export function isWellFormedDigest(value: string): value is Digest {
 }
 
 /** Computes `norn_ir::function::output_manifest_digest` using WebCrypto SHA-256. */
-export async function computeOutputManifestDigest(
+export function computeOutputManifestDigest(
   outputs: readonly OutputRef[],
   summary: RuntimeObject,
 ): Promise<Digest> {
-  const payload = `${OUTPUT_MANIFEST_DOMAIN}${canonicalJson({ outputs, summary })}`
-  const bytes = textEncoder.encode(payload)
-  const hashBuffer = await crypto.subtle.digest("SHA-256", bytes)
-  const hex = Array.from(new Uint8Array(hashBuffer), (b) => b.toString(16).padStart(2, "0")).join("")
-  return `sha256:${hex}`
+  return Effect.runPromise(Effect.map(Effect.promise(() => {
+    const payload = `${OUTPUT_MANIFEST_DOMAIN}${canonicalJson({ outputs, summary })}`
+    return crypto.subtle.digest("SHA-256", textEncoder.encode(payload))
+  }), hash => {
+    const hex = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("")
+    return `sha256:${hex}` as const
+  }))
 }
 
 /** Declares one plain async performer bound to its immutable `FunctionManifest` digest. */
@@ -242,24 +245,20 @@ export function defineEffectPerformer<I extends RuntimeObject, O extends Runtime
     id: spec.id,
     version: spec.version,
     manifest: spec.manifest,
-    run: async (input, ctx) => {
-      const exit = await spec.runtime.runPromiseExit(spec.run(input, ctx), { signal: ctx.signal })
+    run: (input, ctx) => Effect.runPromise(Effect.gen(function* () {
+      const exit = yield* Effect.promise(() => spec.runtime.runPromiseExit(spec.run(input, ctx), { signal: ctx.signal }))
       if (exit._tag === "Success") return exit.value
       const failure = extractEffectFailure(exit.cause)
-      if (failure.kind === "interrupt") {
-        throw new CancelledSignal()
-      }
-      if (failure.kind === "fail") {
-        throw toPerformerError(failure.error)
-      }
-      throw failure.defect
-    },
+      if (failure.kind === "interrupt") return yield* new CancelledSignal()
+      if (failure.kind === "fail") return yield* Effect.fail(toPerformerError(failure.error))
+      return yield* Effect.die(failure.defect)
+    })),
   })
 }
 
-class CancelledSignal extends Error {
+class CancelledSignal extends Data.TaggedError("CancelledSignal")<{ message: string }> {
   constructor() {
-    super("performer interrupted")
+    super({ message: "performer interrupted" })
     this.name = "CancelledSignal"
   }
 }

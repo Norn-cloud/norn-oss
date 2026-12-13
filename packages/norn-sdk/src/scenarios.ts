@@ -1,3 +1,4 @@
+import { Effect } from "effect"
 /**
  * Scenarios: copy-on-write forks of the live cell where governed actions run under the live rules
  * and never reach live (`norn_api::scenarios`). Every call goes through the server's own routes and
@@ -82,8 +83,8 @@ export function scenarios<M extends ActionMapShape<M>, O extends ObjectMapShape<
         ...abort(options.signal),
       })
     },
-    object: async <T extends keyof O & string>(scenarioId: string, type: T, id: string, signal?: AbortSignal) =>
-      objectRecord<O, T>(await client.get("/v1/scenarios/{scenarioId}/objects/{type}/{id}", { path: { scenarioId, type, id }, ...abort(signal) })),
+    object: <T extends keyof O & string>(scenarioId: string, type: T, id: string, signal?: AbortSignal) =>
+      Effect.runPromise(Effect.map(Effect.promise(() => client.get("/v1/scenarios/{scenarioId}/objects/{type}/{id}", { path: { scenarioId, type, id }, ...abort(signal) })), objectRecord<O, T>)),
     answer: (scenarioId, question, signal) => client.get("/v1/scenarios/{scenarioId}/questions/{question}/answer", { path: { scenarioId, question }, ...abort(signal) }),
     diff: (scenarioId, options = {}) => client.get("/v1/scenarios/{scenarioId}:diff", {
       path: { scenarioId },

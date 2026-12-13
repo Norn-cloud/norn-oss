@@ -1,3 +1,4 @@
+import { Effect, Result } from "effect"
 /**
  * JSON text read with every number kept as its exact source token (a string), never a binary64
  * `number`: the cell's runtime values are exact decimals (`norn_ir::RuntimeValue`), and
@@ -99,13 +100,12 @@ export function readJson<N>(text: string, number: (token: string, path: readonly
     const digits = token(NUMBER) ?? fail()
     return number(digits, path)
   }
-  try {
+  const parsed = Result.try(() => {
     const result = value()
     space()
     return at === text.length ? result : undefined
-  } catch (error) {
-    // Too deep to read is no document either.
-    if (error instanceof SyntaxError || error instanceof RangeError) return undefined
-    throw error
-  }
+  })
+  if (Result.isSuccess(parsed)) return parsed.success
+  if (parsed.failure instanceof SyntaxError || parsed.failure instanceof RangeError) return undefined
+  return Effect.runSync(Effect.die(parsed.failure))
 }
