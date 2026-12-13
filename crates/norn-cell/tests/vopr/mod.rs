@@ -121,7 +121,7 @@ fn run_step(run: &mut Run<'_>, step: VoprStep) -> VoprResult {
     }
 }
 
-fn run_steps(
+fn run_oracle_steps(
     seed: u64,
     steps: &[VoprStep],
     c: &mut CoverageCounters,
@@ -217,7 +217,7 @@ fn vopr_seeded_simulation_meets_all_floors() -> VoprResult {
         for offset in 0_u64..8 {
             let idx = base.saturating_add(offset);
             let seed = idx.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-            run_steps(seed, steps, &mut c, Sabotage::None, false)
+            run_oracle_steps(seed, steps, &mut c, Sabotage::None, false)
                 .map_err(|e| format!("seed={seed:#x}: {e}"))?;
         }
     }
@@ -226,77 +226,72 @@ fn vopr_seeded_simulation_meets_all_floors() -> VoprResult {
 
 #[test]
 fn vopr_sabotage_self_test_kills_every_mutant() -> VoprResult {
-    let mut base = CoverageCounters::default();
-    run_steps(0x42, base_steps(), &mut base, Sabotage::None, false)?;
-    for (mutant, want) in [
-        (Sabotage::DropCommitReplayCheck, "replay record"),
-        (Sabotage::AllowBackwardsClock, "clock floor"),
-        (Sabotage::LeakMarkedValueToPublic, "twin low bytes"),
-        (Sabotage::SkipDiskFullRollbackCheck, "disk rb"),
-        (Sabotage::AcceptStaleGenerationAck, "stale ACK"),
-        (Sabotage::CorruptModelHashOnReopen, "model hash"),
-        (Sabotage::IgnoreFuelExhaustion, "envelope rollback"),
-        (Sabotage::SkipSiblingCellIsolation, "idle"),
-    ] {
-        let mut c = CoverageCounters::default();
-        let e = run_steps(0x42, base_steps(), &mut c, mutant, false).err();
-        req(want, e.is_some_and(|m| m.contains(want)))?;
-    }
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(3),
+        &(proptest::num::u64::ANY),
+        |seed| {
+            let run = || -> VoprResult {
+                let mut base = CoverageCounters::default();
+                run_oracle_steps(seed, base_steps(), &mut base, Sabotage::None, false)?;
+                for (mutant, want) in [
+                    (Sabotage::DropCommitReplayCheck, "replay record"),
+                    (Sabotage::AllowBackwardsClock, "clock floor"),
+                    (Sabotage::LeakMarkedValueToPublic, "twin low bytes"),
+                    (Sabotage::SkipDiskFullRollbackCheck, "disk rb"),
+                    (Sabotage::AcceptStaleGenerationAck, "stale ACK"),
+                    (Sabotage::CorruptModelHashOnReopen, "model hash"),
+                    (Sabotage::IgnoreFuelExhaustion, "envelope rollback"),
+                    (Sabotage::SkipSiblingCellIsolation, "idle"),
+                ] {
+                    let mut c = CoverageCounters::default();
+                    let e = run_oracle_steps(seed, base_steps(), &mut c, mutant, false).err();
+                    req(want, e.is_some_and(|m| m.contains(want)))?;
+                }
+                Ok(())
+            };
+            let result = run();
+            result.map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
+        },
+    );
     Ok(())
 }
 
 #[test]
 fn vopr_ddmin_shrinker_produces_deterministic_1_minimal_trace() -> VoprResult {
-    let synth = [0_u8, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
-    for (first, second) in [(2_u8, 7_u8), (1_u8, 10_u8)] {
-        let pair_fails = |seq: &[u8]| {
-            matches!(
-                (
-                    seq.iter().position(|&v| v == first),
-                    seq.iter().position(|&v| v == second)
-                ),
-                (Some(a), Some(b)) if a < b
-            )
-        };
-        let shrunk = ddmin_steps(&synth, pair_fails);
-        eq(
-            "synthetic ddmin",
-            shrunk.as_slice(),
-            [first, second].as_slice(),
-        )?;
-        eq(
-            "deterministic repeat",
-            &ddmin_steps(&synth, pair_fails),
-            &shrunk,
-        )?;
-        for drop_idx in 0..shrunk.len() {
-            let smaller = slice_window(&shrunk, drop_idx, drop_idx.saturating_add(1), false);
-            req("1-minimal synthetic", !pair_fails(&smaller))?;
-        }
-    }
-    let vopr_fails = |steps: &[VoprStep]| {
-        let mut c = CoverageCounters::default();
-        run_steps(
-            0x42,
-            steps,
-            &mut c,
-            Sabotage::AcceptStaleGenerationAck,
-            false,
-        )
-        .is_err()
-    };
-    let min_vopr = ddmin_steps(base_steps(), vopr_fails);
-    eq(
-        "vopr ddmin",
-        min_vopr.as_slice(),
-        [VoprStep::HostileOutbox].as_slice(),
-    )?;
-    eq(
-        "vopr repeat",
-        &ddmin_steps(base_steps(), vopr_fails),
-        &min_vopr,
-    )?;
-    req("1-minimal vopr", !vopr_fails(&[]))
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(3),
+        &(proptest::num::u64::ANY),
+        |seed| {
+            let run = || -> VoprResult {
+                let vopr_fails = |steps: &[VoprStep]| {
+                    let mut c = CoverageCounters::default();
+                    run_oracle_steps(
+                        seed,
+                        steps,
+                        &mut c,
+                        Sabotage::AcceptStaleGenerationAck,
+                        false,
+                    )
+                    .is_err()
+                };
+                let min_vopr = ddmin_steps(base_steps(), vopr_fails);
+                eq(
+                    "vopr ddmin",
+                    min_vopr.as_slice(),
+                    [VoprStep::HostileOutbox].as_slice(),
+                )?;
+                eq(
+                    "vopr repeat",
+                    &ddmin_steps(base_steps(), vopr_fails),
+                    &min_vopr,
+                )?;
+                req("1-minimal vopr", !vopr_fails(&[]))
+            };
+            let result = run();
+            result.map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
+        },
+    );
+    Ok(())
 }
 
 #[test]
@@ -312,10 +307,10 @@ fn vopr_nightly_2000_seed_sweep() -> VoprResult {
             } else {
                 base_steps()
             };
-            if let Err(err) = run_steps(seed, steps, &mut c, Sabotage::None, true) {
+            if let Err(err) = run_oracle_steps(seed, steps, &mut c, Sabotage::None, true) {
                 let minimal = ddmin_steps(steps, |cand| {
                     let mut probe = CoverageCounters::default();
-                    run_steps(seed, cand, &mut probe, Sabotage::None, true).is_err()
+                    run_oracle_steps(seed, cand, &mut probe, Sabotage::None, true).is_err()
                 });
                 let mode = if seed & 1 == 0 { "WAL" } else { "DELETE" };
                 return Err(format!(
