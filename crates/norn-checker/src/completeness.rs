@@ -875,8 +875,7 @@ fn evaluate(
     let effects = events
         .effects
         .get(t.instance_ref.as_str())
-        .map(Vec::as_slice)
-        .unwrap_or_default();
+        .map_or_default(Vec::as_slice);
     let witnesses = if expected == Kind::Decision {
         decision_witnesses(effects, &a.effect)
     } else {
