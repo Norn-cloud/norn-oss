@@ -855,52 +855,60 @@ mod tests {
 
     fn digest(workspace: &TempWorkspace) -> Result<String, String> { super::source_digest(workspace.path()) }
 
-    #[test]
-    fn hidden_entries_and_target_directories_are_skipped_but_a_file_named_target_counts() {
-        let base = digest(&tree("base")).unwrap();
-        for (files, skipped) in [
-            (&[".hidden", ".git/config", "src/.cache/blob", "target/debug/out", "src/target/nested"][..], true),
-            (&["src/target"][..], false),
-        ] {
-            let workspace = tree("files");
-            for file in files { workspace.write(file, "x").unwrap(); }
-            assert_eq!(digest(&workspace).unwrap() == base, skipped, "{files:?}");
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+        #[test]
+        fn hidden_entries_and_target_directories_are_skipped_but_a_file_named_target_counts(generated in "[.][a-z]{5,14}") {
+            let base = digest(&tree("base")).unwrap();
+            for (files, skipped) in [
+                (&[generated.as_str(), ".git/config", "src/.cache/blob", "target/debug/out", "src/target/nested"][..], true),
+                (&["src/target"][..], false),
+            ] {
+                let workspace = tree("files");
+                for file in files {
+                    workspace.write(file, "x").unwrap();
+                }
+                assert_eq!(digest(&workspace).unwrap() == base, skipped, "{files:?}");
+            }
         }
     }
 
     #[cfg(unix)]
-    #[test]
-    fn hidden_links_are_skipped_and_visible_links_specials_and_non_utf8_names_refuse() {
-        use std::ffi::OsStr;
-        use std::os::unix::{ffi::OsStrExt as _, fs::symlink};
-        let base = digest(&tree("link-base")).unwrap();
-        let hidden = tree("hidden-link");
-        symlink(hidden.path().join("src/lib.rs"), hidden.path().join(".link")).unwrap();
-        symlink(hidden.path().join("src"), hidden.path().join("src/.dir")).unwrap();
-        assert_eq!(digest(&hidden).unwrap(), base);
-        let unvisited = tree("hidden-dir");
-        std::fs::create_dir_all(unvisited.path().join(".git")).unwrap();
-        symlink(unvisited.path().join("src"), unvisited.path().join(".git/link")).unwrap();
-        let _optional = std::fs::write(unvisited.path().join(".git").join(OsStr::from_bytes(b"\xff")), b"x");
-        assert_eq!(digest(&unvisited).unwrap(), base);
-        for name in ["link", "target"] {
-            let visible = tree(&format!("visible-{name}"));
-            symlink(visible.path().join("src"), visible.path().join(name)).unwrap();
-            assert!(digest(&visible).unwrap_err().contains("symlinks are refused"));
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+        #[test]
+        fn hidden_links_are_skipped_and_visible_links_specials_and_non_utf8_names_refuse(generated in "link[a-z]{4}") {
+            use std::ffi::OsStr;
+            use std::os::unix::{ffi::OsStrExt as _, fs::symlink};
+            let base = digest(&tree("link-base")).unwrap();
+            let hidden = tree("hidden-link");
+            symlink(hidden.path().join("src/lib.rs"), hidden.path().join(".link")).unwrap();
+            symlink(hidden.path().join("src"), hidden.path().join("src/.dir")).unwrap();
+            assert_eq!(digest(&hidden).unwrap(), base);
+            let unvisited = tree("hidden-dir");
+            std::fs::create_dir_all(unvisited.path().join(".git")).unwrap();
+            symlink(unvisited.path().join("src"), unvisited.path().join(".git/link")).unwrap();
+            let _optional = std::fs::write(unvisited.path().join(".git").join(OsStr::from_bytes(b"\xff")), b"x");
+            assert_eq!(digest(&unvisited).unwrap(), base);
+            for name in [generated.as_str(), "target"] {
+                let visible = tree(&format!("visible-{name}"));
+                symlink(visible.path().join("src"), visible.path().join(name)).unwrap();
+                assert!(digest(&visible).unwrap_err().contains("symlinks are refused"));
+            }
+            let socket = tree("socket");
+            let _listener = std::os::unix::net::UnixListener::bind(socket.path().join("src/sock")).unwrap();
+            let refused = digest(&socket).unwrap_err();
+            assert!(refused.contains("not a regular file"), "{refused}");
+            let non_utf8 = tree("non-utf8");
+            if std::fs::write(non_utf8.path().join(OsStr::from_bytes(b".\xff")), b"x").is_ok() {
+                assert!(digest(&non_utf8).unwrap_err().contains("non-UTF-8"));
+            }
+            let (target, links) = (tree("symlink-root-target"), TempWorkspace::new("root-link").unwrap());
+            let link = links.path().join(generated.as_str());
+            symlink(target.path(), &link).unwrap();
+            let refused = super::source_digest(&link).unwrap_err();
+            assert!(refused.contains("symlinks are refused"), "{refused}");
         }
-        let socket = tree("socket");
-        let _listener = std::os::unix::net::UnixListener::bind(socket.path().join("src/sock")).unwrap();
-        let refused = digest(&socket).unwrap_err();
-        assert!(refused.contains("not a regular file"), "{refused}");
-        let non_utf8 = tree("non-utf8");
-        if std::fs::write(non_utf8.path().join(OsStr::from_bytes(b".\xff")), b"x").is_ok() {
-            assert!(digest(&non_utf8).unwrap_err().contains("non-UTF-8"));
-        }
-        let (target, links) = (tree("symlink-root-target"), TempWorkspace::new("root-link").unwrap());
-        let link = links.path().join("link");
-        symlink(target.path(), &link).unwrap();
-        let refused = super::source_digest(&link).unwrap_err();
-        assert!(refused.contains("symlinks are refused"), "{refused}");
     }
 }
 

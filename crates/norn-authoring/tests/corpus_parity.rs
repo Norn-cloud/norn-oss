@@ -105,7 +105,8 @@ fn verify_corpus(
 }
 
 #[test]
-fn golden_corpus_parity_matches_ts_profile_checker() -> Result<(), Box<dyn std::error::Error>> {
+fn oracle_golden_corpus_parity_matches_ts_profile_checker() -> Result<(), Box<dyn std::error::Error>>
+{
     let profile = Profile::load()?;
     let checker = ProfileChecker::new(profile.clone());
     let (root, mut vfs) = mount_pinned_packages(&profile)?;
@@ -140,7 +141,8 @@ fn golden_corpus_parity_matches_ts_profile_checker() -> Result<(), Box<dyn std::
 }
 
 #[test]
-fn export_path_probes_resolve_to_recorded_identities() -> Result<(), Box<dyn std::error::Error>> {
+fn oracle_export_path_probes_resolve_to_recorded_identities()
+-> Result<(), Box<dyn std::error::Error>> {
     let profile = Profile::load()?;
     let (_, mut vfs) = mount_pinned_packages(&profile)?;
     let checker = ProfileChecker::new(profile.clone());
@@ -180,41 +182,29 @@ fn export_path_probes_resolve_to_recorded_identities() -> Result<(), Box<dyn std
     Ok(())
 }
 
-#[test]
-fn standalone_in_memory_profile_checks_enforced_without_disk_packages()
--> Result<(), Box<dyn std::error::Error>> {
-    let profile = Profile::load()?;
-    let checker = ProfileChecker::new(profile);
-
-    let mut vfs = BoundedVfs::default();
-    vfs.add_file("/support/bad.ts", "export const now = Date.now()\n")?;
-    vfs.add_file(
-        "/app/entry.ts",
-        include_str!("fixtures/standalone-reject.ts"),
-    )?;
-
-    let reports = checker.check_vfs(vfs, &["/app/entry.ts"], None)?;
-    let report = reports.first().ok_or("expected one FileReport")?;
-    let codes: Vec<&str> = report
-        .diagnostics
-        .iter()
-        .map(|diag| diag.code.as_str())
-        .collect();
-    for required in [
-        "NORN-FLOW-IMPORT",
-        "NORN-FLOW-MODULE",
-        "NORN-FLOW-CAPTURE",
-        "NORN-FLOW-EXPRESSION",
-    ] {
-        assert!(codes.contains(&required), "missing {required} in {codes:?}");
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(4))]
+    #[test]
+    fn standalone_in_memory_profile_checks_enforced_without_disk_packages(generated in "/app/e[a-z]{5}[.]ts") {
+        let check = || -> Result<(), Box<dyn std::error::Error>> {
+            let profile = Profile::load()?;
+            let checker = ProfileChecker::new(profile);
+            let mut vfs = BoundedVfs::default();
+            vfs.add_file("/support/bad.ts", "export const now = Date.now()\n")?;
+            vfs.add_file(generated.as_str(), include_str!("fixtures/standalone-reject.ts"))?;
+            let reports = checker.check_vfs(vfs, &[generated.as_str()], None)?;
+            let report = reports.first().ok_or("expected one FileReport")?;
+            let codes: Vec<&str> = report.diagnostics.iter().map(|diag| diag.code.as_str()).collect();
+            for required in ["NORN-FLOW-IMPORT", "NORN-FLOW-MODULE", "NORN-FLOW-CAPTURE", "NORN-FLOW-EXPRESSION"] {
+                assert!(codes.contains(&required), "missing {required} in {codes:?}");
+            }
+            assert!(
+                report.uses.iter().any(|usage| usage.symbol == "@norn/authoring#Norn.fn"),
+                "expected admitted Norn.fn symbol use, got: {:?}",
+                report.uses
+            );
+            Ok(())
+        };
+        check().expect("boundary law");
     }
-    assert!(
-        report
-            .uses
-            .iter()
-            .any(|usage| usage.symbol == "@norn/authoring#Norn.fn"),
-        "expected admitted Norn.fn symbol use, got: {:?}",
-        report.uses
-    );
-    Ok(())
 }

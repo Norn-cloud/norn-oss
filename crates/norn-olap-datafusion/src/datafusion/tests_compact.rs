@@ -90,7 +90,7 @@ fn history(engine: &Engine, count: u64) -> Vec<PathBuf> {
 
 /// Streaming merge matches whole-history resolution within its memory bound.
 #[test]
-fn streaming_merge_matches_whole_history() {
+fn oracle_streaming_merge_matches_whole_history() {
     a_merge_past_its_bound_or_out_of_order_refuses();
     compaction_keeps_up_under_a_memory_limit_below_the_history();
     a_reset_sweeps_unnamed_objects_and_a_refused_sync_leaves_none();

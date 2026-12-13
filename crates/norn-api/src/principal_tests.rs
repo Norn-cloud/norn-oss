@@ -57,7 +57,7 @@ fn resolve(token: &str) -> Result<Principal, Refusal> {
 }
 
 #[test]
-fn signed_tokens_match_the_role_and_accountability_model() {
+fn oracle_signed_tokens_match_the_role_and_accountability_model() {
     for kind in ["user", "service"] {
         for role in ["member", "viewer", "owner", "admin", "unknown"] {
             for method in ["password", "magic_link", "oauth", "api_key"] {

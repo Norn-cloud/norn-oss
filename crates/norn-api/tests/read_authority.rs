@@ -107,58 +107,58 @@ fn policy_host(
     (host(physical.clone()).with_authorizer(policy), calls)
 }
 
-#[test]
-fn host_read_authority_default_denial_capabilities_and_physical_scope() {
-    let physical = scope();
-    let query = scope_query(&physical.org_id, &physical.environment_id);
-    let access = request(&physical);
-    let mut bytes = Vec::new();
-    for h in [
-        host(physical.clone()),
-        host(physical.clone()).with_authorizer(Metadata),
-    ] {
-        for cap in CAPS {
-            let denied = read(&h, &query, &access, cap).expect_err("cap");
-            assert_eq!((denied.status, denied.code.as_str()), (403, "authz.denied"));
-            if bytes.is_empty() {
-                bytes = serde_json::to_vec(&denied).expect("wire");
-            }
-        }
-    }
-    let (h, calls) = policy_host(&physical, [true, false, false]);
-    let matching = physical.authz_key();
-    let mut foreign = matching.clone();
-    foreign.org = "foreign".into();
-    let mut unbound = matching.clone();
-    unbound.tenant = Some("unbound".into());
-    for (req_scope, res_scope, action) in [
-        (None, matching.clone(), "norn.read"),
-        (Some(matching.clone()), foreign, "norn.read"),
-        (Some(matching.clone()), unbound, "norn.read"),
-        (Some(matching.clone()), matching, "example.write"),
-    ] {
-        let req = request_with(req_scope, res_scope, action);
-        let denied = read(&h, &query, &req, Population).expect_err("inconsistent");
-        assert_eq!((denied.status, denied.code.as_str()), (403, "authz.denied"));
-    }
-    assert_eq!(calls.load(Ordering::SeqCst), 4);
-    let queries = [query, ScopeQuery::default(), scope_query("foreign", "dev")];
-    for mask in 0_u8..8 {
-        let grants = [mask & 1 != 0, mask & 2 != 0, mask & 4 != 0];
-        let (h, calls) = policy_host(&physical, grants);
-        for (cap, granted) in CAPS.into_iter().zip(grants) {
-            for (i, q) in queries.iter().enumerate() {
-                let outcome = read(&h, q, &access, cap);
-                if granted && i == 0 {
-                    assert!(outcome.is_ok(), "{grants:?} {cap:?}");
-                } else {
-                    let denied = outcome.expect_err("joint gate");
-                    let wire = serde_json::to_vec(&denied).expect("wire");
-                    assert_eq!((denied.status, wire.as_slice()), (403, bytes.as_slice()));
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+    #[test]
+    fn host_read_authority_default_denial_capabilities_and_physical_scope(generated in "foreign_[a-z]{5}") {
+        let physical = scope();
+        let query = scope_query(&physical.org_id, &physical.environment_id);
+        let access = request(&physical);
+        let mut bytes = Vec::new();
+        for h in [host(physical.clone()), host(physical.clone()).with_authorizer(Metadata)] {
+            for cap in CAPS {
+                let denied = read(&h, &query, &access, cap).expect_err("cap");
+                assert_eq!((denied.status, denied.code.as_str()), (403, "authz.denied"));
+                if bytes.is_empty() {
+                    bytes = serde_json::to_vec(&denied).expect("wire");
                 }
             }
         }
-        assert_eq!(calls.load(Ordering::SeqCst), 9);
+        let (h, calls) = policy_host(&physical, [true, false, false]);
+        let matching = physical.authz_key();
+        let mut foreign = matching.clone();
+        foreign.org = generated.as_str().into();
+        let mut unbound = matching.clone();
+        unbound.tenant = Some("unbound".into());
+        for (req_scope, res_scope, action) in [
+            (None, matching.clone(), "norn.read"),
+            (Some(matching.clone()), foreign, "norn.read"),
+            (Some(matching.clone()), unbound, "norn.read"),
+            (Some(matching.clone()), matching, "example.write"),
+        ] {
+            let req = request_with(req_scope, res_scope, action);
+            let denied = read(&h, &query, &req, Population).expect_err("inconsistent");
+            assert_eq!((denied.status, denied.code.as_str()), (403, "authz.denied"));
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
+        let queries = [query, ScopeQuery::default(), scope_query(generated.as_str(), "dev")];
+        for mask in 0_u8..8 {
+            let grants = [mask & 1 != 0, mask & 2 != 0, mask & 4 != 0];
+            let (h, calls) = policy_host(&physical, grants);
+            for (cap, granted) in CAPS.into_iter().zip(grants) {
+                for (i, q) in queries.iter().enumerate() {
+                    let outcome = read(&h, q, &access, cap);
+                    if granted && i == 0 {
+                        assert!(outcome.is_ok(), "{grants:?} {cap:?}");
+                    } else {
+                        let denied = outcome.expect_err("joint gate");
+                        let wire = serde_json::to_vec(&denied).expect("wire");
+                        assert_eq!((denied.status, wire.as_slice()), (403, bytes.as_slice()));
+                    }
+                }
+            }
+            assert_eq!(calls.load(Ordering::SeqCst), 9);
+        }
     }
 }
 

@@ -653,7 +653,7 @@ mod tests {
     }
 
     #[test]
-    fn a_base_holds_only_reserved_ids_once_and_its_digest_ignores_order() {
+    fn oracle_a_base_holds_only_reserved_ids_once_and_its_digest_ignores_order() {
         let std_types =
             include_str!("../../../registry/core/artifacts/std.value_types.entity.json");
         let one = TrustedBase::from_sources(&[UNITS, std_types]).unwrap();
@@ -700,18 +700,24 @@ mod tests {
         }
     }
 
-    #[test]
-    fn kernel_model_refuses_cross_scope_supertype() -> Result<(), Box<dyn std::error::Error>> {
-        let super_narrow: ArtifactEnvelope = serde_json::from_value(
-            serde_json::json!({"irVersion": "0.1", "artifactId": "shop.SuperNarrow.entity", "kind": "entity", "namespace": "shop", "name": "SuperNarrow", "version": "1.0.0", "lifecycle": "draft", "scope": {"orgId": "org_a", "environmentId": "prod", "tenantId": "tenant_alpha"}, "dependencies": [], "provenance": {"source": "authoring_sdk"}, "payload": {"entityVersion": "2.0", "objectType": {"name": "shop.SuperNarrow", "properties": [{"id": "code", "type": {"kind": "text"}}], "identity": [{"name": "primary", "properties": ["code"]}]}}}),
-        )?;
-        let sub_broad: ArtifactEnvelope = serde_json::from_value(
-            serde_json::json!({"irVersion": "0.1", "artifactId": "shop.SubBroad.entity", "kind": "entity", "namespace": "shop", "name": "SubBroad", "version": "1.0.0", "lifecycle": "draft", "scope": {"orgId": "org_a", "environmentId": "prod"}, "dependencies": [], "provenance": {"source": "authoring_sdk"}, "payload": {"entityVersion": "2.0", "objectType": {"name": "shop.SubBroad", "extends": "shop.SuperNarrow", "properties": []}}}),
-        )?;
-        let err = kernel_set::kernel_model(&[super_narrow, sub_broad])
-            .err()
-            .ok_or("cross-scope supertype must fail closed")?;
-        assert!(matches!(err, KernelRefusal::Refused(_)), "{err:?}");
-        Ok(())
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+        #[test]
+        fn kernel_model_refuses_cross_scope_supertype(generated in "law_[a-z]{4,10}") {
+            let check = || -> Result<(), Box<dyn std::error::Error>> {
+                let super_narrow: ArtifactEnvelope = serde_json::from_value(
+                    serde_json::json!({"irVersion": "0.1", "artifactId": "shop.SuperNarrow.entity", "kind": "entity", "namespace": "shop", "name": "SuperNarrow", "version": "1.0.0", "lifecycle": "draft", "scope": {"orgId": "org_a", "environmentId": "prod", "tenantId": generated.as_str()}, "dependencies": [], "provenance": {"source": "authoring_sdk"}, "payload": {"entityVersion": "2.0", "objectType": {"name": "shop.SuperNarrow", "properties": [{"id": "code", "type": {"kind": "text"}}], "identity": [{"name": "primary", "properties": ["code"]}]}}}),
+                )?;
+                let sub_broad: ArtifactEnvelope = serde_json::from_value(
+                    serde_json::json!({"irVersion": "0.1", "artifactId": "shop.SubBroad.entity", "kind": "entity", "namespace": "shop", "name": "SubBroad", "version": "1.0.0", "lifecycle": "draft", "scope": {"orgId": "org_a", "environmentId": "prod"}, "dependencies": [], "provenance": {"source": "authoring_sdk"}, "payload": {"entityVersion": "2.0", "objectType": {"name": "shop.SubBroad", "extends": "shop.SuperNarrow", "properties": []}}}),
+                )?;
+                let err = kernel_set::kernel_model(&[super_narrow, sub_broad])
+                    .err()
+                    .ok_or("cross-scope supertype must fail closed")?;
+                assert!(matches!(err, KernelRefusal::Refused(_)), "{err:?}");
+                Ok(())
+            };
+            check().expect("boundary law");
+        }
     }
 }

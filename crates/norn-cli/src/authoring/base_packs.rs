@@ -817,25 +817,30 @@ mod tests {
     const APP_ITEM_TS: &str = "import { Schema } from \"effect\"; import { Norn } from \"@norn/authoring\";\nexport const Item = Norn.type({ name: \"app.Item\", title: \"Item\", version: \"0.1.0\", properties: Schema.Struct({ id: Schema.String }), identity: [{ name: \"primary\", properties: [\"id\"] }] });\n";
     const OBS_TS: &str = "import { Schema } from \"effect\"; import { Norn } from \"@norn/authoring\";\nexport const Reading = Norn.type({ name: \"acme.Reading\", role: \"happening\", immutable: true, title: \"Reading\", version: \"0.1.0\", implements: [\"core.Observation\"], properties: Schema.Struct({ observation_id: Schema.String, source_system: Schema.String, source_record: Schema.String, phenomenon_time: Schema.NullOr(Norn.json()), result_time: Schema.NullOr(Schema.Int), knowledge_frontier: Schema.NullOr(Schema.Int), sensor: Schema.String }), identity: [{ name: \"primary\", properties: [\"observation_id\"] }] });\n";
 
-    #[test]
-    #[rustfmt::skip]
-    fn manifest_base_packs_loads_ts_base_and_refuses_traversal() -> TestResult {
-        let scratch = TempWorkspace::new("manifest-base")?;
-        let ts_root = tools_norn_ts_root();
-        let core_units = std::fs::read_to_string(repo_root().join("registry/core/artifacts/core.units.json"))?;
-        scratch.write("vendor/core/core.units.json", &core_units)?;
-        scratch.write("base/common.ts", SHARED_TAG_TS)?;
-        scratch.write("src/item.ts", APP_ITEM_TS)?;
-        for (manifest, tool_root, exit, needle) in [
-            (r#"{"format":"norn-project/1","name":"base-pack-app","sources":["src"],"basePacks":["vendor/core/core.units.json","base/common.ts"],"scope":{"orgId":"local","environmentId":"dev"}}"#, Some(ts_root.as_path()), 0, ""),
-            (r#"{"format":"norn-project/1","name":"bad-base-pack-app","sources":["src"],"basePacks":["../escape"],"scope":{"orgId":"local","environmentId":"dev"}}"#, None, 2, "stay inside"),
-        ] {
-            scratch.write("norn.json", manifest)?;
-            let out = execute_check_source(&CheckSourceRequest { source: scratch.path(), context: None, base: &[], scope: crate::authoring::ExplicitScope::default(), forbid_unsafe_zen: false, tool_root, boundary_root: None });
-            assert_eq!(out.exit_code, exit, "stdout={} stderr={}", out.stdout, out.stderr);
-            if !needle.is_empty() { assert!(out.stderr.contains(needle), "{}", out.stderr); }
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+        #[test]
+        fn manifest_base_packs_loads_ts_base_and_refuses_traversal(generated in "escape[a-z]{4}") {
+            let check = || -> TestResult {
+                    let scratch = TempWorkspace::new("manifest-base")?;
+                    let ts_root = tools_norn_ts_root();
+                    let core_units = std::fs::read_to_string(repo_root().join("registry/core/artifacts/core.units.json"))?;
+                    scratch.write("vendor/core/core.units.json", &core_units)?;
+                    scratch.write("base/common.ts", SHARED_TAG_TS)?;
+                    scratch.write("src/item.ts", APP_ITEM_TS)?;
+                    for (manifest, tool_root, exit, needle) in [
+                        (r#"{"format":"norn-project/1","name":"base-pack-app","sources":["src"],"basePacks":["vendor/core/core.units.json","base/common.ts"],"scope":{"orgId":"local","environmentId":"dev"}}"#, Some(ts_root.as_path()), 0, ""),
+                        (r#"{"format":"norn-project/1","name":"bad-base-pack-app","sources":["src"],"basePacks":["../escape"],"scope":{"orgId":"local","environmentId":"dev"}}"#, None, 2, "stay inside"),
+                    ] {
+                        scratch.write("norn.json", &manifest.replace("escape",&generated))?;
+                        let out = execute_check_source(&CheckSourceRequest { source: scratch.path(), context: None, base: &[], scope: crate::authoring::ExplicitScope::default(), forbid_unsafe_zen: false, tool_root, boundary_root: None });
+                        assert_eq!(out.exit_code, exit, "stdout={} stderr={}", out.stdout, out.stderr);
+                        if !needle.is_empty() { assert!(out.stderr.contains(needle), "{}", out.stderr); }
+                    }
+                    Ok(())
+                };
+            check().expect("boundary law");
         }
-        Ok(())
     }
 
     fn assert_check_admitted(args: &CheckArgs) -> TestResult {
@@ -846,83 +851,94 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    #[rustfmt::skip]
-    fn check_artifacts_merges_cli_base_pack_with_context() -> TestResult {
-        let scratch = TempWorkspace::new("artifacts-base")?;
-        let mut args = CheckArgs::default();
-        args.artifact_input.artifacts = Some(tools_norn_ts_root().join("fixtures/definitions/crm.ir.json"));
-        args.artifact_input.context = Some(scratch.write("context.json", "{}")?);
-        args.artifact_input.base = vec![repo_root().join("registry/core/artifacts/core.units.json")];
-        args.output.format = crate::check_render::CheckFormat::Json;
-        assert_check_admitted(&args)
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+        #[test]
+        fn check_artifacts_merges_cli_base_pack_with_context(generated in "ctx[a-z]{4}[.]json") {
+            let check = || -> TestResult {
+                let scratch = TempWorkspace::new("artifacts-base")?;
+                let mut args = CheckArgs::default();
+                args.artifact_input.artifacts = Some(tools_norn_ts_root().join("fixtures/definitions/crm.ir.json"));
+                args.artifact_input.context = Some(scratch.write(generated.as_str(), "{}")?);
+                args.artifact_input.base = vec![repo_root().join("registry/core/artifacts/core.units.json")];
+                args.output.format = crate::check_render::CheckFormat::Json;
+                assert_check_admitted(&args)
+            };
+            check().expect("boundary law");
+        }
+        #[test]
+        fn foundation_shorthand_and_manifest_flag_load_standard_packs(generated in "read[a-z]{4}[.]ts") {
+            let check = || -> TestResult {
+                    assert!(!super::FOUNDATION_ARTIFACTS_JSON.contains("privacy.reveal.policy"));
+                    let scratch = TempWorkspace::new("foundation-shorthand")?;
+                    let single = scratch.write(generated.as_str(), OBS_TS)?;
+                    let app_dir = scratch.path().join("app");
+                    std::fs::create_dir_all(app_dir.join("src"))?;
+                    std::fs::write(app_dir.join("norn.json"), r#"{"sources":["src"],"foundation":true,"strictAnchoring":true,"scope":{"orgId":"org_demo","environmentId":"dev"}}"#)?;
+                    std::fs::write(app_dir.join("src/reading.ts"), OBS_TS)?;
+                    for (src, base, found, scoped) in [(&single, Some("std"), false, true), (&single, Some("foundation"), false, true), (&single, None, true, true), (&app_dir, None, false, false)] {
+                        let mut args = CheckArgs::default();
+                        args.artifact_input.base = base.into_iter().map(PathBuf::from).collect();
+                        args.artifact_input.foundation = FoundationArgs { foundation: found };
+                        args.source_input.source = Some(src.clone());
+                        if scoped { args.scope.org = Some("org_demo".into()); args.scope.env = Some("dev".into()); args.strict_anchoring = true; }
+                        args.output.format = crate::check_render::CheckFormat::Json;
+                        assert_check_admitted(&args)?;
+                    }
+                    let marked_doc = json!([{"irVersion":"0.1","artifactId":"acme.MarkedRecord.entity","kind":"entity","namespace":"acme","name":"MarkedRecord","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk","sourcePath":"src/marked.ts"},"payload":{"entityVersion":"2.0","objectType":{"name":"acme.MarkedRecord","properties":[{"id":"id","type":{"kind":"text"}},{"id":"c","type":{"kind":"text"},"markings":["pii.contact"]},{"id":"i","type":{"kind":"text"},"markings":["pii.identity"]},{"id":"f","type":{"kind":"text"},"markings":["pii.financial"]},{"id":"cf","type":{"kind":"text"},"markings":["confidential.finance"]},{"id":"h","type":{"kind":"text"},"markings":["pii.health"]}],"identity":[{"name":"primary","properties":["id"]}]}}},{"irVersion":"0.1","artifactId":"acme.marked_record.read.policy","kind":"policy","namespace":"acme","name":"MarkedRecordRead","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk","sourcePath":"src/marked.ts"},"payload":{"accessVersion":"0.1","policyId":"acme.marked_record.read","rules":[{"ruleId":"read_marked","actions":["norn.read"],"resourceType":"acme.MarkedRecord","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["member"]}}]}]}}]);
+                    let marked_file = scratch.write("marked.json", &marked_doc.to_string())?;
+                    for use_flag in [true, false] {
+                        let mut args = CheckArgs::default();
+                        args.artifact_input.artifacts = Some(marked_file.clone());
+                        args.artifact_input.foundation = FoundationArgs { foundation: use_flag };
+                        if !use_flag { args.artifact_input.base = vec![PathBuf::from("std")]; }
+                        args.scope.org = Some("org_demo".into()); args.scope.env = Some("dev".into());
+                        args.output.format = crate::check_render::CheckFormat::Json;
+                        assert_check_admitted(&args)?;
+                    }
+                    Ok(())
+                };
+            check().expect("boundary law");
+        }
     }
 
-    #[test]
-    #[rustfmt::skip]
-    fn foundation_shorthand_and_manifest_flag_load_standard_packs() -> TestResult {
-        assert!(!super::FOUNDATION_ARTIFACTS_JSON.contains("privacy.reveal.policy"));
-        let scratch = TempWorkspace::new("foundation-shorthand")?;
-        let single = scratch.write("reading.ts", OBS_TS)?;
-        let app_dir = scratch.path().join("app");
-        std::fs::create_dir_all(app_dir.join("src"))?;
-        std::fs::write(app_dir.join("norn.json"), r#"{"sources":["src"],"foundation":true,"strictAnchoring":true,"scope":{"orgId":"org_demo","environmentId":"dev"}}"#)?;
-        std::fs::write(app_dir.join("src/reading.ts"), OBS_TS)?;
-        for (src, base, found, scoped) in [(&single, Some("std"), false, true), (&single, Some("foundation"), false, true), (&single, None, true, true), (&app_dir, None, false, false)] {
-            let mut args = CheckArgs::default();
-            args.artifact_input.base = base.into_iter().map(PathBuf::from).collect();
-            args.artifact_input.foundation = FoundationArgs { foundation: found };
-            args.source_input.source = Some(src.clone());
-            if scoped { args.scope.org = Some("org_demo".into()); args.scope.env = Some("dev".into()); args.strict_anchoring = true; }
-            args.output.format = crate::check_render::CheckFormat::Json;
-            assert_check_admitted(&args)?;
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(2))]
+        #[test]
+        fn v2_foundation_strict_anchoring_and_stub_stripping(generated in 128_u16..=512) {
+            let check = || -> TestResult {
+                    let ctx = json!({ "base": [{ "kind": "entity", "payload": { "entityVersion": "2.0", "interface": { "name": "canon.Catalog" } } }, { "kind": "entity", "payload": { "entityVersion": "2.0", "objectType": { "name": "org.OrgUnit" } } }] }).to_string();
+                    for (label, artifact, expect_kept) in [
+                        ("shadowed_iface_stub", json!({ "kind": "entity", "payload": { "entityVersion": "2.0", "interface": { "name": "canon.Catalog" }, "extensions": { "norn.v2/1.0.0": { "synthesizedStub": true } } } }), false),
+                        ("shadowed_obj_stub", json!({ "kind": "entity", "payload": { "entityVersion": "2.0", "interface": { "name": "org.OrgUnit" }, "extensions": { "norn.v2/1.0.0": { "synthesizedStub": true } } } }), false),
+                        ("local_stub_kept", json!({ "kind": "entity", "payload": { "entityVersion": "2.0", "interface": { "name": "finance.CashContainer" }, "extensions": { "norn.v2/1.0.0": { "synthesizedStub": true } } } }), true),
+                        ("hand_authored_kept", json!({ "kind": "entity", "payload": { "entityVersion": "2.0", "interface": { "name": "canon.Catalog" } } }), true),
+                    ] {
+                        let parsed: Vec<Value> = serde_json::from_str(&super::strip_shadowed_v2_interface_stubs(&json!([artifact]).to_string(), &ctx)?)?;
+                        assert_eq!(parsed.len(), usize::from(expect_kept), "{label}");
+                    }
+                    let scratch = TempWorkspace::new("v2-foundation-strict")?;
+                    let v2_src = "import { Norn, T } from \"@norn/authoring/v2\"\nexport const lib = Norn.domain({ namespace: \"lib\", version: \"1.0.0\", scope: [\"org\", \"environment\"], access: \"lib.clerk\" })\nexport const clerk = Norn.access(lib, { id: \"clerk\", roles: [\"clerk\"] })\nexport const badState = Norn.refusal(lib, { code: \"bad_state\", status: \"conflict\" })\nexport const Book = Norn.object(lib, { name: \"Book\", implements: [\"canon.Catalog\"], properties: { id: T.text({ maxBytes: 64 }), code: T.text({ maxBytes: 32 }), label: T.text({ maxBytes: 120 }) }, lifecycle: { states: [\"open\", \"closed\"], initial: \"open\" } })\nexport const Loan = Norn.object(lib, { name: \"Loan\", implements: [\"core.Conversion\"], properties: { id: T.text({ maxBytes: 64 }), note: T.text({ maxBytes: 120 }) } })\nexport const closeBook = Norn.action(lib, { id: \"close_book\", pins: { book: Book }, refusal: [badState], decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.book.status !== \"open\", badState)], write: { book: { status: \"closed\" } } }) })\nexport const reopenBook = Norn.action(lib, { id: \"reopen_book\", pins: { book: Book }, refusal: [badState], decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.book.status !== \"closed\", badState)], write: { book: { status: \"open\" } } }) })\n";
+                    let ops_src = "import { E, Norn, T } from \"@norn/authoring/v2\"\nexport const ops = Norn.domain({ namespace: \"ops\", version: \"1.0.0\", scope: [\"org\", \"environment\"], access: \"ops.desk\" })\nexport const Branch = Norn.object(ops, { name: \"Branch\", extends: \"org.OrgUnit\", properties: { region: T.text({ maxBytes: 256 }) } })\nexport const BadCode = Norn.refusal(ops, { code: \"bad_code\", status: \"precondition\" })\nexport const tagBranch = Norn.action(ops, { id: \"tag_branch\", pins: { branch: Branch, unit: \"org.OrgUnit\" }, refusal: [BadCode], decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.unit.unit_code === E.text(\"\"), BadCode)], write: { branch: { region: ctx.unit.parent.display_name } } }) })\nexport const desk = Norn.access(ops, { id: \"desk\", roles: [\"clerk\"] })\n";
+                    for (file, body, forbid_dups) in [("lib.ts", v2_src, true), ("ops.ts", ops_src, false)] {
+                        let mut args = CheckArgs::default();
+                        args.source_input.source = Some(scratch.write(file, &body.replace("maxBytes: 256",&format!("maxBytes: {generated}")))?);
+                        args.artifact_input.foundation = FoundationArgs { foundation: true };
+                        args.strict_anchoring = true; args.artifact_input.forbid_structural_duplicates = forbid_dups;
+                        args.scope.org = Some("org_demo".into()); args.scope.env = Some("dev".into());
+                        args.output.format = crate::check_render::CheckFormat::Json;
+                        assert_check_admitted(&args)?;
+                    }
+                    let app = scratch.path().join("art_app");
+                    std::fs::create_dir_all(app.join("base"))?; std::fs::create_dir_all(app.join("dist"))?;
+                    std::fs::write(app.join("norn.json"), r#"{"sources":["dist"],"basePacks":["base/shared.json"],"scope":{"orgId":"org_demo","environmentId":"dev"}}"#)?;
+                    std::fs::write(app.join("base/shared.json"), json!([{"irVersion":"0.1","artifactId":"shared.Tag.interface","kind":"entity","namespace":"shared","name":"Tag","version":"0.1.0","lifecycle":"active","scope":{},"dependencies":[],"provenance":{"source":"authoring_sdk","sourcePath":"base/shared.ts"},"payload":{"entityVersion":"2.0","interface":{"name":"shared.Tag","properties":[{"id":"id","type":{"kind":"text"}}]}}}]).to_string())?;
+                    let cand = app.join("dist/item.json");
+                    std::fs::write(&cand, json!([{"irVersion":"0.1","artifactId":"acme.Item.entity","kind":"entity","namespace":"acme","name":"Item","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk","sourcePath":"dist/item.ts"},"payload":{"entityVersion":"2.0","objectType":{"name":"acme.Item","implements":["shared.Tag"],"properties":[{"id":"id","type":{"kind":"text"}}],"identity":[{"name":"primary","properties":["id"]}]}}}]).to_string())?;
+                    let mut art_args = CheckArgs::default(); art_args.artifact_input.artifacts = Some(cand); art_args.output.format = crate::check_render::CheckFormat::Json;
+                    assert_check_admitted(&art_args)
+                };
+            check().expect("boundary law");
         }
-        let marked_doc = json!([{"irVersion":"0.1","artifactId":"acme.MarkedRecord.entity","kind":"entity","namespace":"acme","name":"MarkedRecord","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk","sourcePath":"src/marked.ts"},"payload":{"entityVersion":"2.0","objectType":{"name":"acme.MarkedRecord","properties":[{"id":"id","type":{"kind":"text"}},{"id":"c","type":{"kind":"text"},"markings":["pii.contact"]},{"id":"i","type":{"kind":"text"},"markings":["pii.identity"]},{"id":"f","type":{"kind":"text"},"markings":["pii.financial"]},{"id":"cf","type":{"kind":"text"},"markings":["confidential.finance"]},{"id":"h","type":{"kind":"text"},"markings":["pii.health"]}],"identity":[{"name":"primary","properties":["id"]}]}}},{"irVersion":"0.1","artifactId":"acme.marked_record.read.policy","kind":"policy","namespace":"acme","name":"MarkedRecordRead","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk","sourcePath":"src/marked.ts"},"payload":{"accessVersion":"0.1","policyId":"acme.marked_record.read","rules":[{"ruleId":"read_marked","actions":["norn.read"],"resourceType":"acme.MarkedRecord","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["member"]}}]}]}}]);
-        let marked_file = scratch.write("marked.json", &marked_doc.to_string())?;
-        for use_flag in [true, false] {
-            let mut args = CheckArgs::default();
-            args.artifact_input.artifacts = Some(marked_file.clone());
-            args.artifact_input.foundation = FoundationArgs { foundation: use_flag };
-            if !use_flag { args.artifact_input.base = vec![PathBuf::from("std")]; }
-            args.scope.org = Some("org_demo".into()); args.scope.env = Some("dev".into());
-            args.output.format = crate::check_render::CheckFormat::Json;
-            assert_check_admitted(&args)?;
-        }
-        Ok(())
-    }
-
-    #[test]
-    #[rustfmt::skip]
-    fn v2_foundation_strict_anchoring_and_stub_stripping() -> TestResult {
-        let ctx = json!({ "base": [{ "kind": "entity", "payload": { "entityVersion": "2.0", "interface": { "name": "canon.Catalog" } } }, { "kind": "entity", "payload": { "entityVersion": "2.0", "objectType": { "name": "org.OrgUnit" } } }] }).to_string();
-        for (label, artifact, expect_kept) in [
-            ("shadowed_iface_stub", json!({ "kind": "entity", "payload": { "entityVersion": "2.0", "interface": { "name": "canon.Catalog" }, "extensions": { "norn.v2/1.0.0": { "synthesizedStub": true } } } }), false),
-            ("shadowed_obj_stub", json!({ "kind": "entity", "payload": { "entityVersion": "2.0", "interface": { "name": "org.OrgUnit" }, "extensions": { "norn.v2/1.0.0": { "synthesizedStub": true } } } }), false),
-            ("local_stub_kept", json!({ "kind": "entity", "payload": { "entityVersion": "2.0", "interface": { "name": "finance.CashContainer" }, "extensions": { "norn.v2/1.0.0": { "synthesizedStub": true } } } }), true),
-            ("hand_authored_kept", json!({ "kind": "entity", "payload": { "entityVersion": "2.0", "interface": { "name": "canon.Catalog" } } }), true),
-        ] {
-            let parsed: Vec<Value> = serde_json::from_str(&super::strip_shadowed_v2_interface_stubs(&json!([artifact]).to_string(), &ctx)?)?;
-            assert_eq!(parsed.len(), usize::from(expect_kept), "{label}");
-        }
-        let scratch = TempWorkspace::new("v2-foundation-strict")?;
-        let v2_src = "import { Norn, T } from \"@norn/authoring/v2\"\nexport const lib = Norn.domain({ namespace: \"lib\", version: \"1.0.0\", scope: [\"org\", \"environment\"], access: \"lib.clerk\" })\nexport const clerk = Norn.access(lib, { id: \"clerk\", roles: [\"clerk\"] })\nexport const badState = Norn.refusal(lib, { code: \"bad_state\", status: \"conflict\" })\nexport const Book = Norn.object(lib, { name: \"Book\", implements: [\"canon.Catalog\"], properties: { id: T.text({ maxBytes: 64 }), code: T.text({ maxBytes: 32 }), label: T.text({ maxBytes: 120 }) }, lifecycle: { states: [\"open\", \"closed\"], initial: \"open\" } })\nexport const Loan = Norn.object(lib, { name: \"Loan\", implements: [\"core.Conversion\"], properties: { id: T.text({ maxBytes: 64 }), note: T.text({ maxBytes: 120 }) } })\nexport const closeBook = Norn.action(lib, { id: \"close_book\", pins: { book: Book }, refusal: [badState], decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.book.status !== \"open\", badState)], write: { book: { status: \"closed\" } } }) })\nexport const reopenBook = Norn.action(lib, { id: \"reopen_book\", pins: { book: Book }, refusal: [badState], decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.book.status !== \"closed\", badState)], write: { book: { status: \"open\" } } }) })\n";
-        let ops_src = "import { E, Norn, T } from \"@norn/authoring/v2\"\nexport const ops = Norn.domain({ namespace: \"ops\", version: \"1.0.0\", scope: [\"org\", \"environment\"], access: \"ops.desk\" })\nexport const Branch = Norn.object(ops, { name: \"Branch\", extends: \"org.OrgUnit\", properties: { region: T.text({ maxBytes: 256 }) } })\nexport const BadCode = Norn.refusal(ops, { code: \"bad_code\", status: \"precondition\" })\nexport const tagBranch = Norn.action(ops, { id: \"tag_branch\", pins: { branch: Branch, unit: \"org.OrgUnit\" }, refusal: [BadCode], decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.unit.unit_code === E.text(\"\"), BadCode)], write: { branch: { region: ctx.unit.parent.display_name } } }) })\nexport const desk = Norn.access(ops, { id: \"desk\", roles: [\"clerk\"] })\n";
-        for (file, body, forbid_dups) in [("lib.ts", v2_src, true), ("ops.ts", ops_src, false)] {
-            let mut args = CheckArgs::default();
-            args.source_input.source = Some(scratch.write(file, body)?);
-            args.artifact_input.foundation = FoundationArgs { foundation: true };
-            args.strict_anchoring = true; args.artifact_input.forbid_structural_duplicates = forbid_dups;
-            args.scope.org = Some("org_demo".into()); args.scope.env = Some("dev".into());
-            args.output.format = crate::check_render::CheckFormat::Json;
-            assert_check_admitted(&args)?;
-        }
-        let app = scratch.path().join("art_app");
-        std::fs::create_dir_all(app.join("base"))?; std::fs::create_dir_all(app.join("dist"))?;
-        std::fs::write(app.join("norn.json"), r#"{"sources":["dist"],"basePacks":["base/shared.json"],"scope":{"orgId":"org_demo","environmentId":"dev"}}"#)?;
-        std::fs::write(app.join("base/shared.json"), json!([{"irVersion":"0.1","artifactId":"shared.Tag.interface","kind":"entity","namespace":"shared","name":"Tag","version":"0.1.0","lifecycle":"active","scope":{},"dependencies":[],"provenance":{"source":"authoring_sdk","sourcePath":"base/shared.ts"},"payload":{"entityVersion":"2.0","interface":{"name":"shared.Tag","properties":[{"id":"id","type":{"kind":"text"}}]}}}]).to_string())?;
-        let cand = app.join("dist/item.json");
-        std::fs::write(&cand, json!([{"irVersion":"0.1","artifactId":"acme.Item.entity","kind":"entity","namespace":"acme","name":"Item","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk","sourcePath":"dist/item.ts"},"payload":{"entityVersion":"2.0","objectType":{"name":"acme.Item","implements":["shared.Tag"],"properties":[{"id":"id","type":{"kind":"text"}}],"identity":[{"name":"primary","properties":["id"]}]}}}]).to_string())?;
-        let mut art_args = CheckArgs::default(); art_args.artifact_input.artifacts = Some(cand); art_args.output.format = crate::check_render::CheckFormat::Json;
-        assert_check_admitted(&art_args)
     }
 }

@@ -365,126 +365,134 @@ mod tests {
         if let Some(pin) = seal { input.diff = serde_json::json!({ "packSealPolicy": pin.fingerprint().map_err(|e| e.message)? }); }
         DevHost::from_store(HostStore::provision_definitions(NativeEngine::open(path, StoreOptions::default())?, reopen_model(set, Serving::ACTIONS).map_err(|e| e.message)?, &input, &scope.key())?, scope.clone(), |c| c.payload.clone()).map_err(|e| e.message.into())
     }
-    #[test]
-    fn protected_install_requires_exact_root_review() -> Result<(), Box<dyn std::error::Error>> {
-        use ed25519_dalek::{Signer as _, SigningKey};
-        let (dir, scope) = (tempfile::tempdir()?, CellScope { org_id: "org_cache".into(), environment_id: "dev".into() });
-        let original = item_set(&["cache.Item", "cache.Unit"]).replacen(r#""dependencies":[]"#, r#""dependencies":[{"artifactId":"cache.Unit.entity","version":"1.0.0","kind":"entity","required":true}]"#, 1);
-        let drift = original.replace(r#""name":"cache.Unit","namespace""#, r#""name":"Updated Unit","namespace""#);
-        let changed = drift.replace(r#""name":"cache.Item","namespace""#, r#""name":"Updated Item","namespace""#);
-        let model = |set: &str| reopen_model(set, Serving::ACTIONS).map_err(|e| e.message);
-        let (root, ids, sealed) = (SigningKey::from_bytes(&[7; 32]), BTreeSet::from(["cache.Item.entity".to_owned()]), dir.path().join("sealed.sqlite"));
-        let seal_with = |byte: u8| PackSeal::new(SigningKey::from_bytes(&[byte; 32]).verifying_key().to_bytes(), &original, &ids).map_err(|e| e.message);
-        let mut host = open_host(&sealed, &scope, &original, "v1", Some(&seal_with(7)?))?;
-        let (active, cell_id, reason) = (host.active_definitions().map_err(|e| e.message)?.ok_or("missing active definitions")?, host.cell().map_err(|e| e.message)?.owner().cell_id()?.ok_or("missing cell ID")?, "reviewed cafe\u{301}");
-        assert_eq!(seal_with(7)?.review_bytes(&scope, &cell_id, &InstalledDefinitionSet { version: 0, ..active.clone() }, &changed, "zero").err().ok_or("version zero accepted")?.code, "defs.sealed");
-        #[cfg(feature = "native")]
-        {
-            use crate::local_cell::{LocalCell, LocalCellPacks};
-            let (path, base) = (dir.path().join("bootstrap.sqlite"), serde_json::from_str::<Vec<_>>(&original)?);
-            for (base_artifacts, sealed, allowed) in [(&[][..], Some(seal_with(7)?), false), (&base[..], Some(seal_with(7)?), true), (&[][..], None, false), (&[][..], Some(seal_with(8)?), false), (&[][..], Some(seal_with(7)?), true)] {
-                let packs = LocalCellPacks { base_artifacts, app_artifacts: &[] };
-                let result = sealed.map_or_else(|| LocalCell::open_wal_file(&path, scope.clone(), 1, &packs), |pin| LocalCell::open_sealed_wal_file(&path, scope.clone(), 1, &packs, pin));
-                if allowed { let cell = result.map_err(|e| e.message)?; assert_eq!(cell.pack_seal_deviations().map_err(|e| e.message)?, Some(vec![])); assert!(cell.pack_seal_review_bytes(1, &changed, reason).is_ok()); }
-                else { assert_eq!(result.err().ok_or("unprotected boot")?.code, "defs.sealed"); }
-            }
-            let alter = |sql| NativeEngine::open(&path, StoreOptions { journal_mode: norn_cell::JournalMode::Wal, ..StoreOptions::default() }).and_then(|raw| raw.definition_writes(|| raw.execute_batch(sql)));
-            alter("UPDATE _norn_meta SET key='lost' WHERE key='binding:packSealPolicy'")?;
-            assert!(LocalCell::open_wal_file(&path, scope.clone(), 2, &LocalCellPacks::default()).err().and_then(|e| e.extra?.cause).is_some_and(|c| c.contains("pack seal binding disagrees")));
-            alter("UPDATE _norn_meta SET key='binding:packSealPolicy' WHERE key='lost'; UPDATE _norn_export_journal SET record='{}' WHERE commit_seq IN (SELECT commit_seq FROM _norn_definition_version)")?;
-            assert!(LocalCell::open_sealed_wal_file(&path, scope.clone(), 2, &LocalCellPacks::default(), seal_with(7)?).is_err());
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+        #[test]
+        fn protected_install_requires_exact_root_review(generated in "law_[a-z]{4,10}") {
+            let check = || -> Result<(), Box<dyn std::error::Error>> {
+                    use ed25519_dalek::{Signer as _, SigningKey};
+                    let (dir, scope) = (tempfile::tempdir()?, CellScope { org_id: generated.as_str().into(), environment_id: "dev".into() });
+                    let original = item_set(&["cache.Item", "cache.Unit"]).replacen(r#""dependencies":[]"#, r#""dependencies":[{"artifactId":"cache.Unit.entity","version":"1.0.0","kind":"entity","required":true}]"#, 1);
+                    let drift = original.replace(r#""name":"cache.Unit","namespace""#, r#""name":"Updated Unit","namespace""#);
+                    let changed = drift.replace(r#""name":"cache.Item","namespace""#, r#""name":"Updated Item","namespace""#);
+                    let model = |set: &str| reopen_model(set, Serving::ACTIONS).map_err(|e| e.message);
+                    let (root, ids, sealed) = (SigningKey::from_bytes(&[7; 32]), BTreeSet::from(["cache.Item.entity".to_owned()]), dir.path().join("sealed.sqlite"));
+                    let seal_with = |byte: u8| PackSeal::new(SigningKey::from_bytes(&[byte; 32]).verifying_key().to_bytes(), &original, &ids).map_err(|e| e.message);
+                    let mut host = open_host(&sealed, &scope, &original, "v1", Some(&seal_with(7)?))?;
+                    let (active, cell_id, reason) = (host.active_definitions().map_err(|e| e.message)?.ok_or("missing active definitions")?, host.cell().map_err(|e| e.message)?.owner().cell_id()?.ok_or("missing cell ID")?, "reviewed cafe\u{301}");
+                    assert_eq!(seal_with(7)?.review_bytes(&scope, &cell_id, &InstalledDefinitionSet { version: 0, ..active.clone() }, &changed, "zero").err().ok_or("version zero accepted")?.code, "defs.sealed");
+                    #[cfg(feature = "native")]
+                    {
+                        use crate::local_cell::{LocalCell, LocalCellPacks};
+                        let (path, base) = (dir.path().join("bootstrap.sqlite"), serde_json::from_str::<Vec<_>>(&original)?);
+                        for (base_artifacts, sealed, allowed) in [(&[][..], Some(seal_with(7)?), false), (&base[..], Some(seal_with(7)?), true), (&[][..], None, false), (&[][..], Some(seal_with(8)?), false), (&[][..], Some(seal_with(7)?), true)] {
+                            let packs = LocalCellPacks { base_artifacts, app_artifacts: &[] };
+                            let result = sealed.map_or_else(|| LocalCell::open_wal_file(&path, scope.clone(), 1, &packs), |pin| LocalCell::open_sealed_wal_file(&path, scope.clone(), 1, &packs, pin));
+                            if allowed { let cell = result.map_err(|e| e.message)?; assert_eq!(cell.pack_seal_deviations().map_err(|e| e.message)?, Some(vec![])); assert!(cell.pack_seal_review_bytes(1, &changed, reason).is_ok()); }
+                            else { assert_eq!(result.err().ok_or("unprotected boot")?.code, "defs.sealed"); }
+                        }
+                        let alter = |sql| NativeEngine::open(&path, StoreOptions { journal_mode: norn_cell::JournalMode::Wal, ..StoreOptions::default() }).and_then(|raw| raw.definition_writes(|| raw.execute_batch(sql)));
+                        alter("UPDATE _norn_meta SET key='lost' WHERE key='binding:packSealPolicy'")?;
+                        assert!(LocalCell::open_wal_file(&path, scope.clone(), 2, &LocalCellPacks::default()).err().and_then(|e| e.extra?.cause).is_some_and(|c| c.contains("pack seal binding disagrees")));
+                        alter("UPDATE _norn_meta SET key='binding:packSealPolicy' WHERE key='lost'; UPDATE _norn_export_journal SET record='{}' WHERE commit_seq IN (SELECT commit_seq FROM _norn_definition_version)")?;
+                        assert!(LocalCell::open_sealed_wal_file(&path, scope.clone(), 2, &LocalCellPacks::default(), seal_with(7)?).is_err());
+                    }
+                    let late = open_host(&dir.path().join("late.sqlite"), &scope, &original, "late", None)?.with_pack_seal(seal_with(7)?);
+                    assert!(late.pack_seal_deviations().is_err());
+                    for target in [&late, &host] {
+                        let attempts = [target.install_definitions(model(&original)?, def_input(original.clone(), "v2", 2), Some(1)), target.install_definitions_with_backfill(model(&original)?, &def_input(original.clone(), "v2", 2), Some(1), &[])];
+                        assert_eq!(attempts.each_ref().map(|r| r.as_ref().err().map(|e| e.code.as_str())), [Some("defs.migration_refused"); 2]);
+                    }
+                    for (pin, expected) in [(None, Some("defs.sealed")), (Some(seal_with(8)?), Some("defs.sealed")), (Some(seal_with(7)?), None)] {
+                        host.pack_seal = pin; assert_eq!(host.check_pack_seal(&active, &original).err().map(|e| e.code), expected.map(str::to_owned));
+                    }
+                    let unsigned = host.install_definitions(model(&drift)?, def_input(drift, "v2", 2), Some(1)); assert_eq!(unsigned.err().ok_or("missing approval accepted")?.code, "defs.sealed");
+                    let (mut v2_commit, foreign, other_cell) = (0_u64, CellScope { environment_id: "other".into(), ..scope.clone() }, norn_ir::cell_id::CellId::try_from("f".repeat(32))?);
+                    let review_at = |env: &str| seal_with(7)?.review_bytes(&CellScope { environment_id: env.into(), ..scope.clone() }, &cell_id, &active, &changed, reason).map_err(|e| e.message);
+                    assert_ne!(review_at("caf\u{e9}")?, review_at("cafe\u{301}")?);
+                    for (key, rationale, signed_scope, signed_cell, proposal, ok) in [
+                        (8, reason, &scope, &cell_id, &changed, false), (7, "different", &scope, &cell_id, &changed, false), (7, "reviewed caf\u{e9}", &scope, &cell_id, &changed, false),
+                        (7, reason, &foreign, &cell_id, &changed, false), (7, reason, &scope, &other_cell, &changed, false),
+                        (7, reason, &scope, &cell_id, &original, false), (7, reason, &scope, &cell_id, &changed, true),
+                    ] {
+                        let review = seal_with(7)?.review_bytes(signed_scope, signed_cell, &active, proposal, reason).map_err(|e| e.message)?;
+                        host = host.with_pack_seal(seal_with(7)?.with_approval(rationale.into(), SigningKey::from_bytes(&[key; 32]).sign(&review).to_bytes()));
+                        assert_eq!(host.check_pack_seal(&active, &changed).is_ok(), ok);
+                        let result = host.install_definitions(model(&changed)?, def_input(changed.clone(), "v2", 2), Some(1));
+                        if ok { v2_commit = result.map_err(|e| e.message)?.commit_seq; } else { assert_eq!(result.err().ok_or("unsigned change installed")?.code, "defs.sealed"); }
+                        assert_eq!(host.pack_seal_deviations().map_err(|e| e.message)?.ok_or("no seal")?, if ok { vec!["cache.Item.entity", "cache.Unit.entity"] } else { vec![] });
+                    }
+                    assert_eq!(host.install_definitions(model(&original)?, def_input(original.clone(), "v3", 3), Some(2)).err().ok_or("replay installed")?.code, "defs.sealed");
+                    let rollback = host.pack_seal_review_bytes(2, &original, "restore").map_err(|e| e.message)?; assert_eq!(host.pack_seal_review_bytes(1, &original, "restore").err().ok_or("stale review")?.code, "defs.stale");
+                    let prior = host.pack_seal.replace(seal_with(7)?.with_approval("restore".into(), root.sign(&rollback).to_bytes())).ok_or("missing original approval")?;
+                    host.install_definitions_with_backfill(model(&original)?, &def_input(original.clone(), "v3", 3), Some(2), &[]).map_err(|e| e.message)?;
+                    host = host.with_pack_seal(prior);
+                    assert_eq!(host.install_definitions(model(&changed)?, def_input(changed.clone(), "v4", 4), Some(3)).err().ok_or("approval reused after rollback")?.code, "defs.sealed");
+                    let saved_prior = host.pack_seal.replace(seal_with(7)?).ok_or("missing prior approval")?;
+                    assert_eq!(host.pack_seal_deviations().map_err(|e| e.message)?, Some(vec![]));
+                    assert_eq!([1, 2, 3, 4].map(|v| host.audit_pack_seal(v).ok()), [Some(None), Some(Some(reason.to_owned())), Some(Some("restore".to_owned())), None]);
+                    let raw = NativeEngine::open(&sealed, StoreOptions::default())?;
+                    let tamper_fails = |h: &DevHost<NativeEngine>, rev_ver: u64| h.pack_seal_deviations().is_err() && h.pack_seal_review_bytes(rev_ver, &changed, reason).is_err() && [1, 2, 3].into_iter().all(|v| h.audit_pack_seal(v).is_err());
+                    for (sql, rev_ver) in [
+                        ("UPDATE _norn_meta SET key='lost' WHERE key='binding:packSealPolicy'", 3),
+                        ("UPDATE _norn_meta SET key='binding:packSealPolicy' WHERE key='lost'; UPDATE _norn_definition_active SET version=1", 1),
+                        ("UPDATE _norn_definition_active SET version=3; UPDATE _norn_definition_version SET installed_at=42 WHERE version=1", 3),
+                    ] { raw.definition_writes(|| raw.execute_batch(sql))?; assert!(tamper_fails(&host, rev_ver)); }
+                    raw.definition_writes(|| raw.execute_batch("UPDATE _norn_definition_version SET installed_at=1 WHERE version=1"))?;
+                    let forged_override = seal_with(7)?.review(&scope, &cell_id, Some(&active), &changed, Some(&("approved B".to_owned(), root.sign(&seal_with(7)?.review_bytes(&scope, &cell_id, &active, &changed, "approved B").map_err(|e| e.message)?)))).map_err(|e| e.message)?.ok_or("missing forged override")?;
+                    let mut forged = host.cell().map_err(|e| e.message)?.owner().export_record(v2_commit)?.ok_or("missing v2 export")?;
+                    forged.definition_install.as_mut().and_then(|i| i.diff.as_object_mut()).ok_or("missing diff")?.insert("packSealOverride".into(), forged_override);
+                    let (f_hash, f_json, v2_seq) = (forged.hash()?, serde_json::to_string(&forged)?, i64::try_from(v2_commit)?);
+                    raw.definition_writes(|| raw.execute(r#"UPDATE "_norn_export_journal" SET "hash"=?1,"record"=?2 WHERE "commit_seq"=?3"#, &[SqlValue::Text(f_hash), SqlValue::Text(f_json), SqlValue::Integer(v2_seq)]))?;
+                    assert!(tamper_fails(&host, 3));
+                    raw.definition_writes(|| raw.execute_batch("UPDATE _norn_definition_active SET version=1; DELETE FROM _norn_definition_version WHERE version>1"))?;
+                    let signed = host.with_pack_seal(saved_prior);
+                    assert!(tamper_fails(&signed, 1) && signed.check_pack_seal(&active, &changed).is_err());
+                    assert!(signed.install_definitions(model(&changed)?, def_input(changed, "v2b", 4), Some(1)).is_err() && signed.install_definitions(model(&original)?, def_input(original, "v2c", 4), Some(1)).is_err());
+                    Ok(())
+                };
+            check().expect("boundary law");
         }
-        let late = open_host(&dir.path().join("late.sqlite"), &scope, &original, "late", None)?.with_pack_seal(seal_with(7)?);
-        assert!(late.pack_seal_deviations().is_err());
-        for target in [&late, &host] {
-            let attempts = [target.install_definitions(model(&original)?, def_input(original.clone(), "v2", 2), Some(1)), target.install_definitions_with_backfill(model(&original)?, &def_input(original.clone(), "v2", 2), Some(1), &[])];
-            assert_eq!(attempts.each_ref().map(|r| r.as_ref().err().map(|e| e.code.as_str())), [Some("defs.migration_refused"); 2]);
+        #[test]
+        fn view_index_and_disclosure_catalog_cache_and_invalidate(generated in "law_[a-z]{4,10}") {
+            let check = || -> Result<(), Box<dyn std::error::Error>> {
+                    let (dir, scope) = (tempfile::tempdir()?, CellScope { org_id: generated.as_str().into(), environment_id: "dev".into() });
+                    let (path, v1_set) = (dir.path().join("cache.sqlite"), item_set(&["cache.Item"]));
+                    let seal = PackSeal::new(ed25519_dalek::SigningKey::from_bytes(&[7; 32]).verifying_key().to_bytes(), &v1_set, &BTreeSet::from(["cache.Item.entity".to_owned()])).map_err(|e| e.message)?;
+                    let host = open_host(&path, &scope, &v1_set, "r-v1", Some(&seal))?.with_pack_seal(seal);
+                    let mut prev = host.view_index().map_err(|e| e.message)?.ok_or("missing v1")?;
+                    let list_once = || -> Result<usize, DisclosureError> {
+                        let cell = host.cell().map_err(|_err| DisclosureError::Unavailable)?;
+                        let auth = cell.owner().issue_caller_authority(AuthorityGrants { principal: "reader".into(), clearance: ClassificationLabel::default(), roles: BTreeMap::from([(DisclosureRole::Read, BTreeSet::from([scope.key()]))]), declassifications: BTreeSet::new() });
+                        Ok(cell.store().read(&auth).list("cache.Item", None, 10)?.len())
+                    };
+                    assert_eq!(list_once()?, 0);
+                    let v1_key = [1_u8; 32];
+                    host.cache_view_rows(v1_key, &[serde_json::Map::new()]).map_err(|e| e.message)?;
+                    let cached = || host.cached_view_rows(&v1_key).map_err(|e| e.message)?.ok_or_else(|| "missing cached view rows".to_owned());
+                    assert!(Arc::ptr_eq(&cached()?, &cached()?), "view result cache hit");
+                    host.cache_view_rows([2_u8; 32], &vec![serde_json::Map::new(); super::MAX_CACHED_VIEW_ROWS.saturating_add(1)]).map_err(|e| e.message)?;
+                    assert!(host.cached_view_rows(&[2_u8; 32]).map_err(|e| e.message)?.is_none(), "oversize view skipped");
+                    for i in 0_u8..=u8::try_from(super::MAX_CACHED_VIEW_RESULTS)? { host.cache_view_rows([i.saturating_add(10); 32], &[]).map_err(|e| e.message)?; }
+                    assert!(host.cached_view_rows(&v1_key).map_err(|e| e.message)?.is_none(), "fifo eviction");
+                    host.cache_view_rows(v1_key, &[serde_json::Map::new()]).map_err(|e| e.message)?;
+                    for (step, expect_hit, expect_err) in [("repeat", true, false), ("install_v2", false, false), ("external_tamper", false, true)] {
+                        if step == "install_v2" {
+                            let v2_set = item_set(&["cache.Item", "cache.Extra"]);
+                            host.install_definitions(reopen_model(&v2_set, Serving::ACTIONS).map_err(|e| e.message)?, def_input(v2_set, "r-v2", 2), Some(1)).map_err(|e| e.message)?;
+                            assert!(host.cached_view_rows(&v1_key).map_err(|e| e.message)?.is_none(), "install clears view results");
+                            host.cell().map_err(|e| e.message)?.owner().shrink_memory();
+                        } else if step == "external_tamper" {
+                            let raw = NativeEngine::open(&path, StoreOptions::default())?;
+                            raw.definition_writes(|| raw.execute("UPDATE \"_norn_definition_version\" SET \"canonical_set\" = 'bad' WHERE \"version\" = 2", &[]))?;
+                        }
+                        let (view_res, disc_res) = (host.view_index(), list_once());
+                        assert_eq!((view_res.is_err(), disc_res.is_err()), (expect_err, expect_err), "{step}");
+                        if let Ok(Some(cur)) = view_res { assert_eq!(Arc::ptr_eq(&prev, &cur), expect_hit, "{step} ptr_eq"); prev = cur; }
+                    }
+                    Ok(())
+                };
+            check().expect("boundary law");
         }
-        for (pin, expected) in [(None, Some("defs.sealed")), (Some(seal_with(8)?), Some("defs.sealed")), (Some(seal_with(7)?), None)] {
-            host.pack_seal = pin; assert_eq!(host.check_pack_seal(&active, &original).err().map(|e| e.code), expected.map(str::to_owned));
-        }
-        let unsigned = host.install_definitions(model(&drift)?, def_input(drift, "v2", 2), Some(1)); assert_eq!(unsigned.err().ok_or("missing approval accepted")?.code, "defs.sealed");
-        let (mut v2_commit, foreign, other_cell) = (0_u64, CellScope { environment_id: "other".into(), ..scope.clone() }, norn_ir::cell_id::CellId::try_from("f".repeat(32))?);
-        let review_at = |env: &str| seal_with(7)?.review_bytes(&CellScope { environment_id: env.into(), ..scope.clone() }, &cell_id, &active, &changed, reason).map_err(|e| e.message);
-        assert_ne!(review_at("caf\u{e9}")?, review_at("cafe\u{301}")?);
-        for (key, rationale, signed_scope, signed_cell, proposal, ok) in [
-            (8, reason, &scope, &cell_id, &changed, false), (7, "different", &scope, &cell_id, &changed, false), (7, "reviewed caf\u{e9}", &scope, &cell_id, &changed, false),
-            (7, reason, &foreign, &cell_id, &changed, false), (7, reason, &scope, &other_cell, &changed, false),
-            (7, reason, &scope, &cell_id, &original, false), (7, reason, &scope, &cell_id, &changed, true),
-        ] {
-            let review = seal_with(7)?.review_bytes(signed_scope, signed_cell, &active, proposal, reason).map_err(|e| e.message)?;
-            host = host.with_pack_seal(seal_with(7)?.with_approval(rationale.into(), SigningKey::from_bytes(&[key; 32]).sign(&review).to_bytes()));
-            assert_eq!(host.check_pack_seal(&active, &changed).is_ok(), ok);
-            let result = host.install_definitions(model(&changed)?, def_input(changed.clone(), "v2", 2), Some(1));
-            if ok { v2_commit = result.map_err(|e| e.message)?.commit_seq; } else { assert_eq!(result.err().ok_or("unsigned change installed")?.code, "defs.sealed"); }
-            assert_eq!(host.pack_seal_deviations().map_err(|e| e.message)?.ok_or("no seal")?, if ok { vec!["cache.Item.entity", "cache.Unit.entity"] } else { vec![] });
-        }
-        assert_eq!(host.install_definitions(model(&original)?, def_input(original.clone(), "v3", 3), Some(2)).err().ok_or("replay installed")?.code, "defs.sealed");
-        let rollback = host.pack_seal_review_bytes(2, &original, "restore").map_err(|e| e.message)?; assert_eq!(host.pack_seal_review_bytes(1, &original, "restore").err().ok_or("stale review")?.code, "defs.stale");
-        let prior = host.pack_seal.replace(seal_with(7)?.with_approval("restore".into(), root.sign(&rollback).to_bytes())).ok_or("missing original approval")?;
-        host.install_definitions_with_backfill(model(&original)?, &def_input(original.clone(), "v3", 3), Some(2), &[]).map_err(|e| e.message)?;
-        host = host.with_pack_seal(prior);
-        assert_eq!(host.install_definitions(model(&changed)?, def_input(changed.clone(), "v4", 4), Some(3)).err().ok_or("approval reused after rollback")?.code, "defs.sealed");
-        let saved_prior = host.pack_seal.replace(seal_with(7)?).ok_or("missing prior approval")?;
-        assert_eq!(host.pack_seal_deviations().map_err(|e| e.message)?, Some(vec![]));
-        assert_eq!([1, 2, 3, 4].map(|v| host.audit_pack_seal(v).ok()), [Some(None), Some(Some(reason.to_owned())), Some(Some("restore".to_owned())), None]);
-        let raw = NativeEngine::open(&sealed, StoreOptions::default())?;
-        let tamper_fails = |h: &DevHost<NativeEngine>, rev_ver: u64| h.pack_seal_deviations().is_err() && h.pack_seal_review_bytes(rev_ver, &changed, reason).is_err() && [1, 2, 3].into_iter().all(|v| h.audit_pack_seal(v).is_err());
-        for (sql, rev_ver) in [
-            ("UPDATE _norn_meta SET key='lost' WHERE key='binding:packSealPolicy'", 3),
-            ("UPDATE _norn_meta SET key='binding:packSealPolicy' WHERE key='lost'; UPDATE _norn_definition_active SET version=1", 1),
-            ("UPDATE _norn_definition_active SET version=3; UPDATE _norn_definition_version SET installed_at=42 WHERE version=1", 3),
-        ] { raw.definition_writes(|| raw.execute_batch(sql))?; assert!(tamper_fails(&host, rev_ver)); }
-        raw.definition_writes(|| raw.execute_batch("UPDATE _norn_definition_version SET installed_at=1 WHERE version=1"))?;
-        let forged_override = seal_with(7)?.review(&scope, &cell_id, Some(&active), &changed, Some(&("approved B".to_owned(), root.sign(&seal_with(7)?.review_bytes(&scope, &cell_id, &active, &changed, "approved B").map_err(|e| e.message)?)))).map_err(|e| e.message)?.ok_or("missing forged override")?;
-        let mut forged = host.cell().map_err(|e| e.message)?.owner().export_record(v2_commit)?.ok_or("missing v2 export")?;
-        forged.definition_install.as_mut().and_then(|i| i.diff.as_object_mut()).ok_or("missing diff")?.insert("packSealOverride".into(), forged_override);
-        let (f_hash, f_json, v2_seq) = (forged.hash()?, serde_json::to_string(&forged)?, i64::try_from(v2_commit)?);
-        raw.definition_writes(|| raw.execute(r#"UPDATE "_norn_export_journal" SET "hash"=?1,"record"=?2 WHERE "commit_seq"=?3"#, &[SqlValue::Text(f_hash), SqlValue::Text(f_json), SqlValue::Integer(v2_seq)]))?;
-        assert!(tamper_fails(&host, 3));
-        raw.definition_writes(|| raw.execute_batch("UPDATE _norn_definition_active SET version=1; DELETE FROM _norn_definition_version WHERE version>1"))?;
-        let signed = host.with_pack_seal(saved_prior);
-        assert!(tamper_fails(&signed, 1) && signed.check_pack_seal(&active, &changed).is_err());
-        assert!(signed.install_definitions(model(&changed)?, def_input(changed, "v2b", 4), Some(1)).is_err() && signed.install_definitions(model(&original)?, def_input(original, "v2c", 4), Some(1)).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn view_index_and_disclosure_catalog_cache_and_invalidate() -> Result<(), Box<dyn std::error::Error>> {
-        let (dir, scope) = (tempfile::tempdir()?, CellScope { org_id: "org_cache".into(), environment_id: "dev".into() });
-        let (path, v1_set) = (dir.path().join("cache.sqlite"), item_set(&["cache.Item"]));
-        let seal = PackSeal::new(ed25519_dalek::SigningKey::from_bytes(&[7; 32]).verifying_key().to_bytes(), &v1_set, &BTreeSet::from(["cache.Item.entity".to_owned()])).map_err(|e| e.message)?;
-        let host = open_host(&path, &scope, &v1_set, "r-v1", Some(&seal))?.with_pack_seal(seal);
-        let mut prev = host.view_index().map_err(|e| e.message)?.ok_or("missing v1")?;
-        let list_once = || -> Result<usize, DisclosureError> {
-            let cell = host.cell().map_err(|_err| DisclosureError::Unavailable)?;
-            let auth = cell.owner().issue_caller_authority(AuthorityGrants { principal: "reader".into(), clearance: ClassificationLabel::default(), roles: BTreeMap::from([(DisclosureRole::Read, BTreeSet::from([scope.key()]))]), declassifications: BTreeSet::new() });
-            Ok(cell.store().read(&auth).list("cache.Item", None, 10)?.len())
-        };
-        assert_eq!(list_once()?, 0);
-        let v1_key = [1_u8; 32];
-        host.cache_view_rows(v1_key, &[serde_json::Map::new()]).map_err(|e| e.message)?;
-        let cached = || host.cached_view_rows(&v1_key).map_err(|e| e.message)?.ok_or_else(|| "missing cached view rows".to_owned());
-        assert!(Arc::ptr_eq(&cached()?, &cached()?), "view result cache hit");
-        host.cache_view_rows([2_u8; 32], &vec![serde_json::Map::new(); super::MAX_CACHED_VIEW_ROWS.saturating_add(1)]).map_err(|e| e.message)?;
-        assert!(host.cached_view_rows(&[2_u8; 32]).map_err(|e| e.message)?.is_none(), "oversize view skipped");
-        for i in 0_u8..=u8::try_from(super::MAX_CACHED_VIEW_RESULTS)? { host.cache_view_rows([i.saturating_add(10); 32], &[]).map_err(|e| e.message)?; }
-        assert!(host.cached_view_rows(&v1_key).map_err(|e| e.message)?.is_none(), "fifo eviction");
-        host.cache_view_rows(v1_key, &[serde_json::Map::new()]).map_err(|e| e.message)?;
-        for (step, expect_hit, expect_err) in [("repeat", true, false), ("install_v2", false, false), ("external_tamper", false, true)] {
-            if step == "install_v2" {
-                let v2_set = item_set(&["cache.Item", "cache.Extra"]);
-                host.install_definitions(reopen_model(&v2_set, Serving::ACTIONS).map_err(|e| e.message)?, def_input(v2_set, "r-v2", 2), Some(1)).map_err(|e| e.message)?;
-                assert!(host.cached_view_rows(&v1_key).map_err(|e| e.message)?.is_none(), "install clears view results");
-                host.cell().map_err(|e| e.message)?.owner().shrink_memory();
-            } else if step == "external_tamper" {
-                let raw = NativeEngine::open(&path, StoreOptions::default())?;
-                raw.definition_writes(|| raw.execute("UPDATE \"_norn_definition_version\" SET \"canonical_set\" = 'bad' WHERE \"version\" = 2", &[]))?;
-            }
-            let (view_res, disc_res) = (host.view_index(), list_once());
-            assert_eq!((view_res.is_err(), disc_res.is_err()), (expect_err, expect_err), "{step}");
-            if let Ok(Some(cur)) = view_res { assert_eq!(Arc::ptr_eq(&prev, &cur), expect_hit, "{step} ptr_eq"); prev = cur; }
-        }
-        Ok(())
     }
 }

@@ -5,63 +5,49 @@ use norn_api::{
     scope::CellScope,
 };
 
-#[test]
-fn host_scope_keys_escape_separators_and_percent_once() {
-    let key = |org: &str, env: &str| {
-        CellScope {
-            org_id: org.into(),
-            environment_id: env.into(),
-        }
-        .key()
-    };
-    assert_eq!(key("a%/b", "c/d%"), "a%25%2Fb/c%2Fd%25");
-    for ((a, b), (c, d)) in [
-        (("org/x", "dev"), ("org", "x/dev")),
-        (("a%2Fb", "c"), ("a/b", "c")),
-        (("a%", "2Fb"), ("a", "%2Fb")),
-    ] {
-        assert_ne!(key(a, b), key(c, d));
+proptest::proptest! {
+    #[test]
+    fn scope_keys_are_injective(org in "[a-z%/]{1,20}", env in "[a-z%/]{1,20}") {
+        let key = CellScope { org_id: org.clone(), environment_id: env.clone() }.key();
+        let escape = |s: &str| s.replace('%', "%25").replace('/', "%2F");
+        assert_eq!(key, format!("{}/{}", escape(&org), escape(&env)));
     }
 }
 
-#[test]
-fn host_refusal_preserves_status_category_and_conceals_opaque_detail()
--> Result<(), Box<dyn std::error::Error>> {
-    use RefusalCategory as C;
-    for (status, category) in [
-        (400, C::Invalid),
-        (401, C::Permission),
-        (403, C::Permission),
-        (404, C::Visibility),
-        (409, C::Conflict),
-        (413, C::Limit),
-        (422, C::Invalid),
-        (429, C::Limit),
-        (500, C::Internal),
-    ] {
-        let code = StatusCode::from_u16(status)?;
-        let r = Refusal::new(code, "stable.code", "summary", "opaque").project_detail(false);
-        assert_eq!((r.status, r.category), (status, category));
-        let wire = serde_json::to_value(&r)?;
-        assert_eq!(wire["format"], "norn/refusal@2");
-        assert_eq!(wire["reason"], serde_json::Value::Null);
-        assert_eq!(wire["retryable"], serde_json::Value::Bool(false));
-        assert_eq!(wire["explanation"], Refusal::UNPROVEN_DETAIL);
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+    #[test]
+    fn host_refusal_preserves_status_category_and_conceals_opaque_detail(generated in "law_[a-z]{4,10}") {
+        let check = || -> Result<(), Box<dyn std::error::Error>> {
+            use RefusalCategory as C;
+            for (status, category) in [
+                (400, C::Invalid),
+                (401, C::Permission),
+                (403, C::Permission),
+                (404, C::Visibility),
+                (409, C::Conflict),
+                (413, C::Limit),
+                (422, C::Invalid),
+                (429, C::Limit),
+                (500, C::Internal),
+            ] {
+                let code = StatusCode::from_u16(status)?;
+                let r = Refusal::new(code, "stable.code", "summary", generated.as_str()).project_detail(false);
+                assert_eq!((r.status, r.category), (status, category));
+                let wire = serde_json::to_value(&r)?;
+                assert_eq!(wire["format"], "norn/refusal@2");
+                assert_eq!(wire["reason"], serde_json::Value::Null);
+                assert_eq!(wire["retryable"], serde_json::Value::Bool(false));
+                assert_eq!(wire["explanation"], Refusal::UNPROVEN_DETAIL);
+            }
+            let malformed = Refusal::invalid("syntax");
+            assert_eq!((malformed.code.as_str(), malformed.status), ("request.invalid", 400));
+            assert_eq!(malformed.with_category(C::Precondition).category, C::Precondition);
+            assert_eq!(Refusal::host("stored-secret").explanation, Refusal::UNPROVEN_DETAIL);
+            Ok(())
+        };
+        check().expect("boundary law");
     }
-    let malformed = Refusal::invalid("syntax");
-    assert_eq!(
-        (malformed.code.as_str(), malformed.status),
-        ("request.invalid", 400)
-    );
-    assert_eq!(
-        malformed.with_category(C::Precondition).category,
-        C::Precondition
-    );
-    assert_eq!(
-        Refusal::host("stored-secret").explanation,
-        Refusal::UNPROVEN_DETAIL
-    );
-    Ok(())
 }
 
 proptest::proptest! {

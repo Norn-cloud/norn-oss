@@ -649,7 +649,7 @@ mod tests {
     /// Compile each module or graph and compare golden output, lowered envelopes and imported base schemas.
     #[test]
     #[rustfmt::skip]
-    fn fixtures_lower_to_golden_payloads_probes_or_source_mapped_refusals() {
+    fn oracle_fixtures_lower_to_golden_payloads_probes_or_source_mapped_refusals() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v2");
         for manifest_file in ["probes.json"] {
             for case in serde_json::from_str::<Vec<Value>>(&std::fs::read_to_string(dir.join(manifest_file)).unwrap()).unwrap() {

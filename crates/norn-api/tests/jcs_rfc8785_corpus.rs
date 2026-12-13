@@ -27,7 +27,7 @@ use std::path::Path;
 use norn_api::jcs::canonicalize_text;
 
 #[test]
-fn every_reference_vector_canonicalizes_to_its_exact_output() {
+fn oracle_every_reference_vector_canonicalizes_to_its_exact_output() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../third_party/json-canonicalization/testdata");
     let mut names = std::fs::read_dir(root.join("input"))

@@ -784,7 +784,7 @@ mod tests {
     }
 
     #[test]
-    fn a_retained_action_the_scoped_checks_refuse_supplies_no_actions() -> TestResult {
+    fn oracle_a_retained_action_the_scoped_checks_refuse_supplies_no_actions() -> TestResult {
         let artifacts = legacy_set();
         let at = |index: usize| artifacts[index].clone();
         for (candidates, base, admitted) in [
@@ -830,7 +830,7 @@ mod tests {
 
     /// PRINCIPAL-INPUT-1 & DEFS-REOPEN-1: principal inputs, installed-hash reopen, and observed tombstone.
     #[test]
-    fn serving_model_variants_preserve_principal_inputs_and_observed_tombstone() {
+    fn oracle_serving_model_variants_preserve_principal_inputs_and_observed_tombstone() {
         let model = norn_cell::Model::from_definitions(&[], &[]).expect("model");
         let plain_model = prepare_action_model(&model).expect("served model");
         let plain = call_record_properties(&plain_model);

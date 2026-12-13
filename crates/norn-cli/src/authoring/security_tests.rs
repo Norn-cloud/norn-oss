@@ -80,108 +80,101 @@ proptest::proptest! {
 }
 
 #[cfg(unix)]
-#[test]
-fn zero_ci_fails_closed_on_github_symlinks_and_non_dir_workflows() -> TestResult {
-    use std::os::unix::fs::symlink;
-    let (scratch, decoy) = (
-        TempWorkspace::new("zero-ci-edge")?,
-        TempWorkspace::new("zero-ci-decoy")?,
-    );
-    scratch.write("norn.json", &manifest_json("edge-app", &["src"], true))?;
-    scratch.write("src/app.ts", "export const x = 1\n")?;
-    let req = CheckSourceRequest {
-        source: scratch.path(),
-        context: None,
-        base: &[],
-        scope: crate::authoring::ExplicitScope::default(),
-        forbid_unsafe_zen: false,
-        tool_root: None,
-        boundary_root: None,
-    };
-    let check = |needle: &str| {
-        let out = execute_check_source(&req);
-        assert_eq!((out.exit_code, out.stdout.as_str()), (2, ""));
-        assert!(out.stderr.contains(needle), "{needle}: {}", out.stderr);
-    };
-    symlink(decoy.path(), scratch.path().join(".github"))?;
-    check("symlink");
-    std::fs::remove_file(scratch.path().join(".github"))?;
-    scratch.write(".github/workflows", "not a directory\n")?;
-    check("not a directory");
-    std::fs::remove_file(scratch.path().join(".github/workflows"))?;
-    symlink(decoy.path(), scratch.path().join(".github/workflows"))?;
-    check("symlink");
-    std::fs::remove_dir_all(scratch.path().join(".github"))?;
-    scratch.write(".github", "regular file masquerading as .github\n")?;
-    check("not a directory");
-    Ok(())
-}
-
-#[test]
-fn zero_ci_ancestor_search_fails_closed_on_depth_limit_and_non_regular_manifest() -> TestResult {
-    let scratch = TempWorkspace::new("zero-ci-depth")?;
-    let nested = scratch.path().join("a/b/c");
-    std::fs::create_dir_all(&nested)?;
-    let nested_dir = TrustedDir::open(&nested)?;
-    let depth = find_norn_app_root_from_dir_with_limit(&nested_dir, 1, None);
-    assert_err_contains(depth, "exceeded 1 levels");
-    std::fs::create_dir_all(scratch.path().join("a/b/norn.json"))?;
-    let non_reg = find_norn_app_root_from_dir_with_limit(&nested_dir, 4, None);
-    assert_err_contains(non_reg, "not a regular file");
-    Ok(())
-}
-
-#[test]
-fn compile_rejects_bad_manifest_sources_and_symlinks() -> TestResult {
-    let ts_root = tools_norn_ts_root();
-    for (tag, file, body, src, need_ts, needle) in [
-        (
-            "bad-file",
-            "src/product.ts",
-            "export const x = 1\n",
-            "src/product.ts",
-            true,
-            "not a directory",
-        ),
-        (
-            "bad-json",
-            "definitions/core/junk.json",
-            r#"{"hello":"world"}"#,
-            "definitions/core",
-            true,
-            "unsupported JSON source",
-        ),
-        (
-            "hidden-junk",
-            "src/.DS_Store",
-            "junk\n",
-            "src",
-            false,
-            "unsupported file",
-        ),
-    ] {
-        let ws = TempWorkspace::new(tag)?;
-        ws.write(file, body)?;
-        ws.write("norn.json", &manifest_json(tag, &[src], false))?;
-        assert_compile_refusal(ws.path(), need_ts.then_some(ts_root.as_path()), needle);
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+    #[test]
+    fn zero_ci_fails_closed_on_github_symlinks_and_non_dir_workflows(generated in "src[a-z]{4}") {
+        let check = || -> TestResult {
+            use std::os::unix::fs::symlink;
+            let (scratch, decoy) = (TempWorkspace::new("zero-ci-edge")?, TempWorkspace::new("zero-ci-decoy")?);
+            scratch.write("norn.json", &manifest_json("edge-app", &[generated.as_str()], true))?;
+            scratch.write(&format!("{generated}/app.ts"), "export const x = 1\n")?;
+            let req = CheckSourceRequest {
+                source: scratch.path(),
+                context: None,
+                base: &[],
+                scope: crate::authoring::ExplicitScope::default(),
+                forbid_unsafe_zen: false,
+                tool_root: None,
+                boundary_root: None,
+            };
+            let check = |needle: &str| {
+                let out = execute_check_source(&req);
+                assert_eq!((out.exit_code, out.stdout.as_str()), (2, ""));
+                assert!(out.stderr.contains(needle), "{needle}: {}", out.stderr);
+            };
+            symlink(decoy.path(), scratch.path().join(".github"))?;
+            check("symlink");
+            std::fs::remove_file(scratch.path().join(".github"))?;
+            scratch.write(".github/workflows", "not a directory\n")?;
+            check("not a directory");
+            std::fs::remove_file(scratch.path().join(".github/workflows"))?;
+            symlink(decoy.path(), scratch.path().join(".github/workflows"))?;
+            check("symlink");
+            std::fs::remove_dir_all(scratch.path().join(".github"))?;
+            scratch.write(".github", "regular file masquerading as .github\n")?;
+            check("not a directory");
+            Ok(())
+        };
+        check().expect("boundary law");
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::symlink;
-        let outside = TempWorkspace::new("manifest-outside")?;
-        let target = outside.write("evil.ts", "export const x = 1\n")?;
-        let dir_sym = TempWorkspace::new("manifest-symlink")?;
-        symlink(outside.path(), dir_sym.path().join("src"))?;
-        dir_sym.write("norn.json", &manifest_json("es", &["src"], false))?;
-        let file_sym = TempWorkspace::new("hidden-symlink")?;
-        file_sym.write("src/ok.ts", "export const x = 1\n")?;
-        symlink(&target, file_sym.path().join("src/.hidden.ts"))?;
-        file_sym.write("norn.json", &manifest_json("hs", &["src"], false))?;
-        for ws in [&dir_sym, &file_sym] {
-            assert_compile_refusal(ws.path(), None, "symlink");
-        }
+    #[test]
+    fn zero_ci_ancestor_search_fails_closed_on_depth_limit_and_non_regular_manifest(generated in "a/b/[a-z]{3,8}") {
+        let check = || -> TestResult {
+            let scratch = TempWorkspace::new("zero-ci-depth")?;
+            let nested = scratch.path().join(generated.as_str());
+            std::fs::create_dir_all(&nested)?;
+            let nested_dir = TrustedDir::open(&nested)?;
+            let depth = find_norn_app_root_from_dir_with_limit(&nested_dir, 1, None);
+            assert_err_contains(depth, "exceeded 1 levels");
+            std::fs::create_dir_all(scratch.path().join("a/b/norn.json"))?;
+            let non_reg = find_norn_app_root_from_dir_with_limit(&nested_dir, 4, None);
+            assert_err_contains(non_reg, "not a regular file");
+            Ok(())
+        };
+        check().expect("boundary law");
     }
-    Ok(())
+    #[test]
+    fn compile_rejects_bad_manifest_sources_and_symlinks(generated in "src/p[a-z]{4}[.]ts") {
+        let check = || -> TestResult {
+            let ts_root = tools_norn_ts_root();
+            for (tag, file, body, src, need_ts, needle) in [
+                ("bad-file", generated.as_str(), "export const x = 1\n", generated.as_str(), true, "not a directory"),
+                (
+                    "bad-json",
+                    "definitions/core/junk.json",
+                    r#"{"hello":"world"}"#,
+                    "definitions/core",
+                    true,
+                    "unsupported JSON source",
+                ),
+                ("hidden-junk", "src/.DS_Store", "junk\n", "src", false, "unsupported file"),
+            ] {
+                let ws = TempWorkspace::new(tag)?;
+                ws.write(file, body)?;
+                ws.write("norn.json", &manifest_json(tag, &[src], false))?;
+                assert_compile_refusal(ws.path(), need_ts.then_some(ts_root.as_path()), needle);
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::symlink;
+                let outside = TempWorkspace::new("manifest-outside")?;
+                let target = outside.write("evil.ts", "export const x = 1\n")?;
+                let dir_sym = TempWorkspace::new("manifest-symlink")?;
+                symlink(outside.path(), dir_sym.path().join("src"))?;
+                dir_sym.write("norn.json", &manifest_json("es", &["src"], false))?;
+                let file_sym = TempWorkspace::new("hidden-symlink")?;
+                file_sym.write("src/ok.ts", "export const x = 1\n")?;
+                symlink(&target, file_sym.path().join("src/.hidden.ts"))?;
+                file_sym.write("norn.json", &manifest_json("hs", &["src"], false))?;
+                for ws in [&dir_sym, &file_sym] {
+                    assert_compile_refusal(ws.path(), None, "symlink");
+                }
+            }
+            Ok(())
+        };
+        check().expect("boundary law");
+    }
 }
 
 fn legacy_compile_args(path: &Path, tool_root: Option<&Path>) -> CompileArgs {
@@ -203,46 +196,36 @@ fn assert_compile_refusal(path: &Path, tool_root: Option<&Path>, needle: &str) {
     assert!(out.stderr.contains(needle), "{needle}: {}", out.stderr);
 }
 
-#[test]
-fn ts_directory_compile_charges_single_read_budget_and_resolves_imports() -> TestResult {
-    let (ts_root, scratch) = (tools_norn_ts_root(), TempWorkspace::new("ts-single-read")?);
-    let billing = "import { Norn } from \"@norn/authoring\"\nexport const loadInvoice = Norn.fn<{ readonly invoiceId: string }, { readonly id: string }>({ id: \"billing.load_invoice\", version: \"1.0.0\" })\n";
-    let charge = "import { Norn } from \"@norn/authoring\"\nexport const chargeCard = Norn.fn<{ readonly invoiceId: string }, { readonly receiptId: string }>({ id: \"billing.charge_card\", version: \"1.0.0\" })\n";
-    let seq = "import { Effect } from \"effect\"; import { Norn } from \"@norn/authoring\"; import { loadInvoice } from \"./billing\"; import { chargeCard } from \"./support/charge\";\nexport default Norn.flow({ id: \"billing.sequence\", version: \"1.0.0\" }, Effect.gen(function* () { const invoice = yield* Norn.perform(\"load\", loadInvoice, { invoiceId: \"inv-1\" }); const receipt = yield* Norn.perform(\"charge\", chargeCard, { invoiceId: invoice.id }); return { invoice: invoice.id, receipt: receipt.receiptId }; }))\n";
-    scratch.write("billing.ts", billing)?;
-    scratch.write("support/charge.ts", charge)?;
-    scratch.write("sequence.ts", seq)?;
-    let expected = u64::try_from(billing.len() + charge.len() + seq.len())?;
-    let mut budget = InvocationBudget::with_limits(4, 3, 65_536, expected, 65_536);
-    let compiled = compile_path_to_json(
-        scratch.path(),
-        "local",
-        "dev",
-        false,
-        Some(&ts_root),
-        None,
-        &mut budget,
-    )
-    .map_err(|e| match e {
-        AuthoringFailure::Diagnostics(d) => format!("unexpected TS diagnostics: {d}"),
-        AuthoringFailure::Io(m) => m,
-    })?;
-    assert_eq!(
-        (budget.scanned_entries(), budget.bytes_read()),
-        (4, expected)
-    );
-    let parsed: Value = serde_json::from_str(&compiled)?;
-    let items = parsed.as_array().ok_or("expected JSON artifact array")?;
-    let mut ids: Vec<_> = items
-        .iter()
-        .filter_map(|i| i.get("artifactId").and_then(Value::as_str))
-        .collect();
-    ids.sort_unstable();
-    assert_eq!(
-        ids,
-        vec!["billing.SequenceRun.entity", "billing.sequence.flow.rule"]
-    );
-    Ok(())
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+    #[test]
+    fn ts_directory_compile_charges_single_read_budget_and_resolves_imports(generated in 1_usize..1024) {
+        let check = || -> TestResult {
+            let (ts_root, scratch) = (tools_norn_ts_root(), TempWorkspace::new("ts-single-read")?);
+            let billing = "import { Norn } from \"@norn/authoring\"\nexport const loadInvoice = Norn.fn<{ readonly invoiceId: string }, { readonly id: string }>({ id: \"billing.load_invoice\", version: \"1.0.0\" })\n";
+            let charge = "import { Norn } from \"@norn/authoring\"\nexport const chargeCard = Norn.fn<{ readonly invoiceId: string }, { readonly receiptId: string }>({ id: \"billing.charge_card\", version: \"1.0.0\" })\n";
+            let seq = "import { Effect } from \"effect\"; import { Norn } from \"@norn/authoring\"; import { loadInvoice } from \"./billing\"; import { chargeCard } from \"./support/charge\";\nexport default Norn.flow({ id: \"billing.sequence\", version: \"1.0.0\" }, Effect.gen(function* () { const invoice = yield* Norn.perform(\"load\", loadInvoice, { invoiceId: \"inv-1\" }); const receipt = yield* Norn.perform(\"charge\", chargeCard, { invoiceId: invoice.id }); return { invoice: invoice.id, receipt: receipt.receiptId }; }))\n";
+            scratch.write("billing.ts", billing)?;
+            scratch.write("support/charge.ts", charge)?;
+            scratch.write("sequence.ts", seq)?;
+            let billing = &format!("{billing}{}", " ".repeat(generated));
+            let expected = u64::try_from(billing.len() + charge.len() + seq.len())?;
+            let mut budget = InvocationBudget::with_limits(4, 3, 65_536, expected, 65_536);
+            let compiled = compile_path_to_json(scratch.path(), "local", "dev", false, Some(&ts_root), None, &mut budget)
+                .map_err(|e| match e {
+                    AuthoringFailure::Diagnostics(d) => format!("unexpected TS diagnostics: {d}"),
+                    AuthoringFailure::Io(m) => m,
+                })?;
+            assert_eq!((budget.scanned_entries(), budget.bytes_read()), (4, expected));
+            let parsed: Value = serde_json::from_str(&compiled)?;
+            let items = parsed.as_array().ok_or("expected JSON artifact array")?;
+            let mut ids: Vec<_> = items.iter().filter_map(|i| i.get("artifactId").and_then(Value::as_str)).collect();
+            ids.sort_unstable();
+            assert_eq!(ids, vec!["billing.SequenceRun.entity", "billing.sequence.flow.rule"]);
+            Ok(())
+        };
+        check().expect("boundary law");
+    }
 }
 
 proptest::proptest! {

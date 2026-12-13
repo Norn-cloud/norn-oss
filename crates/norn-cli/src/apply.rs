@@ -888,34 +888,37 @@ mod tests {
         }).collect())
     }
 
-    #[test]
-    fn plans_are_sorted_refuse_unsafe_resources_and_report_drift() {
-        let a = json!({"name": "A", "geo": {"lat": 1, "lng": 2}});
-        let (role, sales) = (res("ops.Role", "x", "config", &json!({})), res("sales.Order", "o", "config", &json!({})));
-        let customer = res("crm.Customer", "c", "master", &json!({}));
-        let drifted: Live<'_> = vec![(STORE, "z", json!({})), ("crm.Customer", "q", json!({}))];
-        let cases: Vec<Case<'_>> = vec![
-            ("create", vec![store("a", &a)], vec![], &[], false, Ok(vec!["+ops.Store/a"])),
-            ("noop ignores key order and undeclared fields", vec![store("a", &a)], vec![(STORE, "a", json!({"geo": {"lng": 2, "lat": 1}, "name": "A", "x": 1}))], &[], false, Ok(vec!["=ops.Store/a"])),
-            ("update lists changed and missing fields", vec![store("a", &json!({"name": "B", "city": "Giza", "geo": a["geo"]}))], vec![(STORE, "a", a.clone())], &[], false, Ok(vec!["~ops.Store/a:city,name"])),
-            ("sorted by type then key", vec![store("b", &a), role, store("a", &a)], vec![], &[], false, Ok(vec!["+ops.Role/x", "+ops.Store/a", "+ops.Store/b"])),
-            ("transactional refused before any step", vec![store("a", &a), sales], vec![], &[("sales.Order", Transactional)], false, Err("apply.transactional_forbidden")),
-            ("duplicate manifest resource", vec![store("a", &a), store("a", &json!({}))], vec![], &[], false, Err("apply.duplicate_resource")),
-            ("duplicate live object", vec![store("a", &a)], vec![(STORE, "a", a.clone()), (STORE, "a", a.clone())], &[], false, Err("apply.duplicate_resource")),
-            ("declared tier contradicts classifier", vec![store("a", &a)], vec![], &[(STORE, Master)], false, Err("apply.tier_mismatch")),
-            ("empty key", vec![store(" ", &a)], vec![], &[], false, Err("apply.invalid_resource")),
-            ("empty live key", vec![store("a", &a)], vec![(STORE, " ", json!({}))], &[], false, Err("apply.invalid_resource")),
-            ("strict drift reports config only", vec![store("a", &a), customer.clone()], drifted.clone(), &[("crm.Customer", Master)], true, Ok(vec!["+crm.Customer/c", "+ops.Store/a", "!ops.Store/z"])),
-            ("no drift without strict", vec![store("a", &a), customer], drifted, &[("crm.Customer", Master)], false, Ok(vec!["+crm.Customer/c", "+ops.Store/a"])),
-        ];
-        for (label, resources, live, classes, strict, expected) in cases {
-            let expected = expected.map(|steps| steps.into_iter().map(str::to_owned).collect()).map_err(str::to_owned);
-            assert_eq!(plan(&resources, &live, classes, strict), expected, "{label}");
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+        #[test]
+        fn plans_are_sorted_refuse_unsafe_resources_and_report_drift(generated in "store[a-z]{5}") {
+            let a = json!({"name": generated.as_str(), "geo": {"lat": 1, "lng": 2}});
+            let (role, sales) = (res("ops.Role", "x", "config", &json!({})), res("sales.Order", "o", "config", &json!({})));
+            let customer = res("crm.Customer", "c", "master", &json!({}));
+            let drifted: Live<'_> = vec![(STORE, "z", json!({})), ("crm.Customer", "q", json!({}))];
+            let cases: Vec<Case<'_>> = vec![
+                ("create", vec![store("a", &a)], vec![], &[], false, Ok(vec!["+ops.Store/a"])),
+                ("noop ignores key order and undeclared fields", vec![store("a", &a)], vec![(STORE, "a", json!({"geo": {"lng": 2, "lat": 1}, "name": generated.as_str(), "x": 1}))], &[], false, Ok(vec!["=ops.Store/a"])),
+                ("update lists changed and missing fields", vec![store("a", &json!({"name": "B", "city": "Giza", "geo": a["geo"]}))], vec![(STORE, "a", a.clone())], &[], false, Ok(vec!["~ops.Store/a:city,name"])),
+                ("sorted by type then key", vec![store("b", &a), role, store("a", &a)], vec![], &[], false, Ok(vec!["+ops.Role/x", "+ops.Store/a", "+ops.Store/b"])),
+                ("transactional refused before any step", vec![store("a", &a), sales], vec![], &[("sales.Order", Transactional)], false, Err("apply.transactional_forbidden")),
+                ("duplicate manifest resource", vec![store("a", &a), store("a", &json!({}))], vec![], &[], false, Err("apply.duplicate_resource")),
+                ("duplicate live object", vec![store("a", &a)], vec![(STORE, "a", a.clone()), (STORE, "a", a.clone())], &[], false, Err("apply.duplicate_resource")),
+                ("declared tier contradicts classifier", vec![store("a", &a)], vec![], &[(STORE, Master)], false, Err("apply.tier_mismatch")),
+                ("empty key", vec![store(" ", &a)], vec![], &[], false, Err("apply.invalid_resource")),
+                ("empty live key", vec![store("a", &a)], vec![(STORE, " ", json!({}))], &[], false, Err("apply.invalid_resource")),
+                ("strict drift reports config only", vec![store("a", &a), customer.clone()], drifted.clone(), &[("crm.Customer", Master)], true, Ok(vec!["+crm.Customer/c", "+ops.Store/a", "!ops.Store/z"])),
+                ("no drift without strict", vec![store("a", &a), customer], drifted, &[("crm.Customer", Master)], false, Ok(vec!["+crm.Customer/c", "+ops.Store/a"])),
+            ];
+            for (label, resources, live, classes, strict, expected) in cases {
+                let expected = expected.map(|steps| steps.into_iter().map(str::to_owned).collect()).map_err(str::to_owned);
+                assert_eq!(plan(&resources, &live, classes, strict), expected, "{label}");
+            }
         }
     }
 
     #[test]
-    fn applying_a_plan_converges_and_is_order_independent() {
+    fn oracle_applying_a_plan_converges_and_is_order_independent() {
         let classify = |_: &str| Config;
         for resources in [
             vec![store("a", &json!({"name": "A"})), store("b", &json!({"name": "B", "open": true}))],
@@ -939,64 +942,72 @@ mod tests {
         }
     }
 
-    #[test]
-    fn manifests_and_snapshots_fail_closed() {
-        let with = |field: &str, value: Value| { let mut r = store("a", &json!({})); r[field] = value; manifest(&[r]) };
-        let state_with = |extra: Value| json!({"format": "norn.apply.state/1", "objects": [{"objectType": STORE, "key": "a", "tier": extra}]}).to_string();
-        let cases = [
-            (with("deletePolicy", json!("archive")), None),
-            (with("tier", json!("transactional")), Some("unknown variant `transactional`")),
-            (with("deletePolicy", json!("purge")), Some("unknown variant `purge`")),
-            (with("owner", json!("ops")), Some("unknown field `owner`")),
-            (json!({"format": "norn.apply/1", "resources": [], "extra": 1}).to_string(), Some("unknown field `extra`")),
-            (json!({"format": "norn.apply/2", "resources": []}).to_string(), Some("format must be `norn.apply/1`")),
-            (r#"{"format":"norn.apply/1","resources":[{"objectType":"ops.Store","key":"a","tier":"config","action":"ops.Store.upsert","fields":{"r":1,"r":2}}]}"#.to_owned(), Some("duplicate")),
-        ];
-        for (text, refusal) in cases { let result = parse_manifest(&text); assert!(match refusal { None => result.is_ok(), Some(needle) => result.as_ref().is_err_and(|e| e.contains(needle)) }, "{text}: {result:?}"); }
-        for (text, needle) in [(state_with(json!("config")), "unknown field `tier`"), (json!({"format": "norn.apply/1", "objects": []}).to_string(), "format must be `norn.apply.state/1`")] {
-            assert!(parse_state(&text).unwrap_err().contains(needle), "{text}");
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+        #[test]
+        fn manifests_and_snapshots_fail_closed(generated in "bad[a-z]{4,10}") {
+            let message=format!("unknown variant `{generated}`");
+            let with = |field: &str, value: Value| { let mut r = store("a", &json!({})); r[field] = value; manifest(&[r]) };
+                let state_with = |extra: Value| json!({"format": "norn.apply.state/1", "objects": [{"objectType": STORE, "key": "a", "tier": extra}]}).to_string();
+                let cases = [
+                    (with("deletePolicy", json!("archive")), None),
+                    (with("tier", json!("transactional")), Some("unknown variant `transactional`")),
+                    (with("deletePolicy", json!(generated)), Some(message.as_str())),
+                    (with("owner", json!("ops")), Some("unknown field `owner`")),
+                    (json!({"format": "norn.apply/1", "resources": [], "extra": 1}).to_string(), Some("unknown field `extra`")),
+                    (json!({"format": "norn.apply/2", "resources": []}).to_string(), Some("format must be `norn.apply/1`")),
+                    (r#"{"format":"norn.apply/1","resources":[{"objectType":"ops.Store","key":"a","tier":"config","action":"ops.Store.upsert","fields":{"r":1,"r":2}}]}"#.to_owned(), Some("duplicate")),
+                ];
+                for (text, refusal) in cases { let result = parse_manifest(&text); assert!(match refusal { None => result.is_ok(), Some(needle) => result.as_ref().is_err_and(|e| e.contains(needle)) }, "{text}: {result:?}"); }
+                for (text, needle) in [(state_with(json!("config")), "unknown field `tier`"), (json!({"format": "norn.apply/1", "objects": []}).to_string(), "format must be `norn.apply.state/1`")] {
+                    assert!(parse_state(&text).unwrap_err().contains(needle), "{text}");
+                }
         }
     }
 
-    #[test] fn the_command_renders_text_and_json_and_sets_exit_codes() {
-        let dir = tempfile::tempdir().unwrap(); let write = |name: &str, text: String| { let path = dir.path().join(name); std::fs::write(&path, text).unwrap(); path };
-        let manifest_path = write("manifest.json", manifest(&[store("a", &json!({"name": "A"})), store("b", &json!({"name": "B"}))]));
-        let state_path = write("state.json", state(&[(STORE, "a", json!({"name": "A"})), (STORE, "z", json!({}))]));
-        let classes_path = write("classes.json", json!({"ops.Role": "config"}).to_string());
-        let artifacts_path = write("artifacts.json", "[]".to_owned());
-        let person = |anchors: Value, identity: Value| json!([{"irVersion":"0.1","artifactId":"ops.Person.entity","kind":"entity","namespace":"ops","name":"Person","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":{"name":"ops.Person","implements":anchors,"properties":[{"id":"id","type":{"kind":"text"}}],"identity":identity}}}]).to_string();
-        let keyed = json!([{"name":"primary","properties":["id"]}]);
-        let alice = json!({"id":"alice"}); let generated = json!([{"name":"number","properties":["id"],"namingSeries":{"pattern":"N-{#####}","timezone":"UTC","resetPolicy":"never","gapPolicy":"allow_gaps"}}]);
-        for (anchor,identity,fields,extra,needle) in [("party.Person",keyed.clone(),alice.clone(),false,"create"),("party.Person",keyed.clone(),json!({}),false,"missing or invalid identity"),("party.Person",keyed.clone(),json!({"id":7}),false,"field id"),("party.Person",keyed.clone(),json!({"id":"bob"}),false,"differs"),("party.Person",keyed.clone(),alice.clone(),true,"duplicate_resource"),("core.Occurrence",keyed.clone(),alice.clone(),false,"transactional_forbidden"),("party.Person",generated,json!({}),false,"create")] {
-            let mut docs:Value = serde_json::from_str(&person(json!([anchor]),identity)).unwrap(); docs[0]["payload"]["extensions"]=json!({"norn.v2/1.0.0":{"object":{"catalog":{"alice":{"tier":"master","action":"ops.upsert","fields":fields}}}}});
-            let rows=if extra {vec![res("ops.Person","alice","master",&alice)]} else {vec![]};
-            let output=execute(&ApplyArgs { manifest:write("catalog.json",manifest(&rows)),state:None, classes:None, artifacts:Some(write("catalog-set.json",docs.to_string())),drift:DriftArgs{strict_drift:false},json:true });
-            assert!(output.stdout.contains(needle),"{needle}: {output:?}"); assert_eq!(output.exit_code,u8::from(needle!="create"));
-        }
-        for (object_type, tier, artifacts, code, exit) in [
-            ("ops.Person", "master", person(json!(["party.Person"]), json!([])), "cardinality.master.missing_identity_key", 1),
-            ("ops.Person", "master", person(json!(["party.Person"]), keyed.clone()), "apply.plan/1", 0),
-            ("ops.Person.entity", "master", person(json!(["party.Person"]), keyed), "apply.transactional_forbidden", 1),
-            ("ops.Person.entity", "master", person(json!(["party.Person"]), json!([])), "apply.transactional_forbidden", 1),
-            ("ops.Person", "config", person(json!([]), json!([])), "cardinality.config.unanchored_spec", 1),
-        ] {
-            let seed = write("seed.json", manifest(&[res(object_type, "alice", tier, &json!({"id":"alice"}))]));
-            let output = execute(&ApplyArgs { manifest: seed, state: None, classes: None, artifacts: Some(write("person.json", artifacts)), drift: DriftArgs { strict_drift: false }, json: true });
-            assert_eq!(output.exit_code, exit, "{output:?}"); assert!(output.stdout.contains(code), "{output:?}");
-        }
-        let args = |state: bool, classes: bool, strict_drift: bool, json: bool| ApplyArgs { manifest: manifest_path.clone(), state: state.then(|| state_path.clone()), classes: classes.then(|| classes_path.clone()), artifacts: None, drift: DriftArgs { strict_drift }, json };
-        let cases = [
-            (args(true, false, false, false), 0, vec!["1 create, 0 update, 1 noop, 0 drift", "+ create ops.Store/b  config  via ops.Store.upsert", "= noop   ops.Store/a  config"]),
-            (args(true, false, true, false), 1, vec!["! drift  ops.Store/z  config  not declared in the manifest"]),
-            (args(false, false, false, true), 0, vec![r#""format":"norn.apply.plan/1""#, r#""op":"create""#, r#""idempotencyKey":""#]),
-            (args(true, true, false, true), 1, vec![r#""code":"apply.transactional_forbidden""#, r#""format":"norn.apply.refusal/1""#]),
-            (args(true, true, false, false), 1, vec!["norn apply: refused: ops.Store/a: ops.Store is transactional"]),
-            (ApplyArgs { artifacts: Some(artifacts_path), ..args(true, false, false, true) }, 1, vec![r#""code":"apply.transactional_forbidden""#]),
-            (ApplyArgs { manifest: dir.path().join("absent.json"), ..args(false, false, false, false) }, 2, vec![]),
-        ];
-        for (args, exit_code, needles) in cases {
-            let output = execute(&args); assert_eq!(output.exit_code, exit_code, "{output:?}");
-            assert!(needles.iter().all(|needle| output.stdout.contains(needle)), "{needles:?}: {}", output.stdout);
-        }
-    }
+    proptest::proptest! {
+                #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+                #[test]
+                fn the_command_renders_text_and_json_and_sets_exit_codes(generated in "store[a-z]{5}") {
+                    let dir = tempfile::tempdir().unwrap(); let write = |name: &str, text: String| { let path = dir.path().join(name); std::fs::write(&path, text).unwrap(); path };
+                            let manifest_path = write("manifest.json", manifest(&[store("a", &json!({"name": generated.as_str()})), store("b", &json!({"name": "B"}))]));
+                            let state_path = write("state.json", state(&[(STORE, "a", json!({"name": generated.as_str()})), (STORE, "z", json!({}))]));
+                            let classes_path = write("classes.json", json!({"ops.Role": "config"}).to_string());
+                            let artifacts_path = write("artifacts.json", "[]".to_owned());
+                            let person = |anchors: Value, identity: Value| json!([{"irVersion":"0.1","artifactId":"ops.Person.entity","kind":"entity","namespace":"ops","name":"Person","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":{"name":"ops.Person","implements":anchors,"properties":[{"id":"id","type":{"kind":"text"}}],"identity":identity}}}]).to_string();
+                            let keyed = json!([{"name":"primary","properties":["id"]}]);
+                            let alice = json!({"id":"alice"}); let generated = json!([{"name":"number","properties":["id"],"namingSeries":{"pattern":"N-{#####}","timezone":"UTC","resetPolicy":"never","gapPolicy":"allow_gaps"}}]);
+                            for (anchor,identity,fields,extra,needle) in [("party.Person",keyed.clone(),alice.clone(),false,"create"),("party.Person",keyed.clone(),json!({}),false,"missing or invalid identity"),("party.Person",keyed.clone(),json!({"id":7}),false,"field id"),("party.Person",keyed.clone(),json!({"id":"bob"}),false,"differs"),("party.Person",keyed.clone(),alice.clone(),true,"duplicate_resource"),("core.Occurrence",keyed.clone(),alice.clone(),false,"transactional_forbidden"),("party.Person",generated,json!({}),false,"create")] {
+                    let mut docs:Value = serde_json::from_str(&person(json!([anchor]),identity)).unwrap(); docs[0]["payload"]["extensions"]=json!({"norn.v2/1.0.0":{"object":{"catalog":{"alice":{"tier":"master","action":"ops.upsert","fields":fields}}}}});
+                    let rows=if extra {vec![res("ops.Person","alice","master",&alice)]} else {vec![]};
+                    let output=execute(&ApplyArgs { manifest:write("catalog.json",manifest(&rows)),state:None, classes:None, artifacts:Some(write("catalog-set.json",docs.to_string())),drift:DriftArgs{strict_drift:false},json:true });
+                    assert!(output.stdout.contains(needle),"{needle}: {output:?}"); assert_eq!(output.exit_code,u8::from(needle!="create"));
+                            }
+                            for (object_type, tier, artifacts, code, exit) in [
+                    ("ops.Person", "master", person(json!(["party.Person"]), json!([])), "cardinality.master.missing_identity_key", 1),
+                    ("ops.Person", "master", person(json!(["party.Person"]), keyed.clone()), "apply.plan/1", 0),
+                    ("ops.Person.entity", "master", person(json!(["party.Person"]), keyed), "apply.transactional_forbidden", 1),
+                    ("ops.Person.entity", "master", person(json!(["party.Person"]), json!([])), "apply.transactional_forbidden", 1),
+                    ("ops.Person", "config", person(json!([]), json!([])), "cardinality.config.unanchored_spec", 1),
+                            ] {
+                    let seed = write("seed.json", manifest(&[res(object_type, "alice", tier, &json!({"id":"alice"}))]));
+                    let output = execute(&ApplyArgs { manifest: seed, state: None, classes: None, artifacts: Some(write("person.json", artifacts)), drift: DriftArgs { strict_drift: false }, json: true });
+                    assert_eq!(output.exit_code, exit, "{output:?}"); assert!(output.stdout.contains(code), "{output:?}");
+                            }
+                            let args = |state: bool, classes: bool, strict_drift: bool, json: bool| ApplyArgs { manifest: manifest_path.clone(), state: state.then(|| state_path.clone()), classes: classes.then(|| classes_path.clone()), artifacts: None, drift: DriftArgs { strict_drift }, json };
+                            let cases = [
+                    (args(true, false, false, false), 0, vec!["1 create, 0 update, 1 noop, 0 drift", "+ create ops.Store/b  config  via ops.Store.upsert", "= noop   ops.Store/a  config"]),
+                    (args(true, false, true, false), 1, vec!["! drift  ops.Store/z  config  not declared in the manifest"]),
+                    (args(false, false, false, true), 0, vec![r#""format":"norn.apply.plan/1""#, r#""op":"create""#, r#""idempotencyKey":""#]),
+                    (args(true, true, false, true), 1, vec![r#""code":"apply.transactional_forbidden""#, r#""format":"norn.apply.refusal/1""#]),
+                    (args(true, true, false, false), 1, vec!["norn apply: refused: ops.Store/a: ops.Store is transactional"]),
+                    (ApplyArgs { artifacts: Some(artifacts_path), ..args(true, false, false, true) }, 1, vec![r#""code":"apply.transactional_forbidden""#]),
+                    (ApplyArgs { manifest: dir.path().join("absent.json"), ..args(false, false, false, false) }, 2, vec![]),
+                            ];
+                            for (args, exit_code, needles) in cases {
+                    let output = execute(&args); assert_eq!(output.exit_code, exit_code, "{output:?}");
+                    assert!(needles.iter().all(|needle| output.stdout.contains(needle)), "{needles:?}: {}", output.stdout);
+                            }
+                }
+            }
 }

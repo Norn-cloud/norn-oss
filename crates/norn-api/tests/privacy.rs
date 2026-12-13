@@ -34,7 +34,7 @@ use norn_cell::engine::{NativeEngine, SqlEngine as _, SqlValue};
 use norn_cell::{CellError, CommitBatch, FactWriteRow, HostStore, Model};
 use norn_checker::entity_scopes::ScopedView;
 use norn_ir::{ArtifactEnvelope as Env, RuntimeValue as V};
-use norn_testkit::{hegel, insta};
+use norn_testkit::hegel;
 use serde_json::{Value as Json, json};
 
 const TYPE: &str = "shop.Customer";
@@ -247,35 +247,38 @@ fn pseudonym() -> Json {
     json!({"kind": "pseudonym", "subject": "Customer"})
 }
 
-#[test]
-fn a_viewer_reads_stable_pseudonyms_that_keep_joins_and_counts() {
-    let (cell, _dir) = host(ORG, &pseudonym(), Some(&SECRET));
-    let at = scope(ORG);
-    let read = |id| read(&cell, &at, "viewer", TYPE, id);
-    let first = get_queried_object(&cell, &at, Some("viewer"), TYPE, "c1", &Mapping).unwrap();
-    let values = first.values.as_ref().unwrap();
-    let text = values["email"].as_str().unwrap();
-    assert!(text.starts_with("Customer #") && !text.contains("ada"));
-    insta::assert_snapshot!(serialized(&first.masked["email"]), @r#"{"mode":"pseudonym","markings":["pii.contact"],"revealable":false}"#);
-    assert_eq!(values["name"], V::from("Ada"));
-    for id in ["c1", "c2"] {
-        assert_eq!(read(id)["values"]["email"], text);
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+    #[test]
+    fn a_viewer_reads_stable_pseudonyms_that_keep_joins_and_counts(generated in "law_[a-z]{4,10}") {
+        let (cell, _dir) = host(ORG, &pseudonym(), Some(&SECRET));
+        let at = scope(ORG);
+        let read = |id| read(&cell, &at, "viewer", TYPE, id);
+        let first = get_queried_object(&cell, &at, Some("viewer"), TYPE, "c1", &Mapping).unwrap();
+        let values = first.values.as_ref().unwrap();
+        let text = values["email"].as_str().unwrap();
+        assert!(text.starts_with("Customer #") && !text.contains("ada"));
+        assert_eq!(wire(&first.masked["email"]),json!({"mode":"pseudonym","markings":["pii.contact"],"revealable":false}));
+        assert_eq!(values["name"], V::from("Ada"));
+        for id in ["c1", "c2"] {
+            assert_eq!(read(id)["values"]["email"], text);
+        }
+        assert_ne!(read("c3")["values"]["email"], text);
+        for (value, count) in [(text, 2), ("ada@example.com", 0)] {
+            let filter = json!({"all": [{"property": "email", "op": "eq", "value": value}]});
+            let total = page(&cell, &at, "viewer", TYPE, Some(filter)).total;
+            assert_eq!(total.unwrap().count, count);
+        }
+        let mut distinct = BTreeSet::new();
+        for r in &page(&cell, &at, "viewer", TYPE, None).records {
+            let v = r.values.as_ref().unwrap();
+            distinct.insert(v["email"].as_str().unwrap().to_owned());
+        }
+        assert_eq!(distinct.len(), 2);
+        let (other, _dir) = host(generated.as_str(), &pseudonym(), Some(&SECRET));
+        let other_email = &self::read(&other, &scope(generated.as_str()), "viewer", TYPE, "c1")["values"]["email"];
+        assert_ne!(other_email, text);
     }
-    assert_ne!(read("c3")["values"]["email"], text);
-    for (value, count) in [(text, 2), ("ada@example.com", 0)] {
-        let filter = json!({"all": [{"property": "email", "op": "eq", "value": value}]});
-        let total = page(&cell, &at, "viewer", TYPE, Some(filter)).total;
-        assert_eq!(total.unwrap().count, count);
-    }
-    let mut distinct = BTreeSet::new();
-    for r in &page(&cell, &at, "viewer", TYPE, None).records {
-        let v = r.values.as_ref().unwrap();
-        distinct.insert(v["email"].as_str().unwrap().to_owned());
-    }
-    assert_eq!(distinct.len(), 2);
-    let (other, _dir) = host("org_b", &pseudonym(), Some(&SECRET));
-    let other_email = &self::read(&other, &scope("org_b"), "viewer", TYPE, "c1")["values"]["email"];
-    assert_ne!(other_email, text);
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -365,27 +368,25 @@ fn reveal_sequences_bind_the_first_allowed_request() {
     .run();
 }
 
-#[test]
-fn every_mode_is_applied_on_the_server_and_an_unkeyed_pseudonym_redacts() {
-    for (policy, secret, mode, value) in [
-        (json!({"kind": "refuse"}), true, "refuse", None),
-        (json!({"kind": "redacted"}), true, "redacted", Some("•••")),
-        (
-            json!({"kind": "last-n", "count": 4}),
-            true,
-            "last-n",
-            Some("•••.com"),
-        ),
-        (pseudonym(), false, "redacted", Some("•••")),
-    ] {
-        let (cell, _dir) = host(ORG, &policy, secret.then_some(SECRET.as_slice()));
-        let rec = read(&cell, &scope(ORG), "viewer", TYPE, "c1");
-        assert_eq!(rec["masked"]["email"]["mode"], mode);
-        assert!(rec["values"].is_object());
-        assert_eq!(rec["values"]["email"].as_str(), value);
-        if value.is_none() {
-            assert!(rec["values"].get("email").is_none());
-            assert_eq!(rec["withheldProperties"], json!(["email"]));
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+    #[test]
+    fn every_mode_is_applied_on_the_server_and_an_unkeyed_pseudonym_redacts(generated in "viewer_[a-z]{3,8}") {
+        for (policy, secret, mode, value) in [
+            (json!({"kind": "refuse"}), true, "refuse", None),
+            (json!({"kind": "redacted"}), true, "redacted", Some("•••")),
+            (json!({"kind": "last-n", "count": 4}), true, "last-n", Some("•••.com")),
+            (pseudonym(), false, "redacted", Some("•••")),
+        ] {
+            let (cell, _dir) = host(ORG, &policy, secret.then_some(SECRET.as_slice()));
+            let rec = read(&cell, &scope(ORG), generated.as_str(), TYPE, "c1");
+            assert_eq!(rec["masked"]["email"]["mode"], mode);
+            assert!(rec["values"].is_object());
+            assert_eq!(rec["values"]["email"].as_str(), value);
+            if value.is_none() {
+                assert!(rec["values"].get("email").is_none());
+                assert_eq!(rec["withheldProperties"], json!(["email"]));
+            }
         }
     }
 }
@@ -407,16 +408,19 @@ fn swap_retained_set(dir: &tempfile::TempDir, edit: impl FnOnce(&mut Json)) -> S
     held
 }
 
-#[test]
-fn a_marked_field_is_never_served_clear_from_an_empty_catalog() {
-    let (cell, dir) = host(ORG, &redacted(), Some(&SECRET));
-    let read = || read(&cell, &scope(ORG), "viewer", TYPE, "c1");
-    let held = swap_retained_set(&dir, remove_contact_catalog);
-    let doc = read();
-    assert!(doc["values"].get("email").is_none());
-    assert_eq!(doc["masked"]["email"]["mode"], "refuse");
-    swap_retained_set(&dir, |set| *set = j(&held));
-    assert_eq!(read()["values"]["email"], "•••");
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+    #[test]
+    fn a_marked_field_is_never_served_clear_from_an_empty_catalog(generated in "viewer_[a-z]{3,8}") {
+        let (cell, dir) = host(ORG, &redacted(), Some(&SECRET));
+        let read = || read(&cell, &scope(ORG), generated.as_str(), TYPE, "c1");
+        let held = swap_retained_set(&dir, remove_contact_catalog);
+        let doc = read();
+        assert!(doc["values"].get("email").is_none());
+        assert_eq!(doc["masked"]["email"]["mode"], "refuse");
+        swap_retained_set(&dir, |set| *set = j(&held));
+        assert_eq!(read()["values"]["email"], "•••");
+    }
 }
 
 fn remove_contact_catalog(set: &mut Json) {
@@ -457,7 +461,7 @@ fn retained(name: &str, document: &impl serde::Serialize) {
 }
 
 #[test]
-fn retained_privacy_documents_are_the_servers_own() {
+fn oracle_retained_privacy_documents_are_the_servers_own() {
     let (cell, _dir) = party_cell();
     let at = scope_in("org_demo", "analytics");
     for actor in ["viewer", "auditor"] {
@@ -480,7 +484,7 @@ fn retained_privacy_documents_are_the_servers_own() {
 }
 
 #[test]
-fn retained_guard_documents_are_the_servers_own() {
+fn oracle_retained_guard_documents_are_the_servers_own() {
     let (cell, _dir) = party_cell();
     let at = scope_in("org_demo", "analytics");
     let asked = "Show weekly refunds for Amira Haddad: she was charged twice on card 4111 1111 1111 1111. Reach her at amira.haddad@mail.example or +1 202 555 0132.";
@@ -545,38 +549,33 @@ fn excludes(text: &str, secrets: &[&str]) {
     }
 }
 
-#[test]
-fn the_guard_tokenizes_marked_fields_and_detected_identifiers_and_restores_through_the_pdp() {
-    let (cell, _dir) = host(ORG, &pseudonym(), Some(&SECRET));
-    let at = scope(ORG);
-    let text = "Refund the duplicate charge for ada@example.com on card 4111 1111 1111 1111; call +1 415 555 0132.";
-    let g = prompt(&cell, &at, "auditor", text, &["c3"], "test", "g1");
-    excludes(
-        &g.safe_prompt,
-        &["ada@example.com", "4111", "415 555", "grace@example.com"],
-    );
-    for f in "[CUSTOMER_1]|[CUSTOMER_2]|[CARD_1]|[PHONE_1]|- name: Grace".split('|') {
-        assert!(g.safe_prompt.contains(f));
-    }
-    excludes(&serialized(&g), &["example.com", "4111"]);
-    let reply = "Refunded [CARD_1] for [CUSTOMER_2]; we will call [PHONE_1].";
-    for (actor, key, complete, expected) in [
-        (
-            "auditor",
-            "r1",
-            true,
-            ["ada@example.com", "4111 1111 1111 1111"],
-        ),
-        ("viewer", "r2", false, ["Customer #", "[CARD_1]"]),
-    ] {
-        let res = restore_for(&cell, &at, &g, actor, reply, key);
-        let segs = &res.segments;
-        let text: String = segs.iter().map(|s| s.text.as_str()).collect();
-        assert!(expected.iter().all(|part| text.contains(part)));
-        assert_eq!(res.complete, complete);
-        assert_eq!(res.reveals.len(), usize::from(complete));
-        if !complete {
-            excludes(&text, &["ada@example.com"]);
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+    #[test]
+    fn the_guard_tokenizes_marked_fields_and_detected_identifiers_and_restores_through_the_pdp(generated in "law_[a-z]{4,10}") {
+        let (cell, _dir) = host(ORG, &pseudonym(), Some(&SECRET));
+        let at = scope(ORG);
+        let text = "Refund the duplicate charge for ada@example.com on card 4111 1111 1111 1111; call +1 415 555 0132.";
+        let g = prompt(&cell, &at, "auditor", text, &["c3"], "test", generated.as_str());
+        excludes(&g.safe_prompt, &["ada@example.com", "4111", "415 555", "grace@example.com"]);
+        for f in "[CUSTOMER_1]|[CUSTOMER_2]|[CARD_1]|[PHONE_1]|- name: Grace".split('|') {
+            assert!(g.safe_prompt.contains(f));
+        }
+        excludes(&serialized(&g), &["example.com", "4111"]);
+        let reply = "Refunded [CARD_1] for [CUSTOMER_2]; we will call [PHONE_1].";
+        for (actor, key, complete, expected) in [
+            ("auditor", "r1", true, ["ada@example.com", "4111 1111 1111 1111"]),
+            ("viewer", "r2", false, ["Customer #", "[CARD_1]"]),
+        ] {
+            let res = restore_for(&cell, &at, &g, actor, reply, key);
+            let segs = &res.segments;
+            let text: String = segs.iter().map(|s| s.text.as_str()).collect();
+            assert!(expected.iter().all(|part| text.contains(part)));
+            assert_eq!(res.complete, complete);
+            assert_eq!(res.reveals.len(), usize::from(complete));
+            if !complete {
+                excludes(&text, &["ada@example.com"]);
+            }
         }
     }
 }
@@ -591,7 +590,7 @@ fn shown(g: &NornGuarded) -> (&str, String, &[String]) {
 }
 
 #[test]
-fn a_reader_who_may_not_reveal_a_context_field_cannot_probe_its_value() {
+fn oracle_a_reader_who_may_not_reveal_a_context_field_cannot_probe_its_value() {
     let guard = |email: &str, actor: &str, text: &str| {
         guarded_in(vec![customer("c3", "Grace", email)], actor, text, &["c3"])
     };
@@ -617,7 +616,7 @@ fn a_reader_who_may_not_reveal_a_context_field_cannot_probe_its_value() {
 }
 
 #[test]
-fn a_hidden_context_field_reads_the_same_null_or_populated() {
+fn oracle_a_hidden_context_field_reads_the_same_null_or_populated() {
     let guard = |email: Option<V>| {
         let mut row = put_one(TYPE, "c4", "name", "Grace");
         if let (FactWriteRow::Put { values, .. }, Some(email)) = (&mut row, email) {
@@ -633,20 +632,17 @@ fn a_hidden_context_field_reads_the_same_null_or_populated() {
     }
 }
 
-#[test]
-fn case_distinct_records_never_share_a_sealed_token() {
-    let rows = vec![
-        customer("cust-a", "Ana", "ana@example.com"),
-        customer("cust-A", "Ann", "ann@example.com"),
-    ];
-    let g = guarded_in(rows, "viewer", "Compare them.", &["cust-a", "cust-A"]);
-    let exp = [
-        ("shop.Customer/cust-a.email", "[CUSTOMER_1]"),
-        ("shop.Customer/cust-A.email", "[CUSTOMER_2]"),
-    ];
-    assert_eq!((g.tokens.len(), g.withheld.len()), (exp.len(), 2));
-    for (t, (f, tok)) in g.tokens.iter().zip(exp) {
-        assert_eq!((t.field.as_deref(), t.token.as_str()), (Some(f), tok));
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+    #[test]
+    fn case_distinct_records_never_share_a_sealed_token(generated in "law_[a-z]{4,10}") {
+        let rows = vec![customer("cust-a", "Ana", "ana@example.com"), customer("cust-A", "Ann", "ann@example.com")];
+        let g = guarded_in(rows, "viewer", generated.as_str(), &["cust-a", "cust-A"]);
+        let exp = [("shop.Customer/cust-a.email", "[CUSTOMER_1]"), ("shop.Customer/cust-A.email", "[CUSTOMER_2]")];
+        assert_eq!((g.tokens.len(), g.withheld.len()), (exp.len(), 2));
+        for (t, (f, tok)) in g.tokens.iter().zip(exp) {
+            assert_eq!((t.field.as_deref(), t.token.as_str()), (Some(f), tok));
+        }
     }
 }
 
@@ -664,15 +660,6 @@ fn privacy_catalog(add_reveal_policy: bool) -> (Vec<Env>, Env) {
         arts.push(from_v(json!({"irVersion": "0.1", "artifactId": "canon.party.read.policy", "kind": "policy", "namespace": "canon", "name": "Party read", "version": "0.1.0", "lifecycle": "active", "scope": {}, "dependencies": [], "provenance": {"source": "system"}, "payload": {"accessVersion": "0.1", "policyId": "canon.party.read", "rules": [{"ruleId": "party_read", "actions": ["norn.read"], "resourceType": "canon.Party", "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["member", "admin", "owner"]}}]}]}})));
     }
     (arts, unmarked)
-}
-
-#[test]
-fn the_privacy_pack_admits_over_the_three_systems_set_and_pseudonymizes_a_party_name() {
-    let (artifacts, canon) = privacy_catalog(true);
-    assert!(!serialized(&canon).contains("pii.contact"));
-    super::rest::admitted_input(&artifacts).expect("privacy set admitted");
-    let (cell, _directory) = provisioned_party(&artifacts, false);
-    assert_party_name_pseudonymized(&cell);
 }
 
 fn provisioned_party(artifacts: &[Env], receipt: bool) -> Fixture {
@@ -703,35 +690,34 @@ fn assert_party_name_pseudonymized(host: &Host) {
 const METRIC_JSON: &str = r#"{"name":"demo.holdings","label":"demo.holdings","type":"simple","type_params":{"expr":"resource_code","metric_aggregation_params":{"semantic_model":"canon.Holding","agg":"count","agg_time_dimension":"observed_at"}},"x-norn":{"irVersion":"0.1","additivity":{"kind":"additive"},"timeDimension":{"property":"observed_at"},"owner":"demo","certified":false}}"#;
 const QUESTION_JSON: &str = r#"{"irVersion":"0.1","name":"adhoc.holdings_by_owner","objectSet":"canon.Holding","aggregate":[{"metric":"demo.holdings"}],"groupBy":[],"filter":[],"window":{"start":"2026-01-01T00:00:00Z","end":"2026-11-01T00:00:00Z"},"freshness":{"kind":"live","maxAgeMs":5000}}"#;
 
-#[test]
-fn a_question_cannot_group_or_filter_by_a_marked_party_name() {
-    use norn_ir::{MetricDefinition, QuestionIR};
-
-    let (artifacts, _) = privacy_catalog(false);
-    let catalog = ScopedView::uniform(&artifacts, &BTreeSet::new()).into_catalog();
-    let metric: MetricDefinition = from_v(j(METRIC_JSON));
-    let question = |group: Json, filter: Json| -> QuestionIR {
-        let mut q = j(QUESTION_JSON);
-        q["groupBy"] = group;
-        q["filter"] = filter;
-        from_v(q)
-    };
-    let ms = std::slice::from_ref(&metric);
-    let refused = |q: &QuestionIR| {
-        let r = norn_checker::metric::compute::admit(ms, q, &catalog, 10_000);
-        r.is_err_and(|fs| {
-            fs.iter()
-                .any(|f| f.code.as_str() == "question.validation.marked_field")
-        })
-    };
-    let owner = |p: &str| json!({"links": ["owner"], "property": p});
-    let by_kind = question(json!([{"path": owner("kind")}]), json!([]));
-    let fs = norn_checker::check_metrics_and_questions(ms, &[by_kind], &catalog);
-    assert_eq!(fs, [], "{fs:?}");
-    let by_name = question(json!([{"path": owner("display_name")}]), json!([]));
-    assert!(refused(&by_name));
-    let filt = json!([{"path": owner("display_name"), "operator": "eq", "value": "Ada"}]);
-    assert!(refused(&question(json!([{"path": owner("kind")}]), filt)));
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+    #[test]
+    fn a_question_cannot_group_or_filter_by_a_marked_party_name(generated in "law_[a-z]{4,10}") {
+        use norn_ir::{MetricDefinition, QuestionIR};
+        let (artifacts, _) = privacy_catalog(false);
+        let catalog = ScopedView::uniform(&artifacts, &BTreeSet::new()).into_catalog();
+        let metric: MetricDefinition = from_v(j(METRIC_JSON));
+        let question = |group: Json, filter: Json| -> QuestionIR {
+            let mut q = j(QUESTION_JSON);
+            q["groupBy"] = group;
+            q["filter"] = filter;
+            from_v(q)
+        };
+        let ms = std::slice::from_ref(&metric);
+        let refused = |q: &QuestionIR| {
+            let r = norn_checker::metric::compute::admit(ms, q, &catalog, 10_000);
+            r.is_err_and(|fs| fs.iter().any(|f| f.code.as_str() == "question.validation.marked_field"))
+        };
+        let owner = |p: &str| json!({"links": ["owner"], "property": p});
+        let by_kind = question(json!([{"path": owner("kind")}]), json!([]));
+        let fs = norn_checker::check_metrics_and_questions(ms, &[by_kind], &catalog);
+        assert_eq!(fs, [], "{fs:?}");
+        let by_name = question(json!([{"path": owner("display_name")}]), json!([]));
+        assert!(refused(&by_name));
+        let filt = json!([{"path": owner("display_name"), "operator": "eq", "value": generated.as_str()}]);
+        assert!(refused(&question(json!([{"path": owner("kind")}]), filt)));
+    }
 }
 
 #[test]
@@ -739,9 +725,13 @@ fn a_question_cannot_group_or_filter_by_a_marked_party_name() {
     clippy::too_many_lines,
     reason = "one provisioned cell, one apply, one read"
 )]
-fn an_applied_pack_keeps_the_privacy_markings() {
+fn oracle_an_applied_pack_keeps_the_privacy_markings() {
     use norn_api::cell_definitions::{apply_definitions, plan_definitions};
-    let (artifacts, _) = privacy_catalog(true);
+    let (artifacts, canon) = privacy_catalog(true);
+    assert!(!serialized(&canon).contains("pii.contact"));
+    super::rest::admitted_input(&artifacts).expect("privacy set admitted");
+    let (fresh, _fresh_directory) = provisioned_party(&artifacts, false);
+    assert_party_name_pseudonymized(&fresh);
     let (cell, _directory) = provisioned_party(&artifacts, true);
     let scope = scope("org_demo");
     let ids = [
@@ -771,34 +761,33 @@ fn unmarked_types() -> [Json; 2] {
     ]
 }
 
-#[test]
-fn a_kernel_label_in_a_cell_without_markings_leaves_public_reads_served() {
-    let seed = vec![
-        put_one(ITEM, "i1", "name", "Lathe"),
-        put_one(RUN, "r1", "detail", "rule detail"),
-    ];
-    let at = physical(ORG);
-    let batch = writes(at.key(), 2, seed);
-    let (cell, _dir) = fixture(at, &unmarked_types(), &[], Some(&SECRET), vec![batch]);
-    let at = scope(ORG);
-    let item = read(&cell, &at, "viewer", ITEM, "i1");
-    assert_eq!(item["values"]["name"], "Lathe");
-    if let Ok(run) = get_queried_object(&cell, &at, Some("viewer"), RUN, "r1", &Mapping) {
-        assert!(run.values.as_ref().unwrap().get("detail").is_none());
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+    #[test]
+    fn a_kernel_label_in_a_cell_without_markings_leaves_public_reads_served(generated in "law_[a-z]{4,10}") {
+        let seed = vec![put_one(ITEM, "i1", "name", generated.as_str()), put_one(RUN, "r1", "detail", "rule detail")];
+        let at = physical(ORG);
+        let batch = writes(at.key(), 2, seed);
+        let (cell, _dir) = fixture(at, &unmarked_types(), &[], Some(&SECRET), vec![batch]);
+        let at = scope(ORG);
+        let item = read(&cell, &at, "viewer", ITEM, "i1");
+        assert_eq!(item["values"]["name"], generated.as_str());
+        if let Ok(run) = get_queried_object(&cell, &at, Some("viewer"), RUN, "r1", &Mapping) {
+            assert!(run.values.as_ref().unwrap().get("detail").is_none());
+        }
     }
-}
-
-#[test]
-fn a_declassified_history_is_never_served_clear_from_an_empty_catalog() {
-    let later = [vec![customer("c1", "Ada B.", "ada@new.example.com")]];
-    let (cell, dir) = host_with(ORG, &redacted(), Some(&SECRET), &later);
-    let sql = r#"DELETE FROM "_norn_marking_current"; UPDATE "_norn_marking_snapshot" SET "nonempty_slots" = 0 WHERE "is_current" = 1;"#;
-    raw_store(&dir).execute_batch(sql).unwrap();
-    swap_retained_set(&dir, remove_contact_catalog);
-    let h = history(&cell, TYPE, "c1");
-    excludes(&serialized(&h), &["ada@example.com"]);
-    let first = h.versions.iter().find(|v| v.version == 1).unwrap();
-    assert_eq!(wire(first)["values"]["name"], "Ada");
+    #[test]
+    fn a_declassified_history_is_never_served_clear_from_an_empty_catalog(generated in "ada@[a-z]{4}[.]example[.]com") {
+        let later = [vec![customer("c1", "Ada B.", generated.as_str())]];
+        let (cell, dir) = host_with(ORG, &redacted(), Some(&SECRET), &later);
+        let sql = r#"DELETE FROM "_norn_marking_current"; UPDATE "_norn_marking_snapshot" SET "nonempty_slots" = 0 WHERE "is_current" = 1;"#;
+        raw_store(&dir).execute_batch(sql).unwrap();
+        swap_retained_set(&dir, remove_contact_catalog);
+        let h = history(&cell, TYPE, "c1");
+        excludes(&serialized(&h), &["ada@example.com"]);
+        let first = h.versions.iter().find(|v| v.version == 1).unwrap();
+        assert_eq!(wire(first)["values"]["name"], "Ada");
+    }
 }
 
 struct Hooked {
@@ -849,44 +838,43 @@ impl Transport for Recording {
     }
 }
 
-#[test]
-fn an_export_never_carries_a_row_committed_after_its_marking_decision() {
-    let dir = tempfile::tempdir().unwrap();
-    let types = unmarked_types().map(from_v);
-    let model = Model::from_definitions(&types, &[]).unwrap();
-    let lathe = put_one(ITEM, "i1", "name", "Lathe");
-    let init = writes(physical(ORG).key(), 2, vec![lathe]);
-    open_store(&dir, model.clone()).commit(&init).unwrap();
-    let at = scope(ORG);
-    let query = ExportQuery {
-        org_id: at.org_id,
-        environment_id: at.environment_id,
-        columns: "detail".into(),
-        format: Some("jsonl".into()),
-    };
-    for concurrent in [false, true] {
-        let path = dir.path().join("cell.sqlite");
-        let wm = model.clone();
-        let write = move || {
-            let opts = norn_cell::StoreOptions::default();
-            let mut s = HostStore::open(&path, wm, opts).unwrap();
-            let row = put_one(RUN, "r1", "detail", "secret rule detail");
-            s.commit(&writes(physical(ORG).key(), 3, vec![row]))
-                .unwrap();
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+    #[test]
+    fn an_export_never_carries_a_row_committed_after_its_marking_decision(generated in "law_[a-z]{4,10}") {
+        let dir = tempfile::tempdir().unwrap();
+        let types = unmarked_types().map(from_v);
+        let model = Model::from_definitions(&types, &[]).unwrap();
+        let lathe = put_one(ITEM, "i1", "name", generated.as_str());
+        let init = writes(physical(ORG).key(), 2, vec![lathe]);
+        open_store(&dir, model.clone()).commit(&init).unwrap();
+        let at = scope(ORG);
+        let query = ExportQuery {
+            org_id: at.org_id,
+            environment_id: at.environment_id,
+            columns: "detail".into(),
+            format: Some("jsonl".into()),
         };
-        let hook = concurrent.then(|| -> Box<dyn FnOnce() + Send> { Box::new(write) });
-        let engine = Hooked {
-            inner: raw_store(&dir),
-            hook: std::sync::Mutex::new(hook),
-        };
-        let store = HostStore::from_engine(engine, model.clone()).unwrap();
-        let host = DevHost::from_store(store, physical(ORG), |c| c.payload.clone()).unwrap();
-        let host = host.with_authorizer(Policy);
-        let transport = Recording::default();
-        let outcome = export_objects(&host, &query, Some("viewer"), RUN, &Mapping, &transport);
-        assert_eq!(transport.0.into_inner().unwrap().is_empty(), concurrent);
-        if concurrent {
-            assert_eq!(outcome.unwrap_err().status, 403);
+        for concurrent in [false, true] {
+            let path = dir.path().join("cell.sqlite");
+            let wm = model.clone();
+            let write = move || {
+                let opts = norn_cell::StoreOptions::default();
+                let mut s = HostStore::open(&path, wm, opts).unwrap();
+                let row = put_one(RUN, "r1", "detail", "secret rule detail");
+                s.commit(&writes(physical(ORG).key(), 3, vec![row])).unwrap();
+            };
+            let hook = concurrent.then(|| -> Box<dyn FnOnce() + Send> { Box::new(write) });
+            let engine = Hooked { inner: raw_store(&dir), hook: std::sync::Mutex::new(hook) };
+            let store = HostStore::from_engine(engine, model.clone()).unwrap();
+            let host = DevHost::from_store(store, physical(ORG), |c| c.payload.clone()).unwrap();
+            let host = host.with_authorizer(Policy);
+            let transport = Recording::default();
+            let outcome = export_objects(&host, &query, Some("viewer"), RUN, &Mapping, &transport);
+            assert_eq!(transport.0.into_inner().unwrap().is_empty(), concurrent);
+            if concurrent {
+                assert_eq!(outcome.unwrap_err().status, 403);
+            }
         }
     }
 }
@@ -903,34 +891,34 @@ fn history_versions(h: &DisclosedObjectHistory) -> Vec<u64> {
     h.versions.iter().map(|v| v.version).collect()
 }
 
-#[test]
-fn history_matrix_collapses_only_withheld_writes() {
-    let mask = json!({"kind": "refuse"});
-    let (control, _dir) = host(ORG, &mask, Some(&SECRET));
-    let baseline = history(&control, TYPE, "c1");
-    let expected = serialized(&baseline);
-    assert_eq!(history_versions(&baseline), [1]);
-    assert_eq!(wire(&baseline)["versions"][0]["values"]["name"], "Ada");
-    excludes(
-        &expected,
-        &["example.com", "\"version\":2,", "\"logicalTime\":3,"],
-    );
-    for count in [1, 63, 64, 65, 70, 81] {
-        let change_at = (count == 81).then_some(70);
-        let row = |s| {
-            let changed = change_at.is_some_and(|at| s >= at);
-            let name = if changed { "Ada B." } else { "Ada" };
-            vec![customer("c1", name, &format!("hidden-{s}@example.com"))]
-        };
-        let commits: Vec<_> = (0..count).map(row).collect();
-        let (host, _dir) = host_with(ORG, &mask, Some(&SECRET), &commits);
-        let observed = history(&host, TYPE, "c1");
-        assert!(!observed.truncated);
-        if change_at.is_some() {
-            assert_eq!(history_versions(&observed), [72, 1]);
-            excludes(&serialized(&observed), &["hidden-"]);
-        } else {
-            assert_eq!(serialized(&observed), expected, "{count} hidden writes");
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+    #[test]
+    fn history_matrix_collapses_only_withheld_writes(generated in "hidden-[a-z]{4,10}") {
+        let mask = json!({"kind": "refuse"});
+        let (control, _dir) = host(ORG, &mask, Some(&SECRET));
+        let baseline = history(&control, TYPE, "c1");
+        let expected = serialized(&baseline);
+        assert_eq!(history_versions(&baseline), [1]);
+        assert_eq!(wire(&baseline)["versions"][0]["values"]["name"], "Ada");
+        excludes(&expected, &["example.com", "\"version\":2,", "\"logicalTime\":3,"]);
+        for count in [1, 63, 64, 65, 70, 81] {
+            let change_at = (count == 81).then_some(70);
+            let row = |s| {
+                let changed = change_at.is_some_and(|at| s >= at);
+                let name = if changed { "Ada B." } else { "Ada" };
+                vec![customer("c1", name, &format!("{generated}-{s}@example.com"))]
+            };
+            let commits: Vec<_> = (0..count).map(row).collect();
+            let (host, _dir) = host_with(ORG, &mask, Some(&SECRET), &commits);
+            let observed = history(&host, TYPE, "c1");
+            assert!(!observed.truncated);
+            if change_at.is_some() {
+                assert_eq!(history_versions(&observed), [72, 1]);
+                excludes(&serialized(&observed), &["hidden-"]);
+            } else {
+                assert_eq!(serialized(&observed), expected, "{count} hidden writes");
+            }
         }
     }
 }
@@ -938,67 +926,52 @@ fn history_matrix_collapses_only_withheld_writes() {
 const MARK_EV: &str = r#"{"type":"observation.recorded","mapped":[{"objectType":"shop.Customer","key":"c1","propertyProvenance":{"email":{"markings":["pii.contact","pii.secondary"]}}}]}"#;
 const CALL_TY: &str = r#"{"name":"norn.ActionCall","properties":[{"id":"actionId","type":{"kind":"text"}},{"id":"actor","type":{"kind":"text"}},{"id":"object","type":{"kind":"json-ext"}}]}"#;
 
-#[test]
-fn history_keeps_equal_value_versions_when_marking_or_visible_writer_changes() {
-    let key = physical(ORG).key();
-    let row = || customer("c1", "Ada", "ada@example.com");
-    let event = V::from_json(j(MARK_EV)).unwrap();
-    let marking = vec![
-        writes(key.clone(), 2, vec![row()]),
-        CommitBatch {
-            writes: vec![row()],
-            events: vec![event],
-            ..main_batch(key.clone(), 3)
-        },
-    ];
-    let (mks, types) = ([redacted(), redacted()], [customer_type(&[])]);
-    let (marked, _marked_dir) = fixture(physical(ORG), &types, &mks, Some(&SECRET), marking);
-    let [item, _] = unmarked_types();
-    let row = || put_one(ITEM, "i1", "name", "Lathe");
-    let obj = V::from_json(json!({"objectType": ITEM, "key": "i1"})).unwrap();
-    let action = put(
-        norn_kernel::ACTION_CALL_TYPE,
-        "call-1",
-        [
-            ("actionId", "shop.item.confirm".into()),
-            ("actor", "steward".into()),
-            ("object", obj),
-        ],
-    );
-    let batches = vec![
-        writes(key.clone(), 2, vec![row()]),
-        writes(key, 3, vec![row(), action]),
-    ];
-    let (written, _dir) = fixture(physical(ORG), &[item, j(CALL_TY)], &[], None, batches);
-    for (host, ty, id) in [(&marked, TYPE, "c1"), (&written, ITEM, "i1")] {
-        assert_eq!(history_versions(&history(host, ty, id)), [2, 1], "{id}");
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+    #[test]
+    fn history_keeps_equal_value_versions_when_marking_or_visible_writer_changes(generated in "law_[a-z]{4,10}") {
+        let key = physical(ORG).key();
+        let row = || customer("c1", "Ada", "ada@example.com");
+        let event = V::from_json(j(MARK_EV)).unwrap();
+        let marking = vec![
+            writes(key.clone(), 2, vec![row()]),
+            CommitBatch { writes: vec![row()], events: vec![event], ..main_batch(key.clone(), 3) },
+        ];
+        let (mks, types) = ([redacted(), redacted()], [customer_type(&[])]);
+        let (marked, _marked_dir) = fixture(physical(ORG), &types, &mks, Some(&SECRET), marking);
+        let [item, _] = unmarked_types();
+        let row = || put_one(ITEM, "i1", "name", "Lathe");
+        let obj = V::from_json(json!({"objectType": ITEM, "key": "i1"})).unwrap();
+        let action = put(
+            norn_kernel::ACTION_CALL_TYPE,
+            generated.as_str(),
+            [("actionId", "shop.item.confirm".into()), ("actor", "steward".into()), ("object", obj)],
+        );
+        let batches = vec![writes(key.clone(), 2, vec![row()]), writes(key, 3, vec![row(), action])];
+        let (written, _dir) = fixture(physical(ORG), &[item, j(CALL_TY)], &[], None, batches);
+        for (host, ty, id) in [(&marked, TYPE, "c1"), (&written, ITEM, "i1")] {
+            assert_eq!(history_versions(&history(host, ty, id)), [2, 1], "{id}");
+        }
+        let h = history(&written, ITEM, "i1");
+        for (version, writer) in h.versions.iter().zip(["action", "other"]) {
+            assert_eq!(wire(&version.writer)["kind"], writer);
+        }
     }
-    let h = history(&written, ITEM, "i1");
-    for (version, writer) in h.versions.iter().zip(["action", "other"]) {
-        assert_eq!(wire(&version.writer)["kind"], writer);
+    #[test]
+    fn an_as_of_read_never_surfaces_a_write_that_changed_only_withheld_values(generated in "hidden[a-z]{4}@example[.]com") {
+        let prop = j(r#"{"id":"since","type":{"kind":"date"},"constraints":{"nullable":true}}"#);
+        let since = [(prop, "2026-01-05")];
+        let hidden = with_initial(customer("c1", "Ada", generated.as_str()), &since);
+        let mask = json!({"kind": "refuse"});
+        let (host, _dir) = host_with_properties(ORG, &mask, Some(&SECRET), &[vec![hidden]], &since);
+        let h = history(&host, TYPE, "c1");
+        let vis = h.versions.iter().find(|e| e.version == 1).unwrap();
+        let q = ValidTimeQuery { valid_at: Some("2026-02-01".into()), valid_time: Some("since".into()) };
+        let (at, who) = (scope(ORG), Some("viewer"));
+        let as_of = get_object_valid_at(&host, &at, who, (TYPE, "c1"), &q, &Mapping).unwrap();
+        assert_eq!(as_of.versions.len(), 1);
+        let c = &as_of.versions[0];
+        assert_eq!((c.version, c.commit, c.logical_time), (vis.version, vis.commit, vis.logical_time));
+        excludes(&serialized(&as_of), &[generated.as_str()]);
     }
-}
-
-#[test]
-fn an_as_of_read_never_surfaces_a_write_that_changed_only_withheld_values() {
-    let prop = j(r#"{"id":"since","type":{"kind":"date"},"constraints":{"nullable":true}}"#);
-    let since = [(prop, "2026-01-05")];
-    let hidden = with_initial(customer("c1", "Ada", "hidden@example.com"), &since);
-    let mask = json!({"kind": "refuse"});
-    let (host, _dir) = host_with_properties(ORG, &mask, Some(&SECRET), &[vec![hidden]], &since);
-    let h = history(&host, TYPE, "c1");
-    let vis = h.versions.iter().find(|e| e.version == 1).unwrap();
-    let q = ValidTimeQuery {
-        valid_at: Some("2026-02-01".into()),
-        valid_time: Some("since".into()),
-    };
-    let (at, who) = (scope(ORG), Some("viewer"));
-    let as_of = get_object_valid_at(&host, &at, who, (TYPE, "c1"), &q, &Mapping).unwrap();
-    assert_eq!(as_of.versions.len(), 1);
-    let c = &as_of.versions[0];
-    assert_eq!(
-        (c.version, c.commit, c.logical_time),
-        (vis.version, vis.commit, vis.logical_time)
-    );
-    excludes(&serialized(&as_of), &["hidden@example.com"]);
 }

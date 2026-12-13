@@ -185,93 +185,94 @@ fn twins(w: &str) -> (tempfile::TempDir, PathBuf, PathBuf) {
     (dir, a, b)
 }
 
-#[test]
-#[allow(clippy::many_single_char_names, reason = "Paired cell fixtures")]
-fn tamper_triggers_and_install_invalidation() {
-    let (t1, t2) = (t_ms(1_700_000_000_000), t_ms(1_700_000_000_001));
-    let warm_b = mb("melt-1", "12", "10", "one");
-    let next_b = mb("melt-2", "12", "10", "two");
-    let reprov = |p: &Path| {
-        let (m, i) = action_cell::melt_install(DL, prep, 1);
-        HostStore::provision_definitions(raw(p), m, &i, "org_demo/dev").map(host_of)
-    };
-    let chk_tamper = |mut f: Box<dyn FnMut(&Path)>, must_500: bool| {
-        let (_d, a, b) = twins(DL);
-        let warm = open_melt(&a, DL);
-        op_at(&warm, &warm_b, t1).unwrap();
-        op_at(&open_melt(&b, DL), &warm_b, t1).unwrap();
-        f(&a);
-        f(&b);
-        let retained = |p: &Path| -> Vec<String> {
-            let q = "SELECT \"canonical_set\" || ' ' || \"receipt_sha256\" FROM \"_norn_definition_version\" ORDER BY \"version\"";
-            let rows = raw(p).query(q, &[]).unwrap();
-            rows.into_iter().map(|r| format!("{r:?}")).collect()
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+    #[test]
+    #[allow(clippy::many_single_char_names, reason = "Paired cell fixtures")]
+    fn tamper_triggers_and_install_invalidation(generated in "law_[a-z]{4,10}") {
+        let (t1, t2) = (t_ms(1_700_000_000_000), t_ms(1_700_000_000_001));
+        let warm_b = mb("melt-1", "12", "10", generated.as_str());
+        let next_b = mb("melt-2", "12", "10", "two");
+        let reprov = |p: &Path| {
+            let (m, i) = action_cell::melt_install(DL, prep, 1);
+            HostStore::provision_definitions(raw(p), m, &i, "org_demo/dev").map(host_of)
         };
-        let (ret_before, before) = (retained(&a), dump(&warm));
-        let wa = op_at(&warm, &next_b, t2);
-        let err = wa.as_ref().unwrap_err();
-        if must_500 {
-            assert_eq!(err.status, 500);
+        let chk_tamper = |mut f: Box<dyn FnMut(&Path)>, must_500: bool| {
+            let (_d, a, b) = twins(DL);
+            let warm = open_melt(&a, DL);
+            op_at(&warm, &warm_b, t1).unwrap();
+            op_at(&open_melt(&b, DL), &warm_b, t1).unwrap();
+            f(&a);
+            f(&b);
+            let retained = |p: &Path| -> Vec<String> {
+                let q = "SELECT \"canonical_set\" || ' ' || \"receipt_sha256\" FROM \"_norn_definition_version\" ORDER BY \"version\"";
+                let rows = raw(p).query(q, &[]).unwrap();
+                rows.into_iter().map(|r| format!("{r:?}")).collect()
+            };
+            let (ret_before, before) = (retained(&a), dump(&warm));
+            let wa = op_at(&warm, &next_b, t2);
+            let err = wa.as_ref().unwrap_err();
+            if must_500 {
+                assert_eq!(err.status, 500);
+            }
+            match reprov(&b) {
+                Ok(fh) => assert_eq!(format!("{wa:?}"), format!("{:?}", op_at(&fh, &next_b, t2))),
+                Err(_) => assert_eq!(err.status, 500),
+            }
+            assert!(retained(&a) == ret_before && dump(&warm) == before);
+            let w2 = op_at(&warm, &next_b, t2);
+            assert_eq!(format!("{w2:?}"), format!("{wa:?}"));
+        };
+        let (_d, a, _b) = twins(DL);
+        let h = open_melt(&a, DL);
+        op(&h, MA, &warm_b).unwrap();
+        let r0 = raw(&a);
+        let upd = "UPDATE \"_norn_definition_version\" SET \"receipt_sha256\" = ?1 WHERE \"version\" = 1";
+        let z64 = [SqlValue::Text("0".repeat(64))];
+        r0.definition_writes(|| r0.execute(upd, &z64)).unwrap();
+        drop(r0);
+        let before = dump(&h);
+        assert!(op(&h, MA, &next_b).unwrap_err().status == 500 && dump(&h) == before);
+        let e1: fn(&mut Value) = |v| {
+            v.as_array_mut().unwrap().pop();
+        };
+        let e2: fn(&mut Value) = |v| {
+            v["edited"] = json!(true);
+        };
+        let t1_e = ("_norn_definition_version", "canonical_set", e1);
+        let t2_e = ("_norn_definition_admission_receipt", "receipt", e2);
+        for (tbl, col, edit) in [t1_e, t2_e] {
+            let f = Box::new(move |p: &Path| {
+                let r = raw(p);
+                let q_sha = "SELECT \"receipt_sha256\" FROM \"_norn_definition_version\" WHERE \"version\" = 1";
+                let held: String = r.query_row(q_sha, &[], |row| row.get(0)).unwrap();
+                let q_col = format!("SELECT \"{col}\" FROM \"{tbl}\" WHERE \"version\" = 1");
+                let txt: String = r.query_row(&q_col, &[], |row| row.get(0)).unwrap();
+                let mut val = j(&txt);
+                edit(&mut val);
+                let edited = serde_json::to_string(&val).unwrap();
+                assert_ne!(edited, txt);
+                let q_up = format!("UPDATE \"{tbl}\" SET \"{col}\" = ?1 WHERE \"version\" = 1");
+                let par = [SqlValue::Text(edited)];
+                r.definition_writes(|| r.execute(&q_up, &par)).unwrap();
+                let got: String = r.query_row(q_sha, &[], |row| row.get(0)).unwrap();
+                assert_eq!(got, held);
+            });
+            chk_tamper(f, false);
         }
-        match reprov(&b) {
-            Ok(fh) => assert_eq!(format!("{wa:?}"), format!("{:?}", op_at(&fh, &next_b, t2))),
-            Err(_) => assert_eq!(err.status, 500),
-        }
-        assert!(retained(&a) == ret_before && dump(&warm) == before);
-        let w2 = op_at(&warm, &next_b, t2);
-        assert_eq!(format!("{w2:?}"), format!("{wa:?}"));
-    };
-    let (_d, a, _b) = twins(DL);
-    let h = open_melt(&a, DL);
-    op(&h, MA, &warm_b).unwrap();
-    let r0 = raw(&a);
-    let upd =
-        "UPDATE \"_norn_definition_version\" SET \"receipt_sha256\" = ?1 WHERE \"version\" = 1";
-    let z64 = [SqlValue::Text("0".repeat(64))];
-    r0.definition_writes(|| r0.execute(upd, &z64)).unwrap();
-    drop(r0);
-    let before = dump(&h);
-    assert!(op(&h, MA, &next_b).unwrap_err().status == 500 && dump(&h) == before);
-    let e1: fn(&mut Value) = |v| {
-        v.as_array_mut().unwrap().pop();
-    };
-    let e2: fn(&mut Value) = |v| {
-        v["edited"] = json!(true);
-    };
-    let t1_e = ("_norn_definition_version", "canonical_set", e1);
-    let t2_e = ("_norn_definition_admission_receipt", "receipt", e2);
-    for (tbl, col, edit) in [t1_e, t2_e] {
-        let f = Box::new(move |p: &Path| {
-            let r = raw(p);
-            let q_sha =
-                "SELECT \"receipt_sha256\" FROM \"_norn_definition_version\" WHERE \"version\" = 1";
-            let held: String = r.query_row(q_sha, &[], |row| row.get(0)).unwrap();
-            let q_col = format!("SELECT \"{col}\" FROM \"{tbl}\" WHERE \"version\" = 1");
-            let txt: String = r.query_row(&q_col, &[], |row| row.get(0)).unwrap();
-            let mut val = j(&txt);
-            edit(&mut val);
-            let edited = serde_json::to_string(&val).unwrap();
-            assert_ne!(edited, txt);
-            let q_up = format!("UPDATE \"{tbl}\" SET \"{col}\" = ?1 WHERE \"version\" = 1");
-            let par = [SqlValue::Text(edited)];
-            r.definition_writes(|| r.execute(&q_up, &par)).unwrap();
-            let got: String = r.query_row(q_sha, &[], |row| row.get(0)).unwrap();
-            assert_eq!(got, held);
-        });
-        chk_tamper(f, false);
+        let trig = "CREATE TRIGGER \"rewrite_definitions\" AFTER INSERT ON \"_norn_ledger\" BEGIN UPDATE \"_norn_definition_version\" SET \"canonical_set\" = '[]' WHERE \"version\" = 1; END";
+        chk_tamper(Box::new(move |p| raw(p).execute_batch(trig).unwrap()), true);
+        let ih = host_w(DL);
+        call(&ih, &pin(1), Some(OP), MA, &warm_b).unwrap();
+        let (m, i) = action_cell::melt_install(DL, prep, 1_700_000_000_001);
+        assert_eq!(ih.install_definitions(m, i, Some(1)).unwrap().version, 2);
+        let t3 = t_ms(1_700_000_000_002);
+        let sr = call_at(&ih, &pin(1), Some(OP), MA, &next_b, t3);
+        ref_eq(sr, 409, "defs.stale");
+        let b3 = mb("melt-3", "12", "10", "three");
+        let ok = call_at(&ih, &pin(2), Some(OP), MA, &b3, t3).unwrap();
+        assert_eq!(ok.outcome, ACO::Committed);
     }
-    let trig = "CREATE TRIGGER \"rewrite_definitions\" AFTER INSERT ON \"_norn_ledger\" BEGIN UPDATE \"_norn_definition_version\" SET \"canonical_set\" = '[]' WHERE \"version\" = 1; END";
-    chk_tamper(Box::new(move |p| raw(p).execute_batch(trig).unwrap()), true);
-    let ih = host_w(DL);
-    call(&ih, &pin(1), Some(OP), MA, &warm_b).unwrap();
-    let (m, i) = action_cell::melt_install(DL, prep, 1_700_000_000_001);
-    assert_eq!(ih.install_definitions(m, i, Some(1)).unwrap().version, 2);
-    let t3 = t_ms(1_700_000_000_002);
-    let sr = call_at(&ih, &pin(1), Some(OP), MA, &next_b, t3);
-    ref_eq(sr, 409, "defs.stale");
-    let b3 = mb("melt-3", "12", "10", "three");
-    let ok = call_at(&ih, &pin(2), Some(OP), MA, &b3, t3).unwrap();
-    assert_eq!(ok.outcome, ACO::Committed);
 }
 
 type Tmp = tempfile::TempDir;
@@ -365,255 +366,238 @@ fn run_until_fenced<E: SqlEngine>(h: &DevHost<E>, now: LogicalTime) -> bool {
         assert!(w.next.is_some());
     }
 }
-#[test]
-fn open_checkpoint_refusals_scrub_fenced_timers_retry_and_sibling_race() {
-    use crate::timers as tm;
-    use ScrubStatus::Verifying as Ver;
-    let c1: fn() -> CellError = || CellError::Verifying("idempotency");
-    let c2: fn() -> CellError = || CellError::Fenced("tampered".into());
-    for (err, code, rt) in [
-        (c1, codes::CELL_VERIFYING, true),
-        (c2, codes::CELL_FENCED, false),
-    ] {
-        let r1 = Refusal::from_commit_host_error(&CommitError::Host(err()));
-        e503(&r1, code, rt);
-        let ar = ActionRefusal::Decision(DecisionRefusal::Host(err()));
-        e503(&Refusal::from_action_host_error(&ar).unwrap(), code, rt);
-    }
-    let is_v = |st: &ScrubStatus, ph: &str| matches!(st, Ver { phase, history_ready: false, .. } if *phase == ph);
-    let s1 = seed_rows();
-    let reopened = HostStore::open(&s1.1, s1.2.clone(), s1.3).unwrap();
-    assert!(is_v(&reopened.scrub_status(), "receipts"));
-    let h = host_of(reopened);
-    let mut cell = h.cell().unwrap();
-    let ce = CellHost::commit_action_quantity(&mut *cell, CellCommit::empty(), &[], "unproven");
-    drop(cell);
-    let er = Refusal::from_commit_host_error(&ce.unwrap_err());
-    e503(&er, codes::CELL_VERIFYING, true);
-    loop {
-        let st = h.cell().unwrap().owner().scrub_step();
-        if is_v(&st, "history") {
-            break;
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+    #[test]
+    fn open_checkpoint_refusals_scrub_fenced_timers_retry_and_sibling_race(generated in "retry-[a-z]{4,12}") {
+        use crate::timers as tm;
+        use ScrubStatus::Verifying as Ver;
+        let c1: fn() -> CellError = || CellError::Verifying("idempotency");
+        let c2: fn() -> CellError = || CellError::Fenced("tampered".into());
+        for (err, code, rt) in [(c1, codes::CELL_VERIFYING, true), (c2, codes::CELL_FENCED, false)] {
+            let r1 = Refusal::from_commit_host_error(&CommitError::Host(err()));
+            e503(&r1, code, rt);
+            let ar = ActionRefusal::Decision(DecisionRefusal::Host(err()));
+            e503(&Refusal::from_action_host_error(&ar).unwrap(), code, rt);
         }
-        assert!(is_v(&st, "receipts"));
-    }
-    let v1 = s1.4.version;
-    let nb = ob(&format!("order-1|{v1}|noop-during-history"), "{}");
-    let np = op(&h, OE, &nb).unwrap();
-    assert!(np.outcome == ACO::Committed && np.object_id == "order-1" && np.version == v1);
-    e503(&op(&h, OE, &nb).unwrap_err(), codes::CELL_VERIFYING, true);
-    assert_eq!(h.cell().unwrap().owner().scrub_to_end(), ScrubStatus::Idle);
-    let rp = op(&h, OE, &nb).unwrap();
-    assert!(rp.outcome == ACO::Replayed && rp.object_id == "order-1" && rp.version == v1);
-    let seed_corrupt = || {
-        let s = seed_rows();
-        let q = "DELETE FROM _norn_fact_values WHERE commit_seq = 5";
-        raw(&s.1).execute(q, &[]).unwrap();
-        s
-    };
-    let now = t_ms(1_800_000_000_000);
-    let s2 = seed_corrupt();
-    let fh = host_of(HostStore::open(&s2.1, s2.2, s2.3).unwrap());
-    assert!(!run_until_fenced(&fh, now));
-    let w2 = tm::run_due(&fh, now).unwrap();
-    assert!(w2.next.is_none() && w2.failed.iter().any(|s| s.contains("fenced")));
-    assert_eq!(tm::next_due(&fh).unwrap(), None);
-    let fb = ob(&format!("order-1|{}|call-when-fenced", s2.4.version), "{}");
-    e503(&op(&fh, OE, &fb).unwrap_err(), codes::CELL_FENCED, false);
-    let s3 = seed_corrupt();
-    let (fhost, armed, fired) = hook_host(&s3, HookMode::Fence);
-    armed.store(true, Ordering::Release);
-    let has_next = run_until_fenced(&fhost, now);
-    assert!(fired.load(Ordering::Acquire) && tm::is_fence_persist_pending(&fhost));
-    assert!(has_next && tm::next_due(&fhost).unwrap().is_some());
-    let done = tm::run_due(&fhost, now).unwrap();
-    assert!(!tm::is_fence_persist_pending(&fhost) && done.next.is_none());
-    assert_eq!(tm::next_due(&fhost).unwrap(), None);
-    drop(fhost);
-    let rf = HostStore::open(&s3.1, s3.2, s3.3);
-    assert!(matches!(rf, Err(CellError::Fenced(_))));
-    let s4 = seed_rows();
-    let rm = HookMode::Race(s4.1.clone(), s4.2.clone(), s4.3);
-    let (rhost, armed, raced) = hook_host(&s4, rm);
-    let st4 = rhost.cell().unwrap().owner().scrub_to_end();
-    assert_eq!(st4, ScrubStatus::Idle);
-    let rb = ob(&format!("order-1|{}|noop-sibling", s4.4.version), "{}");
-    armed.store(true, Ordering::Release);
-    let fresh = op(&rhost, OE, &rb).unwrap();
-    let c = rhost.cell().unwrap();
-    let v_after = c
-        .owner()
-        .read()
-        .version(MAIN_WORLD, "test.Order", "order-1")
-        .unwrap();
-    drop(c);
-    assert!(raced.load(Ordering::Acquire) && v_after == s4.4.version + 1);
-    let replayed = op(&rhost, OE, &rb).unwrap();
-    assert!(fresh.outcome == ACO::Committed && fresh.version == s4.4.version);
-    assert!(replayed.outcome == ACO::Replayed && replayed.version == s4.4.version);
-}
-#[test]
-fn clock_deriving_actions_refuse_approval_gates_and_conditional_when_matches() {
-    use crate::cell_definitions::plan_definitions as plan_d;
-    use crate::definition_routes::{AdmitDefinitionRequest, DefinitionKinds, admit_definition};
-    use norn_cell::retained::*;
-    let act = "test.clock_order.create";
-    let clock_docs = |derive: Option<bool>| {
-        let oe = r#"{"name":"test.ClockOrder","properties":[{"id":"order_id","type":{"kind":"text"}},{"id":"amount","type":{"kind":"integer"}},{"id":"stamped_at","type":{"kind":"timestamp","timezone":"utc"}}]}"#;
-        let ps = r#"{"actionId":"test.clock_order.create","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","properties":{"order_id":{"type":"string"},"amount":{"type":"integer"},"stamped_at":{"type":"string"}},"required":["order_id","amount","stamped_at"],"additionalProperties":false},"outputSchema":{"type":"object","properties":{},"additionalProperties":false},"writes":[{"entityKind":"test.ClockOrder","change":"created"}],"effectProgram":{"kind":"upsert_input_object","objectIdField":"order_id","objectKind":"test.ClockOrder","entityArtifactId":"test.ClockOrder.entity","entityArtifactVersion":"1.0.0","writeMode":{"kind":"create_only"}}}"#;
-        let mut p = j(ps);
-        if let Some(req) = derive {
-            p["derive"] = j(&format!(
-                r#"[{{"field":"stamped_at","expression":"clock.nowIso","inputRequired":{req}}}]"#
-            ));
+        let is_v = |st: &ScrubStatus, ph: &str| matches!(st, Ver { phase, history_ready: false, .. } if *phase == ph);
+        let s1 = seed_rows();
+        let reopened = HostStore::open(&s1.1, s1.2.clone(), s1.3).unwrap();
+        assert!(is_v(&reopened.scrub_status(), "receipts"));
+        let h = host_of(reopened);
+        let mut cell = h.cell().unwrap();
+        let ce = CellHost::commit_action_quantity(&mut *cell, CellCommit::empty(), &[], "unproven");
+        drop(cell);
+        let er = Refusal::from_commit_host_error(&ce.unwrap_err());
+        e503(&er, codes::CELL_VERIFYING, true);
+        loop {
+            let st = h.cell().unwrap().owner().scrub_step();
+            if is_v(&st, "history") {
+                break;
+            }
+            assert!(is_v(&st, "receipts"));
         }
-        let e = mk_doc("test.ClockOrder.entity|entity", oe);
-        let m = "test.ClockOrder.create.action|action|test.ClockOrder.entity";
-        vec![e, mk_doc(m, &p.to_string())]
-    };
-    let seed_gate = |h: &Host, id: &str, payload: &Value| {
-        let (canon, mut c) = (serde_json::to_string(payload).unwrap(), h.cell().unwrap());
-        let ro = c.owner().read();
-        let a = ro.installed_definitions(None).unwrap().unwrap();
-        let (model, t) = (c.owner().model().clone(), a.installed_at.saturating_add(1));
-        let input = norn_cell::InstalledDefinitionInput {
-            canonical_set: a.canonical_set,
-            registry: a.registry,
-            receipt_sha256: a.receipt_sha256,
-            admission_receipt: a.admission_receipt,
-            readmission: None,
-            diff: json!({}),
-            installed_at: t,
-            layout: None,
+        let v1 = s1.4.version;
+        let nb = ob(&format!("order-1|{v1}|{generated}"), "{}");
+        let np = op(&h, OE, &nb).unwrap();
+        assert!(np.outcome == ACO::Committed && np.object_id == "order-1" && np.version == v1);
+        e503(&op(&h, OE, &nb).unwrap_err(), codes::CELL_VERIFYING, true);
+        assert_eq!(h.cell().unwrap().owner().scrub_to_end(), ScrubStatus::Idle);
+        let rp = op(&h, OE, &nb).unwrap();
+        assert!(rp.outcome == ACO::Replayed && rp.object_id == "order-1" && rp.version == v1);
+        let seed_corrupt = || {
+            let s = seed_rows();
+            let q = "DELETE FROM _norn_fact_values WHERE commit_seq = 5";
+            raw(&s.1).execute(q, &[]).unwrap();
+            s
         };
-        let definition = RetainedDefinition {
-            kind: "approval".into(),
-            id: id.into(),
-            revision: 1,
-            lifecycle: RetainedLifecycle::Active,
-            title: act.into(),
-            payload_sha256: payload_sha256(&canon),
-            payload: canon,
-            signoff: None,
-            authority: None,
-        };
-        let ch = RetainedDefinitionChange {
-            definition,
-            expected_revision: None,
-        };
-        let v = Some(a.version);
-        c.install_retained_definition(model, &input, v, &ch)
-            .unwrap();
-    };
-    let (org_id, environment_id) = (Some("org_demo".into()), Some("dev".into()));
-    let sq = crate::scope::ScopeQuery {
-        org_id,
-        environment_id,
-    };
-    let kinds = DefinitionKinds::default().with_roles(["admin"]);
-    let gp = r#"{"action":"test.clock_order.create","decider":{"roles":["admin"]},"question":"Approve large clock order?","risk":"high","when":{"property":"amount","op":"gt","value":1000}}"#;
-    let (gate_p, cdocs) = (j(gp), clock_docs(Some(false)));
-    let (ch, c2h) = (w_host(&cdocs), w_host(&clock_docs(Some(true))));
-    for (h, id) in [(&ch, "gate.clock_order"), (&c2h, "gate.caller_clock_order")] {
-        let payload = serde_json::value::RawValue::from_string(gate_p.to_string()).unwrap();
-        let (kind, id) = ("approval".into(), id.into());
-        let req = AdmitDefinitionRequest { kind, id, payload };
-        let st = admit_definition(h, &sq, Some(OP), &kinds, None, &req).unwrap();
-        assert!(!st.admitted && st.diagnostics.iter().any(|d| d.message.contains("clock")));
-    }
-    let plan_has_clk = |h: &Host, body: &str| {
-        let e = plan_d(h, &sq, Some(OP), &kinds, body).unwrap_err();
-        e.diagnostics.iter().any(|d| d.message.contains("clock"))
-    };
-    let bp = json!({"artifacts": cdocs, "approvals": [{"kind": "approval", "id": "gate.clock_order", "payload": gate_p}]}).to_string();
-    assert!(plan_has_clk(&ch, &bp));
-    let ph = w_host(&clock_docs(None));
-    seed_gate(&ph, "gate.clock_order", &gate_p);
-    assert!(plan_has_clk(&ph, &json!({"artifacts": cdocs}).to_string()));
-    seed_gate(&ch, "gate.clock_order", &gate_p);
-    let b_sm = r#"{"input":{"order_id":"ord-small","amount":500},"idempotencyKey":"k-small"}"#;
-    let b_lg = r#"{"input":{"order_id":"ord-large","amount":2000},"idempotencyKey":"k-large"}"#;
-    assert_eq!(op(&ch, act, b_sm).unwrap().outcome, ACO::Committed);
-    assert_eq!(op(&ch, act, b_lg).unwrap_err().status, 400);
-}
-
-#[test]
-#[allow(clippy::many_single_char_names, reason = "Table coordinates")]
-fn receipts_denials_refusals_body_decoding_and_internal_names() {
-    let c1 = (OP, "melt-1", "12", "10", "draft-1", "2", false);
-    let c2 = (AUD, "melt-a", "5", "5", "audit-1", "0", true);
-    for (actor, id, inp, out, key, loss, whole) in [c1, c2] {
-        let (h, q, body) = (host_w(DL), scoped("org_demo"), mb(id, inp, out, key));
-        let cm = call(&h, &q, Some(actor), MA, &body).unwrap();
-        assert!(cm.outcome == ACO::Committed && cm.object_type == MELT && cm.object_id == id);
-        assert!(cm.version == 1 && cm.receipt.recorded_at_ms == 1_700_000_000_000);
-        let c = h.cell().unwrap();
-        let raw_h = c
-            .owner()
-            .read()
-            .receipt_at(cm.receipt.commit_seq)
-            .unwrap()
-            .unwrap()
-            .hash;
+        let now = t_ms(1_800_000_000_000);
+        let s2 = seed_corrupt();
+        let fh = host_of(HostStore::open(&s2.1, s2.2, s2.3).unwrap());
+        assert!(!run_until_fenced(&fh, now));
+        let w2 = tm::run_due(&fh, now).unwrap();
+        assert!(w2.next.is_none() && w2.failed.iter().any(|s| s.contains("fenced")));
+        assert_eq!(tm::next_due(&fh).unwrap(), None);
+        let fb = ob(&format!("order-1|{}|call-when-fenced", s2.4.version), "{}");
+        e503(&op(&fh, OE, &fb).unwrap_err(), codes::CELL_FENCED, false);
+        let s3 = seed_corrupt();
+        let (fhost, armed, fired) = hook_host(&s3, HookMode::Fence);
+        armed.store(true, Ordering::Release);
+        let has_next = run_until_fenced(&fhost, now);
+        assert!(fired.load(Ordering::Acquire) && tm::is_fence_persist_pending(&fhost));
+        assert!(has_next && tm::next_due(&fhost).unwrap().is_some());
+        let done = tm::run_due(&fhost, now).unwrap();
+        assert!(!tm::is_fence_persist_pending(&fhost) && done.next.is_none());
+        assert_eq!(tm::next_due(&fhost).unwrap(), None);
+        drop(fhost);
+        let rf = HostStore::open(&s3.1, s3.2, s3.3);
+        assert!(matches!(rf, Err(CellError::Fenced(_))));
+        let s4 = seed_rows();
+        let rm = HookMode::Race(s4.1.clone(), s4.2.clone(), s4.3);
+        let (rhost, armed, raced) = hook_host(&s4, rm);
+        let st4 = rhost.cell().unwrap().owner().scrub_to_end();
+        assert_eq!(st4, ScrubStatus::Idle);
+        let rb = ob(&format!("order-1|{}|noop-sibling", s4.4.version), "{}");
+        armed.store(true, Ordering::Release);
+        let fresh = op(&rhost, OE, &rb).unwrap();
+        let c = rhost.cell().unwrap();
+        let v_after = c.owner().read().version(MAIN_WORLD, "test.Order", "order-1").unwrap();
         drop(c);
-        let kh = keyed_receipt_handle(&[7; 32], &raw_h);
-        let (want, rh) = (if whole { &raw_h } else { &kh }, &cm.receipt.receipt_hash);
-        assert!(rh == want && (rh == &raw_h) == whole);
-        let lv = RuntimeValue::from_json_text(loss).unwrap();
-        assert_eq!(ro_obj(&h, MELT, id).values["loss_fine_g"], lv);
-        let after = dump(&h);
-        let rep = call(&h, &q, Some(actor), MA, &body).unwrap();
-        assert!(rep.outcome == ACO::Replayed && rep.receipt == cm.receipt && rep.version == 1);
-        assert!(rep.object_type == cm.object_type && rep.object_id == id && dump(&h) == after);
-        let cb = mb(id, inp, "4", key);
-        let cr = call(&h, &q, Some(actor), MA, &cb);
-        ref_eq(cr, 409, "action.idempotency_conflict");
-        assert_eq!(dump(&h), after);
+        assert!(raced.load(Ordering::Acquire) && v_after == s4.4.version + 1);
+        let replayed = op(&rhost, OE, &rb).unwrap();
+        assert!(fresh.outcome == ACO::Committed && fresh.version == s4.4.version);
+        assert!(replayed.outcome == ACO::Replayed && replayed.version == s4.4.version);
     }
-    let (h, body) = (host_w(DL), mb("melt-x", "12", "10", "denied"));
-    let before = dump(&h);
-    let opaque = serde_json::to_string(&action_denied()).unwrap();
-    let c403 = |r: Res| {
-        let e = r.unwrap_err();
-        assert!(e.status == 403 && serde_json::to_string(&e).unwrap() == opaque);
-    };
-    let (unk, qd) = ("constitution.melt.unknown", scoped("org_demo"));
-    for row in "d|-|m\nd|  |m\nd|user:stranger|m\no|op|m\n0|op|m\nd|op|u".lines() {
-        let p: Vec<_> = row.split('|').collect();
-        let org = if p[0] == "o" { "org_other" } else { "org_demo" };
-        let q = if p[0] == "0" {
-            Aq::default()
-        } else {
-            scoped(org)
+}
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+    #[test]
+    fn clock_deriving_actions_refuse_approval_gates_and_conditional_when_matches(generated in 1001_u16..=9000) {
+        use crate::cell_definitions::plan_definitions as plan_d;
+        use crate::definition_routes::{AdmitDefinitionRequest, DefinitionKinds, admit_definition};
+        use norn_cell::retained::*;
+        let act = "test.clock_order.create";
+        let clock_docs = |derive: Option<bool>| {
+            let oe = r#"{"name":"test.ClockOrder","properties":[{"id":"order_id","type":{"kind":"text"}},{"id":"amount","type":{"kind":"integer"}},{"id":"stamped_at","type":{"kind":"timestamp","timezone":"utc"}}]}"#;
+            let ps = r#"{"actionId":"test.clock_order.create","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","properties":{"order_id":{"type":"string"},"amount":{"type":"integer"},"stamped_at":{"type":"string"}},"required":["order_id","amount","stamped_at"],"additionalProperties":false},"outputSchema":{"type":"object","properties":{},"additionalProperties":false},"writes":[{"entityKind":"test.ClockOrder","change":"created"}],"effectProgram":{"kind":"upsert_input_object","objectIdField":"order_id","objectKind":"test.ClockOrder","entityArtifactId":"test.ClockOrder.entity","entityArtifactVersion":"1.0.0","writeMode":{"kind":"create_only"}}}"#;
+            let mut p = j(ps);
+            if let Some(req) = derive {
+                p["derive"] =
+                    j(&format!(r#"[{{"field":"stamped_at","expression":"clock.nowIso","inputRequired":{req}}}]"#));
+            }
+            let e = mk_doc("test.ClockOrder.entity|entity", oe);
+            let m = "test.ClockOrder.create.action|action|test.ClockOrder.entity";
+            vec![e, mk_doc(m, &p.to_string())]
         };
-        let a = (p[1] != "-").then_some(if p[1] == "op" { OP } else { p[1] });
-        c403(call(&h, &q, a, if p[2] == "u" { unk } else { MA }, &body));
+        let seed_gate = |h: &Host, id: &str, payload: &Value| {
+            let (canon, mut c) = (serde_json::to_string(payload).unwrap(), h.cell().unwrap());
+            let ro = c.owner().read();
+            let a = ro.installed_definitions(None).unwrap().unwrap();
+            let (model, t) = (c.owner().model().clone(), a.installed_at.saturating_add(1));
+            let input = norn_cell::InstalledDefinitionInput {
+                canonical_set: a.canonical_set,
+                registry: a.registry,
+                receipt_sha256: a.receipt_sha256,
+                admission_receipt: a.admission_receipt,
+                readmission: None,
+                diff: json!({}),
+                installed_at: t,
+                layout: None,
+            };
+            let definition = RetainedDefinition {
+                kind: "approval".into(),
+                id: id.into(),
+                revision: 1,
+                lifecycle: RetainedLifecycle::Active,
+                title: act.into(),
+                payload_sha256: payload_sha256(&canon),
+                payload: canon,
+                signoff: None,
+                authority: None,
+            };
+            let ch = RetainedDefinitionChange { definition, expected_revision: None };
+            let v = Some(a.version);
+            c.install_retained_definition(model, &input, v, &ch).unwrap();
+        };
+        let (org_id, environment_id) = (Some("org_demo".into()), Some("dev".into()));
+        let sq = crate::scope::ScopeQuery { org_id, environment_id };
+        let kinds = DefinitionKinds::default().with_roles(["admin"]);
+        let gp = r#"{"action":"test.clock_order.create","decider":{"roles":["admin"]},"question":"Approve large clock order?","risk":"high","when":{"property":"amount","op":"gt","value":1000}}"#;
+        let (gate_p, cdocs) = (j(gp), clock_docs(Some(false)));
+        let (ch, c2h) = (w_host(&cdocs), w_host(&clock_docs(Some(true))));
+        for (h, id) in [(&ch, "gate.clock_order"), (&c2h, "gate.caller_clock_order")] {
+            let payload = serde_json::value::RawValue::from_string(gate_p.to_string()).unwrap();
+            let (kind, id) = ("approval".into(), id.into());
+            let req = AdmitDefinitionRequest { kind, id, payload };
+            let st = admit_definition(h, &sq, Some(OP), &kinds, None, &req).unwrap();
+            assert!(!st.admitted && st.diagnostics.iter().any(|d| d.message.contains("clock")));
+        }
+        let plan_has_clk = |h: &Host, body: &str| {
+            let e = plan_d(h, &sq, Some(OP), &kinds, body).unwrap_err();
+            e.diagnostics.iter().any(|d| d.message.contains("clock"))
+        };
+        let bp =
+            json!({"artifacts": cdocs, "approvals": [{"kind": "approval", "id": "gate.clock_order", "payload": gate_p}]})
+                .to_string();
+        assert!(plan_has_clk(&ch, &bp));
+        let ph = w_host(&clock_docs(None));
+        seed_gate(&ph, "gate.clock_order", &gate_p);
+        assert!(plan_has_clk(&ph, &json!({"artifacts": cdocs}).to_string()));
+        seed_gate(&ch, "gate.clock_order", &gate_p);
+        let b_sm = r#"{"input":{"order_id":"ord-small","amount":500},"idempotencyKey":"k-small"}"#;
+        let b_lg = &r#"{"input":{"order_id":"ord-large","amount":2000},"idempotencyKey":"k-large"}"#
+            .replace("2000", &generated.to_string());
+        assert_eq!(op(&ch, act, b_sm).unwrap().outcome, ACO::Committed);
+        assert_eq!(op(&ch, act, b_lg).unwrap_err().status, 400);
     }
-    let inv = mb("melt-x", "not-a-decimal", "10", "denied-invalid");
-    let (st, bogus) = ("user:stranger", mb("melt-bogus", "12", "10", "bogus"));
-    for act in [MA, unk] {
-        c403(call(&h, &qd, Some(st), act, &inv));
-        c403(call(&h, &pin(99), Some(st), act, &body));
-        c403(call(&h, &qd, Some(HO), act, &bogus));
-        c403(call(&h, &qd, Some(HID), act, &bogus));
+    #[test]
+    #[allow(clippy::many_single_char_names, reason = "Table coordinates")]
+    fn receipts_denials_refusals_body_decoding_and_internal_names(generated in "law_[a-z]{4,10}") {
+        let c1 = (OP, "melt-1", "12", "10", generated.as_str(), "2", false);
+        let c2 = (AUD, "melt-a", "5", "5", "audit-1", "0", true);
+        for (actor, id, inp, out, key, loss, whole) in [c1, c2] {
+            let (h, q, body) = (host_w(DL), scoped("org_demo"), mb(id, inp, out, key));
+            let cm = call(&h, &q, Some(actor), MA, &body).unwrap();
+            assert!(cm.outcome == ACO::Committed && cm.object_type == MELT && cm.object_id == id);
+            assert!(cm.version == 1 && cm.receipt.recorded_at_ms == 1_700_000_000_000);
+            let c = h.cell().unwrap();
+            let raw_h = c.owner().read().receipt_at(cm.receipt.commit_seq).unwrap().unwrap().hash;
+            drop(c);
+            let kh = keyed_receipt_handle(&[7; 32], &raw_h);
+            let (want, rh) = (if whole { &raw_h } else { &kh }, &cm.receipt.receipt_hash);
+            assert!(rh == want && (rh == &raw_h) == whole);
+            let lv = RuntimeValue::from_json_text(loss).unwrap();
+            assert_eq!(ro_obj(&h, MELT, id).values["loss_fine_g"], lv);
+            let after = dump(&h);
+            let rep = call(&h, &q, Some(actor), MA, &body).unwrap();
+            assert!(rep.outcome == ACO::Replayed && rep.receipt == cm.receipt && rep.version == 1);
+            assert!(rep.object_type == cm.object_type && rep.object_id == id && dump(&h) == after);
+            let cb = mb(id, inp, "4", key);
+            let cr = call(&h, &q, Some(actor), MA, &cb);
+            ref_eq(cr, 409, "action.idempotency_conflict");
+            assert_eq!(dump(&h), after);
+        }
+        let (h, body) = (host_w(DL), mb("melt-x", "12", "10", "denied"));
+        let before = dump(&h);
+        let opaque = serde_json::to_string(&action_denied()).unwrap();
+        let c403 = |r: Res| {
+            let e = r.unwrap_err();
+            assert!(e.status == 403 && serde_json::to_string(&e).unwrap() == opaque);
+        };
+        let (unk, qd) = ("constitution.melt.unknown", scoped("org_demo"));
+        for row in "d|-|m\nd|  |m\nd|user:stranger|m\no|op|m\n0|op|m\nd|op|u".lines() {
+            let p: Vec<_> = row.split('|').collect();
+            let org = if p[0] == "o" { "org_other" } else { "org_demo" };
+            let q = if p[0] == "0" { Aq::default() } else { scoped(org) };
+            let a = (p[1] != "-").then_some(if p[1] == "op" { OP } else { p[1] });
+            c403(call(&h, &q, a, if p[2] == "u" { unk } else { MA }, &body));
+        }
+        let inv = mb("melt-x", "not-a-decimal", "10", "denied-invalid");
+        let (st, bogus) = ("user:stranger", mb("melt-bogus", "12", "10", "bogus"));
+        for act in [MA, unk] {
+            c403(call(&h, &qd, Some(st), act, &inv));
+            c403(call(&h, &pin(99), Some(st), act, &body));
+            c403(call(&h, &qd, Some(HO), act, &bogus));
+            c403(call(&h, &qd, Some(HID), act, &bogus));
+        }
+        assert_eq!(dump(&h), before);
+        let lawless = host_w(OL);
+        let untouched = dump(&lawless);
+        let le = op(&lawless, MA, &mb("melt-l", "10", "8", "law")).unwrap_err();
+        assert!(dump(&lawless) == untouched && le.status == 422 && le.code == "core.laws.violated");
+        assert_eq!(le.category, crate::refusal::RefusalCategory::Precondition);
+        let pr = op(&h, MA, &mb("melt-p", "4", "9", "pre"));
+        ref_eq(pr, 422, "action.precondition_failed");
+        let sb = mb("melt-s", "12", "10", "stale");
+        ref_eq(call(&h, &pin(99), Some(OP), MA, &sb), 409, "defs.stale");
+        assert_eq!(dump(&h), before);
+        let c = h.cell().unwrap();
+        let ro = c.owner().read();
+        let ver = ro.active_definitions_version().unwrap().unwrap();
+        drop(c);
+        let ok = call(&h, &pin(ver), Some(OP), MA, &sb).unwrap();
+        assert_eq!(ok.outcome, ACO::Committed);
     }
-    assert_eq!(dump(&h), before);
-    let lawless = host_w(OL);
-    let untouched = dump(&lawless);
-    let le = op(&lawless, MA, &mb("melt-l", "10", "8", "law")).unwrap_err();
-    assert!(dump(&lawless) == untouched && le.status == 422 && le.code == "core.laws.violated");
-    assert_eq!(le.category, crate::refusal::RefusalCategory::Precondition);
-    let pr = op(&h, MA, &mb("melt-p", "4", "9", "pre"));
-    ref_eq(pr, 422, "action.precondition_failed");
-    let sb = mb("melt-s", "12", "10", "stale");
-    ref_eq(call(&h, &pin(99), Some(OP), MA, &sb), 409, "defs.stale");
-    assert_eq!(dump(&h), before);
-    let c = h.cell().unwrap();
-    let ro = c.owner().read();
-    let ver = ro.active_definitions_version().unwrap().unwrap();
-    drop(c);
-    let ok = call(&h, &pin(ver), Some(OP), MA, &sb).unwrap();
-    assert_eq!(ok.outcome, ACO::Committed);
 }
 
 fn ro_obj(h: &Host, ty: &str, id: &str) -> norn_cell::ObjectRecord {

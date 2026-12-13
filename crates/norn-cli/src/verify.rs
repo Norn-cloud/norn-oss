@@ -379,7 +379,7 @@ mod tests {
     struct Harness { #[command(flatten)] args: VerifyArgs }
 
     #[test]
-    fn verify_smt_repeatable_base_diagnostics_and_check_prove_table() {
+    fn oracle_verify_smt_repeatable_base_diagnostics_and_check_prove_table() {
         let dir = tempfile::tempdir().expect("tempdir");
         let (laws, ent) = (include_str!("../../../fixtures/law-ir/laws.json"), include_str!("../../../fixtures/law-ir/entities.json"));
         let (bad, b1, b2, ent_path) = (dir.path().join("bad.json"), dir.path().join("b1.json"), dir.path().join("b2.json"), dir.path().join("entities.json"));

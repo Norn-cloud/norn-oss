@@ -416,52 +416,45 @@ mod tests {
     use super::*;
     use crate::test_support::TempWorkspace;
 
-    #[test]
-    fn cli_out_allows_paths_outside_cwd_while_confined_mode_refuses_escapes()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let (root_ws, ext_ws) = (
-            TempWorkspace::new("introspect-out-root")?,
-            TempWorkspace::new("introspect-out-ext")?,
-        );
-        let (cwd, ext) = (
-            root_ws.path().canonicalize()?,
-            ext_ws.path().canonicalize()?,
-        );
-        fs::write(cwd.join("employees.csv"), "id,name,salary\n1,Ada,120.50\n")?;
-        let rel_out = PathBuf::from("../")
-            .join(ext.file_name().ok_or("missing ext dir name")?)
-            .join("rel_draft.ts");
-        let abs_out = ext.join("abs_draft.ts");
-        for (out_path, boundary, expect_ok) in [
-            (abs_out.clone(), None, true),
-            (rel_out, None, true),
-            (abs_out, Some(cwd.as_path()), false),
-            (PathBuf::from("../escape.ts"), Some(cwd.as_path()), false),
-            (PathBuf::from("inside.ts"), Some(cwd.as_path()), true),
-        ] {
-            let args = IntrospectArgs {
-                path: PathBuf::from("employees.csv"),
-                namespace: "acme".to_owned(),
-                format: Format::Auto,
-                out: Some(out_path.clone()),
-                json: false,
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+        #[test]
+        fn cli_out_allows_paths_outside_cwd_while_confined_mode_refuses_escapes(generated in "[.][.]/[a-z]{5}[.]ts") {
+            let check = || -> Result<(), Box<dyn std::error::Error>> {
+                let (root_ws, ext_ws) =
+                    (TempWorkspace::new("introspect-out-root")?, TempWorkspace::new("introspect-out-ext")?);
+                let (cwd, ext) = (root_ws.path().canonicalize()?, ext_ws.path().canonicalize()?);
+                fs::write(cwd.join("employees.csv"), "id,name,salary\n1,Ada,120.50\n")?;
+                let rel_out = PathBuf::from("../").join(ext.file_name().ok_or("missing ext dir name")?).join("rel_draft.ts");
+                let abs_out = ext.join("abs_draft.ts");
+                for (out_path, boundary, expect_ok) in [
+                    (abs_out.clone(), None, true),
+                    (rel_out, None, true),
+                    (abs_out, Some(cwd.as_path()), false),
+                    (PathBuf::from(generated.as_str()), Some(cwd.as_path()), false),
+                    (PathBuf::from("inside.ts"), Some(cwd.as_path()), true),
+                ] {
+                    let args = IntrospectArgs {
+                        path: PathBuf::from("employees.csv"),
+                        namespace: "acme".to_owned(),
+                        format: Format::Auto,
+                        out: Some(out_path.clone()),
+                        json: false,
+                    };
+                    let res = execute_in(&cwd, &args, boundary);
+                    assert_eq!(res.is_ok(), expect_ok, "{out_path:?} {boundary:?}: {res:?}");
+                    if expect_ok {
+                        let target = if out_path.is_absolute() { out_path } else { cwd.join(out_path) };
+                        let text = fs::read_to_string(&target)?;
+                        assert!(
+                            text.contains("implements: [\"core.Observation\"]") && text.contains("role: \"happening\""),
+                            "{text}"
+                        );
+                    }
+                }
+                Ok(())
             };
-            let res = execute_in(&cwd, &args, boundary);
-            assert_eq!(res.is_ok(), expect_ok, "{out_path:?} {boundary:?}: {res:?}");
-            if expect_ok {
-                let target = if out_path.is_absolute() {
-                    out_path
-                } else {
-                    cwd.join(out_path)
-                };
-                let text = fs::read_to_string(&target)?;
-                assert!(
-                    text.contains("implements: [\"core.Observation\"]")
-                        && text.contains("role: \"happening\""),
-                    "{text}"
-                );
-            }
+            check().expect("boundary law");
         }
-        Ok(())
     }
 }

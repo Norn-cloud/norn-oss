@@ -62,6 +62,8 @@ fn contract() -> String {
 #[test]
 fn the_cli_contract_matches_its_snapshot() {
     let current = contract();
+    let rendered: Value = serde_json::from_str(&current).expect("contract");
+    insta::assert_snapshot!(rendered["format"].as_str().expect("format"), @"norn-cli-contract/1");
     let candidate = std::env::var_os("NORN_CLI_CONTRACT_CANDIDATE");
     if candidate.is_none() && std::env::var("NORN_BLESS").as_deref() == Ok("1") {
         std::fs::write(SNAPSHOT, &current).unwrap_or_else(|error| panic!("{SNAPSHOT}: {error}"));

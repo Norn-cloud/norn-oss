@@ -80,7 +80,7 @@ db.close()
 }
 
 #[test]
-fn drafts_compile_check_and_report_deterministically() -> Result<()> {
+fn oracle_drafts_compile_check_and_report_deterministically() -> Result<()> {
     let workspace = tempfile::tempdir()?;
     let path = workspace.path();
     fixtures(path)?;
@@ -179,7 +179,7 @@ fn drafts_compile_check_and_report_deterministically() -> Result<()> {
 }
 
 #[test]
-fn v2_drafts_match_goldens_and_are_admitted() -> Result<()> {
+fn oracle_v2_drafts_match_goldens_and_are_admitted() -> Result<()> {
     let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/brownfield_v2");
     let workspace = tempfile::tempdir()?;
     let path = workspace.path();

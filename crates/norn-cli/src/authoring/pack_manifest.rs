@@ -204,23 +204,26 @@ pub(super) fn resolve_module_rel_inside_base(
 mod tests {
     use super::*;
 
-    #[test]
-    fn duplicate_keys_and_paths_escaping_base_are_refused() {
-        for specs in [
-            r#"[{"path":"a.ts","path":"b.ts"}]"#,
-            r#"[{"path":"a.ts","scope":{"orgId":"a","orgId":"b"}}]"#,
-            r#"[{"path":"a.ts","registryPackagePath":"p1","registryPackagePath":"p2"}]"#,
-        ] {
-            assert!(parse_module_specs(specs).is_err(), "{specs}");
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+        #[test]
+        fn duplicate_keys_and_paths_escaping_base_are_refused(generated in "[.][.]/[a-z]{5}[.]ts") {
+            for specs in [
+                r#"[{"path":"a.ts","path":"b.ts"}]"#,
+                r#"[{"path":"a.ts","scope":{"orgId":"a","orgId":"b"}}]"#,
+                r#"[{"path":"a.ts","registryPackagePath":"p1","registryPackagePath":"p2"}]"#,
+            ] {
+                assert!(parse_module_specs(specs).is_err(), "{specs}");
+            }
+            assert!(parse_module_specs(r#"[{"path":"a.ts","scope":{"orgId":"a"}}]"#).is_ok());
+            let base = Path::new("/tmp/norn-pack-base");
+            for rel in ["/tmp/other/a.ts", generated.as_str(), "."] {
+                let refused = resolve_module_rel_inside_base(base, Path::new(rel));
+                assert!(refused.is_err(), "{rel}");
+            }
+            let rel = Path::new("/tmp/norn-pack-base/sub/../a.ts");
+            let inside = resolve_module_rel_inside_base(base, rel).ok();
+            assert_eq!(inside, Some(PathBuf::from("a.ts")));
         }
-        assert!(parse_module_specs(r#"[{"path":"a.ts","scope":{"orgId":"a"}}]"#).is_ok());
-        let base = Path::new("/tmp/norn-pack-base");
-        for rel in ["/tmp/other/a.ts", "../outside.ts", "."] {
-            let refused = resolve_module_rel_inside_base(base, Path::new(rel));
-            assert!(refused.is_err(), "{rel}");
-        }
-        let rel = Path::new("/tmp/norn-pack-base/sub/../a.ts");
-        let inside = resolve_module_rel_inside_base(base, rel).ok();
-        assert_eq!(inside, Some(PathBuf::from("a.ts")));
     }
 }

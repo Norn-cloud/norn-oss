@@ -357,15 +357,18 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    #[test]
-    fn a_clock_deriving_action_cannot_be_gated() {
-        let id = "test.payout.create";
-        let payload = json!({"action":id, "decider":{"roles":["admin"]},
-            "question":"Approve payout?", "risk":"high"});
-        let actions = BTreeMap::from([(id.to_owned(), true)]);
-        let found = check_against(&payload, &actions, &["admin"], &BTreeSet::new());
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert_eq!(found[0].code, codes::INVALID);
-        assert!(found[0].message.contains("clock"), "{found:?}");
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+        #[test]
+        fn a_clock_deriving_action_cannot_be_gated(generated in "test[.]payout[.]a[a-z]{4,8}") {
+            let id = generated.as_str();
+            let payload = json!({"action":id, "decider":{"roles":["admin"]},
+                            "question":"Approve payout?", "risk":"high"});
+            let actions = BTreeMap::from([(id.to_owned(), true)]);
+            let found = check_against(&payload, &actions, &["admin"], &BTreeSet::new());
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert_eq!(found[0].code, codes::INVALID);
+            assert!(found[0].message.contains("clock"), "{found:?}");
+        }
     }
 }

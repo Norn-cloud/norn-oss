@@ -71,35 +71,9 @@ fn a_huge_dictionary_page_refuses_before_it_decodes() {
     assert!(refused.detail.contains("page"), "{refused:?}");
 }
 
-/// NB4: unreadable field types refuse before decoding.
-#[test]
-fn an_unreadable_field_type_refuses_before_any_batch_decodes() {
-    use datafusion::arrow::array::ListArray;
-    use datafusion::arrow::datatypes::Int32Type;
-    let (_dir, engine) = engine("32MB");
-    let encoding = parquet::basic::Encoding::DELTA_LENGTH_BYTE_ARRAY;
-    let values = ListArray::from_iter_primitive::<Int32Type, _, _>([Some(vec![Some(1)])]);
-    let binary = BinaryArray::from_iter_values([b"ab".as_slice()]);
-    for column in [array_ref(binary), array_ref(values)] {
-        let batch = RecordBatch::try_from_iter_with_nullable([("text", column, true)])
-            .expect("unreadable column");
-        let properties = WriterProperties::builder()
-            .set_column_encoding("text".into(), encoding)
-            .set_dictionary_enabled(false)
-            .build();
-        let bytes = parquet(&batch, properties);
-        let (path, request) = source(&engine, &bytes, FileFormat::Parquet);
-        let refused = engine.load(&request, &path).expect_err("unreadable");
-        assert_eq!(
-            (refused.code.as_str(), refused.detail.as_str()),
-            (ENCODING, "text is of a type this load does not read")
-        );
-    }
-}
-
 /// NB5: field bound matches for CSV and Parquet.
 #[test]
-fn the_field_bound_is_the_same_for_csv_and_parquet() {
+fn oracle_the_field_bound_is_the_same_for_csv_and_parquet() {
     let (_dir, engine) = engine("64MB");
     for fields in [MAX_FIELDS, MAX_FIELDS.saturating_add(1)] {
         let names: Vec<String> = std::iter::once("text".into())
@@ -145,34 +119,55 @@ fn a_typed_row_without_its_number_refuses_the_trusted_pass() {
     assert_eq!(refused.detail, "a typed row without its number");
 }
 
-/// NB2: staged parts omit dictionaries; final files keep them.
-#[test]
-fn staged_parts_are_written_without_dictionaries() {
-    let dir = tempfile::tempdir().expect("dir");
-    let batch = text_batch(&vec!["r".repeat(4096); 256]);
-    let schema = batch.schema();
-    let mut uses_dictionary = Vec::new();
-    for (name, staged) in [("staged.parquet", true), ("final.parquet", false)] {
-        let path = dir.path().join(name);
-        let mut sink = if staged {
-            Sink::staged(&path, &schema)
-        } else {
-            Sink::create(&path, &schema)
-        }
-        .expect("sink");
-        sink.write(&batch).expect("write");
-        sink.finish().expect("finish");
-        let file = std::fs::File::open(&path).expect("open");
-        let reader = parquet::file::serialized_reader::SerializedFileReader::new(file).expect("r");
-        let group = parquet::file::reader::FileReader::metadata(&reader).row_group(0);
-        uses_dictionary.push(group.column(0).dictionary_page_offset().is_some());
-        if staged {
-            let bytes = group.total_byte_size();
-            let avg = bytes.checked_div(group.num_rows()).unwrap_or(0);
-            assert!(avg >= 4096, "{avg}");
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+    #[test]
+    fn an_unreadable_field_type_refuses_before_any_batch_decodes(generated in proptest::num::i32::ANY) {
+        use datafusion::arrow::array::ListArray;
+        use datafusion::arrow::datatypes::Int32Type;
+        let (_dir, engine) = engine("32MB");
+        let encoding = parquet::basic::Encoding::DELTA_LENGTH_BYTE_ARRAY;
+        let values = ListArray::from_iter_primitive::<Int32Type, _, _>([Some(vec![Some(generated)])]);
+        let binary = BinaryArray::from_iter_values([b"ab".as_slice()]);
+        for column in [array_ref(binary), array_ref(values)] {
+            let batch = RecordBatch::try_from_iter_with_nullable([("text", column, true)]).expect("unreadable column");
+            let properties = WriterProperties::builder()
+                .set_column_encoding("text".into(), encoding)
+                .set_dictionary_enabled(false)
+                .build();
+            let bytes = parquet(&batch, properties);
+            let (path, request) = source(&engine, &bytes, FileFormat::Parquet);
+            let refused = engine.load(&request, &path).expect_err("unreadable");
+            assert_eq!(
+                (refused.code.as_str(), refused.detail.as_str()),
+                (ENCODING, "text is of a type this load does not read")
+            );
         }
     }
-    assert_eq!(uses_dictionary, vec![false, true]);
+    #[test]
+    fn staged_parts_are_written_without_dictionaries(generated in 4096_usize..8192) {
+        let dir = tempfile::tempdir().expect("dir");
+        let batch = text_batch(&vec!["r".repeat(generated); 256]);
+        let schema = batch.schema();
+        let mut uses_dictionary = Vec::new();
+        for (name, staged) in [("staged.parquet", true), ("final.parquet", false)] {
+            let path = dir.path().join(name);
+            let mut sink =
+                if staged { Sink::staged(&path, &schema) } else { Sink::create(&path, &schema) }.expect("sink");
+            sink.write(&batch).expect("write");
+            sink.finish().expect("finish");
+            let file = std::fs::File::open(&path).expect("open");
+            let reader = parquet::file::serialized_reader::SerializedFileReader::new(file).expect("r");
+            let group = parquet::file::reader::FileReader::metadata(&reader).row_group(0);
+            uses_dictionary.push(group.column(0).dictionary_page_offset().is_some());
+            if staged {
+                let bytes = group.total_byte_size();
+                let avg = bytes.checked_div(group.num_rows()).unwrap_or(0);
+                assert!(avg >= i64::try_from(generated).expect("bounded width"), "{avg}");
+            }
+        }
+        assert_eq!(uses_dictionary, vec![false, true]);
+    }
 }
 
 fn held(row: u64, bytes: usize) -> HeldRow {
@@ -225,7 +220,7 @@ fn a_chunk_is_handed_on_before_it_passes_its_flush_bound() {
 /// Compare engine pins against explicit row order, including tied sort keys,
 /// nullable decimals beyond binary64 precision and both sides of the epoch.
 #[test]
-fn parquet_scan_matches_arrow_ordering() {
+fn oracle_parquet_scan_matches_arrow_ordering() {
     use super::scan::col;
     use datafusion::arrow::array::{Decimal128Array, TimestampMicrosecondArray, UInt32Array};
     use datafusion::arrow::compute::{concat_batches, take_record_batch};

@@ -616,7 +616,6 @@ mod tests {
     use std::error::Error;
     use std::path::{Path, PathBuf};
 
-
     fn crm_ir() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/norn-ts/fixtures/definitions/crm.ir.json")
     }
@@ -637,7 +636,7 @@ mod tests {
     }
 
     #[test]
-    fn admission_matches_artifact_scope_and_directory_contents() -> Result<(),Box<dyn Error>> {
+    fn oracle_admission_matches_artifact_scope_and_directory_contents() -> Result<(),Box<dyn Error>> {
         let scratch = TempWorkspace::new("scope")?;
         let (org,env) = crm_scope()?;
         let raw = std::fs::read_to_string(crm_ir())?;

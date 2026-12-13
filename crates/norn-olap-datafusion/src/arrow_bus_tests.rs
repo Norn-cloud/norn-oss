@@ -89,39 +89,9 @@ fn snapshot(child: &str, costs: &str, margin: &str) -> [SnapshotTable; 2] {
     [part, table(&format!("Bom parent:0:t=p0,p1,p2,p3,p4,p4 child:1:t=p1,p2,p3,p4,p5,{child} qty:0:i=2,2,2,2,2,2"))]
 }
 
-#[test]
-#[rustfmt::skip]
-fn bus_extracts_once_redacts_by_clearance_and_reuses_footprints() {
-    let bus = ArrowSnapshotBus::scoped("org/a", 8);
-    bus.publish(1, &snapshot("x", COSTS, "0.5")).unwrap();
-    let part = fp("Part", &["id", "cost", "margin"]);
-    for (clearance, columns, rows, withheld) in [(0, 2, 6, 1), (3, 3, 7, 0)] {
-        let slice = bus.read(&level(clearance), &part).unwrap();
-        let batch = slice.table("Part").unwrap();
-        assert_eq!((batch.num_columns(), batch.num_rows(), slice.withheld_columns.len()), (columns, rows, withheld));
-        assert_eq!((&slice.label, slice.scope_key.as_ref()), (&level(clearance), "org/a"));
-    }
-    let low = bus.read(&level(0), &part).unwrap();
-    let batch = low.table("Part").unwrap();
-    assert_eq!((batch.num_columns(), low.clearance_digest == bus.read_scoped("org/a", &level(3), &part).unwrap().clearance_digest), (2, false), "a cached low read never serves the high slice");
-    assert_eq!(bus.read_scoped("org/b", &level(3), &part).map(|slice| slice.version), Err(BusError::ScopeMismatch { bound: "org/a".into(), requested: "org/b".into() }));
-    assert_eq!(as_decimal128_slice(batch, "cost").unwrap().values, &[100, 250, 300, 400, 500, 600]);
-    assert_eq!(as_str_iter(batch, "id").unwrap().flatten().collect::<String>(), "p0p1p2p3p4p5");
-    assert!(format!("{:?}", as_f64_slice(batch, "cost")).contains("ColumnType"));
-    bus.publish(2, &snapshot("p0", COSTS, "0.5")[1..]).unwrap();
-    bus.read(&level(0), &part).unwrap();
-    let bom = bus.read(&level(1), &fp("Bom", &["qty"])).unwrap();
-    assert_eq!(as_i64_slice(bom.table("Bom").unwrap(), "qty").unwrap(), &[2; 6]);
-    let s = bus.stats().unwrap();
-    assert_eq!([s.tables_extracted, s.cache_hits, s.cache_misses, s.carried_forward], [3, 3, 3, 2]);
-    assert_eq!(format!("{:?}", bus.publish(2, &[])), "Err(StaleVersion { published: 2, offered: 2 })");
-    let hop: Footprint = serde_json::from_value(json!({"exists": [{"alias": "Bom", "hops": ["uses"], "property": "qty"}]})).unwrap();
-    assert!(format!("{:?}", bus.read(&level(0), &hop)).contains("HopUnsupported"));
-}
-
 #[tokio::test]
 #[rustfmt::skip]
-async fn one_snapshot_feeds_closure_sql_forecast_plan_and_ocel_and_fails_closed() {
+async fn oracle_one_snapshot_feeds_closure_sql_forecast_plan_and_ocel_and_fails_closed() {
     let out = DatalogOutput { predicate: "reach", columns: &[("ancestor", Text), ("component", Text)] };
     let bus = ArrowSnapshotBus::new(8);
     let [part, bom] = snapshot("x", COSTS, "0.5");
@@ -159,7 +129,7 @@ async fn one_snapshot_feeds_closure_sql_forecast_plan_and_ocel_and_fails_closed(
     closure.register(&ctx, "reach").unwrap();
     ctx.register_batch("ledger", bus.read(&level(0), &fp("Part", &["id", "cost"])).unwrap().table("Part").unwrap().clone()).unwrap();
     let batches = ctx.sql("SELECT ancestor, SUM(cost) AS rolled FROM reach JOIN ledger ON component = id GROUP BY ancestor ORDER BY ancestor").await.unwrap().collect().await.unwrap();
-    assert_eq!(as_decimal128_slice(&concat_batches(&batches[0].schema(), &batches).unwrap(), "rolled").unwrap().values, &[2050, 1800, 1500, 1100, 600]);
+    assert_eq!(as_decimal128_slice(&concat_batches(&batches[0].schema(), &batches).unwrap(), "rolled").unwrap().values, (1..=5).map(|start| COSTS.split(',').take(6).skip(start).map(|v| v.parse::<i128>().unwrap()).sum::<i128>()).collect::<Vec<_>>().as_slice());
     let plan = |reader: u8, target: u8| -> Result<_, DsBridgeError> {
         let fc = forecast_batch(&bus.read(&level(reader), &fp("Demand", &["t", "qty"]))?, "Demand", SeriesColumnNames::new("t", "qty"), &TournamentConfig::default(), 0.2)?;
         let sup = bus.read(&level(reader), &fp("Supply", &["name", "cost", "cap"]))?;
@@ -192,62 +162,90 @@ async fn one_snapshot_feeds_closure_sql_forecast_plan_and_ocel_and_fails_closed(
     ] { assert_eq!(format!("{:?}", evaluate_recursive(program, &[rel_in(batch)], &out, budget).unwrap_err()), refusal); }
 }
 
-#[test]
-#[rustfmt::skip]
-fn mirror_wakes_only_visible_footprints_and_refreshes_caches_per_commit() {
-    for (from, to) in [(0, 0), (0, 2), (2, 1), (3, 3)].map(|(f, t)| (level(f), level(t))) {
-        assert_eq!(label_flows_to(&from, &to), label_markings(&from).is_subset(&label_markings(&to)));
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(4))]
+    #[test]
+    fn bus_extracts_once_redacts_by_clearance_and_reuses_footprints(generated in "org/b[a-z]{4,10}") {
+        let bus = ArrowSnapshotBus::scoped("org/a", 8);
+        bus.publish(1, &snapshot("x", COSTS, "0.5")).unwrap();
+        let part = fp("Part", &["id", "cost", "margin"]);
+        for (clearance, columns, rows, withheld) in [(0, 2, 6, 1), (3, 3, 7, 0)] {
+            let slice = bus.read(&level(clearance), &part).unwrap();
+            let batch = slice.table("Part").unwrap();
+            assert_eq!((batch.num_columns(), batch.num_rows(), slice.withheld_columns.len()), (columns, rows, withheld));
+            assert_eq!((&slice.label, slice.scope_key.as_ref()), (&level(clearance), "org/a"));
+        }
+        let low = bus.read(&level(0), &part).unwrap();
+        let batch = low.table("Part").unwrap();
+        assert_eq!((batch.num_columns(), low.clearance_digest == bus.read_scoped("org/a", &level(3), &part).unwrap().clearance_digest), (2, false), "a cached low read never serves the high slice");
+        assert_eq!(bus.read_scoped(generated.as_str(), &level(3), &part).map(|slice| slice.version), Err(BusError::ScopeMismatch { bound: "org/a".into(), requested: generated.as_str().into() }));
+        assert_eq!(as_decimal128_slice(batch, "cost").unwrap().values, &[100, 250, 300, 400, 500, 600]);
+        assert_eq!(as_str_iter(batch, "id").unwrap().flatten().collect::<String>(), "p0p1p2p3p4p5");
+        assert!(format!("{:?}", as_f64_slice(batch, "cost")).contains("ColumnType"));
+        bus.publish(2, &snapshot("p0", COSTS, "0.5")[1..]).unwrap();
+        bus.read(&level(0), &part).unwrap();
+        let bom = bus.read(&level(1), &fp("Bom", &["qty"])).unwrap();
+        assert_eq!(as_i64_slice(bom.table("Bom").unwrap(), "qty").unwrap(), &[2; 6]);
+        let s = bus.stats().unwrap();
+        assert_eq!([s.tables_extracted, s.cache_hits, s.cache_misses, s.carried_forward], [3, 3, 3, 2]);
+        assert_eq!(format!("{:?}", bus.publish(2, &[])), "Err(StaleVersion { published: 2, offered: 2 })");
+        let hop: Footprint = serde_json::from_value(json!({"exists": [{"alias": "Bom", "hops": ["uses"], "property": "qty"}]})).unwrap();
+        assert!(format!("{:?}", bus.read(&level(0), &hop)).contains("HopUnsupported"));
     }
-    let mut mirror = ReactiveRollupMirror::new(8);
-    let [part, bom] = snapshot("x", COSTS, "0.5");
-    mirror.publish_commit(1, &[part, bom, demand(1500)]).unwrap();
-    for (id, clearance, alias, prop) in [(1, 0, "Part", "cost"), (2, 1, "Bom", "child"), (3, 0, "Part", "margin")] {
-        mirror.subscribe(Sub(id), level(clearance), fp(alias, &[prop])).unwrap();
+    #[test]
+    fn mirror_wakes_only_visible_footprints_and_refreshes_caches_per_commit(generated in "0[.]9[0-9]{2}") {
+        for (from, to) in [(0, 0), (0, 2), (2, 1), (3, 3)].map(|(f, t)| (level(f), level(t))) {
+            assert_eq!(label_flows_to(&from, &to), label_markings(&from).is_subset(&label_markings(&to)));
+        }
+        let mut mirror = ReactiveRollupMirror::new(8);
+        let [part, bom] = snapshot("x", COSTS, "0.5");
+        mirror.publish_commit(1, &[part, bom, demand(1500)]).unwrap();
+        for (id, clearance, alias, prop) in [(1, 0, "Part", "cost"), (2, 1, "Bom", "child"), (3, 0, "Part", "margin")] {
+            mirror.subscribe(Sub(id), level(clearance), fp(alias, &[prop])).unwrap();
+        }
+        mirror.register_rollup("cost", RollupSpec::new("Part", "id", "cost", level(0))).unwrap();
+        mirror.register_forecast("demand", OnlineForecastSpec::new("Demand", ("t", "qty"), level(1), TournamentConfig::default(), 0.2)).unwrap();
+        let [part, _] = snapshot("x", "150,250,300,400,500,600,999", "0.5");
+        let [secret, bom] = snapshot("p0", "150,250,300,400,500,600,1", generated.as_str());
+        for (version, tbl, woken, rollups, forecasts) in [
+            (2, part, &[1_u64][..], &["cost"][..], &[][..]), (3, secret, &[][..], &[][..], &[][..]),
+            (4, demand(1600), &[][..], &[][..], &["demand"][..]), (5, bom, &[2][..], &[][..], &[][..]),
+        ] {
+            let report = mirror.publish_commit(version, &[tbl]).unwrap();
+            assert_eq!(report.invalidations.iter().map(|i| i.subscriber.0).collect::<Vec<_>>(), woken);
+            assert_eq!(report.rollups, rollups); assert_eq!(report.forecasts, forecasts);
+        }
+        let (cost, fc) = (mirror.rollup("cost").unwrap(), mirror.forecast("demand").unwrap());
+        let totals = cost.latest.clone().unwrap().unwrap();
+        assert_eq!((cost.refreshes, totals.groups.len(), totals.groups["p0"]), (2, 6, Aggregate { count: 1, sum: 150, min: 150, max: 150 }));
+        assert_eq!((fc.refreshes, fc.version), (2, Some(4)));
+        assert!(matches!(&fc.latest, Some(Ok(f)) if f.markings == label_markings(&level(1))));
+        assert_eq!(mirror.pending().into_iter().map(|i| (i.subscriber.0, i.version)).collect::<Vec<_>>(), [(1, 2), (2, 5), (3, 1)]);
+        for (id, through, ok) in [(1, 2, true), (1, 1, false), (2, 6, false), (2, 5, true)] {
+            assert_eq!(mirror.acknowledge(Sub(id), through).is_ok(), ok);
+        }
+        assert!(format!("{:?}", mirror.publish_commit(5, &[])).contains("StaleVersion") && mirror.pending().len() == 1);
     }
-    mirror.register_rollup("cost", RollupSpec::new("Part", "id", "cost", level(0))).unwrap();
-    mirror.register_forecast("demand", OnlineForecastSpec::new("Demand", ("t", "qty"), level(1), TournamentConfig::default(), 0.2)).unwrap();
-    let [part, _] = snapshot("x", "150,250,300,400,500,600,999", "0.5");
-    let [secret, bom] = snapshot("p0", "150,250,300,400,500,600,1", "0.9");
-    for (version, tbl, woken, rollups, forecasts) in [
-        (2, part, &[1_u64][..], &["cost"][..], &[][..]), (3, secret, &[][..], &[][..], &[][..]),
-        (4, demand(1600), &[][..], &[][..], &["demand"][..]), (5, bom, &[2][..], &[][..], &[][..]),
-    ] {
-        let report = mirror.publish_commit(version, &[tbl]).unwrap();
-        assert_eq!(report.invalidations.iter().map(|i| i.subscriber.0).collect::<Vec<_>>(), woken);
-        assert_eq!(report.rollups, rollups); assert_eq!(report.forecasts, forecasts);
-    }
-    let (cost, fc) = (mirror.rollup("cost").unwrap(), mirror.forecast("demand").unwrap());
-    let totals = cost.latest.clone().unwrap().unwrap();
-    assert_eq!((cost.refreshes, totals.groups.len(), totals.groups["p0"]), (2, 6, Aggregate { count: 1, sum: 150, min: 150, max: 150 }));
-    assert_eq!((fc.refreshes, fc.version), (2, Some(4)));
-    assert!(matches!(&fc.latest, Some(Ok(f)) if f.markings == label_markings(&level(1))));
-    assert_eq!(mirror.pending().into_iter().map(|i| (i.subscriber.0, i.version)).collect::<Vec<_>>(), [(1, 2), (2, 5), (3, 1)]);
-    for (id, through, ok) in [(1, 2, true), (1, 1, false), (2, 6, false), (2, 5, true)] {
-        assert_eq!(mirror.acknowledge(Sub(id), through).is_ok(), ok);
-    }
-    assert!(format!("{:?}", mirror.publish_commit(5, &[])).contains("StaleVersion") && mirror.pending().len() == 1);
-}
-
-#[test]
-#[rustfmt::skip]
-fn views_aggregate_only_the_rows_and_columns_the_caller_is_cleared_for() {
-    let mut orders = table("sales.SalesOrder region:0:t=north,south,north,north,south stage:0:t=open,open,shipped,open,open amount:0:d=10000,5000,7000,3000,2000 margin:2:d=1,1,1,1,1");
-    orders.row_labels = [0, 0, 0, 3, 0].map(level).to_vec();
-    let bus = ArrowSnapshotBus::new(8);
-    bus.publish(1, &[orders]).unwrap();
-    let (enumeration, wide) = (json!({ "kind": "enum", "values": ["north", "south"] }), json!({ "kind": "decimal", "scale": 2, "lo": "-99999999.99", "hi": "99999999.99" }));
-    let stage = json!({ "kind": "enum", "values": ["open", "shipped"] });
-    let filter = json!({ "ruleId": "sales.open.where", "ruleVersion": "3", "params": {}, "output": { "kind": "bool" }, "slice": [{ "key": "triggerObject", "name": "order", "objectType": "sales.SalesOrder" }],
-        "program": { "params": [], "body": { "result": 2, "lets": [{ "id": 0, "op": { "kind": "read", "path": { "alias": "order", "property": "stage" } }, "ty": stage }, { "id": 1, "op": { "kind": "const", "value": { "kind": "enum", "value": "open" } }, "ty": { "kind": "enum", "values": ["open"] } }, { "id": 2, "op": { "kind": "bin", "fun": "eq", "lhs": 0, "rhs": 1 }, "ty": { "kind": "bool" } }] } } });
-    let view = |measure: &str| -> norn_ir::v2::view::ViewIrV2 { serde_json::from_value(json!({ "viewId": "sales.open", "from": "sales.SalesOrder", "filter": filter, "groupBy": ["region"], "defaultLimit": 20, "maxLimit": 200, "orderBy": [{ "column": "total", "direction": "desc" }],
-        "select": [{ "name": "region", "ty": enumeration, "value": { "kind": "field", "path": { "property": "region" } } }, { "name": "total", "ty": wide, "value": { "kind": "aggregate", "fun": "sum", "path": { "property": measure } } }, { "name": "orders", "ty": { "kind": "int", "lo": 0, "hi": 9_007_199_254_740_991_i64 }, "value": { "kind": "aggregate", "fun": "count" } }] })).unwrap() };
-    for (clearance, limit, regions, totals, counts) in [(0, None, "northsouth", &[10000, 7000][..], &[1, 2][..]), (3, None, "northsouth", &[13000, 7000], &[2, 2]), (3, Some(1), "north", &[13000], &[2])] {
-        let rows = bus.query_view(&view("amount"), &level(clearance), limit).unwrap();
-        assert_eq!(as_str_iter(&rows.batch, "region").unwrap().flatten().collect::<String>(), regions);
-        assert_eq!((as_decimal128_slice(&rows.batch, "total").unwrap().values, as_i64_slice(&rows.batch, "orders").unwrap()), (totals, counts));
-        assert_eq!((rows.version, rows.label), (1, level(clearance)));
-    }
-    for (measure, clearance, limit, refusal) in [("amount", 0, Some(0), ViewError::Limit { asked: 0, max: 200 }), ("amount", 0, Some(201), ViewError::Limit { asked: 201, max: 200 }), ("margin", 0, None, ViewError::Withheld(PropertyId("margin".to_owned())))] {
-        assert_eq!(bus.query_view(&view(measure), &level(clearance), limit).unwrap_err(), refusal);
+    #[test]
+    fn views_aggregate_only_the_rows_and_columns_the_caller_is_cleared_for(generated in 1_i128..6000) {
+        let mut orders = table(&format!("sales.SalesOrder region:0:t=north,south,north,north,south stage:0:t=open,open,shipped,open,open amount:0:d=10000,5000,7000,{generated},2000 margin:2:d=1,1,1,1,1"));
+        orders.row_labels = [0, 0, 0, 3, 0].map(level).to_vec();
+        let bus = ArrowSnapshotBus::new(8);
+        bus.publish(1, &[orders]).unwrap();
+        let (enumeration, wide) = (json!({ "kind": "enum", "values": ["north", "south"] }), json!({ "kind": "decimal", "scale": 2, "lo": "-99999999.99", "hi": "99999999.99" }));
+        let stage = json!({ "kind": "enum", "values": ["open", "shipped"] });
+        let filter = json!({ "ruleId": "sales.open.where", "ruleVersion": "3", "params": {}, "output": { "kind": "bool" }, "slice": [{ "key": "triggerObject", "name": "order", "objectType": "sales.SalesOrder" }],
+            "program": { "params": [], "body": { "result": 2, "lets": [{ "id": 0, "op": { "kind": "read", "path": { "alias": "order", "property": "stage" } }, "ty": stage }, { "id": 1, "op": { "kind": "const", "value": { "kind": "enum", "value": "open" } }, "ty": { "kind": "enum", "values": ["open"] } }, { "id": 2, "op": { "kind": "bin", "fun": "eq", "lhs": 0, "rhs": 1 }, "ty": { "kind": "bool" } }] } } });
+        let view = |measure: &str| -> norn_ir::v2::view::ViewIrV2 { serde_json::from_value(json!({ "viewId": "sales.open", "from": "sales.SalesOrder", "filter": filter, "groupBy": ["region"], "defaultLimit": 20, "maxLimit": 200, "orderBy": [{ "column": "total", "direction": "desc" }],
+            "select": [{ "name": "region", "ty": enumeration, "value": { "kind": "field", "path": { "property": "region" } } }, { "name": "total", "ty": wide, "value": { "kind": "aggregate", "fun": "sum", "path": { "property": measure } } }, { "name": "orders", "ty": { "kind": "int", "lo": 0, "hi": 9_007_199_254_740_991_i64 }, "value": { "kind": "aggregate", "fun": "count" } }] })).unwrap() };
+        for (clearance, limit, regions, totals, counts) in [(0, None, "northsouth", &[10000, 7000][..], &[1, 2][..]), (3, None, "northsouth", &[10000_i128.saturating_add(generated), 7000], &[2, 2]), (3, Some(1), "north", &[10000_i128.saturating_add(generated)], &[2])] {
+            let rows = bus.query_view(&view("amount"), &level(clearance), limit).unwrap();
+            assert_eq!(as_str_iter(&rows.batch, "region").unwrap().flatten().collect::<String>(), regions);
+            assert_eq!((as_decimal128_slice(&rows.batch, "total").unwrap().values, as_i64_slice(&rows.batch, "orders").unwrap()), (totals, counts));
+            assert_eq!((rows.version, rows.label), (1, level(clearance)));
+        }
+        for (measure, clearance, limit, refusal) in [("amount", 0, Some(0), ViewError::Limit { asked: 0, max: 200 }), ("amount", 0, Some(201), ViewError::Limit { asked: 201, max: 200 }), ("margin", 0, None, ViewError::Withheld(PropertyId("margin".to_owned())))] {
+            assert_eq!(bus.query_view(&view(measure), &level(clearance), limit).unwrap_err(), refusal);
+        }
     }
 }
