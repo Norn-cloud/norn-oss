@@ -218,6 +218,7 @@ fn exploration_result(replies: &[Value], index: usize) -> Result<&Value, Box<dyn
 fn exploration_stdio_branches_and_exports_a_replayable_counterexample() -> TestResult {
     let scratch = TempWorkspace::new("exploration")?;
     scratch.write("leave.ts", LEAVE_PACK_WITHOUT_LAW_TS)?;
+    let days_limit: Value = serde_json::from_str(include_str!("../../tests/fixtures/explore/leave-days-limit.json"))?;
     let member = json!({"userId":"employee","roles":["member"]});
     let action = |days| json!({"op":"action","actionId":"leave.submit","idempotencyKey":"same-key","actor":member,"input":{"id":"r1","days":days}});
     let tool = |name: &str, arguments: Value| ("tools/call", json!({"name":format!("norn.explore_{name}"),"arguments":arguments}));
@@ -231,8 +232,8 @@ fn exploration_stdio_branches_and_exports_a_replayable_counterexample() -> TestR
         tool("inspect", json!({"sessionId":1,"worldId":2,"view":"explain_allow"})),
         tool("inspect", json!({"sessionId":1,"view":"frontier"})),
         tool("search", json!({"sessionId":1,"worldId":0,"mode":"probe","seed":7,"maxSteps":8,"target":{"kind":"trigger_action","actionId":"leave.submit","role":"member"}})),
-        tool("search", json!({"sessionId":1,"worldId":2,"mode":"minimize","preserve":"invariant_violated","objectType":"leave.Request","expr":"self.days <= 30"})),
-        tool("search", json!({"sessionId":1,"worldId":2,"mode":"minimize","exportMode":"regression","preserve":"invariant_violated","objectType":"leave.Request","expr":"self.days <= 30"})),
+        tool("search", json!({"sessionId":1,"worldId":2,"mode":"minimize","preserve":"invariant_violated","objectType":"leave.Request","program":days_limit})),
+        tool("search", json!({"sessionId":1,"worldId":2,"mode":"minimize","exportMode":"regression","preserve":"invariant_violated","objectType":"leave.Request","program":days_limit})),
         tool("inspect", json!({"sessionId":1,"worldId":2,"view":"export_test","mode":"regression"})),
     ];
     let input = requests.into_iter().enumerate().map(|(id, (m, p))| json!({"jsonrpc":"2.0","id":id,"method":m,"params":p}).to_string()).collect::<Vec<_>>().join("\n");
