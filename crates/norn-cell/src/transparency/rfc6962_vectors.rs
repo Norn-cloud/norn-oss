@@ -76,7 +76,7 @@ struct Constants {
     roots: Vec<Vec<u8>>,
 }
 
-fn constants() -> Constants {
+fn go_oracle_vectors() -> Constants {
     let source = std::fs::read_to_string(corpus().join("testonly/constants.go"))
         .expect("vendored constants.go");
     let leaves = go_constants(&source, "LeafInputs")
@@ -226,7 +226,7 @@ impl Tally {
 
 #[test]
 fn receipt_log_roots_match_every_vector_tree_size() {
-    let vectors = constants();
+    let vectors = go_oracle_vectors();
     for size in 0..=vectors.leaves.len() {
         let log = log_of(&vectors.leaves[..size]);
         let root = log.root();
@@ -241,7 +241,7 @@ fn receipt_log_roots_match_every_vector_tree_size() {
 
 #[test]
 fn inclusion_vectors_verify_and_regenerate() {
-    let vectors = constants();
+    let vectors = go_oracle_vectors();
     let preimages: BTreeMap<Vec<u8>, &String> = vectors
         .leaves
         .iter()
@@ -287,7 +287,7 @@ fn inclusion_vectors_verify_and_regenerate() {
 
 #[test]
 fn consistency_vectors_verify_and_regenerate() {
-    let vectors = constants();
+    let vectors = go_oracle_vectors();
     let mut tally = Tally::default();
     for (name, bytes) in probes("consistency") {
         let probe: ConsistencyProbe = serde_json::from_slice(&bytes).expect("consistency probe");
