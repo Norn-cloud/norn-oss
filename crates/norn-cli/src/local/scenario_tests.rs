@@ -63,31 +63,43 @@ fn confined(root: &Path, scenarios: Vec<PathBuf>) -> crate::authoring::CommandOu
 
 #[test]
 fn confined_runs_compile_inside_the_workspace_and_refuse_escapes() {
-    crate::test_support::assert_hegel(3, |tc| {
-        let generated = tc.draw(gs::from_regex("link[a-z]{4}[.]json"));
+    crate::test_support::assert_hegel(4, |tc| {
+        let link = tc.draw(gs::from_regex("link[a-z]{3,6}[.]json").fullmatch(true));
+        let ms = tc.draw(gs::integers::<u32>().min_value(1).max_value(5000));
+        let org = tc.draw(gs::from_regex("org_[a-z]{3,6}").fullmatch(true));
         let parent = TempWorkspace::new("confined")?;
         let ws = parent.path().join("ws");
         parent.write("ws/src/model.ts", TICKET_TS)?;
         parent.write("outside.ts", TICKET_TS)?;
-        parent.write("ws/scenarios/ok.json", r#"{"name":"boots","org":"org_ops","env":"dev","pack":{"source":"../src/model.ts"},"steps":[{"op":"advance_clock","ms":5}]}"#)?;
+        let ok_doc = json!({"name":"boots","org":org,"env":"dev","pack":{"source":"../src/model.ts"},"steps":[{"op":"advance_clock","ms":ms}]});
+        parent.write("ws/scenarios/ok.json", &ok_doc.to_string())?;
         let run = |path: &str| confined(&ws, vec![PathBuf::from(path)]);
         let ok = run("scenarios");
-        let passed = serde_json::from_str::<Value>(&ok.stdout)?["ok"] == json!(true);
-        assert!(ok.exit_code == 0 && passed, "{ok:?}");
-        let escape = r#"{"name":"escape","org":"org_ops","env":"dev","pack":{"source":"../outside.ts"},"steps":[]}"#;
-        parent.write("ws/escape.json", escape)?;
+        assert!(
+            ok.exit_code == 0 && serde_json::from_str::<Value>(&ok.stdout)?["ok"] == json!(true),
+            "{ok:?}"
+        );
+        let esc_doc = json!({"name":"escape","org":org,"env":"dev","pack":{"source":"../outside.ts"},"steps":[]});
+        parent.write("ws/escape.json", &esc_doc.to_string())?;
         let escaped = run("escape.json");
-        let refused = escaped.exit_code == 2 && escaped.stderr.contains("working directory");
-        let direct = run("../outside.ts").exit_code;
-        assert!(refused && direct == 2, "{escaped:?}");
+        assert!(
+            escaped.exit_code == 2
+                && escaped.stderr.contains("working directory")
+                && run("../outside.ts").exit_code == 2,
+            "{escaped:?}"
+        );
         #[cfg(unix)]
         {
-            let other = r#"{"name":"o","org":"o","env":"e","steps":[]}"#;
-            let outside = parent.write("outside.json", other)?;
-            std::os::unix::fs::symlink(&outside, ws.join(generated.as_str()))?;
-            let linked = run(generated.as_str());
-            let refused = linked.exit_code == 2 && linked.stderr.contains("symlink");
-            assert!(refused, "{linked:?}");
+            let outside = parent.write(
+                "outside.json",
+                r#"{"name":"o","org":"o","env":"e","steps":[]}"#,
+            )?;
+            std::os::unix::fs::symlink(&outside, ws.join(&link))?;
+            let linked = run(&link);
+            assert!(
+                linked.exit_code == 2 && linked.stderr.contains("symlink"),
+                "{linked:?}"
+            );
         }
         Ok(())
     });
@@ -95,10 +107,13 @@ fn confined_runs_compile_inside_the_workspace_and_refuse_escapes() {
 
 #[test]
 fn pack_json_manifest_scope_and_lazy_standalone_questions() {
-    crate::test_support::assert_hegel(3, |tc| {
-        let generated = tc.draw(gs::from_regex("reader[a-z]{4}"));
+    crate::test_support::assert_hegel(4, |tc| {
+        let org = tc.draw(gs::from_regex("org_[a-z]{3,6}").fullmatch(true));
+        let env = tc.draw(gs::from_regex("[a-z]{3,6}").fullmatch(true));
+        let reader_id = tc.draw(gs::from_regex("reader[a-z]{3,6}").fullmatch(true));
+        let ms = tc.draw(gs::integers::<u32>().min_value(1).max_value(5000));
         let scratch = TempWorkspace::new("pack-json-lazy-q")?;
-        scratch.write("norn.json", r#"{"format":"norn-project/1","name":"demo-app","sources":["src"],"scope":{"orgId":"org_demo","environmentId":"dev"}}"#)?;
+        scratch.write("norn.json", &json!({"format":"norn-project/1","name":"demo-app","sources":["src"],"scope":{"orgId":org,"environmentId":env}}).to_string())?;
         scratch.write("src/ticket.ts", TICKET_TS)?;
         let bundle_path = scratch.path().join("bundle.json");
         let mut args = crate::authoring::CompileArgs {
@@ -114,24 +129,20 @@ fn pack_json_manifest_scope_and_lazy_standalone_questions() {
             bundle
                 .pointer("/artifacts/0/scope/orgId")
                 .and_then(Value::as_str),
-            Some("org_demo")
+            Some(org.as_str())
         );
         bundle["questions"] = json!([{"file":"src/ticket.ts","payload":{"name":"ops.broken_standalone","objectSet":{"kind":"object_type","objectType":"ops.Ticket"},"aggregate":{"kind":"metric","metric":"ops.nonexistent_metric"},"window":{"basis":"effective","from":"2026-01-01T00:00:00Z","to":"2027-01-01T00:00:00Z","freshness":{"kind":"live","maxAgeMs":86_400_000}}}}]);
         std::fs::write(&bundle_path, bundle.to_string())?;
-        let reader = json!({"userId": generated.as_str(), "roles": ["member"]});
+        let reader = json!({"userId": reader_id, "roles": ["member"]});
         for (name, step, exit) in [
+            ("unreferenced", json!({"op": "advance_clock", "ms": ms}), 0),
             (
-                "unreferenced-standalone",
-                json!({"op": "advance_clock", "ms": 10}),
-                0,
-            ),
-            (
-                "referenced-standalone",
+                "referenced",
                 json!({"op": "question", "question": "ops.broken_standalone", "actor": reader, "expect": {"ok": true}}),
                 1,
             ),
         ] {
-            let p = scratch.write(&format!("{name}.json"), &json!({"name": name, "org": "org_demo", "env": "dev", "pack": {"artifacts": bundle_path.to_string_lossy()}, "steps": [step]}).to_string())?;
+            let p = scratch.write(&format!("{name}.json"), &json!({"name": name, "org": org, "env": env, "pack": {"artifacts": bundle_path.to_string_lossy()}, "steps": [step]}).to_string())?;
             assert_eq!(execute_test(&args_for(vec![p])).exit_code, exit, "{name}");
         }
         Ok(())

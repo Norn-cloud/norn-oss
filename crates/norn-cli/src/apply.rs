@@ -1158,8 +1158,9 @@ mod tests {
 
     #[test]
     fn artifact_catalogs_and_seeds_pass_cardinality_admission() {
-        crate::test_support::assert_hegel(4, |tc| {
-            let id = tc.draw(gs::from_regex("[a-z]{3,8}"));
+        crate::test_support::assert_hegel(12, |tc| {
+            let id = tc.draw(gs::from_regex("[a-z]{3,8}").fullmatch(true));
+            let bad_num = tc.draw(gs::integers::<u16>());
             let dir = tempfile::tempdir()?;
             let keyed = json!([{"name":"primary","properties":["id"]}]);
             let series = json!([{"name":"number","properties":["id"],"namingSeries":{"pattern":"N-{#####}","timezone":"UTC","resetPolicy":"never","gapPolicy":"allow_gaps"}}]);
@@ -1175,26 +1176,51 @@ mod tests {
             };
             let (party, occurrence) = (r#"["party.Person"]"#, r#"["core.Occurrence"]"#);
             let dup = [row("ops.Person", "master")];
-            let outputs = [
-                catalog(party, &keyed, json!({"id": id}), &[]),
-                catalog(party, &keyed, json!({}), &[]),
-                catalog(party, &keyed, json!({"id": 7}), &[]),
-                catalog(party, &keyed, json!({"id": format!("{id}x")}), &[]),
-                catalog(party, &keyed, json!({"id": id}), &dup),
-                catalog(occurrence, &keyed, json!({"id": id}), &[]),
-                catalog(party, &series, json!({}), &[]),
-                seed(party, &json!([]), "ops.Person", "master"),
-                seed(party, &keyed, "ops.Person", "master"),
-                seed(party, &keyed, "ops.Person.entity", "master"),
-                seed("[]", &json!([]), "ops.Person", "config"),
-            ];
-            let needles = "create|missing or invalid identity|field id|differs|duplicate_resource|transactional_forbidden|create|cardinality.master.missing_identity_key|apply.plan/1|apply.transactional_forbidden|cardinality.config.unanchored_spec";
-            for (out, needle) in outputs.iter().zip(needles.split('|')) {
-                let echoed = out.stdout.contains(needle) && out.stdout.contains(id.as_str());
-                let refused = u8::from(!matches!(needle, "create" | "apply.plan/1"));
-                let held = echoed && out.exit_code == refused;
-                assert!(held, "{needle}: {out:?}");
-            }
+            let case = tc.draw(gs::integers::<u8>().max_value(10));
+            let (out, needle) = match case {
+                0 => (catalog(party, &keyed, json!({"id": id}), &[]), "create"),
+                1 => (
+                    catalog(party, &keyed, json!({}), &[]),
+                    "missing or invalid identity",
+                ),
+                2 => (
+                    catalog(party, &keyed, json!({"id": bad_num}), &[]),
+                    "field id",
+                ),
+                3 => (
+                    catalog(party, &keyed, json!({"id": format!("{id}x")}), &[]),
+                    "differs",
+                ),
+                4 => (
+                    catalog(party, &keyed, json!({"id": id}), &dup),
+                    "duplicate_resource",
+                ),
+                5 => (
+                    catalog(occurrence, &keyed, json!({"id": id}), &[]),
+                    "transactional_forbidden",
+                ),
+                6 => (catalog(party, &series, json!({}), &[]), "create"),
+                7 => (
+                    seed(party, &json!([]), "ops.Person", "master"),
+                    "cardinality.master.missing_identity_key",
+                ),
+                8 => (seed(party, &keyed, "ops.Person", "master"), "apply.plan/1"),
+                9 => (
+                    seed(party, &keyed, "ops.Person.entity", "master"),
+                    "apply.transactional_forbidden",
+                ),
+                _ => (
+                    seed("[]", &json!([]), "ops.Person", "config"),
+                    "cardinality.config.unanchored_spec",
+                ),
+            };
+            let refused = u8::from(!matches!(needle, "create" | "apply.plan/1"));
+            assert!(
+                out.stdout.contains(needle)
+                    && out.stdout.contains(id.as_str())
+                    && out.exit_code == refused,
+                "{needle}: {out:?}"
+            );
             Ok(())
         });
     }

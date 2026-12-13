@@ -10,6 +10,8 @@ mod cell_source;
 mod check_grades;
 mod check_prove;
 mod check_render;
+#[cfg(test)]
+mod cli_contract;
 mod completeness;
 mod data_path_lock;
 mod eval;
@@ -953,6 +955,22 @@ mod test_support {
         })
         .settings(settings)
         .run();
+    }
+
+    pub(crate) fn rx(tc: &TestCase, pat: &str) -> String {
+        tc.draw(norn_testkit::hegel::generators::from_regex(pat).fullmatch(true))
+    }
+
+    pub(crate) fn flag(tc: &TestCase) -> bool {
+        tc.draw(norn_testkit::hegel::generators::booleans())
+    }
+
+    pub(crate) fn range(tc: &TestCase, lo: usize, hi: usize) -> usize {
+        tc.draw(
+            norn_testkit::hegel::generators::integers::<usize>()
+                .min_value(lo)
+                .max_value(hi),
+        )
     }
 
     pub(crate) fn repo_root() -> PathBuf {

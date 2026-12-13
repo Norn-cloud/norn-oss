@@ -745,7 +745,6 @@
       "crates/norn-ir/tests/dectest_corpus.rs: clippy::print_stderr": 1,
       "crates/norn-ir/tests/dectest_corpus.rs: clippy::string_slice": 1,
       "crates/norn-ir/tests/dectest_corpus.rs: missing_docs": 1,
-      "crates/norn-ir/tests/facts.rs: clippy::expect_used": 1,
       "crates/norn-ir/tests/function_manifest.rs: clippy::expect_used": 1,
       "crates/norn-ir/tests/function_manifest.rs: clippy::indexing_slicing": 1,
       "crates/norn-ir/tests/function_manifest.rs: clippy::panic": 1,

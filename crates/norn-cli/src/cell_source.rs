@@ -396,33 +396,38 @@ mod tests {
 
     #[test]
     fn resolves_manifest_targets_and_refuses_missing_fields_and_raw_secrets() {
-        crate::test_support::assert_hegel(3, |tc| {
-            let generated = tc.draw(gs::from_regex("org_dev[a-z]{4}"));
+        crate::test_support::assert_hegel(12, |tc| {
+            let org = tc.draw(gs::from_regex("org_[a-z]{4,8}").fullmatch(true));
+            let env = tc.draw(gs::from_regex("e[a-z]{3,8}").fullmatch(true));
+            let override_env = tc.draw(gs::from_regex("p[a-z]{3,8}").fullmatch(true));
+            let token_env = tc.draw(gs::from_regex("NORN_[A-Z]{3,8}").fullmatch(true));
+            let missing = tc.draw(gs::from_regex("m[a-z]{3,8}").fullmatch(true));
+            let port = tc.draw(gs::integers::<u16>().min_value(1024));
+            let secret = tc.draw(gs::from_regex("sk_[0-9a-z]{8,32}").fullmatch(true));
+            let url = format!("http://127.0.0.1:{port}");
             let scratch = TempWorkspace::new("targets")?;
-            let manifest = json!({"format": "norn-project/1", "name": "demo-app", "sources": ["src"], "scope": {"orgId": "org_fallback", "environmentId": "dev_fallback"}, "defaultTarget": "dev", "targets": {"dev": {"url": "http://127.0.0.1:8787", "org": generated.as_str(), "env": "dev", "tokenEnv": "NORN_DEV_TOKEN"}, "staging": {"url": "https://staging.example.com", "org": "org_stage", "env": "staging"}}});
+            let manifest = json!({"format": "norn-project/1", "name": "demo-app", "sources": ["src"], "scope": {"orgId": "org_fallback", "environmentId": "dev_fallback"}, "defaultTarget": "dev", "targets": {"dev": {"url": url, "org": org, "env": env, "tokenEnv": token_env}, "staging": {"url": "https://staging.example.com", "org": "org_stage", "env": "staging"}}});
             scratch.write("norn.json", &manifest.to_string())?;
             std::fs::create_dir_all(scratch.path().join("src"))?;
             let mut req = Target::default();
             req.source_input.source = Some(scratch.path().to_path_buf());
             let dev = resolve_target(&req)?;
-            assert_eq!(dev.url, "http://127.0.0.1:8787");
-            assert_eq!(dev.org, generated.as_str());
-            assert_eq!(dev.env, "dev");
-            assert_eq!(dev.token_env.as_deref(), Some("NORN_DEV_TOKEN"));
+            assert_eq!((&dev.url, &dev.org, &dev.env), (&url, &org, &env));
+            assert_eq!(dev.token_env.as_deref(), Some(token_env.as_str()));
             req.profile = Some("staging".to_owned());
-            req.destination.env = Some("preview".to_owned());
+            req.destination.env = Some(override_env.clone());
             let staging = resolve_target(&req)?;
-            assert_eq!(staging.url, "https://staging.example.com");
-            assert_eq!(staging.org, "org_stage");
-            assert_eq!(staging.env, "preview");
+            assert_eq!(
+                (staging.url.as_str(), staging.org.as_str(), &staging.env),
+                ("https://staging.example.com", "org_stage", &override_env)
+            );
             assert_eq!(staging.token_env, None);
-            req.profile = Some("prod".to_owned());
-            let err = resolve_target(&req).err().ok_or("prod must fail closed")?;
-            assert!(err.contains("prod"), "{err}");
-            let secret = tc.draw(gs::from_regex("sk_[0-9a-z]{8,40}"));
+            req.profile = Some(missing.clone());
+            let err = resolve_target(&req).err().ok_or("missing must fail")?;
+            assert!(err.contains(&missing), "{err}");
             let bad = TempWorkspace::new("bad-targets")?;
-            let manifest = json!({"format": "norn-project/1", "name": "bad-secret-app", "sources": ["src"], "defaultTarget": "dev", "targets": {"dev": {"url": "https://cells.example.com", "token": secret.as_str()}}});
-            bad.write("norn.json", &manifest.to_string())?;
+            let bad_doc = json!({"format": "norn-project/1", "name": "bad", "sources": ["src"], "defaultTarget": "dev", "targets": {"dev": {"url": "https://cells.example.com", "token": secret}}});
+            bad.write("norn.json", &bad_doc.to_string())?;
             let lonely = TempWorkspace::new("no-manifest")?;
             for (source, needles) in [
                 (bad.path(), &["tokenEnv"][..]),
@@ -431,7 +436,7 @@ mod tests {
                 let mut req = Target::default();
                 req.source_input.source = Some(source.to_path_buf());
                 let err = resolve_target(&req).err().ok_or("must refuse")?;
-                assert!(needles.iter().all(|needle| err.contains(needle)), "{err}");
+                assert!(needles.iter().all(|n| err.contains(n)), "{err}");
             }
             Ok(())
         });

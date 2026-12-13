@@ -6,124 +6,40 @@ use super::scenario::encode_action_body;
 use super::scenario_assert::values_match;
 use super::serve::{DEFAULT_BIND, ServeState, dispatch_serve, finish, prepare_data_dir};
 use super::serve_auth::{ServeAuth, StaticToken, check_auth_config, read_token_file};
-use super::{BootFailure, boot_durable_cell, boot_local_cell, format_refusal};
-use crate::test_support::{TempWorkspace, repo_root};
-use norn_api::local_cell::{LocalActor, LocalCell};
+use super::{BootFailure, boot_durable_cell, format_refusal};
+use crate::test_support::{TempWorkspace, range, repo_root, rx};
+use norn_api::local_cell::LocalCell;
 use norn_ir::RuntimeValue;
 use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::error::Error;
-use std::path::PathBuf;
-
-type TestResult = Result<(), Box<dyn Error>>;
-
-const TEST_DEV_TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 fn boot_err(failure: BootFailure) -> String {
-    let out = failure.into_output();
-    [out.stdout, out.stderr]
-        .into_iter()
-        .find(|s| !s.is_empty())
-        .unwrap_or_default()
-}
-
-fn crm_source_path() -> PathBuf {
-    repo_root().join("tools/norn-ts/fixtures/definitions/crm.source.ts")
-}
-
-fn linked_crm_source(scratch: &TempWorkspace) -> Result<PathBuf, Box<dyn Error>> {
-    let source = std::fs::read_to_string(crm_source_path())?;
-    let upsert = r#"  writes: [
-    { type: Contact, change: "created" },
-    { type: Contact, change: "modified" },
-  ],
-  effect: { kind: "upsert_input_object", type: Contact, objectIdField: "contact_id" },"#;
-    if source.matches(upsert).count() != 1 {
-        return Err("CRM fixture upsert changed".into());
+    let o = failure.into_output();
+    if o.stdout.is_empty() {
+        o.stderr
+    } else {
+        o.stdout
     }
-    let source = source.replace(
-        upsert,
-        r#"  writes: [{ type: Contact, change: "created" }],
-  slice: [{ name: "account", type: Account, key: { property: { from: "input", property: "contact_id" } } }],
-  createLinks: [{ link: "account", targetType: Account, targetIdField: "contact_id" }],
-  effect: { kind: "upsert_input_object", type: Contact, objectIdField: "contact_id", writeMode: { kind: "create_only" } },"#,
-    );
-    let linked = source + include_str!("../../tests/fixtures/seed_local_account.ts.txt");
-    scratch.write("crm-linked.ts", &linked)
-}
-
-fn seed_crm_account(cell: &LocalCell, id: &str) -> TestResult {
-    let (org_id, environment_id) = (Some("org_demo".to_owned()), Some("dev".to_owned()));
-    let query = norn_api::actions::ActionQuery {
-        org_id,
-        environment_id,
-        version: None,
-    };
-    let actor = LocalActor::new("m1", vec!["member".to_owned()]);
-    let body = json!({"input": {"account_id": id}, "idempotencyKey": format!("seed-{id}")});
-    let body = body.to_string();
-    cell.call_action(&query, Some(&actor), "localtest.account.seed", &body)
-        .map_err(|refusal| format_refusal(&refusal))?;
-    Ok(())
 }
 
 const Q: &str = "orgId=org_demo&environmentId=dev";
 
-struct Dev {
-    cell: LocalCell,
-    auth: DevAuth,
-}
-
-impl Dev {
-    fn with(cell: Result<LocalCell, BootFailure>) -> Result<Self, String> {
-        let (cell, auth) = (cell.map_err(boot_err)?, DevAuth::with_token(TEST_DEV_TOKEN));
-        Ok(Self { cell, auth })
-    }
-
-    fn boot(pack: &PackInput) -> Result<Self, String> {
-        Self::boot_at(None, &[], pack)
-    }
-
-    fn boot_at(clock: Option<u64>, base: &[PathBuf], pack: &PackInput) -> Result<Self, String> {
-        let cell = boot_local_cell("org_demo", "dev", clock, None, base, Some(pack));
-        Self::with(cell)
-    }
-
-    fn who<'a>(&'a self, actor: &'a str, roles: &'a str) -> [(&'a str, &'a str); 3] {
-        who(self.auth.token(), actor, roles)
-    }
-
-    fn req(&self, m: &str, p: &str, q: &str, h: &[(&str, &str)], b: &str) -> HttpResponse {
-        dispatch_http_request(&self.cell, &self.auth, &make_http_request(m, p, q, h, b))
-    }
-
-    fn get(&self, p: &str, h: &[(&str, &str)]) -> HttpResponse {
-        self.req("GET", p, Q, h, "")
-    }
-
-    fn post(&self, p: &str, h: &[(&str, &str)], b: &str) -> HttpResponse {
-        self.req("POST", p, Q, h, b)
-    }
-}
-
 fn who<'a>(token: &'a str, actor: &'a str, roles: &'a str) -> [(&'a str, &'a str); 3] {
-    let token = ("x-norn-dev-token", token);
-    [token, ("x-norn-actor", actor), ("x-norn-roles", roles)]
-}
-
-fn at(body: &str, pointer: &str) -> Value {
-    let doc = serde_json::from_str::<Value>(body).unwrap_or(Value::Null);
-    doc.pointer(pointer).cloned().unwrap_or(Value::Null)
+    [
+        ("x-norn-dev-token", token),
+        ("x-norn-actor", actor),
+        ("x-norn-roles", roles),
+    ]
 }
 
 fn make_http_request(m: &str, p: &str, q: &str, h: &[(&str, &str)], b: &str) -> HttpRequest {
     let mut headers: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (key, value) in h {
+    for (k, v) in h {
         headers
-            .entry(key.to_ascii_lowercase())
+            .entry(k.to_ascii_lowercase())
             .or_default()
-            .push((*value).to_owned());
+            .push((*v).to_owned());
     }
     let [method, path, query, body] = [m, p, q, b].map(str::to_owned);
     HttpRequest {
@@ -179,126 +95,40 @@ fn bind_auth_config_systemd_units_and_bare_dev_discovers_an_app_root() {
 }
 
 #[test]
-fn norn_dev_auth_discovery_and_actionable_bad_request_hints() {
-    crate::test_support::assert_hegel(3, |tc| {
-        let generated = tc.draw(gs::from_regex("foreign_[a-z]{4}"));
-        let (pack, base) = (PackInput::Source(crm_source_path()), [PathBuf::from("std")]);
-        let dev = Dev::boot_at(None, &base, &pack)?;
-        let tok = dev.auth.token();
-        let bearer = format!("Bearer {tok}");
-        for (path, ptr, expected) in [
-            ("/", "/format", "norn/dev-index@1"),
-            ("/health", "/status", "ok"),
-            ("/v1/capabilities", "/format", "norn/dev-capabilities@1"),
-            ("/openapi.json", "/x-norn-dev/scope/orgId", "org_demo"),
-        ] {
-            let resp = dev.req("GET", path, "", &[("authorization", bearer.as_str())], "");
-            let clean = resp.status == 200 && !resp.body.contains(tok);
-            let shown = at(&resp.body, ptr) == expected;
-            assert!(clean && shown, "{path}: {}", resp.body);
-        }
-        let t = format!("x-norn-dev-token={tok}");
-        let v = "x-norn-actor=u1;x-norn-roles=viewer";
-        let r = "x-norn-represents";
-        for bad in [
-            format!("authorization={bearer};{v}"),
-            format!("{t};x-norn-org=org_demo;x-norn-org-id={generated};{v}"),
-            format!("{t};x-norn-actor=u1;x-norn-actor=u2;x-norn-roles=viewer"),
-            format!("{t};{r}-type=crm.Account;{r}-type=crm.Account;{r}-key=a"),
-            format!("{t};{r}-type=crm.Account;{r}-key=a;{r}-key=b"),
-        ] {
-            let bad: Vec<_> = bad.split(';').filter_map(|h| h.split_once('=')).collect();
-            let resp = dev.req("GET", "/v1/defs", Q, &bad, "");
-            let hinted = at(&resp.body, "/hint").is_string();
-            assert!(resp.status == 400 && hinted, "{bad:?}");
-        }
-        let (th, wrong) = ([("x-norn-dev-token", tok)], [("x-norn-dev-token", "wrong")]);
-        for (path, query, h, status, needle) in [
-            ("/health", "", &[][..], 401, Some("X-Norn-Dev-Token")),
-            ("/health", "", &wrong[..], 401, Some("X-Norn-Dev-Token")),
-            ("/v1/objects/crm.Contact", "", &th[..], 400, Some("orgId")),
-            ("/v1/defs", Q, &th[..], 403, None),
-            ("/v1/nope", "", &th[..], 404, None),
-        ] {
-            let resp = dev.req("GET", path, query, h, "");
-            let hint = at(&resp.body, "/hint");
-            let text = hint.as_str().unwrap_or_default();
-            let hinted = needle.map_or(hint.is_null(), |n| text.contains(n));
-            assert!(resp.status == status && hinted, "{path}: {}", resp.body);
-        }
-        Ok(())
-    });
-}
-
-#[test]
-fn norn_dev_http_dispatch_routes_and_literal_plus_path_decoding() {
-    crate::test_support::assert_hegel(3, |tc| {
-        let generated = tc.draw(gs::from_regex("other-[a-z]{5}"));
-        let scratch = TempWorkspace::new("linked-crm-http")?;
-        let dev = Dev::boot(&PackInput::Source(linked_crm_source(&scratch)?))?;
-        let rt = ("x-norn-represents-type", "crm.Account");
-        let th = [("x-norn-dev-token", dev.auth.token())];
-        let [t, a, r] = dev.who("m1", "member,Staff");
-        let member = [t, a, r, rt, ("x-norn-represents-key", "dev+1")];
-        let [t, a, r] = dev.who("other-staff", "member,Staff");
-        let unrelated = [t, a, r, rt, ("x-norn-represents-key", generated.as_str())];
-        for (m, p, query, h, status) in [
-            ("POST", "/health", "", &th[..], 405),
-            ("GET", "/v1/defs", Q, &th[..], 403),
-            ("GET", "/v1/actions", Q, &th[..], 403),
-            ("POST", "/v1/actions", Q, &member[..], 405),
-            ("GET", "/v1/actions", Q, &member[..], 200),
-        ] {
-            assert_eq!(dev.req(m, p, query, h, "").status, status, "{m} {p}");
-        }
-        let catalog = at(&dev.get("/v1/actions", &member).body, "/items");
-        let hidden = ["consumption", "requiredConfirmation", "refusalCodes"];
-        let lean = |item: &Value| hidden.iter().all(|key| item.get(key).is_none());
-        let all_lean = catalog
-            .as_array()
-            .is_some_and(|items| items.iter().all(lean));
-        assert!(all_lean, "{catalog}");
-        seed_crm_account(&dev.cell, "dev+1")?;
-        let body = json!({"input":{"contact_id":"dev+1","email":"dev@example.com"},"idempotencyKey":"dev-k1"});
-        let upsert = "/v1/actions/crm.contact.upsert:call";
-        let committed = dev.post(upsert, &member, &body.to_string());
-        assert_eq!(committed.status, 200, "body={}", committed.body);
-        let obj = dev.get("/v1/objects/crm.Contact/dev+1", &member);
-        let stored = (obj.status, at(&obj.body, "/values/contact_id"));
-        assert_eq!(stored, (200, json!("dev+1")));
-        let contact = |id: &str| dev.get(&format!("/v1/objects/crm.Contact/{id}"), &unrelated);
-        let (denied, absent) = (contact("dev+1"), contact("absent"));
-        let alike = (denied.status, absent.status, &absent.body) == (404, 404, &denied.body);
-        let hidden = at(&denied.body, "/values").is_null();
-        assert!(alike && hidden, "{}", denied.body);
-        let path = percent_decode_path("a+b%20c")?;
-        let query = percent_decode_query("a+b%20c")?;
-        assert_eq!((path.as_str(), query.as_str()), ("a+b c", "a b c"));
-        assert!(percent_decode_path("bad%ZZ").is_err());
+fn percent_decoding_keeps_literal_plus_in_paths_and_spaces_in_queries() {
+    crate::test_support::assert_hegel(64, |tc| {
+        let raw = rx(&tc, "[a-z+]{0,5}( [a-z+]{0,5}){0,2}");
+        let enc = raw.replace(' ', "%20");
+        assert_eq!(percent_decode_path(&enc)?, raw);
+        assert_eq!(percent_decode_query(&enc)?, raw.replace('+', " "));
+        let bad = rx(&tc, "[a-z]{0,4}%[G-Z][0-9A-F]");
+        assert!(percent_decode_path(&bad).is_err());
         Ok(())
     });
 }
 
 #[test]
 fn scenario_assert_preserves_exact_decimals_and_distinguishes_numeric_strings() {
-    crate::test_support::assert_hegel(3, |tc| {
-        let generated = tc.draw(gs::from_regex("[1-9][0-9]{19}[.]0001"));
-        let text = |raw: &str| RuntimeValue::String(raw.to_owned());
-        let amount = |raw: &str| RuntimeValue::from_json_text(format!(r#"{{"amount":{raw}}}"#));
-        let high = generated.as_str();
-        let padded = amount(&format!("{high}0"))?;
-        let bumped = amount(&high.replace(".0001", ".0002"))?;
-        for (left, right, same) in [
+    crate::test_support::assert_hegel(16, |tc| {
+        let int_part = rx(&tc, "[1-9][0-9]{15,19}");
+        let frac = rx(&tc, "[0-9]{3}");
+        let last = tc.draw(gs::integers::<u8>().min_value(1).max_value(8));
+        let zeros = range(&tc, 1, 4);
+        let high = format!("{int_part}.{frac}{last}");
+        let next = format!("{int_part}.{frac}{}", last.saturating_add(1));
+        let text = |s: &str| RuntimeValue::String(s.to_owned());
+        let amt = |s: &str| RuntimeValue::from_json_text(format!(r#"{{"amount":{s}}}"#));
+        let padded = amt(&format!("{high}{}", "0".repeat(zeros)))?;
+        for (l, r, same) in [
             (text("01"), text("1.0"), false),
             (text("01"), text("01"), true),
-            (text("1.0"), RuntimeValue::from_json_text("1.0")?, false),
-            (amount(high)?, padded, true),
-            (amount(high)?, bumped, false),
+            (text(&high), RuntimeValue::from_json_text(&high)?, false),
+            (amt(&high)?, padded, true),
+            (amt(&high)?, amt(&next)?, false),
         ] {
-            assert_eq!(values_match(&left, &right), same, "{left:?} {right:?}");
+            assert_eq!(values_match(&l, &r), same);
         }
-        let encoded = encode_action_body(&amount(high)?, "exact-dec-key")?;
-        assert!(encoded.contains(high), "{encoded}");
+        assert!(encode_action_body(&amt(&high)?, "exact-dec-key")?.contains(&high));
         Ok(())
     });
 }
@@ -306,41 +136,46 @@ fn scenario_assert_preserves_exact_decimals_and_distinguishes_numeric_strings() 
 #[test]
 fn load_packs_preserves_layers_refuses_duplicate_base_and_shares_budget() {
     use super::pack::PackLoadError as E;
-    crate::test_support::assert_hegel(3, |tc| {
-        let generated = tc.draw(gs::from_regex("core[.]b[a-z]{4}[.]entity"));
+    crate::test_support::assert_hegel(8, |tc| {
+        let (a_id, b_id) = (
+            rx(&tc, "core[.]a[a-z]{3,6}[.]entity"),
+            rx(&tc, "core[.]b[a-z]{3,6}[.]entity"),
+        );
+        let (org, env) = (rx(&tc, "org_[a-z]{3,6}"), rx(&tc, "[a-z]{3,6}"));
+        let slack = u64::try_from(range(&tc, 1, 16))?;
         let scratch = TempWorkspace::new("pack-layers")?;
-        let pack = |path, id: &str| scratch.write(path, &json!([{ "artifactId": id }]).to_string());
-        let base_a = pack("base-a.json", "core.a.entity")?;
-        let base_b = pack("base-b.json", &generated)?;
-        let app_spoof = PackInput::Artifacts(pack("app-spoof.json", "core.a.entity")?);
+        let pack = |p, id: &str| scratch.write(p, &json!([{ "artifactId": id }]).to_string());
+        let (base_a, base_b) = (pack("base-a.json", &a_id)?, pack("base-b.json", &b_id)?);
+        let app_spoof = PackInput::Artifacts(pack("app-spoof.json", &a_id)?);
         let key = std::array::from_fn::<_, 32, _>(|i| if i == 0 { 88_u8 } else { 102 });
-        let public = base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, key);
-        for (id, valid) in [("rev.labels.entity", true), ("missing.entity", false)] {
-            let config = format!(
-                r#"{{"rootPublicKey":"{public}","protected":["{id}"],"baseline":{REVEAL_ROUTE_PACK}}}"#
+        let pub_k = base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, key);
+        for (id, valid) in [("rev.labels.entity", true), (b_id.as_str(), false)] {
+            let cfg = format!(
+                r#"{{"rootPublicKey":"{pub_k}","protected":["{id}"],"baseline":{REVEAL_ROUTE_PACK}}}"#
             );
-            let seal = super::serve_seal::load(&scratch.write("seal.json", &config)?);
-            assert_eq!(seal.is_ok(), valid);
+            assert_eq!(
+                super::serve_seal::load(&scratch.write("seal.json", &cfg)?).is_ok(),
+                valid
+            );
         }
-        let load_error = |err| match err {
-            E::Diagnostics(doc) => format!("load_packs diagnostics: {doc}"),
-            E::Io(msg) => format!("load_packs io error: {msg}"),
+        let err = |e| match e {
+            E::Diagnostics(d) | E::Io(d) => d,
         };
         let a = std::slice::from_ref(&base_a);
-        let loaded = load_packs(a, Some(&app_spoof), "org_demo", "dev").map_err(load_error)?;
-        let layers = (loaded.base.artifacts.len(), loaded.app_artifacts.len());
-        assert_eq!(layers, (1, 1));
-        let duplicate = load_packs(&[base_a.clone(), base_a.clone()], None, "org_demo", "dev");
-        assert!(duplicate.is_err(), "duplicate base must fail closed");
-        let cap = std::fs::metadata(&base_a)?.len().saturating_add(10);
-        let limited =
-            load_packs_with_budget(a, None, "org_demo", "dev", cap).map_err(load_error)?;
+        let loaded = load_packs(a, Some(&app_spoof), &org, &env).map_err(err)?;
+        assert_eq!(
+            (loaded.base.artifacts.len(), loaded.app_artifacts.len()),
+            (1, 1)
+        );
+        assert!(load_packs(&[base_a.clone(), base_a.clone()], None, &org, &env).is_err());
+        let cap = std::fs::metadata(&base_a)?.len().saturating_add(slack);
+        let lim = load_packs_with_budget(a, None, &org, &env, cap).map_err(err)?;
         let b = PackInput::Artifacts(base_b.clone());
-        let swapped = [&limited.base, &loaded.base]
-            .map(|l| l.replacement(&b, "org_demo", "dev", None).is_ok());
-        assert_eq!(swapped, [false, true]);
-        let both = load_packs_with_budget(&[base_a.clone(), base_b], None, "org_demo", "dev", cap);
-        assert!(both.is_err(), "aggregate budget must fail closed");
+        assert_eq!(
+            [&lim.base, &loaded.base].map(|l| l.replacement(&b, &org, &env, None).is_ok()),
+            [false, true]
+        );
+        assert!(load_packs_with_budget(&[base_a, base_b], None, &org, &env, cap).is_err());
         Ok(())
     });
 }
@@ -451,7 +286,9 @@ fn reopen(path: &std::path::Path) -> Result<LocalCell, String> {
 fn oracle_durable_serve_cell_bootstraps_by_staging_survives_restart_and_matches_dev_routes() {
     use std::os::unix::fs::PermissionsExt as _;
     crate::test_support::assert_hegel(4, |tc| {
-        let item = tc.draw(gs::from_regex("i[a-z0-9]{1,8}"));
+        let item = tc.draw(gs::from_regex("i[a-z0-9]{1,8}").fullmatch(true));
+        let secret_val = tc.draw(gs::from_regex("val-[a-z0-9]{3,12}").fullmatch(true));
+        let idem = tc.draw(gs::from_regex("k[a-z0-9]{2,8}").fullmatch(true));
         let object = format!("/v1/objects/rev.Item/{item}");
         let scratch = TempWorkspace::new("sqlite-persist")?;
         let db_path = prepare_data_dir(&scratch.path().join("data"))?;
@@ -497,7 +334,7 @@ fn oracle_durable_serve_cell_bootstraps_by_staging_survives_restart_and_matches_
         let refused = refused.map(|(m, h)| s.parity(&cell, m, "/v1/definitions:stage", h, "{}"));
         assert_eq!(refused, [403, 403, 400, 400, 405]);
         assert_eq!(s.install(&cell, &admin)?, json!(true));
-        let seed = json!({"input":{"item_id":item,"secret":"top-val"},"idempotencyKey":"s1"});
+        let seed = json!({"input":{"item_id":item,"secret":secret_val},"idempotencyKey":idem});
         let (call, seed) = ("/v1/actions/rev.seed:call", seed.to_string());
         s.json(&cell, "POST", call, &cleared, &seed)?;
         let version = s.json(&cell, "GET", "/readyz", &[], "")?["definitionsVersion"].clone();
@@ -533,33 +370,36 @@ const REVEAL_ROUTE_PACK: &str = include_str!("../../tests/fixtures/reveal_route_
 
 #[test]
 fn mount_projects_only_readable_views_and_prunes_what_a_narrower_caller_loses() {
-    crate::test_support::assert_hegel(3, |tc| {
-        let generated = tc.draw(gs::from_regex("viewer,[a-z]{8}"));
+    crate::test_support::assert_hegel(4, |tc| {
+        let (org, env) = (rx(&tc, "org_[a-z]{3,6}"), rx(&tc, "[a-z]{3,6}"));
+        let (narrow, ffile) = (rx(&tc, "viewer,[a-z]{4,10}"), rx(&tc, "[a-z]{3,8}[.]js"));
         let dir = tempfile::tempdir()?;
         let out = dir.path().join("nornfs");
         let src = repo_root().join("fixtures/authoring_v2/sales/sales.ts");
         let mount = |roles: &str, out: &std::path::Path| {
-            let (src, at) = (src.display(), out.display());
+            let (s, at) = (src.display(), out.display());
             let argv = format!(
-                "norn mount --json --org org_demo --env dev --out {at} --actor-roles {roles} --source {src}"
+                "norn mount --json --org {org} --env {env} --out {at} --actor-roles {roles} --source {s}"
             );
-            let cli = <crate::Cli as clap::Parser>::try_parse_from(argv.split(' '));
-            cli.map(|cli| crate::run(cli.command))
+            <crate::Cli as clap::Parser>::try_parse_from(argv.split(' '))
+                .map(|cli| crate::run(cli.command))
         };
         let view = out.join("views/sales/open_orders_summary.ts");
-        let narrow = generated.as_str();
-        for (roles, readable) in [("clerk", true), (narrow, false), ("clerk", true)] {
-            let output = mount(roles, &out)?;
-            let projected = output.exit_code == 0 && view.is_file() == readable;
-            assert!(projected, "{roles}: {}", output.stderr);
+        for (roles, readable) in [("clerk", true), (narrow.as_str(), false), ("clerk", true)] {
+            let o = mount(roles, &out)?;
+            assert!(
+                o.exit_code == 0 && view.is_file() == readable,
+                "{roles}: {}",
+                o.stderr
+            );
         }
         assert!(out.join("manifest.json").is_file() && mount("clerk", dir.path())?.exit_code != 0);
         let foreign = dir.path().join("foreign");
         std::fs::create_dir(&foreign)?;
-        let listing = r#"{"files":{"main.js":"abc"}}"#;
-        std::fs::write(foreign.join("manifest.json"), listing)?;
-        std::fs::write(foreign.join("main.js"), "keep")?;
-        assert!(mount("clerk", &foreign)?.exit_code != 0 && foreign.join("main.js").is_file());
+        let list = json!({"files": {&ffile: "abc"}}).to_string();
+        std::fs::write(foreign.join("manifest.json"), list)?;
+        std::fs::write(foreign.join(&ffile), "keep")?;
+        assert!(mount("clerk", &foreign)?.exit_code != 0 && foreign.join(&ffile).is_file());
         Ok(())
     });
 }

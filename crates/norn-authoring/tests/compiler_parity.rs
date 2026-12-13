@@ -38,11 +38,12 @@ fn def_opts(src: &str) -> DefOpts {
 
 fn expected_code(path: &Path) -> Res<String> {
     let strip = |l: &str| l.trim().strip_prefix("// expect: ").map(str::trim);
+    let err = || format!("no header: {}", path.display()).into();
     read(path)?
         .lines()
         .find_map(strip)
         .map(str::to_owned)
-        .ok_or_else(|| format!("{} has no `// expect: CODE` header", path.display()).into())
+        .ok_or_else(err)
 }
 
 fn setup() -> Res<(Profile, ProfileChecker, PathBuf, BoundedVfs)> {

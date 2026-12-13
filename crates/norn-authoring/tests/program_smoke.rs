@@ -30,11 +30,15 @@ fn vfs_quotas_latch_and_hide_prior_files() {
         });
         assert!(vfs.file_exists(INTRINSICS_VIRTUAL_PATH));
         vfs.add_file("/a.ts", "x")?;
-        let text = "a".repeat(size);
-        let added = vfs.add_file("/b.ts", &text);
-        assert_eq!(added.is_ok(), size <= limit);
-        assert_eq!(vfs.quota_breached(), size > limit);
-        assert_eq!(vfs.file_exists("/a.ts"), size <= limit);
+        let added = vfs.add_file("/b.ts", &"a".repeat(size));
+        assert_eq!(
+            (
+                added.is_ok(),
+                vfs.quota_breached(),
+                vfs.file_exists("/a.ts")
+            ),
+            (size <= limit, size > limit, size <= limit)
+        );
         assert!(matches!(
             vfs.add_file("/c.ts", "z"),
             Err(AuthoringError::VfsQuotaExceeded(_))
@@ -55,16 +59,15 @@ fn lookalike_node_modules_effect_does_not_receive_profile_id() {
         vfs.add_file("/app/node_modules/effect/Effect.d.ts", dts)?;
         vfs.add_pinned_file("/__norn_pinned__/effect/dist/Effect.d.ts", dts)?;
         let src = "import { gen as fakeGen } from \"./node_modules/effect/Effect\"\nimport { gen as realGen } from \"../__norn_pinned__/effect/dist/Effect\"\nexport const spoofed = fakeGen\nexport const pinned = realGen\n";
-        let file = vfs.add_file(generated.as_str(), src)?;
+        let file = vfs.add_file(&generated, src)?;
         let program = AuthoringProgram::new(vfs, &[file.as_str()], profile)?
             .with_effect_dist_prefix("/__norn_pinned__/effect/dist/");
         let ids: std::collections::BTreeMap<_, _> = program
             .resolve_initializer_identities(&file)?
             .into_iter()
             .collect();
-        assert!(ids["spoofed"].is_none());
         let pinned = ids["pinned"].as_ref().ok_or("pinned")?;
-        assert_eq!(pinned.id, "effect/Effect#gen");
+        assert!(ids["spoofed"].is_none() && pinned.id == "effect/Effect#gen");
         assert_eq!(
             pinned.declaring_file,
             "/__norn_pinned__/effect/dist/Effect.d.ts"
@@ -82,7 +85,7 @@ fn caller_cannot_spoof_reserved_pinned_namespaces_or_effect_prefix() {
         let reserved = format!("{PINNED_EFFECT_VIRTUAL_ROOT}/dist/Effect.d.ts");
         for path in [
             reserved.as_str(),
-            generated.as_str(),
+            &generated,
             "/@norn/traits/extra.d.ts",
             "/@norn/units/extra.d.ts",
         ] {
@@ -103,16 +106,20 @@ fn caller_cannot_spoof_reserved_pinned_namespaces_or_effect_prefix() {
         )?;
         let program = AuthoringProgram::new(vfs, &[entry.as_str()], profile.clone())?
             .with_effect_dist_prefix("/app/node_modules/effect/dist/");
-        let resolved = program.resolve_initializer_identities(entry.as_str())?;
-        let spoofed = resolved
-            .iter()
-            .find(|(n, _)| n == "spoofed")
-            .ok_or("spoofed")?;
-        assert!(spoofed.1.is_none(), "{:?}", spoofed.1);
-        let reports = ProfileChecker::new(profile).check_program(&program, &[entry.as_str()])?;
-        let report = reports.first().ok_or("FileReport")?;
+        let resolved = program.resolve_initializer_identities(&entry)?;
         assert!(
-            report
+            resolved
+                .iter()
+                .find(|(n, _)| n == "spoofed")
+                .ok_or("spoofed")?
+                .1
+                .is_none()
+        );
+        let reports = ProfileChecker::new(profile).check_program(&program, &[entry.as_str()])?;
+        assert!(
+            reports
+                .first()
+                .ok_or("FileReport")?
                 .diagnostics
                 .iter()
                 .any(|d| d.code == "NORN-FLOW-MODULE")
@@ -149,8 +156,10 @@ fn failed_or_reserved_mounts_leave_the_vfs_unmodified() {
         let pkg_dir = fresh_dir("overlap")?;
         package(&pkg_dir, "effect", &format!("0.0.0-wrong{generated}"))?;
         let mut vfs = BoundedVfs::default();
-        let err = vfs.mount_pinned_effect_dir(&pkg_dir, &profile);
-        assert!(matches!(err, Err(AuthoringError::PinMismatch { .. })));
+        assert!(matches!(
+            vfs.mount_pinned_effect_dir(&pkg_dir, &profile),
+            Err(AuthoringError::PinMismatch { .. })
+        ));
         for path in ["package.json", "dist/Effect.d.ts"]
             .map(|f| format!("{PINNED_EFFECT_VIRTUAL_ROOT}/{f}"))
         {
@@ -158,7 +167,7 @@ fn failed_or_reserved_mounts_leave_the_vfs_unmodified() {
         }
         package(&pkg_dir, "demo", "1.0.0")?;
         let nested = format!("/node_modules/effect/sub{generated}");
-        for forbidden in [PINNED_EFFECT_VIRTUAL_ROOT, nested.as_str(), "/node_modules"] {
+        for forbidden in [PINNED_EFFECT_VIRTUAL_ROOT, &nested, "/node_modules"] {
             assert_invalid_path(&vfs.mount_pinned_package_dir(forbidden, &pkg_dir));
         }
         for forbidden in [
@@ -215,9 +224,11 @@ fn symlinked_packages_never_leak_outside_their_mount() {
             BoundedVfs::default().mount_pinned_effect_dir_within(&linked, &profile, &workspace);
         let unconfined = BoundedVfs::default().mount_pinned_effect_dir(&linked, &profile);
         std::fs::remove_dir_all(&base)?;
-        assert_eq!(mounted, 2);
-        assert!(vfs.is_pinned_file("/__norn_pinned__/symtest/dist/Effect.d.ts"));
-        assert!(!vfs.file_exists(&format!("/__norn_pinned__/symtest/dist/{leak}")));
+        assert_eq!((mounted, unconfined?), (2, 2));
+        assert!(
+            vfs.is_pinned_file("/__norn_pinned__/symtest/dist/Effect.d.ts")
+                && !vfs.file_exists(&format!("/__norn_pinned__/symtest/dist/{leak}"))
+        );
         assert_invalid_path(&vfs.add_file(
             "/__norn_pinned__/symtest/dist/Caller.d.ts",
             "export declare const x: number\n",
@@ -226,7 +237,6 @@ fn symlinked_packages_never_leak_outside_their_mount() {
             matches!(confined, Err(AuthoringError::InvalidPath { ref reason, .. }) if reason.contains("outside the workspace boundary")),
             "{confined:?}"
         );
-        assert_eq!(unconfined?, 2);
         Ok(())
     });
 }

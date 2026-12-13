@@ -8,7 +8,15 @@
 use std::{fs, path::Path};
 
 use hegel::generators as gs;
-use norn_ir::mapping::MappingIr;
+use norn_ir::mapping::{MappingIr, mapping_ir_schema};
+
+#[test]
+fn mapping_ir_schema_is_checked_in_and_current() {
+    super::support::assert_schemas_current(
+        [("mapping_ir.schema.json", mapping_ir_schema())],
+        "mapping_ir::",
+    );
+}
 
 #[test]
 fn malformed_documents_fail_to_decode() {
@@ -76,10 +84,7 @@ fn obs_link_identity_retains_explicit_targets_and_nullable_clears() {
             .iter()
             .find(|c| c.role.as_str() == "target")
             .expect("target");
-        assert_eq!(
-            target.target.as_ref().expect("explicit endpoint").key,
-            "two"
-        );
+        assert_eq!(target.target.as_ref().expect("endpoint").key, "two");
         assert_eq!(
             target.provenance,
             record.links.first().expect("patch").provenance
@@ -89,21 +94,16 @@ fn obs_link_identity_retains_explicit_targets_and_nullable_clears() {
             .find(|c| c.role.as_str() == "optional")
             .expect("clear");
         assert!(clear.target.is_none());
-        let values = clear.values().expect("registry projection");
-        assert!(values.get("target_type").expect("target type").is_null());
-        assert!(values.get("target_key").expect("target key").is_null());
-        let evidence = values
+        let values = clear.values().expect("projection");
+        assert!(values.get("target_type").expect("tt").is_null());
+        assert!(values.get("target_key").expect("tk").is_null());
+        let ev = values
             .get("evidence")
             .and_then(norn_ir::RuntimeValue::as_str)
-            .expect("preimage");
-        assert_eq!(
-            evidence.as_bytes(),
-            norn_canonical::canonical_json_exact_of(clear)
-                .expect("exact canonical preimage")
-                .as_slice()
-        );
-        let projected: norn_ir::mapping::ObservedLinkClaim =
-            serde_json::from_str(evidence).expect("typed preimage");
+            .expect("ev");
+        let canon = norn_canonical::canonical_json_exact_of(clear).expect("exact");
+        assert_eq!(ev.as_bytes(), canon.as_slice());
+        let projected: norn_ir::mapping::ObservedLinkClaim = serde_json::from_str(ev).expect("p");
         assert_eq!(&projected, clear);
         assert_eq!(clear.provenance.transform.as_deref(), Some("row.optional"));
         assert_ne!(target.id().expect("id"), clear.id().expect("id"));
@@ -140,22 +140,19 @@ fn obs_link_claim_ids_are_order_and_redelivery_independent() {
         let template = record.links.first().expect("patch").clone();
         record.links = targets
             .into_iter()
-            .map(|key| {
-                let mut patch = template.clone();
-                patch.target_key = key;
-                patch
+            .map(|target_key| norn_ir::mapping::LinkPatch {
+                target_key,
+                ..template.clone()
             })
             .collect();
-        let expected: BTreeSet<_> = record
-            .link_claims("observation", "synthetic")
-            .iter()
-            .map(|c| c.id().expect("id"))
-            .collect();
+        let ids = |r: &norn_ir::mapping::MappedRecord| {
+            r.link_claims("observation", "synthetic")
+                .into_iter()
+                .map(|c| c.id().expect("id"))
+        };
+        let expected: BTreeSet<_> = ids(&record).collect();
         record.links.reverse();
-        let repeated: BTreeSet<_> = (0..repeats)
-            .flat_map(|_| record.link_claims("observation", "synthetic"))
-            .map(|c| c.id().expect("id"))
-            .collect();
+        let repeated: BTreeSet<_> = (0..repeats).flat_map(|_| ids(&record)).collect();
         assert_eq!(expected, repeated);
     });
 }
@@ -163,6 +160,7 @@ fn obs_link_claim_ids_are_order_and_redelivery_independent() {
 #[test]
 fn obs_link_contribution_identity_survives_retarget_clear_and_version_changes() {
     crate::assert_hegel(256, |tc| {
+        let cid = |c: &norn_ir::mapping::ObservedLinkClaim| c.contribution_id().expect("cid");
         let version = tc.draw(gs::integers::<u16>().min_value(1).max_value(999));
         let target = tc.draw(gs::from_regex("[a-z]{1,12}"));
         let clear = tc.draw(gs::booleans());
@@ -172,27 +170,18 @@ fn obs_link_contribution_identity_survives_retarget_clear_and_version_changes() 
         old.provenance.mapping_version.0 = format!("test.mapping@{version}");
         let mut new = old.clone();
         new.observation_id = "new occurrence".into();
-        new.provenance.mapping_version.0 =
-            format!("test.mapping@{}", version.checked_add(1).expect("version"));
+        let next = version.saturating_add(1);
+        new.provenance.mapping_version.0 = format!("test.mapping@{next}");
         new.target = (!clear).then(|| norn_ir::mapping::ObservedLinkTarget {
             object_type: norn_ir::ObjectTypeName("test.Target".into()),
             key: target,
         });
-        assert_eq!(
-            old.contribution_id().expect("old"),
-            new.contribution_id().expect("new")
-        );
+        assert_eq!(cid(&old), cid(&new));
         assert_ne!(old.id().expect("old"), new.id().expect("new"));
         new.source_scope.push_str("_different");
-        assert_ne!(
-            old.contribution_id().expect("old"),
-            new.contribution_id().expect("other capture namespace")
-        );
+        assert_ne!(cid(&old), cid(&new));
         new.source_scope = old.source_scope.clone();
         new.provenance.source.system.push_str("_different");
-        assert_ne!(
-            old.contribution_id().expect("old"),
-            new.contribution_id().expect("other source")
-        );
+        assert_ne!(cid(&old), cid(&new));
     });
 }

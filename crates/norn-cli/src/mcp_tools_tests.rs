@@ -75,19 +75,27 @@ fn every_advertised_argument_round_trips_through_its_clap_argument() {
 
 #[test]
 fn confined_imports_fold_parent_dirs_within_the_root_and_the_fd_walker_refuses_them() {
-    crate::test_support::assert_hegel(3, |tc| {
-        let generated = tc.draw(gs::from_regex("src/([.][.]/src/){1,5}shared/types[.]ts"));
+    crate::test_support::assert_hegel(8, |tc| {
+        let hops = tc.draw(gs::integers::<usize>().min_value(1).max_value(5));
+        let sub = tc.draw(gs::from_regex("[a-z]{2,6}").fullmatch(true));
+        let leaf = tc.draw(gs::from_regex("[a-z]{2,6}[.]ts").fullmatch(true));
         let ws = TempWorkspace::new("confined-imports").unwrap();
-        let note = "export type TicketNote = string\n";
-        ws.write("src/shared/types.ts", note).unwrap();
-        let model = format!("import type {{ TicketNote }} from \"../shared/types\"\n{TICKET_TS}");
+        ws.write(
+            &format!("src/{sub}/{leaf}"),
+            "export type TicketNote = string\n",
+        )
+        .unwrap();
+        let stem = leaf.trim_end_matches(".ts");
+        let model = format!("import type {{ TicketNote }} from \"../{sub}/{stem}\"\n{TICKET_TS}");
         ws.write("src/app/model.ts", &model).unwrap();
         let req = json!({ "path": "src/app/model.ts", "org": "org_ops", "env": "dev" });
         assert!(call(&ws, "norn.compile", &req)["count"].as_u64().unwrap() >= 1);
         let mut budget = crate::authoring::InvocationBudget::new();
         let root = crate::authoring::TrustedDir::open(ws.path()).unwrap();
-        let path = std::path::Path::new(generated.as_str());
-        let refused = root.probe_confined_file_rel(path, &mut budget).unwrap_err();
+        let folded = format!("src/{}{sub}/{leaf}", "../src/".repeat(hops));
+        let refused = root
+            .probe_confined_file_rel(std::path::Path::new(&folded), &mut budget)
+            .unwrap_err();
         assert!(refused.contains("must stay inside directory"), "{refused}");
         Ok(())
     });

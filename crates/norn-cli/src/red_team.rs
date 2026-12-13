@@ -425,90 +425,48 @@ fn enforce_structural_duplicates(mut output: CommandOutput) -> CommandOutput {
 
 #[cfg(test)]
 mod tests {
-    use crate::test_support::{TempWorkspace, tools_norn_ts_root};
-    use norn_testkit::hegel::generators as gs;
-
+    use crate::test_support::{flag, rx};
     use serde_json::{Value, json};
 
     use super::check_with_red_team;
 
     #[test]
     fn check_with_red_team_omits_refused_sets_and_enforces_read_policy_over_base_pool() {
-        crate::test_support::assert_hegel(3, |tc| {
-            let unknown = tc.draw(gs::from_regex("unknown[a-z]{4,10}"));
+        crate::test_support::assert_hegel(8, |tc| {
+            let unknown = rx(&tc, "unknown[a-z]{4,10}");
             let (report_json, admitted) =
                 check_with_red_team(&format!(r#"[{{"{unknown}":true}}]"#), "{}")?;
             let report: Value = serde_json::from_str(&report_json)?;
             let omitted = ["redTeam", "obligations"]
                 .iter()
-                .all(|key| report.get(key).is_none());
+                .all(|k| report.get(k).is_none());
             assert!(
                 !admitted && report["admitted"] == false && omitted,
                 "{report}"
             );
-            let generated = tc.draw(gs::from_regex("owner_[a-z]{4}"));
-            let entity = json!({"irVersion":"0.1","artifactId":"acme.Secret.entity","kind":"entity","namespace":"acme","name":"Secret","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":{"name":"acme.Secret","properties":[{"id":"id","type":{"kind":"text"}},{"id":generated.as_str(),"type":{"kind":"text"},"protected":true}],"identity":[{"name":"primary","properties":["id"]}]}}});
-            let base_read = json!({"irVersion":"0.1","artifactId":"acme.secret.read.policy","kind":"policy","namespace":"acme","name":"Read","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"accessVersion":"0.1","policyId":"acme.secret.read","rules":[{"ruleId":"read_secret","actions":["norn.read"],"resourceType":"acme.Secret","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["member"]}}]}]}});
-            let cands = json!([entity]).to_string();
-            for (ctx_json, expect_ok) in [
-                ("{}".to_owned(), false),
-                (json!({"base":[base_read]}).to_string(), true),
-            ] {
-                let (out, ok) = check_with_red_team(&cands, &ctx_json)?;
-                let report: Value = serde_json::from_str(&out).unwrap_or_default();
-                let missing = report.pointer("/redTeam/missingReadPolicies");
-                let none_missing = missing.and_then(Value::as_array).map(Vec::len) == Some(0);
-                let refused = out.contains("red_team.admission.missing_read_policy");
-                let held = (expect_ok && none_missing) || (!expect_ok && refused);
-                assert!(ok == expect_ok && held, "{out}");
-            }
-            Ok(())
-        });
-    }
-
-    #[test]
-    fn strict_anchoring_flag_and_manifest_refuse_unanchored_domain_objects() {
-        crate::test_support::assert_hegel(3, |tc| {
-            let generated = tc.draw(gs::from_regex("src/i[a-z]{4}[.]ts"));
-            let scratch = TempWorkspace::new("strict-anchoring")?;
-            let unanchored = include_str!("../tests/fixtures/unanchored.ts");
-            let bare = scratch.write(generated.as_str(), unanchored)?;
-            use crate::check_render::{CheckFormat, render};
-            let render_txt = |s: &str| render(s, CheckFormat::Text, None);
-            let mut args = crate::CheckArgs::default();
-            args.source_input.source = Some(bare);
-            args.source_input.tool_root = Some(tools_norn_ts_root());
-            args.scope.org = Some("org_demo".into());
-            args.scope.env = Some("dev".into());
-            args.output.format = CheckFormat::Json;
-            let advisory = crate::run_check_args(&args);
-            assert_eq!(advisory.exit_code, 0, "{}", advisory.stderr);
-            let adv_json: Value = serde_json::from_str(&advisory.stdout)?;
-            assert_eq!(adv_json.pointer("/anchoring/count"), Some(&json!(1)));
-            let summary = "anchoring: 1 finding (anchoring.domain.unanchored_object 1)";
-            assert!(render_txt(&advisory.stdout).contains(summary));
-            args.strict_anchoring = true;
-            let strict = crate::run_check_args(&args);
-            assert_eq!(strict.exit_code, 1, "{}", strict.stdout);
-            let sj: Value = serde_json::from_str(&strict.stdout)?;
-            assert_eq!(sj.get("admitted"), Some(&json!(false)));
-            for key in ["receipt", "receiptSha256"] {
-                assert_eq!(sj.get(key), Some(&Value::Null));
-            }
-            let code = "anchoring.domain.unanchored_object";
-            assert_eq!(sj["diagnostics"]["diagnostics"][0]["code"], code);
-            let rendered = render_txt(&strict.stdout);
-            assert!(rendered.starts_with("REFUSED: "));
-            for needle in ["1 error", code, "  fix: "] {
-                assert!(rendered.contains(needle), "{rendered}");
-            }
-            let manifest = r#"{"sources":["src"],"scope":{"orgId":"org_demo","environmentId":"dev"},"strictAnchoring":true}"#;
-            scratch.write("norn.json", manifest)?;
-            args.strict_anchoring = false;
-            args.scope = crate::CheckScopeArgs::default();
-            args.source_input.source = Some(scratch.path().to_path_buf());
-            let from_manifest = crate::run_check_args(&args);
-            assert_eq!(from_manifest.exit_code, 1, "{}", from_manifest.stdout);
+            let prop = rx(&tc, "owner_[a-z]{3,8}");
+            let type_name = rx(&tc, "[A-Z][a-z]{3,8}");
+            let with_policy = flag(&tc);
+            let full = format!("acme.{type_name}");
+            let entity = json!({"irVersion":"0.1","artifactId":format!("{full}.entity"),"kind":"entity","namespace":"acme","name":type_name,"version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":{"name":full,"properties":[{"id":"id","type":{"kind":"text"}},{"id":prop,"type":{"kind":"text"},"protected":true}],"identity":[{"name":"primary","properties":["id"]}]}}});
+            let base_read = json!({"irVersion":"0.1","artifactId":"acme.secret.read.policy","kind":"policy","namespace":"acme","name":"Read","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"accessVersion":"0.1","policyId":"acme.secret.read","rules":[{"ruleId":"read_secret","actions":["norn.read"],"resourceType":full,"scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["member"]}}]}]}});
+            let ctx = if with_policy {
+                json!({"base": [base_read]}).to_string()
+            } else {
+                "{}".to_owned()
+            };
+            let (out, ok) = check_with_red_team(&json!([entity]).to_string(), &ctx)?;
+            let report: Value = serde_json::from_str(&out).unwrap_or_default();
+            let missing = report
+                .pointer("/redTeam/missingReadPolicies")
+                .and_then(Value::as_array);
+            assert_eq!(ok, with_policy, "{out}");
+            let held = if with_policy {
+                missing.map(Vec::len) == Some(0)
+            } else {
+                out.contains("red_team.admission.missing_read_policy")
+            };
+            assert!(held, "{out}");
             Ok(())
         });
     }

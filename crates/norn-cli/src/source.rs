@@ -371,17 +371,26 @@ mod tests {
 
     #[test]
     fn src_ident_1_only_reviewed_items_carry_canonical_identity() {
-        crate::test_support::assert_hegel(3, |tc| {
-            let generated = tc.draw(gs::from_regex("demo/item/[0-9]{3,10}"));
-            let row = RuntimeValue::from_json_text(r#"{"name":"ROW-1","item_code":"ITEM-1","item_name":"Sample","stock_uom":"Nos","modified":"2026-11-04 00:00:00"}"#).expect("row");
-            let unknown = erpnext_row(&row, &Crosswalk::default()).expect("unreviewed");
-            assert!(!unknown.record.contains_key("norn_ref"));
-            let reviewed = format!(r#"{{"erpnext":{{"items":{{"ROW-1":"{generated}"}}}}}}"#);
-            let crosswalk = crosswalk(&reviewed).expect("reviewed");
-            let known = erpnext_row(&row, &crosswalk).expect("mapped");
-            assert_eq!(known.record.get("norn_ref"), Some(&string(&generated)));
-            let sealed = observation("test/1", known, 1).expect("sealed");
-            let sealed = RuntimeValue::from_json_text(sealed).expect("JSON");
+        crate::test_support::assert_hegel(16, |tc| {
+            let row_id = tc.draw(gs::from_regex("ROW-[0-9]{1,6}").fullmatch(true));
+            let item_code = tc.draw(gs::from_regex("ITEM-[A-Z0-9]{1,8}").fullmatch(true));
+            let norn_ref = tc.draw(gs::from_regex("[a-z]{2,6}/item/[0-9]{1,8}").fullmatch(true));
+            let seq = tc.draw(gs::integers::<u64>().min_value(1).max_value(1000));
+            let reviewed = tc.draw(gs::booleans());
+            let raw = serde_json::json!({"name":row_id,"item_code":item_code,"item_name":"Sample","stock_uom":"Nos","modified":"2026-11-04 00:00:00"}).to_string();
+            let row = RuntimeValue::from_json_text(raw).expect("row");
+            let xw = if reviewed {
+                crosswalk(&serde_json::json!({"erpnext":{"items":{&row_id:&norn_ref}}}).to_string())
+                    .expect("reviewed")
+            } else {
+                Crosswalk::default()
+            };
+            let mapped = erpnext_row(&row, &xw).expect("mapped");
+            let want = reviewed.then(|| string(&norn_ref));
+            assert_eq!(mapped.record.get("norn_ref"), want.as_ref());
+            let sealed =
+                RuntimeValue::from_json_text(observation("test/1", mapped, seq).expect("sealed"))
+                    .expect("JSON");
             assert_eq!(text(&sealed, "/raw/source"), Ok("erpnext"));
             assert!(text(&sealed, "/raw/payload_digest").is_ok());
             Ok(())
@@ -465,30 +474,43 @@ mod tests {
 
     #[test]
     fn src_read_1_credentials_require_tls_or_loopback_and_doctypes_stay_safe() {
-        crate::test_support::assert_hegel(3, |tc| {
-            let generated = tc.draw(gs::from_regex("http://127[.]0[.]0[.]1[.][a-z]{4}[.]test"));
-            for path in ["@evil.example/x", "api/x", "https://evil.example/x"] {
-                assert!(checked_url("https://erp.example", path).is_err());
-            }
-            let item = "/api/resource/Item";
-            assert!(checked_url("http://example.test", item).is_err());
-            assert!(checked_url(generated.as_str(), item).is_err());
-            assert!(checked_url("http://127.0.0.1:8000@example.test", item).is_err());
-            assert!(checked_url("https://user:password@example.test", item).is_err());
-            assert!(checked_url("http://127.0.0.1:8000", item).is_ok());
-            assert!(checked_url("http://localhost:8000", item).is_ok());
-            assert!(checked_url("http://[::1]:8000", item).is_ok());
-            assert!(checked_url("https://example.test", item).is_ok());
-            let encoded = tc.draw(gs::from_regex("[A-Z][a-z]{3,8}%2f"));
-            let bad = "|.|..|../Secret|Item/x|Item?a=1|Item#f".split('|');
-            for bad in bad.chain([encoded.as_str()]) {
-                assert!(validate_doctype_segment(bad).is_err(), "{bad}");
-            }
-            assert_eq!(validate_doctype_segment("Item"), Ok("Item".to_owned()));
-            let spaced = validate_doctype_segment("Sales Order");
-            assert_eq!(spaced, Ok("Sales%20Order".to_owned()));
-            let obj = RuntimeValue::from_json_text(r#"{"a/b~c":"value"}"#).expect("obj");
-            assert_eq!(object_text(&obj, "a/b~c"), Ok("value"));
+        crate::test_support::assert_hegel(32, |tc| {
+            let scheme = tc.draw(gs::from_regex("https?").fullmatch(true));
+            let host = tc.draw(
+                gs::from_regex(
+                    "(127[.]0[.]0[.]1|localhost|\\[::1\\]|example[.]test|127[.]0[.]0[.]1[.][a-z]{3}[.]test)",
+                )
+                .fullmatch(true),
+            );
+            let port = tc.draw(gs::integers::<u16>().min_value(1));
+            let user = tc.draw(gs::booleans());
+            let path = tc.draw(
+                gs::from_regex("(/api/resource/[A-Za-z]{2,8}|@evil[.]example/x|api/x|https://evil[.]example/x)")
+                    .fullmatch(true),
+            );
+            let auth = if user { "user:pass@" } else { "" };
+            let base = format!("{scheme}://{auth}{host}:{port}");
+            let loopback = matches!(host.as_str(), "127.0.0.1" | "localhost" | "[::1]");
+            let ok_url = !user && (scheme == "https" || loopback) && path.starts_with('/');
+            assert_eq!(checked_url(&base, &path).is_ok(), ok_url, "{base} {path}");
+            let word =
+                tc.draw(gs::from_regex("[A-Z][a-z]{2,8}( [A-Z][a-z]{2,6})?").fullmatch(true));
+            assert_eq!(
+                validate_doctype_segment(&word),
+                Ok(word.replace(' ', "%20"))
+            );
+            let bad = tc.draw(
+                gs::from_regex("(|[.]|[.][.]|[.][.]/[A-Za-z]+|[A-Z][a-z]{2,6}(/x|[?]a=1|#f|%2f))")
+                    .fullmatch(true),
+            );
+            assert!(validate_doctype_segment(&bad).is_err(), "{bad}");
+            let k1 = tc.draw(gs::from_regex("[a-z]{1,4}").fullmatch(true));
+            let k2 = tc.draw(gs::from_regex("[a-z]{1,4}").fullmatch(true));
+            let val = tc.draw(gs::from_regex("[a-z0-9]{1,8}").fullmatch(true));
+            let key = format!("{k1}/{k2}~x");
+            let obj = RuntimeValue::from_json_text(serde_json::json!({&key: &val}).to_string())
+                .expect("obj");
+            assert_eq!(object_text(&obj, &key), Ok(val.as_str()));
             Ok(())
         });
     }

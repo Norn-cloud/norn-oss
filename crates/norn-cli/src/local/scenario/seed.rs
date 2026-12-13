@@ -979,66 +979,79 @@ mod tests {
 
     #[test]
     fn seed_synthesis_immutable_links_and_ucum() {
-        crate::test_support::assert_hegel(3, |tc| {
-            let generated = tc.draw(gs::from_regex("field[a-z]{4}"));
+        crate::test_support::assert_hegel(8, |tc| {
+            let imm = tc.draw(gs::from_regex("f[a-z]{3,7}").fullmatch(true));
+            let link_id = tc.draw(gs::from_regex("l[a-z]{3,7}").fullmatch(true));
+            let missing = tc.draw(gs::from_regex("m[a-z]{3,7}").fullmatch(true));
+            let unit = tc.draw(gs::from_regex("g|kg|m|s").fullmatch(true));
             let p_if = r#"{"entityVersion":"2.0","interface":{"name":"demo.Party","properties":[{"id":"id","type":{"kind":"text"}}]}}"#;
-            let p_pa = r#"{"entityVersion":"2.0","objectType":{"name":"demo.Parent","properties":[{"id":"id","type":{"kind":"text"}},{"id":"code","immutableAfterCreate":true,"type":{"kind":"text"}}],"identity":[{"name":"primary","properties":["id"]}]}}"#;
+            let p_pa = json!({"entityVersion":"2.0","objectType":{"name":"demo.Parent","properties":[{"id":"id","type":{"kind":"text"}},{"id":imm,"immutableAfterCreate":true,"type":{"kind":"text"}}],"identity":[{"name":"primary","properties":["id"]}]}}).to_string();
             let p_pl = r#"{"entityVersion":"2.0","objectType":{"name":"demo.Plain","properties":[{"id":"id","type":{"kind":"text"}},{"id":"title","type":{"kind":"text"}}],"identity":[{"name":"primary","properties":["id"]}]}}"#;
-            let p_pa = &p_pa.replace("code", &generated);
-            let p_ch = r#"{"entityVersion":"2.0","objectType":{"name":"demo.Child","extends":"demo.Parent","properties":[{"id":"mass_g","type":{"kind":"decimal","scale":3,"unit":{"system":"ucum","code":"g"}}}],"links":[{"id":"owner","target":"demo.Party","cardinality":{"to":"one","from":"many","required":true}}]}}"#;
+            let p_ch = json!({"entityVersion":"2.0","objectType":{"name":"demo.Child","extends":"demo.Parent","properties":[{"id":"mass","type":{"kind":"decimal","scale":3,"unit":{"system":"ucum","code":unit}}}],"links":[{"id":link_id,"target":"demo.Party","cardinality":{"to":"one","from":"many","required":true}}]}}).to_string();
             let u_dep = r#"[{"artifactId":"units.custom.UnitDefinition.entity","version":"1.0.0","kind":"entity","required":true}]"#;
             let arts = vec![
                 ent("demo.Party.interface", "[]", p_if),
-                ent("demo.Parent.entity", "[]", p_pa),
+                ent("demo.Parent.entity", "[]", &p_pa),
                 ent("demo.Plain.entity", "[]", p_pl),
-                ent("demo.Child.entity", u_dep, p_ch),
+                ent("demo.Child.entity", u_dep, &p_ch),
             ];
             let plain = synth(&arts, key("demo.Plain", &[], &[]))?;
             assert_eq!(shape(&plain[0]), (false, 2, vec!["demo.Plain.entity"]));
             let parent = synth(&arts, key("demo.Parent", &[], &[]))?;
             assert_eq!(shape(&parent[0]), (true, 1, vec!["demo.Parent.entity"]));
-            let child = synth(&arts, key("demo.Child", &[("owner", None)], &[]))?;
-            let units = [
-                "core.units",
-                "demo.Child.entity",
-                "demo.Party.interface",
-                "units.custom.UnitDefinition.entity",
-            ];
-            assert_eq!(shape(&child[0]), (true, 1, units.to_vec()));
+            let child = synth(&arts, key("demo.Child", &[(&link_id, None)], &[]))?;
+            assert_eq!(
+                shape(&child[0]),
+                (
+                    true,
+                    1,
+                    vec![
+                        "core.units",
+                        "demo.Child.entity",
+                        "demo.Party.interface",
+                        "units.custom.UnitDefinition.entity"
+                    ]
+                )
+            );
             let payload = &child[0]["payload"];
-            let targets = [
-                &payload["createLinks"][0]["targetType"],
-                &payload["slice"][0]["objectType"],
-            ];
-            assert_eq!(targets, ["demo.Party"; 2]);
-            assert!(synth(&arts, key("demo.Plain", &[("missing", None)], &[])).is_err());
+            assert_eq!(
+                [
+                    &payload["createLinks"][0]["targetType"],
+                    &payload["slice"][0]["objectType"]
+                ],
+                ["demo.Party"; 2]
+            );
+            assert!(synth(&arts, key("demo.Plain", &[(&missing, None)], &[])).is_err());
             Ok(())
         });
     }
 
     #[test]
     fn seed_synthesis_lifecycle_and_reversible_event() {
-        crate::test_support::assert_hegel(3, |tc| {
-            let generated = tc.draw(gs::from_regex("alternative[a-z]{4}"));
-            let p_ord = r#"{"entityVersion":"2.0","objectType":{"name":"demo.Order","properties":[{"id":"id","type":{"kind":"text"}},{"id":"created_by","origin":"actor","protected":true,"type":{"kind":"text"}},{"id":"created_at","origin":"clock","type":{"kind":"text"}},{"id":"approval","type":{"kind":"enum","values":[{"value":"pending"},{"value":"ok"}]},"default":"pending"},{"id":"status","type":{"kind":"enum","values":[{"value":"draft"},{"value":"approved"},{"value":"fulfilled"},{"value":"orphan"}]},"default":"draft"}],"identity":[{"name":"primary","properties":["id"]}],"lifecycles":[{"property":"status","initial":["draft"],"transitions":[{"id":"approve","from":["draft"],"to":"approved","guards":[{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"enum","values":["ok","pending"]},"op":{"kind":"read","path":{"alias":"self","property":"approval"}}},{"id":1,"ty":{"kind":"enum","values":["ok","pending"]},"op":{"kind":"const","value":{"kind":"enum","value":"ok"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":1}}],"result":2}}]},{"id":"fulfill","from":["approved"],"to":"fulfilled"}]},{"property":"approval","initial":["pending"],"transitions":[{"id":"clear","from":["pending"],"to":"ok"}]}]}}"#;
+        crate::test_support::assert_hegel(8, |tc| {
+            let orphan = tc.draw(gs::from_regex("z[a-z]{3,8}").fullmatch(true));
+            let s0 = tc.draw(gs::from_regex("draft|new").fullmatch(true));
+            let s1 = tc.draw(gs::from_regex("approved|reviewed").fullmatch(true));
+            let s2 = tc.draw(gs::from_regex("fulfilled|closed").fullmatch(true));
+            let p_ord = r#"{"entityVersion":"2.0","objectType":{"name":"demo.Order","properties":[{"id":"id","type":{"kind":"text"}},{"id":"created_by","origin":"actor","protected":true,"type":{"kind":"text"}},{"id":"created_at","origin":"clock","type":{"kind":"text"}},{"id":"approval","type":{"kind":"enum","values":[{"value":"pending"},{"value":"ok"}]},"default":"pending"},{"id":"status","type":{"kind":"enum","values":[{"value":"S0"},{"value":"S1"},{"value":"S2"},{"value":"ORPHAN"}]},"default":"S0"}],"identity":[{"name":"primary","properties":["id"]}],"lifecycles":[{"property":"status","initial":["S0"],"transitions":[{"id":"approve","from":["S0"],"to":"S1","guards":[{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"enum","values":["ok","pending"]},"op":{"kind":"read","path":{"alias":"self","property":"approval"}}},{"id":1,"ty":{"kind":"enum","values":["ok","pending"]},"op":{"kind":"const","value":{"kind":"enum","value":"ok"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":1}}],"result":2}}]},{"id":"fulfill","from":["S1"],"to":"S2"}]},{"property":"approval","initial":["pending"],"transitions":[{"id":"clear","from":["pending"],"to":"ok"}]}]}}"#;
+            let p_ord = p_ord
+                .replace("S0", &s0)
+                .replace("S1", &s1)
+                .replace("S2", &s2)
+                .replace("ORPHAN", &orphan);
             let a_ind = RawValue::from_string(r#"{"irVersion":"0.1","artifactId":"demo.approve.action","kind":"action","namespace":"demo","name":"approve","version":"1.0.0","lifecycle":"active","scope":{},"dependencies":[],"provenance":{"source":"system"},"payload":{"actionId":"demo.approve","title":"Approve","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]},"outputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]},"writes":[{"entityKind":"demo.Order","change":"modified"}],"independentOf":["created_by"],"effectProgram":{"kind":"fire_transition","objectKind":"demo.Order","objectIdField":"id","entityArtifactId":"demo.Order.entity","entityArtifactVersion":"1.0.0","lifecycle":"status","transition":"approve"},"access":{"artifactId":"demo.access","version":"1.0.0"}}}"#.to_owned()).expect("raw action");
             let p_rev = r#"{"entityVersion":"2.0","interface":{"name":"core.ReversibleEvent","properties":[{"id":"is_reversal","type":{"kind":"boolean"}}],"links":[{"id":"reverses","target":"core.ReversibleEvent","cardinality":{"to":"one","from":"many","required":false}}]}}"#;
             let p_evt = r#"{"entityVersion":"2.0","objectType":{"name":"demo.Evt","immutable":true,"implements":["core.ReversibleEvent"],"properties":[{"id":"id","type":{"kind":"text"}}],"identity":[{"name":"primary","properties":["id"]}]}}"#;
-            let order = ent(
-                "demo.Order.entity",
-                "[]",
-                &p_ord.replace("orphan", &generated),
-            );
             let arts = vec![
-                order,
+                ent("demo.Order.entity", "[]", &p_ord),
                 a_ind,
                 ent("core.ReversibleEvent.interface", "[]", p_rev),
                 ent("demo.Evt.entity", "[]", p_evt),
             ];
             let order = |values: &[(&str, &str)]| synth(&arts, key("demo.Order", &[], values));
-            let fulfilled = order(&[("status", "fulfilled"), ("approval", "ok")])?;
+            let fulfilled = order(&[("status", &s2), ("approval", "ok")])?;
             let derive = json!([{"field":"created_at","expression":"clock.nowIso","inputRequired":false},{"field":"created_by","expression":"actor.subjectId","inputRequired":false}]);
-            for upsert in [&order(&[("status", "draft")])?[0], &fulfilled[0]] {
+            for upsert in [&order(&[("status", &s0)])?[0], &fulfilled[0]] {
                 assert_eq!(
                     (
                         &upsert["payload"]["derive"],
@@ -1056,16 +1069,15 @@ mod tests {
                 fulfilled[2]["payload"]["independentOf"],
                 json!(["created_by"])
             );
-            assert!(order(&[("status", &generated)]).is_err_and(|msg| msg.contains(&generated)));
+            assert!(order(&[("status", &orphan)]).is_err_and(|msg| msg.contains(&orphan)));
             let event = |links: &[(&str, Option<&str>)]| {
                 synth(&arts, key("demo.Evt", links, &[])).map(|out| out[0]["payload"].clone())
             };
             let plain = event(&[])?;
-            let schema = &plain["inputSchema"];
             assert_eq!(
                 (
                     &plain["preconditions"],
-                    &schema["properties"]["is_reversal"]
+                    &plain["inputSchema"]["properties"]["is_reversal"]
                 ),
                 (
                     &json!(["input.is_reversal == false"]),
@@ -1073,7 +1085,7 @@ mod tests {
                 )
             );
             assert!(
-                schema["required"]
+                plain["inputSchema"]["required"]
                     .as_array()
                     .unwrap()
                     .iter()

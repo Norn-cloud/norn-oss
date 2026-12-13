@@ -51,25 +51,26 @@ mod tests {
 
     #[test]
     fn source_schema_reads_only_pinned_originals() {
-        crate::test_support::assert_hegel(3, |tc| {
-            let generated = tc.draw(gs::from_regex(
-                "https://example[.]test/[a-z]{5}/invoice[.]xsd",
-            ));
+        crate::test_support::assert_hegel(8, |tc| {
+            let prefix = tc.draw(gs::from_regex("[a-z]{3,8}").fullmatch(true));
+            let wrong_sha = tc.draw(gs::from_regex("[0-9a-f]{64}").fullmatch(true));
+            let contract = tc.draw(gs::from_regex("[a-z]{2,6}[.]json").fullmatch(true));
             let dir = tempfile::tempdir().expect("dir");
             let xsd =
                 include_bytes!("../../../norn-formats/tests/fixtures/synthetic/invoice-shaped.xsd");
             std::fs::write(dir.path().join("invoice.xsd"), xsd).expect("xsd");
             let source = include_str!("../../../norn-formats/tests/fixtures/synthetic/source.json");
             let mut admission: serde_json::Value = serde_json::from_str(source).expect("source");
-            let (sha, zero) = (norn_formats::contract::sha256_hex(xsd), "0".repeat(64));
-            let pin = generated.as_str();
-            for (pin, sha256, admitted) in [
-                (pin, &sha, Some(true)),
-                (pin, &zero, Some(false)),
+            let sha = norn_formats::contract::sha256_hex(xsd);
+            let base = format!("https://example.test/{prefix}/");
+            let pin = format!("{base}invoice.xsd");
+            for (target, digest, admitted) in [
+                (pin.as_str(), &sha, Some(true)),
+                (pin.as_str(), &wrong_sha, Some(wrong_sha == sha)),
                 ("https://example.test/x.xsd", &sha, None),
             ] {
-                admission["files"] = json!([{"path": pin, "sha256": sha256}]);
-                let manifest = json!({"format": "xsd", "originalsBase": generated.trim_end_matches("invoice.xsd"), "observedAt": "2026-11-11T00:00:00Z", "admission": admission, "projection": {"contract": "c.json", "select": ["x"]}});
+                admission["files"] = json!([{"path": target, "sha256": digest}]);
+                let manifest = json!({"format": "xsd", "originalsBase": base, "observedAt": "2026-11-11T00:00:00Z", "admission": admission, "projection": {"contract": contract, "select": ["x"]}});
                 let path = dir.path().join("manifest.json");
                 std::fs::write(&path, manifest.to_string()).expect("manifest");
                 let args = super::SchemaArgs {

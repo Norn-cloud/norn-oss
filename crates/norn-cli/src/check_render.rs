@@ -78,16 +78,6 @@ pub(crate) fn render_run(run: CheckRun, format: CheckFormat) -> crate::authoring
     output
 }
 
-/// Renders one raw check report; non-report documents are returned unchanged.
-#[cfg(test)]
-pub(crate) fn render(
-    raw: &str,
-    format: CheckFormat,
-    law_honesty: Option<&[LawHonestyEntry]>,
-) -> String {
-    render_with(raw, format, law_honesty, None)
-}
-
 /// `render` with the `norn-checker/grades@1` sidecar: its findings join the report's,
 /// its summary joins the others, and a refusal in it refuses the check.
 fn render_with(
@@ -732,33 +722,53 @@ fn text(report: &Value, admitted: bool, findings: &[Finding], summaries: &Summar
 #[cfg(test)]
 mod tests {
     use super::CheckFormat;
+    use norn_testkit::hegel::generators as gs;
     use serde_json::{Value, json};
 
-    const DIGEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-
-    fn admitted_report() -> Value {
-        json!({"format":"norn-checker-abi/check@1","admitted":true,"diagnostics":{"format":"norn-checker/diagnostics@1","diagnostics":[]},"receipt":{"artifactSet":{"artifacts":[{"artifactId":"a","sha256":DIGEST},{"artifactId":"b","sha256":DIGEST}]}},"receiptSha256":DIGEST,"obligations":{"status":"generated_unproved","totalGoals":3,"byKind":{"mapping_totality":1,"writer_preservation":2},"goals":[{"id":"g"}],"truncated":false},"redTeam":{"scopeConfinement":[{"ruleId":"r"}],"unconstrainedWrites":[]}})
-    }
-
     #[test]
-    fn a_refusing_grades_sidecar_refuses_and_lists_its_finding() {
-        let mut report = admitted_report();
-        report["bindingObligations"] = json!([{"reason":"review_required"}]);
-        report["ontologyLint"] = json!({"format":"norn-checker/ontology-lint@1","count":1,"findings":[{"code":"ontology.lint.law_magic_constant","severity":"warning","artifactId":"acme.rate.law","span":{"pointer":"/payload/response/expression"},"message":"law embeds numeric literal 42"}]});
-        let raw = report.to_string();
-        let sidecar = json!({"grades":[{"grade":"unknown","artifactId":"core.A.law","member":"core.a"}],"findings":[{"code":"core.laws.model_disagreement","severity":"error","artifactId":"core.A.law","member":"core.a","message":"law core.a of core.A.law: the protected rule is refused","witness":[{"input":{"amount":"0.00"},"evaluator":"exact"}]}],"refused":true,"sha256":DIGEST,"z3Available":false,"z3Note":"z3 not found on PATH"});
-        let text = super::render_with(&raw, CheckFormat::Text, None, Some(&sidecar));
-        insta::assert_snapshot!(text.lines().next().unwrap_or_default(), @"REFUSED: 2 artifacts, 2 diagnostics (1 error, 1 warning), receipt 0123456789ab");
-        let compact = super::render_with(&raw, CheckFormat::Compact, None, Some(&sidecar));
-        let parsed: Value = serde_json::from_str(&compact).unwrap_or_default();
-        assert_eq!(parsed["admitted"], false);
-        assert_eq!(parsed["gradesSummary"]["byGrade"]["unknown"], json!(1));
-        assert_eq!(parsed["bindingObligations"], report["bindingObligations"]);
-        for code in [
-            "core.laws.model_disagreement",
-            "ontology.lint.law_magic_constant",
-        ] {
-            assert!(text.contains(code) && compact.contains(code));
-        }
+    fn grades_sidecar_rendering_reflects_refusal_counts_and_receipt() {
+        crate::test_support::assert_hegel(16, |tc| {
+            let artifacts = tc.draw(gs::integers::<usize>().min_value(1).max_value(5));
+            let warnings = tc.draw(gs::integers::<usize>().max_value(3));
+            let refused = tc.draw(gs::booleans());
+            let digest = tc.draw(gs::from_regex("[0-9a-f]{64}").fullmatch(true));
+            let grade = tc.draw(gs::from_regex("unknown|checked|proved").fullmatch(true));
+            let arts: Vec<Value> = (0..artifacts)
+                .map(|i| json!({"artifactId": format!("a{i}"), "sha256": digest}))
+                .collect();
+            let lint: Vec<Value> = (0..warnings)
+                .map(|i| json!({"code": format!("ontology.lint.w{i}"), "severity": "warning", "artifactId": "acme.r.law", "span": {"pointer": "/p"}, "message": "m"}))
+                .collect();
+            let report = json!({"format":"norn-checker-abi/check@1","admitted":true,"diagnostics":{"format":"norn-checker/diagnostics@1","diagnostics":[]},"receipt":{"artifactSet":{"artifacts":arts}},"receiptSha256":digest,"bindingObligations":[{"reason":"review_required"}],"ontologyLint":{"format":"norn-checker/ontology-lint@1","count":warnings,"findings":lint}});
+            let findings = if refused {
+                json!([{"code":"core.laws.model_disagreement","severity":"error","artifactId":"core.A.law","member":"core.a","message":"refused"}])
+            } else {
+                json!([])
+            };
+            let sidecar = json!({"grades":[{"grade":grade,"artifactId":"core.A.law","member":"core.a"}],"findings":findings,"refused":refused,"sha256":digest,"z3Available":false,"z3Note":"z3 not found on PATH"});
+            let raw = report.to_string();
+            let text = super::render_with(&raw, CheckFormat::Text, None, Some(&sidecar));
+            let head = text.lines().next().unwrap_or_default();
+            let prefix = if refused { "REFUSED:" } else { "ADMITTED:" };
+            assert!(
+                head.starts_with(prefix) && head.contains(&format!("{artifacts} artifact")),
+                "{head}"
+            );
+            assert!(
+                head.contains(digest.get(..12).unwrap_or_default()),
+                "{head}"
+            );
+            let compact = super::render_with(&raw, CheckFormat::Compact, None, Some(&sidecar));
+            let parsed: Value = serde_json::from_str(&compact).unwrap_or_default();
+            assert_eq!(parsed["admitted"], !refused);
+            assert_eq!(parsed["gradesSummary"]["byGrade"][grade], json!(1));
+            assert_eq!(parsed["bindingObligations"], report["bindingObligations"]);
+            assert_eq!(
+                text.contains("core.laws.model_disagreement")
+                    && compact.contains("core.laws.model_disagreement"),
+                refused
+            );
+            Ok(())
+        });
     }
 }

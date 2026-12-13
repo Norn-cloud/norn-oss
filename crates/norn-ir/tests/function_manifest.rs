@@ -17,137 +17,134 @@ use norn_ir::function::{
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-const PROFILES: [&str; 3] = ["wasm", "container", "effectful"];
+#[test]
+fn function_manifest_schemas_are_checked_in_and_current() {
+    use norn_ir::function as f;
+    let schemas = [
+        (
+            "function_manifest.schema.json",
+            f::function_manifest_schema(),
+        ),
+        (
+            "function_invocation.schema.json",
+            f::function_invocation_schema(),
+        ),
+        ("function_receipt.schema.json", f::function_receipt_schema()),
+    ];
+    super::support::assert_schemas_current(schemas, "function_manifest::");
+}
 
 fn fixture(name: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/function")
         .join(name);
-    fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+    fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
 fn record<T: DeserializeOwned>(name: &str, seed: u64) -> T {
-    let value: Value = serde_json::from_str(&fixture(name)).expect("fixture parses");
-    serde_json::from_str(&super::support::reordered_json(&value, seed))
-        .unwrap_or_else(|error| panic!("{name}: {error}"))
+    let val: Value = serde_json::from_str(&fixture(name)).expect("fixture");
+    serde_json::from_str(&super::support::reordered_json(&val, seed)).expect("decode")
 }
 
-fn manifest(profile: &str) -> FunctionManifest {
-    record(&format!("manifest.{profile}.json"), 0)
+fn manifest(p: &str) -> FunctionManifest {
+    record(&format!("manifest.{p}.json"), 0)
 }
-
-fn invocation(profile: &str) -> FunctionInvocation {
-    record(&format!("invocation.{profile}.json"), 0)
+fn invocation(p: &str) -> FunctionInvocation {
+    record(&format!("invocation.{p}.json"), 0)
 }
-
-fn receipt(profile: &str) -> FunctionReceipt {
-    record(&format!("receipt.{profile}.json"), 0)
+fn receipt(p: &str) -> FunctionReceipt {
+    record(&format!("receipt.{p}.json"), 0)
 }
-
 fn text(bytes: Vec<u8>) -> String {
-    String::from_utf8(bytes).expect("canonical JSON is UTF-8")
+    String::from_utf8(bytes).expect("utf8")
 }
 
 #[test]
 fn function_records_canonicalize_identify_and_bind_under_any_member_order() {
-    let golden: Value = serde_json::from_str(&fixture("golden.json")).expect("golden parses");
+    let golden: Value = serde_json::from_str(&fixture("golden.json")).expect("golden");
     crate::assert_hegel(48, |tc| {
-        let profile = tc.draw(gs::sampled_from(PROFILES.to_vec()));
+        let profile = tc.draw(gs::from_regex("wasm|container|effectful").fullmatch(true));
         let seed = tc.draw(gs::integers::<u64>());
-        let manifest: FunctionManifest = record(&format!("manifest.{profile}.json"), seed);
-        let invocation: FunctionInvocation = record(&format!("invocation.{profile}.json"), seed);
-        let receipt: FunctionReceipt = record(&format!("receipt.{profile}.json"), seed);
-        for (record, canonical) in [
-            ("manifest", canonical_json_of(&manifest)),
-            ("invocation", canonical_json_of(&invocation)),
-            ("receipt", canonical_json_of(&receipt)),
+        let m: FunctionManifest = record(&format!("manifest.{profile}.json"), seed);
+        let i: FunctionInvocation = record(&format!("invocation.{profile}.json"), seed);
+        let r: FunctionReceipt = record(&format!("receipt.{profile}.json"), seed);
+        for (kind, canon) in [
+            ("manifest", canonical_json_of(&m)),
+            ("invocation", canonical_json_of(&i)),
+            ("receipt", canonical_json_of(&r)),
         ] {
-            let name = format!("{record}.{profile}.json");
-            assert_eq!(
-                text(canonical.expect("canonical")),
-                fixture(&name).trim_end()
-            );
+            let name = format!("{kind}.{profile}.json");
+            assert_eq!(text(canon.expect("canon")), fixture(&name).trim_end());
         }
-        let identities = json!({
-            "manifest": manifest.content_digest().expect("manifest").0,
-            "executionProfile": manifest.execution_profile_digest().expect("profile").0,
-            "invocation": invocation.content_digest().expect("invocation").0,
-            "inputIdentity": invocation.input_identity().expect("inputs").0,
-            "dependencyToken": invocation.dependency.digest().expect("token").0,
-            "actionKey": invocation.action_key(&manifest).expect("action key").0,
-            "receipt": receipt.content_digest().expect("receipt").0,
-            "resultIdentity": receipt.result_identity().expect("result").0,
+        let ids = json!({
+            "manifest": m.content_digest().expect("m").0,
+            "executionProfile": m.execution_profile_digest().expect("p").0,
+            "invocation": i.content_digest().expect("i").0,
+            "inputIdentity": i.input_identity().expect("in").0,
+            "dependencyToken": i.dependency.digest().expect("t").0,
+            "actionKey": i.action_key(&m).expect("ak").0,
+            "receipt": r.content_digest().expect("r").0,
+            "resultIdentity": r.result_identity().expect("res").0,
         });
-        assert_eq!(identities, golden[profile]);
-        assert_eq!(invocation.manifest, manifest.content_digest().expect("m"));
-        assert_eq!(receipt.dispatch, invocation.content_digest().expect("i"));
+        assert_eq!(ids, golden[&profile]);
+        assert_eq!(i.manifest, m.content_digest().expect("m"));
+        assert_eq!(r.dispatch, i.content_digest().expect("i"));
         assert_eq!(
-            receipt.execution_profile,
-            manifest.execution_profile_digest().expect("p")
+            r.execution_profile,
+            m.execution_profile_digest().expect("p")
         );
-        assert_eq!(
-            receipt.input_identity,
-            invocation.input_identity().expect("in")
-        );
-        assert_eq!(
-            receipt.dependency_token,
-            invocation.dependency.digest().expect("t")
-        );
+        assert_eq!(r.input_identity, i.input_identity().expect("in"));
+        assert_eq!(r.dependency_token, i.dependency.digest().expect("t"));
     });
 }
 
 #[test]
 fn function_manifest_command_and_action_identities_are_separate() {
     crate::assert_hegel(16, |tc| {
-        let tenant = tc.draw(hegel::generators::from_regex("tenant_[a-z]{1,8}"));
-        let manifest = manifest("container");
+        let tenant = tc.draw(gs::from_regex("tenant_[a-z]{1,8}").fullmatch(true));
+        let m = manifest("container");
         let first = invocation("container");
         let mut second = first.clone();
         second.command_id = "cmd-thumbnail-doc-9-copy".to_owned();
         second.run.id = "run-copy".to_owned();
         assert_ne!(
-            first.content_digest().expect("first"),
-            second.content_digest().expect("second")
+            first.content_digest().expect("1"),
+            second.content_digest().expect("2")
         );
         assert_eq!(
-            first.action_key(&manifest).expect("first"),
-            second.action_key(&manifest).expect("second")
+            first.action_key(&m).expect("1"),
+            second.action_key(&m).expect("2")
         );
-
-        let mut other_tenant = first.clone();
+        let mut other = first.clone();
         tc.assume(tenant != first.tenant);
-        other_tenant.tenant = tenant;
+        other.tenant = tenant;
         assert_ne!(
-            first.action_key(&manifest).expect("first"),
-            other_tenant.action_key(&manifest).expect("other"),
-            "the default cache scope is the tenant"
+            first.action_key(&m).expect("1"),
+            other.action_key(&m).expect("2")
         );
-
-        let mut new_version_label = first.clone();
-        if let Some(blob) = new_version_label.blobs.get_mut("image") {
+        let mut relab = first.clone();
+        if let Some(blob) = relab.blobs.get_mut("image") {
             blob.version = Some("v4".to_owned());
         }
         assert_eq!(
-            first.input_identity().expect("first"),
-            new_version_label.input_identity().expect("relabelled"),
-            "inputs are identified by content digest, not version labels"
+            first.input_identity().expect("1"),
+            relab.input_identity().expect("2")
         );
         assert_ne!(
-            first.content_digest().expect("first"),
-            new_version_label.content_digest().expect("relabelled")
+            first.content_digest().expect("1"),
+            relab.content_digest().expect("2")
         );
-
-        let mut new_content = first.clone();
-        if let Some(blob) = new_content.blobs.get_mut("image") {
+        let mut new_c = first.clone();
+        if let Some(blob) = new_c.blobs.get_mut("image") {
             blob.digest.0 = format!("sha256:{}", "b".repeat(64));
         }
         assert_ne!(
-            first.input_identity().expect("first"),
-            new_content.input_identity().expect("new content")
+            first.input_identity().expect("1"),
+            new_c.input_identity().expect("2")
         );
         assert_ne!(
-            first.action_key(&manifest).expect("first"),
-            new_content.action_key(&manifest).expect("new content")
+            first.action_key(&m).expect("1"),
+            new_c.action_key(&m).expect("2")
         );
     });
 }
@@ -163,23 +160,23 @@ fn function_manifest_dependency_token_covers_membership_and_order() {
             )
             .max_size(4),
         );
-        let members: Vec<MemberPin> = pins
+        let members: Vec<_> = pins
             .into_iter()
             .map(|(key, version)| MemberPin { key, version })
             .collect();
         let order = tc.draw(gs::permutations(members.clone()));
-        let token = |members: &[MemberPin]| {
-            let mut dependency = base.clone();
-            dependency.predicates[0].members = members.to_vec();
-            dependency.digest().expect("token")
+        let token = |ms: &[MemberPin]| {
+            let mut dep = base.clone();
+            dep.predicates[0].members = ms.to_vec();
+            dep.digest().expect("token")
         };
         assert_eq!(members == order, token(&members) == token(&order));
-        let mut extended = members.clone();
-        extended.push(MemberPin {
+        let mut ext = members.clone();
+        ext.push(MemberPin {
             key: "msg-new".to_owned(),
             version: 0,
         });
-        assert_ne!(token(&members), token(&extended));
+        assert_ne!(token(&members), token(&ext));
     });
 }
 
@@ -195,19 +192,18 @@ fn function_manifest_result_identity_excludes_metrics() {
             action_key: first.dispatch.clone(),
         };
         assert_eq!(
-            first.result_identity().expect("first"),
-            retried.result_identity().expect("retried")
+            first.result_identity().expect("1"),
+            retried.result_identity().expect("2")
         );
         assert_ne!(
-            first.content_digest().expect("first"),
-            retried.content_digest().expect("retried")
+            first.content_digest().expect("1"),
+            retried.content_digest().expect("2")
         );
-
-        let mut different = first.clone();
-        different.outcome = FunctionOutcome::DeadlineExceeded {};
+        let mut diff = first.clone();
+        diff.outcome = FunctionOutcome::DeadlineExceeded {};
         assert_ne!(
-            first.result_identity().expect("first"),
-            different.result_identity().expect("different")
+            first.result_identity().expect("1"),
+            diff.result_identity().expect("2")
         );
     });
 }
@@ -215,12 +211,12 @@ fn function_manifest_result_identity_excludes_metrics() {
 #[test]
 fn function_manifest_inputs_are_exact_decimals() {
     let with = |amount: &str| {
-        let mut invocation = invocation("wasm");
-        invocation.inputs.insert(
+        let mut inv = invocation("wasm");
+        inv.inputs.insert(
             "amount".to_owned(),
-            RuntimeValue::from_json_text(amount).expect("exact decimal"),
+            RuntimeValue::from_json_text(amount).expect("dec"),
         );
-        invocation.input_identity().expect("identity")
+        inv.input_identity().expect("id")
     };
     crate::check_property(9_007_199_254_740_990_u64..=9_007_199_254_741_024, |n| {
         let exact = n.to_string();
@@ -233,23 +229,23 @@ fn function_manifest_inputs_are_exact_decimals() {
 #[test]
 fn function_manifest_unknown_members_are_refused() {
     crate::assert_hegel(64, |tc| {
-        let profile = tc.draw(gs::sampled_from(PROFILES.to_vec()));
-        let member = tc.draw(gs::from_regex("timestamp|extra|[a-z][A-Za-z]{0,11}"));
+        let profile = tc.draw(gs::from_regex("wasm|container|effectful").fullmatch(true));
+        let member = tc.draw(gs::from_regex("timestamp|extra|[a-z][A-Za-z]{0,11}").fullmatch(true));
         let extra = tc.draw(gs::integers::<i64>());
         let seed = tc.draw(gs::integers::<u64>());
         for kind in ["manifest", "invocation", "receipt"] {
             let name = format!("{kind}.{profile}.json");
-            let mut value: Value = serde_json::from_str(&fixture(&name)).expect("fixture");
-            let object = value.as_object_mut().expect("record object");
-            tc.assume(!object.contains_key(&member));
-            object.insert(member.clone(), json!(extra));
-            let text = super::support::reordered_json(&value, seed);
+            let mut val: Value = serde_json::from_str(&fixture(&name)).expect("fixture");
+            let obj = val.as_object_mut().expect("object");
+            tc.assume(!obj.contains_key(&member));
+            obj.insert(member.clone(), json!(extra));
+            let text = super::support::reordered_json(&val, seed);
             let refused = match kind {
                 "manifest" => serde_json::from_str::<FunctionManifest>(&text).is_err(),
                 "invocation" => serde_json::from_str::<FunctionInvocation>(&text).is_err(),
                 _ => serde_json::from_str::<FunctionReceipt>(&text).is_err(),
             };
-            assert!(refused, "{name} accepted the unknown member {member}");
+            assert!(refused, "{name} accepted {member}");
         }
     });
 }

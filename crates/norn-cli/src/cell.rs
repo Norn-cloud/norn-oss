@@ -901,8 +901,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn linked_or_oversized_packs_are_refused_not_followed() {
-        crate::test_support::assert_hegel(3, |tc| {
-            let generated = tc.draw(gs::integers::<usize>().min_value(550000).max_value(699999));
+        crate::test_support::assert_hegel(6, |tc| {
+            let pad = tc.draw(
+                gs::integers::<usize>()
+                    .min_value(550_000)
+                    .max_value(699_999),
+            );
+            let sym_name = tc.draw(gs::from_regex("s[a-z]{3,8}[.]json").fullmatch(true));
             let root = scratch("refused")?;
             let [pack, budget, outside, linked] =
                 ["pack", "budget", "outside", "linked"].map(|n| root.join(n));
@@ -911,33 +916,43 @@ mod tests {
             }
             std::fs::write(outside.join("a.json"), r#"{"secret":true}"#)?;
             std::fs::write(pack.join("a.json"), "{}")?;
-            std::os::unix::fs::symlink(outside.join("a.json"), pack.join("b.json"))?;
+            std::os::unix::fs::symlink(outside.join("a.json"), pack.join(&sym_name))?;
             std::os::unix::fs::symlink(&outside, &linked)?;
             for name in ["a.json", "b.json"] {
-                std::fs::write(budget.join(name), format!("{}{{}}", " ".repeat(generated)))?;
+                std::fs::write(budget.join(name), format!("{}{{}}", " ".repeat(pad)))?;
             }
             let (file, slash) = (outside.join("a.json"), |p: &PathBuf| {
                 PathBuf::from(format!("{}/", p.display()))
             });
-            let cases = [
-                (pack.clone(), "b.json"),
+            for (path, needles) in [
+                (pack.clone(), sym_name.as_str()),
                 (budget, "b.json|exceeds"),
                 (linked.clone(), "links are refused"),
                 (slash(&linked), "links are refused"),
                 (linked.join("."), "links are refused"),
                 (slash(&file), "not a directory"),
                 (file.join("."), "not a directory"),
-            ];
-            for (path, needles) in cases {
+            ] {
                 let refused = artifacts(std::slice::from_ref(&path))
                     .err()
                     .ok_or_else(|| format!("read {}", path.display()))?;
-                assert!(
-                    needles.split('|').all(|needle| refused.contains(needle)),
-                    "{refused}"
-                );
+                assert!(needles.split('|').all(|n| refused.contains(n)), "{refused}");
             }
-            assert!(artifacts(&[pack.join("b.json")]).is_err());
+            assert!(artifacts(&[pack.join(&sym_name)]).is_err());
+            #[cfg(target_os = "linux")]
+            {
+                let fifo_dir = root.join("fifo");
+                std::fs::create_dir(&fifo_dir)?;
+                rustix::fs::mkfifoat(
+                    rustix::fs::CWD,
+                    fifo_dir.join(&sym_name),
+                    rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+                )?;
+                let err = artifacts(std::slice::from_ref(&fifo_dir))
+                    .err()
+                    .ok_or("a FIFO artifact was read")?;
+                assert!(err.contains("not a regular file"), "{err}");
+            }
             std::fs::remove_dir_all(&root)?;
             Ok(())
         });
@@ -946,42 +961,31 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn directory_listing_memory_is_bounded_while_enumerating() {
-        crate::test_support::assert_hegel(3, |tc| {
-            let generated = tc.draw(gs::from_regex("ab[a-z]{3,12}[.]json"));
-            let pack = scratch("dir-names")?;
-            let one = generated
-                .len()
-                .saturating_add(std::mem::size_of::<std::ffi::CString>());
-            std::fs::write(pack.join(generated.as_str()), "{}")?;
-            assert_eq!(
-                collect_json_names(&open_no_follow(rustix::fs::CWD, &pack)?, &pack, one)?.len(),
-                1
+        crate::test_support::assert_hegel(16, |tc| {
+            let names = tc.draw(
+                gs::vecs(gs::from_regex("[a-z]{2,12}[.]json").fullmatch(true))
+                    .min_size(1)
+                    .max_size(6)
+                    .unique(true),
             );
-            std::fs::write(pack.join("bravo.json"), "{}")?;
-            let refused = collect_json_names(&open_no_follow(rustix::fs::CWD, &pack)?, &pack, one)
+            let pack = scratch("dir-names")?;
+            let total: usize = names
+                .iter()
+                .map(|n| {
+                    n.len()
+                        .saturating_add(std::mem::size_of::<std::ffi::CString>())
+                })
+                .sum();
+            for name in &names {
+                std::fs::write(pack.join(name), "{}")?;
+            }
+            let dir = open_no_follow(rustix::fs::CWD, &pack)?;
+            assert_eq!(collect_json_names(&dir, &pack, total)?.len(), names.len());
+            let dir = open_no_follow(rustix::fs::CWD, &pack)?;
+            let refused = collect_json_names(&dir, &pack, total.saturating_sub(1))
                 .err()
                 .ok_or("oversized directory listing was retained")?;
             assert!(refused.contains("directory listing exceeds"), "{refused}");
-            std::fs::remove_dir_all(&pack)?;
-            Ok(())
-        });
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_fifo_artifact_is_refused_without_blocking() {
-        crate::test_support::assert_hegel(3, |tc| {
-            let generated = tc.draw(gs::from_regex("[a-z]{5}[.]json"));
-            let pack = scratch("fifo")?;
-            rustix::fs::mkfifoat(
-                rustix::fs::CWD,
-                pack.join(generated.as_str()),
-                rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
-            )?;
-            let refused = artifacts(std::slice::from_ref(&pack))
-                .err()
-                .ok_or("a FIFO artifact was read")?;
-            assert!(refused.contains("not a regular file"), "{refused}");
             std::fs::remove_dir_all(&pack)?;
             Ok(())
         });

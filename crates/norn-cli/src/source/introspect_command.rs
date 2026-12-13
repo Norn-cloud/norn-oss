@@ -420,30 +420,36 @@ mod tests {
 
     #[test]
     fn cli_out_allows_paths_outside_cwd_while_confined_mode_refuses_escapes() {
-        crate::test_support::assert_hegel(3, |tc| {
-            let generated = tc.draw(gs::from_regex("[.][.]/[a-z]{5}[.]ts"));
+        crate::test_support::assert_hegel(8, |tc| {
+            let escape = tc.draw(gs::from_regex("[.][.]/[a-z]{3,8}[.]ts").fullmatch(true));
+            let inside_out = tc.draw(gs::from_regex("[a-z]{3,8}[.]ts").fullmatch(true));
+            let ns = tc.draw(gs::from_regex("[a-z]{3,8}").fullmatch(true));
+            let salary = tc.draw(gs::integers::<u32>().min_value(1).max_value(9999));
             let root_ws = TempWorkspace::new("introspect-out-root")?;
             let ext_ws = TempWorkspace::new("introspect-out-ext")?;
             let (cwd, ext) = (
                 root_ws.path().canonicalize()?,
                 ext_ws.path().canonicalize()?,
             );
-            fs::write(cwd.join("employees.csv"), "id,name,salary\n1,Ada,120.50\n")?;
+            fs::write(
+                cwd.join("employees.csv"),
+                format!("id,name,salary\n1,Ada,{salary}.50\n"),
+            )?;
             let rel_out = PathBuf::from("../")
                 .join(ext.file_name().ok_or("missing ext dir name")?)
-                .join("rel_draft.ts");
-            let abs_out = ext.join("abs_draft.ts");
-            let (escape, inside) = (PathBuf::from(generated.as_str()), Some(cwd.as_path()));
+                .join(&inside_out);
+            let abs_out = ext.join(&inside_out);
+            let inside = Some(cwd.as_path());
             for (out_path, boundary, expect_ok) in [
                 (abs_out.clone(), None, true),
                 (rel_out, None, true),
                 (abs_out, inside, false),
-                (escape, inside, false),
-                (PathBuf::from("inside.ts"), inside, true),
+                (PathBuf::from(&escape), inside, false),
+                (PathBuf::from(&inside_out), inside, true),
             ] {
                 let args = IntrospectArgs {
                     path: PathBuf::from("employees.csv"),
-                    namespace: "acme".to_owned(),
+                    namespace: ns.clone(),
                     format: Format::Auto,
                     out: Some(out_path.clone()),
                     json: false,
@@ -452,8 +458,12 @@ mod tests {
                 assert_eq!(res.is_ok(), expect_ok, "{out_path:?} {boundary:?}: {res:?}");
                 if expect_ok {
                     let text = fs::read_to_string(cwd.join(&out_path))?;
-                    let anchored = text.contains("implements: [\"core.Observation\"]");
-                    assert!(anchored && text.contains("role: \"happening\""), "{text}");
+                    assert!(
+                        text.contains("implements: [\"core.Observation\"]")
+                            && text.contains("role: \"happening\"")
+                            && text.contains(&format!("namespace: \"{ns}\"")),
+                        "{text}"
+                    );
                 }
             }
             Ok(())
@@ -580,15 +590,16 @@ mod tests {
     #[test]
     fn v2_drafts_mark_generated_identifiers_alike_from_csv_and_jsonl_and_check_clean() {
         crate::test_support::assert_hegel(4, |tc| {
+            use std::fmt::Write as _;
             let rows = tc.draw(gs::integers::<usize>().min_value(3).max_value(16));
             let (mut csv, mut jsonl) = ("id,nid,card,acct\n".to_owned(), String::new());
             for row in 0..rows {
                 let nid = tc.draw(gs::from_regex("[0-9]{3}-[0-9]{2}-[0-9]{4}"));
                 let card = luhn_complete(&tc.draw(gs::from_regex("[1-9][0-9]{13}")));
                 let acct = iban(&tc.draw(gs::from_regex("[0-9]{14}")));
-                csv.push_str(&format!("K{row},{nid},{card},{acct}\n"));
+                let _ = writeln!(csv, "K{row},{nid},{card},{acct}");
                 let line = json!({"id": format!("K{row}"), "nid": nid, "card": card, "acct": acct});
-                jsonl.push_str(&format!("{line}\n"));
+                let _ = writeln!(jsonl, "{line}");
             }
             let from_csv = markings(introspect::from_delimited("t", &csv, ','))?;
             assert_eq!(
