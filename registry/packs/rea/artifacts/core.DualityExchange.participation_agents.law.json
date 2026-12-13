@@ -32,7 +32,60 @@
     },
     "rationale": "REA participation (#1237): every exchange links both an inside agent and an outside counterparty with non-empty identities.",
     "response": {
-      "expression": "self.inside_agent.display_name != self.outside_agent.display_name",
+      "expression": {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "hops": [
+                    "inside_agent"
+                  ],
+                  "property": "display_name"
+                }
+              },
+              "ty": {
+                "kind": "text",
+                "maxBytes": 65536
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "hops": [
+                    "outside_agent"
+                  ],
+                  "property": "display_name"
+                }
+              },
+              "ty": {
+                "kind": "text",
+                "maxBytes": 65536
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "fun": "ne",
+                "kind": "bin",
+                "lhs": 0,
+                "rhs": 1
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 2
+        },
+        "params": []
+      },
       "kind": "predicate"
     },
     "scope": {

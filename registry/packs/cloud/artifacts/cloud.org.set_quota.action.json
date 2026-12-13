@@ -79,7 +79,206 @@
       "type": "object"
     },
     "preconditions": [
-      "((input.max_cells >= 0) and (input.max_cells <= 999)) and (input.max_cells >= aggregates.held_cells)"
+      {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "input",
+                  "property": "max_cells"
+                }
+              },
+              "ty": {
+                "hi": "9223372036854775807",
+                "kind": "int",
+                "lo": "-9223372036854775808"
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "const",
+                "value": {
+                  "kind": "int",
+                  "value": 0
+                }
+              },
+              "ty": {
+                "hi": 0,
+                "kind": "int",
+                "lo": 0
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "fun": "ge",
+                "kind": "bin",
+                "lhs": 0,
+                "rhs": 1
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 7,
+              "op": {
+                "cond": 2,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 6,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": false
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 6
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 3,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "input",
+                          "property": "max_cells"
+                        }
+                      },
+                      "ty": {
+                        "hi": "9223372036854775807",
+                        "kind": "int",
+                        "lo": "-9223372036854775808"
+                      }
+                    },
+                    {
+                      "id": 4,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "int",
+                          "value": 999
+                        }
+                      },
+                      "ty": {
+                        "hi": 999,
+                        "kind": "int",
+                        "lo": 999
+                      }
+                    },
+                    {
+                      "id": 5,
+                      "op": {
+                        "fun": "le",
+                        "kind": "bin",
+                        "lhs": 3,
+                        "rhs": 4
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 5
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 12,
+              "op": {
+                "cond": 7,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 11,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": false
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 11
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 8,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "input",
+                          "property": "max_cells"
+                        }
+                      },
+                      "ty": {
+                        "hi": "9223372036854775807",
+                        "kind": "int",
+                        "lo": "-9223372036854775808"
+                      }
+                    },
+                    {
+                      "id": 9,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "aggregates",
+                          "property": "held_cells"
+                        }
+                      },
+                      "ty": {
+                        "hi": "9223372036854775807",
+                        "kind": "int",
+                        "lo": "-9223372036854775808"
+                      }
+                    },
+                    {
+                      "id": 10,
+                      "op": {
+                        "fun": "ge",
+                        "kind": "bin",
+                        "lhs": 8,
+                        "rhs": 9
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 10
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 12
+        },
+        "params": []
+      }
     ],
     "scopeRequired": [
       "orgId",

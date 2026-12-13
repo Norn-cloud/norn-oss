@@ -92,7 +92,263 @@
       "type": "object"
     },
     "preconditions": [
-      "((slice.prev.run_id == input.run_id) and (slice.prev.seq == (input.seq - 1))) and startsWith(input.log_id, input.run_id + '/')"
+      {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "slice",
+                  "hops": [
+                    "prev"
+                  ],
+                  "property": "run_id"
+                }
+              },
+              "ty": {
+                "kind": "text",
+                "maxBytes": 65536
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "input",
+                  "property": "run_id"
+                }
+              },
+              "ty": {
+                "kind": "text",
+                "maxBytes": 65536
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "fun": "eq",
+                "kind": "bin",
+                "lhs": 0,
+                "rhs": 1
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 9,
+              "op": {
+                "cond": 2,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 8,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": false
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 8
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 3,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "slice",
+                          "hops": [
+                            "prev"
+                          ],
+                          "property": "seq"
+                        }
+                      },
+                      "ty": {
+                        "hi": "9223372036854775807",
+                        "kind": "int",
+                        "lo": "-9223372036854775808"
+                      }
+                    },
+                    {
+                      "id": 4,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "input",
+                          "property": "seq"
+                        }
+                      },
+                      "ty": {
+                        "hi": "9223372036854775807",
+                        "kind": "int",
+                        "lo": "-9223372036854775808"
+                      }
+                    },
+                    {
+                      "id": 5,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "int",
+                          "value": 1
+                        }
+                      },
+                      "ty": {
+                        "hi": 1,
+                        "kind": "int",
+                        "lo": 1
+                      }
+                    },
+                    {
+                      "id": 6,
+                      "op": {
+                        "fun": "sub",
+                        "kind": "bin",
+                        "lhs": 4,
+                        "rhs": 5
+                      },
+                      "ty": {
+                        "hi": "9223372036854775807",
+                        "kind": "int",
+                        "lo": "-9223372036854775808"
+                      }
+                    },
+                    {
+                      "id": 7,
+                      "op": {
+                        "fun": "eq",
+                        "kind": "bin",
+                        "lhs": 3,
+                        "rhs": 6
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 7
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 16,
+              "op": {
+                "cond": 9,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 15,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": false
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 15
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 10,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "input",
+                          "property": "log_id"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      }
+                    },
+                    {
+                      "id": 11,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "input",
+                          "property": "run_id"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      }
+                    },
+                    {
+                      "id": 12,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "text",
+                          "value": "/"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 1
+                      }
+                    },
+                    {
+                      "id": 13,
+                      "op": {
+                        "fun": "add",
+                        "kind": "bin",
+                        "lhs": 11,
+                        "rhs": 12
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 65537
+                      }
+                    },
+                    {
+                      "id": 14,
+                      "op": {
+                        "kind": "starts-with",
+                        "prefix": 13,
+                        "text": 10
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 14
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 16
+        },
+        "params": []
+      }
     ],
     "scopeRequired": [
       "orgId",

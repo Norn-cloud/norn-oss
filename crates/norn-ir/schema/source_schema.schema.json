@@ -1,91 +1,8 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "SourceSchemaPayload",
-  "description": "The payload of a `source_schema` artifact: a discovered source schema\n([`source_schema::SourceSchemaIr`]).",
-  "type": "object",
-  "properties": {
-    "adapter": {
-      "description": "The adapter that produced the document.",
-      "$ref": "#/$defs/SourceAdapter"
-    },
-    "codeSets": {
-      "description": "Closed value sets. Omitted when empty.",
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/CodeSet"
-      }
-    },
-    "constraints": {
-      "description": "Declared and inferred constraints. Omitted when empty.",
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/SourceConstraint"
-      }
-    },
-    "datasets": {
-      "description": "Datasets, in discovery order. Omitted when empty.",
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/SourceDataset"
-      }
-    },
-    "extensions": {
-      "description": "Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.",
-      "type": "object",
-      "additionalProperties": {
-        "$ref": "#/$defs/JsonValue"
-      }
-    },
-    "fields": {
-      "description": "Fields of the datasets. Omitted when empty.",
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/SourceField"
-      }
-    },
-    "format": {
-      "description": "The format tag.",
-      "$ref": "#/$defs/SourceSchemaFormat"
-    },
-    "lineage": {
-      "description": "Dataset lineage. Omitted when empty.",
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/SourceLineage"
-      }
-    },
-    "observedAt": {
-      "description": "When the metadata was read: RFC 3339 with an explicit offset.",
-      "type": "string"
-    },
-    "profiles": {
-      "description": "Measurements. Omitted when empty.",
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/SourceProfile"
-      }
-    },
-    "rawMetadata": {
-      "description": "The raw metadata the document was derived from, retained as evidence.",
-      "$ref": "#/$defs/EvidenceRef"
-    },
-    "source": {
-      "description": "The source system and instance the schema was discovered on.",
-      "$ref": "#/$defs/SourceIdentity"
-    }
-  },
-  "additionalProperties": false,
-  "required": [
-    "format",
-    "source",
-    "observedAt",
-    "adapter",
-    "rawMetadata"
-  ],
   "$defs": {
     "CodeSet": {
+      "additionalProperties": false,
       "description": "A closed set of values of one field.",
-      "type": "object",
       "properties": {
         "dataset": {
           "description": "The dataset id.",
@@ -100,29 +17,29 @@
           "type": "string"
         },
         "origin": {
-          "description": "`declared` (a `Select`, an enum, a check) or `observed_candidate`\n(frequent values). A candidate never becomes an ontology enum without\nreview.",
-          "$ref": "#/$defs/Origin"
+          "$ref": "#/$defs/Origin",
+          "description": "`declared` (a `Select`, an enum, a check) or `observed_candidate`\n(frequent values). A candidate never becomes an ontology enum without\nreview."
         },
         "values": {
           "description": "The values, unique. Non-empty.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/CodeValue"
-          }
+          },
+          "type": "array"
         }
       },
-      "additionalProperties": false,
       "required": [
         "id",
         "dataset",
         "field",
         "origin",
         "values"
-      ]
+      ],
+      "type": "object"
     },
     "CodeValue": {
+      "additionalProperties": false,
       "description": "One value of a [`CodeSet`].",
-      "type": "object",
       "properties": {
         "label": {
           "description": "The source's display label, when it differs.",
@@ -133,49 +50,49 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "value"
-      ]
+      ],
+      "type": "object"
     },
     "ConstraintKind": {
       "description": "What a constraint asserts.",
       "oneOf": [
         {
+          "const": "primary_key",
           "description": "The fields identify a record.",
-          "type": "string",
-          "const": "primary_key"
+          "type": "string"
         },
         {
+          "const": "unique",
           "description": "No two records share the fields' values.",
-          "type": "string",
-          "const": "unique"
+          "type": "string"
         },
         {
+          "const": "foreign_key",
           "description": "A physical foreign key to `target`.",
-          "type": "string",
-          "const": "foreign_key"
+          "type": "string"
         },
         {
+          "const": "logical_reference",
           "description": "A logical reference to `target` the source does not enforce\nphysically (a Frappe `Link`).",
-          "type": "string",
-          "const": "logical_reference"
+          "type": "string"
         },
         {
+          "const": "parent_child",
           "description": "The dataset's records are owned by `target`'s records (a Frappe child\ntable row's `parent`).",
-          "type": "string",
-          "const": "parent_child"
+          "type": "string"
         },
         {
+          "const": "check",
           "description": "A check expression in the source's native dialect.",
-          "type": "string",
-          "const": "check"
+          "type": "string"
         }
       ]
     },
     "ConstraintTarget": {
+      "additionalProperties": false,
       "description": "The referenced side of a reference constraint.",
-      "type": "object",
       "properties": {
         "dataset": {
           "description": "The referenced dataset id.",
@@ -183,30 +100,30 @@
         },
         "fields": {
           "description": "The referenced fields, in the same order as the constraint's fields.",
-          "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         }
       },
-      "additionalProperties": false,
       "required": [
         "dataset",
         "fields"
-      ]
+      ],
+      "type": "object"
     },
     "CountPrecision": {
       "description": "Whether a distinct count is exact.",
       "oneOf": [
         {
+          "const": "exact",
           "description": "Counted exactly over the rows seen.",
-          "type": "string",
-          "const": "exact"
+          "type": "string"
         },
         {
+          "const": "approximate",
           "description": "Estimated (for example `HyperLogLog`).",
-          "type": "string",
-          "const": "approximate"
+          "type": "string"
         }
       ]
     },
@@ -214,45 +131,45 @@
       "description": "What kind of collection a dataset is.",
       "oneOf": [
         {
+          "const": "table",
           "description": "A database table.",
-          "type": "string",
-          "const": "table"
+          "type": "string"
         },
         {
+          "const": "view",
           "description": "A database view.",
-          "type": "string",
-          "const": "view"
+          "type": "string"
         },
         {
+          "const": "sheet",
           "description": "A workbook sheet.",
-          "type": "string",
-          "const": "sheet"
+          "type": "string"
         },
         {
+          "const": "file",
           "description": "A delimited or columnar file.",
-          "type": "string",
-          "const": "file"
+          "type": "string"
         },
         {
+          "const": "stream",
           "description": "An API stream (not necessarily one table).",
-          "type": "string",
-          "const": "stream"
+          "type": "string"
         },
         {
+          "const": "document",
           "description": "A document type (a Frappe `DocType`).",
-          "type": "string",
-          "const": "document"
+          "type": "string"
         },
         {
+          "const": "child_document",
           "description": "A child table owned by a parent document type (a Frappe `istable`\n`DocType`).",
-          "type": "string",
-          "const": "child_document"
+          "type": "string"
         }
       ]
     },
     "EvidenceRef": {
+      "additionalProperties": false,
       "description": "A content-addressed reference to evidence (raw metadata, a profile\nquery result, a sample file).",
-      "type": "object",
       "properties": {
         "sha256": {
           "description": "Lower-case hex SHA-256 of the evidence bytes.",
@@ -263,11 +180,11 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "uri",
         "sha256"
-      ]
+      ],
+      "type": "object"
     },
     "JsonValue": {
       "anyOf": [
@@ -278,23 +195,23 @@
           "type": "boolean"
         },
         {
-          "type": "number",
-          "format": "double"
+          "format": "double",
+          "type": "number"
         },
         {
           "type": "string"
         },
         {
-          "type": "array",
           "items": {
             "$ref": "#/$defs/JsonValue"
-          }
+          },
+          "type": "array"
         },
         {
-          "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/JsonValue"
-          }
+          },
+          "type": "object"
         }
       ]
     },
@@ -302,94 +219,94 @@
       "description": "How a dataset derives from others.",
       "oneOf": [
         {
+          "const": "view",
           "description": "A database view definition.",
-          "type": "string",
-          "const": "view"
+          "type": "string"
         },
         {
+          "const": "query",
           "description": "A saved query or report.",
-          "type": "string",
-          "const": "query"
+          "type": "string"
         },
         {
+          "const": "config",
           "description": "Source configuration (a Frappe virtual `DocType`, a sync setting).",
-          "type": "string",
-          "const": "config"
+          "type": "string"
         }
       ]
     },
     "MarkingId": {
       "description": "Stable identity of a data marking.",
-      "type": "string",
-      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$",
+      "type": "string"
     },
     "NormalizedType": {
       "description": "A normalized type a native type is a candidate for.",
       "oneOf": [
         {
+          "const": "string",
           "description": "A short string.",
-          "type": "string",
-          "const": "string"
+          "type": "string"
         },
         {
+          "const": "text",
           "description": "Long or formatted text.",
-          "type": "string",
-          "const": "text"
+          "type": "string"
         },
         {
+          "const": "integer",
           "description": "An integer.",
-          "type": "string",
-          "const": "integer"
+          "type": "string"
         },
         {
+          "const": "decimal",
           "description": "An exact decimal.",
-          "type": "string",
-          "const": "decimal"
+          "type": "string"
         },
         {
+          "const": "boolean",
           "description": "A boolean.",
-          "type": "string",
-          "const": "boolean"
+          "type": "string"
         },
         {
+          "const": "date",
           "description": "A calendar date.",
-          "type": "string",
-          "const": "date"
+          "type": "string"
         },
         {
+          "const": "datetime",
           "description": "A date and time (with or without an offset; see the native type).",
-          "type": "string",
-          "const": "datetime"
+          "type": "string"
         },
         {
+          "const": "time",
           "description": "A time of day.",
-          "type": "string",
-          "const": "time"
+          "type": "string"
         },
         {
+          "const": "duration",
           "description": "An elapsed duration.",
-          "type": "string",
-          "const": "duration"
+          "type": "string"
         },
         {
+          "const": "json",
           "description": "Structured JSON.",
-          "type": "string",
-          "const": "json"
+          "type": "string"
         },
         {
+          "const": "binary",
           "description": "Binary content or an attachment reference.",
-          "type": "string",
-          "const": "binary"
+          "type": "string"
         },
         {
+          "const": "reference",
           "description": "The name or id of a record of another dataset.",
-          "type": "string",
-          "const": "reference"
+          "type": "string"
         },
         {
+          "const": "unknown",
           "description": "Not determined.",
-          "type": "string",
-          "const": "unknown"
+          "type": "string"
         }
       ]
     },
@@ -397,19 +314,19 @@
       "description": "Who asserted a fact about the source.",
       "oneOf": [
         {
+          "const": "declared",
           "description": "Declared by the source's own metadata.",
-          "type": "string",
-          "const": "declared"
+          "type": "string"
         },
         {
+          "const": "inferred",
           "description": "Inferred by Norn from metadata or measurements.",
-          "type": "string",
-          "const": "inferred"
+          "type": "string"
         },
         {
+          "const": "observed_candidate",
           "description": "A candidate Norn observed in the data (for example frequent values);\nnever a declaration.",
-          "type": "string",
-          "const": "observed_candidate"
+          "type": "string"
         }
       ]
     },
@@ -417,14 +334,14 @@
       "description": "How a profile was measured.",
       "oneOf": [
         {
+          "const": "full_scan",
           "description": "Every row was read.",
-          "type": "string",
-          "const": "full_scan"
+          "type": "string"
         },
         {
+          "const": "sample",
           "description": "A sample of rows was read.",
-          "type": "string",
-          "const": "sample"
+          "type": "string"
         }
       ]
     },
@@ -432,70 +349,70 @@
       "description": "How sample values are redacted.",
       "oneOf": [
         {
+          "const": "none",
           "description": "Values are kept as read (non-sensitive fields only).",
-          "type": "string",
-          "const": "none"
+          "type": "string"
         },
         {
+          "const": "masked",
           "description": "Values are masked (characters replaced, shape kept).",
-          "type": "string",
-          "const": "masked"
+          "type": "string"
         },
         {
+          "const": "hashed",
           "description": "Values are replaced by a keyed hash.",
-          "type": "string",
-          "const": "hashed"
+          "type": "string"
         },
         {
+          "const": "withheld",
           "description": "No values are kept.",
-          "type": "string",
-          "const": "withheld"
+          "type": "string"
         }
       ]
     },
     "SamplePolicy": {
+      "additionalProperties": false,
       "description": "The sample policy a [`SampleSet`] was taken under.",
-      "type": "object",
       "properties": {
         "maxValues": {
-          "description": "The most values kept: at most [`MAX_SAMPLE_VALUES`].",
-          "$ref": "#/$defs/WholeNumber"
+          "$ref": "#/$defs/WholeNumber",
+          "description": "The most values kept: at most [`MAX_SAMPLE_VALUES`]."
         },
         "redaction": {
-          "description": "How kept values are redacted.",
-          "$ref": "#/$defs/Redaction"
+          "$ref": "#/$defs/Redaction",
+          "description": "How kept values are redacted."
         }
       },
-      "additionalProperties": false,
       "required": [
         "maxValues",
         "redaction"
-      ]
+      ],
+      "type": "object"
     },
     "SampleSet": {
+      "additionalProperties": false,
       "description": "Bounded, redacted sample values of one field.",
-      "type": "object",
       "properties": {
         "policy": {
-          "description": "The policy the values were taken under.",
-          "$ref": "#/$defs/SamplePolicy"
+          "$ref": "#/$defs/SamplePolicy",
+          "description": "The policy the values were taken under."
         },
         "values": {
           "description": "The values, as text after redaction; at most `policy.maxValues`, and\nnone when the policy is `withheld`. Omitted when empty.",
-          "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         }
       },
-      "additionalProperties": false,
       "required": [
         "policy"
-      ]
+      ],
+      "type": "object"
     },
     "SourceAdapter": {
+      "additionalProperties": false,
       "description": "The adapter that produced a document.",
-      "type": "object",
       "properties": {
         "name": {
           "description": "Adapter name (`norn.importers.frappe`).",
@@ -506,15 +423,15 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "name",
         "version"
-      ]
+      ],
+      "type": "object"
     },
     "SourceConstraint": {
+      "additionalProperties": false,
       "description": "One declared or inferred constraint.",
-      "type": "object",
       "properties": {
         "collection": {
           "description": "For `parent_child`: the target (parent) dataset's field holding the\nchild rows (a Frappe `Table` field). Absent otherwise.",
@@ -526,10 +443,10 @@
         },
         "evidence": {
           "description": "Evidence for the constraint. Omitted when empty.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/EvidenceRef"
-          }
+          },
+          "type": "array"
         },
         "expression": {
           "description": "The native check expression: required for `check`, absent otherwise.",
@@ -537,40 +454,40 @@
         },
         "fields": {
           "description": "The constrained fields, in order. Non-empty.",
-          "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         },
         "id": {
           "description": "Stable id of the constraint within the document.",
           "type": "string"
         },
         "kind": {
-          "description": "What it asserts.",
-          "$ref": "#/$defs/ConstraintKind"
+          "$ref": "#/$defs/ConstraintKind",
+          "description": "What it asserts."
         },
         "origin": {
-          "description": "`declared` or `inferred`.",
-          "$ref": "#/$defs/Origin"
+          "$ref": "#/$defs/Origin",
+          "description": "`declared` or `inferred`."
         },
         "target": {
-          "description": "The referenced side: required for `foreign_key`, `logical_reference`,\nand `parent_child`; absent otherwise.",
-          "$ref": "#/$defs/ConstraintTarget"
+          "$ref": "#/$defs/ConstraintTarget",
+          "description": "The referenced side: required for `foreign_key`, `logical_reference`,\nand `parent_child`; absent otherwise."
         }
       },
-      "additionalProperties": false,
       "required": [
         "id",
         "kind",
         "dataset",
         "fields",
         "origin"
-      ]
+      ],
+      "type": "object"
     },
     "SourceDataset": {
+      "additionalProperties": false,
       "description": "One dataset of the source.",
-      "type": "object",
       "properties": {
         "description": {
           "description": "The source's description of the dataset.",
@@ -581,8 +498,8 @@
           "type": "string"
         },
         "kind": {
-          "description": "What kind of collection it is.",
-          "$ref": "#/$defs/DatasetKind"
+          "$ref": "#/$defs/DatasetKind",
+          "description": "What kind of collection it is."
         },
         "namespace": {
           "description": "The native namespace (schema, module, workbook), when the source has\none.",
@@ -593,16 +510,16 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "id",
         "nativeName",
         "kind"
-      ]
+      ],
+      "type": "object"
     },
     "SourceField": {
+      "additionalProperties": false,
       "description": "One field of a dataset.",
-      "type": "object",
       "properties": {
         "dataset": {
           "description": "The dataset id.",
@@ -614,10 +531,10 @@
         },
         "markings": {
           "description": "Classification markings declared for this source field.\nOmitted when empty.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/MarkingId"
-          }
+          },
+          "type": "array"
         },
         "name": {
           "description": "The source-native field name, unique within the dataset.",
@@ -628,30 +545,30 @@
           "type": "string"
         },
         "ordinal": {
-          "description": "Position in the dataset's declared order, unique within the dataset.",
-          "$ref": "#/$defs/WholeNumber"
+          "$ref": "#/$defs/WholeNumber",
+          "description": "Position in the dataset's declared order, unique within the dataset."
         },
         "required": {
           "description": "The source's own required (non-nullable) bit, when it declares one.\nOmitted: the source does not say. Measured nullability is a profile.",
           "type": "boolean"
         },
         "typeCandidate": {
-          "description": "The candidate normalized type.",
-          "$ref": "#/$defs/TypeCandidate"
+          "$ref": "#/$defs/TypeCandidate",
+          "description": "The candidate normalized type."
         }
       },
-      "additionalProperties": false,
       "required": [
         "dataset",
         "name",
         "ordinal",
         "nativeType",
         "typeCandidate"
-      ]
+      ],
+      "type": "object"
     },
     "SourceIdentity": {
+      "additionalProperties": false,
       "description": "The source system and instance a schema was discovered on.",
-      "type": "object",
       "properties": {
         "instance": {
           "description": "The instance within the system: a site, database, or file set.",
@@ -666,22 +583,22 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "system",
         "instance"
-      ]
+      ],
+      "type": "object"
     },
     "SourceLineage": {
+      "additionalProperties": false,
       "description": "One lineage edge: `output` derives from `inputs`.",
-      "type": "object",
       "properties": {
         "evidence": {
           "description": "Evidence (the view or query text). Omitted when empty.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/EvidenceRef"
-          }
+          },
+          "type": "array"
         },
         "id": {
           "description": "Stable id of the edge within the document.",
@@ -689,31 +606,31 @@
         },
         "inputs": {
           "description": "Input dataset ids. Non-empty.",
-          "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         },
         "kind": {
-          "description": "How the output derives.",
-          "$ref": "#/$defs/LineageKind"
+          "$ref": "#/$defs/LineageKind",
+          "description": "How the output derives."
         },
         "output": {
           "description": "The derived dataset id.",
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "id",
         "kind",
         "inputs",
         "output"
-      ]
+      ],
+      "type": "object"
     },
     "SourceProfile": {
+      "additionalProperties": false,
       "description": "One measurement of a dataset, or of one of its fields.",
-      "type": "object",
       "properties": {
         "asOf": {
           "description": "When it was measured: RFC 3339 with an explicit offset.",
@@ -724,84 +641,167 @@
           "type": "string"
         },
         "distinctCount": {
-          "description": "Distinct non-null values among the rows seen (field profiles only).",
-          "$ref": "#/$defs/WholeNumber"
+          "$ref": "#/$defs/WholeNumber",
+          "description": "Distinct non-null values among the rows seen (field profiles only)."
         },
         "distinctPrecision": {
-          "description": "Whether `distinctCount` is exact; present exactly when it is.",
-          "$ref": "#/$defs/CountPrecision"
+          "$ref": "#/$defs/CountPrecision",
+          "description": "Whether `distinctCount` is exact; present exactly when it is."
         },
         "evidence": {
           "description": "Evidence for the measurement (the query or file it read). Omitted\nwhen empty.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/EvidenceRef"
-          }
+          },
+          "type": "array"
         },
         "field": {
           "description": "The measured field. Omitted: a dataset-level profile.",
           "type": "string"
         },
         "method": {
-          "description": "How it was measured.",
-          "$ref": "#/$defs/ProfileMethod"
+          "$ref": "#/$defs/ProfileMethod",
+          "description": "How it was measured."
         },
         "nullCount": {
-          "description": "Null values among the rows seen (field profiles only).",
-          "$ref": "#/$defs/WholeNumber"
+          "$ref": "#/$defs/WholeNumber",
+          "description": "Null values among the rows seen (field profiles only)."
         },
         "rowsSeen": {
-          "description": "How many rows the measurement read.",
-          "$ref": "#/$defs/WholeNumber"
+          "$ref": "#/$defs/WholeNumber",
+          "description": "How many rows the measurement read."
         },
         "samples": {
-          "description": "Bounded sample values (field profiles only).",
-          "$ref": "#/$defs/SampleSet"
+          "$ref": "#/$defs/SampleSet",
+          "description": "Bounded sample values (field profiles only)."
         }
       },
-      "additionalProperties": false,
       "required": [
         "dataset",
         "asOf",
         "method",
         "rowsSeen"
-      ]
+      ],
+      "type": "object"
     },
     "SourceSchemaFormat": {
       "description": "The format tag of a [`SourceSchemaIr`] document.",
       "oneOf": [
         {
+          "const": "norn.source-schema/1",
           "description": "`norn.source-schema/1`.",
-          "type": "string",
-          "const": "norn.source-schema/1"
+          "type": "string"
         }
       ]
     },
     "TypeCandidate": {
+      "additionalProperties": false,
       "description": "A candidate normalized type and who asserted it.",
-      "type": "object",
       "properties": {
         "origin": {
-          "description": "`declared` (the native type maps to it exactly) or `inferred`.",
-          "$ref": "#/$defs/Origin"
+          "$ref": "#/$defs/Origin",
+          "description": "`declared` (the native type maps to it exactly) or `inferred`."
         },
         "type": {
-          "description": "The candidate type.",
-          "$ref": "#/$defs/NormalizedType"
+          "$ref": "#/$defs/NormalizedType",
+          "description": "The candidate type."
         }
       },
-      "additionalProperties": false,
       "required": [
         "type",
         "origin"
-      ]
+      ],
+      "type": "object"
     },
     "WholeNumber": {
       "description": "A non-negative integral JSON number.\n\nIR JSON numbers are binary64 ([`JsonValue::Number`]), so a count written\nas `3` and one decoded as `3.0` are the same value. This accepts any\nintegral, non-negative number up to 2^53 (the exact-integer range of\nbinary64), matching the validators' `fract() == 0.0` checks; each member's\nlower bound stays a checker rule.",
-      "type": "integer",
       "format": "uint64",
       "maximum": 9007199254740992,
-      "minimum": 0
+      "minimum": 0,
+      "type": "integer"
     }
-  }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The payload of a `source_schema` artifact: a discovered source schema\n([`source_schema::SourceSchemaIr`]).",
+  "properties": {
+    "adapter": {
+      "$ref": "#/$defs/SourceAdapter",
+      "description": "The adapter that produced the document."
+    },
+    "codeSets": {
+      "description": "Closed value sets. Omitted when empty.",
+      "items": {
+        "$ref": "#/$defs/CodeSet"
+      },
+      "type": "array"
+    },
+    "constraints": {
+      "description": "Declared and inferred constraints. Omitted when empty.",
+      "items": {
+        "$ref": "#/$defs/SourceConstraint"
+      },
+      "type": "array"
+    },
+    "datasets": {
+      "description": "Datasets, in discovery order. Omitted when empty.",
+      "items": {
+        "$ref": "#/$defs/SourceDataset"
+      },
+      "type": "array"
+    },
+    "extensions": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "description": "Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.",
+      "type": "object"
+    },
+    "fields": {
+      "description": "Fields of the datasets. Omitted when empty.",
+      "items": {
+        "$ref": "#/$defs/SourceField"
+      },
+      "type": "array"
+    },
+    "format": {
+      "$ref": "#/$defs/SourceSchemaFormat",
+      "description": "The format tag."
+    },
+    "lineage": {
+      "description": "Dataset lineage. Omitted when empty.",
+      "items": {
+        "$ref": "#/$defs/SourceLineage"
+      },
+      "type": "array"
+    },
+    "observedAt": {
+      "description": "When the metadata was read: RFC 3339 with an explicit offset.",
+      "type": "string"
+    },
+    "profiles": {
+      "description": "Measurements. Omitted when empty.",
+      "items": {
+        "$ref": "#/$defs/SourceProfile"
+      },
+      "type": "array"
+    },
+    "rawMetadata": {
+      "$ref": "#/$defs/EvidenceRef",
+      "description": "The raw metadata the document was derived from, retained as evidence."
+    },
+    "source": {
+      "$ref": "#/$defs/SourceIdentity",
+      "description": "The source system and instance the schema was discovered on."
+    }
+  },
+  "required": [
+    "format",
+    "source",
+    "observedAt",
+    "adapter",
+    "rawMetadata"
+  ],
+  "title": "SourceSchemaPayload",
+  "type": "object"
 }

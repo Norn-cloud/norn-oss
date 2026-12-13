@@ -65,11 +65,412 @@
             "rules": [
               {
                 "_id": "row_0",
-                "condition": "",
-                "out_duration_seconds": "seconds_between(resolve_local_timestamp(start_local_at, iana_timezone, dst_policy), resolve_local_timestamp(end_local_at, iana_timezone, dst_policy))",
-                "out_ends_at": "resolve_local_timestamp(end_local_at, iana_timezone, dst_policy)",
-                "out_proper_interval": "resolve_local_timestamp(start_local_at, iana_timezone, dst_policy) < resolve_local_timestamp(end_local_at, iana_timezone, dst_policy)",
-                "out_starts_at": "resolve_local_timestamp(start_local_at, iana_timezone, dst_policy)"
+                "out_duration_seconds": {
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "input",
+                            "property": "start_local_at"
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        }
+                      },
+                      {
+                        "id": 1,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "input",
+                            "property": "iana_timezone"
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        }
+                      },
+                      {
+                        "id": 2,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "input",
+                            "property": "dst_policy"
+                          }
+                        },
+                        "ty": {
+                          "kind": "enum",
+                          "values": [
+                            "earlier",
+                            "later",
+                            "reject"
+                          ]
+                        }
+                      },
+                      {
+                        "id": 3,
+                        "op": {
+                          "kind": "resolve-local-timestamp",
+                          "local": 0,
+                          "policy": 2,
+                          "zone": 1
+                        },
+                        "ty": {
+                          "kind": "instant"
+                        }
+                      },
+                      {
+                        "id": 4,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "input",
+                            "property": "end_local_at"
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        }
+                      },
+                      {
+                        "id": 5,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "input",
+                            "property": "iana_timezone"
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        }
+                      },
+                      {
+                        "id": 6,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "input",
+                            "property": "dst_policy"
+                          }
+                        },
+                        "ty": {
+                          "kind": "enum",
+                          "values": [
+                            "earlier",
+                            "later",
+                            "reject"
+                          ]
+                        }
+                      },
+                      {
+                        "id": 7,
+                        "op": {
+                          "kind": "resolve-local-timestamp",
+                          "local": 4,
+                          "policy": 6,
+                          "zone": 5
+                        },
+                        "ty": {
+                          "kind": "instant"
+                        }
+                      },
+                      {
+                        "id": 8,
+                        "op": {
+                          "from": 3,
+                          "kind": "seconds-between",
+                          "to": 7
+                        },
+                        "ty": {
+                          "hi": "79228162514264337593.543950335",
+                          "kind": "decimal",
+                          "lo": "-79228162514264337593.543950335",
+                          "scale": 9
+                        }
+                      }
+                    ],
+                    "result": 8
+                  },
+                  "params": []
+                },
+                "out_ends_at": {
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "input",
+                            "property": "end_local_at"
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        }
+                      },
+                      {
+                        "id": 1,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "input",
+                            "property": "iana_timezone"
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        }
+                      },
+                      {
+                        "id": 2,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "input",
+                            "property": "dst_policy"
+                          }
+                        },
+                        "ty": {
+                          "kind": "enum",
+                          "values": [
+                            "earlier",
+                            "later",
+                            "reject"
+                          ]
+                        }
+                      },
+                      {
+                        "id": 3,
+                        "op": {
+                          "kind": "resolve-local-timestamp",
+                          "local": 0,
+                          "policy": 2,
+                          "zone": 1
+                        },
+                        "ty": {
+                          "kind": "instant"
+                        }
+                      }
+                    ],
+                    "result": 3
+                  },
+                  "params": []
+                },
+                "out_proper_interval": {
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "input",
+                            "property": "start_local_at"
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        }
+                      },
+                      {
+                        "id": 1,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "input",
+                            "property": "iana_timezone"
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        }
+                      },
+                      {
+                        "id": 2,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "input",
+                            "property": "dst_policy"
+                          }
+                        },
+                        "ty": {
+                          "kind": "enum",
+                          "values": [
+                            "earlier",
+                            "later",
+                            "reject"
+                          ]
+                        }
+                      },
+                      {
+                        "id": 3,
+                        "op": {
+                          "kind": "resolve-local-timestamp",
+                          "local": 0,
+                          "policy": 2,
+                          "zone": 1
+                        },
+                        "ty": {
+                          "kind": "instant"
+                        }
+                      },
+                      {
+                        "id": 4,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "input",
+                            "property": "end_local_at"
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        }
+                      },
+                      {
+                        "id": 5,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "input",
+                            "property": "iana_timezone"
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        }
+                      },
+                      {
+                        "id": 6,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "input",
+                            "property": "dst_policy"
+                          }
+                        },
+                        "ty": {
+                          "kind": "enum",
+                          "values": [
+                            "earlier",
+                            "later",
+                            "reject"
+                          ]
+                        }
+                      },
+                      {
+                        "id": 7,
+                        "op": {
+                          "kind": "resolve-local-timestamp",
+                          "local": 4,
+                          "policy": 6,
+                          "zone": 5
+                        },
+                        "ty": {
+                          "kind": "instant"
+                        }
+                      },
+                      {
+                        "id": 8,
+                        "op": {
+                          "fun": "lt",
+                          "kind": "bin",
+                          "lhs": 3,
+                          "rhs": 7
+                        },
+                        "ty": {
+                          "kind": "bool"
+                        }
+                      }
+                    ],
+                    "result": 8
+                  },
+                  "params": []
+                },
+                "out_starts_at": {
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "input",
+                            "property": "start_local_at"
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        }
+                      },
+                      {
+                        "id": 1,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "input",
+                            "property": "iana_timezone"
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        }
+                      },
+                      {
+                        "id": 2,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "input",
+                            "property": "dst_policy"
+                          }
+                        },
+                        "ty": {
+                          "kind": "enum",
+                          "values": [
+                            "earlier",
+                            "later",
+                            "reject"
+                          ]
+                        }
+                      },
+                      {
+                        "id": 3,
+                        "op": {
+                          "kind": "resolve-local-timestamp",
+                          "local": 0,
+                          "policy": 2,
+                          "zone": 1
+                        },
+                        "ty": {
+                          "kind": "instant"
+                        }
+                      }
+                    ],
+                    "result": 3
+                  },
+                  "params": []
+                }
               }
             ]
           },

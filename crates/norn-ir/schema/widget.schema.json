@@ -1,68 +1,38 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "WidgetPayload",
-  "type": "object",
-  "properties": {
-    "actionBindings": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/WidgetActionBinding"
-      }
-    },
-    "dataDependencies": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/WidgetDataDependency"
-      }
-    },
-    "extensions": {
-      "description": "Reserved extension slots keyed by `<name>/<semver>`.",
-      "type": "object",
-      "additionalProperties": {
-        "$ref": "#/$defs/JsonValue"
-      }
-    },
-    "permissions": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/WidgetPermission"
-      }
-    },
-    "projectionHints": {
-      "$ref": "#/$defs/WidgetProjectionHints"
-    },
-    "proposal": {
-      "$ref": "#/$defs/ProposalMetadata"
-    },
-    "ux": {
-      "$ref": "#/$defs/WidgetUx"
-    },
-    "viewStates": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/WidgetViewState"
-      }
-    },
-    "widgetId": {
-      "type": "string"
-    },
-    "widgetVersion": {
-      "$ref": "#/$defs/IrVersion01"
-    }
-  },
-  "additionalProperties": false,
-  "required": [
-    "widgetVersion",
-    "widgetId",
-    "dataDependencies",
-    "viewStates",
-    "actionBindings",
-    "permissions"
-  ],
   "$defs": {
+    "Arm": {
+      "additionalProperties": false,
+      "description": "One row of a match table: a pattern per column, an optional guard, and the body it selects.",
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/Block"
+        },
+        "guard": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Block"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pats": {
+          "items": {
+            "$ref": "#/$defs/Pat"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "pats",
+        "body"
+      ],
+      "type": "object"
+    },
     "ArtifactRef": {
+      "additionalProperties": false,
       "description": "A pinned reference to an artifact.",
-      "type": "object",
       "properties": {
         "id": {
           "description": "Artifact identity.",
@@ -73,18 +43,473 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "id",
         "version"
+      ],
+      "type": "object"
+    },
+    "BinOp": {
+      "description": "A binary operator; arithmetic is checked and traps instead of wrapping.\n`Add` also concatenates two text operands, with the result checked against\nits declared UTF-8 byte limit and charged in proportion to its bound.",
+      "enum": [
+        "add",
+        "sub",
+        "mul",
+        "min",
+        "max",
+        "eq",
+        "ne",
+        "lt",
+        "le",
+        "gt",
+        "ge",
+        "and",
+        "or"
+      ],
+      "type": "string"
+    },
+    "Block": {
+      "additionalProperties": false,
+      "description": "A sequence of bindings and the value it yields.",
+      "properties": {
+        "lets": {
+          "items": {
+            "$ref": "#/$defs/Let"
+          },
+          "type": "array"
+        },
+        "result": {
+          "$ref": "#/$defs/ValueId"
+        }
+      },
+      "required": [
+        "lets",
+        "result"
+      ],
+      "type": "object"
+    },
+    "CoreInteger": {
+      "oneOf": [
+        {
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        {
+          "allOf": [
+            {
+              "pattern": "^(0|([1-9][0-9]{0,17}|9223372036854775807|[1-8][0-9]{18}|9[0-1][0-9]{17}|92[0-1][0-9]{16}|922[0-2][0-9]{15}|9223[0-2][0-9]{14}|92233[0-6][0-9]{13}|922337[0-1][0-9]{12}|92233720[0-2][0-9]{10}|922337203[0-5][0-9]{9}|9223372036[0-7][0-9]{8}|92233720368[0-4][0-9]{7}|922337203685[0-3][0-9]{6}|9223372036854[0-6][0-9]{5}|92233720368547[0-6][0-9]{4}|922337203685477[0-4][0-9]{3}|9223372036854775[0-7][0-9]{2}|922337203685477580[0-6][0-9]{0})|-([1-9][0-9]{0,17}|9223372036854775808|[1-8][0-9]{18}|9[0-1][0-9]{17}|92[0-1][0-9]{16}|922[0-2][0-9]{15}|9223[0-2][0-9]{14}|92233[0-6][0-9]{13}|922337[0-1][0-9]{12}|92233720[0-2][0-9]{10}|922337203[0-5][0-9]{9}|9223372036[0-7][0-9]{8}|92233720368[0-4][0-9]{7}|922337203685[0-3][0-9]{6}|9223372036854[0-6][0-9]{5}|92233720368547[0-6][0-9]{4}|922337203685477[0-4][0-9]{3}|9223372036854775[0-7][0-9]{2}|922337203685477580[0-7][0-9]{0}))(?![\\s\\S])",
+              "type": "string"
+            },
+            {
+              "not": {
+                "pattern": "^-?(0|([1-9][0-9]{0,14}|9007199254740991|[1-8][0-9]{15}|900[0-6][0-9]{12}|9007[0-0][0-9]{11}|90071[0-8][0-9]{10}|900719[0-8][0-9]{9}|9007199[0-1][0-9]{8}|90071992[0-4][0-9]{7}|900719925[0-3][0-9]{6}|9007199254[0-6][0-9]{5}|90071992547[0-3][0-9]{4}|9007199254740[0-8][0-9]{2}|90071992547409[0-8][0-9]{1}|900719925474099[0-0][0-9]{0}))(?![\\s\\S])"
+              }
+            }
+          ]
+        }
       ]
+    },
+    "CoreProgram": {
+      "additionalProperties": false,
+      "description": "A typed core program: parameters, match tables and one body block.",
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/Block"
+        },
+        "params": {
+          "$ref": "#/$defs/IdxVec"
+        },
+        "tables": {
+          "$ref": "#/$defs/IdxVec2"
+        }
+      },
+      "required": [
+        "params",
+        "body"
+      ],
+      "type": "object"
+    },
+    "CoreType": {
+      "description": "A refined core type, tagged by `kind`.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "`true` or `false`.",
+          "properties": {
+            "kind": {
+              "const": "bool",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A bounded integer.",
+          "properties": {
+            "hi": {
+              "$ref": "#/$defs/CoreInteger"
+            },
+            "kind": {
+              "const": "int",
+              "type": "string"
+            },
+            "lo": {
+              "$ref": "#/$defs/CoreInteger"
+            }
+          },
+          "required": [
+            "kind",
+            "lo",
+            "hi"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A bounded exact decimal.",
+          "properties": {
+            "hi": {
+              "$ref": "#/$defs/DecimalLiteral"
+            },
+            "kind": {
+              "const": "decimal",
+              "type": "string"
+            },
+            "lo": {
+              "$ref": "#/$defs/DecimalLiteral"
+            },
+            "rounding": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rounding"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "VAL-ROUND: explicit store/rescale mode; omission means exact/refuse."
+            },
+            "scale": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "scale",
+            "lo",
+            "hi"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A bounded exact decimal of one unit.",
+          "properties": {
+            "amount": {
+              "$ref": "#/$defs/DecimalTy"
+            },
+            "kind": {
+              "const": "quantity",
+              "type": "string"
+            },
+            "unit": {
+              "$ref": "#/$defs/UnitRef"
+            }
+          },
+          "required": [
+            "kind",
+            "amount",
+            "unit"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An ISO 4217 currency code.",
+          "properties": {
+            "kind": {
+              "const": "currency",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Text of at most `max_bytes` UTF-8 bytes.",
+          "properties": {
+            "kind": {
+              "const": "text",
+              "type": "string"
+            },
+            "maxBytes": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "maxBytes"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "One of a closed set of values.",
+          "properties": {
+            "kind": {
+              "const": "enum",
+              "type": "string"
+            },
+            "values": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array",
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "kind",
+            "values"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An instant with an explicit offset.",
+          "properties": {
+            "kind": {
+              "const": "instant",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A calendar date with no time and no zone.",
+          "properties": {
+            "kind": {
+              "const": "date",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An exact elapsed duration.",
+          "properties": {
+            "kind": {
+              "const": "duration",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An absent or present value.",
+          "properties": {
+            "inner": {
+              "$ref": "#/$defs/CoreType"
+            },
+            "kind": {
+              "const": "option",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "inner"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A list of at most `max_len` elements.",
+          "properties": {
+            "elem": {
+              "$ref": "#/$defs/CoreType"
+            },
+            "kind": {
+              "const": "list",
+              "type": "string"
+            },
+            "maxLen": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "elem",
+            "maxLen"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A closed record; every member is present.",
+          "properties": {
+            "kind": {
+              "const": "record",
+              "type": "string"
+            },
+            "members": {
+              "additionalProperties": {
+                "$ref": "#/$defs/CoreType"
+              },
+              "type": "object"
+            }
+          },
+          "required": [
+            "kind",
+            "members"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Opaque JSON the checker does not interpret.",
+          "properties": {
+            "kind": {
+              "const": "json-ext",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "DateOverflowMode": {
+      "description": "What [`Op::DateAddMonths`] does when the day does not exist in the target month.",
+      "oneOf": [
+        {
+          "const": "clamp",
+          "description": "Clamp to the month's last day.",
+          "type": "string"
+        },
+        {
+          "const": "reject",
+          "description": "Trap with [`TrapKind::DateOverflow`].",
+          "type": "string"
+        }
+      ]
+    },
+    "DecimalLiteral": {
+      "description": "An exact decimal number written as a JSON string: an optional `-`, an\ninteger part without leading zeros, and an optional fraction\n(`\"0\"`, `\"-12\"`, `\"19.990\"`). No exponent, no `+`.\n\nTrailing fraction zeros are kept: they carry the literal's scale.",
+      "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+      "type": "string"
+    },
+    "DecimalTy": {
+      "additionalProperties": false,
+      "description": "An exact decimal held at `scale` fraction digits within `[lo, hi]`.",
+      "properties": {
+        "hi": {
+          "$ref": "#/$defs/DecimalLiteral"
+        },
+        "lo": {
+          "$ref": "#/$defs/DecimalLiteral"
+        },
+        "rounding": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Rounding"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "VAL-ROUND: explicit store/rescale mode; omission means exact/refuse."
+        },
+        "scale": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "scale",
+        "lo",
+        "hi"
+      ],
+      "type": "object"
+    },
+    "HitPolicyV3": {
+      "description": "Which matching arms a table evaluates.",
+      "oneOf": [
+        {
+          "const": "unique",
+          "description": "Exactly one arm may match; an overlap is a checker error.",
+          "type": "string"
+        },
+        {
+          "const": "first",
+          "description": "The first matching arm in arm order.",
+          "type": "string"
+        },
+        {
+          "const": "collect",
+          "description": "Every matching arm, in arm order.",
+          "type": "string"
+        }
+      ]
+    },
+    "IdxVec": {
+      "description": "A vector addressed by one id type. Reads are checked: there is no `Index`.",
+      "items": {
+        "$ref": "#/$defs/Param"
+      },
+      "type": "array"
+    },
+    "IdxVec2": {
+      "description": "A vector addressed by one id type. Reads are checked: there is no `Index`.",
+      "items": {
+        "$ref": "#/$defs/MatchTable"
+      },
+      "type": "array"
+    },
+    "IdxVec3": {
+      "description": "A vector addressed by one id type. Reads are checked: there is no `Index`.",
+      "items": {
+        "$ref": "#/$defs/Arm"
+      },
+      "type": "array"
     },
     "IrVersion01": {
       "description": "The only IR `0.1` version literal of the connector, widget, customization,\npolicy, derived, and setting roots and of ontology business packs.",
-      "type": "string",
       "enum": [
         "0.1"
-      ]
+      ],
+      "type": "string"
     },
     "JsonValue": {
       "anyOf": [
@@ -95,36 +520,1119 @@
           "type": "boolean"
         },
         {
-          "type": "number",
-          "format": "double"
+          "format": "double",
+          "type": "number"
         },
         {
           "type": "string"
         },
         {
-          "type": "array",
           "items": {
             "$ref": "#/$defs/JsonValue"
-          }
+          },
+          "type": "array"
         },
         {
-          "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/JsonValue"
-          }
+          },
+          "type": "object"
+        }
+      ]
+    },
+    "Let": {
+      "additionalProperties": false,
+      "description": "One binding: `id: ty = op`.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ValueId"
+        },
+        "op": {
+          "$ref": "#/$defs/Op"
+        },
+        "ty": {
+          "$ref": "#/$defs/CoreType"
+        }
+      },
+      "required": [
+        "id",
+        "ty",
+        "op"
+      ],
+      "type": "object"
+    },
+    "LinkId": {
+      "description": "A role name of a link: the link id on the source type, or the inverse\non the target type. Same grammar as a property id\n([`MEMBER_ID_PATTERN`]); properties, links, and inverse roles share one\nmember name space per object type.",
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "type": "string"
+    },
+    "Literal": {
+      "description": "An exact constant.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "bool",
+              "type": "string"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "int",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/CoreInteger"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "decimal",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/DecimalLiteral"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "text",
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "enum",
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An ISO 8601 calendar date (`YYYY-MM-DD`).",
+          "properties": {
+            "kind": {
+              "const": "date",
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "none",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
         }
       ]
     },
     "LocaleText": {
-      "description": "Locale-keyed user-facing text.",
-      "type": "object",
       "additionalProperties": {
         "type": "string"
-      }
+      },
+      "description": "Locale-keyed user-facing text.",
+      "type": "object"
+    },
+    "MatchTable": {
+      "additionalProperties": false,
+      "description": "A match table: typed columns, a hit policy and arms in order.",
+      "properties": {
+        "arms": {
+          "$ref": "#/$defs/IdxVec3"
+        },
+        "columns": {
+          "items": {
+            "$ref": "#/$defs/CoreType"
+          },
+          "type": "array"
+        },
+        "hitPolicy": {
+          "$ref": "#/$defs/HitPolicyV3"
+        }
+      },
+      "required": [
+        "hitPolicy",
+        "columns",
+        "arms"
+      ],
+      "type": "object"
+    },
+    "Op": {
+      "description": "One operation over earlier values, tagged by `kind`.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "const",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/Literal"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "param",
+              "type": "string"
+            },
+            "param": {
+              "$ref": "#/$defs/ParamId"
+            }
+          },
+          "required": [
+            "kind",
+            "param"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "read",
+              "type": "string"
+            },
+            "path": {
+              "$ref": "#/$defs/ReadPath"
+            }
+          },
+          "required": [
+            "kind",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "exists",
+              "type": "string"
+            },
+            "path": {
+              "$ref": "#/$defs/ReadPath"
+            }
+          },
+          "required": [
+            "kind",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "arg": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "fun": {
+              "$ref": "#/$defs/UnOp"
+            },
+            "kind": {
+              "const": "un",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "fun",
+            "arg"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "fun": {
+              "$ref": "#/$defs/BinOp"
+            },
+            "kind": {
+              "const": "bin",
+              "type": "string"
+            },
+            "lhs": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "rhs": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "fun",
+            "lhs",
+            "rhs"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Exact division quantized to `scale` digits by `rounding`.",
+          "properties": {
+            "den": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "kind": {
+              "const": "div",
+              "type": "string"
+            },
+            "num": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "rounding": {
+              "$ref": "#/$defs/Rounding"
+            },
+            "scale": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "num",
+            "den",
+            "rounding",
+            "scale"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "date": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "kind": {
+              "const": "date-add-months",
+              "type": "string"
+            },
+            "mode": {
+              "$ref": "#/$defs/DateOverflowMode"
+            },
+            "months": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "date",
+            "months",
+            "mode"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Half-open Allen interval overlap over four instants `[a_start, a_end)` and\n`[b_start, b_end)`. Validates `a_start < a_end` and `b_start < b_end`\nbefore checking `a_start < b_end && b_start < a_end`; zero-length or\nreversed endpoints on either side trap with [`TrapKind::InvalidInterval`].",
+          "properties": {
+            "aEnd": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "aStart": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "bEnd": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "bStart": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "kind": {
+              "const": "intervals-overlap",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "aStart",
+            "aEnd",
+            "bStart",
+            "bEnd"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Whether `text` begins with `prefix`.",
+          "properties": {
+            "kind": {
+              "const": "starts-with",
+              "type": "string"
+            },
+            "prefix": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "text": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "text",
+            "prefix"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The first `count` Unicode scalar values of `text`, where `count` is\nstatically bounded by [`MAX_TAKE_SCALARS`].",
+          "properties": {
+            "count": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "take",
+              "type": "string"
+            },
+            "text": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "text",
+            "count"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The maximal runs of ASCII letters and digits in `text`, in order: at\nmost `max_count` runs, each truncated to its first `max_bytes` bytes,\nas a `List<Text>`. Both caps are statically bounded by\n[`MAX_TOKEN_COUNT`] and [`MAX_TOKEN_BYTES`]; either at zero yields an\nempty list.",
+          "properties": {
+            "kind": {
+              "const": "tokens",
+              "type": "string"
+            },
+            "maxBytes": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxCount": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "text": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "text",
+            "maxCount",
+            "maxBytes"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Signed calendar-day difference `to - from` between two dates.",
+          "properties": {
+            "from": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "kind": {
+              "const": "days-between",
+              "type": "string"
+            },
+            "to": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "from",
+            "to"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Exact signed elapsed seconds `to - from` between two instants, as a\n`Decimal` at [`SECONDS_BETWEEN_SCALE`] whose mantissa is the nanosecond\ndifference; traps with [`TrapKind::Overflow`] when that difference\nexceeds the 96-bit decimal mantissa.",
+          "properties": {
+            "from": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "kind": {
+              "const": "seconds-between",
+              "type": "string"
+            },
+            "to": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "from",
+            "to"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Add signed `days` to `date`, trapping with [`TrapKind::DateOverflow`]\nwhen the result leaves years `0001..=9999`.",
+          "properties": {
+            "date": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "days": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "kind": {
+              "const": "add-days",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "date",
+            "days"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Add signed `seconds` to `instant`, trapping with\n[`TrapKind::DateOverflow`] on range overflow.",
+          "properties": {
+            "instant": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "kind": {
+              "const": "add-seconds",
+              "type": "string"
+            },
+            "seconds": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "instant",
+            "seconds"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Resolve offset-free local wall-clock timestamp `local` in IANA timezone\n`zone` under DST policy `policy` (`\"reject\"`, `\"earlier\"`, or `\"later\"`)\nusing the pinned `2025b` IANA timezone database.",
+          "properties": {
+            "kind": {
+              "const": "resolve-local-timestamp",
+              "type": "string"
+            },
+            "local": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "policy": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "zone": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "local",
+            "zone",
+            "policy"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Concatenate two bounded lists of compatible element type in order.\nTraps with [`TrapKind::ListTooLong`] if the combined item count or\ncanonical JSON byte size exceeds the declared or hard collection limit.",
+          "properties": {
+            "kind": {
+              "const": "list-concat",
+              "type": "string"
+            },
+            "lhs": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "rhs": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "lhs",
+            "rhs"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Checked fixed-scale arithmetic (`0..=18` fraction digits) over checked\n`i128` intermediates with a 96-bit signed mantissa result at `scale`,\nquantized by `rounding`.",
+          "properties": {
+            "fun": {
+              "$ref": "#/$defs/ScaledOp"
+            },
+            "kind": {
+              "const": "scaled-binary",
+              "type": "string"
+            },
+            "lhs": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "rhs": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "rounding": {
+              "$ref": "#/$defs/Rounding"
+            },
+            "scale": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "fun",
+            "lhs",
+            "rhs",
+            "scale",
+            "rounding"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Exact aggregate over bounded `list`, restricted to items admitted by\n`filter`. Terms are compared at one shared scale without rounding or\nintermediate narrowing. [`TallyMeasure::Count`] yields `Int`;\n[`TallyMeasure::SumCompare`] yields `Bool`.",
+          "properties": {
+            "filter": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TallyFilter"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "kind": {
+              "const": "tally",
+              "type": "string"
+            },
+            "list": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "measure": {
+              "$ref": "#/$defs/TallyMeasure"
+            }
+          },
+          "required": [
+            "kind",
+            "list",
+            "measure"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "cond": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "kind": {
+              "const": "if",
+              "type": "string"
+            },
+            "otherwise": {
+              "$ref": "#/$defs/Block"
+            },
+            "then": {
+              "$ref": "#/$defs/Block"
+            }
+          },
+          "required": [
+            "kind",
+            "cond",
+            "then",
+            "otherwise"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The first (or every, per the table's hit policy) arm of `table` whose\npatterns match `scrutinees`.",
+          "properties": {
+            "kind": {
+              "const": "match",
+              "type": "string"
+            },
+            "scrutinees": {
+              "items": {
+                "$ref": "#/$defs/ValueId"
+              },
+              "type": "array"
+            },
+            "table": {
+              "$ref": "#/$defs/TableId"
+            }
+          },
+          "required": [
+            "kind",
+            "table",
+            "scrutinees"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A left fold over a bounded list; `acc` and `elem` are bound in `step`.",
+          "properties": {
+            "acc": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "elem": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "init": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "kind": {
+              "const": "fold",
+              "type": "string"
+            },
+            "list": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "step": {
+              "$ref": "#/$defs/Block"
+            }
+          },
+          "required": [
+            "kind",
+            "list",
+            "init",
+            "acc",
+            "elem",
+            "step"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "unwrap",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Construct a closed record from earlier bindings. Keys must exactly\nmatch the declared members. No implicit reads or computed keys.",
+          "properties": {
+            "fields": {
+              "additionalProperties": {
+                "$ref": "#/$defs/ValueId"
+              },
+              "type": "object"
+            },
+            "kind": {
+              "const": "record",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "fields"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Construct a bounded list in declared order, including repeated values.",
+          "properties": {
+            "items": {
+              "items": {
+                "$ref": "#/$defs/ValueId"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "list",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "items"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "field": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "field",
+              "type": "string"
+            },
+            "record": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "record",
+            "field"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Lower `value`'s label under the named declassification rule.",
+          "properties": {
+            "kind": {
+              "const": "declassify",
+              "type": "string"
+            },
+            "rule": {
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "value",
+            "rule"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Raise `value`'s integrity to trusted under the named\n`\"<boundary>/<justification>\"` endorsement rule; the value is unchanged.",
+          "properties": {
+            "kind": {
+              "const": "endorse",
+              "type": "string"
+            },
+            "rule": {
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "value",
+            "rule"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The reviewed, effective-dated version of setting `key` active on the\ndate `as_of`, or on the evaluation's own date when `as_of` is absent.\nA non-optional binding traps with [`TrapKind::SettingMissing`] when no\nversion is active.",
+          "properties": {
+            "asOf": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ValueId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "key": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "read-setting",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "key"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Param": {
+      "additionalProperties": false,
+      "description": "A named, typed program input.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "ty": {
+          "$ref": "#/$defs/CoreType"
+        }
+      },
+      "required": [
+        "name",
+        "ty"
+      ],
+      "type": "object"
+    },
+    "ParamId": {
+      "description": "A parameter of a core program.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "Pat": {
+      "description": "A pattern over one scrutinee, tagged by `kind`.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "bool",
+              "type": "string"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An inclusive `i64` range. Bounds outside the safe JSON integer range use canonical decimal strings.",
+          "properties": {
+            "hi": {
+              "$ref": "#/$defs/CoreInteger"
+            },
+            "kind": {
+              "const": "int-range",
+              "type": "string"
+            },
+            "lo": {
+              "$ref": "#/$defs/CoreInteger"
+            }
+          },
+          "required": [
+            "kind",
+            "lo",
+            "hi"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An inclusive decimal interval with both bounds at `scale` digits.",
+          "properties": {
+            "hi": {
+              "$ref": "#/$defs/DecimalLiteral"
+            },
+            "kind": {
+              "const": "dec-interval",
+              "type": "string"
+            },
+            "lo": {
+              "$ref": "#/$defs/DecimalLiteral"
+            },
+            "scale": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "scale",
+            "lo",
+            "hi"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "enum-in",
+              "type": "string"
+            },
+            "values": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array",
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "kind",
+            "values"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "text-in",
+              "type": "string"
+            },
+            "values": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array",
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "kind",
+            "values"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An absent optional value.",
+          "properties": {
+            "kind": {
+              "const": "none",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A present optional value matching `inner`.",
+          "properties": {
+            "inner": {
+              "$ref": "#/$defs/Pat"
+            },
+            "kind": {
+              "const": "some",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "inner"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "wild",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PropertyId": {
+      "description": "Id of a property within its object type (`sku_code`), unique there.",
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "type": "string"
     },
     "PropertyRef": {
+      "additionalProperties": false,
       "description": "A property on a resolved data binding.",
-      "type": "object",
       "properties": {
         "bindingId": {
           "description": "Data binding whose object type owns the property.",
@@ -135,23 +1643,25 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "bindingId",
         "propertyId"
-      ]
+      ],
+      "type": "object"
     },
     "ProposalActor": {
       "description": "Who proposed a definition.",
-      "type": "string",
       "enum": [
         "agent",
         "user"
-      ]
+      ],
+      "type": "string"
     },
     "ProposalMetadata": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
       "description": "Preview-proposal metadata carried by agent- or user-proposed connector and\nwidget definitions.",
-      "type": "object",
       "properties": {
         "mode": {
           "$ref": "#/$defs/ProposalMode"
@@ -166,27 +1676,178 @@
           "type": "string"
         }
       },
-      "additionalProperties": {
-        "$ref": "#/$defs/JsonValue"
-      },
       "required": [
         "mode",
         "proposedBy"
-      ]
+      ],
+      "type": "object"
     },
     "ProposalMode": {
       "description": "How a proposal may be applied. Only previews exist today.",
-      "type": "string",
       "enum": [
         "preview"
+      ],
+      "type": "string"
+    },
+    "ReadPath": {
+      "additionalProperties": false,
+      "description": "A stored property reached from a slice alias through zero or more link hops.",
+      "properties": {
+        "alias": {
+          "type": "string"
+        },
+        "hops": {
+          "items": {
+            "$ref": "#/$defs/LinkId"
+          },
+          "type": "array"
+        },
+        "property": {
+          "$ref": "#/$defs/PropertyId"
+        }
+      },
+      "required": [
+        "alias",
+        "property"
+      ],
+      "type": "object"
+    },
+    "Rounding": {
+      "description": "FOLD-ARITHMETIC / VAL-ROUND: a rounding site declares its mode explicitly.",
+      "enum": [
+        "refuse",
+        "toward_zero",
+        "half_even",
+        "half_away_from_zero",
+        "floor"
+      ],
+      "type": "string"
+    },
+    "RowComparison": {
+      "description": "A comparison operator.",
+      "oneOf": [
+        {
+          "const": "equal",
+          "description": "`==`.",
+          "type": "string"
+        },
+        {
+          "const": "not-equal",
+          "description": "`!=`.",
+          "type": "string"
+        },
+        {
+          "const": "less",
+          "description": "`<`.",
+          "type": "string"
+        },
+        {
+          "const": "less-or-equal",
+          "description": "`<=`.",
+          "type": "string"
+        },
+        {
+          "const": "greater",
+          "description": "`>`.",
+          "type": "string"
+        },
+        {
+          "const": "greater-or-equal",
+          "description": "`>=`.",
+          "type": "string"
+        }
+      ]
+    },
+    "ScaledOp": {
+      "description": "Fixed-scale checked arithmetic operator for [`Op::ScaledBinary`].",
+      "enum": [
+        "add",
+        "subtract",
+        "multiply",
+        "divide"
+      ],
+      "type": "string"
+    },
+    "TableId": {
+      "description": "A match table of a core program.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "TallyFilter": {
+      "additionalProperties": false,
+      "description": "Admits an item of a record list when its scalar `field` compares `cmp`\nagainst outer scalar `rhs`, exactly at one shared scale.",
+      "properties": {
+        "cmp": {
+          "$ref": "#/$defs/RowComparison"
+        },
+        "field": {
+          "type": "string"
+        },
+        "rhs": {
+          "$ref": "#/$defs/ValueId"
+        }
+      },
+      "required": [
+        "field",
+        "cmp",
+        "rhs"
+      ],
+      "type": "object"
+    },
+    "TallyMeasure": {
+      "description": "What [`Op::Tally`] computes over the admitted items.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The admitted item count, as `Int`.",
+          "properties": {
+            "kind": {
+              "const": "count",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Whether the exact sum of admitted terms compares `cmp` against outer\nscalar `rhs`, as `Bool`. Each term is record field `field`, or the item\nitself when `field` is absent and the list holds numeric scalars.",
+          "properties": {
+            "cmp": {
+              "$ref": "#/$defs/RowComparison"
+            },
+            "field": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "sum-compare",
+              "type": "string"
+            },
+            "rhs": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "cmp",
+            "rhs"
+          ],
+          "type": "object"
+        }
       ]
     },
     "UiSemanticAnchor": {
       "description": "Semantic anchor binding one free-form UI slot to a backend ontology contract.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "An action trigger surface bound to a backend action and optional object type.",
-          "type": "object",
           "properties": {
             "actionId": {
               "description": "Action binding or action artifact identifier triggered by this slot.",
@@ -197,8 +1858,8 @@
               "type": "boolean"
             },
             "kind": {
-              "type": "string",
-              "const": "action_trigger"
+              "const": "action_trigger",
+              "type": "string"
             },
             "locksOnPending": {
               "description": "Whether the trigger locks while the backend call is pending.",
@@ -221,24 +1882,24 @@
               "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "slot",
             "actionId"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A numeric measure or money display surface bound to a backend property.",
-          "type": "object",
           "properties": {
             "bindsUnitOrCurrency": {
               "description": "Whether the surface renders the authoritative unit or ISO 4217 currency.",
               "type": "boolean"
             },
             "kind": {
-              "type": "string",
-              "const": "measure_display"
+              "const": "measure_display",
+              "type": "string"
             },
             "objectType": {
               "description": "Bound backend object type name.",
@@ -253,17 +1914,17 @@
               "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "slot",
             "objectType",
             "property"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A temporal interval view or editor bound to a `core.TimeInterval` object.",
-          "type": "object",
           "properties": {
             "bindsEnd": {
               "description": "Whether the surface binds the interval end endpoint (`ends_at`).",
@@ -278,8 +1939,8 @@
               "type": "boolean"
             },
             "kind": {
-              "type": "string",
-              "const": "interval_view"
+              "const": "interval_view",
+              "type": "string"
             },
             "objectType": {
               "description": "Bound backend object type name.",
@@ -294,16 +1955,16 @@
               "type": "boolean"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "slot",
             "objectType"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "An approval decision surface bound to a `gov.Approval` object.",
-          "type": "object",
           "properties": {
             "enforcesSodInEnabledWhen": {
               "description": "Whether `enabledWhen` enforces separation of duties (`actor != requester`).",
@@ -318,8 +1979,8 @@
               "type": "boolean"
             },
             "kind": {
-              "type": "string",
-              "const": "approval_gate"
+              "const": "approval_gate",
+              "type": "string"
             },
             "objectType": {
               "description": "Bound backend object type name.",
@@ -330,27 +1991,27 @@
               "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "slot",
             "objectType"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A lifecycle status badge or indicator bound to a backend object lifecycle.",
-          "type": "object",
           "properties": {
             "coveredStates": {
               "description": "Exhaustive list of backend lifecycle states handled by this badge.",
-              "type": "array",
               "items": {
                 "type": "string"
-              }
+              },
+              "type": "array"
             },
             "kind": {
-              "type": "string",
-              "const": "lifecycle_badge"
+              "const": "lifecycle_badge",
+              "type": "string"
             },
             "lifecycleProperty": {
               "description": "Bound lifecycle property id on `object_type`.",
@@ -365,25 +2026,25 @@
               "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "slot",
             "objectType",
             "lifecycleProperty"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A derived/KPI or observed surface wired to provenance drill-down.",
-          "type": "object",
           "properties": {
             "exposesLineageAffordance": {
               "description": "Whether the surface exposes an inspectable lineage/provenance affordance.",
               "type": "boolean"
             },
             "kind": {
-              "type": "string",
-              "const": "provenance_trigger"
+              "const": "provenance_trigger",
+              "type": "string"
             },
             "objectType": {
               "description": "Bound backend object type name.",
@@ -394,25 +2055,86 @@
               "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "slot",
             "objectType"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
+    "UnOp": {
+      "description": "A unary operator.",
+      "oneOf": [
+        {
+          "enum": [
+            "not",
+            "neg",
+            "abs",
+            "is-some",
+            "len"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "trim",
+          "description": "Strip leading and trailing Unicode whitespace from a text value.",
+          "type": "string"
+        }
+      ]
+    },
+    "UnitRef": {
+      "additionalProperties": false,
+      "description": "A reference to a unit of measure in a standard unit vocabulary.\nThe code is not interpreted here; resolving it against the\nvocabulary is registry work.",
+      "properties": {
+        "code": {
+          "description": "The unit's code in `system` (UCUM `kg`, `m/s`; QUDT `unit:KiloGM`).",
+          "type": "string"
+        },
+        "system": {
+          "$ref": "#/$defs/UnitSystem"
+        }
+      },
+      "required": [
+        "system",
+        "code"
+      ],
+      "type": "object"
+    },
+    "UnitSystem": {
+      "description": "A standard unit vocabulary.",
+      "oneOf": [
+        {
+          "const": "ucum",
+          "description": "The Unified Code for Units of Measure (case-sensitive codes).",
+          "type": "string"
+        },
+        {
+          "const": "qudt",
+          "description": "A QUDT unit (`unit:` local name).",
+          "type": "string"
+        }
+      ]
+    },
+    "ValueId": {
+      "description": "A let-bound value of a core program.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
     "WholeNumber": {
       "description": "A non-negative integral JSON number.\n\nIR JSON numbers are binary64 ([`JsonValue::Number`]), so a count written\nas `3` and one decoded as `3.0` are the same value. This accepts any\nintegral, non-negative number up to 2^53 (the exact-integer range of\nbinary64), matching the validators' `fract() == 0.0` checks; each member's\nlower bound stays a checker rule.",
-      "type": "integer",
       "format": "uint64",
       "maximum": 9007199254740992,
-      "minimum": 0
+      "minimum": 0,
+      "type": "integer"
     },
     "WidgetActionBinding": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
       "description": "A widget control bound to a Norn action (never a raw mutation).",
-      "type": "object",
       "properties": {
         "actionId": {
           "type": "string"
@@ -428,94 +2150,92 @@
           "type": "string"
         },
         "requiredPermissions": {
-          "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         }
-      },
-      "additionalProperties": {
-        "$ref": "#/$defs/JsonValue"
       },
       "required": [
         "bindingId",
         "actionId",
         "label",
         "requiredPermissions"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetActionConfirmation": {
+      "additionalProperties": false,
       "description": "Action severity and confirmation strength.",
-      "type": "object",
       "properties": {
         "message": {
-          "description": "Optional localized explanation of the action's consequences.",
-          "$ref": "#/$defs/WidgetText"
+          "$ref": "#/$defs/WidgetText",
+          "description": "Optional localized explanation of the action's consequences."
         },
         "phrase": {
-          "description": "Required localized phrase for typed confirmation; absent otherwise.",
-          "$ref": "#/$defs/WidgetText"
+          "$ref": "#/$defs/WidgetText",
+          "description": "Required localized phrase for typed confirmation; absent otherwise."
         },
         "severity": {
-          "description": "Impact if the action is executed.",
-          "$ref": "#/$defs/WidgetActionSeverity"
+          "$ref": "#/$defs/WidgetActionSeverity",
+          "description": "Impact if the action is executed."
         },
         "strength": {
-          "description": "User confirmation required before execution.",
-          "$ref": "#/$defs/WidgetConfirmationStrength"
+          "$ref": "#/$defs/WidgetConfirmationStrength",
+          "description": "User confirmation required before execution."
         }
       },
-      "additionalProperties": false,
       "required": [
         "severity",
         "strength"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetActionLocation": {
       "description": "Supported action locations.",
       "oneOf": [
         {
+          "const": "toolbar",
           "description": "Page toolbar.",
-          "type": "string",
-          "const": "toolbar"
+          "type": "string"
         },
         {
+          "const": "row",
           "description": "A row in a list.",
-          "type": "string",
-          "const": "row"
+          "type": "string"
         },
         {
+          "const": "selection",
           "description": "A selected set of list rows.",
-          "type": "string",
-          "const": "selection"
+          "type": "string"
         },
         {
+          "const": "detail",
           "description": "Object detail surface.",
-          "type": "string",
-          "const": "detail"
+          "type": "string"
         },
         {
+          "const": "form_footer",
           "description": "Form footer.",
-          "type": "string",
-          "const": "form_footer"
+          "type": "string"
         }
       ]
     },
     "WidgetActionPlacement": {
+      "additionalProperties": false,
       "description": "A placement of a bound action in a page.",
-      "type": "object",
       "properties": {
         "bindingId": {
           "description": "Action binding to place.",
           "type": "string"
         },
         "confirmation": {
-          "description": "Required severity and confirmation strength for this placement.",
-          "$ref": "#/$defs/WidgetActionConfirmation"
+          "$ref": "#/$defs/WidgetActionConfirmation",
+          "description": "Required severity and confirmation strength for this placement."
         },
         "enabledWhen": {
-          "description": "Boolean condition required to enable the placement.",
-          "$ref": "#/$defs/ZenCondition"
+          "$ref": "#/$defs/WidgetCondition",
+          "description": "Boolean condition required to enable the placement."
         },
         "formId": {
           "description": "Opening this form defers invocation until its explicit submit.",
@@ -527,22 +2247,22 @@
         },
         "handlers": {
           "description": "Effects handled specifically by this invocation.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/WidgetEffectHandler"
-          }
+          },
+          "type": "array"
         },
         "label": {
-          "description": "Localized text shown on the action control.",
-          "$ref": "#/$defs/WidgetText"
+          "$ref": "#/$defs/WidgetText",
+          "description": "Localized text shown on the action control."
         },
         "location": {
-          "description": "Page location that hosts the action.",
-          "$ref": "#/$defs/WidgetActionLocation"
+          "$ref": "#/$defs/WidgetActionLocation",
+          "description": "Page location that hosts the action."
         },
         "order": {
-          "description": "Order within the location.",
-          "$ref": "#/$defs/WholeNumber"
+          "$ref": "#/$defs/WholeNumber",
+          "description": "Order within the location."
         },
         "placementId": {
           "description": "Stable placement id.",
@@ -557,14 +2277,13 @@
           "type": "string"
         },
         "selectionInputMapping": {
-          "description": "Selected values mapped to the action input members.",
-          "type": "object",
           "additionalProperties": {
-            "$ref": "#/$defs/ZenExpression"
-          }
+            "$ref": "#/$defs/CoreProgram"
+          },
+          "description": "Selected values mapped to the action input members.",
+          "type": "object"
         }
       },
-      "additionalProperties": false,
       "required": [
         "placementId",
         "bindingId",
@@ -573,36 +2292,37 @@
         "order",
         "selectionInputMapping",
         "confirmation"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetActionSeverity": {
       "description": "Impact category of an action.",
       "oneOf": [
         {
+          "const": "safe",
           "description": "Safe, routine action.",
-          "type": "string",
-          "const": "safe"
+          "type": "string"
         },
         {
+          "const": "confirm",
           "description": "Action should be confirmed.",
-          "type": "string",
-          "const": "confirm"
+          "type": "string"
         },
         {
+          "const": "destructive",
           "description": "Destructive action.",
-          "type": "string",
-          "const": "destructive"
+          "type": "string"
         },
         {
+          "const": "irreversible",
           "description": "Irreversible action.",
-          "type": "string",
-          "const": "irreversible"
+          "type": "string"
         }
       ]
     },
     "WidgetApp": {
+      "additionalProperties": false,
       "description": "The application shell for a set of pages.",
-      "type": "object",
       "properties": {
         "appId": {
           "description": "Stable app id.",
@@ -614,34 +2334,34 @@
         },
         "navigationItemIds": {
           "description": "Navigation items in display order.",
-          "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         },
         "pageRefs": {
           "description": "Pages this app may route to.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/WidgetPageRef"
-          }
+          },
+          "type": "array"
         },
         "routes": {
           "description": "Typed path-to-page routes.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/WidgetRoute"
-          }
+          },
+          "type": "array"
         }
       },
-      "additionalProperties": false,
       "required": [
         "appId",
         "entryPageId",
         "pageRefs",
         "routes",
         "navigationItemIds"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetBehavior": {
       "description": "A UI SDK foundation behaviour a node requires, `<area>/<module>` in the\ncatalog `norn-ui-checker` generates from the pinned `@ui-sdk/core`. It\nsays what the control must do for keyboard, focus and assistive\ntechnology, never how it looks.",
@@ -651,71 +2371,71 @@
       "description": "Every way a call or read the page awaits can end.",
       "oneOf": [
         {
+          "const": "accepted",
           "description": "The server committed the call or answered the read.",
-          "type": "string",
-          "const": "accepted"
+          "type": "string"
         },
         {
+          "const": "refused",
           "description": "The server refused with a coded refusal.",
-          "type": "string",
-          "const": "refused"
+          "type": "string"
         },
         {
+          "const": "pending_approval",
           "description": "The call waits for an approval decision (HTTP 202, APPROVAL-1).",
-          "type": "string",
-          "const": "pending_approval"
+          "type": "string"
         },
         {
+          "const": "answer_moved",
           "description": "The read's answer or snapshot moved under it (HTTP 409\n`core.projection.answer_moved`, `object.snapshot_moved`).",
-          "type": "string",
-          "const": "answer_moved"
+          "type": "string"
         },
         {
+          "const": "network_failure",
           "description": "No answer arrived (a network failure, a 5xx without a coded refusal).",
-          "type": "string",
-          "const": "network_failure"
+          "type": "string"
         },
         {
+          "const": "not_served",
           "description": "The host does not serve the route (a 404, the no-host 503).",
-          "type": "string",
-          "const": "not_served"
+          "type": "string"
         },
         {
+          "const": "stale",
           "description": "A subscribed read answered, but its live feed lapsed: show the\nsnapshot as of its time, never as current.",
-          "type": "string",
-          "const": "stale"
+          "type": "string"
         },
         {
+          "const": "subscription_refused",
           "description": "A subscribed read answered, but the server refused its subscription.",
-          "type": "string",
-          "const": "subscription_refused"
+          "type": "string"
         },
         {
+          "const": "timeout",
           "description": "The state's declared deadline passed first.",
-          "type": "string",
-          "const": "timeout"
+          "type": "string"
         },
         {
+          "const": "cancelled",
           "description": "The page cancelled the call.",
-          "type": "string",
-          "const": "cancelled"
+          "type": "string"
         }
       ]
     },
     "WidgetCatalogEntry": {
+      "additionalProperties": false,
       "description": "One catalog component: custom UI in any framework, joined\nto Norn only through these typed contracts. A renderer is an\nimplementation of the catalog.",
-      "type": "object",
       "properties": {
         "behaviors": {
           "description": "Accessibility behaviours the component implements.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/WidgetBehavior"
-          }
+          },
+          "type": "array"
         },
         "density": {
-          "description": "Density tier the component is drawn at.",
-          "$ref": "#/$defs/WidgetDensity"
+          "$ref": "#/$defs/WidgetDensity",
+          "description": "Density tier the component is drawn at."
         },
         "entryId": {
           "description": "Stable entry id.",
@@ -723,10 +2443,10 @@
         },
         "events": {
           "description": "Declared output events: the only things the component can say.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/WidgetCatalogEvent"
-          }
+          },
+          "type": "array"
         },
         "framework": {
           "description": "The framework the implementation is written in (informational, for\nrenderers and reviewers): `ui-sdk`, `foldkit`, `solid`, `react`, ...",
@@ -734,45 +2454,45 @@
         },
         "handles": {
           "description": "Values it draws faithfully beyond plain ones (a masked value, an exact decimal).",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/WidgetValueHandling"
-          }
+          },
+          "type": "array"
         },
         "label": {
-          "description": "Human-readable name.",
-          "$ref": "#/$defs/WidgetText"
+          "$ref": "#/$defs/WidgetText",
+          "description": "Human-readable name."
         },
         "machine": {
-          "description": "The component's own interaction machine; an opaque island has none.",
-          "$ref": "#/$defs/WidgetMachine"
+          "$ref": "#/$defs/WidgetMachine",
+          "description": "The component's own interaction machine; an opaque island has none."
         },
         "props": {
           "description": "Typed props: the only data the component receives.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/WidgetMachineField"
-          }
+          },
+          "type": "array"
         },
         "renders": {
-          "description": "The field type this component renders everywhere it appears (one\nrenderer per field type: grid, record, inspector and tooltips alike).",
-          "$ref": "#/$defs/WidgetValueType"
+          "$ref": "#/$defs/WidgetValueType",
+          "description": "The field type this component renders everywhere it appears (one\nrenderer per field type: grid, record, inspector and tooltips alike)."
         },
         "trust": {
-          "description": "Trust ladder position.",
-          "$ref": "#/$defs/WidgetTrust"
+          "$ref": "#/$defs/WidgetTrust",
+          "description": "Trust ladder position."
         }
       },
-      "additionalProperties": false,
       "required": [
         "entryId",
         "label",
         "trust"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetCatalogEvent": {
+      "additionalProperties": false,
       "description": "One declared output event of a catalog component.",
-      "type": "object",
       "properties": {
         "eventId": {
           "description": "Event name, unique within the entry.",
@@ -780,114 +2500,114 @@
         },
         "payload": {
           "description": "Typed payload members.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/WidgetMachineField"
-          }
+          },
+          "type": "array"
         }
       },
-      "additionalProperties": false,
       "required": [
         "eventId"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetCatalogRef": {
+      "additionalProperties": false,
       "description": "A catalog component named by a page: an entry of this contract's\ncatalog, or of a pinned widget artifact's.",
-      "type": "object",
       "properties": {
         "entryId": {
           "description": "The entry id.",
           "type": "string"
         },
         "widget": {
-          "description": "The widget artifact whose catalog holds the entry; omitted, this one.",
-          "$ref": "#/$defs/ArtifactRef"
+          "$ref": "#/$defs/ArtifactRef",
+          "description": "The widget artifact whose catalog holds the entry; omitted, this one."
         }
       },
-      "additionalProperties": false,
       "required": [
         "entryId"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetComponent": {
       "description": "Supported page components.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "A named section or tab with explicit field inclusion and order.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "section"
+              "const": "section",
+              "type": "string"
             },
             "section": {
               "$ref": "#/$defs/WidgetSection"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "section"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A bounded object list.",
-          "type": "object",
           "properties": {
             "dataBindingId": {
               "type": "string"
             },
             "fields": {
               "description": "Fields explicitly included in each row.",
-              "type": "array",
               "items": {
                 "$ref": "#/$defs/PropertyRef"
-              }
+              },
+              "type": "array"
             },
             "kind": {
-              "type": "string",
-              "const": "list"
+              "const": "list",
+              "type": "string"
             },
             "selection": {
-              "description": "Selection cardinality exposed to actions and record-value bindings.",
-              "$ref": "#/$defs/WidgetSelectionMode"
+              "$ref": "#/$defs/WidgetSelectionMode",
+              "description": "Selection cardinality exposed to actions and record-value bindings."
             },
             "states": {
-              "type": "array",
               "items": {
                 "$ref": "#/$defs/WidgetListState"
-              }
+              },
+              "type": "array"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "dataBindingId",
             "fields",
             "selection"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "One object detail view.",
-          "type": "object",
           "properties": {
             "dataBindingId": {
               "type": "string"
             },
             "kind": {
-              "type": "string",
-              "const": "detail"
+              "const": "detail",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "dataBindingId"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A dialog scope for in-flight actions and their outcomes.",
-          "type": "object",
           "properties": {
             "bindingId": {
               "description": "Action binding whose pending invocation makes this dialog blocking.",
@@ -899,43 +2619,43 @@
             },
             "dismissalMethods": {
               "description": "Declared ways to leave a terminal dialog state.",
-              "type": "array",
               "items": {
                 "$ref": "#/$defs/WidgetDismissalMethod"
-              }
+              },
+              "type": "array"
             },
             "kind": {
-              "type": "string",
-              "const": "dialog"
+              "const": "dialog",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "blocking"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A declared form.",
-          "type": "object",
           "properties": {
             "formId": {
               "type": "string"
             },
             "kind": {
-              "type": "string",
-              "const": "form"
+              "const": "form",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "formId"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "An editable, bounded ordered child collection owned by a form.",
-          "type": "object",
           "properties": {
             "collectionId": {
               "description": "Owned link id declared by the form action's pinned entity.",
@@ -947,26 +2667,26 @@
             },
             "fieldIds": {
               "description": "Field presentations rendered for every row.",
-              "type": "array",
               "items": {
                 "type": "string"
-              }
+              },
+              "type": "array"
             },
             "formId": {
               "description": "Form whose submit action owns the parent and row mutations.",
               "type": "string"
             },
             "kind": {
-              "type": "string",
-              "const": "child_grid"
+              "const": "child_grid",
+              "type": "string"
             },
             "label": {
-              "description": "Localized label used as the grid's accessible region and heading.",
-              "$ref": "#/$defs/WidgetText"
+              "$ref": "#/$defs/WidgetText",
+              "description": "Localized label used as the grid's accessible region and heading."
             },
             "maxRows": {
-              "description": "Maximum row count, checked against the owned collection declaration.",
-              "$ref": "#/$defs/WholeNumber"
+              "$ref": "#/$defs/WholeNumber",
+              "description": "Maximum row count, checked against the owned collection declaration."
             },
             "orderingKey": {
               "description": "Owned collection ordering property copied for renderer ordering; checker proves it matches EntityIR.",
@@ -977,7 +2697,6 @@
               "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "formId",
@@ -987,122 +2706,123 @@
             "rowOpsInputName",
             "maxRows",
             "fieldIds"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "One explicitly included presentation, including action-only form inputs.",
-          "type": "object",
           "properties": {
             "fieldId": {
               "type": "string"
             },
             "kind": {
-              "type": "string",
-              "const": "field"
+              "const": "field",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "fieldId"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "An action placement.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "action"
+              "const": "action",
+              "type": "string"
             },
             "placementId": {
               "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "placementId"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A navigation item.",
-          "type": "object",
           "properties": {
             "itemId": {
               "type": "string"
             },
             "kind": {
-              "type": "string",
-              "const": "navigation"
+              "const": "navigation",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "itemId"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "An instance of a catalog component: its props bound by\nZEN expressions over the page machine's `input.fields`, its declared\nevents raised as the page machine's `user` events that name this node.\nThe entry `ui-sdk:<component>` is that UI SDK primitive at the version\nthe checker's catalog pins: props are its options, events its callbacks.",
-          "type": "object",
           "properties": {
             "entry": {
               "$ref": "#/$defs/WidgetCatalogRef"
             },
             "heldIn": {
               "description": "Page machine states the layer is open in; one that refuses a\ndismissal there must be waiting, asking or offering Cancel.",
-              "type": "array",
               "items": {
                 "type": "string"
-              }
+              },
+              "type": "array"
             },
             "kind": {
-              "type": "string",
-              "const": "catalog"
+              "const": "catalog",
+              "type": "string"
             },
             "props": {
-              "type": "object",
               "additionalProperties": {
-                "$ref": "#/$defs/ZenExpression"
-              }
+                "$ref": "#/$defs/CoreProgram"
+              },
+              "type": "object"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "entry"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A control whose only effect is to raise the page machine's `user`\nevents that name this node. A `choice` or `text`\ncontrol sends its value as the event payload member `value`.",
-          "type": "object",
           "properties": {
             "input": {
               "$ref": "#/$defs/WidgetControlInput"
             },
             "kind": {
-              "type": "string",
-              "const": "control"
+              "const": "control",
+              "type": "string"
             },
             "label": {
               "$ref": "#/$defs/WidgetText"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "label",
             "input"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "An exact page of a pinned widget artifact composed as a baseline.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "composition"
+              "const": "composition",
+              "type": "string"
             },
             "pageId": {
               "type": "string"
@@ -1111,32 +2831,51 @@
               "$ref": "#/$defs/ArtifactRef"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "widget",
             "pageId"
-          ]
+          ],
+          "type": "object"
         }
       ]
+    },
+    "WidgetCondition": {
+      "additionalProperties": false,
+      "description": "A Boolean Core condition over explicitly named Widget UX inputs.",
+      "properties": {
+        "expression": {
+          "$ref": "#/$defs/CoreProgram",
+          "description": "Core program, type-checked to Boolean by `norn-checker`."
+        },
+        "inputs": {
+          "$ref": "#/$defs/WidgetExpressionInputs",
+          "description": "Declared records available to the condition."
+        }
+      },
+      "required": [
+        "expression",
+        "inputs"
+      ],
+      "type": "object"
     },
     "WidgetConfirmationStrength": {
       "description": "Confirmation interaction.",
       "oneOf": [
         {
+          "const": "none",
           "description": "No confirmation.",
-          "type": "string",
-          "const": "none"
+          "type": "string"
         },
         {
+          "const": "click",
           "description": "A click or equivalent explicit confirmation.",
-          "type": "string",
-          "const": "click"
+          "type": "string"
         },
         {
+          "const": "typed",
           "description": "Typed confirmation phrase.",
-          "type": "string",
-          "const": "typed"
+          "type": "string"
         }
       ]
     },
@@ -1144,15 +2883,15 @@
       "description": "Optimistic edit conflict behavior.",
       "oneOf": [
         {
+          "const": "reject_and_retain_draft",
           "description": "Reject the submission and retain the draft for review.",
-          "type": "string",
-          "const": "reject_and_retain_draft"
+          "type": "string"
         }
       ]
     },
     "WidgetContextParam": {
+      "additionalProperties": false,
       "description": "One declared parameter in a page's context record.",
-      "type": "object",
       "properties": {
         "paramId": {
           "description": "Stable parameter id.",
@@ -1163,24 +2902,24 @@
           "type": "boolean"
         },
         "runtimeKeyOf": {
-          "description": "Marks this required text parameter as the runtime object key for one\nexact entity artifact.",
-          "$ref": "#/$defs/ArtifactRef"
+          "$ref": "#/$defs/ArtifactRef",
+          "description": "Marks this required text parameter as the runtime object key for one\nexact entity artifact."
         },
         "type": {
-          "description": "Scalar type used to derive the page context record for ZEN checks.",
-          "$ref": "#/$defs/WidgetValueType"
+          "$ref": "#/$defs/WidgetValueType",
+          "description": "Scalar type used to derive the page context record for ZEN checks."
         }
       },
-      "additionalProperties": false,
       "required": [
         "paramId",
         "type",
         "required"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetContextRead": {
+      "additionalProperties": false,
       "description": "One read of the object a page's context names: its type and its key are\ntwo required text parameters of one page, so the page serves every object type the cell\nserves. The cell decides the read; the checker has no entity to check its values against, so\nnothing but a catalog island draws it, and the island draws them as the cell projected them.",
-      "type": "object",
       "properties": {
         "bindingId": {
           "description": "Stable binding id, unique among data bindings and context reads.",
@@ -1199,61 +2938,63 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "bindingId",
         "pageId",
         "typeParameterId",
         "keyParameterId"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetControlInput": {
       "description": "What a person does with a [`WidgetComponent::Control`].",
       "oneOf": [
         {
+          "const": "trigger",
           "description": "Presses it.",
-          "type": "string",
-          "const": "trigger"
+          "type": "string"
         },
         {
+          "const": "choice",
           "description": "Picks one of the values the page's data offers.",
-          "type": "string",
-          "const": "choice"
+          "type": "string"
         },
         {
+          "const": "text",
           "description": "Types text.",
-          "type": "string",
-          "const": "text"
+          "type": "string"
         }
       ]
     },
     "WidgetDataBinding": {
+      "additionalProperties": false,
       "description": "One exact object binding and its bounded query.",
-      "type": "object",
       "properties": {
         "bindingId": {
           "description": "Stable binding id.",
           "type": "string"
         },
         "object": {
-          "description": "Exact entity artifact whose object type is read.",
-          "$ref": "#/$defs/ArtifactRef"
+          "$ref": "#/$defs/ArtifactRef",
+          "description": "Exact entity artifact whose object type is read."
         },
         "query": {
-          "description": "Read mode and all query bounds.",
-          "$ref": "#/$defs/WidgetDataQuery"
+          "$ref": "#/$defs/WidgetDataQuery",
+          "description": "Read mode and all query bounds."
         }
       },
-      "additionalProperties": false,
       "required": [
         "bindingId",
         "object",
         "query"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetDataDependency": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
       "description": "One object read a widget depends on.",
-      "type": "object",
       "properties": {
         "dependencyId": {
           "type": "string"
@@ -1265,104 +3006,101 @@
           "$ref": "#/$defs/WidgetQuery"
         }
       },
-      "additionalProperties": {
-        "$ref": "#/$defs/JsonValue"
-      },
       "required": [
         "dependencyId",
         "objectKind",
         "query"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetDataQuery": {
       "description": "Closed read query forms admitted by Widget UX.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "Read a bounded page of objects.",
-          "type": "object",
           "properties": {
             "filters": {
               "description": "Filters over declared properties.",
-              "type": "array",
               "items": {
                 "$ref": "#/$defs/WidgetFilter"
-              }
+              },
+              "type": "array"
             },
             "kind": {
-              "type": "string",
-              "const": "object_list"
+              "const": "object_list",
+              "type": "string"
             },
             "page": {
-              "description": "Required page size and hard maximum.",
-              "$ref": "#/$defs/WidgetPageBounds"
+              "$ref": "#/$defs/WidgetPageBounds",
+              "description": "Required page size and hard maximum."
             },
             "sort": {
               "description": "Sort keys, in priority order.",
-              "type": "array",
               "items": {
                 "$ref": "#/$defs/WidgetSort"
-              }
+              },
+              "type": "array"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "filters",
             "sort",
             "page"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Read one object selected by all members of one declared identity key.",
-          "type": "object",
           "properties": {
             "key": {
-              "type": "array",
               "items": {
                 "$ref": "#/$defs/WidgetKeyValue"
-              }
+              },
+              "type": "array"
             },
             "kind": {
-              "type": "string",
-              "const": "object_detail"
+              "const": "object_detail",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "key"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Traverse one declared EntityIR v2 link from an earlier binding.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "link_traversal"
+              "const": "link_traversal",
+              "type": "string"
             },
             "linkId": {
               "description": "Link id on the source object's EntityIR v2 definition.",
               "type": "string"
             },
             "maxDepth": {
-              "description": "Maximum number of links to follow.",
-              "$ref": "#/$defs/WholeNumber"
+              "$ref": "#/$defs/WholeNumber",
+              "description": "Maximum number of links to follow."
             },
             "maxRows": {
-              "description": "Hard cap on returned objects.",
-              "$ref": "#/$defs/WholeNumber"
+              "$ref": "#/$defs/WholeNumber",
+              "description": "Hard cap on returned objects."
             },
             "page": {
-              "description": "Required page size and hard maximum.",
-              "$ref": "#/$defs/WidgetPageBounds"
+              "$ref": "#/$defs/WidgetPageBounds",
+              "description": "Required page size and hard maximum."
             },
             "sourceBindingId": {
               "description": "Source binding whose object owns the link.",
               "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "sourceBindingId",
@@ -1370,15 +3108,16 @@
             "maxDepth",
             "maxRows",
             "page"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Read one object by its runtime key, supplied by a required text page\nparameter marked with the binding's exact `runtimeKeyOf` entity.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "object_runtime_detail"
+              "const": "object_runtime_detail",
+              "type": "string"
             },
             "pageId": {
               "description": "Page owning the runtime-key parameter.",
@@ -1389,12 +3128,12 @@
               "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "pageId",
             "parameterId"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
@@ -1402,19 +3141,19 @@
       "description": "Density tiers (scan lists, read records, focus canvases), as named tokens.",
       "oneOf": [
         {
+          "const": "scan",
           "description": "Lists and grids: 32 px rows, 13 px tabular figures.",
-          "type": "string",
-          "const": "scan"
+          "type": "string"
         },
         {
+          "const": "read",
           "description": "Record pages: 28 px key-value rows.",
-          "type": "string",
-          "const": "read"
+          "type": "string"
         },
         {
+          "const": "focus",
           "description": "Canvases and editors with a 320 px inspector.",
-          "type": "string",
-          "const": "focus"
+          "type": "string"
         }
       ]
     },
@@ -1422,24 +3161,24 @@
       "description": "Closed dismissal methods supported by a dialog component.",
       "oneOf": [
         {
+          "const": "visible_close",
           "description": "A visible close control.",
-          "type": "string",
-          "const": "visible_close"
+          "type": "string"
         },
         {
+          "const": "scrim",
           "description": "Tapping the backdrop.",
-          "type": "string",
-          "const": "scrim"
+          "type": "string"
         },
         {
+          "const": "swipe",
           "description": "Swiping the dialog away.",
-          "type": "string",
-          "const": "swipe"
+          "type": "string"
         },
         {
+          "const": "escape",
           "description": "Pressing Escape.",
-          "type": "string",
-          "const": "escape"
+          "type": "string"
         }
       ]
     },
@@ -1447,97 +3186,97 @@
       "description": "One closed UI-law handler provided by a component or action invocation.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "A confirmation guard for an irreversible effect.",
-          "type": "object",
           "properties": {
             "confirmation": {
               "$ref": "#/$defs/WidgetActionConfirmation"
             },
             "kind": {
-              "type": "string",
-              "const": "confirm_guard"
+              "const": "confirm_guard",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "confirmation"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A view that presents pending and terminal outcomes for an invocation.",
-          "type": "object",
           "properties": {
             "currencyRefs": {
-              "type": "array",
               "items": {
                 "type": "string"
-              }
+              },
+              "type": "array"
             },
             "kind": {
-              "type": "string",
-              "const": "outcome_surface"
+              "const": "outcome_surface",
+              "type": "string"
             },
             "states": {
-              "type": "array",
               "items": {
                 "$ref": "#/$defs/WidgetOutcomeState"
-              }
+              },
+              "type": "array"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "states"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A view that handles declared error codes.",
-          "type": "object",
           "properties": {
             "codes": {
-              "type": "array",
               "items": {
                 "type": "string"
-              }
+              },
+              "type": "array"
             },
             "kind": {
-              "type": "string",
-              "const": "error_banner"
+              "const": "error_banner",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "codes"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A view that handles declared result codes.",
-          "type": "object",
           "properties": {
             "codes": {
-              "type": "array",
               "items": {
                 "type": "string"
-              }
+              },
+              "type": "array"
             },
             "kind": {
-              "type": "string",
-              "const": "result_surface"
+              "const": "result_surface",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "codes"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
     "WidgetExpressionInputs": {
+      "additionalProperties": false,
       "description": "Explicit typed sources available under the ZEN `input` record.",
-      "type": "object",
       "properties": {
         "contextPageId": {
           "description": "A page whose declared context parameters supply `input.context`.",
@@ -1560,55 +3299,55 @@
           "type": "string"
         }
       },
-      "additionalProperties": false
+      "type": "object"
     },
     "WidgetFieldControl": {
       "description": "Closed set of field controls.",
       "oneOf": [
         {
+          "const": "text",
           "description": "Single-line text entry.",
-          "type": "string",
-          "const": "text"
+          "type": "string"
         },
         {
+          "const": "text_area",
           "description": "Multi-line text entry.",
-          "type": "string",
-          "const": "text_area"
+          "type": "string"
         },
         {
+          "const": "number",
           "description": "Numeric entry.",
-          "type": "string",
-          "const": "number"
+          "type": "string"
         },
         {
+          "const": "date",
           "description": "Calendar date entry.",
-          "type": "string",
-          "const": "date"
+          "type": "string"
         },
         {
+          "const": "date_time",
           "description": "Zoned date and time entry.",
-          "type": "string",
-          "const": "date_time"
+          "type": "string"
         },
         {
+          "const": "checkbox",
           "description": "Boolean checkbox.",
-          "type": "string",
-          "const": "checkbox"
+          "type": "string"
         },
         {
+          "const": "select",
           "description": "Closed option selector.",
-          "type": "string",
-          "const": "select"
+          "type": "string"
         },
         {
+          "const": "link",
           "description": "Reference selector backed by an option query.",
-          "type": "string",
-          "const": "link"
+          "type": "string"
         },
         {
+          "const": "display",
           "description": "Read-only value display.",
-          "type": "string",
-          "const": "display"
+          "type": "string"
         }
       ]
     },
@@ -1616,157 +3355,157 @@
       "description": "Closed set of display-format hints.",
       "oneOf": [
         {
+          "const": "text",
           "description": "Plain text.",
-          "type": "string",
-          "const": "text"
+          "type": "string"
         },
         {
+          "const": "integer",
           "description": "Integer.",
-          "type": "string",
-          "const": "integer"
+          "type": "string"
         },
         {
+          "const": "decimal",
           "description": "Decimal.",
-          "type": "string",
-          "const": "decimal"
+          "type": "string"
         },
         {
+          "const": "currency",
           "description": "Currency.",
-          "type": "string",
-          "const": "currency"
+          "type": "string"
         },
         {
+          "const": "percent",
           "description": "Percentage.",
-          "type": "string",
-          "const": "percent"
+          "type": "string"
         },
         {
+          "const": "date",
           "description": "Calendar date.",
-          "type": "string",
-          "const": "date"
+          "type": "string"
         },
         {
+          "const": "date_time",
           "description": "Date and time.",
-          "type": "string",
-          "const": "date_time"
+          "type": "string"
         },
         {
+          "const": "boolean",
           "description": "Boolean.",
-          "type": "string",
-          "const": "boolean"
+          "type": "string"
         },
         {
+          "const": "metric_buckets",
           "description": "Accepted metric buckets, displayed without calculating business metrics.\nOnly valid on display presentations bound to a json-ext property.",
-          "type": "string",
-          "const": "metric_buckets"
+          "type": "string"
         }
       ]
     },
     "WidgetFieldPresentation": {
+      "additionalProperties": false,
       "description": "A localized presentation of one property or explicitly included form input.",
-      "type": "object",
       "properties": {
         "control": {
-          "description": "Control selected for the property's value type.",
-          "$ref": "#/$defs/WidgetFieldControl"
+          "$ref": "#/$defs/WidgetFieldControl",
+          "description": "Control selected for the property's value type."
         },
         "fieldId": {
           "description": "Stable field presentation id.",
           "type": "string"
         },
         "format": {
-          "description": "Optional display format hint.",
-          "$ref": "#/$defs/WidgetFieldFormat"
+          "$ref": "#/$defs/WidgetFieldFormat",
+          "description": "Optional display format hint."
         },
         "help": {
-          "description": "Optional localized help text.",
-          "$ref": "#/$defs/WidgetText"
+          "$ref": "#/$defs/WidgetText",
+          "description": "Optional localized help text."
         },
         "label": {
-          "description": "Localized visible label.",
-          "$ref": "#/$defs/WidgetText"
+          "$ref": "#/$defs/WidgetText",
+          "description": "Localized visible label."
         },
         "optionQueryBindingId": {
           "description": "Data binding that supplies options for a select or link control.",
           "type": "string"
         },
         "readOnlyWhen": {
-          "description": "Whether this field is read-only.",
-          "$ref": "#/$defs/ZenCondition"
+          "$ref": "#/$defs/WidgetCondition",
+          "description": "Whether this field is read-only."
         },
         "requiredWhen": {
-          "description": "Whether this field is required.",
-          "$ref": "#/$defs/ZenCondition"
+          "$ref": "#/$defs/WidgetCondition",
+          "description": "Whether this field is required."
         },
         "target": {
-          "description": "Explicit object property or included form input presented by this field.",
-          "$ref": "#/$defs/WidgetFieldTarget"
+          "$ref": "#/$defs/WidgetFieldTarget",
+          "description": "Explicit object property or included form input presented by this field."
         },
         "visibleWhen": {
-          "description": "Whether this field is visible.",
-          "$ref": "#/$defs/ZenCondition"
+          "$ref": "#/$defs/WidgetCondition",
+          "description": "Whether this field is visible."
         }
       },
-      "additionalProperties": false,
       "required": [
         "fieldId",
         "target",
         "label",
         "control"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetFieldTarget": {
       "description": "The authoritative source of a field's value and type.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "A resolved property on an exact data binding.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "property"
+              "const": "property",
+              "type": "string"
             },
             "property": {
               "$ref": "#/$defs/PropertyRef"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "property"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "One included ActionIR input of a form, with an optional typed prefill.",
-          "type": "object",
           "properties": {
             "formId": {
               "description": "Form whose submit action owns this input.",
               "type": "string"
             },
             "initial": {
-              "description": "Property whose current record value initializes the local draft.",
-              "$ref": "#/$defs/PropertyRef"
+              "$ref": "#/$defs/PropertyRef",
+              "description": "Property whose current record value initializes the local draft."
             },
             "inputName": {
               "description": "Input member explicitly included by `WidgetForm.inputNames`.",
               "type": "string"
             },
             "kind": {
-              "type": "string",
-              "const": "form_input"
+              "const": "form_input",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "formId",
             "inputName"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "One property nested in the parent-values object owned by a parent+rows form.",
-          "type": "object",
           "properties": {
             "formId": {
               "description": "Form whose submit action owns the parent values.",
@@ -1777,25 +3516,25 @@
               "type": "string"
             },
             "kind": {
-              "type": "string",
-              "const": "parent_property"
+              "const": "parent_property",
+              "type": "string"
             },
             "propertyId": {
               "description": "Property on the action's pinned parent entity.",
               "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "formId",
             "inputName",
             "propertyId"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "One editable property on each child row in an ordered grid.",
-          "type": "object",
           "properties": {
             "collectionId": {
               "description": "Owned link id declared by the form action's pinned entity.",
@@ -1806,85 +3545,85 @@
               "type": "string"
             },
             "kind": {
-              "type": "string",
-              "const": "child_row_property"
+              "const": "child_row_property",
+              "type": "string"
             },
             "propertyId": {
               "description": "Property on the child entity reached by the grid's traversal.",
               "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "formId",
             "collectionId",
             "propertyId"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
     "WidgetFilter": {
+      "additionalProperties": false,
       "description": "One property filter.",
-      "type": "object",
       "properties": {
         "operator": {
-          "description": "Closed comparison operation.",
-          "$ref": "#/$defs/WidgetFilterOperator"
+          "$ref": "#/$defs/WidgetFilterOperator",
+          "description": "Closed comparison operation."
         },
         "property": {
-          "description": "Property checked by the filter.",
-          "$ref": "#/$defs/PropertyRef"
+          "$ref": "#/$defs/PropertyRef",
+          "description": "Property checked by the filter."
         },
         "value": {
-          "description": "Literal or declared page context value checked against the property type.",
-          "$ref": "#/$defs/WidgetFilterValue"
+          "$ref": "#/$defs/WidgetFilterValue",
+          "description": "Literal or declared page context value checked against the property type."
         }
       },
-      "additionalProperties": false,
       "required": [
         "property",
         "operator",
         "value"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetFilterOperator": {
       "description": "Supported property filter operators.",
       "oneOf": [
         {
+          "const": "eq",
           "description": "Equal.",
-          "type": "string",
-          "const": "eq"
+          "type": "string"
         },
         {
+          "const": "neq",
           "description": "Not equal.",
-          "type": "string",
-          "const": "neq"
+          "type": "string"
         },
         {
+          "const": "lt",
           "description": "Less than.",
-          "type": "string",
-          "const": "lt"
+          "type": "string"
         },
         {
+          "const": "lte",
           "description": "Less than or equal.",
-          "type": "string",
-          "const": "lte"
+          "type": "string"
         },
         {
+          "const": "gt",
           "description": "Greater than.",
-          "type": "string",
-          "const": "gt"
+          "type": "string"
         },
         {
+          "const": "gte",
           "description": "Greater than or equal.",
-          "type": "string",
-          "const": "gte"
+          "type": "string"
         },
         {
+          "const": "in",
           "description": "A member of the supplied set.",
-          "type": "string",
-          "const": "in"
+          "type": "string"
         }
       ]
     },
@@ -1892,30 +3631,30 @@
       "description": "A filter value.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "A JSON literal, checked against the referenced property type.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "literal"
+              "const": "literal",
+              "type": "string"
             },
             "value": {
               "$ref": "#/$defs/JsonValue"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "value"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A typed parameter declared by a page.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "context_parameter"
+              "const": "context_parameter",
+              "type": "string"
             },
             "pageId": {
               "description": "Page declaring the parameter.",
@@ -1926,36 +3665,36 @@
               "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "pageId",
             "parameterId"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Value on the binding's current detail record, row, or single selection.\nThe reserved property id `$key` denotes the authoritative runtime object key.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "record"
+              "const": "record",
+              "type": "string"
             },
             "property": {
               "$ref": "#/$defs/PropertyRef"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "property"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
     "WidgetForm": {
+      "additionalProperties": false,
       "description": "A form that submits through a declared Norn action binding.",
-      "type": "object",
       "properties": {
         "dataBindingId": {
           "description": "Read context for typed prefill; required object detail for edit mode.",
@@ -1967,138 +3706,138 @@
         },
         "inputNames": {
           "description": "ActionIR input members explicitly included by this form. This includes\naction-only values, such as a reason or note, that are not entity fields.",
-          "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         },
         "mode": {
-          "description": "Whether the form creates an object, edits one, or supplies action input.",
-          "$ref": "#/$defs/WidgetFormMode"
+          "$ref": "#/$defs/WidgetFormMode",
+          "description": "Whether the form creates an object, edits one, or supplies action input."
         },
         "submit": {
-          "description": "Presentation and confirmation for the form's own effectful submit.",
-          "$ref": "#/$defs/WidgetFormSubmit"
+          "$ref": "#/$defs/WidgetFormSubmit",
+          "description": "Presentation and confirmation for the form's own effectful submit."
         },
         "submitBindingId": {
           "description": "Action binding used to submit this form.",
           "type": "string"
         },
         "versionConflictBinding": {
-          "description": "Version field and conflict behavior for optimistic edit submission.",
-          "$ref": "#/$defs/WidgetVersionConflictBinding"
+          "$ref": "#/$defs/WidgetVersionConflictBinding",
+          "description": "Version field and conflict behavior for optimistic edit submission."
         }
       },
-      "additionalProperties": false,
       "required": [
         "formId",
         "mode",
         "inputNames",
         "submitBindingId",
         "submit"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetFormMode": {
       "description": "Form modes.",
       "oneOf": [
         {
+          "const": "create",
           "description": "Create input submitted through an ActionIR action.",
-          "type": "string",
-          "const": "create"
+          "type": "string"
         },
         {
+          "const": "edit",
           "description": "Edit input for a bound record, submitted through an ActionIR action.",
-          "type": "string",
-          "const": "edit"
+          "type": "string"
         },
         {
+          "const": "action_input",
           "description": "Input to an action unrelated to direct object create or edit.",
-          "type": "string",
-          "const": "action_input"
+          "type": "string"
         }
       ]
     },
     "WidgetFormSubmit": {
+      "additionalProperties": false,
       "description": "The single submit control owned by a form.",
-      "type": "object",
       "properties": {
         "confirmation": {
-          "description": "Confirmation applied when submitting, after input validation.",
-          "$ref": "#/$defs/WidgetActionConfirmation"
+          "$ref": "#/$defs/WidgetActionConfirmation",
+          "description": "Confirmation applied when submitting, after input validation."
         },
         "handlers": {
           "description": "Effects handled specifically by the submit invocation.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/WidgetEffectHandler"
-          }
+          },
+          "type": "array"
         },
         "label": {
-          "description": "Localized submit label.",
-          "$ref": "#/$defs/WidgetText"
+          "$ref": "#/$defs/WidgetText",
+          "description": "Localized submit label."
         }
       },
-      "additionalProperties": false,
       "required": [
         "label",
         "confirmation"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetKeyValue": {
+      "additionalProperties": false,
       "description": "One member of the exact EntityIR identity key selecting an object detail.",
-      "type": "object",
       "properties": {
         "propertyId": {
           "description": "Property id in the bound entity's declared identity key.",
           "type": "string"
         },
         "value": {
-          "description": "Literal or typed page context value for this key member.",
-          "$ref": "#/$defs/WidgetFilterValue"
+          "$ref": "#/$defs/WidgetFilterValue",
+          "description": "Literal or typed page context value for this key member."
         }
       },
-      "additionalProperties": false,
       "required": [
         "propertyId",
         "value"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetLayout": {
       "description": "Projection layouts.",
-      "type": "string",
       "enum": [
         "table",
         "detail",
         "kanban",
         "form",
         "dashboard"
-      ]
+      ],
+      "type": "string"
     },
     "WidgetLifecycleAssumption": {
+      "additionalProperties": false,
       "description": "The lifecycle states one page state may be shown in.",
-      "type": "object",
       "properties": {
         "lifecycleStates": {
           "description": "The lifecycle states it may be shown in.",
-          "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         },
         "stateId": {
           "description": "The page state.",
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "stateId",
         "lifecycleStates"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetLifecycleSync": {
+      "additionalProperties": false,
       "description": "One page transition that fires with one lifecycle transition.",
-      "type": "object",
       "properties": {
         "lifecycleTransition": {
           "description": "The lifecycle transition it fires.",
@@ -2109,44 +3848,43 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "transitionId",
         "lifecycleTransition"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetListState": {
-      "type": "string",
       "enum": [
         "loading",
         "empty",
         "unavailable"
-      ]
+      ],
+      "type": "string"
     },
     "WidgetMachine": {
+      "additionalProperties": false,
       "description": "A page's interaction statechart.\n\nClient state is the typed `fields` record, changed only by the `assign`\nof a transition that a declared event fires. Effects are closed: call a\ndeclared action binding, read a declared data binding, call a declared\nhost operation, cancel the awaited call, or navigate. The machine grants\nno authority: the server decides every call and read it names.",
-      "type": "object",
       "properties": {
         "events": {
           "description": "Declared events and where each comes from.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/WidgetMachineEvent"
-          }
+          },
+          "type": "array"
         },
         "fields": {
           "description": "Typed client-state fields.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/WidgetMachineField"
-          }
+          },
+          "type": "array"
         },
         "initialStateId": {
           "description": "State the page opens in; it must have the `idle` role.",
           "type": "string"
         },
         "lifecycle": {
-          "description": "The backend lifecycle the page acts on. With it the checker\ncomposes the page with that lifecycle: a page never shows an ending the object has not\nreached, and never sits in a state its assumptions about the object rule out.",
           "anyOf": [
             {
               "$ref": "#/$defs/WidgetMachineLifecycle"
@@ -2154,28 +3892,28 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "The backend lifecycle the page acts on. With it the checker\ncomposes the page with that lifecycle: a page never shows an ending the object has not\nreached, and never sits in a state its assumptions about the object rule out."
         },
         "machineVersion": {
-          "description": "Version of the machine contract.",
-          "$ref": "#/$defs/IrVersion01"
+          "$ref": "#/$defs/IrVersion01",
+          "description": "Version of the machine contract."
         },
         "states": {
           "description": "Declared states.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/WidgetMachineState"
-          }
+          },
+          "type": "array"
         },
         "transitions": {
           "description": "Declared transitions.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/WidgetMachineTransition"
-          }
+          },
+          "type": "array"
         }
       },
-      "additionalProperties": false,
       "required": [
         "machineVersion",
         "initialStateId",
@@ -2183,64 +3921,65 @@
         "events",
         "states",
         "transitions"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetMachineCall": {
       "description": "A server call or read named by a pending state or an effect.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "Call the declared action binding.",
-          "type": "object",
           "properties": {
             "bindingId": {
               "type": "string"
             },
             "kind": {
-              "type": "string",
-              "const": "action"
+              "const": "action",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "bindingId"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Read the declared data binding.",
-          "type": "object",
           "properties": {
             "bindingId": {
               "type": "string"
             },
             "kind": {
-              "type": "string",
-              "const": "read"
+              "const": "read",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "bindingId"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Call a host operation by its `OpenAPI` operation id.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "operation"
+              "const": "operation",
+              "type": "string"
             },
             "operationId": {
               "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "operationId"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
@@ -2248,67 +3987,67 @@
       "description": "Closed transition effects.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "Start the call or read; its outcome arrives as an `outcome` event.",
-          "type": "object",
           "properties": {
             "call": {
               "$ref": "#/$defs/WidgetMachineCall"
             },
             "input": {
-              "description": "Request members, each a ZEN expression over `input.fields` and\n`input.event`. An action binding maps its own inputs and takes none.",
-              "type": "object",
               "additionalProperties": {
-                "$ref": "#/$defs/ZenExpression"
-              }
+                "$ref": "#/$defs/CoreProgram"
+              },
+              "description": "Request members, each a Core program over `input.fields` and\n`input.event`. An action binding maps its own inputs and takes none.",
+              "type": "object"
             },
             "kind": {
-              "type": "string",
-              "const": "start"
+              "const": "start",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "call"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Cancel the awaited call; its outcome arrives as `cancelled`.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "cancel"
+              "const": "cancel",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Navigate to a declared navigation item.",
-          "type": "object",
           "properties": {
             "itemId": {
               "type": "string"
             },
             "kind": {
-              "type": "string",
-              "const": "navigate"
+              "const": "navigate",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "itemId"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
     "WidgetMachineEvent": {
+      "additionalProperties": false,
       "description": "One declared event.",
-      "type": "object",
       "properties": {
         "eventId": {
           "description": "Stable event id.",
@@ -2316,162 +4055,162 @@
         },
         "payload": {
           "description": "Typed payload members carried by a user or subscription event.\nOutcome events carry the fixed payload of their outcome.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/WidgetMachineField"
-          }
+          },
+          "type": "array"
         },
         "source": {
-          "description": "Where the event comes from.",
-          "$ref": "#/$defs/WidgetMachineEventSource"
+          "$ref": "#/$defs/WidgetMachineEventSource",
+          "description": "Where the event comes from."
         }
       },
-      "additionalProperties": false,
       "required": [
         "eventId",
         "source"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetMachineEventSource": {
       "description": "Closed event sources. Every source is an input: a person, the server, a\nsubscription, or a deadline the machine itself declared.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "The page was opened by the host.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "page_opened"
+              "const": "page_opened",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A person used the control at `node_id` in this page's tree. For a\ncatalog component node, `emits` names the entry event it raises.",
-          "type": "object",
           "properties": {
             "emits": {
               "type": "string"
             },
             "kind": {
-              "type": "string",
-              "const": "user"
+              "const": "user",
+              "type": "string"
             },
             "nodeId": {
               "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "nodeId"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "The server answered the call or read the current state awaits.",
-          "type": "object",
           "properties": {
             "category": {
-              "description": "For `refused` only: the refusal category matched. Omitted, it\nmatches every category.",
-              "$ref": "#/$defs/WidgetRefusalCategory"
+              "$ref": "#/$defs/WidgetRefusalCategory",
+              "description": "For `refused` only: the refusal category matched. Omitted, it\nmatches every category."
             },
             "code": {
               "description": "For `refused` only: an error code the awaited action declares. It\nrefines its category and never covers it.",
               "type": "string"
             },
             "kind": {
-              "type": "string",
-              "const": "outcome"
+              "const": "outcome",
+              "type": "string"
             },
             "outcome": {
               "$ref": "#/$defs/WidgetCallOutcome"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "outcome"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A subscribed data binding delivered a new snapshot.",
-          "type": "object",
           "properties": {
             "bindingId": {
               "type": "string"
             },
             "kind": {
-              "type": "string",
-              "const": "subscription"
+              "const": "subscription",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "bindingId"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Fires `after_ms` after the source state of its transition is entered.",
-          "type": "object",
           "properties": {
             "afterMs": {
               "$ref": "#/$defs/WholeNumber"
             },
             "kind": {
-              "type": "string",
-              "const": "timer"
+              "const": "timer",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "afterMs"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
     "WidgetMachineField": {
+      "additionalProperties": false,
       "description": "One typed client-state field, or one typed member of an event payload.",
-      "type": "object",
       "properties": {
         "fieldId": {
           "description": "Stable field id, unique within its record.",
           "type": "string"
         },
         "initial": {
-          "description": "Initial value of a state field. Required fields need one; payload\nmembers never carry one.",
-          "$ref": "#/$defs/JsonValue"
+          "$ref": "#/$defs/JsonValue",
+          "description": "Initial value of a state field. Required fields need one; payload\nmembers never carry one."
         },
         "required": {
           "description": "Whether the value is always present (otherwise it may be null).",
           "type": "boolean"
         },
         "type": {
-          "description": "Scalar type.",
-          "$ref": "#/$defs/WidgetValueType"
+          "$ref": "#/$defs/WidgetValueType",
+          "description": "Scalar type."
         }
       },
-      "additionalProperties": false,
       "required": [
         "fieldId",
         "type",
         "required"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetMachineLifecycle": {
+      "additionalProperties": false,
       "description": "The backend lifecycle a page machine runs against, and how the two move together.",
-      "type": "object",
       "properties": {
         "assumes": {
           "description": "The lifecycle states each page state may be shown in. A state without an entry assumes\nnothing.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/WidgetLifecycleAssumption"
-          }
+          },
+          "type": "array"
         },
         "objectType": {
           "description": "The object type whose lifecycle the page acts on.",
@@ -2483,55 +4222,55 @@
         },
         "syncs": {
           "description": "Page transitions that fire together with a lifecycle transition: an `accepted` outcome of\na call that fires it. A lifecycle transition named here never fires without the page; every\nother one (another actor, a timer, an event) may fire at any time.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/WidgetLifecycleSync"
-          }
+          },
+          "type": "array"
         }
       },
-      "additionalProperties": false,
       "required": [
         "objectType",
         "property"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetMachineState": {
+      "additionalProperties": false,
       "description": "One declared state.",
-      "type": "object",
       "properties": {
         "awaits": {
-          "description": "The call or read a `pending` state waits for.",
-          "$ref": "#/$defs/WidgetMachineCall"
+          "$ref": "#/$defs/WidgetMachineCall",
+          "description": "The call or read a `pending` state waits for."
         },
         "deadlineMs": {
-          "description": "Deadline of a `pending` state; when it passes the runtime cancels the\ncall and raises the `timeout` outcome.",
-          "$ref": "#/$defs/WholeNumber"
+          "$ref": "#/$defs/WholeNumber",
+          "description": "Deadline of a `pending` state; when it passes the runtime cancels the\ncall and raises the `timeout` outcome."
         },
         "role": {
-          "description": "Role of the state.",
-          "$ref": "#/$defs/WidgetStateRole"
+          "$ref": "#/$defs/WidgetStateRole",
+          "description": "Role of the state."
         },
         "stateId": {
           "description": "Stable state id.",
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "stateId",
         "role"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetMachineTransition": {
+      "additionalProperties": false,
       "description": "One declared transition.",
-      "type": "object",
       "properties": {
         "assign": {
-          "description": "New field values, each a ZEN expression over `input.fields` and\n`input.event`, typed as the field.",
-          "type": "object",
           "additionalProperties": {
-            "$ref": "#/$defs/ZenExpression"
-          }
+            "$ref": "#/$defs/CoreProgram"
+          },
+          "description": "New field values, each a Core program over `input.fields` and\n`input.event`, typed as the field.",
+          "type": "object"
         },
         "componentGuard": {
           "description": "A guard the catalog component's own code decides (a Foldkit `when` or\n`otherwise` edge), named for reviewers. The checker treats the\ntransition as possibly disabled (May); the host accepts it only with\nthe target the component reports. Catalog entry machines only.",
@@ -2539,18 +4278,18 @@
         },
         "effects": {
           "description": "Effects run when the transition fires, in order.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/WidgetMachineEffect"
-          }
+          },
+          "type": "array"
         },
         "from": {
           "description": "Source state.",
           "type": "string"
         },
         "guard": {
-          "description": "Boolean ZEN guard over `input.fields` and `input.event`. A guarded\ntransition refines; it never counts as covering an outcome.",
-          "$ref": "#/$defs/ZenExpression"
+          "$ref": "#/$defs/CoreProgram",
+          "description": "Boolean Core guard over `input.fields` and `input.event`. A guarded\ntransition refines; it never counts as covering an outcome."
         },
         "on": {
           "description": "Triggering event.",
@@ -2565,17 +4304,17 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "transitionId",
         "from",
         "on",
         "target"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetMessage": {
+      "additionalProperties": false,
       "description": "One source message.",
-      "type": "object",
       "properties": {
         "context": {
           "description": "What tells this use of the text apart from another use of the same text.",
@@ -2590,48 +4329,48 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "id",
         "source"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetMessageText": {
+      "additionalProperties": false,
       "description": "The wire form of a message: one member, `msg`, so no locale map can be read as one.",
-      "type": "object",
       "properties": {
         "msg": {
-          "description": "The message.",
-          "$ref": "#/$defs/WidgetMessage"
+          "$ref": "#/$defs/WidgetMessage",
+          "description": "The message."
         }
       },
-      "additionalProperties": false,
       "required": [
         "msg"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetNativeProjection": {
       "description": "Host-native projections available to Widget UX.",
       "oneOf": [
         {
+          "const": "object_inspector",
           "description": "Inspect an object and its declared properties.",
-          "type": "string",
-          "const": "object_inspector"
+          "type": "string"
         },
         {
+          "const": "history",
           "description": "Read the object's execution history.",
-          "type": "string",
-          "const": "history"
+          "type": "string"
         },
         {
+          "const": "why",
           "description": "Explain the object's decision provenance.",
-          "type": "string",
-          "const": "why"
+          "type": "string"
         },
         {
+          "const": "permissions",
           "description": "Inspect the capabilities required for the object.",
-          "type": "string",
-          "const": "permissions"
+          "type": "string"
         }
       ]
     },
@@ -2639,138 +4378,138 @@
       "description": "Supported navigation destinations.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "A page declared in this UX contract.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "page"
+              "const": "page",
+              "type": "string"
             },
             "pageId": {
               "type": "string"
             },
             "parameters": {
-              "description": "Values supplied to the destination page's declared context.",
-              "type": "object",
               "additionalProperties": {
                 "$ref": "#/$defs/WidgetFilterValue"
-              }
+              },
+              "description": "Values supplied to the destination page's declared context.",
+              "type": "object"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "pageId",
             "parameters"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A typed object destination with its exact entity and read binding.",
-          "type": "object",
           "properties": {
             "dataBindingId": {
               "type": "string"
             },
             "kind": {
-              "type": "string",
-              "const": "object"
+              "const": "object",
+              "type": "string"
             },
             "object": {
               "$ref": "#/$defs/ArtifactRef"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "object",
             "dataBindingId"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A finite host-native projection over the exact bound object.",
-          "type": "object",
           "properties": {
             "dataBindingId": {
               "type": "string"
             },
             "kind": {
-              "type": "string",
-              "const": "native_projection"
+              "const": "native_projection",
+              "type": "string"
             },
             "projection": {
               "$ref": "#/$defs/WidgetNativeProjection"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "projection",
             "dataBindingId"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
     "WidgetNavigationItem": {
+      "additionalProperties": false,
       "description": "A typed navigation item with an authorization requirement.",
-      "type": "object",
       "properties": {
         "destination": {
-          "description": "Closed destination kind.",
-          "$ref": "#/$defs/WidgetNavigationDestination"
+          "$ref": "#/$defs/WidgetNavigationDestination",
+          "description": "Closed destination kind."
         },
         "itemId": {
           "description": "Stable navigation item id.",
           "type": "string"
         },
         "label": {
-          "description": "Localized item label.",
-          "$ref": "#/$defs/WidgetText"
+          "$ref": "#/$defs/WidgetText",
+          "description": "Localized item label."
         },
         "requiredCapability": {
           "description": "Capability required to show or follow the item; never a grant.",
           "type": "string"
         },
         "visibleWhen": {
-          "description": "Boolean condition required to show the item.",
-          "$ref": "#/$defs/ZenCondition"
+          "$ref": "#/$defs/WidgetCondition",
+          "description": "Boolean condition required to show the item."
         }
       },
-      "additionalProperties": false,
       "required": [
         "itemId",
         "label",
         "destination",
         "requiredCapability"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetNode": {
+      "additionalProperties": false,
       "description": "One node in the page component tree.",
-      "type": "object",
       "properties": {
         "behaviors": {
           "description": "Accessibility behaviours this node requires.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/WidgetBehavior"
-          }
+          },
+          "type": "array"
         },
         "children": {
           "description": "Child components in presentation order.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/WidgetNode"
-          }
+          },
+          "type": "array"
         },
         "component": {
-          "description": "Closed component kind and its typed reference.",
-          "$ref": "#/$defs/WidgetComponent"
+          "$ref": "#/$defs/WidgetComponent",
+          "description": "Closed component kind and its typed reference."
         },
         "handlers": {
           "description": "Effects handled by this component for actions in its subtree.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/WidgetEffectHandler"
-          }
+          },
+          "type": "array"
         },
         "nodeId": {
           "description": "Stable id unique within the UX contract.",
@@ -2781,184 +4520,184 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "nodeId",
         "component",
         "children"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetOutcomeState": {
       "description": "Outcome states an action surface may render.",
       "oneOf": [
         {
+          "const": "pending",
           "description": "The action is still pending.",
-          "type": "string",
-          "const": "pending"
+          "type": "string"
         },
         {
+          "const": "success",
           "description": "The action completed successfully.",
-          "type": "string",
-          "const": "success"
+          "type": "string"
         },
         {
+          "const": "failure",
           "description": "The action failed with a known failure.",
-          "type": "string",
-          "const": "failure"
+          "type": "string"
         },
         {
+          "const": "unknown_outcome",
           "description": "The external outcome cannot currently be established.",
-          "type": "string",
-          "const": "unknown_outcome"
+          "type": "string"
         }
       ]
     },
     "WidgetOverride": {
+      "additionalProperties": false,
       "description": "One bounded override of a composed baseline component.",
-      "type": "object",
       "properties": {
         "targetSemanticId": {
           "description": "Existing component semantic id; orphan targets are checker errors.",
           "type": "string"
         },
         "value": {
-          "description": "Closed customization operation.",
-          "$ref": "#/$defs/WidgetOverrideValue"
+          "$ref": "#/$defs/WidgetOverrideValue",
+          "description": "Closed customization operation."
         }
       },
-      "additionalProperties": false,
       "required": [
         "targetSemanticId",
         "value"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetOverrideValue": {
       "description": "Bounded override vocabulary.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "Replace localized label text.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "label"
+              "const": "label",
+              "type": "string"
             },
             "value": {
               "$ref": "#/$defs/WidgetText"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "value"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Change sibling order.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "order"
+              "const": "order",
+              "type": "string"
             },
             "value": {
               "$ref": "#/$defs/WholeNumber"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "value"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Change grouping label.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "grouping"
+              "const": "grouping",
+              "type": "string"
             },
             "value": {
               "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "value"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Add or replace a visibility condition.",
-          "type": "object",
           "properties": {
             "condition": {
-              "$ref": "#/$defs/ZenCondition"
+              "$ref": "#/$defs/WidgetCondition"
             },
             "kind": {
-              "type": "string",
-              "const": "visibility"
+              "const": "visibility",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "condition"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Select a supported control.",
-          "type": "object",
           "properties": {
             "control": {
               "$ref": "#/$defs/WidgetFieldControl"
             },
             "kind": {
-              "type": "string",
-              "const": "control"
+              "const": "control",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "control"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Select an action placement by id.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "action_placement"
+              "const": "action_placement",
+              "type": "string"
             },
             "placementId": {
               "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "placementId"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
     "WidgetPage": {
+      "additionalProperties": false,
       "description": "One named page with typed context and a stable-id component tree.",
-      "type": "object",
       "properties": {
         "contextParams": {
           "description": "Typed values supplied by routes or the host when opening this page.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/WidgetContextParam"
-          }
+          },
+          "type": "array"
         },
         "machine": {
-          "description": "Declared interaction statechart of this page. The\nrenderer executes only this machine; the checker proves it has no\nabsorbing non-terminal state and that every pending state handles\nevery server outcome.",
-          "$ref": "#/$defs/WidgetMachine"
+          "$ref": "#/$defs/WidgetMachine",
+          "description": "Declared interaction statechart of this page. The\nrenderer executes only this machine; the checker proves it has no\nabsorbing non-terminal state and that every pending state handles\nevery server outcome."
         },
         "name": {
           "description": "Human-readable page name.",
@@ -2969,66 +4708,68 @@
           "type": "string"
         },
         "root": {
-          "description": "Root of the page component tree.",
-          "$ref": "#/$defs/WidgetNode"
+          "$ref": "#/$defs/WidgetNode",
+          "description": "Root of the page component tree."
         },
         "tier": {
-          "description": "Optional screen-level composition tier overriding the widget's tier.",
-          "$ref": "#/$defs/WidgetTier"
+          "$ref": "#/$defs/WidgetTier",
+          "description": "Optional screen-level composition tier overriding the widget's tier."
         },
         "tier2Waiver": {
-          "description": "Optional screen-level waiver when this page declares `escape_hatch_t2`.",
-          "$ref": "#/$defs/WidgetTier2Waiver"
+          "$ref": "#/$defs/WidgetTier2Waiver",
+          "description": "Optional screen-level waiver when this page declares `escape_hatch_t2`."
         },
         "view": {
-          "description": "What this page is in the UI ontology: a semantic view\nkind bound to the domain concept it presents. Renderer-neutral.",
-          "$ref": "#/$defs/WidgetView"
+          "$ref": "#/$defs/WidgetView",
+          "description": "What this page is in the UI ontology: a semantic view\nkind bound to the domain concept it presents. Renderer-neutral."
         }
       },
-      "additionalProperties": false,
       "required": [
         "pageId",
         "name",
         "contextParams",
         "root"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetPageBounds": {
+      "additionalProperties": false,
       "description": "A requested page size and the hard maximum the host must enforce.",
-      "type": "object",
       "properties": {
         "maxSize": {
-          "description": "Maximum page size, positive and enforced by the host.",
-          "$ref": "#/$defs/WholeNumber"
+          "$ref": "#/$defs/WholeNumber",
+          "description": "Maximum page size, positive and enforced by the host."
         },
         "size": {
-          "description": "Requested page size, positive and no larger than `maxSize`.",
-          "$ref": "#/$defs/WholeNumber"
+          "$ref": "#/$defs/WholeNumber",
+          "description": "Requested page size, positive and no larger than `maxSize`."
         }
       },
-      "additionalProperties": false,
       "required": [
         "size",
         "maxSize"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetPageRef": {
+      "additionalProperties": false,
       "description": "A reference to a page in this UX contract.",
-      "type": "object",
       "properties": {
         "pageId": {
           "description": "Page id declared in `WidgetUx.pages`.",
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "pageId"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetPermission": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
       "description": "One permission needed to see a widget, with its reason.",
-      "type": "object",
       "properties": {
         "permission": {
           "type": "string"
@@ -3037,17 +4778,17 @@
           "type": "string"
         }
       },
-      "additionalProperties": {
-        "$ref": "#/$defs/JsonValue"
-      },
       "required": [
         "permission",
         "reason"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetProjectionHints": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
       "description": "Renderer and layout hints for widget projections.",
-      "type": "object",
       "properties": {
         "layout": {
           "$ref": "#/$defs/WidgetLayout"
@@ -3056,61 +4797,59 @@
           "$ref": "#/$defs/WidgetRenderer"
         }
       },
-      "additionalProperties": {
-        "$ref": "#/$defs/JsonValue"
-      }
+      "type": "object"
     },
     "WidgetQuery": {
       "description": "The read shape of a widget data dependency.",
       "oneOf": [
         {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "object_list"
-            }
-          },
           "additionalProperties": {
             "$ref": "#/$defs/JsonValue"
           },
-          "required": [
-            "kind"
-          ]
-        },
-        {
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "object_detail"
+              "const": "object_list",
+              "type": "string"
             }
           },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
           "additionalProperties": {
             "$ref": "#/$defs/JsonValue"
           },
-          "required": [
-            "kind"
-          ]
-        },
-        {
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "relation_traversal"
+              "const": "object_detail",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "properties": {
+            "kind": {
+              "const": "relation_traversal",
+              "type": "string"
             },
             "relationKind": {
               "type": "string"
             }
           },
-          "additionalProperties": {
-            "$ref": "#/$defs/JsonValue"
-          },
           "required": [
             "kind",
             "relationKind"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
@@ -3118,55 +4857,55 @@
       "description": "Refusal categories, as the server's `norn/refusal@2` documents them.",
       "oneOf": [
         {
+          "const": "visibility",
           "description": "The target is not visible to the caller.",
-          "type": "string",
-          "const": "visibility"
+          "type": "string"
         },
         {
+          "const": "permission",
           "description": "The caller lacks permission.",
-          "type": "string",
-          "const": "permission"
+          "type": "string"
         },
         {
+          "const": "precondition",
           "description": "A precondition or law refused the call.",
-          "type": "string",
-          "const": "precondition"
+          "type": "string"
         },
         {
+          "const": "conflict",
           "description": "The call conflicts with current state.",
-          "type": "string",
-          "const": "conflict"
+          "type": "string"
         },
         {
+          "const": "invalid",
           "description": "The input is invalid.",
-          "type": "string",
-          "const": "invalid"
+          "type": "string"
         },
         {
+          "const": "limit",
           "description": "A limit was reached.",
-          "type": "string",
-          "const": "limit"
+          "type": "string"
         },
         {
+          "const": "internal",
           "description": "The server failed internally.",
-          "type": "string",
-          "const": "internal"
+          "type": "string"
         }
       ]
     },
     "WidgetRenderer": {
       "description": "Projection renderers.",
-      "type": "string",
       "enum": [
         "react",
         "openui",
         "shadcn",
         "native"
-      ]
+      ],
+      "type": "string"
     },
     "WidgetRoute": {
+      "additionalProperties": false,
       "description": "One route to a page.",
-      "type": "object",
       "properties": {
         "pageId": {
           "description": "Page selected by this route.",
@@ -3174,10 +4913,10 @@
         },
         "parameters": {
           "description": "Route parameters mapped to declared page context parameters.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/WidgetRouteParameter"
-          }
+          },
+          "type": "array"
         },
         "path": {
           "description": "Route pattern interpreted by the host router.",
@@ -3188,17 +4927,17 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "routeId",
         "path",
         "pageId",
         "parameters"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetRouteParameter": {
+      "additionalProperties": false,
       "description": "A route parameter mapped to one typed page context parameter.",
-      "type": "object",
       "properties": {
         "contextParameterId": {
           "description": "Declared parameter on the destination page.",
@@ -3209,61 +4948,61 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "routeParameter",
         "contextParameterId"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetSection": {
+      "additionalProperties": false,
       "description": "A section or tab with explicitly included fields.",
-      "type": "object",
       "properties": {
         "fields": {
           "description": "Explicit property inclusion in presentation order.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/PropertyRef"
-          }
+          },
+          "type": "array"
         },
         "kind": {
-          "description": "Section or tab container.",
-          "$ref": "#/$defs/WidgetSectionKind"
+          "$ref": "#/$defs/WidgetSectionKind",
+          "description": "Section or tab container."
         },
         "label": {
-          "description": "Localized heading.",
-          "$ref": "#/$defs/WidgetText"
+          "$ref": "#/$defs/WidgetText",
+          "description": "Localized heading."
         },
         "order": {
-          "description": "Order among sibling sections.",
-          "$ref": "#/$defs/WholeNumber"
+          "$ref": "#/$defs/WholeNumber",
+          "description": "Order among sibling sections."
         },
         "sectionId": {
           "description": "Stable section id.",
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "sectionId",
         "kind",
         "label",
         "fields",
         "order"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetSectionKind": {
       "description": "Section container kind.",
       "oneOf": [
         {
+          "const": "section",
           "description": "A normal section.",
-          "type": "string",
-          "const": "section"
+          "type": "string"
         },
         {
+          "const": "tab",
           "description": "A tab.",
-          "type": "string",
-          "const": "tab"
+          "type": "string"
         }
       ]
     },
@@ -3271,74 +5010,74 @@
       "description": "Selection cardinality exposed by a list component.",
       "oneOf": [
         {
+          "const": "none",
           "description": "The list exposes no selected records.",
-          "type": "string",
-          "const": "none"
+          "type": "string"
         },
         {
+          "const": "single",
           "description": "At most one row may be selected; that row is the current record.",
-          "type": "string",
-          "const": "single"
+          "type": "string"
         },
         {
+          "const": "multiple",
           "description": "A bounded set of rows may be selected.",
-          "type": "string",
-          "const": "multiple"
+          "type": "string"
         }
       ]
     },
     "WidgetShellHandlers": {
+      "additionalProperties": false,
       "description": "Versioned handlers supplied by the rendered application shell.",
-      "type": "object",
       "properties": {
         "handlers": {
           "description": "Shell handlers; only error and result handlers are valid here.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/WidgetEffectHandler"
-          }
+          },
+          "type": "array"
         },
         "handlersVersion": {
-          "description": "Version of the closed shell handler set.",
-          "$ref": "#/$defs/IrVersion01"
+          "$ref": "#/$defs/IrVersion01",
+          "description": "Version of the closed shell handler set."
         }
       },
-      "additionalProperties": false,
       "required": [
         "handlersVersion"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetSort": {
+      "additionalProperties": false,
       "description": "One property sort key.",
-      "type": "object",
       "properties": {
         "direction": {
-          "description": "Sort direction.",
-          "$ref": "#/$defs/WidgetSortDirection"
+          "$ref": "#/$defs/WidgetSortDirection",
+          "description": "Sort direction."
         },
         "property": {
-          "description": "Property used for sorting.",
-          "$ref": "#/$defs/PropertyRef"
+          "$ref": "#/$defs/PropertyRef",
+          "description": "Property used for sorting."
         }
       },
-      "additionalProperties": false,
       "required": [
         "property",
         "direction"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetSortDirection": {
       "description": "Sort direction.",
       "oneOf": [
         {
+          "const": "asc",
           "description": "Ascending.",
-          "type": "string",
-          "const": "asc"
+          "type": "string"
         },
         {
+          "const": "desc",
           "description": "Descending.",
-          "type": "string",
-          "const": "desc"
+          "type": "string"
         }
       ]
     },
@@ -3346,58 +5085,58 @@
       "description": "The role of a state. Roles drive the checker's laws.",
       "oneOf": [
         {
+          "const": "idle",
           "description": "Waiting for a person or a subscription.",
-          "type": "string",
-          "const": "idle"
+          "type": "string"
         },
         {
+          "const": "pending",
           "description": "Waiting for the server to answer the call or read in `awaits`.",
-          "type": "string",
-          "const": "pending"
+          "type": "string"
         },
         {
+          "const": "error",
           "description": "Showing a failure the person can recover from.",
-          "type": "string",
-          "const": "error"
+          "type": "string"
         },
         {
+          "const": "terminal",
           "description": "Done; the page has nothing left to do. No transition leaves it.",
-          "type": "string",
-          "const": "terminal"
+          "type": "string"
         }
       ]
     },
     "WidgetText": {
-      "description": "User-facing text in a Widget UX contract: a source message, or locale-keyed text.\n\nA message is shaped as GT shapes one: its source text, an optional context that tells\ntwo uses of one text apart, and a stable id, [`message_id`] of both. A host draws it through its\ntranslations, keyed by the id, and falls back to the source text. The checker refuses an id\nthat is not the hash of its text and context, so no id is hand-written or left stale.",
       "anyOf": [
         {
-          "description": "`{ \"msg\": { \"id\", \"source\", \"context\"? } }`.",
-          "$ref": "#/$defs/WidgetMessageText"
+          "$ref": "#/$defs/WidgetMessageText",
+          "description": "`{ \"msg\": { \"id\", \"source\", \"context\"? } }`."
         },
         {
-          "description": "`{ \"<locale>\": \"<text>\", … }`.",
-          "$ref": "#/$defs/LocaleText"
+          "$ref": "#/$defs/LocaleText",
+          "description": "`{ \"<locale>\": \"<text>\", … }`."
         }
-      ]
+      ],
+      "description": "User-facing text in a Widget UX contract: a source message, or locale-keyed text.\n\nA message is shaped as GT shapes one: its source text, an optional context that tells\ntwo uses of one text apart, and a stable id, [`message_id`] of both. A host draws it through its\ntranslations, keyed by the id, and falls back to the source text. The checker refuses an id\nthat is not the hash of its text and context, so no id is hand-written or left stale."
     },
     "WidgetTier": {
       "description": "UI composition tier for a widget contract or screen page.",
       "oneOf": [
         {
+          "const": "catalog_t1",
           "description": "Standard Tier-1 catalog / trait-generic UI composition (default when omitted).",
-          "type": "string",
-          "const": "catalog_t1"
+          "type": "string"
         },
         {
+          "const": "escape_hatch_t2",
           "description": "Escape-hatch Tier-2 bespoke UI surface requiring a structured waiver.",
-          "type": "string",
-          "const": "escape_hatch_t2"
+          "type": "string"
         }
       ]
     },
     "WidgetTier2Waiver": {
+      "additionalProperties": false,
       "description": "Structured waiver required whenever a widget or page declares `tier: \"escape_hatch_t2\"`.",
-      "type": "object",
       "properties": {
         "justification": {
           "description": "Substantive architectural justification reviewed at admission.",
@@ -3408,135 +5147,134 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "reason",
         "justification"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetTrust": {
       "description": "Where a catalog component stands on the trust ladder.",
       "oneOf": [
         {
+          "const": "native",
           "description": "Drawn by a Norn renderer from the ontology.",
-          "type": "string",
-          "const": "native"
+          "type": "string"
         },
         {
+          "const": "contract_checked",
           "description": "Custom code whose declared machine the runtime enforces: an event or\nstate the contract does not declare is refused and logged.",
-          "type": "string",
-          "const": "contract_checked"
+          "type": "string"
         },
         {
+          "const": "opaque_island",
           "description": "Rich content (canvas, map, 3-D, video) whose pixels and internal render\nstate are opaque; only its typed inputs and declared output events take\npart in the checked machine.",
-          "type": "string",
-          "const": "opaque_island"
+          "type": "string"
         }
       ]
     },
     "WidgetUx": {
+      "additionalProperties": false,
       "description": "The typed UX contract nested in a legacy `widget` payload.",
-      "type": "object",
       "properties": {
         "actionBindings": {
           "description": "Typed Norn action calls available to placements and forms.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/WidgetUxActionBinding"
-          }
+          },
+          "type": "array"
         },
         "actionPlacements": {
           "description": "Where a declared action binding appears in a page.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/WidgetActionPlacement"
-          }
+          },
+          "type": "array"
         },
         "app": {
-          "description": "Optional application shell that composes pages and navigation.",
-          "$ref": "#/$defs/WidgetApp"
+          "$ref": "#/$defs/WidgetApp",
+          "description": "Optional application shell that composes pages and navigation."
         },
         "catalog": {
           "description": "Catalog components this contract declares: custom UI written in any\nframework, each with a typed props contract, declared events and its machine.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/WidgetCatalogEntry"
-          }
+          },
+          "type": "array"
         },
         "contextReads": {
           "description": "Reads of one object whose type and key a page's context supplies.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/WidgetContextRead"
-          }
+          },
+          "type": "array"
         },
         "dataBindings": {
           "description": "Exact object reads used by pages, fields, and actions.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/WidgetDataBinding"
-          }
+          },
+          "type": "array"
         },
         "fields": {
           "description": "Field presentation keyed by stable field ids and property references.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/WidgetFieldPresentation"
-          }
+          },
+          "type": "array"
         },
         "forms": {
           "description": "Forms submit through an action binding, never a raw CRUD handle.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/WidgetForm"
-          }
+          },
+          "type": "array"
         },
         "navigationItems": {
           "description": "Typed navigation destinations and capability requirements.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/WidgetNavigationItem"
-          }
+          },
+          "type": "array"
         },
         "overrides": {
           "description": "Bounded changes to semantic ids of composed baseline components.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/WidgetOverride"
-          }
+          },
+          "type": "array"
         },
         "pages": {
           "description": "Named pages owned by this widget UX contract.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/WidgetPage"
-          }
+          },
+          "type": "array"
         },
         "semanticAnchors": {
           "description": "Optional UI-to-backend ontology semantic anchors.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/UiSemanticAnchor"
-          }
+          },
+          "type": "array"
         },
         "shellHandlers": {
-          "description": "Closed error/result handlers supplied by the application shell.",
-          "$ref": "#/$defs/WidgetShellHandlers"
+          "$ref": "#/$defs/WidgetShellHandlers",
+          "description": "Closed error/result handlers supplied by the application shell."
         },
         "tier": {
-          "description": "Optional UI composition tier (`catalog_t1` default, or `escape_hatch_t2`).",
-          "$ref": "#/$defs/WidgetTier"
+          "$ref": "#/$defs/WidgetTier",
+          "description": "Optional UI composition tier (`catalog_t1` default, or `escape_hatch_t2`)."
         },
         "tier2Waiver": {
-          "description": "Structured waiver required when `tier` is `escape_hatch_t2`.",
-          "$ref": "#/$defs/WidgetTier2Waiver"
+          "$ref": "#/$defs/WidgetTier2Waiver",
+          "description": "Structured waiver required when `tier` is `escape_hatch_t2`."
         },
         "uxVersion": {
-          "description": "Version of this nested UX contract, independent of the legacy widget\nenvelope members.",
-          "$ref": "#/$defs/IrVersion01"
+          "$ref": "#/$defs/IrVersion01",
+          "description": "Version of this nested UX contract, independent of the legacy widget\nenvelope members."
         }
       },
-      "additionalProperties": false,
       "required": [
         "uxVersion",
         "pages",
@@ -3547,57 +5285,58 @@
         "actionPlacements",
         "navigationItems",
         "overrides"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetUxActionBinding": {
+      "additionalProperties": false,
       "description": "A typed action binding in Widget UX.",
-      "type": "object",
       "properties": {
         "action": {
-          "description": "Exact ActionIR artifact to invoke.",
-          "$ref": "#/$defs/ArtifactRef"
+          "$ref": "#/$defs/ArtifactRef",
+          "description": "Exact ActionIR artifact to invoke."
         },
         "bindingId": {
           "description": "Stable binding id.",
           "type": "string"
         },
         "inputMapping": {
-          "description": "Action input member to ZEN expression mapping.",
-          "type": "object",
           "additionalProperties": {
-            "$ref": "#/$defs/ZenExpression"
-          }
+            "$ref": "#/$defs/CoreProgram"
+          },
+          "description": "Action input member to Core program mapping.",
+          "type": "object"
         },
         "inputs": {
-          "description": "Explicit sources available to each input expression as `input.record`,\n`input.draft`, `input.selection`, and `input.context`. Child-row field\nconditions may additionally name their enclosing grid to supply `input.row`.",
-          "$ref": "#/$defs/WidgetExpressionInputs"
+          "$ref": "#/$defs/WidgetExpressionInputs",
+          "description": "Explicit sources available to each input expression as `input.record`,\n`input.draft`, `input.selection`, and `input.context`. Child-row field\nconditions may additionally name their enclosing grid to supply `input.row`."
         },
         "requiredCapability": {
           "description": "Capability required by the UI before presenting or enabling the action.\nThis is a requirement and never grants the capability.",
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "bindingId",
         "action",
         "inputMapping",
         "inputs",
         "requiredCapability"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetValueHandling": {
       "description": "Values a field renderer declares it draws faithfully.",
       "oneOf": [
         {
+          "const": "masked",
           "description": "A marked property's masked or withheld value, shown as such.",
-          "type": "string",
-          "const": "masked"
+          "type": "string"
         },
         {
+          "const": "exact",
           "description": "An exact decimal, never rounded through a binary float.",
-          "type": "string",
-          "const": "exact"
+          "type": "string"
         }
       ]
     },
@@ -3605,143 +5344,145 @@
       "description": "Scalar value types allowed in page context parameters.",
       "oneOf": [
         {
+          "const": "text",
           "description": "Text.",
-          "type": "string",
-          "const": "text"
+          "type": "string"
         },
         {
+          "const": "integer",
           "description": "Signed integer.",
-          "type": "string",
-          "const": "integer"
+          "type": "string"
         },
         {
+          "const": "number",
           "description": "Exact decimal or general numeric value.",
-          "type": "string",
-          "const": "number"
+          "type": "string"
         },
         {
+          "const": "boolean",
           "description": "Boolean.",
-          "type": "string",
-          "const": "boolean"
+          "type": "string"
         },
         {
+          "const": "date",
           "description": "Calendar date.",
-          "type": "string",
-          "const": "date"
+          "type": "string"
         },
         {
+          "const": "timestamp",
           "description": "Timestamp with an explicit zone.",
-          "type": "string",
-          "const": "timestamp"
+          "type": "string"
         },
         {
+          "const": "duration",
           "description": "Elapsed duration.",
-          "type": "string",
-          "const": "duration"
+          "type": "string"
         },
         {
+          "const": "json",
           "description": "Opaque JSON value; it cannot be inspected by ZEN.",
-          "type": "string",
-          "const": "json"
+          "type": "string"
         }
       ]
     },
     "WidgetVersionConflictBinding": {
+      "additionalProperties": false,
       "description": "Version property used to detect stale edits.",
-      "type": "object",
       "properties": {
         "inputName": {
           "description": "Action input member that receives the expected version.",
           "type": "string"
         },
         "onConflict": {
-          "description": "How the host reports a version conflict.",
-          "$ref": "#/$defs/WidgetConflictBehavior"
+          "$ref": "#/$defs/WidgetConflictBehavior",
+          "description": "How the host reports a version conflict."
         },
         "property": {
-          "description": "Version or revision property on the edited object.",
-          "$ref": "#/$defs/PropertyRef"
+          "$ref": "#/$defs/PropertyRef",
+          "description": "Version or revision property on the edited object."
         }
       },
-      "additionalProperties": false,
       "required": [
         "property",
         "inputName",
         "onConflict"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetView": {
+      "additionalProperties": false,
       "description": "A page's place in the UI ontology.\n\nA view is a semantic, typed UI concept, never a visual one. Its four\ncontracts are the page's typed data bindings (data), its `machine`\n(interaction), the `behaviors` on its nodes (accessibility), and the\ncapability catalog `norn-ui-checker` derives from the contract\n(what a renderer must implement to draw it). Renderers are compile\ntargets of this contract; swapping one never touches the page.",
-      "type": "object",
       "properties": {
         "kind": {
-          "description": "Semantic kind of the view.",
-          "$ref": "#/$defs/WidgetViewKind"
+          "$ref": "#/$defs/WidgetViewKind",
+          "description": "Semantic kind of the view."
         },
         "subject": {
-          "description": "The domain concept the view presents.",
-          "$ref": "#/$defs/WidgetViewSubject"
+          "$ref": "#/$defs/WidgetViewSubject",
+          "description": "The domain concept the view presents."
         }
       },
-      "additionalProperties": false,
       "required": [
         "kind",
         "subject"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetViewKind": {
       "description": "Closed semantic view kinds.",
       "oneOf": [
         {
+          "const": "collection",
           "description": "Many objects of one type.",
-          "type": "string",
-          "const": "collection"
+          "type": "string"
         },
         {
+          "const": "record",
           "description": "One object.",
-          "type": "string",
-          "const": "record"
+          "type": "string"
         },
         {
+          "const": "form",
           "description": "Input to one action.",
-          "type": "string",
-          "const": "form"
+          "type": "string"
         },
         {
+          "const": "question",
           "description": "The answer to one question or transform.",
-          "type": "string",
-          "const": "question"
+          "type": "string"
         },
         {
+          "const": "dashboard",
           "description": "A dashboard definition's tiles.",
-          "type": "string",
-          "const": "dashboard"
+          "type": "string"
         },
         {
+          "const": "run",
           "description": "One run of a flow, step by step.",
-          "type": "string",
-          "const": "run"
+          "type": "string"
         },
         {
+          "const": "decision_inbox",
           "description": "Decisions waiting on the viewer.",
-          "type": "string",
-          "const": "decision_inbox"
+          "type": "string"
         },
         {
+          "const": "lineage",
           "description": "Where one object's values came from.",
-          "type": "string",
-          "const": "lineage"
+          "type": "string"
         },
         {
+          "const": "lifecycle",
           "description": "An object type's lifecycle as a statechart, with the server's live\nper-state counts and the checker's counterexamples to step through.",
-          "type": "string",
-          "const": "lifecycle"
+          "type": "string"
         }
       ]
     },
     "WidgetViewState": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
       "description": "One render state of a widget.",
-      "type": "object",
       "properties": {
         "kind": {
           "$ref": "#/$defs/WidgetViewStateKind"
@@ -3750,174 +5491,209 @@
           "type": "string"
         }
       },
-      "additionalProperties": {
-        "$ref": "#/$defs/JsonValue"
-      },
       "required": [
         "stateId",
         "kind"
-      ]
+      ],
+      "type": "object"
     },
     "WidgetViewStateKind": {
       "description": "Render-state kinds.",
-      "type": "string",
       "enum": [
         "empty",
         "loading",
         "ready",
         "error",
         "preview"
-      ]
+      ],
+      "type": "string"
     },
     "WidgetViewSubject": {
       "description": "The domain concept a view presents.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "An object type (entity artifact).",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "object_type"
+              "const": "object_type",
+              "type": "string"
             },
             "object": {
               "$ref": "#/$defs/ArtifactRef"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "object"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "An action artifact.",
-          "type": "object",
           "properties": {
             "action": {
               "$ref": "#/$defs/ArtifactRef"
             },
             "kind": {
-              "type": "string",
-              "const": "action"
+              "const": "action",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "action"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A retained question definition.",
-          "type": "object",
           "properties": {
             "definitionId": {
               "type": "string"
             },
             "kind": {
-              "type": "string",
-              "const": "question"
+              "const": "question",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "definitionId"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A transform.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "transform"
+              "const": "transform",
+              "type": "string"
             },
             "transformId": {
               "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "transformId"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A retained dashboard definition.",
-          "type": "object",
           "properties": {
             "definitionId": {
               "type": "string"
             },
             "kind": {
-              "type": "string",
-              "const": "dashboard"
+              "const": "dashboard",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "definitionId"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A retained flow definition.",
-          "type": "object",
           "properties": {
             "definitionId": {
               "type": "string"
             },
             "kind": {
-              "type": "string",
-              "const": "flow"
+              "const": "flow",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "definitionId"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "The viewer's decisions.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "decisions"
+              "const": "decisions",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind"
-          ]
+          ],
+          "type": "object"
         }
       ]
-    },
-    "ZenCondition": {
-      "description": "A Boolean ZEN condition over explicitly named Widget UX inputs.",
-      "type": "object",
-      "properties": {
-        "expression": {
-          "description": "ZEN source, type-checked to Boolean by `norn-checker`.",
-          "$ref": "#/$defs/ZenExpression"
-        },
-        "inputs": {
-          "description": "Declared records available to the condition.",
-          "$ref": "#/$defs/WidgetExpressionInputs"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "expression",
-        "inputs"
-      ]
-    },
-    "ZenExpression": {
-      "description": "Source text of one ZEN Expression (the IR's single expression language):\na decision-table cell, switch condition, expression\nassignment, or action precondition.\n\nStored verbatim; parsing and type checking belong to `norn-expr` and\n`norn-checker`.",
-      "type": "string"
     }
-  }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "actionBindings": {
+      "items": {
+        "$ref": "#/$defs/WidgetActionBinding"
+      },
+      "type": "array"
+    },
+    "dataDependencies": {
+      "items": {
+        "$ref": "#/$defs/WidgetDataDependency"
+      },
+      "type": "array"
+    },
+    "extensions": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "description": "Reserved extension slots keyed by `<name>/<semver>`.",
+      "type": "object"
+    },
+    "permissions": {
+      "items": {
+        "$ref": "#/$defs/WidgetPermission"
+      },
+      "type": "array"
+    },
+    "projectionHints": {
+      "$ref": "#/$defs/WidgetProjectionHints"
+    },
+    "proposal": {
+      "$ref": "#/$defs/ProposalMetadata"
+    },
+    "ux": {
+      "$ref": "#/$defs/WidgetUx"
+    },
+    "viewStates": {
+      "items": {
+        "$ref": "#/$defs/WidgetViewState"
+      },
+      "type": "array"
+    },
+    "widgetId": {
+      "type": "string"
+    },
+    "widgetVersion": {
+      "$ref": "#/$defs/IrVersion01"
+    }
+  },
+  "required": [
+    "widgetVersion",
+    "widgetId",
+    "dataDependencies",
+    "viewStates",
+    "actionBindings",
+    "permissions"
+  ],
+  "title": "WidgetPayload",
+  "type": "object"
 }

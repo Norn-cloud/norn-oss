@@ -112,7 +112,253 @@
       "type": "object"
     },
     "preconditions": [
-      "((slice.payment.reservation_id ?? '') != '') and (input.reservation_id == (slice.payment.reservation_id ?? ''))"
+      {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "slice",
+                  "hops": [
+                    "payment"
+                  ],
+                  "property": "reservation_id"
+                }
+              },
+              "ty": {
+                "inner": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                },
+                "kind": "option"
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "arg": 0,
+                "fun": "is-some",
+                "kind": "un"
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 4,
+              "op": {
+                "cond": 1,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 3,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "text",
+                          "value": ""
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 0
+                      }
+                    }
+                  ],
+                  "result": 3
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 2,
+                      "op": {
+                        "kind": "unwrap",
+                        "value": 0
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      }
+                    }
+                  ],
+                  "result": 2
+                }
+              },
+              "ty": {
+                "kind": "text",
+                "maxBytes": 65536
+              }
+            },
+            {
+              "id": 5,
+              "op": {
+                "kind": "const",
+                "value": {
+                  "kind": "text",
+                  "value": ""
+                }
+              },
+              "ty": {
+                "kind": "text",
+                "maxBytes": 0
+              }
+            },
+            {
+              "id": 6,
+              "op": {
+                "fun": "ne",
+                "kind": "bin",
+                "lhs": 4,
+                "rhs": 5
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 15,
+              "op": {
+                "cond": 6,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 14,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": false
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 14
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 7,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "input",
+                          "property": "reservation_id"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      }
+                    },
+                    {
+                      "id": 8,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "slice",
+                          "hops": [
+                            "payment"
+                          ],
+                          "property": "reservation_id"
+                        }
+                      },
+                      "ty": {
+                        "inner": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        },
+                        "kind": "option"
+                      }
+                    },
+                    {
+                      "id": 9,
+                      "op": {
+                        "arg": 8,
+                        "fun": "is-some",
+                        "kind": "un"
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 12,
+                      "op": {
+                        "cond": 9,
+                        "kind": "if",
+                        "otherwise": {
+                          "lets": [
+                            {
+                              "id": 11,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "text",
+                                  "value": ""
+                                }
+                              },
+                              "ty": {
+                                "kind": "text",
+                                "maxBytes": 0
+                              }
+                            }
+                          ],
+                          "result": 11
+                        },
+                        "then": {
+                          "lets": [
+                            {
+                              "id": 10,
+                              "op": {
+                                "kind": "unwrap",
+                                "value": 8
+                              },
+                              "ty": {
+                                "kind": "text",
+                                "maxBytes": 65536
+                              }
+                            }
+                          ],
+                          "result": 10
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      }
+                    },
+                    {
+                      "id": 13,
+                      "op": {
+                        "fun": "eq",
+                        "kind": "bin",
+                        "lhs": 7,
+                        "rhs": 12
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 13
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 15
+        },
+        "params": []
+      }
     ],
     "quantityEffect": {
       "balanceVersionsField": "balance_versions",

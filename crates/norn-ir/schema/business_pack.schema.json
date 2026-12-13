@@ -1,107 +1,90 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "BusinessPackPayload",
-  "description": "A composition, ontology, link or quantity ledger business pack.",
-  "oneOf": [
-    {
-      "$ref": "#/$defs/OntologyPackRoot"
-    },
-    {
-      "$ref": "#/$defs/OntologyLinkRoot"
-    },
-    {
-      "$ref": "#/$defs/QuantityLedgerRoot"
-    },
-    {
-      "$ref": "#/$defs/CompositionPackRoot"
-    }
-  ],
   "$defs": {
     "CompositionPackKind": {
       "description": "The only `packKind` literal of a composition pack.",
-      "type": "string",
       "enum": [
         "composition"
-      ]
+      ],
+      "type": "string"
     },
     "CompositionPackRoot": {
+      "additionalProperties": false,
       "description": "A composition pack: the exact artifact versions that ship together.",
-      "type": "object",
       "properties": {
         "artifacts": {
           "description": "Non-empty list of the pack's artifacts.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/PackArtifactRef"
-          }
+          },
+          "type": "array"
         },
         "extensions": {
-          "description": "Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.",
-          "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/JsonValue"
-          }
+          },
+          "description": "Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.",
+          "type": "object"
         },
         "instances": {
           "description": "Declarations in the retained scoped graph; omitted when there are none.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/PackInstance"
-          }
+          },
+          "type": "array"
         },
         "packId": {
           "type": "string"
         },
         "packKind": {
-          "description": "Omitted by IR `0.1` composition packs; newly authored packs emit it.",
-          "$ref": "#/$defs/CompositionPackKind"
+          "$ref": "#/$defs/CompositionPackKind",
+          "description": "Omitted by IR `0.1` composition packs; newly authored packs emit it."
         },
         "packVersion": {
           "type": "string"
         },
         "provides": {
           "description": "Capabilities the pack provides.",
-          "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         }
       },
-      "additionalProperties": false,
       "required": [
         "packId",
         "packVersion",
         "artifacts"
-      ]
+      ],
+      "type": "object"
     },
     "CorrespondenceRelation": {
       "description": "How a source term relates to its target terms.",
       "oneOf": [
         {
+          "const": "equivalent",
           "description": "Same meaning and extension.",
-          "type": "string",
-          "const": "equivalent"
+          "type": "string"
         },
         {
+          "const": "subsumed_by",
           "description": "Every instance of the source term is an instance of the target term.",
-          "type": "string",
-          "const": "subsumed_by"
+          "type": "string"
         },
         {
+          "const": "subsumes",
           "description": "Every instance of the target term is an instance of the source term.",
-          "type": "string",
-          "const": "subsumes"
+          "type": "string"
         },
         {
+          "const": "derived",
           "description": "The source term's value is a function of the target terms.",
-          "type": "string",
-          "const": "derived"
+          "type": "string"
         }
       ]
     },
     "InterpretationEndpoint": {
+      "additionalProperties": false,
       "description": "Exact Norn1 semantic envelope identity of an interpretation endpoint.",
-      "type": "object",
       "properties": {
         "artifactId": {
           "description": "Retained artifact, resolved without namespace inference.",
@@ -116,19 +99,19 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "artifactId",
         "version",
         "sha256"
-      ]
+      ],
+      "type": "object"
     },
     "IrVersion01": {
       "description": "The only IR `0.1` version literal of the connector, widget, customization,\npolicy, derived, and setting roots and of ontology business packs.",
-      "type": "string",
       "enum": [
         "0.1"
-      ]
+      ],
+      "type": "string"
     },
     "JsonValue": {
       "anyOf": [
@@ -139,82 +122,82 @@
           "type": "boolean"
         },
         {
-          "type": "number",
-          "format": "double"
+          "format": "double",
+          "type": "number"
         },
         {
           "type": "string"
         },
         {
-          "type": "array",
           "items": {
             "$ref": "#/$defs/JsonValue"
-          }
+          },
+          "type": "array"
         },
         {
-          "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/JsonValue"
-          }
+          },
+          "type": "object"
         }
       ]
     },
     "LedgerAccountIr": {
+      "additionalProperties": false,
       "description": "One pack-local posting account and the open unit identifiers it admits.\n\nAccounts do not encode monetary debit/credit assumptions. The same closed\nmachinery can conserve currency, mass, energy, inventory, carbon, or any\nother declared unit.",
-      "type": "object",
       "properties": {
         "accountId": {
           "type": "string"
         },
         "allowedUnitIds": {
-          "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         },
         "funding": {
-          "description": "Explicit funding semantics; omitted authoring values mean gross.",
           "$ref": "#/$defs/LedgerFundingPolicy",
-          "default": "gross"
+          "default": "gross",
+          "description": "Explicit funding semantics; omitted authoring values mean gross."
         }
       },
-      "additionalProperties": false,
       "required": [
         "accountId",
         "allowedUnitIds"
-      ]
+      ],
+      "type": "object"
     },
     "LedgerFundingPolicy": {
       "description": "Closed, checker-admitted funding semantics within one conserved partition.",
       "oneOf": [
         {
+          "const": "gross",
           "description": "Every outgoing leg must be independently funded before this vector.",
-          "type": "string",
-          "const": "gross"
+          "type": "string"
         },
         {
+          "const": "net",
           "description": "Only this vector's incoming legs in the same partition may fund outgoing.",
-          "type": "string",
-          "const": "net"
+          "type": "string"
         }
       ]
     },
     "LedgerLayerIr": {
+      "additionalProperties": false,
       "description": "One closed pack-local balance layer, such as posted or pending.",
-      "type": "object",
       "properties": {
         "layerId": {
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "layerId"
-      ]
+      ],
+      "type": "object"
     },
     "LedgerLegIr": {
+      "additionalProperties": false,
       "description": "One signed leg. Positive and negative coefficients encode the two sides of\na conservation equation; no implicit debit/credit sign is introduced.",
-      "type": "object",
       "properties": {
         "accountId": {
           "type": "string"
@@ -232,18 +215,18 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "legId",
         "accountId",
         "unitId",
         "layer",
         "amount"
-      ]
+      ],
+      "type": "object"
     },
     "LedgerOntologyArtifactPin": {
+      "additionalProperties": false,
       "description": "Exact immutable ontology artifact identity admitted by this ledger pack.\n\nThe ledger checker does not interpret OWL, follow mappings, or infer a\nconversion. An outer promotion boundary must establish that this pin names\nan admitted ontology artifact; this checker only makes the pin mandatory\nand binds it into every downstream digest and certificate.",
-      "type": "object",
       "properties": {
         "artifactId": {
           "type": "string"
@@ -255,53 +238,52 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "artifactId",
         "artifactVersion",
         "artifactSha256"
-      ]
+      ],
+      "type": "object"
     },
     "LedgerPackIr": {
+      "additionalProperties": false,
       "description": "Minimal declarative input required to check quantity conservation.",
-      "type": "object",
       "properties": {
         "accounts": {
-          "type": "array",
           "items": {
             "$ref": "#/$defs/LedgerAccountIr"
-          }
+          },
+          "type": "array"
         },
         "irVersion": {
           "type": "string"
         },
         "layers": {
-          "type": "array",
           "items": {
             "$ref": "#/$defs/LedgerLayerIr"
-          }
+          },
+          "type": "array"
         },
         "ontologyArtifact": {
-          "description": "Exact promoted ontology artifact whose term identities this pack uses.",
-          "$ref": "#/$defs/LedgerOntologyArtifactPin"
+          "$ref": "#/$defs/LedgerOntologyArtifactPin",
+          "description": "Exact promoted ontology artifact whose term identities this pack uses."
         },
         "packId": {
           "type": "string"
         },
         "templates": {
-          "type": "array",
           "items": {
             "$ref": "#/$defs/LedgerTemplateIr"
-          }
+          },
+          "type": "array"
         },
         "units": {
-          "type": "array",
           "items": {
             "$ref": "#/$defs/LedgerUnitIr"
-          }
+          },
+          "type": "array"
         }
       },
-      "additionalProperties": false,
       "required": [
         "irVersion",
         "packId",
@@ -310,11 +292,12 @@
         "accounts",
         "layers",
         "templates"
-      ]
+      ],
+      "type": "object"
     },
     "LedgerParameterIr": {
+      "additionalProperties": false,
       "description": "Declared exact input range. Bounds are canonical signed decimal strings\ncontaining the unscaled integer at `scale`.",
-      "type": "object",
       "properties": {
         "maxUnscaled": {
           "type": "string"
@@ -326,57 +309,57 @@
           "type": "string"
         },
         "scale": {
-          "type": "integer",
           "format": "uint8",
           "maximum": 255,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         }
       },
-      "additionalProperties": false,
       "required": [
         "parameterId",
         "scale",
         "minUnscaled",
         "maxUnscaled"
-      ]
+      ],
+      "type": "object"
     },
     "LedgerTemplateIr": {
+      "additionalProperties": false,
       "description": "A fixed-arity transaction template and its typed parameters.",
-      "type": "object",
       "properties": {
         "legs": {
-          "type": "array",
           "items": {
             "$ref": "#/$defs/LedgerLegIr"
-          }
+          },
+          "type": "array"
         },
         "parameters": {
-          "type": "array",
           "items": {
             "$ref": "#/$defs/LedgerParameterIr"
-          }
+          },
+          "type": "array"
         },
         "templateId": {
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "templateId",
         "parameters",
         "legs"
-      ]
+      ],
+      "type": "object"
     },
     "LedgerUnitIr": {
+      "additionalProperties": false,
       "description": "One pack-local conserved base unit.",
-      "type": "object",
       "properties": {
         "precision": {
           "description": "Number of base-10 fractional digits in the canonical stored amount.",
-          "type": "integer",
           "format": "uint8",
           "maximum": 255,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "quantityKindTermId": {
           "description": "Exact ontology term identifying the conserved quantity kind/dimension.",
@@ -390,57 +373,57 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "unitId",
         "unitTermId",
         "quantityKindTermId",
         "precision"
-      ]
+      ],
+      "type": "object"
     },
     "LinearAmountIr": {
+      "additionalProperties": false,
       "description": "A normalized-source linear expression before scale alignment.\n\nIts real value is `constant + sum(coefficient_i * parameter_i)`. Each\ninteger field is encoded as a canonical decimal string and interpreted at\nits adjacent scale. Only exact power-of-ten upscaling is admitted in v1;\ndivision and rounding never occur.",
-      "type": "object",
       "properties": {
         "constantScale": {
-          "type": "integer",
           "format": "uint8",
           "maximum": 255,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "constantUnscaled": {
           "type": "string"
         },
         "resultScale": {
-          "type": "integer",
           "format": "uint8",
           "maximum": 255,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "terms": {
-          "type": "array",
           "items": {
             "$ref": "#/$defs/LinearTermIr"
-          }
+          },
+          "type": "array"
         }
       },
-      "additionalProperties": false,
       "required": [
         "resultScale",
         "constantUnscaled",
         "constantScale",
         "terms"
-      ]
+      ],
+      "type": "object"
     },
     "LinearTermIr": {
+      "additionalProperties": false,
       "description": "One exact linear coefficient applied to a declared template parameter.",
-      "type": "object",
       "properties": {
         "coefficientScale": {
-          "type": "integer",
           "format": "uint8",
           "maximum": 255,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "coefficientUnscaled": {
           "type": "string"
@@ -449,16 +432,16 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "parameterId",
         "coefficientUnscaled",
         "coefficientScale"
-      ]
+      ],
+      "type": "object"
     },
     "LinkResidual": {
+      "additionalProperties": false,
       "description": "A source term the link does not map.",
-      "type": "object",
       "properties": {
         "note": {
           "type": "string"
@@ -471,16 +454,16 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "termId",
         "reason",
         "note"
-      ]
+      ],
+      "type": "object"
     },
     "LinkedPack": {
+      "additionalProperties": false,
       "description": "One linked pack, pinned by its artifact id and exact artifact version.",
-      "type": "object",
       "properties": {
         "packId": {
           "type": "string"
@@ -489,51 +472,51 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "packId",
         "version"
-      ]
+      ],
+      "type": "object"
     },
     "MappingRelation": {
       "description": "SKOS-style mapping relations.",
-      "type": "string",
       "enum": [
         "exact_match",
         "close_match",
         "broad_match",
         "narrow_match",
         "related_match"
-      ]
+      ],
+      "type": "string"
     },
     "OntologyLinkKind": {
       "description": "The only `packKind` literal of a link pack.",
-      "type": "string",
       "enum": [
         "link"
-      ]
+      ],
+      "type": "string"
     },
     "OntologyLinkRoot": {
+      "additionalProperties": false,
       "description": "A link pack: checked correspondences from the terms of one ontology pack\n(`fromPack`) to the terms of another (`toPack`). Every active term of the\nsource pack is accounted for, by a correspondence or a residual\n(registry rule).",
-      "type": "object",
       "properties": {
         "correspondences": {
           "description": "Non-empty.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/TermCorrespondence"
-          }
+          },
+          "type": "array"
         },
         "extensions": {
-          "description": "Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.",
-          "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/JsonValue"
-          }
+          },
+          "description": "Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.",
+          "type": "object"
         },
         "fromPack": {
-          "description": "The pack whose terms are mapped.",
-          "$ref": "#/$defs/LinkedPack"
+          "$ref": "#/$defs/LinkedPack",
+          "description": "The pack whose terms are mapped."
         },
         "packId": {
           "description": "In the opaque `norn.link.*` namespace (checker rule).",
@@ -547,17 +530,16 @@
         },
         "residuals": {
           "description": "Source terms with no correspondence, and why.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/LinkResidual"
-          }
+          },
+          "type": "array"
         },
         "toPack": {
-          "description": "The pack the terms map into.",
-          "$ref": "#/$defs/LinkedPack"
+          "$ref": "#/$defs/LinkedPack",
+          "description": "The pack the terms map into."
         }
       },
-      "additionalProperties": false,
       "required": [
         "packId",
         "packVersion",
@@ -565,22 +547,23 @@
         "fromPack",
         "toPack",
         "correspondences"
-      ]
+      ],
+      "type": "object"
     },
     "OntologyMapping": {
+      "additionalProperties": false,
       "description": "A reviewed mapping from a Norn term to an external IRI of a pinned source.",
-      "type": "object",
       "properties": {
         "confidenceBasisPoints": {
-          "description": "0 through 10000 (checker rule).",
-          "$ref": "#/$defs/WholeNumber"
+          "$ref": "#/$defs/WholeNumber",
+          "description": "0 through 10000 (checker rule)."
         },
         "evidenceRefs": {
           "description": "Non-empty.",
-          "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         },
         "externalIri": {
           "description": "Absolute HTTPS IRI.",
@@ -622,7 +605,6 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "mappingId",
         "termId",
@@ -634,32 +616,33 @@
         "confidenceBasisPoints",
         "reviewedBy",
         "reviewedAt"
-      ]
+      ],
+      "type": "object"
     },
     "OntologyPackKind": {
       "description": "The only `packKind` literal of an ontology pack.",
-      "type": "string",
       "enum": [
         "ontology"
-      ]
+      ],
+      "type": "string"
     },
     "OntologyPackRoot": {
+      "additionalProperties": false,
       "description": "An ontology pack: a closed-world, semantic-only ontology profile.",
-      "type": "object",
       "properties": {
         "extensions": {
-          "description": "Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.",
-          "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/JsonValue"
-          }
+          },
+          "description": "Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.",
+          "type": "object"
         },
         "mappings": {
           "description": "Non-empty; reviewed mappings from terms to external IRIs.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/OntologyMapping"
-          }
+          },
+          "type": "array"
         },
         "packId": {
           "description": "In the opaque `norn.ontology-pack.*` namespace (checker rule).",
@@ -673,27 +656,26 @@
         },
         "shapes": {
           "description": "Non-empty; one closed promotion shape per active shaped term.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/OntologyShape"
-          }
+          },
+          "type": "array"
         },
         "sources": {
           "description": "Non-empty; pinned upstream source releases.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/OntologySource"
-          }
+          },
+          "type": "array"
         },
         "terms": {
           "description": "Non-empty; Norn-owned terms.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/OntologyTerm"
-          }
+          },
+          "type": "array"
         }
       },
-      "additionalProperties": false,
       "required": [
         "packId",
         "packVersion",
@@ -702,11 +684,12 @@
         "terms",
         "mappings",
         "shapes"
-      ]
+      ],
+      "type": "object"
     },
     "OntologyShape": {
+      "additionalProperties": false,
       "description": "A closed promotion shape for one active term.",
-      "type": "object",
       "properties": {
         "closed": {
           "description": "Must be `true` (checker rule).",
@@ -714,10 +697,10 @@
         },
         "fields": {
           "description": "Non-empty.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/OntologyShapeField"
-          }
+          },
+          "type": "array"
         },
         "shapeId": {
           "description": "Unique within the pack.",
@@ -727,25 +710,25 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "shapeId",
         "termId",
         "closed",
         "fields"
-      ]
+      ],
+      "type": "object"
     },
     "OntologyShapeField": {
+      "additionalProperties": false,
       "description": "One field of an ontology shape.",
-      "type": "object",
       "properties": {
         "fieldId": {
           "description": "Unique within the shape.",
           "type": "string"
         },
         "maxCount": {
-          "description": "At least `minCount` (checker rule).",
-          "$ref": "#/$defs/WholeNumber"
+          "$ref": "#/$defs/WholeNumber",
+          "description": "At least `minCount` (checker rule)."
         },
         "minCount": {
           "$ref": "#/$defs/WholeNumber"
@@ -758,17 +741,17 @@
           "$ref": "#/$defs/ShapeValueType"
         }
       },
-      "additionalProperties": false,
       "required": [
         "fieldId",
         "valueType",
         "minCount",
         "maxCount"
-      ]
+      ],
+      "type": "object"
     },
     "OntologySource": {
+      "additionalProperties": false,
       "description": "A pinned upstream source release of an ontology pack.",
-      "type": "object",
       "properties": {
         "canonicalUrl": {
           "description": "Absolute HTTPS URL.",
@@ -776,18 +759,18 @@
         },
         "files": {
           "description": "Required (non-empty) for vendored sources. A source the pack imports\nor maps from is content-pinned: by these hashes or by a commit or\nhash in `releaseId` (checker rule).",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/OntologySourceFile"
-          }
+          },
+          "type": "array"
         },
         "importMode": {
-          "description": "How the pack uses the source (norn#56 source manifest).",
-          "$ref": "#/$defs/SourceImportMode"
+          "$ref": "#/$defs/SourceImportMode",
+          "description": "How the pack uses the source (norn#56 source manifest)."
         },
         "importer": {
-          "description": "The importer that read the source. Required for `import` (checker\nrule); a reviewed hand mapping has none.",
-          "$ref": "#/$defs/SourceImporter"
+          "$ref": "#/$defs/SourceImporter",
+          "description": "The importer that read the source. Required for `import` (checker\nrule); a reviewed hand mapping has none."
         },
         "license": {
           "type": "string"
@@ -812,7 +795,6 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "sourceId",
         "releaseId",
@@ -822,11 +804,12 @@
         "license",
         "redistribution",
         "importMode"
-      ]
+      ],
+      "type": "object"
     },
     "OntologySourceFile": {
+      "additionalProperties": false,
       "description": "A hash-pinned file of a source: a repository path for vendored files,\nor the absolute HTTPS URL of the pinned bytes otherwise.",
-      "type": "object",
       "properties": {
         "path": {
           "type": "string"
@@ -836,15 +819,15 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "path",
         "sha256"
-      ]
+      ],
+      "type": "object"
     },
     "OntologyTerm": {
+      "additionalProperties": false,
       "description": "A Norn-owned ontology term.",
-      "type": "object",
       "properties": {
         "definition": {
           "type": "string"
@@ -878,7 +861,6 @@
           "$ref": "#/$defs/OntologyTermKind"
         }
       },
-      "additionalProperties": false,
       "required": [
         "termId",
         "label",
@@ -886,46 +868,46 @@
         "termKind",
         "status",
         "semanticAuthority"
-      ]
+      ],
+      "type": "object"
     },
     "OntologyTermKind": {
       "description": "What an ontology term denotes. `class`, `value_object` and\n`concept_scheme_root` terms take one closed promotion shape; `property`,\n`action` and `predicate` terms are vocabulary handles and take none.",
       "oneOf": [
         {
-          "type": "string",
           "enum": [
             "class",
             "property",
             "value_object",
             "concept_scheme_root"
-          ]
+          ],
+          "type": "string"
         },
         {
+          "const": "action",
           "description": "A business operation on its domain class (posting an invoice).",
-          "type": "string",
-          "const": "action"
+          "type": "string"
         },
         {
+          "const": "predicate",
           "description": "A condition over canon state, such as an admission refusal.",
-          "type": "string",
-          "const": "predicate"
+          "type": "string"
         }
       ]
     },
     "OntologyTermStatus": {
       "description": "Lifecycle status of an ontology term.",
-      "type": "string",
       "enum": [
         "active",
         "deprecated",
         "superseded"
-      ]
+      ],
+      "type": "string"
     },
     "PackArtifactKind": {
       "description": "Artifact kinds a composition pack may contain.",
       "oneOf": [
         {
-          "type": "string",
           "enum": [
             "entity",
             "relation",
@@ -938,43 +920,46 @@
             "business_pack",
             "policy",
             "defined_concept"
-          ]
+          ],
+          "type": "string"
         },
         {
+          "const": "source_schema",
           "description": "A discovered source schema included in a mapping pack.",
-          "type": "string",
-          "const": "source_schema"
+          "type": "string"
         },
         {
+          "const": "mapping",
           "description": "An interface-scoped source-to-Core mapping.",
-          "type": "string",
-          "const": "mapping"
+          "type": "string"
         },
         {
+          "const": "law",
           "description": "Scoped temporal law.",
-          "type": "string",
-          "const": "law"
+          "type": "string"
         },
         {
+          "const": "labels",
           "description": "Localized labels; a downstream pack may label upstream definitions.",
-          "type": "string",
-          "const": "labels"
+          "type": "string"
         },
         {
+          "const": "model",
           "description": "A typed predictive model (`ModelIR`).",
-          "type": "string",
-          "const": "model"
+          "type": "string"
         },
         {
+          "const": "derived",
           "description": "A derived relational view.",
-          "type": "string",
-          "const": "derived"
+          "type": "string"
         }
       ]
     },
     "PackArtifactRef": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
       "description": "One exact artifact version in a composition pack.",
-      "type": "object",
       "properties": {
         "artifactId": {
           "type": "string"
@@ -986,39 +971,37 @@
           "type": "string"
         }
       },
-      "additionalProperties": {
-        "$ref": "#/$defs/JsonValue"
-      },
       "required": [
         "artifactId",
         "kind",
         "version"
-      ]
+      ],
+      "type": "object"
     },
     "PackInstance": {
+      "additionalProperties": false,
       "description": "A scoped declaration; imports and contained instances reference this same model.\nIdentity survives release upgrades. Structural admission grants no execution authority.",
-      "type": "object",
       "properties": {
         "imports": {
-          "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/PackInstanceRef"
-          }
+          },
+          "type": "object"
         },
         "instanceId": {
           "type": "string"
         },
         "instances": {
-          "type": "array",
           "items": {
             "$ref": "#/$defs/PackInstanceRef"
-          }
+          },
+          "type": "array"
         },
         "pack": {
           "$ref": "#/$defs/InterpretationEndpoint"
         },
         "scope": {
-          "type": "object",
+          "additionalProperties": false,
           "properties": {
             "businessUnitId": {
               "type": [
@@ -1051,21 +1034,21 @@
               ]
             }
           },
-          "additionalProperties": false
+          "type": "object"
         }
       },
-      "additionalProperties": false,
       "required": [
         "instanceId",
         "scope",
         "pack",
         "imports",
         "instances"
-      ]
+      ],
+      "type": "object"
     },
     "PackInstanceRef": {
+      "additionalProperties": false,
       "description": "PACK-PIN-1: an opaque instance identity, pinned separately from its release.",
-      "type": "object",
       "properties": {
         "instanceId": {
           "type": "string"
@@ -1074,27 +1057,27 @@
           "$ref": "#/$defs/InterpretationEndpoint"
         }
       },
-      "additionalProperties": false,
       "required": [
         "instanceId",
         "pack"
-      ]
+      ],
+      "type": "object"
     },
     "QuantityLedgerKind": {
       "description": "The discriminator for a quantity ledger declaration.",
-      "type": "string",
       "enum": [
         "quantity_ledger"
-      ]
+      ],
+      "type": "string"
     },
     "QuantityLedgerRoot": {
+      "additionalProperties": false,
       "description": "Immutable declaration activated by the definition install transaction.",
-      "type": "object",
       "properties": {
         "accountLimit": {
-          "type": "integer",
           "format": "uint32",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "ledger": {
           "$ref": "#/$defs/LedgerPackIr"
@@ -1109,13 +1092,12 @@
           "type": "string"
         },
         "unrestrictedAccounts": {
-          "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         }
       },
-      "additionalProperties": false,
       "required": [
         "packId",
         "packVersion",
@@ -1123,38 +1105,38 @@
         "ledger",
         "accountLimit",
         "unrestrictedAccounts"
-      ]
+      ],
+      "type": "object"
     },
     "ResidualReason": {
       "description": "Why a source term has no correspondence.",
       "oneOf": [
         {
+          "const": "system_specific",
           "description": "Detail specific to the source system; the canon drops it.",
-          "type": "string",
-          "const": "system_specific"
+          "type": "string"
         },
         {
+          "const": "canon_gap",
           "description": "The target lacks a term for it; the canon should grow one.",
-          "type": "string",
-          "const": "canon_gap"
+          "type": "string"
         },
         {
+          "const": "non_conforming",
           "description": "Source behaviour that breaks a target law (editing posted data in\nplace). The law holds; the link flags the behaviour and never maps it.",
-          "type": "string",
-          "const": "non_conforming"
+          "type": "string"
         }
       ]
     },
     "SemanticAuthority": {
       "description": "Ontology terms are semantic only: they never grant mutation authority.",
-      "type": "string",
       "enum": [
         "semantic_only"
-      ]
+      ],
+      "type": "string"
     },
     "ShapeValueType": {
       "description": "Value types of an ontology shape field.",
-      "type": "string",
       "enum": [
         "string",
         "boolean",
@@ -1165,20 +1147,21 @@
         "term_ref",
         "external_identifier",
         "category_ref"
-      ]
+      ],
+      "type": "string"
     },
     "SourceImportMode": {
       "description": "How a pack uses one of its sources.\n\n`import` takes content into the pack's own terms, so its licence must\npermit redistribution. `map_only` only maps Norn terms to the source; no\nsource content enters the pack (the clean-room mode for copyleft and\nAPI-terms sources). `study_only` informs review; no mapping may cite it.",
-      "type": "string",
       "enum": [
         "import",
         "map_only",
         "study_only"
-      ]
+      ],
+      "type": "string"
     },
     "SourceImporter": {
+      "additionalProperties": false,
       "description": "The importer that read a source: an id and its strict version.",
-      "type": "object",
       "properties": {
         "name": {
           "description": "A lowercase dotted identifier (`norn.importers.frappe`).",
@@ -1189,27 +1172,27 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "name",
         "version"
-      ]
+      ],
+      "type": "object"
     },
     "SourceRedistribution": {
       "description": "Whether a source is only referenced or vendored into the repository.",
-      "type": "string",
       "enum": [
         "reference_only",
         "vendored"
-      ]
+      ],
+      "type": "string"
     },
     "TermCorrespondence": {
+      "additionalProperties": false,
       "description": "One checked correspondence from a source-pack term to target-pack terms.",
-      "type": "object",
       "properties": {
         "confidenceBasisPoints": {
-          "description": "0 through 10000 (checker rule).",
-          "$ref": "#/$defs/WholeNumber"
+          "$ref": "#/$defs/WholeNumber",
+          "description": "0 through 10000 (checker rule)."
         },
         "correspondenceId": {
           "description": "Unique within the link.",
@@ -1217,10 +1200,10 @@
         },
         "evidenceRefs": {
           "description": "Non-empty; at least one names a mapped source of `fromPack`'s\nmanifest (`source.*`), the others are absolute HTTPS IRIs.",
-          "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         },
         "fromTermId": {
           "description": "An active term of `fromPack`.",
@@ -1245,17 +1228,16 @@
         },
         "toTermIds": {
           "description": "Active terms of `toPack`: exactly one, or one or more for `derived`.",
-          "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         },
         "transformRef": {
           "description": "The `mapping` artifact that executes a `derived` correspondence, when\none exists. The correspondence is semantic either way.",
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "correspondenceId",
         "fromTermId",
@@ -1266,14 +1248,32 @@
         "confidenceBasisPoints",
         "reviewedBy",
         "reviewedAt"
-      ]
+      ],
+      "type": "object"
     },
     "WholeNumber": {
       "description": "A non-negative integral JSON number.\n\nIR JSON numbers are binary64 ([`JsonValue::Number`]), so a count written\nas `3` and one decoded as `3.0` are the same value. This accepts any\nintegral, non-negative number up to 2^53 (the exact-integer range of\nbinary64), matching the validators' `fract() == 0.0` checks; each member's\nlower bound stays a checker rule.",
-      "type": "integer",
       "format": "uint64",
       "maximum": 9007199254740992,
-      "minimum": 0
+      "minimum": 0,
+      "type": "integer"
     }
-  }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "A composition, ontology, link or quantity ledger business pack.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/OntologyPackRoot"
+    },
+    {
+      "$ref": "#/$defs/OntologyLinkRoot"
+    },
+    {
+      "$ref": "#/$defs/QuantityLedgerRoot"
+    },
+    {
+      "$ref": "#/$defs/CompositionPackRoot"
+    }
+  ],
+  "title": "BusinessPackPayload"
 }

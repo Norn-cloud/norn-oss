@@ -26,7 +26,52 @@
     },
     "rationale": "ANALYTICS-SPLIT-1: train_cutoff_at must be at or before holdout_start_at so training features never overlap holdout outcomes.",
     "response": {
-      "expression": "timestamp(self.train_cutoff_at) <= timestamp(self.holdout_start_at)",
+      "expression": {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "property": "train_cutoff_at"
+                }
+              },
+              "ty": {
+                "kind": "instant"
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "property": "holdout_start_at"
+                }
+              },
+              "ty": {
+                "kind": "instant"
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "fun": "le",
+                "kind": "bin",
+                "lhs": 0,
+                "rhs": 1
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 2
+        },
+        "params": []
+      },
       "kind": "predicate"
     },
     "scope": {

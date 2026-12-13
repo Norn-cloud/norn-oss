@@ -15468,10 +15468,6 @@
           "target": {
             "$ref": "#/components/schemas/NornIrMemberRef",
             "description": "Corresponding target identity, resolved within the pinned target layer."
-          },
-          "transform": {
-            "type": "string",
-            "description": "Absent means identity. Expressions require checked conformance;\ndeclaring one does not establish preservation."
           }
         },
         "additionalProperties": false

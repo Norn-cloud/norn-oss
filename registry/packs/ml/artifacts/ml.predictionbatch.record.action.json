@@ -85,7 +85,64 @@
       "type": "object"
     },
     "preconditions": [
-      "slice.version.status == 'production'"
+      {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "slice",
+                  "hops": [
+                    "version"
+                  ],
+                  "property": "status"
+                }
+              },
+              "ty": {
+                "kind": "enum",
+                "values": [
+                  "candidate",
+                  "evaluated",
+                  "production",
+                  "retired"
+                ]
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "const",
+                "value": {
+                  "kind": "enum",
+                  "value": "production"
+                }
+              },
+              "ty": {
+                "kind": "enum",
+                "values": [
+                  "production"
+                ]
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "fun": "eq",
+                "kind": "bin",
+                "lhs": 0,
+                "rhs": 1
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 2
+        },
+        "params": []
+      }
     ],
     "scopeRequired": [
       "orgId",

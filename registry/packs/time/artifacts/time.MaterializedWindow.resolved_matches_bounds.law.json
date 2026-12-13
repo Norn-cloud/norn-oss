@@ -26,7 +26,361 @@
     },
     "rationale": "MaterializedWindow UTC starts_at and ends_at must equal the checked tzdb 2025b resolution of start_local_at and end_local_at under the pinned timezone and dst_policy, forming a proper interval.",
     "response": {
-      "expression": "(((self.tzdb_version == '2025b') and (timestamp(self.starts_at) == resolve_local_timestamp(self.start_local_at, self.timezone, self.dst_policy))) and (timestamp(self.ends_at) == resolve_local_timestamp(self.end_local_at, self.timezone, self.dst_policy))) and (timestamp(self.starts_at) < timestamp(self.ends_at))",
+      "expression": {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "property": "tzdb_version"
+                }
+              },
+              "ty": {
+                "kind": "enum",
+                "values": [
+                  "2025b"
+                ]
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "const",
+                "value": {
+                  "kind": "enum",
+                  "value": "2025b"
+                }
+              },
+              "ty": {
+                "kind": "enum",
+                "values": [
+                  "2025b"
+                ]
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "fun": "eq",
+                "kind": "bin",
+                "lhs": 0,
+                "rhs": 1
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 10,
+              "op": {
+                "cond": 2,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 9,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": false
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 9
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 3,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "starts_at"
+                        }
+                      },
+                      "ty": {
+                        "kind": "instant"
+                      }
+                    },
+                    {
+                      "id": 4,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "start_local_at"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      }
+                    },
+                    {
+                      "id": 5,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "timezone"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      }
+                    },
+                    {
+                      "id": 6,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "dst_policy"
+                        }
+                      },
+                      "ty": {
+                        "kind": "enum",
+                        "values": [
+                          "earlier",
+                          "later",
+                          "reject"
+                        ]
+                      }
+                    },
+                    {
+                      "id": 7,
+                      "op": {
+                        "kind": "resolve-local-timestamp",
+                        "local": 4,
+                        "policy": 6,
+                        "zone": 5
+                      },
+                      "ty": {
+                        "kind": "instant"
+                      }
+                    },
+                    {
+                      "id": 8,
+                      "op": {
+                        "fun": "eq",
+                        "kind": "bin",
+                        "lhs": 3,
+                        "rhs": 7
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 8
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 18,
+              "op": {
+                "cond": 10,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 17,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": false
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 17
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 11,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "ends_at"
+                        }
+                      },
+                      "ty": {
+                        "kind": "instant"
+                      }
+                    },
+                    {
+                      "id": 12,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "end_local_at"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      }
+                    },
+                    {
+                      "id": 13,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "timezone"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      }
+                    },
+                    {
+                      "id": 14,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "dst_policy"
+                        }
+                      },
+                      "ty": {
+                        "kind": "enum",
+                        "values": [
+                          "earlier",
+                          "later",
+                          "reject"
+                        ]
+                      }
+                    },
+                    {
+                      "id": 15,
+                      "op": {
+                        "kind": "resolve-local-timestamp",
+                        "local": 12,
+                        "policy": 14,
+                        "zone": 13
+                      },
+                      "ty": {
+                        "kind": "instant"
+                      }
+                    },
+                    {
+                      "id": 16,
+                      "op": {
+                        "fun": "eq",
+                        "kind": "bin",
+                        "lhs": 11,
+                        "rhs": 15
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 16
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 23,
+              "op": {
+                "cond": 18,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 22,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": false
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 22
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 19,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "starts_at"
+                        }
+                      },
+                      "ty": {
+                        "kind": "instant"
+                      }
+                    },
+                    {
+                      "id": 20,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "ends_at"
+                        }
+                      },
+                      "ty": {
+                        "kind": "instant"
+                      }
+                    },
+                    {
+                      "id": 21,
+                      "op": {
+                        "fun": "lt",
+                        "kind": "bin",
+                        "lhs": 19,
+                        "rhs": 20
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 21
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 23
+        },
+        "params": []
+      },
       "kind": "predicate"
     },
     "scope": {

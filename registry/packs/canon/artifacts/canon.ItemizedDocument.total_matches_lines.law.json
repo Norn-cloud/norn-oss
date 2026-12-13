@@ -14,7 +14,72 @@
   "name": "An itemized document's total equals the sum of its lines",
   "namespace": "canon",
   "payload": {
-    "condition": "len(self.lines) > 0",
+    "condition": {
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "op": {
+              "kind": "read",
+              "path": {
+                "alias": "self",
+                "property": "lines"
+              }
+            },
+            "ty": {
+              "elem": {
+                "kind": "record",
+                "members": {}
+              },
+              "kind": "list",
+              "maxLen": 1000
+            }
+          },
+          {
+            "id": 1,
+            "op": {
+              "arg": 0,
+              "fun": "len",
+              "kind": "un"
+            },
+            "ty": {
+              "hi": 1000,
+              "kind": "int",
+              "lo": 0
+            }
+          },
+          {
+            "id": 2,
+            "op": {
+              "kind": "const",
+              "value": {
+                "kind": "int",
+                "value": 0
+              }
+            },
+            "ty": {
+              "hi": 0,
+              "kind": "int",
+              "lo": 0
+            }
+          },
+          {
+            "id": 3,
+            "op": {
+              "fun": "gt",
+              "kind": "bin",
+              "lhs": 1,
+              "rhs": 2
+            },
+            "ty": {
+              "kind": "bool"
+            }
+          }
+        ],
+        "result": 3
+      },
+      "params": []
+    },
     "id": "canon.ItemizedDocument.total_matches_lines",
     "lawVersion": "0.1",
     "modality": {
@@ -27,7 +92,71 @@
     },
     "rationale": "A document's total must equal the sum of its lines; when they differ, a digit was usually misread or a decimal point dropped.",
     "response": {
-      "expression": "self.total == sum(map(self.lines, #.amount))",
+      "expression": {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "property": "lines"
+                }
+              },
+              "ty": {
+                "elem": {
+                  "kind": "record",
+                  "members": {
+                    "amount": {
+                      "hi": "792281625142643375935439503.35",
+                      "kind": "decimal",
+                      "lo": "-792281625142643375935439503.35",
+                      "scale": 2
+                    }
+                  }
+                },
+                "kind": "list",
+                "maxLen": 1000
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "property": "total"
+                }
+              },
+              "ty": {
+                "hi": "792281625142643375935439503.35",
+                "kind": "decimal",
+                "lo": "-792281625142643375935439503.35",
+                "scale": 2
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "kind": "tally",
+                "list": 0,
+                "measure": {
+                  "cmp": "equal",
+                  "field": "amount",
+                  "kind": "sum-compare",
+                  "rhs": 1
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 2
+        },
+        "params": []
+      },
       "kind": "predicate"
     },
     "scope": {

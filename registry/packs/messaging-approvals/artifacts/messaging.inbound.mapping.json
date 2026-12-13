@@ -58,54 +58,328 @@
         "properties": [
           {
             "property": "observation_id",
-            "value": "input.id"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "id"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "source_system",
-            "value": "'slack'"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "text",
+                        "value": "slack"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 5
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "source_record",
-            "value": "input.ts"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "ts"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "issuer",
-            "value": "input.issuer"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "issuer"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "source_version",
-            "value": "input.ts"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "ts"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "digest",
-            "value": "input.digest"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "digest"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "accepted_at",
-            "value": "input.accepted_at"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "accepted_at"
+                      }
+                    },
+                    "ty": {
+                      "hi": "9223372036854775807",
+                      "kind": "int",
+                      "lo": "-9223372036854775808"
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "channel_id",
-            "value": "input.channel"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "channel"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "message_ts",
-            "value": "input.ts"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "ts"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "sender_id",
-            "value": "input.user"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "user"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "body_text",
-            "value": "input.text"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "text"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           }
         ],
         "source": {
           "dataset": "ChannelMessage"
         },
-        "sourceRecord": "input.ts",
-        "subject": "input.id",
+        "sourceRecord": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "ts"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              }
+            ],
+            "result": 0
+          },
+          "params": []
+        },
+        "subject": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "id"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              }
+            ],
+            "result": 0
+          },
+          "params": []
+        },
         "target": {
           "entity": "messaging.InboundEvidence.entity",
           "interface": "messaging.InboundRecord.interface"

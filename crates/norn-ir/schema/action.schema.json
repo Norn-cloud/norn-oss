@@ -1,173 +1,241 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "ActionPayload",
-  "type": "object",
-  "properties": {
-    "actionId": {
-      "type": "string"
-    },
-    "scopeRequired": {
-      "type": "array",
-      "items": {
-        "type": "string"
-      }
-    },
-    "idempotent": {
-      "type": "boolean"
-    },
-    "ledgered": {
-      "type": "boolean"
-    },
-    "inputSchema": {
-      "type": "object",
-      "additionalProperties": {
-        "$ref": "#/$defs/JsonValue"
-      }
-    },
-    "outputSchema": {
-      "type": "object",
-      "additionalProperties": {
-        "$ref": "#/$defs/JsonValue"
-      }
-    },
-    "effectProgram": {
-      "$ref": "#/$defs/ActionEffectProgram"
-    },
-    "quantityEffect": {
-      "$ref": "#/$defs/ActionQuantityEffect"
-    },
-    "createLinks": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/ActionCreateLink"
-      }
-    },
-    "title": {
-      "type": "string"
-    },
-    "description": {
-      "type": "string"
-    },
-    "ledgerCategory": {
-      "type": "string"
-    },
-    "preconditions": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/ZenExpression"
-      }
-    },
-    "slice": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/SliceDeclaration"
-      }
-    },
-    "aggregates": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/ActionAggregateInput"
-      }
-    },
-    "derive": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/ActionInputDerivation"
-      }
-    },
-    "commands": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/ActionCommand"
-      }
-    },
-    "synchronousRule": {
-      "$ref": "#/$defs/ActionRuleRef"
-    },
-    "writes": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/ActionWrite"
-      }
-    },
-    "compensation": {
-      "$ref": "#/$defs/ActionCompensation"
-    },
-    "access": {
-      "$ref": "#/$defs/AccessRef"
-    },
-    "sliceReadPolicy": {
-      "$ref": "#/$defs/SliceReadPolicy"
-    },
-    "independentOf": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/PropertyId"
-      }
-    },
-    "uiEffects": {
-      "$ref": "#/$defs/ActionUiEffects"
-    },
-    "interval": {
-      "$ref": "#/$defs/ActionInterval"
-    },
-    "extensions": {
-      "description": "Reserved extension slots keyed by `<name>/<semver>`.",
-      "type": "object",
-      "additionalProperties": {
-        "$ref": "#/$defs/JsonValue"
-      }
-    }
-  },
-  "additionalProperties": false,
-  "required": [
-    "actionId",
-    "scopeRequired",
-    "idempotent",
-    "ledgered",
-    "inputSchema",
-    "outputSchema"
-  ],
   "$defs": {
-    "JsonValue": {
-      "anyOf": [
-        {
-          "type": "null"
+    "AccessRef": {
+      "additionalProperties": false,
+      "description": "Reference to the access definition that authorizes an action.",
+      "properties": {
+        "artifactId": {
+          "type": "string"
         },
-        {
-          "type": "boolean"
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "artifactId"
+      ],
+      "type": "object"
+    },
+    "ActionAggregateInput": {
+      "additionalProperties": false,
+      "description": "One bounded aggregate an action's preconditions read by `name`.",
+      "properties": {
+        "aggregate": {
+          "$ref": "#/$defs/AggregateFunction",
+          "description": "What is computed over the matched objects."
         },
-        {
-          "type": "number",
-          "format": "double"
+        "filter": {
+          "additionalProperties": false,
+          "description": "Equality filter: each scalar property must equal the named input\nfield. An empty filter matches every object of the type.",
+          "patternProperties": {
+            "^[a-z][a-z0-9_]*$": {
+              "type": "string"
+            }
+          },
+          "type": "object"
         },
+        "maxItems": {
+          "description": "Most objects the fold may match; one more refuses the action.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "description": "The precondition environment member holding the result. Unique among\nthe action's aggregates and slice entries.",
+          "type": "string"
+        },
+        "objectType": {
+          "$ref": "#/$defs/ObjectTypeName",
+          "description": "The type whose stored objects are folded."
+        },
+        "window": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AggregateWindow"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional window over one date or timestamp property."
+        }
+      },
+      "required": [
+        "name",
+        "objectType",
+        "aggregate",
+        "maxItems"
+      ],
+      "type": "object"
+    },
+    "ActionCommand": {
+      "additionalProperties": false,
+      "description": "One declarative outbound command produced by an action call.",
+      "properties": {
+        "childMerges": {
+          "description": "Owner-scoped child-table replacements declared by this command.",
+          "items": {
+            "$ref": "#/$defs/ActionCommandChildMerge"
+          },
+          "type": "array"
+        },
+        "connector": {
+          "description": "The source system connector to perform this command against.",
+          "type": "string"
+        },
+        "doctype": {
+          "description": "The source document type, for example `Sales Order`.",
+          "type": "string"
+        },
+        "expectedModified": {
+          "$ref": "#/$defs/CoreProgram",
+          "description": "Expected source version for a guarded update. The evaluated value is\ncarried as `expectedModified` to the connector perform contract."
+        },
+        "fields": {
+          "additionalProperties": {
+            "$ref": "#/$defs/CoreProgram"
+          },
+          "description": "Source fields whose values are derived from the action input.",
+          "type": "object"
+        },
+        "name": {
+          "$ref": "#/$defs/CoreProgram",
+          "description": "Core program yielding the source document name. Required for submit,\nupdate, and cancel operations; optional for create."
+        },
+        "operation": {
+          "$ref": "#/$defs/ActionCommandOperation",
+          "description": "The closed operation to perform."
+        }
+      },
+      "required": [
+        "connector",
+        "operation",
+        "doctype"
+      ],
+      "type": "object"
+    },
+    "ActionCommandChildMerge": {
+      "additionalProperties": false,
+      "description": "A declarative owner-scoped complete desired set for one source child table.",
+      "properties": {
+        "field": {
+          "description": "Parent field holding the source child rows.",
+          "type": "string"
+        },
+        "ownershipField": {
+          "description": "Child row field that records Norn ownership.",
+          "type": "string"
+        },
+        "ownershipValue": {
+          "$ref": "#/$defs/CoreProgram",
+          "description": "Expression yielding the owner marker written to each desired row."
+        },
+        "rowKeyField": {
+          "description": "Child row field used to match an existing owned row.",
+          "type": "string"
+        },
+        "rows": {
+          "$ref": "#/$defs/CoreProgram",
+          "description": "Expression yielding the complete desired row array."
+        }
+      },
+      "required": [
+        "field",
+        "ownershipField",
+        "ownershipValue",
+        "rowKeyField",
+        "rows"
+      ],
+      "type": "object"
+    },
+    "ActionCommandOperation": {
+      "description": "Closed set of outbound command operations.",
+      "oneOf": [
         {
+          "const": "submit",
+          "description": "Submit an existing source document.",
           "type": "string"
         },
         {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/JsonValue"
-          }
+          "const": "create",
+          "description": "Create a source document.",
+          "type": "string"
         },
         {
-          "type": "object",
-          "additionalProperties": {
-            "$ref": "#/$defs/JsonValue"
-          }
+          "const": "update",
+          "description": "Update an existing source document.",
+          "type": "string"
+        },
+        {
+          "const": "cancel",
+          "description": "Cancel an existing source document.",
+          "type": "string"
         }
       ]
+    },
+    "ActionCompensation": {
+      "additionalProperties": false,
+      "description": "The compensating action that reverses this one.",
+      "properties": {
+        "actionId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "actionId"
+      ],
+      "type": "object"
+    },
+    "ActionCreateLink": {
+      "additionalProperties": false,
+      "description": "Declare a typed link inside the action's checked proposal.",
+      "properties": {
+        "link": {
+          "description": "Link declared on the source object type.",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/ActionLinkSource",
+          "description": "Optional source written by the same synchronous proposal."
+        },
+        "targetIdField": {
+          "description": "Required input field naming a single captured or proposed target.\nMutually exclusive with [`Self::target_ids_field`].",
+          "type": "string"
+        },
+        "targetIdsField": {
+          "description": "Optional string-array input field naming multiple targets for a `to: \"many\"` link.\nMutually exclusive with [`Self::target_id_field`].",
+          "type": "string"
+        },
+        "targetType": {
+          "description": "Fixed concrete target type.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "link",
+        "targetType"
+      ],
+      "type": "object"
     },
     "ActionEffectProgram": {
       "description": "Closed, declarative authority-bearing operations admitted by ActionIR.\n\nThis is intentionally an enum rather than an open callback or expression\nlanguage. Every added variant expands the trusted execution surface and\ntherefore requires validation, correspondence tests, and proof obligations.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "Derive exactly one object upsert from the already schema-checked action\ninput and a pinned Entity artifact identity.",
-          "type": "object",
           "properties": {
+            "entityArtifactId": {
+              "type": "string"
+            },
+            "entityArtifactVersion": {
+              "type": "string"
+            },
             "kind": {
-              "type": "string",
-              "const": "upsert_input_object"
+              "const": "upsert_input_object",
+              "type": "string"
             },
             "objectIdField": {
               "type": "string"
@@ -175,39 +243,27 @@
             "objectKind": {
               "type": "string"
             },
-            "entityArtifactId": {
-              "type": "string"
-            },
-            "entityArtifactVersion": {
-              "type": "string"
-            },
             "writeMode": {
-              "description": "Additional admission rule for an existing object. Omitted for a\nnormal upsert, which may create or update while the lifecycle is\nwritable.",
-              "$ref": "#/$defs/UpsertWriteMode"
+              "$ref": "#/$defs/UpsertWriteMode",
+              "description": "Additional admission rule for an existing object. Omitted for a\nnormal upsert, which may create or update while the lifecycle is\nwritable."
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "objectIdField",
             "objectKind",
             "entityArtifactId",
             "entityArtifactVersion"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Fire one declared transition of the object the action input names\n(`objectIdField`), pinned by Entity artifact identity. `lifecycle` is\nthe lifecycle property and `transition` the transition id it declares;\nthe lifecycle owns the source states, the target state, and the\nguards, so the effect writes that one property and nothing else.",
-          "type": "object",
           "properties": {
-            "kind": {
-              "type": "string",
-              "const": "fire_transition"
-            },
-            "objectIdField": {
-              "type": "string"
-            },
-            "objectKind": {
-              "type": "string"
+            "acceptReceipt": {
+              "$ref": "#/$defs/ReceiptAcceptance",
+              "description": "Bind a host-authenticated Function result before firing the transition."
             },
             "entityArtifactId": {
               "type": "string"
@@ -215,28 +271,33 @@
             "entityArtifactVersion": {
               "type": "string"
             },
+            "kind": {
+              "const": "fire_transition",
+              "type": "string"
+            },
             "lifecycle": {
               "$ref": "#/$defs/PropertyId"
             },
-            "transition": {
-              "$ref": "#/$defs/TransitionId"
+            "objectIdField": {
+              "type": "string"
             },
-            "acceptReceipt": {
-              "description": "Bind a host-authenticated Function result before firing the transition.",
-              "$ref": "#/$defs/ReceiptAcceptance"
+            "objectKind": {
+              "type": "string"
             },
             "setFields": {
-              "description": "TRANSITION-PATCH-1: writable target properties patched from derived/validated\naction input fields atomically with the transition (e.g. `generation -> next_generation`).",
-              "type": "object",
               "additionalProperties": false,
+              "description": "TRANSITION-PATCH-1: writable target properties patched from derived/validated\naction input fields atomically with the transition (e.g. `generation -> next_generation`).",
               "patternProperties": {
                 "^[a-z][a-z0-9_]*$": {
                   "type": "string"
                 }
-              }
+              },
+              "type": "object"
+            },
+            "transition": {
+              "$ref": "#/$defs/TransitionId"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "objectIdField",
@@ -245,21 +306,19 @@
             "entityArtifactVersion",
             "lifecycle",
             "transition"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Atomically mutate a parent and its declared ordered child rows.\nMembership and order are checked against the host's protected\n`norn.OwnedRows` manifest, never against a caller-provided row list.",
-          "type": "object",
           "properties": {
-            "kind": {
-              "type": "string",
-              "const": "mutate_parent_with_rows"
-            },
-            "objectIdField": {
-              "type": "string"
-            },
-            "objectKind": {
-              "type": "string"
+            "collections": {
+              "description": "Trusted row conditions and derivations per owned collection.",
+              "items": {
+                "$ref": "#/$defs/OwnedCollectionAction"
+              },
+              "type": "array"
             },
             "entityArtifactId": {
               "type": "string"
@@ -267,16 +326,14 @@
             "entityArtifactVersion": {
               "type": "string"
             },
-            "parentValuesField": {
-              "description": "Input object holding parent property changes.",
+            "kind": {
+              "const": "mutate_parent_with_rows",
               "type": "string"
             },
-            "rowOpsField": {
-              "description": "Input array holding closed row operations.",
+            "objectIdField": {
               "type": "string"
             },
-            "parentVersionField": {
-              "description": "Input canonical decimal-string expected parent version.",
+            "objectKind": {
               "type": "string"
             },
             "parentDeleteField": {
@@ -286,15 +343,19 @@
                 "null"
               ]
             },
-            "collections": {
-              "description": "Trusted row conditions and derivations per owned collection.",
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/OwnedCollectionAction"
-              }
+            "parentValuesField": {
+              "description": "Input object holding parent property changes.",
+              "type": "string"
+            },
+            "parentVersionField": {
+              "description": "Input canonical decimal-string expected parent version.",
+              "type": "string"
+            },
+            "rowOpsField": {
+              "description": "Input array holding closed row operations.",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "objectIdField",
@@ -304,204 +365,125 @@
             "parentValuesField",
             "rowOpsField",
             "parentVersionField"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
-    "UpsertWriteMode": {
-      "description": "Write guard for an action's object upsert.",
-      "oneOf": [
-        {
-          "description": "Create or update the target, subject to lifecycle immutability.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "upsert"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "description": "The target must not exist.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "create_only"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "description": "The target must exist in the declared initial state of this lifecycle.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "draft_only"
-            },
-            "lifecycle": {
-              "description": "The lifecycle property that owns the draft state.",
-              "$ref": "#/$defs/PropertyId"
-            },
-            "state": {
-              "description": "The lifecycle's declared initial state used as the draft state.",
-              "type": "string"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "lifecycle",
-            "state"
-          ]
-        },
-        {
-          "description": "The target must exist; it is patched and never created.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "update_only"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "additionalProperties": false
-        }
-      ]
-    },
-    "PropertyId": {
-      "description": "Id of a property within its object type (`sku_code`), unique there.",
-      "type": "string",
-      "pattern": "^[a-z][a-z0-9_]*$"
-    },
-    "TransitionId": {
-      "description": "Id of a [`Transition`], unique within its lifecycle. Same grammar as a\nproperty id ([`MEMBER_ID_PATTERN`]).",
-      "type": "string",
-      "pattern": "^[a-z][a-z0-9_]*$"
-    },
-    "ReceiptAcceptance": {
-      "description": "RECEIPT-EFFECT-1: only a host-resolved reference may author receipt results.",
-      "type": "object",
+    "ActionInputDerivation": {
+      "additionalProperties": false,
+      "description": "One deterministic Core derivation of an action input field.\n\nDerivations run in list order. Every target must be a declared\n`inputSchema` property; repeated targets are permitted and let a later\nderivation refine an earlier result. When `input_required` is false, the\ncaller may omit the target before derivation. The derivation must still\nproduce a value accepted by the final input schema.",
       "properties": {
-        "referenceField": {
-          "description": "Required string input member naming the immutable receipt digest.",
+        "expression": {
+          "$ref": "#/$defs/CoreProgram",
+          "description": "Core program evaluated against the input, including prior derivations."
+        },
+        "field": {
+          "description": "The input field written by this derivation.",
           "type": "string"
         },
-        "manifestDigest": {
-          "description": "Exact admitted Function manifest the host must authenticate.",
-          "$ref": "#/$defs/Digest"
-        },
-        "digestProperty": {
-          "description": "Writable text property receiving the checked receipt digest.",
-          "$ref": "#/$defs/PropertyId"
-        },
-        "resultBindings": {
-          "description": "Writable target property to accepted result member. Target property\ntypes govern decoding; action input supplies none of these values.",
-          "type": "object",
-          "additionalProperties": false,
-          "patternProperties": {
-            "^[a-z][a-z0-9_]*$": {
-              "$ref": "#/$defs/PropertyId"
-            }
-          }
+        "inputRequired": {
+          "description": "Whether the caller must supply the target field before derivation.\nDefaults to `true` and is omitted from the canonical representation.",
+          "type": "boolean"
         }
       },
-      "additionalProperties": false,
       "required": [
-        "referenceField",
-        "manifestDigest",
-        "digestProperty",
-        "resultBindings"
-      ]
+        "field",
+        "expression"
+      ],
+      "type": "object"
     },
-    "Digest": {
-      "description": "A content digest, `sha256:<64 lower-case hex>`.\n\nDecoding accepts any string so that admission can report a mutable\nidentity (a tag, URI, or object key) as a finding;\n[`Digest::is_well_formed`] is the rule.",
-      "type": "string",
-      "pattern": "^sha256:[0-9a-f]{64}$"
-    },
-    "OwnedCollectionAction": {
-      "description": "Trusted row-level conditions and derivations for one owned collection.",
-      "type": "object",
+    "ActionInterval": {
+      "additionalProperties": false,
       "properties": {
-        "id": {
-          "description": "The collection link declared by the target entity type.",
-          "$ref": "#/$defs/LinkId"
+        "end": {
+          "$ref": "#/$defs/ActionIntervalBound"
         },
-        "preconditions": {
-          "description": "Boolean ZEN expressions evaluated against every touched row.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/ZenExpression"
-          }
-        },
-        "derive": {
-          "description": "Trusted ZEN expressions used to derive row values.",
-          "type": "object",
-          "additionalProperties": false,
-          "patternProperties": {
-            "^[a-z][a-z0-9_]*$": {
-              "$ref": "#/$defs/ZenExpression"
-            }
-          }
+        "start": {
+          "$ref": "#/$defs/ActionIntervalBound"
         }
       },
-      "additionalProperties": false,
       "required": [
-        "id"
-      ]
+        "start",
+        "end"
+      ],
+      "type": "object"
     },
-    "LinkId": {
-      "description": "A role name of a link: the link id on the source type, or the inverse\non the target type. Same grammar as a property id\n([`MEMBER_ID_PATTERN`]); properties, links, and inverse roles share one\nmember name space per object type.",
-      "type": "string",
-      "pattern": "^[a-z][a-z0-9_]*$"
+    "ActionIntervalBound": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "type": "string"
+        },
+        "property": {
+          "$ref": "#/$defs/PropertyId"
+        }
+      },
+      "required": [
+        "input",
+        "property"
+      ],
+      "type": "object"
     },
-    "ZenExpression": {
-      "description": "Source text of one ZEN Expression (the IR's single expression language):\na decision-table cell, switch condition, expression\nassignment, or action precondition.\n\nStored verbatim; parsing and type checking belong to `norn-expr` and\n`norn-checker`.",
-      "type": "string"
+    "ActionLinkSource": {
+      "additionalProperties": false,
+      "description": "A declared input-key source for a link within one action proposal.",
+      "properties": {
+        "idField": {
+          "description": "Required string input field containing its identity.",
+          "type": "string"
+        },
+        "objectType": {
+          "description": "Concrete type of an object written by the synchronous closure.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "objectType",
+        "idField"
+      ],
+      "type": "object"
     },
     "ActionQuantityEffect": {
+      "additionalProperties": false,
       "description": "A closed quantity intent. Ledger/template identities come from the admitted\ndefinition; callers supply only schema-checked values and optimistic fences.",
-      "type": "object",
       "properties": {
-        "ledgerId": {
-          "description": "Fixed cell-local ledger selected by the installer.",
-          "type": "string"
-        },
         "balanceVersionsField": {
           "description": "Input field carrying the complete v2 balance-version read set. This\ntransport field is excluded from an upsert's business property writes.\nWhen omitted, the host resolves current balance versions inside its\nsingle-writer commit transaction.",
           "type": "string"
         },
+        "ledgerId": {
+          "description": "Fixed cell-local ledger selected by the installer.",
+          "type": "string"
+        },
         "operation": {
-          "description": "The admitted operation; configuration, opening posts and partial\nresolution are intentionally outside the ordinary action vocabulary.",
-          "$ref": "#/$defs/ActionQuantityOperation"
+          "$ref": "#/$defs/ActionQuantityOperation",
+          "description": "The admitted operation; configuration, opening posts and partial\nresolution are intentionally outside the ordinary action vocabulary."
         }
       },
-      "additionalProperties": false,
       "required": [
         "ledgerId",
         "operation"
-      ]
+      ],
+      "type": "object"
     },
     "ActionQuantityOperation": {
       "description": "Ordinary quantity-backed actions can reserve or fully post a reservation.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "Reserve the pinned template with exact string-valued parameters.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "reserve"
+              "const": "reserve",
+              "type": "string"
+            },
+            "parameters": {
+              "additionalProperties": {
+                "$ref": "#/$defs/ActionQuantityParameter"
+              },
+              "description": "Pack parameter to exact input field, including its pinned scale.",
+              "type": "object"
             },
             "reservationIdField": {
               "description": "Input field naming the reservation.",
@@ -511,34 +493,34 @@
               "description": "Fixed template in the configured ledger's admitted pack.",
               "type": "string"
             },
-            "parameters": {
-              "description": "Pack parameter to exact input field, including its pinned scale.",
-              "type": "object",
-              "additionalProperties": {
-                "$ref": "#/$defs/ActionQuantityParameter"
-              }
-            },
             "ttlMs": {
-              "description": "Exclusive deadline offset from the trusted cell clock.",
-              "$ref": "#/$defs/WholeNumber"
+              "$ref": "#/$defs/WholeNumber",
+              "description": "Exclusive deadline offset from the trusted cell clock."
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "reservationIdField",
             "templateId",
             "parameters",
             "ttlMs"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Post one complete vector from the pinned template.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "post"
+              "const": "post",
+              "type": "string"
+            },
+            "parameters": {
+              "additionalProperties": {
+                "$ref": "#/$defs/ActionQuantityParameter"
+              },
+              "description": "Exact input field and scale for every parameter.",
+              "type": "object"
             },
             "postingIdField": {
               "description": "Input field naming the immutable posting.",
@@ -547,186 +529,2038 @@
             "templateId": {
               "description": "Fixed template in the admitted ledger.",
               "type": "string"
-            },
-            "parameters": {
-              "description": "Exact input field and scale for every parameter.",
-              "type": "object",
-              "additionalProperties": {
-                "$ref": "#/$defs/ActionQuantityParameter"
-              }
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "postingIdField",
             "templateId",
             "parameters"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Post all remaining legs of the named reservation.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "post_reservation"
-            },
-            "reservationIdField": {
-              "description": "Input field naming the reservation.",
+              "const": "post_reservation",
               "type": "string"
             },
             "postingIdField": {
               "description": "Input field naming the immutable posting.",
               "type": "string"
+            },
+            "reservationIdField": {
+              "description": "Input field naming the reservation.",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "reservationIdField",
             "postingIdField"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
     "ActionQuantityParameter": {
+      "additionalProperties": false,
       "description": "Exact parameter binding; no float or caller-selected scale crosses this boundary.",
-      "type": "object",
       "properties": {
         "field": {
           "description": "Input field containing the canonical unscaled integer string.",
           "type": "string"
         },
         "scale": {
-          "description": "Scale expected by the pinned template parameter.",
-          "$ref": "#/$defs/WholeNumber"
+          "$ref": "#/$defs/WholeNumber",
+          "description": "Scale expected by the pinned template parameter."
         }
       },
-      "additionalProperties": false,
       "required": [
         "field",
         "scale"
+      ],
+      "type": "object"
+    },
+    "ActionRuleRef": {
+      "additionalProperties": false,
+      "description": "Closed reference to the admitted synchronous writer of an action.",
+      "properties": {
+        "artifactId": {
+          "description": "Exact RuleIR artifact identity.",
+          "type": "string"
+        },
+        "version": {
+          "description": "Exact artifact version; no latest-version resolution.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "artifactId",
+        "version"
+      ],
+      "type": "object"
+    },
+    "ActionUiEffects": {
+      "additionalProperties": false,
+      "description": "Versioned, closed declarations for UI-facing effects that cannot be\ninferred from an action's commands, write set, or idempotency flag.",
+      "properties": {
+        "destructive": {
+          "description": "Whether the action may destroy existing business data.",
+          "type": "boolean"
+        },
+        "effectsVersion": {
+          "$ref": "#/$defs/IrVersion01",
+          "description": "Version of the closed UI effect declaration vocabulary."
+        },
+        "errorCodes": {
+          "description": "Declared error codes that callers must handle.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "irreversible": {
+          "description": "Whether the action has an effect that cannot be reversed.",
+          "type": "boolean"
+        },
+        "money": {
+          "description": "Currency identities used by monetary effects.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "resultCodes": {
+          "description": "Declared result codes that callers must handle.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "effectsVersion"
+      ],
+      "type": "object"
+    },
+    "ActionWrite": {
+      "additionalProperties": false,
+      "description": "One entry of an action's declared write set.",
+      "properties": {
+        "change": {
+          "$ref": "#/$defs/WriteChange"
+        },
+        "entityKind": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "entityKind",
+        "change"
+      ],
+      "type": "object"
+    },
+    "AggregateFunction": {
+      "description": "The fold computed over the matched objects.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The exact sum of a non-nullable decimal or integer property, held at\nthe property's declared scale. An empty match set sums to zero.",
+          "properties": {
+            "kind": {
+              "const": "sum",
+              "type": "string"
+            },
+            "property": {
+              "$ref": "#/$defs/PropertyId",
+              "description": "The summed property."
+            }
+          },
+          "required": [
+            "kind",
+            "property"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The number of matched objects.",
+          "properties": {
+            "kind": {
+              "const": "count",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
       ]
     },
-    "WholeNumber": {
-      "description": "A non-negative integral JSON number.\n\nIR JSON numbers are binary64 ([`JsonValue::Number`]), so a count written\nas `3` and one decoded as `3.0` are the same value. This accepts any\nintegral, non-negative number up to 2^53 (the exact-integer range of\nbinary64), matching the validators' `fract() == 0.0` checks; each member's\nlower bound stays a checker rule.",
-      "type": "integer",
-      "format": "uint64",
+    "AggregateWindow": {
+      "additionalProperties": false,
+      "description": "A window over one date or timestamp property. Both edges and their\ninclusivity are declared; there is no default edge semantics.",
+      "properties": {
+        "end": {
+          "description": "The input field holding the end edge.",
+          "type": "string"
+        },
+        "endInclusive": {
+          "description": "Whether an object exactly at `end` matches.",
+          "type": "boolean"
+        },
+        "property": {
+          "$ref": "#/$defs/PropertyId",
+          "description": "The date or timestamp property the window ranges over."
+        },
+        "start": {
+          "description": "The input field holding the start edge.",
+          "type": "string"
+        },
+        "startInclusive": {
+          "description": "Whether an object exactly at `start` matches.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "property",
+        "start",
+        "end",
+        "startInclusive",
+        "endInclusive"
+      ],
+      "type": "object"
+    },
+    "Arm": {
+      "additionalProperties": false,
+      "description": "One row of a match table: a pattern per column, an optional guard, and the body it selects.",
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/Block"
+        },
+        "guard": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Block"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pats": {
+          "items": {
+            "$ref": "#/$defs/Pat"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "pats",
+        "body"
+      ],
+      "type": "object"
+    },
+    "BinOp": {
+      "description": "A binary operator; arithmetic is checked and traps instead of wrapping.\n`Add` also concatenates two text operands, with the result checked against\nits declared UTF-8 byte limit and charged in proportion to its bound.",
+      "enum": [
+        "add",
+        "sub",
+        "mul",
+        "min",
+        "max",
+        "eq",
+        "ne",
+        "lt",
+        "le",
+        "gt",
+        "ge",
+        "and",
+        "or"
+      ],
+      "type": "string"
+    },
+    "Block": {
+      "additionalProperties": false,
+      "description": "A sequence of bindings and the value it yields.",
+      "properties": {
+        "lets": {
+          "items": {
+            "$ref": "#/$defs/Let"
+          },
+          "type": "array"
+        },
+        "result": {
+          "$ref": "#/$defs/ValueId"
+        }
+      },
+      "required": [
+        "lets",
+        "result"
+      ],
+      "type": "object"
+    },
+    "CoreInteger": {
+      "oneOf": [
+        {
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        {
+          "allOf": [
+            {
+              "pattern": "^(0|([1-9][0-9]{0,17}|9223372036854775807|[1-8][0-9]{18}|9[0-1][0-9]{17}|92[0-1][0-9]{16}|922[0-2][0-9]{15}|9223[0-2][0-9]{14}|92233[0-6][0-9]{13}|922337[0-1][0-9]{12}|92233720[0-2][0-9]{10}|922337203[0-5][0-9]{9}|9223372036[0-7][0-9]{8}|92233720368[0-4][0-9]{7}|922337203685[0-3][0-9]{6}|9223372036854[0-6][0-9]{5}|92233720368547[0-6][0-9]{4}|922337203685477[0-4][0-9]{3}|9223372036854775[0-7][0-9]{2}|922337203685477580[0-6][0-9]{0})|-([1-9][0-9]{0,17}|9223372036854775808|[1-8][0-9]{18}|9[0-1][0-9]{17}|92[0-1][0-9]{16}|922[0-2][0-9]{15}|9223[0-2][0-9]{14}|92233[0-6][0-9]{13}|922337[0-1][0-9]{12}|92233720[0-2][0-9]{10}|922337203[0-5][0-9]{9}|9223372036[0-7][0-9]{8}|92233720368[0-4][0-9]{7}|922337203685[0-3][0-9]{6}|9223372036854[0-6][0-9]{5}|92233720368547[0-6][0-9]{4}|922337203685477[0-4][0-9]{3}|9223372036854775[0-7][0-9]{2}|922337203685477580[0-7][0-9]{0}))(?![\\s\\S])",
+              "type": "string"
+            },
+            {
+              "not": {
+                "pattern": "^-?(0|([1-9][0-9]{0,14}|9007199254740991|[1-8][0-9]{15}|900[0-6][0-9]{12}|9007[0-0][0-9]{11}|90071[0-8][0-9]{10}|900719[0-8][0-9]{9}|9007199[0-1][0-9]{8}|90071992[0-4][0-9]{7}|900719925[0-3][0-9]{6}|9007199254[0-6][0-9]{5}|90071992547[0-3][0-9]{4}|9007199254740[0-8][0-9]{2}|90071992547409[0-8][0-9]{1}|900719925474099[0-0][0-9]{0}))(?![\\s\\S])"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "CoreProgram": {
+      "additionalProperties": false,
+      "description": "A typed core program: parameters, match tables and one body block.",
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/Block"
+        },
+        "params": {
+          "$ref": "#/$defs/IdxVec"
+        },
+        "tables": {
+          "$ref": "#/$defs/IdxVec2"
+        }
+      },
+      "required": [
+        "params",
+        "body"
+      ],
+      "type": "object"
+    },
+    "CoreType": {
+      "description": "A refined core type, tagged by `kind`.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "`true` or `false`.",
+          "properties": {
+            "kind": {
+              "const": "bool",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A bounded integer.",
+          "properties": {
+            "hi": {
+              "$ref": "#/$defs/CoreInteger"
+            },
+            "kind": {
+              "const": "int",
+              "type": "string"
+            },
+            "lo": {
+              "$ref": "#/$defs/CoreInteger"
+            }
+          },
+          "required": [
+            "kind",
+            "lo",
+            "hi"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A bounded exact decimal.",
+          "properties": {
+            "hi": {
+              "$ref": "#/$defs/DecimalLiteral"
+            },
+            "kind": {
+              "const": "decimal",
+              "type": "string"
+            },
+            "lo": {
+              "$ref": "#/$defs/DecimalLiteral"
+            },
+            "rounding": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rounding"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "VAL-ROUND: explicit store/rescale mode; omission means exact/refuse."
+            },
+            "scale": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "scale",
+            "lo",
+            "hi"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A bounded exact decimal of one unit.",
+          "properties": {
+            "amount": {
+              "$ref": "#/$defs/DecimalTy"
+            },
+            "kind": {
+              "const": "quantity",
+              "type": "string"
+            },
+            "unit": {
+              "$ref": "#/$defs/UnitRef"
+            }
+          },
+          "required": [
+            "kind",
+            "amount",
+            "unit"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An ISO 4217 currency code.",
+          "properties": {
+            "kind": {
+              "const": "currency",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Text of at most `max_bytes` UTF-8 bytes.",
+          "properties": {
+            "kind": {
+              "const": "text",
+              "type": "string"
+            },
+            "maxBytes": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "maxBytes"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "One of a closed set of values.",
+          "properties": {
+            "kind": {
+              "const": "enum",
+              "type": "string"
+            },
+            "values": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array",
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "kind",
+            "values"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An instant with an explicit offset.",
+          "properties": {
+            "kind": {
+              "const": "instant",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A calendar date with no time and no zone.",
+          "properties": {
+            "kind": {
+              "const": "date",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An exact elapsed duration.",
+          "properties": {
+            "kind": {
+              "const": "duration",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An absent or present value.",
+          "properties": {
+            "inner": {
+              "$ref": "#/$defs/CoreType"
+            },
+            "kind": {
+              "const": "option",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "inner"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A list of at most `max_len` elements.",
+          "properties": {
+            "elem": {
+              "$ref": "#/$defs/CoreType"
+            },
+            "kind": {
+              "const": "list",
+              "type": "string"
+            },
+            "maxLen": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "elem",
+            "maxLen"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A closed record; every member is present.",
+          "properties": {
+            "kind": {
+              "const": "record",
+              "type": "string"
+            },
+            "members": {
+              "additionalProperties": {
+                "$ref": "#/$defs/CoreType"
+              },
+              "type": "object"
+            }
+          },
+          "required": [
+            "kind",
+            "members"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Opaque JSON the checker does not interpret.",
+          "properties": {
+            "kind": {
+              "const": "json-ext",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "DateOverflowMode": {
+      "description": "What [`Op::DateAddMonths`] does when the day does not exist in the target month.",
+      "oneOf": [
+        {
+          "const": "clamp",
+          "description": "Clamp to the month's last day.",
+          "type": "string"
+        },
+        {
+          "const": "reject",
+          "description": "Trap with [`TrapKind::DateOverflow`].",
+          "type": "string"
+        }
+      ]
+    },
+    "DecimalLiteral": {
+      "description": "An exact decimal number written as a JSON string: an optional `-`, an\ninteger part without leading zeros, and an optional fraction\n(`\"0\"`, `\"-12\"`, `\"19.990\"`). No exponent, no `+`.\n\nTrailing fraction zeros are kept: they carry the literal's scale.",
+      "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+      "type": "string"
+    },
+    "DecimalTy": {
+      "additionalProperties": false,
+      "description": "An exact decimal held at `scale` fraction digits within `[lo, hi]`.",
+      "properties": {
+        "hi": {
+          "$ref": "#/$defs/DecimalLiteral"
+        },
+        "lo": {
+          "$ref": "#/$defs/DecimalLiteral"
+        },
+        "rounding": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Rounding"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "VAL-ROUND: explicit store/rescale mode; omission means exact/refuse."
+        },
+        "scale": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "scale",
+        "lo",
+        "hi"
+      ],
+      "type": "object"
+    },
+    "Digest": {
+      "description": "A content digest, `sha256:<64 lower-case hex>`.\n\nDecoding accepts any string so that admission can report a mutable\nidentity (a tag, URI, or object key) as a finding;\n[`Digest::is_well_formed`] is the rule.",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "HitPolicyV3": {
+      "description": "Which matching arms a table evaluates.",
+      "oneOf": [
+        {
+          "const": "unique",
+          "description": "Exactly one arm may match; an overlap is a checker error.",
+          "type": "string"
+        },
+        {
+          "const": "first",
+          "description": "The first matching arm in arm order.",
+          "type": "string"
+        },
+        {
+          "const": "collect",
+          "description": "Every matching arm, in arm order.",
+          "type": "string"
+        }
+      ]
+    },
+    "IdxVec": {
+      "description": "A vector addressed by one id type. Reads are checked: there is no `Index`.",
+      "items": {
+        "$ref": "#/$defs/Param"
+      },
+      "type": "array"
+    },
+    "IdxVec2": {
+      "description": "A vector addressed by one id type. Reads are checked: there is no `Index`.",
+      "items": {
+        "$ref": "#/$defs/MatchTable"
+      },
+      "type": "array"
+    },
+    "IdxVec3": {
+      "description": "A vector addressed by one id type. Reads are checked: there is no `Index`.",
+      "items": {
+        "$ref": "#/$defs/Arm"
+      },
+      "type": "array"
+    },
+    "IrVersion01": {
+      "description": "The only IR `0.1` version literal of the connector, widget, customization,\npolicy, derived, and setting roots and of ontology business packs.",
+      "enum": [
+        "0.1"
+      ],
+      "type": "string"
+    },
+    "JsonValue": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "format": "double",
+          "type": "number"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "items": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "type": "array"
+        },
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "type": "object"
+        }
+      ]
+    },
+    "Let": {
+      "additionalProperties": false,
+      "description": "One binding: `id: ty = op`.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ValueId"
+        },
+        "op": {
+          "$ref": "#/$defs/Op"
+        },
+        "ty": {
+          "$ref": "#/$defs/CoreType"
+        }
+      },
+      "required": [
+        "id",
+        "ty",
+        "op"
+      ],
+      "type": "object"
+    },
+    "LinkId": {
+      "description": "A role name of a link: the link id on the source type, or the inverse\non the target type. Same grammar as a property id\n([`MEMBER_ID_PATTERN`]); properties, links, and inverse roles share one\nmember name space per object type.",
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "type": "string"
+    },
+    "Literal": {
+      "description": "An exact constant.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "bool",
+              "type": "string"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "int",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/CoreInteger"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "decimal",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/DecimalLiteral"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "text",
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "enum",
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An ISO 8601 calendar date (`YYYY-MM-DD`).",
+          "properties": {
+            "kind": {
+              "const": "date",
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "none",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "MatchTable": {
+      "additionalProperties": false,
+      "description": "A match table: typed columns, a hit policy and arms in order.",
+      "properties": {
+        "arms": {
+          "$ref": "#/$defs/IdxVec3"
+        },
+        "columns": {
+          "items": {
+            "$ref": "#/$defs/CoreType"
+          },
+          "type": "array"
+        },
+        "hitPolicy": {
+          "$ref": "#/$defs/HitPolicyV3"
+        }
+      },
+      "required": [
+        "hitPolicy",
+        "columns",
+        "arms"
+      ],
+      "type": "object"
+    },
+    "ObjectTypeName": {
+      "description": "Qualified name of an object type: dotted lower-case namespace segments and\na PascalCase type name (`retail.Sku`, `hr.Employee`), the form v1\n`objectKind` already uses. The namespace segments are the type's domain\nnamespace ([`Self::domain`]).",
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*\\.[A-Z][A-Za-z0-9]*$",
+      "type": "string"
+    },
+    "Op": {
+      "description": "One operation over earlier values, tagged by `kind`.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "const",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/Literal"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "param",
+              "type": "string"
+            },
+            "param": {
+              "$ref": "#/$defs/ParamId"
+            }
+          },
+          "required": [
+            "kind",
+            "param"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "read",
+              "type": "string"
+            },
+            "path": {
+              "$ref": "#/$defs/ReadPath"
+            }
+          },
+          "required": [
+            "kind",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "exists",
+              "type": "string"
+            },
+            "path": {
+              "$ref": "#/$defs/ReadPath"
+            }
+          },
+          "required": [
+            "kind",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "arg": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "fun": {
+              "$ref": "#/$defs/UnOp"
+            },
+            "kind": {
+              "const": "un",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "fun",
+            "arg"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "fun": {
+              "$ref": "#/$defs/BinOp"
+            },
+            "kind": {
+              "const": "bin",
+              "type": "string"
+            },
+            "lhs": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "rhs": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "fun",
+            "lhs",
+            "rhs"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Exact division quantized to `scale` digits by `rounding`.",
+          "properties": {
+            "den": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "kind": {
+              "const": "div",
+              "type": "string"
+            },
+            "num": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "rounding": {
+              "$ref": "#/$defs/Rounding"
+            },
+            "scale": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "num",
+            "den",
+            "rounding",
+            "scale"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "date": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "kind": {
+              "const": "date-add-months",
+              "type": "string"
+            },
+            "mode": {
+              "$ref": "#/$defs/DateOverflowMode"
+            },
+            "months": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "date",
+            "months",
+            "mode"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Half-open Allen interval overlap over four instants `[a_start, a_end)` and\n`[b_start, b_end)`. Validates `a_start < a_end` and `b_start < b_end`\nbefore checking `a_start < b_end && b_start < a_end`; zero-length or\nreversed endpoints on either side trap with [`TrapKind::InvalidInterval`].",
+          "properties": {
+            "aEnd": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "aStart": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "bEnd": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "bStart": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "kind": {
+              "const": "intervals-overlap",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "aStart",
+            "aEnd",
+            "bStart",
+            "bEnd"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Whether `text` begins with `prefix`.",
+          "properties": {
+            "kind": {
+              "const": "starts-with",
+              "type": "string"
+            },
+            "prefix": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "text": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "text",
+            "prefix"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The first `count` Unicode scalar values of `text`, where `count` is\nstatically bounded by [`MAX_TAKE_SCALARS`].",
+          "properties": {
+            "count": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "take",
+              "type": "string"
+            },
+            "text": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "text",
+            "count"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The maximal runs of ASCII letters and digits in `text`, in order: at\nmost `max_count` runs, each truncated to its first `max_bytes` bytes,\nas a `List<Text>`. Both caps are statically bounded by\n[`MAX_TOKEN_COUNT`] and [`MAX_TOKEN_BYTES`]; either at zero yields an\nempty list.",
+          "properties": {
+            "kind": {
+              "const": "tokens",
+              "type": "string"
+            },
+            "maxBytes": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxCount": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "text": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "text",
+            "maxCount",
+            "maxBytes"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Signed calendar-day difference `to - from` between two dates.",
+          "properties": {
+            "from": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "kind": {
+              "const": "days-between",
+              "type": "string"
+            },
+            "to": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "from",
+            "to"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Exact signed elapsed seconds `to - from` between two instants, as a\n`Decimal` at [`SECONDS_BETWEEN_SCALE`] whose mantissa is the nanosecond\ndifference; traps with [`TrapKind::Overflow`] when that difference\nexceeds the 96-bit decimal mantissa.",
+          "properties": {
+            "from": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "kind": {
+              "const": "seconds-between",
+              "type": "string"
+            },
+            "to": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "from",
+            "to"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Add signed `days` to `date`, trapping with [`TrapKind::DateOverflow`]\nwhen the result leaves years `0001..=9999`.",
+          "properties": {
+            "date": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "days": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "kind": {
+              "const": "add-days",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "date",
+            "days"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Add signed `seconds` to `instant`, trapping with\n[`TrapKind::DateOverflow`] on range overflow.",
+          "properties": {
+            "instant": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "kind": {
+              "const": "add-seconds",
+              "type": "string"
+            },
+            "seconds": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "instant",
+            "seconds"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Resolve offset-free local wall-clock timestamp `local` in IANA timezone\n`zone` under DST policy `policy` (`\"reject\"`, `\"earlier\"`, or `\"later\"`)\nusing the pinned `2025b` IANA timezone database.",
+          "properties": {
+            "kind": {
+              "const": "resolve-local-timestamp",
+              "type": "string"
+            },
+            "local": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "policy": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "zone": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "local",
+            "zone",
+            "policy"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Concatenate two bounded lists of compatible element type in order.\nTraps with [`TrapKind::ListTooLong`] if the combined item count or\ncanonical JSON byte size exceeds the declared or hard collection limit.",
+          "properties": {
+            "kind": {
+              "const": "list-concat",
+              "type": "string"
+            },
+            "lhs": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "rhs": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "lhs",
+            "rhs"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Checked fixed-scale arithmetic (`0..=18` fraction digits) over checked\n`i128` intermediates with a 96-bit signed mantissa result at `scale`,\nquantized by `rounding`.",
+          "properties": {
+            "fun": {
+              "$ref": "#/$defs/ScaledOp"
+            },
+            "kind": {
+              "const": "scaled-binary",
+              "type": "string"
+            },
+            "lhs": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "rhs": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "rounding": {
+              "$ref": "#/$defs/Rounding"
+            },
+            "scale": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "fun",
+            "lhs",
+            "rhs",
+            "scale",
+            "rounding"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Exact aggregate over bounded `list`, restricted to items admitted by\n`filter`. Terms are compared at one shared scale without rounding or\nintermediate narrowing. [`TallyMeasure::Count`] yields `Int`;\n[`TallyMeasure::SumCompare`] yields `Bool`.",
+          "properties": {
+            "filter": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TallyFilter"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "kind": {
+              "const": "tally",
+              "type": "string"
+            },
+            "list": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "measure": {
+              "$ref": "#/$defs/TallyMeasure"
+            }
+          },
+          "required": [
+            "kind",
+            "list",
+            "measure"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "cond": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "kind": {
+              "const": "if",
+              "type": "string"
+            },
+            "otherwise": {
+              "$ref": "#/$defs/Block"
+            },
+            "then": {
+              "$ref": "#/$defs/Block"
+            }
+          },
+          "required": [
+            "kind",
+            "cond",
+            "then",
+            "otherwise"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The first (or every, per the table's hit policy) arm of `table` whose\npatterns match `scrutinees`.",
+          "properties": {
+            "kind": {
+              "const": "match",
+              "type": "string"
+            },
+            "scrutinees": {
+              "items": {
+                "$ref": "#/$defs/ValueId"
+              },
+              "type": "array"
+            },
+            "table": {
+              "$ref": "#/$defs/TableId"
+            }
+          },
+          "required": [
+            "kind",
+            "table",
+            "scrutinees"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A left fold over a bounded list; `acc` and `elem` are bound in `step`.",
+          "properties": {
+            "acc": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "elem": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "init": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "kind": {
+              "const": "fold",
+              "type": "string"
+            },
+            "list": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "step": {
+              "$ref": "#/$defs/Block"
+            }
+          },
+          "required": [
+            "kind",
+            "list",
+            "init",
+            "acc",
+            "elem",
+            "step"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "unwrap",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Construct a closed record from earlier bindings. Keys must exactly\nmatch the declared members. No implicit reads or computed keys.",
+          "properties": {
+            "fields": {
+              "additionalProperties": {
+                "$ref": "#/$defs/ValueId"
+              },
+              "type": "object"
+            },
+            "kind": {
+              "const": "record",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "fields"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Construct a bounded list in declared order, including repeated values.",
+          "properties": {
+            "items": {
+              "items": {
+                "$ref": "#/$defs/ValueId"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "list",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "items"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "field": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "field",
+              "type": "string"
+            },
+            "record": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "record",
+            "field"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Lower `value`'s label under the named declassification rule.",
+          "properties": {
+            "kind": {
+              "const": "declassify",
+              "type": "string"
+            },
+            "rule": {
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "value",
+            "rule"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Raise `value`'s integrity to trusted under the named\n`\"<boundary>/<justification>\"` endorsement rule; the value is unchanged.",
+          "properties": {
+            "kind": {
+              "const": "endorse",
+              "type": "string"
+            },
+            "rule": {
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "value",
+            "rule"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The reviewed, effective-dated version of setting `key` active on the\ndate `as_of`, or on the evaluation's own date when `as_of` is absent.\nA non-optional binding traps with [`TrapKind::SettingMissing`] when no\nversion is active.",
+          "properties": {
+            "asOf": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ValueId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "key": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "read-setting",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "key"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "OwnedCollectionAction": {
+      "additionalProperties": false,
+      "description": "Trusted row-level conditions and derivations for one owned collection.",
+      "properties": {
+        "derive": {
+          "additionalProperties": false,
+          "description": "Trusted Core programs used to derive row values.",
+          "patternProperties": {
+            "^[a-z][a-z0-9_]*$": {
+              "$ref": "#/$defs/CoreProgram"
+            }
+          },
+          "type": "object"
+        },
+        "id": {
+          "$ref": "#/$defs/LinkId",
+          "description": "The collection link declared by the target entity type."
+        },
+        "preconditions": {
+          "description": "Boolean Core programs evaluated against every touched row.",
+          "items": {
+            "$ref": "#/$defs/CoreProgram"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "Param": {
+      "additionalProperties": false,
+      "description": "A named, typed program input.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "ty": {
+          "$ref": "#/$defs/CoreType"
+        }
+      },
+      "required": [
+        "name",
+        "ty"
+      ],
+      "type": "object"
+    },
+    "ParamId": {
+      "description": "A parameter of a core program.",
+      "format": "uint32",
       "minimum": 0,
-      "maximum": 9007199254740992
+      "type": "integer"
     },
-    "ActionCreateLink": {
-      "description": "Declare a typed link inside the action's checked proposal.",
-      "type": "object",
-      "properties": {
-        "source": {
-          "description": "Optional source written by the same synchronous proposal.",
-          "$ref": "#/$defs/ActionLinkSource"
+    "Pat": {
+      "description": "A pattern over one scrutinee, tagged by `kind`.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "bool",
+              "type": "string"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
         },
-        "link": {
-          "description": "Link declared on the source object type.",
-          "type": "string"
+        {
+          "additionalProperties": false,
+          "description": "An inclusive `i64` range. Bounds outside the safe JSON integer range use canonical decimal strings.",
+          "properties": {
+            "hi": {
+              "$ref": "#/$defs/CoreInteger"
+            },
+            "kind": {
+              "const": "int-range",
+              "type": "string"
+            },
+            "lo": {
+              "$ref": "#/$defs/CoreInteger"
+            }
+          },
+          "required": [
+            "kind",
+            "lo",
+            "hi"
+          ],
+          "type": "object"
         },
-        "targetType": {
-          "description": "Fixed concrete target type.",
-          "type": "string"
+        {
+          "additionalProperties": false,
+          "description": "An inclusive decimal interval with both bounds at `scale` digits.",
+          "properties": {
+            "hi": {
+              "$ref": "#/$defs/DecimalLiteral"
+            },
+            "kind": {
+              "const": "dec-interval",
+              "type": "string"
+            },
+            "lo": {
+              "$ref": "#/$defs/DecimalLiteral"
+            },
+            "scale": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "scale",
+            "lo",
+            "hi"
+          ],
+          "type": "object"
         },
-        "targetIdField": {
-          "description": "Required input field naming a single captured or proposed target.\nMutually exclusive with [`Self::target_ids_field`].",
-          "type": "string"
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "enum-in",
+              "type": "string"
+            },
+            "values": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array",
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "kind",
+            "values"
+          ],
+          "type": "object"
         },
-        "targetIdsField": {
-          "description": "Optional string-array input field naming multiple targets for a `to: \"many\"` link.\nMutually exclusive with [`Self::target_id_field`].",
-          "type": "string"
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "text-in",
+              "type": "string"
+            },
+            "values": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array",
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "kind",
+            "values"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An absent optional value.",
+          "properties": {
+            "kind": {
+              "const": "none",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A present optional value matching `inner`.",
+          "properties": {
+            "inner": {
+              "$ref": "#/$defs/Pat"
+            },
+            "kind": {
+              "const": "some",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "inner"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "wild",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
         }
-      },
-      "additionalProperties": false,
-      "required": [
-        "link",
-        "targetType"
       ]
     },
-    "ActionLinkSource": {
-      "description": "A declared input-key source for a link within one action proposal.",
-      "type": "object",
+    "PropertyId": {
+      "description": "Id of a property within its object type (`sku_code`), unique there.",
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "type": "string"
+    },
+    "ReadPath": {
+      "additionalProperties": false,
+      "description": "A stored property reached from a slice alias through zero or more link hops.",
       "properties": {
-        "objectType": {
-          "description": "Concrete type of an object written by the synchronous closure.",
+        "alias": {
           "type": "string"
         },
-        "idField": {
-          "description": "Required string input field containing its identity.",
-          "type": "string"
+        "hops": {
+          "items": {
+            "$ref": "#/$defs/LinkId"
+          },
+          "type": "array"
+        },
+        "property": {
+          "$ref": "#/$defs/PropertyId"
         }
       },
-      "additionalProperties": false,
       "required": [
-        "objectType",
-        "idField"
+        "alias",
+        "property"
+      ],
+      "type": "object"
+    },
+    "ReceiptAcceptance": {
+      "additionalProperties": false,
+      "description": "RECEIPT-EFFECT-1: only a host-resolved reference may author receipt results.",
+      "properties": {
+        "digestProperty": {
+          "$ref": "#/$defs/PropertyId",
+          "description": "Writable text property receiving the checked receipt digest."
+        },
+        "manifestDigest": {
+          "$ref": "#/$defs/Digest",
+          "description": "Exact admitted Function manifest the host must authenticate."
+        },
+        "referenceField": {
+          "description": "Required string input member naming the immutable receipt digest.",
+          "type": "string"
+        },
+        "resultBindings": {
+          "additionalProperties": false,
+          "description": "Writable target property to accepted result member. Target property\ntypes govern decoding; action input supplies none of these values.",
+          "patternProperties": {
+            "^[a-z][a-z0-9_]*$": {
+              "$ref": "#/$defs/PropertyId"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "referenceField",
+        "manifestDigest",
+        "digestProperty",
+        "resultBindings"
+      ],
+      "type": "object"
+    },
+    "Rounding": {
+      "description": "FOLD-ARITHMETIC / VAL-ROUND: a rounding site declares its mode explicitly.",
+      "enum": [
+        "refuse",
+        "toward_zero",
+        "half_even",
+        "half_away_from_zero",
+        "floor"
+      ],
+      "type": "string"
+    },
+    "RowComparison": {
+      "description": "A comparison operator.",
+      "oneOf": [
+        {
+          "const": "equal",
+          "description": "`==`.",
+          "type": "string"
+        },
+        {
+          "const": "not-equal",
+          "description": "`!=`.",
+          "type": "string"
+        },
+        {
+          "const": "less",
+          "description": "`<`.",
+          "type": "string"
+        },
+        {
+          "const": "less-or-equal",
+          "description": "`<=`.",
+          "type": "string"
+        },
+        {
+          "const": "greater",
+          "description": "`>`.",
+          "type": "string"
+        },
+        {
+          "const": "greater-or-equal",
+          "description": "`>=`.",
+          "type": "string"
+        }
       ]
+    },
+    "ScaledOp": {
+      "description": "Fixed-scale checked arithmetic operator for [`Op::ScaledBinary`].",
+      "enum": [
+        "add",
+        "subtract",
+        "multiply",
+        "divide"
+      ],
+      "type": "string"
     },
     "SliceDeclaration": {
+      "additionalProperties": false,
       "description": "One entry of a `decide` rule's declared read slice: one object, or (a\n[`SliceKey::Link`] key) the bounded list of objects a link reaches.",
-      "type": "object",
       "properties": {
+        "key": {
+          "$ref": "#/$defs/SliceKey",
+          "description": "How its key (or keys) are found."
+        },
         "name": {
           "description": "The member of the `slice` input record this entry fills.",
           "type": "string"
         },
         "objectType": {
-          "description": "The type of the object (or of every listed object).",
-          "$ref": "#/$defs/ObjectTypeName"
-        },
-        "key": {
-          "description": "How its key (or keys) are found.",
-          "$ref": "#/$defs/SliceKey"
+          "$ref": "#/$defs/ObjectTypeName",
+          "description": "The type of the object (or of every listed object)."
         },
         "optional": {
           "description": "A [`SliceKey::Property`] entry whose key property is absent or null\nis omitted instead of refusing the turn. A list entry is never\nrefused for being empty, so it needs no flag. Defaults to `false`; the\ncanonical form omits `false`.",
           "type": "boolean"
         }
       },
-      "additionalProperties": false,
       "required": [
         "name",
         "objectType",
         "key"
-      ]
-    },
-    "ObjectTypeName": {
-      "description": "Qualified name of an object type: dotted lower-case namespace segments and\na PascalCase type name (`retail.Sku`, `hr.Employee`), the form v1\n`objectKind` already uses. The namespace segments are the type's domain\nnamespace ([`Self::domain`]).",
-      "type": "string",
-      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*\\.[A-Z][A-Za-z0-9]*$"
+      ],
+      "type": "object"
     },
     "SliceKey": {
       "description": "Where a [`SliceDeclaration`]'s key comes from.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "A unique effective parameter selected from an earlier authorized link list.",
-          "type": "object",
           "properties": {
             "parameter": {
-              "type": "object",
+              "additionalProperties": false,
               "properties": {
+                "defaultFrom": {
+                  "description": "Earlier single-object slice holding an explicit default setting.",
+                  "type": "string"
+                },
+                "effectiveAt": {
+                  "$ref": "#/$defs/PropertyId",
+                  "description": "Action input field carrying the declared effective timestamp."
+                },
                 "from": {
                   "description": "Earlier list slice containing the candidate setting facts.",
                   "type": "string"
                 },
-                "settingKey": {
-                  "description": "Stable parameter key.",
-                  "type": "string"
-                },
-                "effectiveAt": {
-                  "description": "Action input field carrying the declared effective timestamp.",
-                  "$ref": "#/$defs/PropertyId"
-                },
                 "precedence": {
                   "description": "Explicit scope precedence, highest first.",
-                  "type": "array",
                   "items": {
-                    "type": "object",
+                    "additionalProperties": false,
                     "properties": {
+                      "businessUnitId": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "environmentId": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
                       "orgId": {
                         "type": [
                           "string",
@@ -744,96 +2578,85 @@
                           "string",
                           "null"
                         ]
-                      },
-                      "environmentId": {
-                        "type": [
-                          "string",
-                          "null"
-                        ]
-                      },
-                      "businessUnitId": {
-                        "type": [
-                          "string",
-                          "null"
-                        ]
                       }
                     },
-                    "additionalProperties": false
-                  }
+                    "type": "object"
+                  },
+                  "type": "array"
                 },
-                "defaultFrom": {
-                  "description": "Earlier single-object slice holding an explicit default setting.",
+                "settingKey": {
+                  "description": "Stable parameter key.",
                   "type": "string"
                 }
               },
-              "additionalProperties": false,
               "required": [
                 "from",
                 "settingKey",
                 "effectiveAt",
                 "precedence"
-              ]
+              ],
+              "type": "object"
             }
           },
           "required": [
             "parameter"
           ],
-          "additionalProperties": false
+          "type": "object"
         },
         {
+          "const": "triggerObject",
           "description": "The object the triggering event names (a `transitioned` or `created`\ntrigger).",
-          "type": "string",
-          "const": "triggerObject"
+          "type": "string"
         },
         {
+          "const": "triggerBefore",
           "description": "The immutable before snapshot of a `modified` trigger, as\n`{version, values}`. This is decision input and never authorizes writes.",
-          "type": "string",
-          "const": "triggerBefore"
+          "type": "string"
         },
         {
+          "const": "triggerAfter",
           "description": "The immutable after snapshot of a `modified` trigger, as\n`{version, values}`. This is decision input and never authorizes writes.",
-          "type": "string",
-          "const": "triggerAfter"
+          "type": "string"
         },
         {
+          "const": "triggerChanges",
           "description": "The sorted property ids changed by a `modified` trigger.",
-          "type": "string",
-          "const": "triggerChanges"
+          "type": "string"
         },
         {
+          "additionalProperties": false,
           "description": "A text property of an earlier slice entry (a link by key).",
-          "type": "object",
           "properties": {
             "property": {
-              "type": "object",
+              "additionalProperties": false,
               "properties": {
                 "from": {
                   "description": "The earlier entry's name.",
                   "type": "string"
                 },
                 "property": {
-                  "description": "The property holding the key.",
-                  "$ref": "#/$defs/PropertyId"
+                  "$ref": "#/$defs/PropertyId",
+                  "description": "The property holding the key."
                 }
               },
-              "additionalProperties": false,
               "required": [
                 "from",
                 "property"
-              ]
+              ],
+              "type": "object"
             }
           },
           "required": [
             "property"
           ],
-          "additionalProperties": false
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Every target of link `link`, declared on the type of earlier\nsingle-object entry `from`, loaded as a list ordered by target key\nand bounded by the limit profile's slice records.",
-          "type": "object",
           "properties": {
             "link": {
-              "type": "object",
+              "additionalProperties": false,
               "properties": {
                 "from": {
                   "description": "The earlier (single-object) entry's name.",
@@ -844,495 +2667,424 @@
                   "type": "string"
                 }
               },
-              "additionalProperties": false,
               "required": [
                 "from",
                 "link"
-              ]
+              ],
+              "type": "object"
             }
           },
           "required": [
             "link"
           ],
-          "additionalProperties": false
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Bounded predicate read over stored objects of the entry's type, fenced\ninto the commit's `predicate_reads` (`TXN-PHANTOM`).",
-          "type": "object",
           "properties": {
             "predicate": {
-              "type": "object",
+              "additionalProperties": false,
               "properties": {
                 "filter": {
-                  "description": "Equality filter: each stored indexed-scalar property must equal the\nnamed action input field. An empty filter matches every object of\nthe type within the bound.",
-                  "type": "object",
                   "additionalProperties": false,
+                  "description": "Equality filter: each stored indexed-scalar property must equal the\nnamed action input field. An empty filter matches every object of\nthe type within the bound.",
                   "patternProperties": {
                     "^[a-z][a-z0-9_]*$": {
                       "type": "string"
                     }
-                  }
-                },
-                "window": {
-                  "description": "Optional window over one date or timestamp property.",
-                  "$ref": "#/$defs/AggregateWindow"
+                  },
+                  "type": "object"
                 },
                 "maxItems": {
                   "description": "Optional cap on matching objects (further bounded by the limit\nprofile's `slice.max_records`). Exceeding refuses; never truncates.",
-                  "type": "integer",
                   "format": "uint32",
-                  "minimum": 1
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "window": {
+                  "$ref": "#/$defs/AggregateWindow",
+                  "description": "Optional window over one date or timestamp property."
                 }
               },
-              "additionalProperties": false
+              "type": "object"
             }
           },
           "required": [
             "predicate"
           ],
-          "additionalProperties": false
+          "type": "object"
         }
-      ]
-    },
-    "AggregateWindow": {
-      "description": "A window over one date or timestamp property. Both edges and their\ninclusivity are declared; there is no default edge semantics.",
-      "type": "object",
-      "properties": {
-        "property": {
-          "description": "The date or timestamp property the window ranges over.",
-          "$ref": "#/$defs/PropertyId"
-        },
-        "start": {
-          "description": "The input field holding the start edge.",
-          "type": "string"
-        },
-        "end": {
-          "description": "The input field holding the end edge.",
-          "type": "string"
-        },
-        "startInclusive": {
-          "description": "Whether an object exactly at `start` matches.",
-          "type": "boolean"
-        },
-        "endInclusive": {
-          "description": "Whether an object exactly at `end` matches.",
-          "type": "boolean"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "property",
-        "start",
-        "end",
-        "startInclusive",
-        "endInclusive"
-      ]
-    },
-    "ActionAggregateInput": {
-      "description": "One bounded aggregate an action's preconditions read by `name`.",
-      "type": "object",
-      "properties": {
-        "name": {
-          "description": "The precondition environment member holding the result. Unique among\nthe action's aggregates and slice entries.",
-          "type": "string"
-        },
-        "objectType": {
-          "description": "The type whose stored objects are folded.",
-          "$ref": "#/$defs/ObjectTypeName"
-        },
-        "filter": {
-          "description": "Equality filter: each scalar property must equal the named input\nfield. An empty filter matches every object of the type.",
-          "type": "object",
-          "additionalProperties": false,
-          "patternProperties": {
-            "^[a-z][a-z0-9_]*$": {
-              "type": "string"
-            }
-          }
-        },
-        "window": {
-          "description": "Optional window over one date or timestamp property.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/AggregateWindow"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "aggregate": {
-          "description": "What is computed over the matched objects.",
-          "$ref": "#/$defs/AggregateFunction"
-        },
-        "maxItems": {
-          "description": "Most objects the fold may match; one more refuses the action.",
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "name",
-        "objectType",
-        "aggregate",
-        "maxItems"
-      ]
-    },
-    "AggregateFunction": {
-      "description": "The fold computed over the matched objects.",
-      "oneOf": [
-        {
-          "description": "The exact sum of a non-nullable decimal or integer property, held at\nthe property's declared scale. An empty match set sums to zero.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "sum"
-            },
-            "property": {
-              "description": "The summed property.",
-              "$ref": "#/$defs/PropertyId"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "property"
-          ]
-        },
-        {
-          "description": "The number of matched objects.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "count"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind"
-          ]
-        }
-      ]
-    },
-    "ActionInputDerivation": {
-      "description": "One deterministic ZEN derivation of an action input field.\n\nDerivations run in list order. Every target must be a declared\n`inputSchema` property; repeated targets are permitted and let a later\nderivation refine an earlier result. When `input_required` is false, the\ncaller may omit the target before derivation. The derivation must still\nproduce a value accepted by the final input schema.",
-      "type": "object",
-      "properties": {
-        "field": {
-          "description": "The input field written by this derivation.",
-          "type": "string"
-        },
-        "expression": {
-          "description": "ZEN Expression evaluated against the input, including prior derivations.",
-          "$ref": "#/$defs/ZenExpression"
-        },
-        "inputRequired": {
-          "description": "Whether the caller must supply the target field before derivation.\nDefaults to `true` and is omitted from the canonical representation.",
-          "type": "boolean"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "field",
-        "expression"
-      ]
-    },
-    "ActionCommand": {
-      "description": "One declarative outbound command produced by an action call.",
-      "type": "object",
-      "properties": {
-        "connector": {
-          "description": "The source system connector to perform this command against.",
-          "type": "string"
-        },
-        "operation": {
-          "description": "The closed operation to perform.",
-          "$ref": "#/$defs/ActionCommandOperation"
-        },
-        "doctype": {
-          "description": "The source document type, for example `Sales Order`.",
-          "type": "string"
-        },
-        "name": {
-          "description": "ZEN Expression yielding the source document name. Required for submit,\nupdate, and cancel operations; optional for create.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ZenExpression"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "fields": {
-          "description": "Source fields whose values are derived from the action input.",
-          "type": "object",
-          "additionalProperties": {
-            "$ref": "#/$defs/ZenExpression"
-          }
-        },
-        "expectedModified": {
-          "description": "Expected source version for a guarded update. The evaluated value is\ncarried as `expectedModified` to the connector perform contract.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ZenExpression"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "childMerges": {
-          "description": "Owner-scoped child-table replacements declared by this command.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/ActionCommandChildMerge"
-          }
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "connector",
-        "operation",
-        "doctype"
-      ]
-    },
-    "ActionCommandOperation": {
-      "description": "Closed set of outbound command operations.",
-      "oneOf": [
-        {
-          "description": "Submit an existing source document.",
-          "type": "string",
-          "const": "submit"
-        },
-        {
-          "description": "Create a source document.",
-          "type": "string",
-          "const": "create"
-        },
-        {
-          "description": "Update an existing source document.",
-          "type": "string",
-          "const": "update"
-        },
-        {
-          "description": "Cancel an existing source document.",
-          "type": "string",
-          "const": "cancel"
-        }
-      ]
-    },
-    "ActionCommandChildMerge": {
-      "description": "A declarative owner-scoped complete desired set for one source child table.",
-      "type": "object",
-      "properties": {
-        "field": {
-          "description": "Parent field holding the source child rows.",
-          "type": "string"
-        },
-        "ownershipField": {
-          "description": "Child row field that records Norn ownership.",
-          "type": "string"
-        },
-        "ownershipValue": {
-          "description": "Expression yielding the owner marker written to each desired row.",
-          "$ref": "#/$defs/ZenExpression"
-        },
-        "rowKeyField": {
-          "description": "Child row field used to match an existing owned row.",
-          "type": "string"
-        },
-        "rows": {
-          "description": "Expression yielding the complete desired row array.",
-          "$ref": "#/$defs/ZenExpression"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "field",
-        "ownershipField",
-        "ownershipValue",
-        "rowKeyField",
-        "rows"
-      ]
-    },
-    "ActionRuleRef": {
-      "description": "Closed reference to the admitted synchronous writer of an action.",
-      "type": "object",
-      "properties": {
-        "artifactId": {
-          "description": "Exact RuleIR artifact identity.",
-          "type": "string"
-        },
-        "version": {
-          "description": "Exact artifact version; no latest-version resolution.",
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "artifactId",
-        "version"
-      ]
-    },
-    "ActionWrite": {
-      "description": "One entry of an action's declared write set.",
-      "type": "object",
-      "properties": {
-        "entityKind": {
-          "type": "string"
-        },
-        "change": {
-          "$ref": "#/$defs/WriteChange"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "entityKind",
-        "change"
-      ]
-    },
-    "WriteChange": {
-      "description": "How an action changes an entity kind in its write set.",
-      "type": "string",
-      "enum": [
-        "created",
-        "modified",
-        "deleted"
-      ]
-    },
-    "ActionCompensation": {
-      "description": "The compensating action that reverses this one.",
-      "type": "object",
-      "properties": {
-        "actionId": {
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "actionId"
-      ]
-    },
-    "AccessRef": {
-      "description": "Reference to the access definition that authorizes an action.",
-      "type": "object",
-      "properties": {
-        "artifactId": {
-          "type": "string"
-        },
-        "version": {
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "artifactId"
       ]
     },
     "SliceReadPolicy": {
       "description": "Authorization policy for internal slice and aggregate reads declared on an action.",
       "oneOf": [
         {
+          "const": "action_governed",
           "description": "Internal slice/aggregate reads are authorized by the action's own\npre-storage execution authority rather than separate `norn.read` or\n`norn.read.slice` grants.",
-          "type": "string",
-          "const": "action_governed"
-        },
-        {
-          "description": "Internal slice/aggregate reads require explicit `norn.read` or\n`norn.read.slice` grants on the read object type.",
-          "type": "string",
-          "const": "explicit_grant"
-        }
-      ]
-    },
-    "ActionUiEffects": {
-      "description": "Versioned, closed declarations for UI-facing effects that cannot be\ninferred from an action's commands, write set, or idempotency flag.",
-      "type": "object",
-      "properties": {
-        "effectsVersion": {
-          "description": "Version of the closed UI effect declaration vocabulary.",
-          "$ref": "#/$defs/IrVersion01"
-        },
-        "irreversible": {
-          "description": "Whether the action has an effect that cannot be reversed.",
-          "type": "boolean"
-        },
-        "destructive": {
-          "description": "Whether the action may destroy existing business data.",
-          "type": "boolean"
-        },
-        "money": {
-          "description": "Currency identities used by monetary effects.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "errorCodes": {
-          "description": "Declared error codes that callers must handle.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "resultCodes": {
-          "description": "Declared result codes that callers must handle.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "effectsVersion"
-      ]
-    },
-    "IrVersion01": {
-      "description": "The only IR `0.1` version literal of the connector, widget, customization,\npolicy, derived, and setting roots and of ontology business packs.",
-      "type": "string",
-      "enum": [
-        "0.1"
-      ]
-    },
-    "ActionInterval": {
-      "type": "object",
-      "properties": {
-        "start": {
-          "$ref": "#/$defs/ActionIntervalBound"
-        },
-        "end": {
-          "$ref": "#/$defs/ActionIntervalBound"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "start",
-        "end"
-      ]
-    },
-    "ActionIntervalBound": {
-      "type": "object",
-      "properties": {
-        "input": {
           "type": "string"
         },
-        "property": {
-          "$ref": "#/$defs/PropertyId"
+        {
+          "const": "explicit_grant",
+          "description": "Internal slice/aggregate reads require explicit `norn.read` or\n`norn.read.slice` grants on the read object type.",
+          "type": "string"
+        }
+      ]
+    },
+    "TableId": {
+      "description": "A match table of a core program.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "TallyFilter": {
+      "additionalProperties": false,
+      "description": "Admits an item of a record list when its scalar `field` compares `cmp`\nagainst outer scalar `rhs`, exactly at one shared scale.",
+      "properties": {
+        "cmp": {
+          "$ref": "#/$defs/RowComparison"
+        },
+        "field": {
+          "type": "string"
+        },
+        "rhs": {
+          "$ref": "#/$defs/ValueId"
         }
       },
-      "additionalProperties": false,
       "required": [
-        "input",
-        "property"
+        "field",
+        "cmp",
+        "rhs"
+      ],
+      "type": "object"
+    },
+    "TallyMeasure": {
+      "description": "What [`Op::Tally`] computes over the admitted items.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The admitted item count, as `Int`.",
+          "properties": {
+            "kind": {
+              "const": "count",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Whether the exact sum of admitted terms compares `cmp` against outer\nscalar `rhs`, as `Bool`. Each term is record field `field`, or the item\nitself when `field` is absent and the list holds numeric scalars.",
+          "properties": {
+            "cmp": {
+              "$ref": "#/$defs/RowComparison"
+            },
+            "field": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "sum-compare",
+              "type": "string"
+            },
+            "rhs": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "cmp",
+            "rhs"
+          ],
+          "type": "object"
+        }
       ]
+    },
+    "TransitionId": {
+      "description": "Id of a [`Transition`], unique within its lifecycle. Same grammar as a\nproperty id ([`MEMBER_ID_PATTERN`]).",
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "type": "string"
+    },
+    "UnOp": {
+      "description": "A unary operator.",
+      "oneOf": [
+        {
+          "enum": [
+            "not",
+            "neg",
+            "abs",
+            "is-some",
+            "len"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "trim",
+          "description": "Strip leading and trailing Unicode whitespace from a text value.",
+          "type": "string"
+        }
+      ]
+    },
+    "UnitRef": {
+      "additionalProperties": false,
+      "description": "A reference to a unit of measure in a standard unit vocabulary.\nThe code is not interpreted here; resolving it against the\nvocabulary is registry work.",
+      "properties": {
+        "code": {
+          "description": "The unit's code in `system` (UCUM `kg`, `m/s`; QUDT `unit:KiloGM`).",
+          "type": "string"
+        },
+        "system": {
+          "$ref": "#/$defs/UnitSystem"
+        }
+      },
+      "required": [
+        "system",
+        "code"
+      ],
+      "type": "object"
+    },
+    "UnitSystem": {
+      "description": "A standard unit vocabulary.",
+      "oneOf": [
+        {
+          "const": "ucum",
+          "description": "The Unified Code for Units of Measure (case-sensitive codes).",
+          "type": "string"
+        },
+        {
+          "const": "qudt",
+          "description": "A QUDT unit (`unit:` local name).",
+          "type": "string"
+        }
+      ]
+    },
+    "UpsertWriteMode": {
+      "description": "Write guard for an action's object upsert.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Create or update the target, subject to lifecycle immutability.",
+          "properties": {
+            "kind": {
+              "const": "upsert",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The target must not exist.",
+          "properties": {
+            "kind": {
+              "const": "create_only",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The target must exist in the declared initial state of this lifecycle.",
+          "properties": {
+            "kind": {
+              "const": "draft_only",
+              "type": "string"
+            },
+            "lifecycle": {
+              "$ref": "#/$defs/PropertyId",
+              "description": "The lifecycle property that owns the draft state."
+            },
+            "state": {
+              "description": "The lifecycle's declared initial state used as the draft state.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "lifecycle",
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The target must exist; it is patched and never created.",
+          "properties": {
+            "kind": {
+              "const": "update_only",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ValueId": {
+      "description": "A let-bound value of a core program.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "WholeNumber": {
+      "description": "A non-negative integral JSON number.\n\nIR JSON numbers are binary64 ([`JsonValue::Number`]), so a count written\nas `3` and one decoded as `3.0` are the same value. This accepts any\nintegral, non-negative number up to 2^53 (the exact-integer range of\nbinary64), matching the validators' `fract() == 0.0` checks; each member's\nlower bound stays a checker rule.",
+      "format": "uint64",
+      "maximum": 9007199254740992,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "WriteChange": {
+      "description": "How an action changes an entity kind in its write set.",
+      "enum": [
+        "created",
+        "modified",
+        "deleted"
+      ],
+      "type": "string"
     }
-  }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "access": {
+      "$ref": "#/$defs/AccessRef"
+    },
+    "actionId": {
+      "type": "string"
+    },
+    "aggregates": {
+      "items": {
+        "$ref": "#/$defs/ActionAggregateInput"
+      },
+      "type": "array"
+    },
+    "commands": {
+      "items": {
+        "$ref": "#/$defs/ActionCommand"
+      },
+      "type": "array"
+    },
+    "compensation": {
+      "$ref": "#/$defs/ActionCompensation"
+    },
+    "createLinks": {
+      "items": {
+        "$ref": "#/$defs/ActionCreateLink"
+      },
+      "type": "array"
+    },
+    "derive": {
+      "items": {
+        "$ref": "#/$defs/ActionInputDerivation"
+      },
+      "type": "array"
+    },
+    "description": {
+      "type": "string"
+    },
+    "effectProgram": {
+      "$ref": "#/$defs/ActionEffectProgram"
+    },
+    "extensions": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "description": "Reserved extension slots keyed by `<name>/<semver>`.",
+      "type": "object"
+    },
+    "idempotent": {
+      "type": "boolean"
+    },
+    "independentOf": {
+      "items": {
+        "$ref": "#/$defs/PropertyId"
+      },
+      "type": "array"
+    },
+    "inputSchema": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "type": "object"
+    },
+    "interval": {
+      "$ref": "#/$defs/ActionInterval"
+    },
+    "ledgerCategory": {
+      "type": "string"
+    },
+    "ledgered": {
+      "type": "boolean"
+    },
+    "outputSchema": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "type": "object"
+    },
+    "preconditions": {
+      "items": {
+        "$ref": "#/$defs/CoreProgram"
+      },
+      "type": "array"
+    },
+    "quantityEffect": {
+      "$ref": "#/$defs/ActionQuantityEffect"
+    },
+    "scopeRequired": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "slice": {
+      "items": {
+        "$ref": "#/$defs/SliceDeclaration"
+      },
+      "type": "array"
+    },
+    "sliceReadPolicy": {
+      "$ref": "#/$defs/SliceReadPolicy"
+    },
+    "synchronousRule": {
+      "$ref": "#/$defs/ActionRuleRef"
+    },
+    "title": {
+      "type": "string"
+    },
+    "uiEffects": {
+      "$ref": "#/$defs/ActionUiEffects"
+    },
+    "writes": {
+      "items": {
+        "$ref": "#/$defs/ActionWrite"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "actionId",
+    "scopeRequired",
+    "idempotent",
+    "ledgered",
+    "inputSchema",
+    "outputSchema"
+  ],
+  "title": "ActionPayload",
+  "type": "object"
 }

@@ -53,50 +53,309 @@
         "properties": [
           {
             "property": "observation_id",
-            "value": "input.id"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "id"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "source_system",
-            "value": "'stripe'"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "text",
+                        "value": "stripe"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 6
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "source_record",
-            "value": "input.id"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "id"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "charge_id",
-            "value": "input.id"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "id"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "amount_cents",
-            "value": "input.amount"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "amount"
+                      }
+                    },
+                    "ty": {
+                      "hi": "9223372036854775807",
+                      "kind": "int",
+                      "lo": "-9223372036854775808"
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "currency",
-            "value": "input.currency"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "currency"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "status",
-            "value": "input.status"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "status"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "customer_ref",
-            "value": "input.customer"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "customer"
+                      }
+                    },
+                    "ty": {
+                      "inner": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      },
+                      "kind": "option"
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "paid",
-            "value": "input.paid"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "paid"
+                      }
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "result_time",
-            "value": "input.created"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "created"
+                      }
+                    },
+                    "ty": {
+                      "inner": {
+                        "hi": "9223372036854775807",
+                        "kind": "int",
+                        "lo": "-9223372036854775808"
+                      },
+                      "kind": "option"
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           }
         ],
         "source": {
           "dataset": "Charge"
         },
-        "sourceRecord": "input.id",
-        "subject": "input.id",
+        "sourceRecord": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "id"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              }
+            ],
+            "result": 0
+          },
+          "params": []
+        },
+        "subject": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "id"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              }
+            ],
+            "result": 0
+          },
+          "params": []
+        },
         "target": {
           "entity": "stripe.ChargeObservation.entity",
           "interface": "stripe.ChargeRecord.interface"
@@ -119,50 +378,309 @@
         "properties": [
           {
             "property": "observation_id",
-            "value": "input.id"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "id"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "source_system",
-            "value": "'stripe'"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "text",
+                        "value": "stripe"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 6
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "source_record",
-            "value": "input.id"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "id"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "charge_id",
-            "value": "input.id"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "id"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "amount_cents",
-            "value": "input.amount"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "amount"
+                      }
+                    },
+                    "ty": {
+                      "hi": "9223372036854775807",
+                      "kind": "int",
+                      "lo": "-9223372036854775808"
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "currency",
-            "value": "input.currency"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "currency"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "status",
-            "value": "input.status"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "status"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "customer_ref",
-            "value": "input.customer"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "customer"
+                      }
+                    },
+                    "ty": {
+                      "inner": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      },
+                      "kind": "option"
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "paid",
-            "value": "input.paid"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "paid"
+                      }
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "result_time",
-            "value": "input.created"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "created"
+                      }
+                    },
+                    "ty": {
+                      "inner": {
+                        "hi": "9223372036854775807",
+                        "kind": "int",
+                        "lo": "-9223372036854775808"
+                      },
+                      "kind": "option"
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           }
         ],
         "source": {
           "dataset": "ChargeRevisit"
         },
-        "sourceRecord": "input.id",
-        "subject": "input.id",
+        "sourceRecord": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "id"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              }
+            ],
+            "result": 0
+          },
+          "params": []
+        },
+        "subject": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "id"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              }
+            ],
+            "result": 0
+          },
+          "params": []
+        },
         "target": {
           "entity": "stripe.ChargeObservation.entity",
           "interface": "stripe.ChargeRecord.interface"

@@ -20,7 +20,72 @@
   "name": "Signed ledger effects valuing an economic event net to zero",
   "namespace": "core",
   "payload": {
-    "condition": "len(self.effects) > 0",
+    "condition": {
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "op": {
+              "kind": "read",
+              "path": {
+                "alias": "self",
+                "property": "effects"
+              }
+            },
+            "ty": {
+              "elem": {
+                "kind": "record",
+                "members": {}
+              },
+              "kind": "list",
+              "maxLen": 1000
+            }
+          },
+          {
+            "id": 1,
+            "op": {
+              "arg": 0,
+              "fun": "len",
+              "kind": "un"
+            },
+            "ty": {
+              "hi": 1000,
+              "kind": "int",
+              "lo": 0
+            }
+          },
+          {
+            "id": 2,
+            "op": {
+              "kind": "const",
+              "value": {
+                "kind": "int",
+                "value": 0
+              }
+            },
+            "ty": {
+              "hi": 0,
+              "kind": "int",
+              "lo": 0
+            }
+          },
+          {
+            "id": 3,
+            "op": {
+              "fun": "gt",
+              "kind": "bin",
+              "lhs": 1,
+              "rhs": 2
+            },
+            "ty": {
+              "kind": "bool"
+            }
+          }
+        ],
+        "result": 3
+      },
+      "params": []
+    },
     "id": "core.ValuedEvent.effects_balance",
     "lawVersion": "0.1",
     "modality": {
@@ -33,7 +98,71 @@
     },
     "rationale": "Every valued economic event whose ledger effects are posted together must balance to zero (core.law.value_conservation); per-leg currency uniformity is enforced by core.ValuedLedgerEffect.currency_matches_event.",
     "response": {
-      "expression": "sum(map(self.effects, #.amount)) == 0",
+      "expression": {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "property": "effects"
+                }
+              },
+              "ty": {
+                "elem": {
+                  "kind": "record",
+                  "members": {
+                    "amount": {
+                      "hi": "79228162514264337593543.950335",
+                      "kind": "decimal",
+                      "lo": "-79228162514264337593543.950335",
+                      "scale": 6
+                    }
+                  }
+                },
+                "kind": "list",
+                "maxLen": 1000
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "const",
+                "value": {
+                  "kind": "decimal",
+                  "value": "0.000000"
+                }
+              },
+              "ty": {
+                "hi": "0.000000",
+                "kind": "decimal",
+                "lo": "0.000000",
+                "scale": 6
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "kind": "tally",
+                "list": 0,
+                "measure": {
+                  "cmp": "equal",
+                  "field": "amount",
+                  "kind": "sum-compare",
+                  "rhs": 1
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 2
+        },
+        "params": []
+      },
       "kind": "predicate"
     },
     "scope": {

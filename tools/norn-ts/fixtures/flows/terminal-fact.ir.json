@@ -236,34 +236,2927 @@
                 {
                   "_description": "started on start: perform billing.load_invoice → awaiting_perform_load",
                   "_id": "started/start/1",
-                  "c_when": "slice.run == null and event.kind == 'start'",
-                  "o_commands": "[{kind: 'perform', runId: event.runId, step: 'load', function: 'billing.load_invoice', functionVersion: '1.0.0', idempotencyKey: event.runId + ':load', attempt: 1, input: {load: {invoiceId: 'inv-1'}}}]",
-                  "o_facts": "[{op: 'create', objectType: 'billing.TerminalFactRun', key: event.runId, values: {run_id: event.runId, status: 'started'}}, {op: 'transition', objectType: 'billing.TerminalFactRun', key: event.runId, lifecycle: 'status', transition: 'to_awaiting_perform_load'}]",
-                  "o_timers": "[]"
+                  "c_when": {
+                    "body": {
+                      "lets": [
+                        {
+                          "id": 0,
+                          "op": {
+                            "kind": "read",
+                            "path": {
+                              "alias": "slice",
+                              "property": "run"
+                            }
+                          },
+                          "ty": {
+                            "inner": {
+                              "kind": "record",
+                              "members": {
+                                "run_id": {
+                                  "kind": "text",
+                                  "maxBytes": 65536
+                                },
+                                "slots": {
+                                  "inner": {
+                                    "kind": "record",
+                                    "members": {
+                                      "bindings": {
+                                        "inner": {
+                                          "kind": "record",
+                                          "members": {
+                                            "invoice": {
+                                              "inner": {
+                                                "kind": "record",
+                                                "members": {
+                                                  "amountMinor": {
+                                                    "hi": "79228162514264337593543.950335",
+                                                    "kind": "decimal",
+                                                    "lo": "-79228162514264337593543.950335",
+                                                    "scale": 6
+                                                  },
+                                                  "id": {
+                                                    "kind": "text",
+                                                    "maxBytes": 65536
+                                                  },
+                                                  "overdue": {
+                                                    "kind": "bool"
+                                                  },
+                                                  "status": {
+                                                    "kind": "enum",
+                                                    "values": [
+                                                      "draft",
+                                                      "open",
+                                                      "paid"
+                                                    ]
+                                                  }
+                                                }
+                                              },
+                                              "kind": "option"
+                                            },
+                                            "voided": {
+                                              "inner": {
+                                                "kind": "record",
+                                                "members": {
+                                                  "_tag": {
+                                                    "kind": "text",
+                                                    "maxBytes": 65536
+                                                  },
+                                                  "invoiceId": {
+                                                    "kind": "text",
+                                                    "maxBytes": 65536
+                                                  }
+                                                }
+                                              },
+                                              "kind": "option"
+                                            }
+                                          }
+                                        },
+                                        "kind": "option"
+                                      },
+                                      "result": {
+                                        "inner": {
+                                          "kind": "record",
+                                          "members": {
+                                            "invoice": {
+                                              "kind": "text",
+                                              "maxBytes": 65536
+                                            },
+                                            "outcome": {
+                                              "kind": "text",
+                                              "maxBytes": 65536
+                                            }
+                                          }
+                                        },
+                                        "kind": "option"
+                                      }
+                                    }
+                                  },
+                                  "kind": "option"
+                                },
+                                "status": {
+                                  "kind": "enum",
+                                  "values": [
+                                    "awaiting_perform_load",
+                                    "completed",
+                                    "started"
+                                  ]
+                                }
+                              }
+                            },
+                            "kind": "option"
+                          }
+                        },
+                        {
+                          "id": 1,
+                          "op": {
+                            "arg": 0,
+                            "fun": "is-some",
+                            "kind": "un"
+                          },
+                          "ty": {
+                            "kind": "bool"
+                          }
+                        },
+                        {
+                          "id": 2,
+                          "op": {
+                            "arg": 1,
+                            "fun": "not",
+                            "kind": "un"
+                          },
+                          "ty": {
+                            "kind": "bool"
+                          }
+                        },
+                        {
+                          "id": 7,
+                          "op": {
+                            "cond": 2,
+                            "kind": "if",
+                            "otherwise": {
+                              "lets": [
+                                {
+                                  "id": 6,
+                                  "op": {
+                                    "kind": "const",
+                                    "value": {
+                                      "kind": "bool",
+                                      "value": false
+                                    }
+                                  },
+                                  "ty": {
+                                    "kind": "bool"
+                                  }
+                                }
+                              ],
+                              "result": 6
+                            },
+                            "then": {
+                              "lets": [
+                                {
+                                  "id": 3,
+                                  "op": {
+                                    "kind": "read",
+                                    "path": {
+                                      "alias": "event",
+                                      "property": "kind"
+                                    }
+                                  },
+                                  "ty": {
+                                    "kind": "enum",
+                                    "values": [
+                                      "result",
+                                      "start"
+                                    ]
+                                  }
+                                },
+                                {
+                                  "id": 4,
+                                  "op": {
+                                    "kind": "const",
+                                    "value": {
+                                      "kind": "enum",
+                                      "value": "start"
+                                    }
+                                  },
+                                  "ty": {
+                                    "kind": "enum",
+                                    "values": [
+                                      "start"
+                                    ]
+                                  }
+                                },
+                                {
+                                  "id": 5,
+                                  "op": {
+                                    "fun": "eq",
+                                    "kind": "bin",
+                                    "lhs": 3,
+                                    "rhs": 4
+                                  },
+                                  "ty": {
+                                    "kind": "bool"
+                                  }
+                                }
+                              ],
+                              "result": 5
+                            }
+                          },
+                          "ty": {
+                            "kind": "bool"
+                          }
+                        }
+                      ],
+                      "result": 7
+                    },
+                    "params": []
+                  },
+                  "o_commands": {
+                    "body": {
+                      "lets": [
+                        {
+                          "id": 0,
+                          "op": {
+                            "kind": "const",
+                            "value": {
+                              "kind": "text",
+                              "value": "perform"
+                            }
+                          },
+                          "ty": {
+                            "kind": "text",
+                            "maxBytes": 7
+                          }
+                        },
+                        {
+                          "id": 1,
+                          "op": {
+                            "kind": "read",
+                            "path": {
+                              "alias": "event",
+                              "property": "runId"
+                            }
+                          },
+                          "ty": {
+                            "kind": "text",
+                            "maxBytes": 65536
+                          }
+                        },
+                        {
+                          "id": 2,
+                          "op": {
+                            "kind": "const",
+                            "value": {
+                              "kind": "text",
+                              "value": "load"
+                            }
+                          },
+                          "ty": {
+                            "kind": "text",
+                            "maxBytes": 4
+                          }
+                        },
+                        {
+                          "id": 3,
+                          "op": {
+                            "kind": "const",
+                            "value": {
+                              "kind": "text",
+                              "value": "billing.load_invoice"
+                            }
+                          },
+                          "ty": {
+                            "kind": "text",
+                            "maxBytes": 20
+                          }
+                        },
+                        {
+                          "id": 4,
+                          "op": {
+                            "kind": "const",
+                            "value": {
+                              "kind": "text",
+                              "value": "1.0.0"
+                            }
+                          },
+                          "ty": {
+                            "kind": "text",
+                            "maxBytes": 5
+                          }
+                        },
+                        {
+                          "id": 5,
+                          "op": {
+                            "kind": "read",
+                            "path": {
+                              "alias": "event",
+                              "property": "runId"
+                            }
+                          },
+                          "ty": {
+                            "kind": "text",
+                            "maxBytes": 65536
+                          }
+                        },
+                        {
+                          "id": 6,
+                          "op": {
+                            "kind": "const",
+                            "value": {
+                              "kind": "text",
+                              "value": ":load"
+                            }
+                          },
+                          "ty": {
+                            "kind": "text",
+                            "maxBytes": 5
+                          }
+                        },
+                        {
+                          "id": 7,
+                          "op": {
+                            "fun": "add",
+                            "kind": "bin",
+                            "lhs": 5,
+                            "rhs": 6
+                          },
+                          "ty": {
+                            "kind": "text",
+                            "maxBytes": 65541
+                          }
+                        },
+                        {
+                          "id": 8,
+                          "op": {
+                            "kind": "const",
+                            "value": {
+                              "kind": "int",
+                              "value": 1
+                            }
+                          },
+                          "ty": {
+                            "hi": 1,
+                            "kind": "int",
+                            "lo": 1
+                          }
+                        },
+                        {
+                          "id": 9,
+                          "op": {
+                            "kind": "const",
+                            "value": {
+                              "kind": "text",
+                              "value": "inv-1"
+                            }
+                          },
+                          "ty": {
+                            "kind": "text",
+                            "maxBytes": 5
+                          }
+                        },
+                        {
+                          "id": 10,
+                          "op": {
+                            "fields": {
+                              "invoiceId": 9
+                            },
+                            "kind": "record"
+                          },
+                          "ty": {
+                            "kind": "record",
+                            "members": {
+                              "invoiceId": {
+                                "kind": "text",
+                                "maxBytes": 5
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "id": 11,
+                          "op": {
+                            "fields": {
+                              "load": 10
+                            },
+                            "kind": "record"
+                          },
+                          "ty": {
+                            "kind": "record",
+                            "members": {
+                              "load": {
+                                "kind": "record",
+                                "members": {
+                                  "invoiceId": {
+                                    "kind": "text",
+                                    "maxBytes": 5
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "id": 12,
+                          "op": {
+                            "fields": {
+                              "attempt": 8,
+                              "function": 3,
+                              "functionVersion": 4,
+                              "idempotencyKey": 7,
+                              "input": 11,
+                              "kind": 0,
+                              "runId": 1,
+                              "step": 2
+                            },
+                            "kind": "record"
+                          },
+                          "ty": {
+                            "kind": "record",
+                            "members": {
+                              "attempt": {
+                                "hi": 1,
+                                "kind": "int",
+                                "lo": 1
+                              },
+                              "function": {
+                                "kind": "text",
+                                "maxBytes": 20
+                              },
+                              "functionVersion": {
+                                "kind": "text",
+                                "maxBytes": 5
+                              },
+                              "idempotencyKey": {
+                                "kind": "text",
+                                "maxBytes": 65541
+                              },
+                              "input": {
+                                "kind": "record",
+                                "members": {
+                                  "load": {
+                                    "kind": "record",
+                                    "members": {
+                                      "invoiceId": {
+                                        "kind": "text",
+                                        "maxBytes": 5
+                                      }
+                                    }
+                                  }
+                                }
+                              },
+                              "kind": {
+                                "kind": "text",
+                                "maxBytes": 7
+                              },
+                              "runId": {
+                                "kind": "text",
+                                "maxBytes": 65536
+                              },
+                              "step": {
+                                "kind": "text",
+                                "maxBytes": 4
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "id": 13,
+                          "op": {
+                            "items": [
+                              12
+                            ],
+                            "kind": "list"
+                          },
+                          "ty": {
+                            "elem": {
+                              "kind": "record",
+                              "members": {
+                                "attempt": {
+                                  "hi": 1,
+                                  "kind": "int",
+                                  "lo": 1
+                                },
+                                "function": {
+                                  "kind": "text",
+                                  "maxBytes": 20
+                                },
+                                "functionVersion": {
+                                  "kind": "text",
+                                  "maxBytes": 5
+                                },
+                                "idempotencyKey": {
+                                  "kind": "text",
+                                  "maxBytes": 65541
+                                },
+                                "input": {
+                                  "kind": "record",
+                                  "members": {
+                                    "load": {
+                                      "kind": "record",
+                                      "members": {
+                                        "invoiceId": {
+                                          "kind": "text",
+                                          "maxBytes": 5
+                                        }
+                                      }
+                                    }
+                                  }
+                                },
+                                "kind": {
+                                  "kind": "text",
+                                  "maxBytes": 7
+                                },
+                                "runId": {
+                                  "kind": "text",
+                                  "maxBytes": 65536
+                                },
+                                "step": {
+                                  "kind": "text",
+                                  "maxBytes": 4
+                                }
+                              }
+                            },
+                            "kind": "list",
+                            "maxLen": 1
+                          }
+                        }
+                      ],
+                      "result": 13
+                    },
+                    "params": []
+                  },
+                  "o_facts": {
+                    "body": {
+                      "lets": [
+                        {
+                          "id": 0,
+                          "op": {
+                            "kind": "const",
+                            "value": {
+                              "kind": "text",
+                              "value": "create"
+                            }
+                          },
+                          "ty": {
+                            "kind": "text",
+                            "maxBytes": 6
+                          }
+                        },
+                        {
+                          "id": 1,
+                          "op": {
+                            "kind": "const",
+                            "value": {
+                              "kind": "text",
+                              "value": "billing.TerminalFactRun"
+                            }
+                          },
+                          "ty": {
+                            "kind": "text",
+                            "maxBytes": 23
+                          }
+                        },
+                        {
+                          "id": 2,
+                          "op": {
+                            "kind": "read",
+                            "path": {
+                              "alias": "event",
+                              "property": "runId"
+                            }
+                          },
+                          "ty": {
+                            "kind": "text",
+                            "maxBytes": 65536
+                          }
+                        },
+                        {
+                          "id": 3,
+                          "op": {
+                            "kind": "read",
+                            "path": {
+                              "alias": "event",
+                              "property": "runId"
+                            }
+                          },
+                          "ty": {
+                            "kind": "text",
+                            "maxBytes": 65536
+                          }
+                        },
+                        {
+                          "id": 4,
+                          "op": {
+                            "kind": "const",
+                            "value": {
+                              "kind": "text",
+                              "value": "started"
+                            }
+                          },
+                          "ty": {
+                            "kind": "text",
+                            "maxBytes": 7
+                          }
+                        },
+                        {
+                          "id": 5,
+                          "op": {
+                            "fields": {
+                              "run_id": 3,
+                              "status": 4
+                            },
+                            "kind": "record"
+                          },
+                          "ty": {
+                            "kind": "record",
+                            "members": {
+                              "run_id": {
+                                "kind": "text",
+                                "maxBytes": 65536
+                              },
+                              "status": {
+                                "kind": "text",
+                                "maxBytes": 7
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "id": 6,
+                          "op": {
+                            "fields": {
+                              "key": 2,
+                              "objectType": 1,
+                              "op": 0,
+                              "values": 5
+                            },
+                            "kind": "record"
+                          },
+                          "ty": {
+                            "kind": "record",
+                            "members": {
+                              "key": {
+                                "kind": "text",
+                                "maxBytes": 65536
+                              },
+                              "objectType": {
+                                "kind": "text",
+                                "maxBytes": 23
+                              },
+                              "op": {
+                                "kind": "text",
+                                "maxBytes": 6
+                              },
+                              "values": {
+                                "kind": "record",
+                                "members": {
+                                  "run_id": {
+                                    "kind": "text",
+                                    "maxBytes": 65536
+                                  },
+                                  "status": {
+                                    "kind": "text",
+                                    "maxBytes": 7
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "id": 7,
+                          "op": {
+                            "kind": "const",
+                            "value": {
+                              "kind": "text",
+                              "value": "transition"
+                            }
+                          },
+                          "ty": {
+                            "kind": "text",
+                            "maxBytes": 10
+                          }
+                        },
+                        {
+                          "id": 8,
+                          "op": {
+                            "kind": "const",
+                            "value": {
+                              "kind": "text",
+                              "value": "billing.TerminalFactRun"
+                            }
+                          },
+                          "ty": {
+                            "kind": "text",
+                            "maxBytes": 23
+                          }
+                        },
+                        {
+                          "id": 9,
+                          "op": {
+                            "kind": "read",
+                            "path": {
+                              "alias": "event",
+                              "property": "runId"
+                            }
+                          },
+                          "ty": {
+                            "kind": "text",
+                            "maxBytes": 65536
+                          }
+                        },
+                        {
+                          "id": 10,
+                          "op": {
+                            "kind": "const",
+                            "value": {
+                              "kind": "text",
+                              "value": "status"
+                            }
+                          },
+                          "ty": {
+                            "kind": "text",
+                            "maxBytes": 6
+                          }
+                        },
+                        {
+                          "id": 11,
+                          "op": {
+                            "kind": "const",
+                            "value": {
+                              "kind": "text",
+                              "value": "to_awaiting_perform_load"
+                            }
+                          },
+                          "ty": {
+                            "kind": "text",
+                            "maxBytes": 24
+                          }
+                        },
+                        {
+                          "id": 12,
+                          "op": {
+                            "fields": {
+                              "key": 9,
+                              "lifecycle": 10,
+                              "objectType": 8,
+                              "op": 7,
+                              "transition": 11
+                            },
+                            "kind": "record"
+                          },
+                          "ty": {
+                            "kind": "record",
+                            "members": {
+                              "key": {
+                                "kind": "text",
+                                "maxBytes": 65536
+                              },
+                              "lifecycle": {
+                                "kind": "text",
+                                "maxBytes": 6
+                              },
+                              "objectType": {
+                                "kind": "text",
+                                "maxBytes": 23
+                              },
+                              "op": {
+                                "kind": "text",
+                                "maxBytes": 10
+                              },
+                              "transition": {
+                                "kind": "text",
+                                "maxBytes": 24
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "id": 13,
+                          "op": {
+                            "items": [
+                              6,
+                              12
+                            ],
+                            "kind": "list"
+                          },
+                          "ty": {
+                            "elem": {
+                              "kind": "json-ext"
+                            },
+                            "kind": "list",
+                            "maxLen": 2
+                          }
+                        }
+                      ],
+                      "result": 13
+                    },
+                    "params": []
+                  },
+                  "o_timers": {
+                    "body": {
+                      "lets": [
+                        {
+                          "id": 0,
+                          "op": {
+                            "items": [],
+                            "kind": "list"
+                          },
+                          "ty": {
+                            "elem": {
+                              "kind": "record",
+                              "members": {}
+                            },
+                            "kind": "list",
+                            "maxLen": 0
+                          }
+                        }
+                      ],
+                      "result": 0
+                    },
+                    "params": []
+                  }
                 },
                 {
                   "_description": "awaiting_perform_load on result: complete → completed",
                   "_id": "awaiting_perform_load/result/1",
-                  "c_when": "slice.run.status == 'awaiting_perform_load' and event.kind == 'result' and event.runId == slice.run.run_id and event.step == 'load' and event.attempt == 1 and (event.results.load.status == 'draft')",
-                  "o_commands": "[]",
-                  "o_facts": "[{op: 'set', objectType: 'billing.TerminalFactRun', key: slice.run.run_id, property: 'slots', value: {result: {outcome: 'void', invoice: event.results.load.id}}}, {op: 'transition', objectType: 'billing.TerminalFactRun', key: slice.run.run_id, lifecycle: 'status', transition: 'to_completed'}]",
-                  "o_timers": "[]"
+                  "c_when": {
+                    "body": {
+                      "lets": [
+                        {
+                          "id": 0,
+                          "op": {
+                            "kind": "read",
+                            "path": {
+                              "alias": "slice",
+                              "hops": [
+                                "run"
+                              ],
+                              "property": "status"
+                            }
+                          },
+                          "ty": {
+                            "inner": {
+                              "kind": "enum",
+                              "values": [
+                                "awaiting_perform_load",
+                                "completed",
+                                "started"
+                              ]
+                            },
+                            "kind": "option"
+                          }
+                        },
+                        {
+                          "id": 1,
+                          "op": {
+                            "kind": "const",
+                            "value": {
+                              "kind": "text",
+                              "value": "awaiting_perform_load"
+                            }
+                          },
+                          "ty": {
+                            "kind": "text",
+                            "maxBytes": 21
+                          }
+                        },
+                        {
+                          "id": 2,
+                          "op": {
+                            "fun": "eq",
+                            "kind": "bin",
+                            "lhs": 0,
+                            "rhs": 1
+                          },
+                          "ty": {
+                            "kind": "bool"
+                          }
+                        },
+                        {
+                          "id": 7,
+                          "op": {
+                            "cond": 2,
+                            "kind": "if",
+                            "otherwise": {
+                              "lets": [
+                                {
+                                  "id": 6,
+                                  "op": {
+                                    "kind": "const",
+                                    "value": {
+                                      "kind": "bool",
+                                      "value": false
+                                    }
+                                  },
+                                  "ty": {
+                                    "kind": "bool"
+                                  }
+                                }
+                              ],
+                              "result": 6
+                            },
+                            "then": {
+                              "lets": [
+                                {
+                                  "id": 3,
+                                  "op": {
+                                    "kind": "read",
+                                    "path": {
+                                      "alias": "event",
+                                      "property": "kind"
+                                    }
+                                  },
+                                  "ty": {
+                                    "kind": "enum",
+                                    "values": [
+                                      "result",
+                                      "start"
+                                    ]
+                                  }
+                                },
+                                {
+                                  "id": 4,
+                                  "op": {
+                                    "kind": "const",
+                                    "value": {
+                                      "kind": "enum",
+                                      "value": "result"
+                                    }
+                                  },
+                                  "ty": {
+                                    "kind": "enum",
+                                    "values": [
+                                      "result"
+                                    ]
+                                  }
+                                },
+                                {
+                                  "id": 5,
+                                  "op": {
+                                    "fun": "eq",
+                                    "kind": "bin",
+                                    "lhs": 3,
+                                    "rhs": 4
+                                  },
+                                  "ty": {
+                                    "kind": "bool"
+                                  }
+                                }
+                              ],
+                              "result": 5
+                            }
+                          },
+                          "ty": {
+                            "kind": "bool"
+                          }
+                        },
+                        {
+                          "id": 12,
+                          "op": {
+                            "cond": 7,
+                            "kind": "if",
+                            "otherwise": {
+                              "lets": [
+                                {
+                                  "id": 11,
+                                  "op": {
+                                    "kind": "const",
+                                    "value": {
+                                      "kind": "bool",
+                                      "value": false
+                                    }
+                                  },
+                                  "ty": {
+                                    "kind": "bool"
+                                  }
+                                }
+                              ],
+                              "result": 11
+                            },
+                            "then": {
+                              "lets": [
+                                {
+                                  "id": 8,
+                                  "op": {
+                                    "kind": "read",
+                                    "path": {
+                                      "alias": "event",
+                                      "property": "runId"
+                                    }
+                                  },
+                                  "ty": {
+                                    "kind": "text",
+                                    "maxBytes": 65536
+                                  }
+                                },
+                                {
+                                  "id": 9,
+                                  "op": {
+                                    "kind": "read",
+                                    "path": {
+                                      "alias": "slice",
+                                      "hops": [
+                                        "run"
+                                      ],
+                                      "property": "run_id"
+                                    }
+                                  },
+                                  "ty": {
+                                    "inner": {
+                                      "kind": "text",
+                                      "maxBytes": 65536
+                                    },
+                                    "kind": "option"
+                                  }
+                                },
+                                {
+                                  "id": 10,
+                                  "op": {
+                                    "fun": "eq",
+                                    "kind": "bin",
+                                    "lhs": 8,
+                                    "rhs": 9
+                                  },
+                                  "ty": {
+                                    "kind": "bool"
+                                  }
+                                }
+                              ],
+                              "result": 10
+                            }
+                          },
+                          "ty": {
+                            "kind": "bool"
+                          }
+                        },
+                        {
+                          "id": 17,
+                          "op": {
+                            "cond": 12,
+                            "kind": "if",
+                            "otherwise": {
+                              "lets": [
+                                {
+                                  "id": 16,
+                                  "op": {
+                                    "kind": "const",
+                                    "value": {
+                                      "kind": "bool",
+                                      "value": false
+                                    }
+                                  },
+                                  "ty": {
+                                    "kind": "bool"
+                                  }
+                                }
+                              ],
+                              "result": 16
+                            },
+                            "then": {
+                              "lets": [
+                                {
+                                  "id": 13,
+                                  "op": {
+                                    "kind": "read",
+                                    "path": {
+                                      "alias": "event",
+                                      "property": "step"
+                                    }
+                                  },
+                                  "ty": {
+                                    "inner": {
+                                      "kind": "enum",
+                                      "values": [
+                                        "load"
+                                      ]
+                                    },
+                                    "kind": "option"
+                                  }
+                                },
+                                {
+                                  "id": 14,
+                                  "op": {
+                                    "kind": "const",
+                                    "value": {
+                                      "kind": "text",
+                                      "value": "load"
+                                    }
+                                  },
+                                  "ty": {
+                                    "kind": "text",
+                                    "maxBytes": 4
+                                  }
+                                },
+                                {
+                                  "id": 15,
+                                  "op": {
+                                    "fun": "eq",
+                                    "kind": "bin",
+                                    "lhs": 13,
+                                    "rhs": 14
+                                  },
+                                  "ty": {
+                                    "kind": "bool"
+                                  }
+                                }
+                              ],
+                              "result": 15
+                            }
+                          },
+                          "ty": {
+                            "kind": "bool"
+                          }
+                        },
+                        {
+                          "id": 22,
+                          "op": {
+                            "cond": 17,
+                            "kind": "if",
+                            "otherwise": {
+                              "lets": [
+                                {
+                                  "id": 21,
+                                  "op": {
+                                    "kind": "const",
+                                    "value": {
+                                      "kind": "bool",
+                                      "value": false
+                                    }
+                                  },
+                                  "ty": {
+                                    "kind": "bool"
+                                  }
+                                }
+                              ],
+                              "result": 21
+                            },
+                            "then": {
+                              "lets": [
+                                {
+                                  "id": 18,
+                                  "op": {
+                                    "kind": "read",
+                                    "path": {
+                                      "alias": "event",
+                                      "property": "attempt"
+                                    }
+                                  },
+                                  "ty": {
+                                    "inner": {
+                                      "hi": "9223372036854775807",
+                                      "kind": "int",
+                                      "lo": "-9223372036854775808"
+                                    },
+                                    "kind": "option"
+                                  }
+                                },
+                                {
+                                  "id": 19,
+                                  "op": {
+                                    "kind": "const",
+                                    "value": {
+                                      "kind": "int",
+                                      "value": 1
+                                    }
+                                  },
+                                  "ty": {
+                                    "hi": 1,
+                                    "kind": "int",
+                                    "lo": 1
+                                  }
+                                },
+                                {
+                                  "id": 20,
+                                  "op": {
+                                    "fun": "eq",
+                                    "kind": "bin",
+                                    "lhs": 18,
+                                    "rhs": 19
+                                  },
+                                  "ty": {
+                                    "kind": "bool"
+                                  }
+                                }
+                              ],
+                              "result": 20
+                            }
+                          },
+                          "ty": {
+                            "kind": "bool"
+                          }
+                        },
+                        {
+                          "id": 27,
+                          "op": {
+                            "cond": 22,
+                            "kind": "if",
+                            "otherwise": {
+                              "lets": [
+                                {
+                                  "id": 26,
+                                  "op": {
+                                    "kind": "const",
+                                    "value": {
+                                      "kind": "bool",
+                                      "value": false
+                                    }
+                                  },
+                                  "ty": {
+                                    "kind": "bool"
+                                  }
+                                }
+                              ],
+                              "result": 26
+                            },
+                            "then": {
+                              "lets": [
+                                {
+                                  "id": 23,
+                                  "op": {
+                                    "kind": "read",
+                                    "path": {
+                                      "alias": "event",
+                                      "hops": [
+                                        "results",
+                                        "load"
+                                      ],
+                                      "property": "status"
+                                    }
+                                  },
+                                  "ty": {
+                                    "inner": {
+                                      "kind": "enum",
+                                      "values": [
+                                        "draft",
+                                        "open",
+                                        "paid"
+                                      ]
+                                    },
+                                    "kind": "option"
+                                  }
+                                },
+                                {
+                                  "id": 24,
+                                  "op": {
+                                    "kind": "const",
+                                    "value": {
+                                      "kind": "text",
+                                      "value": "draft"
+                                    }
+                                  },
+                                  "ty": {
+                                    "kind": "text",
+                                    "maxBytes": 5
+                                  }
+                                },
+                                {
+                                  "id": 25,
+                                  "op": {
+                                    "fun": "eq",
+                                    "kind": "bin",
+                                    "lhs": 23,
+                                    "rhs": 24
+                                  },
+                                  "ty": {
+                                    "kind": "bool"
+                                  }
+                                }
+                              ],
+                              "result": 25
+                            }
+                          },
+                          "ty": {
+                            "kind": "bool"
+                          }
+                        }
+                      ],
+                      "result": 27
+                    },
+                    "params": []
+                  },
+                  "o_commands": {
+                    "body": {
+                      "lets": [
+                        {
+                          "id": 0,
+                          "op": {
+                            "items": [],
+                            "kind": "list"
+                          },
+                          "ty": {
+                            "elem": {
+                              "kind": "record",
+                              "members": {
+                                "attempt": {
+                                  "hi": "9223372036854775807",
+                                  "kind": "int",
+                                  "lo": "-9223372036854775808"
+                                },
+                                "function": {
+                                  "kind": "enum",
+                                  "values": [
+                                    "billing.load_invoice"
+                                  ]
+                                },
+                                "functionVersion": {
+                                  "kind": "text",
+                                  "maxBytes": 65536
+                                },
+                                "idempotencyKey": {
+                                  "kind": "text",
+                                  "maxBytes": 65536
+                                },
+                                "input": {
+                                  "kind": "record",
+                                  "members": {
+                                    "load": {
+                                      "inner": {
+                                        "kind": "record",
+                                        "members": {
+                                          "invoiceId": {
+                                            "kind": "text",
+                                            "maxBytes": 65536
+                                          }
+                                        }
+                                      },
+                                      "kind": "option"
+                                    }
+                                  }
+                                },
+                                "kind": {
+                                  "kind": "enum",
+                                  "values": [
+                                    "perform"
+                                  ]
+                                },
+                                "runId": {
+                                  "kind": "text",
+                                  "maxBytes": 65536
+                                },
+                                "step": {
+                                  "kind": "enum",
+                                  "values": [
+                                    "load"
+                                  ]
+                                }
+                              }
+                            },
+                            "kind": "list",
+                            "maxLen": 0
+                          }
+                        }
+                      ],
+                      "result": 0
+                    },
+                    "params": []
+                  },
+                  "o_facts": {
+                    "body": {
+                      "lets": [
+                        {
+                          "id": 0,
+                          "op": {
+                            "kind": "const",
+                            "value": {
+                              "kind": "text",
+                              "value": "set"
+                            }
+                          },
+                          "ty": {
+                            "kind": "text",
+                            "maxBytes": 3
+                          }
+                        },
+                        {
+                          "id": 1,
+                          "op": {
+                            "kind": "const",
+                            "value": {
+                              "kind": "text",
+                              "value": "billing.TerminalFactRun"
+                            }
+                          },
+                          "ty": {
+                            "kind": "text",
+                            "maxBytes": 23
+                          }
+                        },
+                        {
+                          "id": 2,
+                          "op": {
+                            "kind": "read",
+                            "path": {
+                              "alias": "slice",
+                              "hops": [
+                                "run"
+                              ],
+                              "property": "run_id"
+                            }
+                          },
+                          "ty": {
+                            "inner": {
+                              "kind": "text",
+                              "maxBytes": 65536
+                            },
+                            "kind": "option"
+                          }
+                        },
+                        {
+                          "id": 3,
+                          "op": {
+                            "kind": "const",
+                            "value": {
+                              "kind": "text",
+                              "value": "slots"
+                            }
+                          },
+                          "ty": {
+                            "kind": "text",
+                            "maxBytes": 5
+                          }
+                        },
+                        {
+                          "id": 4,
+                          "op": {
+                            "kind": "const",
+                            "value": {
+                              "kind": "text",
+                              "value": "void"
+                            }
+                          },
+                          "ty": {
+                            "kind": "text",
+                            "maxBytes": 4
+                          }
+                        },
+                        {
+                          "id": 5,
+                          "op": {
+                            "kind": "read",
+                            "path": {
+                              "alias": "event",
+                              "hops": [
+                                "results",
+                                "load"
+                              ],
+                              "property": "id"
+                            }
+                          },
+                          "ty": {
+                            "inner": {
+                              "kind": "text",
+                              "maxBytes": 65536
+                            },
+                            "kind": "option"
+                          }
+                        },
+                        {
+                          "id": 6,
+                          "op": {
+                            "fields": {
+                              "invoice": 5,
+                              "outcome": 4
+                            },
+                            "kind": "record"
+                          },
+                          "ty": {
+                            "kind": "record",
+                            "members": {
+                              "invoice": {
+                                "inner": {
+                                  "kind": "text",
+                                  "maxBytes": 65536
+                                },
+                                "kind": "option"
+                              },
+                              "outcome": {
+                                "kind": "text",
+                                "maxBytes": 4
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "id": 7,
+                          "op": {
+                            "fields": {
+                              "result": 6
+                            },
+                            "kind": "record"
+                          },
+                          "ty": {
+                            "kind": "record",
+                            "members": {
+                              "result": {
+                                "kind": "record",
+                                "members": {
+                                  "invoice": {
+                                    "inner": {
+                                      "kind": "text",
+                                      "maxBytes": 65536
+                                    },
+                                    "kind": "option"
+                                  },
+                                  "outcome": {
+                                    "kind": "text",
+                                    "maxBytes": 4
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "id": 8,
+                          "op": {
+                            "fields": {
+                              "key": 2,
+                              "objectType": 1,
+                              "op": 0,
+                              "property": 3,
+                              "value": 7
+                            },
+                            "kind": "record"
+                          },
+                          "ty": {
+                            "kind": "record",
+                            "members": {
+                              "key": {
+                                "inner": {
+                                  "kind": "text",
+                                  "maxBytes": 65536
+                                },
+                                "kind": "option"
+                              },
+                              "objectType": {
+                                "kind": "text",
+                                "maxBytes": 23
+                              },
+                              "op": {
+                                "kind": "text",
+                                "maxBytes": 3
+                              },
+                              "property": {
+                                "kind": "text",
+                                "maxBytes": 5
+                              },
+                              "value": {
+                                "kind": "record",
+                                "members": {
+                                  "result": {
+                                    "kind": "record",
+                                    "members": {
+                                      "invoice": {
+                                        "inner": {
+                                          "kind": "text",
+                                          "maxBytes": 65536
+                                        },
+                                        "kind": "option"
+                                      },
+                                      "outcome": {
+                                        "kind": "text",
+                                        "maxBytes": 4
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "id": 9,
+                          "op": {
+                            "kind": "const",
+                            "value": {
+                              "kind": "text",
+                              "value": "transition"
+                            }
+                          },
+                          "ty": {
+                            "kind": "text",
+                            "maxBytes": 10
+                          }
+                        },
+                        {
+                          "id": 10,
+                          "op": {
+                            "kind": "const",
+                            "value": {
+                              "kind": "text",
+                              "value": "billing.TerminalFactRun"
+                            }
+                          },
+                          "ty": {
+                            "kind": "text",
+                            "maxBytes": 23
+                          }
+                        },
+                        {
+                          "id": 11,
+                          "op": {
+                            "kind": "read",
+                            "path": {
+                              "alias": "slice",
+                              "hops": [
+                                "run"
+                              ],
+                              "property": "run_id"
+                            }
+                          },
+                          "ty": {
+                            "inner": {
+                              "kind": "text",
+                              "maxBytes": 65536
+                            },
+                            "kind": "option"
+                          }
+                        },
+                        {
+                          "id": 12,
+                          "op": {
+                            "kind": "const",
+                            "value": {
+                              "kind": "text",
+                              "value": "status"
+                            }
+                          },
+                          "ty": {
+                            "kind": "text",
+                            "maxBytes": 6
+                          }
+                        },
+                        {
+                          "id": 13,
+                          "op": {
+                            "kind": "const",
+                            "value": {
+                              "kind": "text",
+                              "value": "to_completed"
+                            }
+                          },
+                          "ty": {
+                            "kind": "text",
+                            "maxBytes": 12
+                          }
+                        },
+                        {
+                          "id": 14,
+                          "op": {
+                            "fields": {
+                              "key": 11,
+                              "lifecycle": 12,
+                              "objectType": 10,
+                              "op": 9,
+                              "transition": 13
+                            },
+                            "kind": "record"
+                          },
+                          "ty": {
+                            "kind": "record",
+                            "members": {
+                              "key": {
+                                "inner": {
+                                  "kind": "text",
+                                  "maxBytes": 65536
+                                },
+                                "kind": "option"
+                              },
+                              "lifecycle": {
+                                "kind": "text",
+                                "maxBytes": 6
+                              },
+                              "objectType": {
+                                "kind": "text",
+                                "maxBytes": 23
+                              },
+                              "op": {
+                                "kind": "text",
+                                "maxBytes": 10
+                              },
+                              "transition": {
+                                "kind": "text",
+                                "maxBytes": 12
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "id": 15,
+                          "op": {
+                            "items": [
+                              8,
+                              14
+                            ],
+                            "kind": "list"
+                          },
+                          "ty": {
+                            "elem": {
+                              "kind": "json-ext"
+                            },
+                            "kind": "list",
+                            "maxLen": 2
+                          }
+                        }
+                      ],
+                      "result": 15
+                    },
+                    "params": []
+                  },
+                  "o_timers": {
+                    "body": {
+                      "lets": [
+                        {
+                          "id": 0,
+                          "op": {
+                            "items": [],
+                            "kind": "list"
+                          },
+                          "ty": {
+                            "elem": {
+                              "kind": "record",
+                              "members": {}
+                            },
+                            "kind": "list",
+                            "maxLen": 0
+                          }
+                        }
+                      ],
+                      "result": 0
+                    },
+                    "params": []
+                  }
                 },
                 {
                   "_description": "awaiting_perform_load on result: complete → completed",
                   "_id": "awaiting_perform_load/result/2",
-                  "c_when": "slice.run.status == 'awaiting_perform_load' and event.kind == 'result' and event.runId == slice.run.run_id and event.step == 'load' and event.attempt == 1 and not (event.results.load.status == 'draft')",
-                  "o_commands": "[]",
-                  "o_facts": "[{op: 'set', objectType: 'billing.TerminalFactRun', key: slice.run.run_id, property: 'slots', value: {result: {outcome: 'issued', invoice: event.results.load.id}}}, {op: 'transition', objectType: 'billing.TerminalFactRun', key: slice.run.run_id, lifecycle: 'status', transition: 'to_completed'}]",
-                  "o_timers": "[]"
+                  "c_when": {
+                    "body": {
+                      "lets": [
+                        {
+                          "id": 0,
+                          "op": {
+                            "kind": "read",
+                            "path": {
+                              "alias": "slice",
+                              "hops": [
+                                "run"
+                              ],
+                              "property": "status"
+                            }
+                          },
+                          "ty": {
+                            "inner": {
+                              "kind": "enum",
+                              "values": [
+                                "awaiting_perform_load",
+                                "completed",
+                                "started"
+                              ]
+                            },
+                            "kind": "option"
+                          }
+                        },
+                        {
+                          "id": 1,
+                          "op": {
+                            "kind": "const",
+                            "value": {
+                              "kind": "text",
+                              "value": "awaiting_perform_load"
+                            }
+                          },
+                          "ty": {
+                            "kind": "text",
+                            "maxBytes": 21
+                          }
+                        },
+                        {
+                          "id": 2,
+                          "op": {
+                            "fun": "eq",
+                            "kind": "bin",
+                            "lhs": 0,
+                            "rhs": 1
+                          },
+                          "ty": {
+                            "kind": "bool"
+                          }
+                        },
+                        {
+                          "id": 7,
+                          "op": {
+                            "cond": 2,
+                            "kind": "if",
+                            "otherwise": {
+                              "lets": [
+                                {
+                                  "id": 6,
+                                  "op": {
+                                    "kind": "const",
+                                    "value": {
+                                      "kind": "bool",
+                                      "value": false
+                                    }
+                                  },
+                                  "ty": {
+                                    "kind": "bool"
+                                  }
+                                }
+                              ],
+                              "result": 6
+                            },
+                            "then": {
+                              "lets": [
+                                {
+                                  "id": 3,
+                                  "op": {
+                                    "kind": "read",
+                                    "path": {
+                                      "alias": "event",
+                                      "property": "kind"
+                                    }
+                                  },
+                                  "ty": {
+                                    "kind": "enum",
+                                    "values": [
+                                      "result",
+                                      "start"
+                                    ]
+                                  }
+                                },
+                                {
+                                  "id": 4,
+                                  "op": {
+                                    "kind": "const",
+                                    "value": {
+                                      "kind": "enum",
+                                      "value": "result"
+                                    }
+                                  },
+                                  "ty": {
+                                    "kind": "enum",
+                                    "values": [
+                                      "result"
+                                    ]
+                                  }
+                                },
+                                {
+                                  "id": 5,
+                                  "op": {
+                                    "fun": "eq",
+                                    "kind": "bin",
+                                    "lhs": 3,
+                                    "rhs": 4
+                                  },
+                                  "ty": {
+                                    "kind": "bool"
+                                  }
+                                }
+                              ],
+                              "result": 5
+                            }
+                          },
+                          "ty": {
+                            "kind": "bool"
+                          }
+                        },
+                        {
+                          "id": 12,
+                          "op": {
+                            "cond": 7,
+                            "kind": "if",
+                            "otherwise": {
+                              "lets": [
+                                {
+                                  "id": 11,
+                                  "op": {
+                                    "kind": "const",
+                                    "value": {
+                                      "kind": "bool",
+                                      "value": false
+                                    }
+                                  },
+                                  "ty": {
+                                    "kind": "bool"
+                                  }
+                                }
+                              ],
+                              "result": 11
+                            },
+                            "then": {
+                              "lets": [
+                                {
+                                  "id": 8,
+                                  "op": {
+                                    "kind": "read",
+                                    "path": {
+                                      "alias": "event",
+                                      "property": "runId"
+                                    }
+                                  },
+                                  "ty": {
+                                    "kind": "text",
+                                    "maxBytes": 65536
+                                  }
+                                },
+                                {
+                                  "id": 9,
+                                  "op": {
+                                    "kind": "read",
+                                    "path": {
+                                      "alias": "slice",
+                                      "hops": [
+                                        "run"
+                                      ],
+                                      "property": "run_id"
+                                    }
+                                  },
+                                  "ty": {
+                                    "inner": {
+                                      "kind": "text",
+                                      "maxBytes": 65536
+                                    },
+                                    "kind": "option"
+                                  }
+                                },
+                                {
+                                  "id": 10,
+                                  "op": {
+                                    "fun": "eq",
+                                    "kind": "bin",
+                                    "lhs": 8,
+                                    "rhs": 9
+                                  },
+                                  "ty": {
+                                    "kind": "bool"
+                                  }
+                                }
+                              ],
+                              "result": 10
+                            }
+                          },
+                          "ty": {
+                            "kind": "bool"
+                          }
+                        },
+                        {
+                          "id": 17,
+                          "op": {
+                            "cond": 12,
+                            "kind": "if",
+                            "otherwise": {
+                              "lets": [
+                                {
+                                  "id": 16,
+                                  "op": {
+                                    "kind": "const",
+                                    "value": {
+                                      "kind": "bool",
+                                      "value": false
+                                    }
+                                  },
+                                  "ty": {
+                                    "kind": "bool"
+                                  }
+                                }
+                              ],
+                              "result": 16
+                            },
+                            "then": {
+                              "lets": [
+                                {
+                                  "id": 13,
+                                  "op": {
+                                    "kind": "read",
+                                    "path": {
+                                      "alias": "event",
+                                      "property": "step"
+                                    }
+                                  },
+                                  "ty": {
+                                    "inner": {
+                                      "kind": "enum",
+                                      "values": [
+                                        "load"
+                                      ]
+                                    },
+                                    "kind": "option"
+                                  }
+                                },
+                                {
+                                  "id": 14,
+                                  "op": {
+                                    "kind": "const",
+                                    "value": {
+                                      "kind": "text",
+                                      "value": "load"
+                                    }
+                                  },
+                                  "ty": {
+                                    "kind": "text",
+                                    "maxBytes": 4
+                                  }
+                                },
+                                {
+                                  "id": 15,
+                                  "op": {
+                                    "fun": "eq",
+                                    "kind": "bin",
+                                    "lhs": 13,
+                                    "rhs": 14
+                                  },
+                                  "ty": {
+                                    "kind": "bool"
+                                  }
+                                }
+                              ],
+                              "result": 15
+                            }
+                          },
+                          "ty": {
+                            "kind": "bool"
+                          }
+                        },
+                        {
+                          "id": 22,
+                          "op": {
+                            "cond": 17,
+                            "kind": "if",
+                            "otherwise": {
+                              "lets": [
+                                {
+                                  "id": 21,
+                                  "op": {
+                                    "kind": "const",
+                                    "value": {
+                                      "kind": "bool",
+                                      "value": false
+                                    }
+                                  },
+                                  "ty": {
+                                    "kind": "bool"
+                                  }
+                                }
+                              ],
+                              "result": 21
+                            },
+                            "then": {
+                              "lets": [
+                                {
+                                  "id": 18,
+                                  "op": {
+                                    "kind": "read",
+                                    "path": {
+                                      "alias": "event",
+                                      "property": "attempt"
+                                    }
+                                  },
+                                  "ty": {
+                                    "inner": {
+                                      "hi": "9223372036854775807",
+                                      "kind": "int",
+                                      "lo": "-9223372036854775808"
+                                    },
+                                    "kind": "option"
+                                  }
+                                },
+                                {
+                                  "id": 19,
+                                  "op": {
+                                    "kind": "const",
+                                    "value": {
+                                      "kind": "int",
+                                      "value": 1
+                                    }
+                                  },
+                                  "ty": {
+                                    "hi": 1,
+                                    "kind": "int",
+                                    "lo": 1
+                                  }
+                                },
+                                {
+                                  "id": 20,
+                                  "op": {
+                                    "fun": "eq",
+                                    "kind": "bin",
+                                    "lhs": 18,
+                                    "rhs": 19
+                                  },
+                                  "ty": {
+                                    "kind": "bool"
+                                  }
+                                }
+                              ],
+                              "result": 20
+                            }
+                          },
+                          "ty": {
+                            "kind": "bool"
+                          }
+                        },
+                        {
+                          "id": 28,
+                          "op": {
+                            "cond": 22,
+                            "kind": "if",
+                            "otherwise": {
+                              "lets": [
+                                {
+                                  "id": 27,
+                                  "op": {
+                                    "kind": "const",
+                                    "value": {
+                                      "kind": "bool",
+                                      "value": false
+                                    }
+                                  },
+                                  "ty": {
+                                    "kind": "bool"
+                                  }
+                                }
+                              ],
+                              "result": 27
+                            },
+                            "then": {
+                              "lets": [
+                                {
+                                  "id": 23,
+                                  "op": {
+                                    "kind": "read",
+                                    "path": {
+                                      "alias": "event",
+                                      "hops": [
+                                        "results",
+                                        "load"
+                                      ],
+                                      "property": "status"
+                                    }
+                                  },
+                                  "ty": {
+                                    "inner": {
+                                      "kind": "enum",
+                                      "values": [
+                                        "draft",
+                                        "open",
+                                        "paid"
+                                      ]
+                                    },
+                                    "kind": "option"
+                                  }
+                                },
+                                {
+                                  "id": 24,
+                                  "op": {
+                                    "kind": "const",
+                                    "value": {
+                                      "kind": "text",
+                                      "value": "draft"
+                                    }
+                                  },
+                                  "ty": {
+                                    "kind": "text",
+                                    "maxBytes": 5
+                                  }
+                                },
+                                {
+                                  "id": 25,
+                                  "op": {
+                                    "fun": "eq",
+                                    "kind": "bin",
+                                    "lhs": 23,
+                                    "rhs": 24
+                                  },
+                                  "ty": {
+                                    "kind": "bool"
+                                  }
+                                },
+                                {
+                                  "id": 26,
+                                  "op": {
+                                    "arg": 25,
+                                    "fun": "not",
+                                    "kind": "un"
+                                  },
+                                  "ty": {
+                                    "kind": "bool"
+                                  }
+                                }
+                              ],
+                              "result": 26
+                            }
+                          },
+                          "ty": {
+                            "kind": "bool"
+                          }
+                        }
+                      ],
+                      "result": 28
+                    },
+                    "params": []
+                  },
+                  "o_commands": {
+                    "body": {
+                      "lets": [
+                        {
+                          "id": 0,
+                          "op": {
+                            "items": [],
+                            "kind": "list"
+                          },
+                          "ty": {
+                            "elem": {
+                              "kind": "record",
+                              "members": {
+                                "attempt": {
+                                  "hi": "9223372036854775807",
+                                  "kind": "int",
+                                  "lo": "-9223372036854775808"
+                                },
+                                "function": {
+                                  "kind": "enum",
+                                  "values": [
+                                    "billing.load_invoice"
+                                  ]
+                                },
+                                "functionVersion": {
+                                  "kind": "text",
+                                  "maxBytes": 65536
+                                },
+                                "idempotencyKey": {
+                                  "kind": "text",
+                                  "maxBytes": 65536
+                                },
+                                "input": {
+                                  "kind": "record",
+                                  "members": {
+                                    "load": {
+                                      "inner": {
+                                        "kind": "record",
+                                        "members": {
+                                          "invoiceId": {
+                                            "kind": "text",
+                                            "maxBytes": 65536
+                                          }
+                                        }
+                                      },
+                                      "kind": "option"
+                                    }
+                                  }
+                                },
+                                "kind": {
+                                  "kind": "enum",
+                                  "values": [
+                                    "perform"
+                                  ]
+                                },
+                                "runId": {
+                                  "kind": "text",
+                                  "maxBytes": 65536
+                                },
+                                "step": {
+                                  "kind": "enum",
+                                  "values": [
+                                    "load"
+                                  ]
+                                }
+                              }
+                            },
+                            "kind": "list",
+                            "maxLen": 0
+                          }
+                        }
+                      ],
+                      "result": 0
+                    },
+                    "params": []
+                  },
+                  "o_facts": {
+                    "body": {
+                      "lets": [
+                        {
+                          "id": 0,
+                          "op": {
+                            "kind": "const",
+                            "value": {
+                              "kind": "text",
+                              "value": "set"
+                            }
+                          },
+                          "ty": {
+                            "kind": "text",
+                            "maxBytes": 3
+                          }
+                        },
+                        {
+                          "id": 1,
+                          "op": {
+                            "kind": "const",
+                            "value": {
+                              "kind": "text",
+                              "value": "billing.TerminalFactRun"
+                            }
+                          },
+                          "ty": {
+                            "kind": "text",
+                            "maxBytes": 23
+                          }
+                        },
+                        {
+                          "id": 2,
+                          "op": {
+                            "kind": "read",
+                            "path": {
+                              "alias": "slice",
+                              "hops": [
+                                "run"
+                              ],
+                              "property": "run_id"
+                            }
+                          },
+                          "ty": {
+                            "inner": {
+                              "kind": "text",
+                              "maxBytes": 65536
+                            },
+                            "kind": "option"
+                          }
+                        },
+                        {
+                          "id": 3,
+                          "op": {
+                            "kind": "const",
+                            "value": {
+                              "kind": "text",
+                              "value": "slots"
+                            }
+                          },
+                          "ty": {
+                            "kind": "text",
+                            "maxBytes": 5
+                          }
+                        },
+                        {
+                          "id": 4,
+                          "op": {
+                            "kind": "const",
+                            "value": {
+                              "kind": "text",
+                              "value": "issued"
+                            }
+                          },
+                          "ty": {
+                            "kind": "text",
+                            "maxBytes": 6
+                          }
+                        },
+                        {
+                          "id": 5,
+                          "op": {
+                            "kind": "read",
+                            "path": {
+                              "alias": "event",
+                              "hops": [
+                                "results",
+                                "load"
+                              ],
+                              "property": "id"
+                            }
+                          },
+                          "ty": {
+                            "inner": {
+                              "kind": "text",
+                              "maxBytes": 65536
+                            },
+                            "kind": "option"
+                          }
+                        },
+                        {
+                          "id": 6,
+                          "op": {
+                            "fields": {
+                              "invoice": 5,
+                              "outcome": 4
+                            },
+                            "kind": "record"
+                          },
+                          "ty": {
+                            "kind": "record",
+                            "members": {
+                              "invoice": {
+                                "inner": {
+                                  "kind": "text",
+                                  "maxBytes": 65536
+                                },
+                                "kind": "option"
+                              },
+                              "outcome": {
+                                "kind": "text",
+                                "maxBytes": 6
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "id": 7,
+                          "op": {
+                            "fields": {
+                              "result": 6
+                            },
+                            "kind": "record"
+                          },
+                          "ty": {
+                            "kind": "record",
+                            "members": {
+                              "result": {
+                                "kind": "record",
+                                "members": {
+                                  "invoice": {
+                                    "inner": {
+                                      "kind": "text",
+                                      "maxBytes": 65536
+                                    },
+                                    "kind": "option"
+                                  },
+                                  "outcome": {
+                                    "kind": "text",
+                                    "maxBytes": 6
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "id": 8,
+                          "op": {
+                            "fields": {
+                              "key": 2,
+                              "objectType": 1,
+                              "op": 0,
+                              "property": 3,
+                              "value": 7
+                            },
+                            "kind": "record"
+                          },
+                          "ty": {
+                            "kind": "record",
+                            "members": {
+                              "key": {
+                                "inner": {
+                                  "kind": "text",
+                                  "maxBytes": 65536
+                                },
+                                "kind": "option"
+                              },
+                              "objectType": {
+                                "kind": "text",
+                                "maxBytes": 23
+                              },
+                              "op": {
+                                "kind": "text",
+                                "maxBytes": 3
+                              },
+                              "property": {
+                                "kind": "text",
+                                "maxBytes": 5
+                              },
+                              "value": {
+                                "kind": "record",
+                                "members": {
+                                  "result": {
+                                    "kind": "record",
+                                    "members": {
+                                      "invoice": {
+                                        "inner": {
+                                          "kind": "text",
+                                          "maxBytes": 65536
+                                        },
+                                        "kind": "option"
+                                      },
+                                      "outcome": {
+                                        "kind": "text",
+                                        "maxBytes": 6
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "id": 9,
+                          "op": {
+                            "kind": "const",
+                            "value": {
+                              "kind": "text",
+                              "value": "transition"
+                            }
+                          },
+                          "ty": {
+                            "kind": "text",
+                            "maxBytes": 10
+                          }
+                        },
+                        {
+                          "id": 10,
+                          "op": {
+                            "kind": "const",
+                            "value": {
+                              "kind": "text",
+                              "value": "billing.TerminalFactRun"
+                            }
+                          },
+                          "ty": {
+                            "kind": "text",
+                            "maxBytes": 23
+                          }
+                        },
+                        {
+                          "id": 11,
+                          "op": {
+                            "kind": "read",
+                            "path": {
+                              "alias": "slice",
+                              "hops": [
+                                "run"
+                              ],
+                              "property": "run_id"
+                            }
+                          },
+                          "ty": {
+                            "inner": {
+                              "kind": "text",
+                              "maxBytes": 65536
+                            },
+                            "kind": "option"
+                          }
+                        },
+                        {
+                          "id": 12,
+                          "op": {
+                            "kind": "const",
+                            "value": {
+                              "kind": "text",
+                              "value": "status"
+                            }
+                          },
+                          "ty": {
+                            "kind": "text",
+                            "maxBytes": 6
+                          }
+                        },
+                        {
+                          "id": 13,
+                          "op": {
+                            "kind": "const",
+                            "value": {
+                              "kind": "text",
+                              "value": "to_completed"
+                            }
+                          },
+                          "ty": {
+                            "kind": "text",
+                            "maxBytes": 12
+                          }
+                        },
+                        {
+                          "id": 14,
+                          "op": {
+                            "fields": {
+                              "key": 11,
+                              "lifecycle": 12,
+                              "objectType": 10,
+                              "op": 9,
+                              "transition": 13
+                            },
+                            "kind": "record"
+                          },
+                          "ty": {
+                            "kind": "record",
+                            "members": {
+                              "key": {
+                                "inner": {
+                                  "kind": "text",
+                                  "maxBytes": 65536
+                                },
+                                "kind": "option"
+                              },
+                              "lifecycle": {
+                                "kind": "text",
+                                "maxBytes": 6
+                              },
+                              "objectType": {
+                                "kind": "text",
+                                "maxBytes": 23
+                              },
+                              "op": {
+                                "kind": "text",
+                                "maxBytes": 10
+                              },
+                              "transition": {
+                                "kind": "text",
+                                "maxBytes": 12
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "id": 15,
+                          "op": {
+                            "items": [
+                              8,
+                              14
+                            ],
+                            "kind": "list"
+                          },
+                          "ty": {
+                            "elem": {
+                              "kind": "json-ext"
+                            },
+                            "kind": "list",
+                            "maxLen": 2
+                          }
+                        }
+                      ],
+                      "result": 15
+                    },
+                    "params": []
+                  },
+                  "o_timers": {
+                    "body": {
+                      "lets": [
+                        {
+                          "id": 0,
+                          "op": {
+                            "items": [],
+                            "kind": "list"
+                          },
+                          "ty": {
+                            "elem": {
+                              "kind": "record",
+                              "members": {}
+                            },
+                            "kind": "list",
+                            "maxLen": 0
+                          }
+                        }
+                      ],
+                      "result": 0
+                    },
+                    "params": []
+                  }
                 },
                 {
                   "_description": "any other event (duplicate, stale, or late): no change",
                   "_id": "otherwise",
-                  "c_when": "",
-                  "o_commands": "[]",
-                  "o_facts": "[]",
-                  "o_timers": "[]"
+                  "o_commands": {
+                    "body": {
+                      "lets": [
+                        {
+                          "id": 0,
+                          "op": {
+                            "items": [],
+                            "kind": "list"
+                          },
+                          "ty": {
+                            "elem": {
+                              "kind": "record",
+                              "members": {
+                                "attempt": {
+                                  "hi": "9223372036854775807",
+                                  "kind": "int",
+                                  "lo": "-9223372036854775808"
+                                },
+                                "function": {
+                                  "kind": "enum",
+                                  "values": [
+                                    "billing.load_invoice"
+                                  ]
+                                },
+                                "functionVersion": {
+                                  "kind": "text",
+                                  "maxBytes": 65536
+                                },
+                                "idempotencyKey": {
+                                  "kind": "text",
+                                  "maxBytes": 65536
+                                },
+                                "input": {
+                                  "kind": "record",
+                                  "members": {
+                                    "load": {
+                                      "inner": {
+                                        "kind": "record",
+                                        "members": {
+                                          "invoiceId": {
+                                            "kind": "text",
+                                            "maxBytes": 65536
+                                          }
+                                        }
+                                      },
+                                      "kind": "option"
+                                    }
+                                  }
+                                },
+                                "kind": {
+                                  "kind": "enum",
+                                  "values": [
+                                    "perform"
+                                  ]
+                                },
+                                "runId": {
+                                  "kind": "text",
+                                  "maxBytes": 65536
+                                },
+                                "step": {
+                                  "kind": "enum",
+                                  "values": [
+                                    "load"
+                                  ]
+                                }
+                              }
+                            },
+                            "kind": "list",
+                            "maxLen": 0
+                          }
+                        }
+                      ],
+                      "result": 0
+                    },
+                    "params": []
+                  },
+                  "o_facts": {
+                    "body": {
+                      "lets": [
+                        {
+                          "id": 0,
+                          "op": {
+                            "items": [],
+                            "kind": "list"
+                          },
+                          "ty": {
+                            "elem": {
+                              "kind": "record",
+                              "members": {
+                                "key": {
+                                  "kind": "text",
+                                  "maxBytes": 65536
+                                },
+                                "lifecycle": {
+                                  "inner": {
+                                    "kind": "enum",
+                                    "values": [
+                                      "status"
+                                    ]
+                                  },
+                                  "kind": "option"
+                                },
+                                "objectType": {
+                                  "kind": "enum",
+                                  "values": [
+                                    "billing.TerminalFactRun"
+                                  ]
+                                },
+                                "op": {
+                                  "kind": "enum",
+                                  "values": [
+                                    "create",
+                                    "set",
+                                    "transition"
+                                  ]
+                                },
+                                "property": {
+                                  "inner": {
+                                    "kind": "enum",
+                                    "values": [
+                                      "slots"
+                                    ]
+                                  },
+                                  "kind": "option"
+                                },
+                                "transition": {
+                                  "inner": {
+                                    "kind": "enum",
+                                    "values": [
+                                      "to_awaiting_perform_load",
+                                      "to_completed"
+                                    ]
+                                  },
+                                  "kind": "option"
+                                },
+                                "value": {
+                                  "inner": {
+                                    "kind": "record",
+                                    "members": {
+                                      "bindings": {
+                                        "inner": {
+                                          "kind": "record",
+                                          "members": {
+                                            "invoice": {
+                                              "inner": {
+                                                "kind": "record",
+                                                "members": {
+                                                  "amountMinor": {
+                                                    "hi": "79228162514264337593543.950335",
+                                                    "kind": "decimal",
+                                                    "lo": "-79228162514264337593543.950335",
+                                                    "scale": 6
+                                                  },
+                                                  "id": {
+                                                    "kind": "text",
+                                                    "maxBytes": 65536
+                                                  },
+                                                  "overdue": {
+                                                    "kind": "bool"
+                                                  },
+                                                  "status": {
+                                                    "kind": "enum",
+                                                    "values": [
+                                                      "draft",
+                                                      "open",
+                                                      "paid"
+                                                    ]
+                                                  }
+                                                }
+                                              },
+                                              "kind": "option"
+                                            },
+                                            "voided": {
+                                              "inner": {
+                                                "kind": "record",
+                                                "members": {
+                                                  "_tag": {
+                                                    "kind": "text",
+                                                    "maxBytes": 65536
+                                                  },
+                                                  "invoiceId": {
+                                                    "kind": "text",
+                                                    "maxBytes": 65536
+                                                  }
+                                                }
+                                              },
+                                              "kind": "option"
+                                            }
+                                          }
+                                        },
+                                        "kind": "option"
+                                      },
+                                      "result": {
+                                        "inner": {
+                                          "kind": "record",
+                                          "members": {
+                                            "invoice": {
+                                              "kind": "text",
+                                              "maxBytes": 65536
+                                            },
+                                            "outcome": {
+                                              "kind": "text",
+                                              "maxBytes": 65536
+                                            }
+                                          }
+                                        },
+                                        "kind": "option"
+                                      }
+                                    }
+                                  },
+                                  "kind": "option"
+                                },
+                                "values": {
+                                  "inner": {
+                                    "kind": "record",
+                                    "members": {
+                                      "run_id": {
+                                        "kind": "text",
+                                        "maxBytes": 65536
+                                      },
+                                      "status": {
+                                        "kind": "enum",
+                                        "values": [
+                                          "started"
+                                        ]
+                                      }
+                                    }
+                                  },
+                                  "kind": "option"
+                                }
+                              }
+                            },
+                            "kind": "list",
+                            "maxLen": 0
+                          }
+                        }
+                      ],
+                      "result": 0
+                    },
+                    "params": []
+                  },
+                  "o_timers": {
+                    "body": {
+                      "lets": [
+                        {
+                          "id": 0,
+                          "op": {
+                            "items": [],
+                            "kind": "list"
+                          },
+                          "ty": {
+                            "elem": {
+                              "kind": "record",
+                              "members": {}
+                            },
+                            "kind": "list",
+                            "maxLen": 0
+                          }
+                        }
+                      ],
+                      "result": 0
+                    },
+                    "params": []
+                  }
                 }
               ]
             },

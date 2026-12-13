@@ -14,7 +14,27 @@
   "name": "Every dossier carries a non-empty code",
   "namespace": "intel",
   "payload": {
-    "condition": "true",
+    "condition": {
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "op": {
+              "kind": "const",
+              "value": {
+                "kind": "bool",
+                "value": true
+              }
+            },
+            "ty": {
+              "kind": "bool"
+            }
+          }
+        ],
+        "result": 0
+      },
+      "params": []
+    },
     "id": "intel.dossier.code_non_empty",
     "lawVersion": "0.1",
     "modality": {
@@ -27,7 +47,54 @@
     },
     "rationale": "Every compartmented dossier requires a non-empty reference code.",
     "response": {
-      "expression": "self.code != ''",
+      "expression": {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "property": "code"
+                }
+              },
+              "ty": {
+                "kind": "text",
+                "maxBytes": 65536
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "const",
+                "value": {
+                  "kind": "text",
+                  "value": ""
+                }
+              },
+              "ty": {
+                "kind": "text",
+                "maxBytes": 0
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "fun": "ne",
+                "kind": "bin",
+                "lhs": 0,
+                "rhs": 1
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 2
+        },
+        "params": []
+      },
       "kind": "predicate"
     },
     "scope": {

@@ -14,7 +14,27 @@
   "name": "A batch loses no mass: input equals output plus recorded loss.",
   "namespace": "lab",
   "payload": {
-    "condition": "true",
+    "condition": {
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "op": {
+              "kind": "const",
+              "value": {
+                "kind": "bool",
+                "value": true
+              }
+            },
+            "ty": {
+              "kind": "bool"
+            }
+          }
+        ],
+        "result": 0
+      },
+      "params": []
+    },
     "id": "lab.batch.mass_conserved",
     "lawVersion": "0.1",
     "modality": {
@@ -27,7 +47,113 @@
     },
     "rationale": "Mass is neither created nor destroyed by a batch; any difference is recorded as loss.",
     "response": {
-      "expression": "self.input_g == self.output_g + self.loss_g",
+      "expression": {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "property": "input_g"
+                }
+              },
+              "ty": {
+                "amount": {
+                  "hi": "79228162514264337593543950.335",
+                  "lo": "-79228162514264337593543950.335",
+                  "scale": 3
+                },
+                "kind": "quantity",
+                "unit": {
+                  "code": "g",
+                  "system": "ucum"
+                }
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "property": "output_g"
+                }
+              },
+              "ty": {
+                "amount": {
+                  "hi": "79228162514264337593543950.335",
+                  "lo": "-79228162514264337593543950.335",
+                  "scale": 3
+                },
+                "kind": "quantity",
+                "unit": {
+                  "code": "g",
+                  "system": "ucum"
+                }
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "property": "loss_g"
+                }
+              },
+              "ty": {
+                "amount": {
+                  "hi": "79228162514264337593543950.335",
+                  "lo": "-79228162514264337593543950.335",
+                  "scale": 3
+                },
+                "kind": "quantity",
+                "unit": {
+                  "code": "g",
+                  "system": "ucum"
+                }
+              }
+            },
+            {
+              "id": 3,
+              "op": {
+                "fun": "add",
+                "kind": "bin",
+                "lhs": 1,
+                "rhs": 2
+              },
+              "ty": {
+                "amount": {
+                  "hi": "79228162514264337593543950.335",
+                  "lo": "-79228162514264337593543950.335",
+                  "scale": 3
+                },
+                "kind": "quantity",
+                "unit": {
+                  "code": "g",
+                  "system": "ucum"
+                }
+              }
+            },
+            {
+              "id": 4,
+              "op": {
+                "fun": "eq",
+                "kind": "bin",
+                "lhs": 0,
+                "rhs": 3
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 4
+        },
+        "params": []
+      },
       "kind": "predicate"
     },
     "scope": {

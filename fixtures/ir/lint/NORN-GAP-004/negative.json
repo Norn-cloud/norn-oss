@@ -171,7 +171,7 @@
                   "id": 3,
                   "op": {
                     "key": "max_hours",
-                    "kind": "read_setting"
+                    "kind": "read-setting"
                   },
                   "ty": {
                     "hi": "9223372036854775807",

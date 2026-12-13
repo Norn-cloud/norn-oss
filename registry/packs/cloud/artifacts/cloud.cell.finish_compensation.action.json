@@ -68,7 +68,155 @@
       "type": "object"
     },
     "preconditions": [
-      "(len(last_error) > 0) and (len(last_error) <= 512)"
+      {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "input",
+                  "property": "last_error"
+                }
+              },
+              "ty": {
+                "kind": "text",
+                "maxBytes": 65536
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "arg": 0,
+                "fun": "len",
+                "kind": "un"
+              },
+              "ty": {
+                "hi": 65536,
+                "kind": "int",
+                "lo": 0
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "kind": "const",
+                "value": {
+                  "kind": "int",
+                  "value": 0
+                }
+              },
+              "ty": {
+                "hi": 0,
+                "kind": "int",
+                "lo": 0
+              }
+            },
+            {
+              "id": 3,
+              "op": {
+                "fun": "gt",
+                "kind": "bin",
+                "lhs": 1,
+                "rhs": 2
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 9,
+              "op": {
+                "cond": 3,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 8,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": false
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 8
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 4,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "input",
+                          "property": "last_error"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      }
+                    },
+                    {
+                      "id": 5,
+                      "op": {
+                        "arg": 4,
+                        "fun": "len",
+                        "kind": "un"
+                      },
+                      "ty": {
+                        "hi": 65536,
+                        "kind": "int",
+                        "lo": 0
+                      }
+                    },
+                    {
+                      "id": 6,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "int",
+                          "value": 512
+                        }
+                      },
+                      "ty": {
+                        "hi": 512,
+                        "kind": "int",
+                        "lo": 512
+                      }
+                    },
+                    {
+                      "id": 7,
+                      "op": {
+                        "fun": "le",
+                        "kind": "bin",
+                        "lhs": 5,
+                        "rhs": 6
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 7
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 9
+        },
+        "params": []
+      }
     ],
     "scopeRequired": [
       "orgId",
