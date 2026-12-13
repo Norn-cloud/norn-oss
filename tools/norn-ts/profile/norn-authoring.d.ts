@@ -1777,19 +1777,19 @@ declare module "@norn/authoring" {
       readonly _tag: "NornMapping"
     }
 
-    /** One object map: a logical source dataset onto a target type through an interface. Transforms are ZEN Expression text over `input`. */
+    /** One object map: a logical source dataset onto a target type through an interface. Transforms are typed `Norn.expression` programs over `input`. */
     interface ObjectMapSpec {
       readonly id: string
       readonly source: { readonly dataset: string; readonly nestedIn?: { readonly dataset: string; readonly field: string } }
       readonly target: { readonly type: TypeDefinition<unknown>; readonly interface: InterfaceDefinition<unknown> }
       readonly when?: Expression<boolean>
-      readonly subject: string | Expression<string>
-      readonly sourceRecord: string | Expression<string>
-      readonly properties?: ReadonlyArray<{ readonly property: string; readonly value: string | Expression<unknown> }>
+      readonly subject: Expression<string>
+      readonly sourceRecord: Expression<string>
+      readonly properties?: ReadonlyArray<{ readonly property: string; readonly value: Expression<unknown> }>
       /** Link patches: the link, the map that produces its target, and the target key expression. */
-      readonly links?: ReadonlyArray<{ readonly link: string; readonly targetMap: string; readonly key: string }>
+      readonly links?: ReadonlyArray<{ readonly link: string; readonly targetMap: string; readonly key: Expression<string | null> }>
       /** Lifecycle maps: a state or transition expression, and the state an observed delete lands in. */
-      readonly lifecycles?: ReadonlyArray<{ readonly property: string; readonly state?: string; readonly transition?: string; readonly onDelete?: string }>
+      readonly lifecycles?: ReadonlyArray<{ readonly property: string; readonly state?: Expression<string>; readonly transition?: Expression<string>; readonly onDelete?: string }>
       readonly gaps?: ReadonlyArray<{ readonly member: string; readonly reason: "not_in_source" | "defaulted" | "deferred" | "derived_elsewhere"; readonly note?: string }>
       readonly ignoredFields?: ReadonlyArray<{ readonly field: string; readonly reason: string }>
     }

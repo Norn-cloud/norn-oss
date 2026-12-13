@@ -89,8 +89,8 @@ const StatementFields = Schema.Struct({
   source_system: Schema.String,
   source_ref: Schema.String,
   dispatch_ref: Schema.NullOr(Schema.String),
-  observed_at: Schema.String,
-  recorded_at: Schema.String,
+  observed_at: Norn.ref("iso8601.timestamp"),
+  recorded_at: Norn.ref("iso8601.timestamp"),
   recorded_by: Schema.String,
   booking_date: Norn.ref("iso8601.date"),
   amount: Money,
@@ -128,7 +128,7 @@ const PayoutFields = Schema.Struct({
   id: Schema.String,
   payout_ref: Norn.ref("core.code"),
   dispatch_ref: Schema.NullOr(Norn.ref("core.code")),
-  dispatched_at: Schema.NullOr(Schema.String),
+  dispatched_at: Schema.NullOr(Norn.ref("iso8601.timestamp")),
   dispatched_by: Schema.NullOr(Schema.String),
   financial_account_id: Norn.ref("core.code"),
   provider_id: Norn.ref("core.code"),
@@ -481,7 +481,7 @@ export const CloseShift = Norn.action({
 
 const RequestPayoutInput = Schema.Struct({
   id: Schema.String, payout_ref: Schema.String, provider_id: Schema.String, receiver_id: Schema.String,
-  financial_account_id: Schema.String, due_at: Schema.String, quantity: Money, currency: Schema.String,
+  financial_account_id: Schema.String, due_at: Norn.timestamp("utc"), quantity: Money, currency: Schema.String,
   destination_hash: Schema.String, requested_by: Schema.String,
 })
 export const RequestPayout = Norn.action({
@@ -508,12 +508,12 @@ export const RequestPayout = Norn.action({
 const PayoutSnapshot = Schema.Struct({
   id: Schema.String, payout_ref: Schema.String, financial_account_id: Schema.String,
   provider_id: Schema.String, receiver_id: Schema.String, status: Schema.Literals(commitmentStatuses),
-  payout_stage: Schema.Literals(payoutStages), due_at: Schema.String, quantity: Money,
+  payout_stage: Schema.Literals(payoutStages), due_at: Norn.timestamp("utc"), quantity: Money,
   currency: Schema.String, destination_hash: Schema.String, requested_by: Schema.String,
   unit: Schema.optionalKey(Schema.NullOr(Schema.String)),
   approved_by: Schema.optionalKey(Schema.NullOr(Schema.String)),
   dispatch_ref: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  dispatched_at: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  dispatched_at: Schema.optionalKey(Schema.NullOr(Norn.timestamp("utc"))),
   dispatched_by: Schema.optionalKey(Schema.NullOr(Schema.String)),
   settlement_evidence_id: Schema.optionalKey(Schema.NullOr(Schema.String)),
 })
@@ -524,10 +524,10 @@ const EvidenceSnapshot = Schema.Struct({
   source_system: Schema.String,
   source_ref: Schema.String,
   dispatch_ref: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  observed_at: Schema.String,
-  recorded_at: Schema.String,
+  observed_at: Norn.timestamp("utc"),
+  recorded_at: Norn.timestamp("utc"),
   recorded_by: Schema.String,
-  booking_date: Schema.String,
+  booking_date: Norn.date(),
   amount: Money,
   currency: Schema.String,
   direction: Schema.Literals(directions),
@@ -582,9 +582,9 @@ export const ApprovePayout = Norn.action({
 })
 
 const DispatchInput = Schema.Struct({
-  id: Schema.String, dispatch_ref: Schema.String, observed_at: Schema.String, booking_date: Schema.String,
+  id: Schema.String, dispatch_ref: Schema.String, observed_at: Norn.timestamp("utc"), booking_date: Norn.date(),
   currency: Schema.String, digest: Schema.String, dispatch_line_id: Schema.String, dispatched_by: Schema.String,
-  recorded_at: Schema.String, accepted_at: Schema.Int,
+  recorded_at: Norn.timestamp("utc"), accepted_at: Schema.Int,
 })
 const DispatchSlice = Schema.Struct({
   payout: PayoutSnapshot,
@@ -640,7 +640,7 @@ export const DispatchPayout = Norn.action({
 const RecordLineInput = Schema.Struct({
   id: Schema.String, financial_account_id: Schema.String, source_system: Schema.String, source_ref: Schema.String,
   dispatch_ref: Schema.optionalKey(Schema.NullOr(Schema.String)), source_version: Schema.String, digest: Schema.String,
-  booking_date: Schema.String, observed_at: Schema.String, recorded_at: Schema.String, recorded_by: Schema.String,
+  booking_date: Norn.date(), observed_at: Norn.timestamp("utc"), recorded_at: Norn.timestamp("utc"), recorded_by: Schema.String,
   accepted_at: Schema.Int, result_time: Schema.Int, observation_id: Schema.String, source_record: Schema.String, issuer: Schema.String,
   currency: Schema.String, amount: Money, direction: Schema.Literals(directions),
 })
@@ -673,11 +673,11 @@ const SettleInput = Schema.Struct({
 })
 const SettlementSlice = Schema.Struct({
   payout: Schema.Struct({ financial_account_id: Schema.String, dispatch_ref: Schema.NullOr(Schema.String),
-    dispatched_at: Schema.NullOr(Schema.String), currency: Schema.String, quantity: Money,
+    dispatched_at: Schema.NullOr(Norn.timestamp("utc")), currency: Schema.String, quantity: Money,
     requested_by: Schema.String, dispatched_by: Schema.optionalKey(Schema.NullOr(Schema.String)) }),
   evidence: Schema.Struct({ financial_account_id: Schema.String, source_system: Schema.String,
     dispatch_ref: Schema.NullOr(Schema.String), direction: Schema.Literals(directions), currency: Schema.String, amount: Money,
-    observed_at: Schema.String, recorded_at: Schema.String, recorded_by: Schema.String }),
+    observed_at: Norn.timestamp("utc"), recorded_at: Norn.timestamp("utc"), recorded_by: Schema.String }),
 })
 export const SettlePayout = Norn.action({
   version, scopeRequired: scope, access, idempotent: true, ledgered: true,
@@ -694,7 +694,7 @@ export const SettlePayout = Norn.action({
       c.slice.evidence.recorded_by !== (c.slice.payout.dispatched_by ?? "") &&
       c.slice.evidence.financial_account_id === c.slice.payout.financial_account_id &&
       c.slice.evidence.currency === c.slice.payout.currency && c.slice.evidence.amount === c.slice.payout.quantity &&
-      c.slice.payout.dispatched_at !== null && Norn.timestampAtOrBefore(c.slice.payout.dispatched_at ?? "", c.slice.evidence.observed_at) &&
+      c.slice.payout.dispatched_at !== null && Norn.timestampAtOrBefore(c.slice.payout.dispatched_at ?? c.slice.evidence.observed_at, c.slice.evidence.observed_at) &&
       Norn.timestampAtOrBefore(c.slice.evidence.observed_at, c.slice.evidence.recorded_at)),
     Norn.expression(Schema.Struct({ input: SettleInput, slice: SettlementSlice }), c =>
       c.slice.evidence.recorded_by !== c.input.settled_by),

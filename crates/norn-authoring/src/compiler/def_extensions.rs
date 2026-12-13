@@ -24,7 +24,7 @@ use super::types::{
     CompileError, DependencyPin, EnvelopeMeta, EnvelopeOptions, build_envelope_checked,
     is_string_literal_like, pinned_dependencies, push_pin_if_absent,
 };
-use super::value_schema::{ExpansionBudget, ObjectSchema, ValueSchema};
+use super::value_schema::{ExpansionBudget, ObjectSchema, TemporalSchema, ValueSchema};
 use super::value_types::PropertyType;
 
 const EXTEND_TYPE_ALLOWED: &[&str] = &[
@@ -445,11 +445,11 @@ impl DefinitionCompiler<'_> {
                 PropertyType::Enum { values } => {
                     ValueSchema::text_enum(values.into_iter().map(|v| v.value).collect())
                 }
-                PropertyType::Text { .. }
-                | PropertyType::Timestamp { .. }
-                | PropertyType::Date
-                | PropertyType::Duration
-                | PropertyType::Ref { .. } => ValueSchema::text(),
+                PropertyType::Timestamp { .. } => ValueSchema::temporal(TemporalSchema::Timestamp),
+                PropertyType::Date => ValueSchema::temporal(TemporalSchema::Date),
+                PropertyType::Text { .. } | PropertyType::Duration | PropertyType::Ref { .. } => {
+                    ValueSchema::text()
+                }
             };
             properties.insert(
                 id,

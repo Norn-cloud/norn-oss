@@ -195,6 +195,17 @@ export const MessagingSource = Norn.sourceSchema({
   constraints: [{ id: "message_pk", kind: "primary_key", dataset: "ChannelMessage", fields: ["id"], origin: "declared" }],
 })
 
+const ChannelMessageRow = Schema.Struct({
+  id: Schema.String,
+  issuer: Schema.String,
+  ts: Schema.String,
+  digest: Schema.String,
+  accepted_at: Schema.Int,
+  channel: Schema.String,
+  user: Schema.String,
+  text: Schema.String,
+})
+
 export const MessagingMapping = Norn.mapping({
   id: "messaging.inbound.mapping",
   title: "Messaging channel messages to L1 core.Observation + core.Evidence",
@@ -207,20 +218,20 @@ export const MessagingMapping = Norn.mapping({
       id: "channel_message",
       source: { dataset: "ChannelMessage" },
       target: { type: InboundEvidence, interface: InboundRecord },
-      subject: "input.id",
-      sourceRecord: "input.ts",
+      subject: Norn.expression(ChannelMessageRow, (input) => input.id),
+      sourceRecord: Norn.expression(ChannelMessageRow, (input) => input.ts),
       properties: [
-        { property: "observation_id", value: "input.id" },
-        { property: "source_system", value: "'slack'" },
-        { property: "source_record", value: "input.ts" },
-        { property: "issuer", value: "input.issuer" },
-        { property: "source_version", value: "input.ts" },
-        { property: "digest", value: "input.digest" },
-        { property: "accepted_at", value: "input.accepted_at" },
-        { property: "channel_id", value: "input.channel" },
-        { property: "message_ts", value: "input.ts" },
-        { property: "sender_id", value: "input.user" },
-        { property: "body_text", value: "input.text" },
+        { property: "observation_id", value: Norn.expression(ChannelMessageRow, (input) => input.id) },
+        { property: "source_system", value: Norn.expression(ChannelMessageRow, () => "slack") },
+        { property: "source_record", value: Norn.expression(ChannelMessageRow, (input) => input.ts) },
+        { property: "issuer", value: Norn.expression(ChannelMessageRow, (input) => input.issuer) },
+        { property: "source_version", value: Norn.expression(ChannelMessageRow, (input) => input.ts) },
+        { property: "digest", value: Norn.expression(ChannelMessageRow, (input) => input.digest) },
+        { property: "accepted_at", value: Norn.expression(ChannelMessageRow, (input) => input.accepted_at) },
+        { property: "channel_id", value: Norn.expression(ChannelMessageRow, (input) => input.channel) },
+        { property: "message_ts", value: Norn.expression(ChannelMessageRow, (input) => input.ts) },
+        { property: "sender_id", value: Norn.expression(ChannelMessageRow, (input) => input.user) },
+        { property: "body_text", value: Norn.expression(ChannelMessageRow, (input) => input.text) },
       ],
       gaps: [
         { member: "phenomenon_time", reason: "not_in_source", note: "Slack message ts is mapped to source_version and message_ts." },

@@ -134,7 +134,7 @@ const DocumentFields = Schema.Struct({
   source_ref: Schema.String,
   evidence_digest: Schema.String,
   recorded_by: Schema.String,
-  recorded_at: Schema.String,
+  recorded_at: Norn.timestamp("utc"),
   branch_code: Norn.ref("core.code"),
   issuer: Schema.String,
   source_version: Schema.String,
@@ -231,8 +231,8 @@ const AgreementInput = Schema.Struct({
   facility_id: Schema.optionalKey(Schema.NullOr(Schema.String)),
   currency: Schema.Literals(iso4217CurrencyCodes),
   committed_amount: Norn.decimal(6),
-  effective_from: Schema.String,
-  effective_to: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  effective_from: Norn.date(),
+  effective_to: Schema.optionalKey(Schema.NullOr(Norn.date())),
 })
 
 export const CreateAgreement = Norn.action({
@@ -241,7 +241,7 @@ export const CreateAgreement = Norn.action({
   preconditions: [Norn.expression(Schema.Struct({ input: AgreementInput }), ctx =>
     ctx.input.id.trim() !== "" &&
     ctx.input.title.trim() !== "" &&
-    ctx.input.agreement_kind.trim() !== "" &&
+    agreementKinds.includes(ctx.input.agreement_kind) &&
     ctx.input.committed_amount >= 0 &&
     Norn.daysBetween(ctx.input.effective_from, ctx.input.effective_to ?? ctx.input.effective_from) >= 0 &&
     (ctx.input.facility_id === null || (ctx.input.facility_id ?? "").trim() !== ""))],
@@ -282,7 +282,7 @@ const DocumentInput = Schema.Struct({
   source_ref: Schema.String,
   evidence_digest: Schema.String,
   recorded_by: Schema.String,
-  recorded_at: Schema.String,
+  recorded_at: Norn.timestamp("utc"),
   branch_code: Schema.String,
   issuer: Schema.String,
   source_version: Schema.String,
@@ -297,7 +297,7 @@ export const RecordDocument = Norn.action({
   preconditions: [Norn.expression(Schema.Struct({ input: DocumentInput }), ctx =>
     documentKinds.includes(ctx.input.document_kind) &&
     ctx.input.subject_ref.trim() !== "" &&
-    (ctx.input.contact_email === null || (ctx.input.contact_email ?? "").includes("@")) &&
+    (ctx.input.contact_email === null || (ctx.input.contact_email ?? "").trim() !== "") &&
     ctx.input.source_system.trim() !== "" &&
     ctx.input.source_ref.trim() !== "" &&
     ctx.input.evidence_digest.trim() !== "" &&

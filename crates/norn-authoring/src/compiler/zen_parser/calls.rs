@@ -3,13 +3,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::DecimalLiteral;
 use norn_ir::v2::core::{BinOp, Block, Let, Literal, Op, SECONDS_BETWEEN_SCALE, UnOp};
 use norn_ir::v2::idx::ValueId;
 use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange, QuantityTy};
-use norn_ir::{DecimalLiteral, Rounding};
 use serde_json::Value;
 
-use super::super::expr::{BinaryOp, CallFn, ClosureFn, CompareOp, Expr, ExprError, Scope};
+use super::super::expr::{CallFn, ClosureFn, CompareOp, Expr, ExprError, Scope};
 use super::super::expr_render::{
     CoreLowerer, Lowered, parse_decimal_literal, untyped_none, widest_decimal,
 };
@@ -91,6 +91,9 @@ impl CoreLowerer {
                 }
             }
             (CallFn::Timestamp, [arg]) => {
+                if let Expr::Literal(Value::String(text)) = arg {
+                    return self.lower_instant_literal(text);
+                }
                 let (id, ty) = self.lower(arg, scope, depth)?;
                 if ty == CoreType::Instant {
                     Ok((id, ty))
@@ -101,7 +104,19 @@ impl CoreLowerer {
                     ))
                 }
             }
-            (CallFn::DateBefore | CallFn::TimestampBefore, [a, b]) => {
+            (CallFn::DateBefore, [a, b]) => {
+                let lhs = self.lower_date(a, scope, depth, "dateBefore")?;
+                let rhs = self.lower_date(b, scope, depth, "dateBefore")?;
+                self.bind(
+                    CoreType::Bool,
+                    Op::Bin {
+                        fun: BinOp::Lt,
+                        lhs,
+                        rhs,
+                    },
+                )
+            }
+            (CallFn::TimestampBefore, [a, b]) => {
                 self.lower_compare(CompareOp::Lt, a, b, scope, depth)
             }
             (CallFn::TimestampAtOrBefore, [a, b]) => {
@@ -269,17 +284,17 @@ impl CoreLowerer {
             (CallFn::Round, [value, scale_expr, mode_expr]) => {
                 self.lower_round(value, scale_expr, mode_expr, scope, depth)
             }
+            (CallFn::Floor, [arg]) => self.lower_floor(arg, scope, depth),
             (CallFn::Concat, [a, b]) => self.lower_list_concat(a, b, scope, depth),
-            (
-                CallFn::EndsWith | CallFn::Contains | CallFn::Lower | CallFn::Upper | CallFn::Floor,
-                _,
-            ) => Err(ExprError::new(
-                "NORN-FLOW-EXPRESSION",
-                format!(
-                    "{} has no typed CoreProgram operation yet and cannot be lowered",
-                    func.wire_str()
-                ),
-            )),
+            (CallFn::EndsWith | CallFn::Contains | CallFn::Lower | CallFn::Upper, _) => {
+                Err(ExprError::new(
+                    "NORN-FLOW-EXPRESSION",
+                    format!(
+                        "{} has no typed CoreProgram operation yet and cannot be lowered",
+                        func.wire_str()
+                    ),
+                ))
+            }
             _ => Err(ExprError::new(
                 "NORN-FLOW-EXPRESSION",
                 format!("unexpected arity for {}", func.wire_str()),
@@ -360,143 +375,7 @@ impl CoreLowerer {
         )
     }
 
-    fn lower_dst_policy(
-        &mut self,
-        expr: &Expr,
-        scope: &Scope,
-        depth: usize,
-    ) -> Result<ValueId, ExprError> {
-        if let Expr::Literal(Value::String(policy)) = expr {
-            if !is_valid_dst_policy(policy) {
-                return Err(ExprError::new(
-                    "NORN-FLOW-LITERAL",
-                    format!(
-                        "resolveLocalTimestamp DST policy must be \"reject\", \"earlier\", or \"later\", not {policy:?}"
-                    ),
-                ));
-            }
-            let (id, _) = self.lower_text(expr, scope, depth, "resolveLocalTimestamp")?;
-            return Ok(id);
-        }
-        let (id, ty) = self.lower(expr, scope, depth)?;
-        match ty {
-            CoreType::Enum { values }
-                if !values.is_empty() && values.iter().all(|value| is_valid_dst_policy(value)) =>
-            {
-                Ok(id)
-            }
-            CoreType::Enum { .. } => Err(ExprError::new(
-                "NORN-FLOW-TYPE",
-                "resolveLocalTimestamp DST policy enum may contain only \"reject\", \"earlier\", or \"later\"",
-            )),
-            CoreType::Text { .. } => Err(ExprError::new(
-                "NORN-FLOW-TYPE",
-                "resolveLocalTimestamp DST policy must be a core.time.dst_policy enum or valid string literal (\"reject\", \"earlier\", or \"later\")",
-            )),
-            CoreType::Bool
-            | CoreType::Int(_)
-            | CoreType::Decimal(_)
-            | CoreType::Quantity(_)
-            | CoreType::Currency
-            | CoreType::Instant
-            | CoreType::Date
-            | CoreType::Duration
-            | CoreType::Option { .. }
-            | CoreType::List { .. }
-            | CoreType::Record { .. }
-            | CoreType::JsonExt => Err(ExprError::new(
-                "NORN-FLOW-TYPE",
-                "resolveLocalTimestamp requires a DST policy enum or valid string literal operand",
-            )),
-        }
-    }
-
-    fn lower_round(
-        &mut self,
-        value: &Expr,
-        scale_expr: &Expr,
-        mode_expr: &Expr,
-        scope: &Scope,
-        depth: usize,
-    ) -> Result<Lowered, ExprError> {
-        let scale = match scale_expr {
-            Expr::Literal(Value::Number(n)) => n
-                .as_u64()
-                .and_then(|v| u8::try_from(v).ok())
-                .filter(|s| *s <= 18)
-                .ok_or_else(|| {
-                    ExprError::new(
-                        "NORN-FLOW-EXPRESSION",
-                        "round scale must be an integer 0..=18",
-                    )
-                })?,
-            _ => {
-                return Err(ExprError::new(
-                    "NORN-FLOW-EXPRESSION",
-                    "round scale must be a literal integer",
-                ));
-            }
-        };
-        let rounding = match mode_expr {
-            Expr::Literal(Value::String(s)) => match s.as_str() {
-                "refuse" => Rounding::Refuse,
-                "toward_zero" => Rounding::TowardZero,
-                "half_even" => Rounding::HalfEven,
-                "half_away_from_zero" => Rounding::HalfAwayFromZero,
-                "floor" => Rounding::Floor,
-                _ => {
-                    return Err(ExprError::new(
-                        "NORN-FLOW-EXPRESSION",
-                        format!("unknown rounding mode {s:?}"),
-                    ));
-                }
-            },
-            _ => {
-                return Err(ExprError::new(
-                    "NORN-FLOW-EXPRESSION",
-                    "round mode must be a string literal",
-                ));
-            }
-        };
-        let (num_id, den_id, out_ty) = if let Expr::Binary {
-            op: BinaryOp::Div,
-            left,
-            right,
-        } = value
-        {
-            let (lhs_id, lhs_ty) = self.lower(left, scope, depth)?;
-            let (rhs_id, _) = self.lower(right, scope, depth)?;
-            let out_ty = rounded_type(&lhs_ty, scale, rounding);
-            (lhs_id, rhs_id, out_ty)
-        } else {
-            let (val_id, val_ty) = self.lower(value, scope, depth)?;
-            let one = DecimalLiteral("1".to_owned());
-            let (den_id, _) = self.bind(
-                CoreType::Decimal(Box::new(DecimalTy {
-                    scale: 0,
-                    lo: one.clone(),
-                    hi: one.clone(),
-                    rounding: None,
-                })),
-                Op::Const {
-                    value: Literal::Decimal(one),
-                },
-            )?;
-            let out_ty = rounded_type(&val_ty, scale, rounding);
-            (val_id, den_id, out_ty)
-        };
-        self.bind(
-            out_ty,
-            Op::Div {
-                num: num_id,
-                den: den_id,
-                rounding,
-                scale,
-            },
-        )
-    }
-
-    fn lower_text(
+    pub(super) fn lower_text(
         &mut self,
         expr: &Expr,
         scope: &Scope,
@@ -548,6 +427,9 @@ impl CoreLowerer {
         depth: usize,
         op_name: &str,
     ) -> Result<ValueId, ExprError> {
+        if let Expr::Literal(Value::String(text)) = expr {
+            return Ok(self.lower_instant_literal(text)?.0);
+        }
         let (id, ty) = self.lower(expr, scope, depth)?;
         if ty == CoreType::Instant {
             Ok(id)
@@ -613,22 +495,6 @@ impl CoreLowerer {
         }
         Ok((lhs, rhs))
     }
-}
-
-fn rounded_type(src: &CoreType, scale: u8, rounding: Rounding) -> CoreType {
-    let mut dec = widest_decimal(scale);
-    dec.rounding = Some(rounding);
-    match src {
-        CoreType::Quantity(qty) => CoreType::Quantity(Box::new(QuantityTy {
-            amount: dec,
-            unit: qty.unit.clone(),
-        })),
-        _ => CoreType::Decimal(Box::new(dec)),
-    }
-}
-
-fn is_valid_dst_policy(policy: &str) -> bool {
-    matches!(policy, "reject" | "earlier" | "later")
 }
 
 fn parse_static_take_count(expr: &Expr) -> Result<u32, ExprError> {
@@ -845,6 +711,9 @@ pub(super) fn arith_result_type(fun: BinOp, lhs: &CoreType, rhs: &CoreType) -> O
             };
             Some(CoreType::Decimal(Box::new(widest_decimal(scale))))
         }
+        (CoreType::Decimal(d), CoreType::Int(_)) | (CoreType::Int(_), CoreType::Decimal(d)) => {
+            Some(CoreType::Decimal(Box::new(widest_decimal(d.scale))))
+        }
         (CoreType::Quantity(a), CoreType::Quantity(b)) if a.unit == b.unit => {
             let scale = a.amount.scale.max(b.amount.scale);
             Some(CoreType::Quantity(Box::new(QuantityTy {
@@ -859,6 +728,14 @@ pub(super) fn arith_result_type(fun: BinOp, lhs: &CoreType, rhs: &CoreType) -> O
             let scale = q.amount.scale.saturating_add(d.scale).min(28);
             Some(CoreType::Quantity(Box::new(QuantityTy {
                 amount: widest_decimal(scale),
+                unit: q.unit.clone(),
+            })))
+        }
+        (CoreType::Quantity(q), CoreType::Int(_)) | (CoreType::Int(_), CoreType::Quantity(q))
+            if fun == BinOp::Mul =>
+        {
+            Some(CoreType::Quantity(Box::new(QuantityTy {
+                amount: widest_decimal(q.amount.scale),
                 unit: q.unit.clone(),
             })))
         }
@@ -936,16 +813,28 @@ pub(super) fn join_core_types(a: &CoreType, b: &CoreType) -> Option<CoreType> {
                 max_len: (*l1).max(*l2),
             })
         }
-        (CoreType::Record { members: m1 }, CoreType::Record { members: m2 })
-            if m1.len() == m2.len() && m1.keys().eq(m2.keys()) =>
-        {
-            let mut members = BTreeMap::new();
-            for (k, v1) in m1 {
-                let v2 = m2.get(k)?;
-                members.insert(k.clone(), join_core_types(v1, v2)?);
+        (CoreType::Record { members: m1 }, CoreType::Record { members: m2 }) => {
+            if m1.len() == m2.len() && m1.keys().eq(m2.keys()) {
+                let mut members = BTreeMap::new();
+                let mut all_joined = true;
+                for (k, v1) in m1 {
+                    if let Some(v2) = m2.get(k)
+                        && let Some(joined) = join_core_types(v1, v2)
+                    {
+                        members.insert(k.clone(), joined);
+                    } else {
+                        all_joined = false;
+                        break;
+                    }
+                }
+                if all_joined {
+                    return Some(CoreType::Record { members });
+                }
             }
-            Some(CoreType::Record { members })
+            Some(CoreType::JsonExt)
         }
+        (CoreType::JsonExt, CoreType::Record { .. } | CoreType::JsonExt)
+        | (CoreType::Record { .. }, CoreType::JsonExt) => Some(CoreType::JsonExt),
         _ => None,
     }
 }

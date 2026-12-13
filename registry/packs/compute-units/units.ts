@@ -280,7 +280,7 @@ const UsagePriceInput = Schema.Struct({
   receiver_id: Schema.String,
   resource_id: Schema.String,
   action: Schema.Literals(["consume"]),
-  occurred_at: Schema.String,
+  occurred_at: Norn.timestamp("utc"),
   quantity: Norn.decimal(6),
   unit: Schema.String,
   currency: Schema.NullOr(Schema.String),

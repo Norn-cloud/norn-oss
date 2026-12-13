@@ -1,6 +1,7 @@
+import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 import { Agent, AgentRole, Resource, Commitment } from "../../../registry/packs/rea/rea.ts"
-import { Catalog, Item, Party, PartyRole, Holding, OrderLine, ISO_4217_CODE_SET } from "../../../registry/packs/canon/records.ts"
+import { Catalog, Item, Party, PartyRole, Holding, OrderLine, ISO_4217, ISO_4217_CODE_SET } from "../../../registry/packs/canon/records.ts"
 
 
 
@@ -253,6 +254,45 @@ export const RestSource = Norn.sourceSchema({
   ]
 })
 
+const EmptyRow = Schema.Struct({})
+const ItemRow = Schema.Struct({
+  name: Schema.String,
+  custom_norn_ref: Schema.String,
+  code: Schema.String,
+  label: Schema.String,
+})
+const HoldingRow = Schema.Struct({
+  name: Schema.String,
+  custom_norn_ref: Schema.String,
+  resource_code: Schema.String,
+  quantity: Norn.decimal(6),
+  unit: Schema.Literals(["g"]),
+  location: Schema.String,
+  item_ref: Schema.String,
+  owner_ref: Schema.String,
+  custodian_ref: Schema.String,
+  stock_cost: Norn.decimal(6),
+  cost_currency: Schema.Literals(ISO_4217),
+  valuation_method: Schema.Literals(["moving_average"]),
+  modified: Schema.String,
+})
+const PartyRow = Schema.Struct({
+  name: Schema.String,
+  custom_norn_ref: Schema.String,
+  label: Schema.String,
+  role: Schema.String,
+})
+const OrderRow = Schema.Struct({
+  name: Schema.String,
+  custom_norn_ref: Schema.String,
+  quantity: Norn.decimal(6),
+  unit: Schema.Literals(["g"]),
+  due_at: Norn.timestamp("utc"),
+  provider_ref: Schema.String,
+  receiver_ref: Schema.String,
+  holding_ref: Schema.String,
+})
+
 export const RestMapping = Norn.mapping({
   id: "erpnext.rest.mapping",
   title: "ERPNext REST observations to the REA canon",
@@ -265,9 +305,13 @@ export const RestMapping = Norn.mapping({
       id: "item",
       source: {dataset: "Item"},
       target: {type: Item, interface: Catalog},
-      subject: "input.custom_norn_ref",
-      sourceRecord: "'erpnext/rest/Item/' + input.name",
-      properties: [{property: "id", value: "input.custom_norn_ref"}, {property: "code", value: "input.code"}, {property: "label", value: "input.label"}],
+      subject: Norn.expression(ItemRow, input => input.custom_norn_ref),
+      sourceRecord: Norn.expression(ItemRow, input => "erpnext/rest/Item/" + input.name),
+      properties: [
+        {property: "id", value: Norn.expression(ItemRow, input => input.custom_norn_ref)},
+        {property: "code", value: Norn.expression(ItemRow, input => input.code)},
+        {property: "label", value: Norn.expression(ItemRow, input => input.label)},
+      ],
       ignoredFields: [
         {field: "sku", reason: "Alias only; duplicate SKUs do not establish identity."},
         {field: "price", reason: "Sales price is not stock cost, valuation or a ledger effect."}
@@ -277,46 +321,53 @@ export const RestMapping = Norn.mapping({
       id: "holding",
       source: {dataset: "Warehouse Lot Balance"},
       target: {type: Holding, interface: Resource},
-      subject: "input.custom_norn_ref",
-      sourceRecord: "'erpnext/rest/Warehouse Lot Balance/' + input.name",
+      subject: Norn.expression(HoldingRow, input => input.custom_norn_ref),
+      sourceRecord: Norn.expression(HoldingRow, input => "erpnext/rest/Warehouse Lot Balance/" + input.name),
       properties: [
-        {property: "resource_code", value: "input.resource_code"},
-        {property: "quantity", value: "input.quantity"},
+        {property: "resource_code", value: Norn.expression(HoldingRow, input => input.resource_code)},
+        {property: "quantity", value: Norn.expression(HoldingRow, input => input.quantity)},
         // Frappe's `modified` ("YYYY-MM-DD HH:MM:SS.ffffff", the site's UTC time) to the day: the mapping
         // profile cannot rebuild the time of day, every snapshot grain is at least a day, and same-day
         // changes keep their order by version (this feed commits in `modified` order).
-        {property: "observed_at", value: "timestamp(take(input.modified, 10) + 'T00:00:00Z')"},
-        {property: "unit", value: "input.unit"},
-        {property: "currency", value: "null"},
-        {property: "valuation_method", value: "input.valuation_method"},
-        {property: "location", value: "input.location"},
-        {property: "quantity_basis", value: "'on_hand'"},
-        {property: "stock_cost", value: "input.stock_cost"},
-        {property: "cost_currency", value: "input.cost_currency"}
+        {property: "observed_at", value: Norn.expression(HoldingRow, input => Norn.resolveLocalTimestamp(Norn.take(input.modified, 10) + "T00:00:00", "UTC", "reject"))},
+        {property: "unit", value: Norn.expression(HoldingRow, input => input.unit)},
+        {property: "currency", value: Norn.expression(EmptyRow, () => null)},
+        {property: "valuation_method", value: Norn.expression(HoldingRow, input => input.valuation_method)},
+        {property: "location", value: Norn.expression(HoldingRow, input => input.location)},
+        {property: "quantity_basis", value: Norn.expression(EmptyRow, () => "on_hand")},
+        {property: "stock_cost", value: Norn.expression(HoldingRow, input => input.stock_cost)},
+        {property: "cost_currency", value: Norn.expression(HoldingRow, input => input.cost_currency)}
       ],
       links: [
-        {link: "item", targetMap: "item", key: "input.item_ref"},
-        {link: "owner", targetMap: "party", key: "input.owner_ref"},
-        {link: "custodian", targetMap: "party", key: "input.custodian_ref"}
+        {link: "item", targetMap: "item", key: Norn.expression(HoldingRow, input => input.item_ref)},
+        {link: "owner", targetMap: "party", key: Norn.expression(HoldingRow, input => input.owner_ref)},
+        {link: "custodian", targetMap: "party", key: Norn.expression(HoldingRow, input => input.custodian_ref)}
       ]
     },
     {
       id: "party",
       source: {dataset: "Party"},
       target: {type: Party, interface: Agent},
-      subject: "input.custom_norn_ref",
-      sourceRecord: "'erpnext/rest/Customer/' + input.name",
-      properties: [{property: "display_name", value: "input.label"}, {property: "kind", value: "'organization'"}],
+      subject: Norn.expression(PartyRow, input => input.custom_norn_ref),
+      sourceRecord: Norn.expression(PartyRow, input => "erpnext/rest/Customer/" + input.name),
+      properties: [
+        {property: "display_name", value: Norn.expression(PartyRow, input => input.label)},
+        {property: "kind", value: Norn.expression(EmptyRow, () => "organization")},
+      ],
       ignoredFields: [{field: "role", reason: "Mapped separately as an AgentRole; a customer role is not an Agent subtype."}]
     },
     {
       id: "party_role",
       source: {dataset: "Party"},
       target: {type: PartyRole, interface: AgentRole},
-      subject: "input.custom_norn_ref + '/role/' + input.role",
-      sourceRecord: "'erpnext/rest/Customer/' + input.name",
-      properties: [{property: "role", value: "input.role"}, {property: "valid_from", value: "null"}, {property: "valid_to", value: "null"}],
-      links: [{link: "agent", targetMap: "party", key: "input.custom_norn_ref"}],
+      subject: Norn.expression(PartyRow, input => input.custom_norn_ref + "/role/" + input.role),
+      sourceRecord: Norn.expression(PartyRow, input => "erpnext/rest/Customer/" + input.name),
+      properties: [
+        {property: "role", value: Norn.expression(PartyRow, input => input.role)},
+        {property: "valid_from", value: Norn.expression(EmptyRow, () => null)},
+        {property: "valid_to", value: Norn.expression(EmptyRow, () => null)},
+      ],
+      links: [{link: "agent", targetMap: "party", key: Norn.expression(PartyRow, input => input.custom_norn_ref)}],
       gaps: [
         {
           member: "counterparty",
@@ -330,19 +381,19 @@ export const RestMapping = Norn.mapping({
       id: "order",
       source: {dataset: "Sales Order Item"},
       target: {type: OrderLine, interface: Commitment},
-      subject: "input.custom_norn_ref",
-      sourceRecord: "'erpnext/rest/Sales Order Item/' + input.name",
+      subject: Norn.expression(OrderRow, input => input.custom_norn_ref),
+      sourceRecord: Norn.expression(OrderRow, input => "erpnext/rest/Sales Order Item/" + input.name),
       properties: [
-        {property: "quantity", value: "input.quantity"},
-        {property: "unit", value: "input.unit"},
-        {property: "currency", value: "null"},
-        {property: "due_at", value: "timestamp(input.due_at)"}
+        {property: "quantity", value: Norn.expression(OrderRow, input => input.quantity)},
+        {property: "unit", value: Norn.expression(OrderRow, input => input.unit)},
+        {property: "currency", value: Norn.expression(EmptyRow, () => null)},
+        {property: "due_at", value: Norn.expression(OrderRow, input => input.due_at)}
       ],
-      lifecycles: [{property: "status", state: "'promised'"}],
+      lifecycles: [{property: "status", state: Norn.expression(EmptyRow, () => "promised")}],
       links: [
-        {link: "provider", targetMap: "party", key: "input.provider_ref"},
-        {link: "receiver", targetMap: "party", key: "input.receiver_ref"},
-        {link: "resource", targetMap: "holding", key: "input.holding_ref"}
+        {link: "provider", targetMap: "party", key: Norn.expression(OrderRow, input => input.provider_ref)},
+        {link: "receiver", targetMap: "party", key: Norn.expression(OrderRow, input => input.receiver_ref)},
+        {link: "resource", targetMap: "holding", key: Norn.expression(OrderRow, input => input.holding_ref)}
       ]
     }
   ]

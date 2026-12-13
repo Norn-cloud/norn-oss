@@ -1,3 +1,4 @@
+import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 import { Catalog, Item } from "../canon/records.ts"
 
@@ -18,13 +19,26 @@ export const ErpnextSource = Norn.sourceSchema({
   constraints: [{id: "source_id", kind: "primary_key", dataset: "Item", fields: ["name"], origin: "declared"}]
 })
 
+const ItemRow = Schema.Struct({
+  name: Schema.String,
+  norn_ref: Schema.String,
+  code: Schema.String,
+  label: Schema.String,
+  uom: Schema.String,
+})
+
 export const ErpnextMapping = Norn.mapping({
   id: "erpnext.live.mapping", title: "ERPNext Items to canonical catalog", version: "0.1.0",
   source: {schemaId: "erpnext.live.source", version: "0.1.0", sha256: "93c5f945bb2c72b1aa7d8b717a245a21741d748d8b4c065509611e617b7428d2"},
   sourceContract: {kind: "generic"}, interfaces: [Catalog],
   maps: [{id: "item", source: {dataset: "Item"}, target: {type: Item, interface: Catalog},
-    subject: "input.norn_ref", sourceRecord: "input.name",
-    properties: [{property: "id", value: "input.norn_ref"}, {property: "code", value: "input.code"}, {property: "label", value: "input.label"}],
+    subject: Norn.expression(ItemRow, input => input.norn_ref),
+    sourceRecord: Norn.expression(ItemRow, input => input.name),
+    properties: [
+      {property: "id", value: Norn.expression(ItemRow, input => input.norn_ref)},
+      {property: "code", value: Norn.expression(ItemRow, input => input.code)},
+      {property: "label", value: Norn.expression(ItemRow, input => input.label)},
+    ],
     ignoredFields: [{field: "uom", reason: "Catalog identity has no stock quantity."}]
   }]
 })

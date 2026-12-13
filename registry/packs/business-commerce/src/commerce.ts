@@ -207,14 +207,14 @@ const LineRead = Schema.Struct({
 const OrderRead = Schema.Struct({
   id: Schema.String, order_no: Schema.String, order_kind: Schema.Literals(orderKinds), facility_id: Schema.String,
   provider_id: Schema.String, receiver_id: Schema.String, product_id: Schema.String, status: Schema.Literals(orderStatuses),
-  phase: Schema.Literals(["draft", "open", "closed"]), due_at: Schema.String, quantity: Decimal,
+  phase: Schema.Literals(["draft", "open", "closed"]), due_at: Norn.timestamp("utc"), quantity: Decimal,
   unit: Schema.NullOr(Schema.String), currency: Schema.NullOr(Schema.String), price_currency: Schema.String, total_amount: Decimal,
   agreement_id: Schema.NullOr(Schema.String), prepared_by: Schema.String,
 })
 const ShipmentRead = Schema.Struct({
   id: Schema.String, shipment_no: Schema.String, shipment_kind: Schema.Literals(shipmentKinds), order_id: Schema.NullOr(Schema.String),
   facility_id: Schema.String, asset_id: Schema.String, provider_id: Schema.String, receiver_id: Schema.String,
-  action: Schema.Literals(eventActions), occurred_at: Schema.String, quantity: Decimal,
+  action: Schema.Literals(eventActions), occurred_at: Norn.timestamp("utc"), quantity: Decimal,
   unit: Schema.NullOr(Schema.String), currency: Schema.NullOr(Schema.String),
   is_reversal: Schema.Boolean, status: Schema.Literals(shipmentStatuses),
 })
@@ -322,13 +322,13 @@ export const RetireAsset = Norn.action({
 const OrderInput = Schema.Struct({
   id: Schema.String, order_no: Schema.String, order_kind: Schema.Literals(orderKinds),
   facility_id: Schema.String, provider_id: Schema.String, receiver_id: Schema.String, product_id: Schema.String,
-  due_at: Schema.String, quantity: Decimal, unit: Schema.String, total_amount: Decimal,
+  due_at: Norn.timestamp("utc"), quantity: Decimal, unit: Schema.String, total_amount: Decimal,
   price_currency: Schema.String, prepared_by: Schema.String,
 })
 const AgreementValues = Schema.Struct({
   id: Schema.String, title: Schema.String, agreement_kind: Schema.String, committed_amount: Decimal, currency: Schema.String,
   party_id: Schema.String, counterparty_id: Schema.String, facility_id: Schema.NullOr(Schema.String), status: Schema.String,
-  effective_from: Schema.String, effective_to: Schema.NullOr(Schema.String),
+  effective_from: Norn.date(), effective_to: Schema.NullOr(Norn.date()),
 })
 
 export const CreateOrder = Norn.action({
@@ -491,7 +491,7 @@ export const FulfilOrder = Norn.action({
 
 const LineInput = Schema.Struct({
   id: Schema.String, order_id: Schema.String, line_no: Schema.Int, product_id: Schema.String,
-  provider_id: Schema.String, receiver_id: Schema.String, due_at: Schema.String,
+  provider_id: Schema.String, receiver_id: Schema.String, due_at: Norn.timestamp("utc"),
   quantity: Decimal, unit: Schema.String, unit_price: Decimal, price_currency: Schema.String,
 })
 export const AddOrderLine = Norn.action({
@@ -559,7 +559,7 @@ export const FulfilOrderLine = Norn.action({
 const ShipmentInput = Schema.Struct({
   id: Schema.String, shipment_no: Schema.String, shipment_kind: Schema.Literals(shipmentKinds),
   facility_id: Schema.String, asset_id: Schema.String, provider_id: Schema.String, receiver_id: Schema.String,
-  action: Schema.String, occurred_at: Schema.String, quantity: Decimal, unit: Schema.String,
+  action: Schema.String, occurred_at: Norn.timestamp("utc"), quantity: Decimal, unit: Schema.String,
 })
 const ShipmentAction = [{
     field: "action", inputRequired: false,
@@ -619,7 +619,7 @@ export const PrepareShipment = Norn.action({
 const OrderShipmentInput = Schema.Struct({
   id: Schema.String, shipment_no: Schema.String, shipment_kind: Schema.Literals(shipmentKinds),
   facility_id: Schema.String, asset_id: Schema.String, provider_id: Schema.String, receiver_id: Schema.String,
-  action: Schema.String, occurred_at: Schema.String, quantity: Decimal, unit: Schema.String, order_id: Schema.String,
+  action: Schema.String, occurred_at: Norn.timestamp("utc"), quantity: Decimal, unit: Schema.String, order_id: Schema.String,
 })
 export const PrepareOrderShipment = Norn.action({
   version, scopeRequired: scope, access, idempotent: true, ledgered: true,
@@ -741,13 +741,13 @@ export const DeliverCustody = Norn.action({
 })
 
 const ReverseInput = Schema.Struct({
-  id: Schema.String, reversal_id: Schema.String, shipment_no: Schema.String, occurred_at: Schema.String,
+  id: Schema.String, reversal_id: Schema.String, shipment_no: Schema.String, occurred_at: Norn.timestamp("utc"),
   facility_id: Schema.String, asset_id: Schema.String, provider_id: Schema.String, receiver_id: Schema.String,
 })
 const ReversalValues = Schema.Struct({
   id: Schema.String, shipment_no: Schema.String, shipment_kind: Schema.Literals(shipmentKinds),
   facility_id: Schema.String, asset_id: Schema.String, provider_id: Schema.String, receiver_id: Schema.String,
-  action: Schema.Literals(eventActions), occurred_at: Schema.String, quantity: Decimal,
+  action: Schema.Literals(eventActions), occurred_at: Norn.timestamp("utc"), quantity: Decimal,
   unit: Schema.String, is_reversal: Schema.Boolean, status: Schema.Literal("delivered"),
 })
 export const RecordReversal = Norn.decision({

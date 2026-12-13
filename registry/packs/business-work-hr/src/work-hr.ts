@@ -43,8 +43,8 @@ const WorkEffortInput = Schema.Struct({
   facility_id: Schema.String,
   branch_code: Schema.String,
   assigned_party_id: Schema.String,
-  starts_at: Schema.String,
-  ends_at: Schema.String,
+  starts_at: Norn.timestamp("utc"),
+  ends_at: Norn.timestamp("utc"),
   timezone: Schema.NullOr(Schema.String),
   prepared_by: Schema.String,
 })
@@ -92,8 +92,8 @@ const TimeEntryInput = Schema.Struct({
   branch_code: Schema.String,
   effort_id: Schema.optionalKey(Schema.NullOr(Schema.String)),
   entry_kind: Schema.Literals(entryKinds),
-  starts_at: Schema.String,
-  ends_at: Schema.String,
+  starts_at: Norn.timestamp("utc"),
+  ends_at: Norn.timestamp("utc"),
   timezone: Schema.NullOr(Schema.String),
   hours,
   leave_days_delta: leaveDays,
@@ -129,12 +129,12 @@ export const TimeEntry = Norn.type({
 const PayrollRunInput = Schema.Struct({
   id: Schema.String,
   run_code: Schema.String,
-  period_start: Schema.String,
-  period_end: Schema.String,
+  period_start: Norn.date(),
+  period_end: Norn.date(),
   facility_id: Schema.String,
   provider_id: Schema.String,
   receiver_id: Schema.String,
-  due_at: Schema.String,
+  due_at: Norn.timestamp("utc"),
   quantity: money,
   currency: Schema.String,
   prepared_by: Schema.String,
@@ -210,7 +210,7 @@ const PayslipInput = Schema.Struct({
   advance_recovery_amount: Norn.decimal(6),
   amount: Norn.decimal(6),
   currency: Schema.String,
-  due_date: Schema.String,
+  due_date: Norn.date(),
 })
 
 export const Payslip = Norn.type({
@@ -433,7 +433,7 @@ const EmploymentSlice = Schema.Struct({
   id: Schema.String, title: Schema.String, agreement_kind: Schema.String, status: Schema.String,
   party_id: Schema.String, counterparty_id: Schema.String, currency: Schema.String, committed_amount: money,
   facility_id: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  effective_from: Schema.String, effective_to: Schema.NullOr(Schema.String),
+  effective_from: Norn.date(), effective_to: Schema.NullOr(Norn.date()),
 })
 const PayrollFacilitySlice = Schema.Struct({
   id: Schema.String, site_code: Schema.String, facility_code: Schema.String, display_name: Schema.String,
@@ -502,14 +502,14 @@ const ApprovePayrollInput = Schema.Struct({ id: Schema.String, approved_by: Sche
 const PayrollRunSlice = Schema.Struct({
   id: Schema.String,
   run_code: Schema.String,
-  period_start: Schema.String,
-  period_end: Schema.String,
+  period_start: Norn.date(),
+  period_end: Norn.date(),
   facility_id: Schema.String,
   provider_id: Schema.String,
   receiver_id: Schema.String,
   status: Schema.String,
   approval_state: Schema.String,
-  due_at: Schema.String,
+  due_at: Norn.timestamp("utc"),
   quantity: money,
   unit: Schema.optionalKey(Schema.NullOr(Schema.String)),
   currency: Schema.NullOr(Schema.String),
@@ -595,7 +595,7 @@ export const IssuePayslip = Norn.action({
   ],
   preconditions: [Norn.expression(Schema.Struct({
     input: PayslipInput, slice: Schema.Struct({
-      run: Schema.Struct({ status: Schema.String, currency: Schema.NullOr(Schema.String), provider_id: Schema.String, period_start: Schema.String, period_end: Schema.String }),
+      run: Schema.Struct({ status: Schema.String, currency: Schema.NullOr(Schema.String), provider_id: Schema.String, period_start: Norn.date(), period_end: Norn.date() }),
       budget: Schema.Struct({ remaining_amount: money }),
       employee: Schema.Struct({ kind: Schema.String, active: Schema.Boolean }),
       employment: EmploymentSlice,
@@ -606,7 +606,7 @@ export const IssuePayslip = Norn.action({
     ctx.slice.employee.kind === "person" && ctx.slice.employee.active &&
     ctx.slice.employment.agreement_kind === "employment" && ctx.slice.employment.status === "active" &&
     Norn.daysBetween(ctx.slice.employment.effective_from, ctx.slice.run.period_end) >= 0 &&
-    (ctx.slice.employment.effective_to === null || Norn.daysBetween(ctx.slice.run.period_start, ctx.slice.employment.effective_to) >= 0) &&
+    (ctx.slice.employment.effective_to === null || Norn.daysBetween(ctx.slice.run.period_start, ctx.slice.employment.effective_to ?? ctx.slice.run.period_start) >= 0) &&
     ((ctx.slice.employment.party_id === ctx.input.employer_id && ctx.slice.employment.counterparty_id === ctx.input.employee_id) ||
      (ctx.slice.employment.party_id === ctx.input.employee_id && ctx.slice.employment.counterparty_id === ctx.input.employer_id)) &&
     ctx.input.currency === (ctx.slice.run.currency ?? "") && ctx.input.employer_id === ctx.slice.run.provider_id)],

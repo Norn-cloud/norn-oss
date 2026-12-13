@@ -182,6 +182,15 @@ export const SheetsSource = Norn.sourceSchema({
   constraints: [{ id: "sheet_row_pk", kind: "primary_key", dataset: "SheetRow", fields: ["id"], origin: "declared" }],
 })
 
+const SheetRowInput = Schema.Struct({
+  id: Schema.String,
+  spreadsheet_id: Schema.String,
+  sheet_range: Schema.String,
+  row_index: Schema.Int,
+  row_key: Schema.String,
+  cells_json: Schema.String,
+})
+
 export const SheetsMapping = Norn.mapping({
   id: "sheets.rows.mapping",
   title: "Google Sheets rows to L1 core.Observation",
@@ -194,17 +203,17 @@ export const SheetsMapping = Norn.mapping({
       id: "sheet_row",
       source: { dataset: "SheetRow" },
       target: { type: RowObservation, interface: RowRecord },
-      subject: "input.id",
-      sourceRecord: "input.id",
+      subject: Norn.expression(SheetRowInput, (input) => input.id),
+      sourceRecord: Norn.expression(SheetRowInput, (input) => input.id),
       properties: [
-        { property: "observation_id", value: "input.id" },
-        { property: "source_system", value: "'google_sheets'" },
-        { property: "source_record", value: "input.id" },
-        { property: "spreadsheet_id", value: "input.spreadsheet_id" },
-        { property: "sheet_range", value: "input.sheet_range" },
-        { property: "row_index", value: "input.row_index" },
-        { property: "row_key", value: "input.row_key" },
-        { property: "cells_json", value: "input.cells_json" },
+        { property: "observation_id", value: Norn.expression(SheetRowInput, (input) => input.id) },
+        { property: "source_system", value: Norn.expression(SheetRowInput, () => "google_sheets") },
+        { property: "source_record", value: Norn.expression(SheetRowInput, (input) => input.id) },
+        { property: "spreadsheet_id", value: Norn.expression(SheetRowInput, (input) => input.spreadsheet_id) },
+        { property: "sheet_range", value: Norn.expression(SheetRowInput, (input) => input.sheet_range) },
+        { property: "row_index", value: Norn.expression(SheetRowInput, (input) => input.row_index) },
+        { property: "row_key", value: Norn.expression(SheetRowInput, (input) => input.row_key) },
+        { property: "cells_json", value: Norn.expression(SheetRowInput, (input) => input.cells_json) },
       ],
       gaps: [
         { member: "phenomenon_time", reason: "not_in_source", note: "Spreadsheet values ranges carry no per-row event timestamp." },
