@@ -737,16 +737,17 @@ impl<'a> Checker<'a, '_> {
             check_property_default(&at, &member, &mut self.out);
             if property.computed.is_some() {
                 let domains = domains.get_or_init(|| {
-                    link.properties
+                    let declarations = link
+                        .properties
                         .iter()
-                        .map(|p| {
-                            let field = Resolved::new(p, catalog, registry, origin);
-                            let domain = field
-                                .base()
-                                .and_then(|ty| property_core_domain(ty, &field.constraints()));
-                            (p.id.as_str().to_owned(), domain.into_iter().collect())
+                        .map(|field| {
+                            (
+                                field.id.as_str().to_owned(),
+                                vec![(&field.property_type, &field.constraints)],
+                            )
                         })
-                        .collect()
+                        .collect();
+                    self.snapshot_domains(declarations, false)
                 });
                 check_computed(&member, &at, domains, &mut self.out);
             }
@@ -1253,8 +1254,7 @@ impl<'a> Checker<'a, '_> {
                     entry.def.extends.is_some() || !entry.def.implements.is_empty()
                 }),
             };
-        let mut declarations =
-            BTreeMap::<String, Vec<(&PropertyType, &PropertyConstraints)>>::new();
+        let mut declarations = PropertyDeclarations::new();
         match subject {
             InvariantSubject::Interface(name) => {
                 if let Some(entry) = self.interfaces.get(name) {
@@ -1301,6 +1301,14 @@ impl<'a> Checker<'a, '_> {
                 }
             }
         }
+        self.snapshot_domains(declarations, inherited)
+    }
+
+    fn snapshot_domains(
+        &self,
+        declarations: PropertyDeclarations<'a>,
+        inherited: bool,
+    ) -> SnapshotDomains {
         let mut fields = BTreeMap::new();
         for (id, variants) in declarations {
             let mut domains = Vec::new();
@@ -1333,6 +1341,8 @@ impl<'a> Checker<'a, '_> {
         SnapshotDomains { fields, scope }
     }
 }
+
+type PropertyDeclarations<'a> = BTreeMap<String, Vec<(&'a PropertyType, &'a PropertyConstraints)>>;
 
 /// Only standalone checks can defer external declarations. An unsupported
 /// known type stays in the list as None and always refuses the read.
