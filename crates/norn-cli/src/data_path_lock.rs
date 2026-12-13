@@ -135,7 +135,6 @@ mod tests {
     use crate::authoring::CommandOutput as Out;
     use norn_testkit::hegel::generators as gs;
 
-    #[rustfmt::skip]
     #[test]
     fn gate_writes_once_then_refuses_widening_and_self_approval() {
         crate::test_support::assert_hegel(3, |tc| {

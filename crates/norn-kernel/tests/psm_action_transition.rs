@@ -222,76 +222,89 @@ impl AuthorizedActionShell for RecordingShell {
         self.authorization
     }
 }
-fn binding(tag: &str) -> AuthorizedBinding {
-    AuthorizedBinding {
-        authorization_input_sha256: format!("auth-{tag}"),
-        transition: TransitionBinding {
-            input_sha256: format!("in-{tag}"),
-            effect_sha256: format!("fx-{tag}"),
-        },
+type Decision = Result<AuthorizedOutcome<u8>, AuthorizedRejection<&'static str>>;
+fn authorized_model(
+    state: &AuthorizedActionState,
+    request: &AuthorizedActionRequest,
+    shell: &RecordingShell,
+) -> (Decision, Vec<&'static str>) {
+    use AuthorizedRejection as Reject;
+    use TransitionIdOwnership as Own;
+    let (transition_id, early) = (request.transition_id.clone(), |e| (Err(e), vec![]));
+    let replay = match &state.transition {
+        Own::Authorized(recorded) if *recorded != request.binding => {
+            return early(Reject::BindingMismatch { transition_id });
+        }
+        Own::Authorized(_) => true,
+        Own::AuthorityProtocol => return early(Reject::UsedByAuthorityProtocol { transition_id }),
+        Own::LegacyVersionedProtocol => return early(Reject::LegacyVersionedReceipt),
+        Own::Available => false,
+    };
+    let verified = if replay { vec!["verify"] } else { vec![] };
+    if let (true, Err(error)) = (replay, shell.integrity) {
+        return (Err(Reject::Shell(error)), verified);
     }
+    let stale = |last: u64| request.commit_logical_time < last;
+    if state.last_commit_logical_time.is_some_and(stale) {
+        return (Err(Reject::LogicalTimeRollback), verified);
+    }
+    let outcome = match shell.authorization {
+        Err(error) => Err(Reject::Shell(error)),
+        Ok(_) if replay => Ok(AuthorizedOutcome::Replay),
+        Ok(authorized) => Ok(AuthorizedOutcome::Proceed(authorized)),
+    };
+    (outcome, [verified, vec!["authorize"]].concat())
 }
-fn shell(
-    integrity: Result<(), &'static str>,
-    authorization: Result<u8, &'static str>,
-) -> RecordingShell {
-    RecordingShell {
-        integrity,
-        authorization,
-        log: Vec::new(),
-    }
+fn pick<T: Clone + Send + Sync + std::fmt::Debug>(
+    tc: &TestCase,
+    rows: &[T],
+    fresh: impl FnOnce() -> T,
+) -> T {
+    tc.draw(gs::booleans())
+        .then(|| tc.draw(gs::sampled_from(rows)))
+        .unwrap_or_else(fresh)
 }
 #[test]
 fn authorized_stage_orders_binding_protocol_time_then_authorization() {
-    norn_testkit::finite::check_property(["a", "actor-42", "tenant:other", "é"], |transition| {
-        use AuthorizedRejection as Reject;
-        use TransitionIdOwnership::{Authorized, Available};
-        let request = |tag: &str, time| AuthorizedActionRequest {
-            transition_id: transition.to_string(),
-            binding: binding(tag),
-            commit_logical_time: time,
+    Hegel::new(|tc| {
+        let text = || tc.draw(gs::text().max_size(12));
+        let tag = || pick(&tc, &["a", "b"].map(String::from), text);
+        let binding = || AuthorizedBinding {
+            authorization_input_sha256: format!("auth-{}", tag()),
+            transition: TransitionBinding {
+                input_sha256: format!("in-{}", tag()),
+                effect_sha256: format!("fx-{}", tag()),
+            },
         };
-        let authority = TransitionIdOwnership::AuthorityProtocol;
-        let legacy = TransitionIdOwnership::LegacyVersionedProtocol;
-        let rollback = || Err(Reject::LogicalTimeRollback);
-        let revocation = Err(Reject::Shell("revoked"));
-        let incompatible = Err(Reject::LegacyVersionedReceipt);
-        let replay = Ok(AuthorizedOutcome::Replay);
-        let proceed = Ok(AuthorizedOutcome::Proceed(1));
-        let integrity = Err(Reject::Shell("integrity"));
-        let recorded = || Authorized(binding("a"));
-        let ok = || shell(Ok(()), Ok(1));
-        let verify = &["verify"][..];
-        let both = &["verify", "authorize"][..];
-        let mismatch = Reject::BindingMismatch {
-            transition_id: transition.into(),
+        let recorded = binding();
+        let transition = match tc.draw(gs::integers::<u8>().max_value(3)) {
+            0 => TransitionIdOwnership::Available,
+            1 => TransitionIdOwnership::Authorized(recorded.clone()),
+            2 => TransitionIdOwnership::AuthorityProtocol,
+            _ => TransitionIdOwnership::LegacyVersionedProtocol,
         };
-        let used = Reject::UsedByAuthorityProtocol {
-            transition_id: transition.into(),
+        let time = || tc.draw(gs::integers::<u64>());
+        let state = AuthorizedActionState {
+            transition,
+            last_commit_logical_time: pick(&tc, &[Some(100), None], || Some(time())),
         };
-        let denied = shell(Err("integrity"), Err("denied"));
-        let corrupt = shell(Err("integrity"), Ok(1));
-        let revoked = shell(Ok(()), Err("revoked"));
-        for (transition, tag, time, mut host, result, log) in [
-            (recorded(), "b", 50, denied, Err(mismatch), &[][..]),
-            (recorded(), "a", 150, corrupt, integrity, verify),
-            (recorded(), "a", 50, ok(), rollback(), verify),
-            (recorded(), "a", 150, revoked, revocation, both),
-            (recorded(), "a", 150, ok(), replay, both),
-            (authority, "a", 50, ok(), Err(used), &[]),
-            (legacy, "a", 50, ok(), incompatible, &[]),
-            (Available, "a", 50, ok(), rollback(), &[]),
-            (Available, "a", 100, ok(), proceed, &["authorize"]),
-        ] {
-            let state = AuthorizedActionState {
-                transition,
-                last_commit_logical_time: Some(100),
-            };
-            assert_eq!(
-                decide_authorized(&state, &request(tag, time), &mut host),
-                result
-            );
-            assert_eq!(host.log, log);
-        }
-    });
+        let ids = ["a", "actor-42", "tenant:other", "é"].map(String::from);
+        let request = AuthorizedActionRequest {
+            transition_id: pick(&tc, &ids, text),
+            binding: pick(&tc, &[recorded], binding),
+            commit_logical_time: pick(&tc, &[50, 100, 150], time),
+        };
+        let mut shell = RecordingShell {
+            integrity: tc.draw(gs::sampled_from(&[Ok(()), Err("integrity")][..])),
+            authorization: pick(&tc, &[Ok(1), Err("denied"), Err("revoked")], || {
+                Ok(tc.draw(gs::integers::<u8>()))
+            }),
+            log: Vec::new(),
+        };
+        let expected = authorized_model(&state, &request, &shell);
+        let actual = decide_authorized(&state, &request, &mut shell);
+        assert_eq!((actual, shell.log), expected);
+    })
+    .settings(Settings::new().test_cases(256).database(None))
+    .run();
 }

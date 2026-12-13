@@ -314,32 +314,32 @@ mod tests {
     use hegel::generators as gs;
     use serde_json::json;
 
+    fn refused<T: serde::de::DeserializeOwned>(value: serde_json::Value) {
+        assert!(
+            serde_json::from_value::<T>(value.clone()).is_err(),
+            "{value}"
+        );
+    }
+
+    fn refused_coefficient(coefficient: serde_json::Value) {
+        refused::<GuaranteeScalar>(json!({"coefficient":coefficient,"scale":0,"unit":null}));
+    }
+
     #[test]
-    fn unknown_requires_reason_and_levels_never_accept_proved() {
-        crate::check_property(
-            [
-                json!({"kind":"unknown"}),
-                json!({"kind":"proved"}),
-                json!({"kind":"bounded-pass","reason":"extra"}),
-            ],
-            |value| {
-                assert!(
-                    serde_json::from_value::<GuaranteeVerdict>(value.clone()).is_err(),
-                    "{value}"
-                );
-            },
-        );
-        assert!(serde_json::from_value::<GuaranteeLevel>(json!({"kind":"proved"})).is_err());
-        assert_eq!(
-            serde_json::from_value::<GuaranteeVerdict>(
-                json!({"kind":"unknown","reason":"compiler timeout"})
-            )
-            .expect("explicit reason"),
-            GuaranteeVerdict::Unknown {
-                reason: "compiler timeout".into()
-            }
-        );
-        for coefficient in [
+    fn unknown_requires_a_nonblank_reason_and_coefficients_are_canonical_integer_text() {
+        let verdicts = [
+            json!({"kind":"unknown"}),
+            json!({"kind":"proved"}),
+            json!({"kind":"bounded-pass","reason":"extra"}),
+        ];
+        crate::check_property(verdicts, refused::<GuaranteeVerdict>);
+        refused::<GuaranteeLevel>(json!({"kind":"proved"}));
+        let blank = |reason: &str| {
+            refused::<GuaranteeVerdict>(json!({"kind":"unknown", "reason":reason}));
+            refused::<GuaranteeLevel>(json!({"kind":"unknown", "reason":reason}));
+        };
+        crate::check_property(["", " ", "\t\n", "\u{2003}"], blank);
+        let coefficients = [
             json!(1),
             json!(1.25),
             json!("1.25"),
@@ -349,37 +349,40 @@ mod tests {
             json!("1\n"),
             json!("9223372036854775808"),
             json!("-9223372036854775809"),
-        ] {
-            assert!(
-                serde_json::from_value::<GuaranteeScalar>(
-                    json!({"coefficient":coefficient,"scale":0,"unit":null})
-                )
-                .is_err()
-            );
-        }
-    }
-
-    #[test]
-    fn unknown_reasons_refuse_empty_and_whitespace() {
-        crate::check_property(["", " ", "\t\n", "\u{2003}"], |reason| {
-            let value = json!({"kind":"unknown", "reason":reason});
-            assert!(serde_json::from_value::<GuaranteeVerdict>(value.clone()).is_err());
-            assert!(serde_json::from_value::<GuaranteeLevel>(value).is_err());
-        });
-        for coefficient in [i64::MIN, i64::MAX] {
-            let value = GuaranteeScalar {
-                coefficient,
-                scale: 0,
-                unit: None,
-            };
+        ];
+        crate::check_property(coefficients, refused_coefficient);
+        crate::assert_hegel(128, |tc| {
+            blank(&tc.draw(gs::text().alphabet(" \t\n\r\u{2003}").max_size(6)));
+            let reason = tc.draw(gs::from_regex("[ -~]{0,8}[!-~][ -~]{0,8}"));
+            let unknown = json!({"kind":"unknown","reason":reason});
+            let decoded = serde_json::from_value::<GuaranteeVerdict>(unknown);
             assert_eq!(
-                serde_json::from_slice::<GuaranteeScalar>(
-                    &norn_canonical::serialize_json_verbatim(&value).expect("encode")
-                )
-                .expect("decode"),
-                value
+                decoded.expect("explicit reason"),
+                GuaranteeVerdict::Unknown {
+                    reason: reason.into()
+                }
             );
-        }
+            let n = tc.draw(gs::integers::<i64>());
+            let magnitude = n.unsigned_abs();
+            let beyond = tc.draw(gs::integers::<u64>().min_value(9_223_372_036_854_775_808));
+            let digit = tc.draw(gs::integers::<u8>().max_value(9));
+            let malformed = match tc.draw(gs::integers::<u8>().max_value(5)) {
+                0 => json!(n),
+                1 => json!(format!("+{magnitude}")),
+                2 => json!(format!("0{magnitude}")),
+                3 => json!(format!("{n}.{digit}")),
+                4 => json!(format!("{n}\n")),
+                _ => json!(format!(
+                    "{}{beyond}",
+                    if beyond == 9_223_372_036_854_775_808 {
+                        ""
+                    } else {
+                        "-"
+                    }
+                )),
+            };
+            refused_coefficient(malformed);
+        });
     }
 
     #[test]
@@ -442,14 +445,10 @@ mod tests {
                 .enumerate()
                 .map(|(index, eligible)| {
                     let mut goal = template.clone();
-                    goal.index = u32::from(offset)
-                        .checked_add(
-                            u32::try_from(index)
-                                .expect("bounded index")
-                                .checked_mul(2)
-                                .expect("bounded spacing"),
-                        )
-                        .expect("bounded offset");
+                    let spacing = u32::try_from(index).ok().and_then(|i| i.checked_mul(2));
+                    goal.index = spacing
+                        .and_then(|s| s.checked_add(offset.into()))
+                        .expect("bounded");
                     goal.eligible = *eligible;
                     goal
                 })
@@ -492,13 +491,14 @@ mod tests {
         crate::assert_hegel(256, |tc| {
             let coefficient = tc.draw(gs::integers::<i64>());
             let scale = tc.draw(gs::integers::<u32>().max_value(28));
+            let unit = tc.draw(gs::booleans()).then(|| crate::UnitRef {
+                system: crate::UnitSystem::Ucum,
+                code: "g".into(),
+            });
             let value = GuaranteeScalar {
                 coefficient,
                 scale,
-                unit: Some(crate::UnitRef {
-                    system: crate::UnitSystem::Ucum,
-                    code: "g".into(),
-                }),
+                unit,
             };
             let bytes = norn_canonical::serialize_json_verbatim(&value).expect("wire bytes");
             assert_eq!(

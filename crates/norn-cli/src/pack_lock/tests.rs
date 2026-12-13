@@ -66,14 +66,33 @@ impl World {
         std::fs::read_to_string(self.project.join("packs/hr").join(path)).unwrap()
     }
 
+    fn local(&self, path: &str, text: &str) {
+        write(&self.project, &format!("packs/hr/{path}"), text);
+    }
+
+    fn remote(&self, path: &str, text: &str) {
+        write(&self.upstream, &format!("packs/hr/{path}"), text);
+    }
+
+    fn add(&self) -> Result<(), String> {
+        super::add(&self.root(), &self.cache, "hr", &self.from(), "main", None).map(drop)
+    }
+
     fn added(&self) -> Root {
-        let root = self.root();
-        super::add(&root, &self.cache, "hr", &self.from(), "main", None).unwrap();
-        root
+        self.add().unwrap();
+        self.root()
     }
 }
 
-#[rustfmt::skip]
+fn refuses<T: std::fmt::Debug>(result: Result<T, String>, needle: &str) {
+    let error = result.unwrap_err();
+    assert!(error.contains(needle), "{needle}: {error}");
+}
+
+fn says(text: &str, needle: &str) {
+    assert!(text.contains(needle), "{needle}: {text}");
+}
+
 #[cfg(unix)]
 #[test]
 fn symlinked_state_target_or_ancestor_directories_are_refused() {
@@ -81,81 +100,78 @@ fn symlinked_state_target_or_ancestor_directories_are_refused() {
         let generated = tc.draw(gs::from_regex("v[a-z]{4,10}"));
         let world = world();
         let outside = world.scratch.path().join("outside");
-        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(&outside)?;
         for linked in [".norn", "packs"] {
-            std::os::unix::fs::symlink(&outside, world.project.join(linked)).unwrap();
-            let error = super::add(&world.root(), &world.cache, "hr", &world.from(), "main", None).unwrap_err();
-            assert!(error.contains("symlinks are refused"), "{linked}: {error}");
-            assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
-            std::fs::remove_file(world.project.join(linked)).unwrap();
+            std::os::unix::fs::symlink(&outside, world.project.join(linked))?;
+            refuses(world.add(), "symlinks are refused");
+            assert_eq!(std::fs::read_dir(&outside)?.count(), 0);
+            std::fs::remove_file(world.project.join(linked))?;
         }
         let root = world.added();
         let copy = world.project.join("packs/hr/notes.md");
-        std::fs::remove_file(&copy).unwrap();
-        std::os::unix::fs::symlink(outside.join(generated.as_str()), &copy).unwrap();
-        let error = super::diff(&root, &world.cache, "hr", None).unwrap_err();
-        assert!(error.contains("symlinks do not belong in a pack copy"), "{error}");
-        assert!(!outside.join(generated.as_str()).exists());
+        std::fs::remove_file(&copy)?;
+        std::os::unix::fs::symlink(outside.join(&generated), &copy)?;
+        let diff = super::diff(&root, &world.cache, "hr", None);
+        refuses(diff, "symlinks do not belong in a pack copy");
+        assert!(!outside.join(generated).exists());
         Ok(())
     });
 }
 
-#[rustfmt::skip]
 #[test]
 fn write_applies_only_the_reviewed_snapshot_and_continue_rechecks_upstream() {
     crate::test_support::assert_hegel(3, |tc| {
         let generated = tc.draw(gs::from_regex("note [a-z]{4,16}"));
         let world = world();
         let root = world.added();
-        let locked = read_lock(&root).unwrap().get("hr").unwrap().commit.clone();
-        write(&world.project, "packs/hr/hr.ts", "ONE\ntwo\nthree\nfour\nfive\n");
-        write(&world.project, "packs/hr/notes.md", &format!("{generated}\n"));
-        write(&world.upstream, "packs/hr/hr.ts", "one\ntwo\nthree\nfour\nFIVE\n");
-        write(&world.upstream, "packs/hr/notes.md", "upstream note\n");
-        write(&world.upstream, "packs/hr/new.md", "fresh\n");
+        let lock = || read_lock(&root).unwrap().get("hr").unwrap().clone();
+        let resume = || super::resume_update(&root, &world.cache, "hr", &[]);
+        let (apply, stage) = (
+            || super::apply_update(&root, "hr"),
+            || super::stage_update(&root, &world.cache, "hr", None),
+        );
+        let locked = lock().commit;
+        let reviewed = "ONE\ntwo\nthree\nfour\nfive\n";
+        world.local("hr.ts", reviewed);
+        world.local("notes.md", &format!("{generated}\n"));
+        world.remote("hr.ts", "one\ntwo\nthree\nfour\nFIVE\n");
+        world.remote("notes.md", "upstream note\n");
+        world.remote("new.md", "fresh\n");
         let next = commit_all(&world.upstream, "v2");
-        let early = super::apply_update(&root, "hr").unwrap_err();
-        assert!(early.contains("no staged update"), "{early}");
-        let staged = super::stage_update(&root, &world.cache, "hr", None).unwrap();
-        assert!(staged.contains("conflicts: 1\n  notes.md: changed on both sides"), "{staged}");
-        assert_eq!(world.copy("hr.ts"), "ONE\ntwo\nthree\nfour\nfive\n");
-        let unapplied = super::resume_update(&root, &world.cache, "hr", &[]).unwrap_err();
-        assert!(unapplied.contains("--write`"), "{unapplied}");
-        write(&world.project, "packs/hr/hr.ts", "changed after review\n");
-        let drifted = super::apply_update(&root, "hr").unwrap_err();
-        assert!(drifted.contains("changed since the update was staged"), "{drifted}");
-        write(&world.project, "packs/hr/hr.ts", "ONE\ntwo\nthree\nfour\nfive\n");
-        let pending_path = world.project.join(".norn/pack-updates/hr/pending.json");
-        super::apply_update(&root, "hr").unwrap();
+        refuses(apply(), "no staged update");
+        let staged = stage()?;
+        says(&staged, "conflicts: 1\n  notes.md: changed on both sides");
+        assert_eq!(world.copy("hr.ts"), reviewed);
+        refuses(resume(), "--write`");
+        world.local("hr.ts", "changed after review\n");
+        refuses(apply(), "changed since the update was staged");
+        world.local("hr.ts", reviewed);
+        apply()?;
         assert_eq!(world.copy("hr.ts"), "ONE\ntwo\nthree\nfour\nFIVE\n");
         assert_eq!(world.copy("new.md"), "fresh\n");
-        assert!(
-            world
-                .copy("notes.md")
-                .contains(&format!("<<<<<<< local\n{generated}\n=======\nupstream note\n>>>>>>> upstream "))
-        );
-        assert_eq!(read_lock(&root).unwrap().get("hr").unwrap().commit, locked);
-        let refused = super::resume_update(&root, &world.cache, "hr", &[]).unwrap_err();
-        assert!(refused.contains("still hold conflict markers, starting with notes.md"), "{refused}");
-        write(&world.project, "packs/hr/notes.md", "merged note\n");
-        let applied = std::fs::read_to_string(&pending_path).unwrap();
-        std::fs::write(&pending_path, applied.replacen("sha256:", "sha256:0", 1)).unwrap();
-        assert!(super::resume_update(&root, &world.cache, "hr", &[]).is_err());
-        std::fs::write(&pending_path, &applied).unwrap();
-        let done = super::resume_update(&root, &world.cache, "hr", &[]).unwrap();
-        assert!(done.starts_with("hr is now locked at upstream"), "{done}");
-        let entry = read_lock(&root).unwrap().get("hr").unwrap().clone();
+        let marked =
+            format!("<<<<<<< local\n{generated}\n=======\nupstream note\n>>>>>>> upstream ");
+        says(&world.copy("notes.md"), &marked);
+        assert_eq!(lock().commit, locked);
+        let held = "still hold conflict markers, starting with notes.md";
+        refuses(resume(), held);
+        world.local("notes.md", "merged note\n");
+        let pending = world.project.join(".norn/pack-updates/hr/pending.json");
+        let applied = std::fs::read_to_string(&pending)?;
+        std::fs::write(&pending, applied.replacen("sha256:", "sha256:0", 1))?;
+        assert!(resume().is_err());
+        std::fs::write(&pending, &applied)?;
+        says(&resume()?, "hr is now locked at upstream");
+        let entry = lock();
+        let files = entry.files.keys().collect::<Vec<_>>();
         assert_eq!(entry.commit, next);
-        assert_eq!(entry.files.keys().collect::<Vec<_>>(), ["hr.ts", "new.md", "notes.md"]);
-        let quiet = super::stage_update(&root, &world.cache, "hr", None).unwrap();
-        assert!(quiet.contains("already at upstream"), "{quiet}");
-        let twice = super::resume_update(&root, &world.cache, "hr", &[]).unwrap_err();
-        assert!(twice.contains("no staged update"), "{twice}");
+        assert_eq!(files, ["hr.ts", "new.md", "notes.md"]);
+        says(&stage()?, "already at upstream");
+        refuses(resume(), "no staged update");
         Ok(())
     });
 }
 
-#[rustfmt::skip]
 #[test]
 fn git_runs_only_in_a_private_cache_with_no_inherited_config() {
     crate::test_support::assert_hegel(3, |tc| {
@@ -166,31 +182,23 @@ fn git_runs_only_in_a_private_cache_with_no_inherited_config() {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            let mode = std::fs::metadata(&world.cache).unwrap().permissions().mode();
+            let mode = std::fs::metadata(&world.cache)?.permissions().mode();
             assert_eq!(mode & 0o777, 0o700);
         }
         let command = git_command(Path::new(generated.as_str()), "https", &["fetch"]);
-        let envs: Vec<(String, String)> = command
-            .get_envs()
-            .map(|(key, value)| {
-                (
-                    key.to_string_lossy().into_owned(),
-                    value.map_or_else(String::new, |value| value.to_string_lossy().into_owned()),
-                )
-        })
-            .collect();
-        for (key, value) in [
-            ("GIT_CONFIG_NOSYSTEM", "1"),
-            ("GIT_CONFIG_GLOBAL", "/dev/null"),
-            ("HOME", generated.as_str()),
-            ("GIT_TERMINAL_PROMPT", "0"),
-        ] {
-            assert!(envs.contains(&(key.to_owned(), value.to_owned())), "{key}");
+        let text = |s: &std::ffi::OsStr| s.to_string_lossy().into_owned();
+        let envs = command.get_envs();
+        let envs: Vec<_> = envs.map(|(k, v)| (text(k), v.map(text))).collect();
+        let home = format!("HOME={generated}");
+        let want = "GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0";
+        for kv in want.split(' ').chain([home.as_str()]) {
+            let (k, v) = kv.split_once('=').ok_or(kv)?;
+            assert!(envs.contains(&(k.to_owned(), Some(v.to_owned()))), "{k}");
         }
-        let args: Vec<String> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
-        assert!(args.contains(&"protocol.allow=never".to_owned()));
-        assert!(args.contains(&"protocol.https.allow=always".to_owned()));
-        assert!(!args.iter().any(|arg| arg == "protocol.file.allow=always"));
+        let args: Vec<String> = command.get_args().map(text).collect();
+        let has = |arg: &str| args.iter().any(|a| a == arg);
+        assert!(has("protocol.allow=never") && has("protocol.https.allow=always"));
+        assert!(!has("protocol.file.allow=always"));
         Ok(())
     });
 }

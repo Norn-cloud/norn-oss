@@ -1,0 +1,547 @@
+{
+  "typescript": null,
+  "datasets": [
+    {
+      "dataset": "customers",
+      "entity": "Customer",
+      "sampledRows": 10,
+      "truncated": false,
+      "rowKey": "id",
+      "candidateKeys": [
+        "id",
+        "name",
+        "email",
+        "phone",
+        "postal_code"
+      ],
+      "lifecycle": {
+        "column": "status",
+        "states": [
+          "active",
+          "inactive"
+        ],
+        "initial": "active"
+      },
+      "currencyPairs": [],
+      "columns": [
+        {
+          "name": "id",
+          "property": "id",
+          "kind": "text",
+          "presentRows": 10,
+          "nullRows": 0,
+          "distinctValues": 10,
+          "unique": true
+        },
+        {
+          "name": "name",
+          "property": "name",
+          "kind": "text",
+          "presentRows": 10,
+          "nullRows": 0,
+          "distinctValues": 10,
+          "unique": true
+        },
+        {
+          "name": "email",
+          "property": "email",
+          "kind": "text",
+          "presentRows": 10,
+          "nullRows": 0,
+          "distinctValues": 10,
+          "unique": true
+        },
+        {
+          "name": "phone",
+          "property": "phone",
+          "kind": "text",
+          "presentRows": 10,
+          "nullRows": 0,
+          "distinctValues": 10,
+          "unique": true
+        },
+        {
+          "name": "salary",
+          "property": "salary",
+          "kind": "decimal",
+          "scale": 2,
+          "presentRows": 10,
+          "nullRows": 0,
+          "distinctValues": 10,
+          "unique": true
+        },
+        {
+          "name": "status",
+          "property": "status",
+          "kind": "text",
+          "presentRows": 10,
+          "nullRows": 0,
+          "distinctValues": 2,
+          "unique": false,
+          "literals": [
+            "active",
+            "inactive"
+          ]
+        },
+        {
+          "name": "created_at",
+          "property": "created_at",
+          "kind": "instant",
+          "presentRows": 10,
+          "nullRows": 0,
+          "distinctValues": 10,
+          "unique": true
+        },
+        {
+          "name": "updated_at",
+          "property": "updated_at",
+          "kind": "instant",
+          "presentRows": 10,
+          "nullRows": 0,
+          "distinctValues": 10,
+          "unique": true
+        },
+        {
+          "name": "postal_code",
+          "property": "postal_code",
+          "kind": "text",
+          "presentRows": 10,
+          "nullRows": 0,
+          "distinctValues": 10,
+          "unique": true
+        }
+      ]
+    },
+    {
+      "dataset": "order_lines",
+      "entity": "OrderLine",
+      "sampledRows": 8,
+      "truncated": false,
+      "rowKey": "id",
+      "candidateKeys": [
+        "id",
+        "qty"
+      ],
+      "currencyPairs": [],
+      "columns": [
+        {
+          "name": "discount",
+          "property": "discount",
+          "kind": "decimal",
+          "scale": 2,
+          "presentRows": 8,
+          "nullRows": 0,
+          "distinctValues": 5,
+          "unique": false
+        },
+        {
+          "name": "gross",
+          "property": "gross",
+          "kind": "decimal",
+          "scale": 2,
+          "presentRows": 8,
+          "nullRows": 0,
+          "distinctValues": 8,
+          "unique": true
+        },
+        {
+          "name": "id",
+          "property": "id",
+          "kind": "text",
+          "presentRows": 8,
+          "nullRows": 0,
+          "distinctValues": 8,
+          "unique": true
+        },
+        {
+          "name": "net",
+          "property": "net",
+          "kind": "decimal",
+          "scale": 2,
+          "presentRows": 8,
+          "nullRows": 0,
+          "distinctValues": 8,
+          "unique": true
+        },
+        {
+          "name": "order_id",
+          "property": "order_id",
+          "kind": "text",
+          "presentRows": 8,
+          "nullRows": 0,
+          "distinctValues": 4,
+          "unique": false
+        },
+        {
+          "name": "qty",
+          "property": "qty",
+          "kind": "int",
+          "presentRows": 8,
+          "nullRows": 0,
+          "distinctValues": 8,
+          "unique": true
+        },
+        {
+          "name": "sku",
+          "property": "sku",
+          "kind": "text",
+          "presentRows": 8,
+          "nullRows": 0,
+          "distinctValues": 3,
+          "unique": false,
+          "literals": [
+            "SKU-0",
+            "SKU-1",
+            "SKU-2"
+          ]
+        }
+      ]
+    },
+    {
+      "dataset": "orders",
+      "entity": "Order",
+      "sampledRows": 20,
+      "truncated": false,
+      "rowKey": "id",
+      "candidateKeys": [
+        "id"
+      ],
+      "lifecycle": {
+        "column": "status",
+        "states": [
+          "draft",
+          "paid",
+          "void"
+        ],
+        "initial": "draft"
+      },
+      "currencyPairs": [
+        {
+          "amount": "subtotal",
+          "currency": "currency"
+        },
+        {
+          "amount": "tax",
+          "currency": "currency"
+        },
+        {
+          "amount": "total",
+          "currency": "currency"
+        }
+      ],
+      "columns": [
+        {
+          "name": "currency",
+          "property": "currency",
+          "kind": "currency",
+          "presentRows": 20,
+          "nullRows": 0,
+          "distinctValues": 2,
+          "unique": false
+        },
+        {
+          "name": "customer_id",
+          "property": "customer_id",
+          "kind": "text",
+          "presentRows": 20,
+          "nullRows": 0,
+          "distinctValues": 11,
+          "unique": false
+        },
+        {
+          "name": "due_on",
+          "property": "due_on",
+          "kind": "date",
+          "presentRows": 20,
+          "nullRows": 0,
+          "distinctValues": 20,
+          "unique": true
+        },
+        {
+          "name": "id",
+          "property": "id",
+          "kind": "text",
+          "presentRows": 20,
+          "nullRows": 0,
+          "distinctValues": 20,
+          "unique": true
+        },
+        {
+          "name": "issued_on",
+          "property": "issued_on",
+          "kind": "date",
+          "presentRows": 20,
+          "nullRows": 0,
+          "distinctValues": 20,
+          "unique": true
+        },
+        {
+          "name": "status",
+          "property": "status",
+          "kind": "text",
+          "presentRows": 20,
+          "nullRows": 0,
+          "distinctValues": 3,
+          "unique": false,
+          "literals": [
+            "draft",
+            "paid",
+            "void"
+          ]
+        },
+        {
+          "name": "subtotal",
+          "property": "subtotal",
+          "kind": "decimal",
+          "scale": 2,
+          "presentRows": 20,
+          "nullRows": 0,
+          "distinctValues": 20,
+          "unique": true
+        },
+        {
+          "name": "tax",
+          "property": "tax",
+          "kind": "decimal",
+          "scale": 2,
+          "presentRows": 20,
+          "nullRows": 0,
+          "distinctValues": 20,
+          "unique": true
+        },
+        {
+          "name": "total",
+          "property": "total",
+          "kind": "decimal",
+          "scale": 2,
+          "presentRows": 20,
+          "nullRows": 0,
+          "distinctValues": 20,
+          "unique": true
+        }
+      ]
+    }
+  ],
+  "links": [
+    {
+      "dataset": "order_lines",
+      "column": "order_id",
+      "target": "orders",
+      "targetColumn": "id",
+      "member": "order",
+      "confidence": "high",
+      "cardinality": "many_to_one",
+      "declared": false,
+      "linkCardinality": "one",
+      "matchedRows": 8,
+      "orphanRows": 0,
+      "sampleOrphanValues": []
+    },
+    {
+      "dataset": "orders",
+      "column": "customer_id",
+      "target": "customers",
+      "targetColumn": "id",
+      "member": "customer",
+      "confidence": "medium",
+      "cardinality": "many_to_one",
+      "declared": false,
+      "linkCardinality": "one",
+      "matchedRows": 19,
+      "orphanRows": 1,
+      "sampleOrphanValues": [
+        "C99"
+      ]
+    }
+  ],
+  "laws": [
+    {
+      "dataset": "customers",
+      "id": "customer_salary_non_negative",
+      "kind": "non_negative",
+      "expression": "salary >= 0",
+      "satisfiedRows": 10,
+      "violatedRows": 0,
+      "sampleViolationIds": [],
+      "confidence": "high",
+      "enforced": true
+    },
+    {
+      "dataset": "customers",
+      "id": "customer_created_at_not_after_updated_at",
+      "kind": "temporal_order",
+      "expression": "created_at <= updated_at",
+      "satisfiedRows": 10,
+      "violatedRows": 0,
+      "sampleViolationIds": [],
+      "confidence": "high",
+      "enforced": true
+    },
+    {
+      "dataset": "order_lines",
+      "id": "order_line_discount_non_negative",
+      "kind": "non_negative",
+      "expression": "discount >= 0",
+      "satisfiedRows": 8,
+      "violatedRows": 0,
+      "sampleViolationIds": [],
+      "confidence": "high",
+      "enforced": true
+    },
+    {
+      "dataset": "order_lines",
+      "id": "order_line_gross_non_negative",
+      "kind": "non_negative",
+      "expression": "gross >= 0",
+      "satisfiedRows": 8,
+      "violatedRows": 0,
+      "sampleViolationIds": [],
+      "confidence": "high",
+      "enforced": true
+    },
+    {
+      "dataset": "order_lines",
+      "id": "order_line_net_non_negative",
+      "kind": "non_negative",
+      "expression": "net >= 0",
+      "satisfiedRows": 8,
+      "violatedRows": 0,
+      "sampleViolationIds": [],
+      "confidence": "high",
+      "enforced": true
+    },
+    {
+      "dataset": "order_lines",
+      "id": "order_line_qty_non_negative",
+      "kind": "non_negative",
+      "expression": "qty >= 0",
+      "satisfiedRows": 8,
+      "violatedRows": 0,
+      "sampleViolationIds": [],
+      "confidence": "high",
+      "enforced": true
+    },
+    {
+      "dataset": "order_lines",
+      "id": "order_line_net_balances",
+      "kind": "additive",
+      "expression": "net == gross - discount",
+      "satisfiedRows": 8,
+      "violatedRows": 0,
+      "sampleViolationIds": [],
+      "confidence": "high",
+      "enforced": true
+    },
+    {
+      "dataset": "orders",
+      "id": "order_subtotal_non_negative",
+      "kind": "non_negative",
+      "expression": "subtotal >= 0",
+      "satisfiedRows": 20,
+      "violatedRows": 0,
+      "sampleViolationIds": [],
+      "confidence": "high",
+      "enforced": true
+    },
+    {
+      "dataset": "orders",
+      "id": "order_tax_non_negative",
+      "kind": "non_negative",
+      "expression": "tax >= 0",
+      "satisfiedRows": 20,
+      "violatedRows": 0,
+      "sampleViolationIds": [],
+      "confidence": "high",
+      "enforced": true
+    },
+    {
+      "dataset": "orders",
+      "id": "order_total_non_negative",
+      "kind": "non_negative",
+      "expression": "total >= 0",
+      "satisfiedRows": 20,
+      "violatedRows": 0,
+      "sampleViolationIds": [],
+      "confidence": "high",
+      "enforced": true
+    },
+    {
+      "dataset": "orders",
+      "id": "order_total_balances",
+      "kind": "additive",
+      "expression": "total == subtotal + tax",
+      "satisfiedRows": 19,
+      "violatedRows": 1,
+      "sampleViolationIds": [
+        "O7"
+      ],
+      "confidence": "medium",
+      "enforced": false
+    },
+    {
+      "dataset": "orders",
+      "id": "order_issued_on_not_after_due_on",
+      "kind": "temporal_order",
+      "expression": "issued_on <= due_on",
+      "satisfiedRows": 20,
+      "violatedRows": 0,
+      "sampleViolationIds": [],
+      "confidence": "high",
+      "enforced": true
+    }
+  ],
+  "markings": [
+    {
+      "dataset": "customers",
+      "column": "email",
+      "marking": "shop.pii",
+      "category": "pii",
+      "detector": "email",
+      "matchedRows": 10,
+      "reason": "10 of 10 sampled values match the email pattern"
+    },
+    {
+      "dataset": "customers",
+      "column": "phone",
+      "marking": "shop.pii",
+      "category": "pii",
+      "detector": "phone",
+      "matchedRows": 10,
+      "reason": "10 of 10 sampled values match the phone pattern"
+    },
+    {
+      "dataset": "customers",
+      "column": "salary",
+      "marking": "shop.commercial",
+      "category": "commercial",
+      "detector": "name",
+      "matchedRows": 10,
+      "reason": "column name contains \"salary\""
+    }
+  ],
+  "quarantine": [
+    {
+      "dataset": "orders",
+      "reason": "law_violation",
+      "rule": "order_total_balances",
+      "rows": 1,
+      "rowIds": [
+        "O7"
+      ]
+    },
+    {
+      "dataset": "orders",
+      "reason": "orphan_reference",
+      "rule": "orders.customer_id -> customers.id",
+      "rows": 1,
+      "rowIds": [
+        "O13"
+      ]
+    }
+  ],
+  "warnings": [
+    "Types, keys, links, laws and markings are inferred from at most 4096 sampled rows per dataset. Review every proposal.",
+    "Sensitivity markings come from column names and value patterns. Confirm them with a privacy reviewer.",
+    "1 law proposals have violations or nullable operands and are emitted as review comments."
+  ]
+}

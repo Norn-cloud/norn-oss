@@ -137,19 +137,26 @@ fn binary_conversion_never_reparses_through_serde_json() {
             ))
         };
         let float = number.parse::<f64>().expect("f64");
-        let text = format!(r#"{{"z":{{"list":[{number}]}}}}"#);
+        let text = format!(r#"{{"x":{number},"list":[{number}],"nested":{{"y":{number}}}}}"#);
         let value = RuntimeValue::from_json_text(&text).expect("parses");
-        let bits = serde_json::to_value(&value).ok().map(|converted| {
-            converted
-                .pointer("/z/list/0")
-                .and_then(Value::as_f64)
-                .map(f64::to_bits)
-        });
-        assert!(bits.is_some() || !exact, "{text}");
-        assert!(
-            bits.is_none_or(|bits| bits == Some(float.to_bits())),
-            "{text}"
-        );
+        let map = std::collections::BTreeMap::from([("z".to_owned(), value.clone())]);
+        let converted = [
+            serde_json::to_value(&value).ok(),
+            serde_json::to_value(&map).ok(),
+        ];
+        for (converted, pointer) in converted.iter().zip(["/", "/z/"]) {
+            for path in ["x", "list/0", "nested/y"] {
+                let bits = converted.as_ref().map(|converted| {
+                    let at = converted.pointer(&format!("{pointer}{path}"));
+                    at.and_then(Value::as_f64).map(f64::to_bits)
+                });
+                assert!(bits.is_some() || !exact, "{text}");
+                assert!(
+                    bits.is_none_or(|bits| bits == Some(float.to_bits())),
+                    "{text}"
+                );
+            }
+        }
     });
 }
 
@@ -164,13 +171,58 @@ fn a_pointer_selects_an_array_item_only_by_an_rfc_6901_index() {
         let expected =
             (index < len).then(|| RuntimeValue::from_json_text(index.to_string()).expect("item"));
         assert_eq!(items.pointer(&format!("/{index}")).cloned(), expected);
-        let refused = tc.draw(gs::sampled_from(&["/0", "/+", "/-"][..]));
-        assert_eq!(items.pointer(&format!("{refused}{index}")).cloned(), None);
-        let object =
-            RuntimeValue::from_json_text(format!(r#"{{"0{index}":"x"}}"#)).expect("parses");
-        assert_eq!(
-            object.pointer(&format!("/0{index}")).cloned(),
-            Some(RuntimeValue::String("x".to_owned()))
-        );
+        for refused in ["/0", "/+", "/-"]
+            .map(|prefix| format!("{prefix}{index}"))
+            .into_iter()
+            .chain(["/".to_owned()])
+        {
+            assert_eq!(items.pointer(&refused).cloned(), None, "{refused}");
+        }
+        let object = RuntimeValue::from_json_text(format!(r#"{{"0{index}":"x","{index}":"y"}}"#))
+            .expect("parses");
+        for (pointer, member) in [(format!("/0{index}"), "x"), (format!("/{index}"), "y")] {
+            let expected = Some(RuntimeValue::String(member.to_owned()));
+            assert_eq!(object.pointer(&pointer).cloned(), expected, "{pointer}");
+        }
+    });
+}
+
+#[test]
+fn fact_changes_decode_exactly_and_refuse_foreign_members_even_when_null() {
+    use hegel::generators as gs;
+    use norn_ir::FactChange;
+    let set = |raw: &str| {
+        let text =
+            format!(r#"{{"op":"set","objectType":"T","key":"1","property":"p","value":{raw}}}"#);
+        let FactChange::Set { value, .. } = serde_json::from_str(&text).expect("decodes") else {
+            panic!("a set");
+        };
+        value
+    };
+    let refused = |text: &str| assert!(serde_json::from_str::<FactChange>(text).is_err(), "{text}");
+    let rows = [
+        r#"{"op":"delete","objectType":"T","key":"1","values":null}"#,
+        r#"{"op":"create","objectType":"T","key":"1"}"#,
+        r#"{"op":"create","objectType":"T","key":"1","values":null}"#,
+        r#"{"op":"transition","objectType":"T","key":"1","lifecycle":"s","transition":1}"#,
+        r#"{"op":"teleport","objectType":"T","key":"1"}"#,
+        r#"{"op":"delete","objectType":"T","key":"1","extra":1}"#,
+    ];
+    crate::check_property(rows, refused);
+    let precise = "0.3000000000000000000000000001";
+    assert_eq!(set(precise), RuntimeValue::Number(dec(precise)));
+    assert_eq!(set("null"), RuntimeValue::Null);
+    crate::assert_hegel(128, |tc| {
+        let number = tc.draw(gs::from_regex("-?(0|[1-9][0-9]{0,13})(\\.[0-9]{1,14})?"));
+        assert_eq!(set(&number), RuntimeValue::Number(dec(&number)), "{number}");
+        let member = tc.draw(gs::from_regex("[a-z][a-zA-Z]{0,8}"));
+        tc.assume(member != "op" && member != "key");
+        let op = tc.draw(gs::from_regex("[a-z]{1,10}"));
+        tc.assume(!["create", "set", "delete", "transition"].contains(&op.as_str()));
+        let foreign = tc.draw(gs::sampled_from(&["null", "1", "{}", "[]", r#""s""#][..]));
+        refused(&format!(
+            r#"{{"op":"delete","objectType":"T","key":"1","{member}":{foreign}}}"#
+        ));
+        refused(&format!(r#"{{"op":"{op}","objectType":"T","key":"1"}}"#));
     });
 }

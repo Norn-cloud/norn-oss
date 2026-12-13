@@ -1,0 +1,212 @@
+{
+  "typescript": null,
+  "datasets": [
+    {
+      "dataset": "customers",
+      "entity": "Customer",
+      "sampledRows": 1,
+      "truncated": false,
+      "rowKey": "id",
+      "candidateKeys": [
+        "id"
+      ],
+      "currencyPairs": [],
+      "columns": [
+        {
+          "name": "id",
+          "property": "id",
+          "kind": "text",
+          "presentRows": 1,
+          "nullRows": 0,
+          "distinctValues": 1,
+          "unique": true
+        }
+      ]
+    },
+    {
+      "dataset": "orders",
+      "entity": "Order",
+      "sampledRows": 1,
+      "truncated": false,
+      "rowKey": "id",
+      "candidateKeys": [
+        "id",
+        "customer_id",
+        "status"
+      ],
+      "currencyPairs": [],
+      "columns": [
+        {
+          "name": "id",
+          "property": "id",
+          "kind": "text",
+          "presentRows": 1,
+          "nullRows": 0,
+          "distinctValues": 1,
+          "unique": true
+        },
+        {
+          "name": "customer_id",
+          "property": "customer_id",
+          "kind": "text",
+          "presentRows": 1,
+          "nullRows": 0,
+          "distinctValues": 1,
+          "unique": true
+        },
+        {
+          "name": "status",
+          "property": "status",
+          "kind": "text",
+          "presentRows": 1,
+          "nullRows": 0,
+          "distinctValues": 1,
+          "unique": true
+        },
+        {
+          "name": "total",
+          "property": "total",
+          "kind": "decimal",
+          "scale": 4,
+          "presentRows": 1,
+          "nullRows": 0,
+          "distinctValues": 1,
+          "unique": true
+        },
+        {
+          "name": "tax",
+          "property": "tax",
+          "kind": "decimal",
+          "scale": 2,
+          "presentRows": 1,
+          "nullRows": 0,
+          "distinctValues": 1,
+          "unique": true
+        },
+        {
+          "name": "ordered_on",
+          "property": "ordered_on",
+          "kind": "date",
+          "presentRows": 1,
+          "nullRows": 0,
+          "distinctValues": 1,
+          "unique": true
+        },
+        {
+          "name": "created_at",
+          "property": "created_at",
+          "kind": "instant",
+          "presentRows": 1,
+          "nullRows": 0,
+          "distinctValues": 1,
+          "unique": true
+        },
+        {
+          "name": "updated_at",
+          "property": "updated_at",
+          "kind": "instant",
+          "presentRows": 1,
+          "nullRows": 0,
+          "distinctValues": 1,
+          "unique": true
+        }
+      ]
+    },
+    {
+      "dataset": "shipments",
+      "entity": "Shipment",
+      "sampledRows": 0,
+      "truncated": false,
+      "rowKey": "id",
+      "candidateKeys": [],
+      "currencyPairs": [],
+      "columns": [
+        {
+          "name": "id",
+          "property": "id",
+          "kind": "text",
+          "presentRows": 0,
+          "nullRows": 0,
+          "distinctValues": 0,
+          "unique": false
+        },
+        {
+          "name": "order_id",
+          "property": "order_id",
+          "kind": "text",
+          "presentRows": 0,
+          "nullRows": 0,
+          "distinctValues": 0,
+          "unique": false
+        }
+      ]
+    },
+    {
+      "dataset": "wares",
+      "entity": "Ware",
+      "sampledRows": 2,
+      "truncated": false,
+      "rowKey": "code",
+      "candidateKeys": [
+        "label"
+      ],
+      "currencyPairs": [],
+      "columns": [
+        {
+          "name": "code",
+          "property": "code",
+          "kind": "text",
+          "presentRows": 1,
+          "nullRows": 1,
+          "distinctValues": 1,
+          "unique": false
+        },
+        {
+          "name": "label",
+          "property": "label",
+          "kind": "text",
+          "presentRows": 2,
+          "nullRows": 0,
+          "distinctValues": 2,
+          "unique": true
+        }
+      ]
+    }
+  ],
+  "links": [
+    {
+      "dataset": "orders",
+      "column": "customer_id",
+      "target": "customers",
+      "targetColumn": "id",
+      "member": "customer",
+      "confidence": "high",
+      "cardinality": "one_to_one",
+      "declared": true,
+      "linkCardinality": "one",
+      "matchedRows": 1,
+      "orphanRows": 0,
+      "sampleOrphanValues": []
+    },
+    {
+      "dataset": "shipments",
+      "column": "order_id",
+      "target": "orders",
+      "targetColumn": "id",
+      "member": "order",
+      "confidence": "high",
+      "cardinality": "one_to_one",
+      "declared": true,
+      "linkCardinality": "one",
+      "matchedRows": 0,
+      "orphanRows": 0,
+      "sampleOrphanValues": []
+    }
+  ],
+  "laws": [],
+  "markings": [],
+  "quarantine": [],
+  "warnings": [
+    "Types, keys, links, laws and markings are inferred from at most 4096 sampled rows per dataset. Review every proposal."
+  ]
+}

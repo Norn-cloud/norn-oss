@@ -31,7 +31,6 @@ fn run_one(scratch: &TempWorkspace, scenario: &Value) -> Result<String, Box<dyn 
 
 use crate::test_support::TICKET_TS;
 
-#[rustfmt::skip]
 #[test]
 fn scenario_upload_ingests_verified_csv_through_admitted_mapping() {
     crate::test_support::assert_hegel(3, |tc| {
@@ -41,8 +40,8 @@ fn scenario_upload_ingests_verified_csv_through_admitted_mapping() {
         let csv = "id,quantity\nvalid,7\ninvalid,-1\n";
         let csv = &csv.replace(",7", &format!(",{generated}"));
         let sha = norn_api::uploads::sha256_hex(csv.as_bytes());
-        let (owner, reader) =
-        (json!({"userId": "owner", "roles": ["owner"]}), json!({"userId": "reader", "roles": ["member"]}));
+        let owner = json!({"userId": "owner", "roles": ["owner"]});
+        let reader = json!({"userId": "reader", "roles": ["member"]});
         let up = |text: &str, mapping: &str, extra: Value, expect: Value| {
             let mut s = json!({"op": "upload", "actor": owner, "fileName": "r.csv", "contentType": "text/csv", "text": text, "sha256": sha, "mapping": mapping, "dataset": "Rows", "expect": expect});
             if let (Some(dst), Some(src)) = (s.as_object_mut(), extra.as_object()) {
@@ -73,11 +72,11 @@ fn scenario_upload_ingests_verified_csv_through_admitted_mapping() {
 #[test]
 #[rustfmt::skip]
 fn oracle_batched_scenarios_match_isolated_cells() {
-    crate::test_support::assert_hegel(4, |tc| {
+    crate::test_support::assert_hegel(2, |tc| {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
         let all = ["projection/stock", "v2/stock", "v2/treasury", "v2/vault", "v2/sealed", "v2/till", "v2/rows", "explore/chaos"]
             .map(|name| dir.join(format!("{name}.scenario.json")));
-        let paths = tc.draw(gs::samples(all.as_slice()).without_replacement().min_size(1).max_size(4));
+        let paths = tc.draw(gs::permutations(all.as_slice()));
         let run = |files| -> Result<Value, Box<dyn Error>> {
             let output = execute_test(&args_for(files));
             assert_eq!(output.exit_code, 0, "{output:?}");
@@ -96,7 +95,6 @@ fn confined(root: &Path, scenarios: Vec<PathBuf>) -> crate::authoring::CommandOu
     execute_test_confined(&args_for(scenarios), root)
 }
 
-#[rustfmt::skip]
 #[test]
 fn confined_runs_compile_inside_the_workspace_and_refuse_escapes() {
     crate::test_support::assert_hegel(3, |tc| {
@@ -106,24 +104,24 @@ fn confined_runs_compile_inside_the_workspace_and_refuse_escapes() {
         parent.write("ws/src/model.ts", TICKET_TS)?;
         parent.write("outside.ts", TICKET_TS)?;
         parent.write("ws/scenarios/ok.json", r#"{"name":"boots","org":"org_ops","env":"dev","pack":{"source":"../src/model.ts"},"steps":[{"op":"advance_clock","ms":5}]}"#)?;
-        let ok = confined(&ws, vec![PathBuf::from("scenarios")]);
-        assert!(
-            ok.exit_code == 0 && serde_json::from_str::<Value>(&ok.stdout)?.get("ok") == Some(&json!(true)),
-            "{ok:?}"
-        );
-        parent.write(
-            "ws/escape.json",
-            r#"{"name":"escape","org":"org_ops","env":"dev","pack":{"source":"../outside.ts"},"steps":[]}"#,
-        )?;
-        let escaped = confined(&ws, vec![PathBuf::from("escape.json")]);
-        assert!(escaped.exit_code == 2 && escaped.stderr.contains("working directory"), "{escaped:?}");
-        assert_eq!(confined(&ws, vec![PathBuf::from("../outside.ts")]).exit_code, 2);
+        let run = |path: &str| confined(&ws, vec![PathBuf::from(path)]);
+        let ok = run("scenarios");
+        let passed = serde_json::from_str::<Value>(&ok.stdout)?["ok"] == json!(true);
+        assert!(ok.exit_code == 0 && passed, "{ok:?}");
+        let escape = r#"{"name":"escape","org":"org_ops","env":"dev","pack":{"source":"../outside.ts"},"steps":[]}"#;
+        parent.write("ws/escape.json", escape)?;
+        let escaped = run("escape.json");
+        let refused = escaped.exit_code == 2 && escaped.stderr.contains("working directory");
+        let direct = run("../outside.ts").exit_code;
+        assert!(refused && direct == 2, "{escaped:?}");
         #[cfg(unix)]
         {
-            let outside = parent.write("outside.json", r#"{"name":"o","org":"o","env":"e","steps":[]}"#)?;
+            let other = r#"{"name":"o","org":"o","env":"e","steps":[]}"#;
+            let outside = parent.write("outside.json", other)?;
             std::os::unix::fs::symlink(&outside, ws.join(generated.as_str()))?;
-            let linked = confined(&ws, vec![PathBuf::from(generated.as_str())]);
-            assert!(linked.exit_code == 2 && linked.stderr.contains("symlink"), "{linked:?}");
+            let linked = run(generated.as_str());
+            let refused = linked.exit_code == 2 && linked.stderr.contains("symlink");
+            assert!(refused, "{linked:?}");
         }
         Ok(())
     });
@@ -151,22 +149,10 @@ fn quarantine_step(id: &str, actor: &Value, quarantined: bool, findings: u64) ->
 
 fn step_results(stdout: &str) -> Result<Vec<(bool, String)>, Box<dyn Error>> {
     let report: Value = serde_json::from_str(stdout)?;
-    let steps = report
-        .pointer("/scenarios/0/steps")
-        .and_then(Value::as_array)
-        .ok_or("report has no steps")?;
-    Ok(steps
-        .iter()
-        .map(|s| {
-            (
-                s.get("passed") == Some(&json!(true)),
-                s.get("error")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-            )
-        })
-        .collect())
+    let steps = report["scenarios"][0]["steps"].as_array();
+    let error = |s: &Value| s["error"].as_str().unwrap_or_default().to_owned();
+    let rows = steps.ok_or("report has no steps")?.iter();
+    Ok(rows.map(|s| (s["passed"] == true, error(s))).collect())
 }
 
 #[rustfmt::skip]
@@ -281,17 +267,20 @@ fn pack_json_manifest_scope_and_lazy_standalone_questions() {
     });
 }
 
-#[rustfmt::skip]
 #[test]
 fn seed_lifecycle_and_reveal_step_end_to_end() {
     crate::test_support::assert_hegel(3, |tc| {
         let generated = tc.draw(gs::from_regex("member[a-z]{4}"));
         let scratch = TempWorkspace::new("seed-lifecycle-reveal")?;
         let pack = scratch.write("pack.json", concat!(r#"[{"irVersion":"0.1","artifactId":"sr.labels.entity","kind":"entity","namespace":"sr","name":"Labels","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","markings":[{"id":"pii.secret","label":"Secret","category":"pii","severity":"high","mask":{"kind":"redacted"}}]}},"#, r#"{"irVersion":"0.1","artifactId":"sr.Order.entity","kind":"entity","namespace":"sr","name":"Order","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":"sr.labels.entity","version":"1.0.0","kind":"entity","required":true}],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":{"name":"sr.Order","identity":[{"name":"primary","properties":["order_id"]}],"properties":[{"id":"order_id","type":{"kind":"text"}},{"id":"secret","type":{"kind":"text"},"markings":["pii.secret"]},{"id":"status","type":{"kind":"enum","values":[{"value":"draft"},{"value":"approved"},{"value":"fulfilled"}]},"default":"draft"}],"lifecycles":[{"property":"status","initial":["draft"],"terminal":["fulfilled"],"transitions":[{"id":"approve","from":["draft"],"to":"approved"},{"id":"fulfill","from":["approved"],"to":"fulfilled"}],"endings":[{"state":"fulfilled","outcome":"completed"}]}]}}},"#, r#"{"irVersion":"0.1","artifactId":"sr.access.policy","kind":"policy","namespace":"sr","name":"Access","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"accessVersion":"0.1","policyId":"sr.access","rules":[{"ruleId":"read_order","actions":["norn.read"],"resourceType":"sr.Order","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["cleared","member"]}}]},{"ruleId":"reveal_secret","actions":["norn.reveal"],"resourceType":"norn.Marking","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["cleared"]}},{"marking":{"anyOf":["pii.secret"]}}]}]}}]"#))?;
-        let (cleared, member) = (json!({"userId":"c1","roles":["cleared"]}), json!({"userId":generated.as_str(),"roles":["member"]}));
-        for (file, steps, code) in [("ok.json", json!([{"op":"seed","type":"sr.Order","id":"o-draft","values":{"status":"draft","secret":"s-draft"}},{"op":"get_object","type":"sr.Order","id":"o-draft","actor":member,"expect":{"ok":true,"fields":{"status":"draft"}}},{"op":"seed","type":"sr.Order","id":"o-done","values":{"status":"fulfilled","secret":"s-done"}},{"op":"get_object","type":"sr.Order","id":"o-done","actor":member,"expect":{"ok":true,"fields":{"status":"fulfilled"}}},{"op":"reveal","type":"sr.Order","id":"o-done","property":"secret","purpose":"audit","idempotencyKey":"rev-1","actor":cleared,"expectStatus":200,"expectValue":"s-done","expectMarkings":["pii.secret"]},{"op":"reveal","type":"sr.Order","id":"o-done","property":"secret","actor":member,"expectStatus":403},{"op":"reveal","type":"sr.Order","id":"o-missing","property":"secret","actor":cleared,"expectStatus":404},{"op":"reveal","type":"sr.Order","id":"o-done","property":"status","actor":cleared,"expectStatus":404}]), 0), ("bad.json", json!([{"op":"seed","type":"sr.Order","id":"o-bad","values":{"status":"fulfilled","secret":"s-bad"}},{"op":"reveal","type":"sr.Order","id":"o-bad","property":"secret","actor":cleared,"expectStatus":200,"expectValue":"wrong"}]), 1)] {
+        let cleared = json!({"userId":"c1","roles":["cleared"]});
+        let member = json!({"userId":generated.as_str(),"roles":["member"]});
+        let ok = json!([{"op":"seed","type":"sr.Order","id":"o-draft","values":{"status":"draft","secret":"s-draft"}},{"op":"get_object","type":"sr.Order","id":"o-draft","actor":member,"expect":{"ok":true,"fields":{"status":"draft"}}},{"op":"seed","type":"sr.Order","id":"o-done","values":{"status":"fulfilled","secret":"s-done"}},{"op":"get_object","type":"sr.Order","id":"o-done","actor":member,"expect":{"ok":true,"fields":{"status":"fulfilled"}}},{"op":"reveal","type":"sr.Order","id":"o-done","property":"secret","purpose":"audit","idempotencyKey":"rev-1","actor":cleared,"expectStatus":200,"expectValue":"s-done","expectMarkings":["pii.secret"]},{"op":"reveal","type":"sr.Order","id":"o-done","property":"secret","actor":member,"expectStatus":403},{"op":"reveal","type":"sr.Order","id":"o-missing","property":"secret","actor":cleared,"expectStatus":404},{"op":"reveal","type":"sr.Order","id":"o-done","property":"status","actor":cleared,"expectStatus":404}]);
+        let bad = json!([{"op":"seed","type":"sr.Order","id":"o-bad","values":{"status":"fulfilled","secret":"s-bad"}},{"op":"reveal","type":"sr.Order","id":"o-bad","property":"secret","actor":cleared,"expectStatus":200,"expectValue":"wrong"}]);
+        for (file, steps, code) in [("ok.json", ok, 0), ("bad.json", bad, 1)] {
             let scenario = json!({"name":"seed-reveal","org":"org_demo","env":"dev","pack":{"artifacts":pack.to_string_lossy()},"steps":steps});
-            assert_eq!(execute_test(&args_for(vec![scratch.write(file, &scenario.to_string())?])).exit_code, code);
+            let path = scratch.write(file, &scenario.to_string())?;
+            assert_eq!(execute_test(&args_for(vec![path])).exit_code, code);
         }
         Ok(())
     });

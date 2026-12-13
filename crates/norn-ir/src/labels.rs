@@ -387,45 +387,20 @@ mod tests {
             let count = tc.draw(gs::integers::<usize>().max_value(3));
             let layers: Vec<LabelCatalogRoot> = (0..count).map(|_| layer(&tc)).collect();
             let resolved = resolve(&layers);
-            for (index, layer) in layers.iter().enumerate() {
-                for entry in &layer.entries {
-                    for tag in entry.label.0.keys() {
-                        let locales = resolved.get(&entry.target);
-                        assert!(
-                            locales.is_some_and(|l| l.keys().any(|k| k.eq_ignore_ascii_case(tag)))
-                        );
-                        let overridden = layers.iter().skip(index).skip(1).any(|later| {
-                            later.entries.iter().any(|e| {
-                                e.target == entry.target
-                                    && e.label.0.keys().any(|k| k.eq_ignore_ascii_case(tag))
-                            })
-                        });
-                        let same_layer_later = layer
-                            .entries
-                            .iter()
-                            .skip_while(|e| !std::ptr::eq(*e, entry))
-                            .skip(1)
-                            .any(|e| {
-                                e.target == entry.target
-                                    && e.label.0.keys().any(|k| k.eq_ignore_ascii_case(tag))
-                            });
-                        if !overridden && !same_layer_later {
-                            let (_, won) = locales
-                                .into_iter()
-                                .flatten()
-                                .find(|(k, _)| k.eq_ignore_ascii_case(tag))
-                                .expect("present");
-                            let expected = entry
-                                .label
-                                .0
-                                .iter()
-                                .rfind(|(k, _)| k.eq_ignore_ascii_case(tag))
-                                .expect("labelled")
-                                .1;
-                            assert_eq!(&won.label, expected);
-                        }
-                    }
+            let mut expected = BTreeMap::new();
+            for entry in layers.iter().flat_map(|layer| &layer.entries) {
+                for (tag, label) in &entry.label.0 {
+                    expected.insert((&entry.target, tag.to_ascii_lowercase()), label);
                 }
+            }
+            for ((target, tag), label) in expected {
+                let mut locales = resolved.get(target).into_iter().flatten();
+                let won = locales.find(|(k, _)| k.eq_ignore_ascii_case(&tag));
+                assert_eq!(
+                    won.map(|(_, won)| &won.label),
+                    Some(label),
+                    "{target:?} {tag}"
+                );
             }
             for locales in resolved.values() {
                 let mut seen = std::collections::BTreeSet::new();

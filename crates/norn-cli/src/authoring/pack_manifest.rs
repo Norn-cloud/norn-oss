@@ -205,7 +205,6 @@ mod tests {
     use super::*;
     use norn_testkit::hegel::generators as gs;
 
-    #[rustfmt::skip]
     #[test]
     fn duplicate_keys_and_paths_escaping_base_are_refused() {
         crate::test_support::assert_hegel(3, |tc| {

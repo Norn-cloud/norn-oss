@@ -636,7 +636,6 @@ mod tests {
         )
     }
 
-    #[rustfmt::skip]
     #[test]
     fn oracle_admission_matches_artifact_scope_and_directory_contents() {
         crate::test_support::assert_hegel(8, |tc| {

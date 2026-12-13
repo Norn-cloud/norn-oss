@@ -322,7 +322,7 @@ mod tests {
     #[rustfmt::skip]
     #[test]
     fn oracle_semantic_outline_role_and_who_can_read_match_runtime_decisions() {
-        crate::test_support::assert_hegel(16, |tc| {
+        crate::test_support::assert_hegel(4, |tc| {
         let dir = tempfile::tempdir().unwrap();
         let sc = serde_json::json!({"orgId":"org_demo","environmentId":"dev"});
         let pool = serde_json::json!([
@@ -343,11 +343,9 @@ mod tests {
         let (reads, _) = norn_api::declared_reads::compile_and_lineage(&arts).unwrap();
         let smap = BTreeMap::from([("org".into(), "org_demo".into()), ("environment".into(), "dev".into())]);
         let principal = tc.draw(gs::from_regex("user:[a-z]{1,8}"));
-        let r = tc.draw(gs::sampled_from(["cashier", "store_manager"].as_slice()));
-        let owner = tc.draw(gs::sampled_from([principal.clone(), format!("{principal}x")].as_slice()));
-        let (p, want, rj) = (principal.as_str(), r == "store_manager" || owner == principal, serde_json::json!({"cashier_id": owner}).to_string());
-        let rj = rj.as_str();
-        {
+        for (r, owner) in [("cashier", principal.clone()), ("cashier", format!("{principal}x")), ("store_manager", principal.clone()), ("store_manager", format!("{principal}x"))] {
+            let (p, want, rj) = (principal.as_str(), r == "store_manager" || owner == principal, serde_json::json!({"cashier_id": owner}).to_string());
+            let rj = rj.as_str();
             let (raw, ok) = run(&["norn", "explain", "object", "hr.CashTillShift", "--who-can-read", "--defs", defs, "--format", "json", "--principal", p, "--role", r, "--resource", "shift-1", "--resource-values", rj, "--revision", "rev-1"]);
             let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
             let rv = norn_ir::RuntimeValue::from_json_text(rj).unwrap();

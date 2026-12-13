@@ -223,7 +223,6 @@ mod tests {
 
     /// G-EVAL-CLOSURE: a decision that calls a sub-decision evaluates
     /// offline, exactly as the cell's evaluator admits the same closure.
-    #[rustfmt::skip]
     #[test]
     fn oracle_a_decision_evaluates_with_its_sub_decision_closure() {
         crate::test_support::assert_hegel(24, |tc| {
@@ -256,15 +255,18 @@ mod tests {
             let abi: Value = serde_json::from_str(
                 &norn_checker_wasm::rule_closure_json(&json, &set[0].artifact_id).expect("abi"),
             )?;
+            let sub_version = &abi["subDecisions"][&set[1].artifact_id]["version"];
+            assert_eq!(sub_version, set[1].version.as_str());
             assert_eq!(
-                abi["subDecisions"][&set[1].artifact_id]["version"],
-                set[1].version.as_str()
+                abi["closureDigest"].as_str(),
+                Some(offline.closure_digest())
             );
-            assert_eq!(Some(offline.closure_digest()), abi["closureDigest"].as_str());
-            let refused = prepare(&[envelope(DECIDE)], &format!("[{DECIDE}]"))
-                .err()
-                .ok_or("refused")?;
-            assert!(refused.contains("retail.reorder_priority.rule"), "{refused}");
+            let refused = prepare(&[envelope(DECIDE)], &format!("[{DECIDE}]"));
+            let refused = refused.err().ok_or("refused")?;
+            assert!(
+                refused.contains("retail.reorder_priority.rule"),
+                "{refused}"
+            );
             Ok(())
         });
     }

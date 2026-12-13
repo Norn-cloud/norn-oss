@@ -937,7 +937,6 @@ mod tests {
         RawValue::from_string(s).expect("raw entity")
     }
 
-    #[rustfmt::skip]
     #[test]
     fn seed_synthesis_immutable_links_and_ucum() {
         crate::test_support::assert_hegel(3, |tc| {
@@ -975,7 +974,6 @@ mod tests {
         });
     }
 
-    #[rustfmt::skip]
     #[test]
     fn seed_synthesis_lifecycle_and_reversible_event() {
         crate::test_support::assert_hegel(3, |tc| {
@@ -1014,7 +1012,6 @@ mod tests {
         });
     }
 
-    #[rustfmt::skip]
     #[test]
     fn seed_parse_links_array_and_shorthand_map() {
         crate::test_support::assert_hegel(3, |tc| {

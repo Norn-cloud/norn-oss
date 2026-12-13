@@ -856,7 +856,6 @@ mod tests {
 
     fn digest(workspace: &TempWorkspace) -> Result<String, String> { super::source_digest(workspace.path()) }
 
-    #[rustfmt::skip]
     #[test]
     fn hidden_entries_and_target_directories_are_skipped_but_a_file_named_target_counts() {
         crate::test_support::assert_hegel(3, |tc| {
@@ -876,7 +875,6 @@ mod tests {
         });
     }
 
-    #[rustfmt::skip]
     #[cfg(unix)]
     #[test]
     fn hidden_links_are_skipped_and_visible_links_specials_and_non_utf8_names_refuse() {
@@ -919,7 +917,10 @@ mod tests {
 
 #[cfg(test)]
 mod test_support {
+    use norn_testkit::hegel::{Database, HealthCheck, Hegel, Settings, TestCase};
     use std::path::{Path, PathBuf};
+
+    type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
 
     pub(crate) const TICKET_TS: &str = include_str!("../tests/fixtures/ticket.ts");
 
@@ -942,27 +943,15 @@ mod test_support {
             &self.path
         }
 
-        pub(crate) fn write(
-            &self,
-            relative: &str,
-            content: &str,
-        ) -> Result<PathBuf, Box<dyn std::error::Error>> {
+        pub(crate) fn write(&self, relative: &str, content: &str) -> Fallible<PathBuf> {
             let path = self.path.join(relative);
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
+            std::fs::create_dir_all(path.parent().unwrap_or(&self.path))?;
             std::fs::write(&path, content)?;
             Ok(path)
         }
     }
 
-    pub(crate) fn assert_hegel(
-        cases: u64,
-        mut property: impl FnMut(
-            norn_testkit::hegel::TestCase,
-        ) -> Result<(), Box<dyn std::error::Error>>,
-    ) {
-        use norn_testkit::hegel::{Database, HealthCheck, Hegel, Settings};
+    pub(crate) fn assert_hegel(cases: u64, mut property: impl FnMut(TestCase) -> Fallible<()>) {
         let settings = Settings::new()
             .test_cases(cases)
             .database(Database::Disabled)

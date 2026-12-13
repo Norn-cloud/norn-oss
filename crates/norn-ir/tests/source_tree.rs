@@ -63,17 +63,16 @@ fn the_digest_does_not_depend_on_listing_order() {
         let forward = listed(&files);
         let shuffled = tc.draw(gs::permutations(forward.clone()));
         assert_eq!(digest(&shuffled).unwrap(), digest(&forward).unwrap());
-        let (pinned, pin) = tc.draw(gs::sampled_from(
-            &[
-                (TREE, include_str!("fixtures/source-tree.digest")),
-                (
-                    UNICODE_TREE,
-                    include_str!("fixtures/source-tree-unicode.digest"),
-                ),
-            ][..],
-        ));
-        let shuffled = tc.draw(gs::permutations(pinned));
-        assert_eq!(digest(&shuffled).unwrap(), pin.trim());
+        for (pinned, pin) in [
+            (TREE, include_str!("fixtures/source-tree.digest")),
+            (
+                UNICODE_TREE,
+                include_str!("fixtures/source-tree-unicode.digest"),
+            ),
+        ] {
+            let shuffled = tc.draw(gs::permutations(pinned));
+            assert_eq!(digest(&shuffled).unwrap(), pin.trim());
+        }
         let payload = tc.draw(gs::binary().max_size(31));
         assert_ne!(
             digest(&[("\u{e9}.rs", payload.as_slice())]).unwrap(),

@@ -369,7 +369,6 @@ mod tests {
     use super::*;
     use norn_testkit::hegel::generators as gs;
 
-    #[rustfmt::skip]
     #[test]
     fn src_ident_1_only_reviewed_items_carry_canonical_identity() {
         crate::test_support::assert_hegel(3, |tc| {
@@ -377,8 +376,8 @@ mod tests {
             let row = RuntimeValue::from_json_text(r#"{"name":"ROW-1","item_code":"ITEM-1","item_name":"Sample","stock_uom":"Nos","modified":"2026-11-04 00:00:00"}"#).expect("row");
             let unknown = erpnext_row(&row, &Crosswalk::default()).expect("unreviewed");
             assert!(!unknown.record.contains_key("norn_ref"));
-            let crosswalk = crosswalk(&r#"{"erpnext":{"items":{"ROW-1":"demo/item/1"}}}"#.replace("demo/item/1", &generated))
-                .expect("reviewed");
+            let reviewed = format!(r#"{{"erpnext":{{"items":{{"ROW-1":"{generated}"}}}}}}"#);
+            let crosswalk = crosswalk(&reviewed).expect("reviewed");
             let known = erpnext_row(&row, &crosswalk).expect("mapped");
             assert_eq!(known.record.get("norn_ref"), Some(&string(&generated)));
             let sealed = observation("test/1", known, 1).expect("sealed");
@@ -389,131 +388,105 @@ mod tests {
         });
     }
 
-    #[rustfmt::skip]
     #[test]
     fn oracle_src_read_1_keyset_keeps_the_boundary_item_when_an_earlier_item_moves() {
         crate::test_support::assert_hegel(6, |tc| {
-        use std::io::{BufRead as _, BufReader, Write as _};
-        let first = tc.draw(gs::from_regex("row-[a-z]{1,6}"));
-        let second = tc.draw(gs::from_regex("ROW-[A-Z]{1,6}"));
-        let (moved, boundary) = (first.clone(), second.clone());
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listen");
-        let base = format!("http://{}", listener.local_addr().expect("address"));
-        let server = std::thread::spawn(move || {
-            let row = |name: &str, modified: &str| serde_json::json!({"name":name,"item_code":name,"item_name":name,"stock_uom":"Nos","modified":modified});
-            let mut requests = Vec::new();
-            for step in 0..4 {
-                let (mut socket, _) = listener.accept().expect("request");
-                socket
-                    .set_read_timeout(Some(Duration::from_secs(2)))
-                    .expect("timeout");
-                let mut reader = BufReader::new(socket.try_clone().expect("socket"));
-                let mut request = String::new();
-                loop {
-                    let mut line = String::new();
-                    reader.read_line(&mut line).expect("header");
-                    if line.is_empty() || line == "\r\n" {
+            use std::io::{BufRead as _, BufReader, Write as _};
+            let first = tc.draw(gs::from_regex("row-[a-z]{1,6}"));
+            let second = tc.draw(gs::from_regex("ROW-[A-Z]{1,6}"));
+            let (moved, boundary) = (first.clone(), second.clone());
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listen");
+            let base = format!("http://{}", listener.local_addr().expect("address"));
+            let server = std::thread::spawn(move || {
+                let row = |name: &str, modified: &str| serde_json::json!({"name":name,"item_code":name,"item_name":name,"stock_uom":"Nos","modified":modified});
+                let mut requests = Vec::new();
+                for step in 0..4 {
+                    let (mut socket, _) = listener.accept().expect("request");
+                    socket
+                        .set_read_timeout(Some(Duration::from_secs(2)))
+                        .expect("timeout");
+                    let mut reader = BufReader::new(socket.try_clone().expect("socket"));
+                    let mut request = String::new();
+                    loop {
+                        let mut line = String::new();
+                        reader.read_line(&mut line).expect("header");
+                        if line.is_empty() || line == "\r\n" {
+                            break;
+                        }
+                        request.push_str(&line);
+                    }
+                    let keyset = request.contains("or_filters=");
+                    let data = match (step, keyset) {
+                        (0, _) => vec![row(&moved, "2026-11-04 00:00:00")],
+                        (1, true) => vec![row(&boundary, "2026-11-04 00:00:00")],
+                        (1, false) | (2, true) => vec![row(&moved, "2026-11-04 00:00:01")],
+                        _ => Vec::new(),
+                    };
+                    let done = data.is_empty();
+                    let body = serde_json::json!({"data":data}).to_string();
+                    let len = body.len();
+                    let head =
+                        format!("HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nConnection: close");
+                    write!(socket, "{head}\r\n\r\n{body}").expect("response");
+                    requests.push(request);
+                    if done {
                         break;
                     }
-                    request.push_str(&line);
                 }
-                let keyset = request.contains("or_filters=");
-                let data = match (step, keyset) {
-                    (0, _) => vec![row(&moved, "2026-11-04 00:00:00")],
-                    (1, true) => vec![row(&boundary, "2026-11-04 00:00:00")],
-                    (1, false) | (2, true) => vec![row(&moved, "2026-11-04 00:00:01")],
-                    _ => Vec::new(),
-                };
-                let done = data.is_empty();
-                let body = serde_json::json!({"data":data}).to_string();
-                write!(
-                    socket,
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                )
-                .expect("response");
-                requests.push(request);
-                if done {
-                    break;
+                requests
+            });
+            let fixture = "fixtures/connectors/frappe.connector.json";
+            let fixture = crate::test_support::repo_root().join(fixture);
+            let mut connector = read_connector(&fixture).expect("connector");
+            for resource in &mut connector.resources {
+                if let ConnectorResource::Delta {
+                    resource_id,
+                    keyset: Some(keyset),
+                    ..
+                } = resource
+                    && resource_id == "item_catalog"
+                {
+                    keyset.page_size = 1;
                 }
             }
-            requests
-        });
-        let mut connector = read_connector(Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../fixtures/connectors/frappe.connector.json"
-        )))
-        .expect("connector");
-        for resource in &mut connector.resources {
-            if let ConnectorResource::Delta {
-                resource_id,
-                keyset: Some(keyset),
-                ..
-            } = resource
-                && resource_id == "item_catalog"
-            {
-                keyset.page_size = 1;
-            }
-        }
-        let rows = pull_frappe(
-            &agent(&base),
-            &base,
-            "token fixture:fixture",
-            &connector,
-            &Crosswalk::default(),
-        )
-        .expect("sweep");
-        assert_eq!(
-            rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
-            [first.as_str(), second.as_str(), first.as_str()]
-        );
-        let requests = server.join().expect("server");
-        assert_eq!(requests.len(), 4);
-        assert!(
-            requests
-                .iter()
-                .all(|request| request.contains("limit_start=0"))
-        );
-        let page = requests.get(1).expect("second page");
-        assert!(
-            page.contains("filters=")
-                && page.contains("or_filters=")
-                && page.contains(first.as_str())
-        );
-        Ok(())
+            let (http, token, none) = (agent(&base), "token fixture:fixture", Crosswalk::default());
+            let rows = pull_frappe(&http, &base, token, &connector, &none).expect("sweep");
+            let ids: Vec<_> = rows.iter().map(|row| row.id.as_str()).collect();
+            assert_eq!(ids, [first.as_str(), second.as_str(), first.as_str()]);
+            let requests = server.join().expect("server");
+            let fresh = requests.iter().all(|r| r.contains("limit_start=0"));
+            assert!(requests.len() == 4 && fresh, "{requests:?}");
+            let page = requests.get(1).expect("second page");
+            let keyed = page.contains("filters=") && page.contains("or_filters=");
+            assert!(keyed && page.contains(first.as_str()), "{page}");
+            Ok(())
         });
     }
 
-    #[rustfmt::skip]
     #[test]
-    fn src_read_1_credentials_require_tls_or_loopback() {
+    fn src_read_1_credentials_require_tls_or_loopback_and_doctypes_stay_safe() {
         crate::test_support::assert_hegel(3, |tc| {
             let generated = tc.draw(gs::from_regex("http://127[.]0[.]0[.]1[.][a-z]{4}[.]test"));
             for path in ["@evil.example/x", "api/x", "https://evil.example/x"] {
                 assert!(checked_url("https://erp.example", path).is_err());
             }
-            assert!(checked_url("http://example.test", "/api/resource/Item").is_err());
-            assert!(checked_url(generated.as_str(), "/api/resource/Item").is_err());
-            assert!(checked_url("http://127.0.0.1:8000@example.test", "/api/resource/Item").is_err());
-            assert!(checked_url("https://user:password@example.test", "/api/resource/Item").is_err());
-            assert!(checked_url("http://127.0.0.1:8000", "/api/resource/Item").is_ok());
-            assert!(checked_url("http://localhost:8000", "/api/resource/Item").is_ok());
-            assert!(checked_url("http://[::1]:8000", "/api/resource/Item").is_ok());
-            assert!(checked_url("https://example.test", "/api/resource/Item").is_ok());
-            Ok(())
-        });
-    }
-
-    #[rustfmt::skip]
-    #[test]
-    fn doctype_traversal_and_object_field_lookup_are_safe() {
-        crate::test_support::assert_hegel(3, |tc| {
-            let generated = tc.draw(gs::from_regex("[A-Z][a-z]{3,8}%2f"));
-            for bad in ["", ".", "..", "../Secret", "Item/x", "Item?a=1", "Item#f", generated.as_str()] {
+            let item = "/api/resource/Item";
+            assert!(checked_url("http://example.test", item).is_err());
+            assert!(checked_url(generated.as_str(), item).is_err());
+            assert!(checked_url("http://127.0.0.1:8000@example.test", item).is_err());
+            assert!(checked_url("https://user:password@example.test", item).is_err());
+            assert!(checked_url("http://127.0.0.1:8000", item).is_ok());
+            assert!(checked_url("http://localhost:8000", item).is_ok());
+            assert!(checked_url("http://[::1]:8000", item).is_ok());
+            assert!(checked_url("https://example.test", item).is_ok());
+            let encoded = tc.draw(gs::from_regex("[A-Z][a-z]{3,8}%2f"));
+            let bad = "|.|..|../Secret|Item/x|Item?a=1|Item#f".split('|');
+            for bad in bad.chain([encoded.as_str()]) {
                 assert!(validate_doctype_segment(bad).is_err(), "{bad}");
             }
             assert_eq!(validate_doctype_segment("Item"), Ok("Item".to_owned()));
-            assert_eq!(validate_doctype_segment("Sales Order"), Ok("Sales%20Order".to_owned()));
+            let spaced = validate_doctype_segment("Sales Order");
+            assert_eq!(spaced, Ok("Sales%20Order".to_owned()));
             let obj = RuntimeValue::from_json_text(r#"{"a/b~c":"value"}"#).expect("obj");
             assert_eq!(object_text(&obj, "a/b~c"), Ok("value"));
             Ok(())

@@ -208,60 +208,45 @@ mod tests {
     use super::{Human, catalog_session, catalog_session_for};
     use crate::test_support::TempWorkspace;
     use norn_api::mcp::Backend as _;
+    use norn_api::refusal::Refusal;
     use norn_ir::{RuntimeObject, RuntimeValue};
     use norn_testkit::hegel::generators as gs;
+    use serde_json::{Value, json};
 
-    #[rustfmt::skip]
-    #[test]
-    fn clap_flag_injection_and_outside_check_paths_are_refused() {
-        crate::test_support::assert_hegel(3, |tc| {
-            let generated = tc.draw(gs::from_regex("--help=[a-z]{4}"));
-            let injected = Human::current_dir()
-                .call(
-                    "norn.capabilities",
-                RuntimeObject::from([("cursor".into(), RuntimeValue::String(generated.as_str().into()))]),
-                RuntimeObject::new(),
-            )
-                .map(|_| ())
-                .unwrap_err();
-            assert!(injected.explanation.contains("restart"));
-            let escaped = Human::current_dir()
-                .call(
-                    "norn.check",
-                RuntimeObject::from([
-                        ("artifacts".into(), RuntimeValue::String("/etc/hosts".into())),
-                        ("context".into(), RuntimeValue::String("/etc/hosts".into())),
-                ]),
-                RuntimeObject::new(),
-            )
-                .map(|_| ())
-                .unwrap_err();
-            assert!(escaped.explanation.contains("working directory"));
-            Ok(())
-        });
+    fn strings(pairs: &[(&str, &str)]) -> RuntimeObject {
+        let text = |(k, v): &(&str, &str)| ((*k).to_owned(), RuntimeValue::String((*v).into()));
+        pairs.iter().map(text).collect()
     }
 
-    #[rustfmt::skip]
+    fn refused<T>(result: Result<T, Refusal>, needle: &str) {
+        let explanation = result.map(drop).unwrap_err().explanation;
+        assert!(explanation.contains(needle), "{needle}: {explanation}");
+    }
+
     #[test]
     fn serve_recovers_after_oversized_and_invalid_utf8_lines() {
         crate::test_support::assert_hegel(3, |tc| {
             let generated = tc.draw(gs::integers::<usize>().min_value(1).max_value(4095));
             let mut session = catalog_session().unwrap().stateless();
-            let mut backend = Human::current_dir();
             let mut raw = vec![b'a'; super::MAX_MCP_LINE_BYTES.saturating_add(generated)];
-            raw.push(b'\n');
-            raw.extend_from_slice(&[0xff, 0xfe, b'\n']);
-            raw.extend_from_slice(br#"{"jsonrpc":"2.0","id":7,"method":"tools/list"}"#);
-            raw.push(b'\n');
-            let mut cursor = std::io::Cursor::new(raw);
-            let mut out = Vec::new();
-            super::serve_io(&mut session, &mut backend, &mut cursor, &mut out).unwrap();
-            let replies: Vec<serde_json::Value> =
-            String::from_utf8(out).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
-            let codes: Vec<_> = replies.iter().map(|reply| reply.pointer("/error/code")?.as_i64()).collect();
+            raw.extend_from_slice(b"\n\xff\xfe\n");
+            raw.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\"}\n");
+            let (mut cursor, mut out) = (std::io::Cursor::new(raw), Vec::new());
+            let mut human = Human::current_dir();
+            super::serve_io(&mut session, &mut human, &mut cursor, &mut out)?;
+            let text = String::from_utf8(out)?;
+            let replies: Vec<Value> = text
+                .lines()
+                .map(serde_json::from_str)
+                .collect::<Result<_, _>>()?;
+            let codes: Vec<_> = replies
+                .iter()
+                .map(|r| r.pointer("/error/code")?.as_i64())
+                .collect();
             assert_eq!(codes, [Some(-32600), Some(-32700), None]);
-            let last = replies.last().unwrap();
-            assert!(last.get("id") == Some(&serde_json::json!(7)) && last.get("result").is_some());
+            let last = replies.last().ok_or("no reply")?;
+            let listed = last["id"] == json!(7) && last.get("result").is_some();
+            assert!(listed, "{last}");
             Ok(())
         });
     }
@@ -271,78 +256,61 @@ mod tests {
         backend: &mut Human,
         source: &str,
     ) {
-        let req = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": 7,
-            "method": "tools/call",
-            "params": { "name": "norn.check", "arguments": { "source": source, "org": "org_ops", "env": "dev" } }
-        });
+        let req = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "norn.check", "arguments": { "source": source, "org": "org_ops", "env": "dev" } }});
         let reply = session.handle(&req.to_string(), backend).unwrap().unwrap();
-        let reply: serde_json::Value = serde_json::from_str(&reply).unwrap();
-        let result = reply.get("result").unwrap();
-        assert_eq!(result.get("isError"), Some(&serde_json::json!(true)));
+        let result = serde_json::from_str::<Value>(&reply).unwrap()["result"].take();
         let explanation = result.pointer("/structuredContent/explanation").unwrap();
-        assert!(explanation.as_str().unwrap().contains("working directory"));
+        let refused = explanation.as_str().unwrap().contains("working directory");
+        assert!(result["isError"] == json!(true) && refused, "{result}");
     }
 
-    #[rustfmt::skip]
     #[test]
-    fn mcp_refuses_parent_traversal_and_escaping_symlink_paths() {
+    fn mcp_refuses_flag_injection_parent_traversal_and_escaping_paths() {
         crate::test_support::assert_hegel(3, |tc| {
+            let flag = tc.draw(gs::from_regex("--help=[a-z]{4}"));
+            let cursor = strings(&[("cursor", flag.as_str())]);
+            let injected = Human::current_dir().call("norn.capabilities", cursor, <_>::default());
+            refused(injected, "restart");
+            let outside = strings(&[("artifacts", "/etc/hosts"), ("context", "/etc/hosts")]);
+            let escaped = Human::current_dir().call("norn.check", outside, RuntimeObject::new());
+            refused(escaped, "working directory");
             let generated = tc.draw(gs::from_regex("[.][.]/[a-z]{6}[.]ts"));
-            let ws = TempWorkspace::new("escape-refusal").unwrap();
+            let ws = TempWorkspace::new("escape-refusal")?;
             let mut session = catalog_session_for(ws.path()).unwrap().stateless();
             let mut backend = Human::with_workspace(ws.path().to_path_buf());
             assert_check_refused_outside(&mut session, &mut backend, generated.as_str());
             #[cfg(unix)]
             {
-                let outside = TempWorkspace::new("outside-symlink").unwrap();
-                let secret = outside.write("secret.ts", "export const x = 1\n").unwrap();
-                std::fs::create_dir_all(ws.path().join("src")).unwrap();
-                let link = ws.path().join("src/escape_link.ts");
-                std::os::unix::fs::symlink(&secret, &link).unwrap();
+                let outside = TempWorkspace::new("outside-symlink")?;
+                let secret = outside.write("secret.ts", "export const x = 1\n")?;
+                std::fs::create_dir_all(ws.path().join("src"))?;
+                std::os::unix::fs::symlink(&secret, ws.path().join("src/escape_link.ts"))?;
                 assert_check_refused_outside(&mut session, &mut backend, "src/escape_link.ts");
             }
             Ok(())
         });
     }
 
-    #[rustfmt::skip]
     #[test]
     fn mcp_check_source_stops_norn_json_walk_at_workspace_root() {
         crate::test_support::assert_hegel(3, |tc| {
             let generated = tc.draw(gs::from_regex("org_[a-z]{6}"));
-            let parent = TempWorkspace::new("confinement-parent").unwrap();
-            parent.write(
-                            "norn.json",
-                r#"{"format":"norn-project/1","name":"outside","sources":["workspace/src"],"scope":{"orgId":"org_outside","environmentId":"prod"}}"#,
-            ).unwrap();
-            parent.write(".github/workflows/ci.yml", "name: outside-ci\non: push\n").unwrap();
-            let workspace_root = parent.path().join("workspace");
-            std::fs::create_dir_all(&workspace_root).unwrap();
-            parent.write("workspace/src/model.ts", crate::test_support::TICKET_TS).unwrap();
-            let without_scope = crate::mcp_tools::call_tool(
-                "norn.check",
-                RuntimeObject::from([("source".into(), RuntimeValue::String("src/model.ts".into()))]),
-                &workspace_root,
-            );
-            let refusal = without_scope.map(|_| ()).unwrap_err();
-            assert!(
-                refusal.explanation.contains("--org") && refusal.explanation.contains("--env"),
-                "expected missing-scope refusal without reading parent norn.json, got: {refusal:?}"
-            );
-            let with_scope = crate::mcp_tools::call_tool(
-                "norn.check",
-                RuntimeObject::from([
-                        ("source".into(), RuntimeValue::String("src/model.ts".into())),
-                        ("org".into(), RuntimeValue::String(generated.as_str().into())),
-                        ("env".into(), RuntimeValue::String("dev".into())),
-                ]),
-                &workspace_root,
-            )
-                .unwrap();
-            assert!(!with_scope.is_error, "confined check with explicit scope failed: {:?}", with_scope.value);
-            assert_eq!(with_scope.value.as_object().and_then(|obj| obj.get("admitted")), Some(&RuntimeValue::Bool(true)));
+            let parent = TempWorkspace::new("confinement-parent")?;
+            let outside = r#"{"format":"norn-project/1","name":"outside","sources":["workspace/src"],"scope":{"orgId":"org_outside","environmentId":"prod"}}"#;
+            parent.write("norn.json", outside)?;
+            parent.write(".github/workflows/ci.yml", "name: outside-ci\non: push\n")?;
+            parent.write("workspace/src/model.ts", crate::test_support::TICKET_TS)?;
+            let root = parent.path().join("workspace");
+            let check = |args: &[(&str, &str)]| {
+                crate::mcp_tools::call_tool("norn.check", strings(args), &root)
+            };
+            let source = ("source", "src/model.ts");
+            refused(check(&[source]), "--org");
+            refused(check(&[source]), "--env");
+            let scoped = check(&[source, ("org", generated.as_str()), ("env", "dev")]).unwrap();
+            let admitted = scoped.value.as_object().and_then(|obj| obj.get("admitted"));
+            let passed = !scoped.is_error && admitted == Some(&RuntimeValue::Bool(true));
+            assert!(passed, "{:?}", scoped.value);
             Ok(())
         });
     }

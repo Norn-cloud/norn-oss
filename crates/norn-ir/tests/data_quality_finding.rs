@@ -25,58 +25,6 @@ fn invariant_rule(version: &str) -> DataQualityRuleRef {
     }
 }
 
-#[test]
-fn obs_evidence_law_identity_survives_redelivery() {
-    crate::assert_hegel(256, |tc| {
-        let law_id = tc.draw(gs::from_regex("[a-z][a-z0-9_]{0,30}"));
-        let version = tc.draw(gs::from_regex("[a-f0-9]{64}"));
-        let delivery = tc.draw(gs::from_regex("[a-z0-9]{1,40}"));
-        let original = finding(
-            "initial",
-            "2026-10-01T09:30:00Z",
-            "2026-10-01T09:30:00Z",
-            "2026-10-01T09:30:01Z",
-            DataQualityFindingStatus::Open,
-            DataQualitySeverity::Error,
-        );
-        let make = |pin: DataQualityRuleRef, observation: &str| {
-            DataQualityFinding::v2(
-                pin,
-                original.subjects.clone(),
-                original.severity,
-                original.message.clone(),
-                original.outcome.clone(),
-                vec![lineage("2026-10-01T09:30:01Z", &[observation])],
-                original.first_seen.clone(),
-                original.last_seen.clone(),
-                original.status,
-            )
-            .expect("finding encodes")
-        };
-        let pin = DataQualityRuleRef::Law {
-            artifact_id: "demo.purity.law".into(),
-            law_id: law_id.clone(),
-            version: version.clone(),
-        };
-        let first = make(pin.clone(), "initial");
-        let replay = make(pin, &delivery);
-        assert_eq!(&first.id, &replay.id);
-        assert_eq!(&first.dedupe_key, &replay.dedupe_key);
-        let changed = make(
-            DataQualityRuleRef::Law {
-                artifact_id: "demo.purity.law".into(),
-                law_id,
-                version: format!("changed:{version}"),
-            },
-            &delivery,
-        );
-        assert_ne!(first.id, changed.id);
-        let encoded = serde_json::to_value(&replay).expect("finding serializes");
-        let decoded: DataQualityFinding = serde_json::from_value(encoded).expect("finding decodes");
-        assert_eq!(decoded, replay);
-    });
-}
-
 fn lineage(recorded_at: &str, observation_ids: &[&str]) -> DataQualityLineage {
     DataQualityLineage::new(
         InstanceProvenance {
@@ -94,15 +42,15 @@ fn lineage(recorded_at: &str, observation_ids: &[&str]) -> DataQualityLineage {
 }
 
 fn finding(
+    rule: DataQualityRuleRef,
     observation_id: &str,
-    first_seen: &str,
     last_seen: &str,
     recorded_at: &str,
     status: DataQualityFindingStatus,
     severity: DataQualitySeverity,
 ) -> DataQualityFinding {
     DataQualityFinding::v2(
-        invariant_rule("0.5.0"),
+        rule,
         vec![DataQualitySubject::new(
             ObjectTypeName("crm.Customer".to_owned()),
             "C-100",
@@ -111,7 +59,7 @@ fn finding(
         "email must be valid",
         DataQualityOutcome::NotSatisfied,
         vec![lineage(recorded_at, &[observation_id])],
-        timestamp(first_seen),
+        timestamp("2026-10-01T09:30:00Z"),
         timestamp(last_seen),
         status,
     )
@@ -119,51 +67,59 @@ fn finding(
 }
 
 #[test]
-fn finding_identity_is_stable_across_replays_and_tracks_changed_evidence() {
-    crate::assert_hegel(64, |tc| {
+fn finding_identity_survives_redelivery_and_tracks_rule_and_evidence() {
+    use DataQualityFindingStatus::{Acknowledged, Open};
+    use DataQualitySeverity::{Error, Warning};
+    crate::assert_hegel(256, |tc| {
         let observation = tc.draw(gs::text().min_size(1).max_size(20));
-        let first = finding(
-            &observation,
-            "2026-10-01T09:30:00Z",
-            "2026-10-01T09:30:00Z",
-            "2026-10-01T09:30:01Z",
-            DataQualityFindingStatus::Open,
-            DataQualitySeverity::Warning,
-        );
-        let replay = finding(
-            "observation-2",
-            "2026-10-01T09:30:00Z",
-            "2026-10-02T12:00:00Z",
-            "2026-10-02T12:00:01Z",
-            DataQualityFindingStatus::Acknowledged,
-            DataQualitySeverity::Error,
-        );
-
-        assert_eq!(first.id, replay.id);
-        assert_eq!(first.dedupe_key, replay.dedupe_key);
-        assert_ne!(first.provenance, replay.provenance);
-        assert_eq!(first.first_seen, replay.first_seen);
-        assert_ne!(first.last_seen, replay.last_seen);
-
-        let changed_evidence = first
-            .clone()
-            .with_evidence_digest("sha256:changed-value")
-            .expect("evidence digest should canonicalize");
-        assert_ne!(first.id, changed_evidence.id);
-        assert_ne!(first.dedupe_key, changed_evidence.dedupe_key);
-
-        let changed_rule_version = DataQualityFinding::v2(
-            invariant_rule("0.6.0"),
-            first.subjects.clone(),
-            first.severity,
-            first.message.clone(),
-            first.outcome.clone(),
-            first.provenance.clone(),
-            first.first_seen.clone(),
-            first.last_seen.clone(),
-            first.status,
-        )
-        .expect("finding identity should canonicalize");
-        assert_ne!(first.id, changed_rule_version.id);
+        let delivery = tc.draw(gs::from_regex("[a-z0-9]{1,40}"));
+        let law_id = tc.draw(gs::from_regex("[a-z][a-z0-9_]{0,30}"));
+        let version = tc.draw(gs::from_regex("[a-f0-9]{64}"));
+        let law = |version: String| DataQualityRuleRef::Law {
+            artifact_id: "demo.purity.law".into(),
+            law_id: law_id.clone(),
+            version,
+        };
+        let rules = [
+            (invariant_rule("0.5.0"), invariant_rule("0.6.0")),
+            (law(version.clone()), law(format!("changed:{version}"))),
+        ];
+        for (rule, changed_rule) in rules {
+            let first_at = |rule| {
+                finding(
+                    rule,
+                    &observation,
+                    "2026-10-01T09:30:00Z",
+                    "2026-10-01T09:30:01Z",
+                    Open,
+                    Warning,
+                )
+            };
+            let first = first_at(rule.clone());
+            let replay = finding(
+                rule,
+                &delivery,
+                "2026-10-02T12:00:00Z",
+                "2026-10-02T12:00:01Z",
+                Acknowledged,
+                Error,
+            );
+            assert_eq!(
+                (&first.id, &first.dedupe_key),
+                (&replay.id, &replay.dedupe_key)
+            );
+            assert_eq!(first.first_seen, replay.first_seen);
+            assert_ne!(first.provenance, replay.provenance);
+            assert_ne!(first.last_seen, replay.last_seen);
+            let evidence = first.clone().with_evidence_digest("sha256:changed-value");
+            let evidence = evidence.expect("evidence digest should canonicalize");
+            assert_ne!(first.id, evidence.id);
+            assert_ne!(first.dedupe_key, evidence.dedupe_key);
+            assert_ne!(first.id, first_at(changed_rule).id);
+            let encoded = serde_json::to_value(&replay).expect("finding serializes");
+            let decoded: DataQualityFinding =
+                serde_json::from_value(encoded).expect("finding decodes");
+            assert_eq!(decoded, replay);
+        }
     });
 }

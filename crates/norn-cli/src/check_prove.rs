@@ -275,7 +275,6 @@ fn build_sidecar_with_solver(
 #[allow(clippy::expect_used, reason = "context parser unit test")]
 mod tests {
     use norn_testkit::hegel::generators as gs;
-    #[rustfmt::skip]
     #[test]
     fn parse_context_parts_preserves_tenant_and_rejects_malformed() {
         crate::test_support::assert_hegel(3, |tc| {

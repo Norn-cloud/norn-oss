@@ -1,0 +1,10 @@
+[
+  {"id": "L1", "order_id": "O1", "sku": "SKU-1", "qty": 1, "gross": 10.00, "discount": 0.00, "net": 10.00},
+  {"id": "L2", "order_id": "O1", "sku": "SKU-2", "qty": 2, "gross": 20.00, "discount": 2.00, "net": 18.00},
+  {"id": "L3", "order_id": "O2", "sku": "SKU-0", "qty": 3, "gross": 30.00, "discount": 0.00, "net": 30.00},
+  {"id": "L4", "order_id": "O2", "sku": "SKU-1", "qty": 4, "gross": 40.00, "discount": 4.00, "net": 36.00},
+  {"id": "L5", "order_id": "O3", "sku": "SKU-2", "qty": 5, "gross": 50.00, "discount": 0.00, "net": 50.00},
+  {"id": "L6", "order_id": "O3", "sku": "SKU-0", "qty": 6, "gross": 60.00, "discount": 6.00, "net": 54.00},
+  {"id": "L7", "order_id": "O4", "sku": "SKU-1", "qty": 7, "gross": 70.00, "discount": 0.00, "net": 70.00},
+  {"id": "L8", "order_id": "O4", "sku": "SKU-2", "qty": 8, "gross": 80.00, "discount": 8.00, "net": 72.00}
+]

@@ -137,24 +137,17 @@ fn obs_link_identity_retains_explicit_targets_and_nullable_clears() {
         assert_eq!(&projected, clear);
         assert_eq!(clear.provenance.transform.as_deref(), Some("row.optional"));
         assert_ne!(target.id().expect("id"), clear.id().expect("id"));
-        let mut changed = target.clone();
-        changed.provenance.source.system = other_source;
-        assert_ne!(
-            target.id().expect("id"),
-            changed.id().expect("other source")
-        );
-        changed = target.clone();
-        changed.provenance.mapping_version.0 = "synthetic.mapping@2".into();
-        assert_ne!(
-            target.id().expect("id"),
-            changed.id().expect("other mapping pin")
-        );
-        changed = target.clone();
-        changed.observation_id = "mapping-bundle:second".into();
-        assert_ne!(
-            target.id().expect("id"),
-            changed.id().expect("other observation")
-        );
+        let pin = tc.draw(gs::integers::<u16>().min_value(2));
+        let occurrence = tc.draw(gs::from_regex("[a-z]{1,8}"));
+        tc.assume(occurrence != "first");
+        let (mut source, mut mapping, mut observed) =
+            (target.clone(), target.clone(), target.clone());
+        source.provenance.source.system = other_source;
+        mapping.provenance.mapping_version.0 = format!("synthetic.mapping@{pin}");
+        observed.observation_id = format!("mapping-bundle:{occurrence}");
+        for changed in [source, mapping, observed] {
+            assert_ne!(target.id().expect("id"), changed.id().expect("changed"));
+        }
         let encoded = serde_json::to_value(target).expect("encode");
         assert_eq!(
             serde_json::from_value::<norn_ir::mapping::ObservedLinkClaim>(encoded).expect("decode"),

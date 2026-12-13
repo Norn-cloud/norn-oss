@@ -22,53 +22,40 @@ fn call(ws: &TempWorkspace, tool: &str, arguments: &Value) -> Value {
     serde_json::from_slice(&output.value.canonical_json().unwrap()).unwrap()
 }
 
-#[rustfmt::skip]
 #[test]
 fn oracle_every_advertised_argument_is_a_matching_clap_argument() {
-    crate::test_support::assert_hegel(64, |tc| {
     let mut root = Cli::command();
     root.build();
-    let index = tc.draw(gs::integers::<usize>().max_value(TOOL_SPECS.len().saturating_sub(1)));
-    {
-        let spec = TOOL_SPECS.get(index).ok_or("tool spec")?;
-        let mut subcmd = root.find_subcommand(spec.op).unwrap();
+    norn_testkit::finite::check_property(TOOL_SPECS, |spec| {
+        let mut command = root.find_subcommand(spec.op).unwrap();
         if let Some(sub) = spec.subcommand {
-            subcmd = subcmd.find_subcommand(sub).unwrap();
+            command = command.find_subcommand(sub).unwrap();
         }
         for param in spec.params {
-            let arg = subcmd
-                .get_arguments()
-                .find(|arg| arg.get_id().as_str() == param.key)
-                .unwrap_or_else(|| panic!("norn {} has no `{}`", spec.op, param.key));
-            let repeats = matches!(arg.get_action(), ArgAction::Append);
-            match param.kind {
-                ParamKind::Flag => assert!(!arg.get_action().takes_values(), "{}", param.key),
-                ParamKind::TextList => assert!(repeats, "{} must repeat", param.key),
-                ParamKind::Text => {
-                    assert!(arg.get_action().takes_values() && !repeats, "{}", param.key);
-                }
-                ParamKind::Choice(values) => {
-                    let possible = arg.get_possible_values();
-                    assert!(
-                        values
-                            .iter()
-                            .all(|v| possible.iter().any(|p| p.get_name() == *v))
-                    );
-                }
-            }
+            let (mut args, key) = (command.get_arguments(), param.key);
+            let arg = args.find(|arg| arg.get_id().as_str() == key);
+            let arg = arg.unwrap_or_else(|| panic!("norn {} has no `{key}`", spec.op));
+            let (action, possible) = (arg.get_action(), arg.get_possible_values());
+            let repeats = matches!(action, ArgAction::Append);
+            let offered = |v: &&str| possible.iter().any(|p| p.get_name() == *v);
+            let held = match param.kind {
+                ParamKind::Flag => !action.takes_values(),
+                ParamKind::TextList => repeats,
+                ParamKind::Text => action.takes_values() && !repeats,
+                ParamKind::Choice(values) => values.iter().all(offered),
+            };
+            assert!(held, "norn {} `{key}`", spec.op);
         }
-    }
-    Ok(())
     });
 }
 
-#[rustfmt::skip]
 #[test]
 fn confined_imports_fold_parent_dirs_within_the_root_and_the_fd_walker_refuses_them() {
     crate::test_support::assert_hegel(3, |tc| {
         let generated = tc.draw(gs::from_regex("src/([.][.]/src/){1,5}shared/types[.]ts"));
         let ws = TempWorkspace::new("confined-imports").unwrap();
-        ws.write("src/shared/types.ts", "export type TicketNote = string\n").unwrap();
+        let note = "export type TicketNote = string\n";
+        ws.write("src/shared/types.ts", note).unwrap();
         let model = format!("import type {{ TicketNote }} from \"../shared/types\"\n{TICKET_TS}");
         ws.write("src/app/model.ts", &model).unwrap();
         let req = json!({ "path": "src/app/model.ts", "org": "org_ops", "env": "dev" });
@@ -82,7 +69,6 @@ fn confined_imports_fold_parent_dirs_within_the_root_and_the_fd_walker_refuses_t
     });
 }
 
-#[rustfmt::skip]
 #[test]
 fn mcp_explain_dispatches_outline_role_and_who_can_read() {
     crate::test_support::assert_hegel(3, |tc| {
@@ -90,10 +76,16 @@ fn mcp_explain_dispatches_outline_role_and_who_can_read() {
         let ws = TempWorkspace::new("mcp-explain-semantic").unwrap();
         let sc = json!({"orgId":"org_demo","environmentId":"dev"});
         ws.write("defs.json", &json!([{"artifactId":"hr.Shift.entity","dependencies":[],"irVersion":"0.1","kind":"entity","lifecycle":"active","name":"Shift","namespace":"hr","payload":{"entityVersion":"2.0","objectType":{"name":"hr.Shift","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"cashier_id","type":{"kind":"text"}}]}},"provenance":{"source":"system","sourcePath":"test"},"scope":sc,"version":"1.0.0"},{"artifactId":"hr.access.policy","dependencies":[],"irVersion":"0.1","kind":"policy","lifecycle":"active","name":"Access","namespace":"hr","payload":{"accessVersion":"0.1","policyId":"hr.access","rules":[{"ruleId":"own","actions":["norn.read"],"resourceType":"hr.Shift","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":[generated.as_str()]}},{"resource":{"name":"cashier_id","op":"eq","value":{"principalAttribute":"id"}}}]}]},"provenance":{"source":"system","sourcePath":"test"},"scope":sc,"version":"1.0.0"}]).to_string()).unwrap();
-        assert_eq!(call(&ws, "norn.explain", &json!({"kind":"outline","defs":"defs.json","format":"json","detail":"full"}))["objects"][0]["name"], "hr.Shift");
-        assert_eq!(call(&ws, "norn.explain", &json!({"kind":"role","id":generated.as_str(),"defs":"defs.json","format":"json","detail":"full"}))["readableTypes"][0]["resourceType"], "hr.Shift");
-        for (vals, want) in [(r#"{"cashier_id":"u:1"}"#, true), (r#"{"cashier_id":"u:2"}"#, false)] {
-            assert_eq!(call(&ws, "norn.explain", &json!({"kind":"object","id":"hr.Shift","who_can_read":true,"defs":"defs.json","format":"json","principal":"u:1","role":[generated.as_str()],"resource":"s1","resource_values":vals,"revision":"r1","detail":"full"}))["decision"]["directReadAllowed"], want);
+        let explain = |req: Value| call(&ws, "norn.explain", &req);
+        let outline = json!({"kind":"outline","defs":"defs.json","format":"json","detail":"full"});
+        assert_eq!(explain(outline)["objects"][0]["name"], "hr.Shift");
+        let role = json!({"kind":"role","id":generated.as_str(),"defs":"defs.json","format":"json","detail":"full"});
+        let readable = explain(role)["readableTypes"][0]["resourceType"].take();
+        assert_eq!(readable, "hr.Shift");
+        for (cashier, want) in [("u:1", true), ("u:2", false)] {
+            let vals = format!(r#"{{"cashier_id":"{cashier}"}}"#);
+            let req = json!({"kind":"object","id":"hr.Shift","who_can_read":true,"defs":"defs.json","format":"json","principal":"u:1","role":[generated.as_str()],"resource":"s1","resource_values":vals,"revision":"r1","detail":"full"});
+            assert_eq!(explain(req)["decision"]["directReadAllowed"], want);
         }
         Ok(())
     });

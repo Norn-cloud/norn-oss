@@ -843,14 +843,17 @@ mod tests {
     use super::*;
     use norn_testkit::hegel::generators as gs;
 
-    #[rustfmt::skip]
     #[test]
     fn milp_rostering_economics_refusal_and_confinement() {
         crate::test_support::assert_hegel(3, |tc| {
             let generated = tc.draw(gs::from_regex("[.][.]/[a-z]{4}[.]json"));
             let d = tempfile::tempdir()?;
             let run = |p: PathBuf| {
-                let a = OptimizeArgs { problem: Some(p), economics: None, json: true };
+                let a = OptimizeArgs {
+                    problem: Some(p),
+                    economics: None,
+                    json: true,
+                };
                 execute_with_boundary(&a, d.path())
             };
             let (r_p, e_p) = (d.path().join("r.json"), d.path().join("e.json"));
@@ -860,18 +863,16 @@ mod tests {
             let (o1, o2) = (run(r_p.clone()), run(r_p));
             let j: Value = serde_json::from_str(&o1.stdout).unwrap_or(Value::Null);
             assert_eq!((o1.exit_code, o1.stdout == o2.stdout), (0, true));
-            assert_eq!(j.get("status").and_then(Value::as_str), Some("optimal"));
-            assert_eq!(j.get("receiptSha256").and_then(Value::as_str).map(str::len), Some(64));
-            assert_eq!(
-                (j.pointer("/solution/a").and_then(Value::as_f64), j.pointer("/solution/b").and_then(Value::as_f64)),
-                (Some(1.0), Some(0.0))
-            );
+            let receipt = j["receiptSha256"].as_str().map(str::len);
+            assert_eq!((j["status"].as_str(), receipt), (Some("optimal"), Some(64)));
+            let at = |p: &str| j.pointer(p).and_then(Value::as_f64);
+            let solution = (at("/solution/a"), at("/solution/b"));
+            assert_eq!(solution, (Some(1.0), Some(0.0)));
             let rf = run(e_p);
             let rj: Value = serde_json::from_str(&rf.stdout).unwrap_or(Value::Null);
-            assert_eq!(
-                (rf.exit_code, rj.get("code").and_then(Value::as_str)),
-                (1, Some("optimize.economics.undeclared_asymmetric_risk"))
-            );
+            let refusal = (rf.exit_code, rj["code"].as_str());
+            let risk = "optimize.economics.undeclared_asymmetric_risk";
+            assert_eq!(refusal, (1, Some(risk)));
             assert_eq!(run(PathBuf::from(generated.as_str())).exit_code, 2);
             Ok(())
         });

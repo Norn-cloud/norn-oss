@@ -889,7 +889,6 @@ mod tests {
         }).collect())
     }
 
-    #[rustfmt::skip]
     #[test]
     fn plans_are_sorted_refuse_unsafe_resources_and_report_drift() {
         crate::test_support::assert_hegel(3, |tc| {
@@ -920,7 +919,6 @@ mod tests {
         });
     }
 
-    #[rustfmt::skip]
     #[test]
     fn oracle_applying_a_plan_converges_and_is_order_independent() {
         crate::test_support::assert_hegel(16, |tc| {
@@ -947,7 +945,6 @@ mod tests {
         });
     }
 
-    #[rustfmt::skip]
     #[test]
     fn manifests_and_snapshots_fail_closed() {
         crate::test_support::assert_hegel(3, |tc| {
@@ -972,7 +969,6 @@ mod tests {
         });
     }
 
-    #[rustfmt::skip]
     #[test]
     fn the_command_renders_text_and_json_and_sets_exit_codes() {
         crate::test_support::assert_hegel(3, |tc| {

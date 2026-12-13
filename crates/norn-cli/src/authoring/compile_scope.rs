@@ -183,7 +183,6 @@ mod tests {
         }
     }
 
-    #[rustfmt::skip]
     #[test]
     fn compile_reads_ancestor_scope_and_emits_project_relative_source_paths() {
         crate::test_support::assert_hegel(3, |tc| {
@@ -191,9 +190,11 @@ mod tests {
             let (project, orphan_dir) = (tempfile::tempdir()?, tempfile::tempdir()?);
             let root = project.path();
             std::fs::create_dir_all(root.join("src"))?;
-            let manifest = r#"{"sources":["src"],"scope":{"orgId":"org_scope","environmentId":"stage"}}"#;
+            let manifest =
+                r#"{"sources":["src"],"scope":{"orgId":"org_scope","environmentId":"stage"}}"#;
             std::fs::write(root.join("norn.json"), manifest)?;
-            let task = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/norn-ts/fixtures/quickstart/task.ts");
+            let task = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tools/norn-ts/fixtures/quickstart/task.ts");
             std::fs::copy(task, root.join(generated.as_str()))?;
             let absolute = std::fs::canonicalize(root.join(generated.as_str()))?;
             let inherited = execute_compile(&compile_args(absolute.clone(), None));

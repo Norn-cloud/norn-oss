@@ -884,7 +884,6 @@ mod tests {
         }
     }
 
-    #[rustfmt::skip]
     #[test]
     fn checker_lints_lexicons_and_sync_refuses_a_translation_that_drops_a_locked_term() {
         crate::test_support::assert_hegel(3, |tc| {
@@ -892,7 +891,9 @@ mod tests {
             let root = Path::new(env!("CARGO_MANIFEST_DIR"));
             let ui = include_str!("../../tests/fixtures/i18n/messages.tsx");
             let sites = scan_t_call_sites(ui, "default");
-            let actual = sites.iter().map(|s| (&*s.namespace, &*s.content_hash, &*s.text));
+            let actual = sites
+                .iter()
+                .map(|s| (&*s.namespace, &*s.content_hash, &*s.text));
             assert!(actual.eq([("nested", "save", "(Save)"), ("good", "real", "Hello")]));
             for code in ["ambiguous_alias", "glossary_violation"] {
                 let dir = tempfile::tempdir()?;

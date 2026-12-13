@@ -1,0 +1,205 @@
+{
+  "typescript": null,
+  "datasets": [
+    {
+      "dataset": "orders",
+      "entity": "Order",
+      "sampledRows": 20,
+      "truncated": false,
+      "rowKey": "id",
+      "candidateKeys": [
+        "id"
+      ],
+      "lifecycle": {
+        "column": "status",
+        "states": [
+          "draft",
+          "paid",
+          "void"
+        ],
+        "initial": "draft"
+      },
+      "currencyPairs": [
+        {
+          "amount": "subtotal",
+          "currency": "currency"
+        },
+        {
+          "amount": "tax",
+          "currency": "currency"
+        },
+        {
+          "amount": "total",
+          "currency": "currency"
+        }
+      ],
+      "columns": [
+        {
+          "name": "currency",
+          "property": "currency",
+          "kind": "currency",
+          "presentRows": 20,
+          "nullRows": 0,
+          "distinctValues": 2,
+          "unique": false
+        },
+        {
+          "name": "customer_id",
+          "property": "customer_id",
+          "kind": "text",
+          "presentRows": 20,
+          "nullRows": 0,
+          "distinctValues": 11,
+          "unique": false
+        },
+        {
+          "name": "due_on",
+          "property": "due_on",
+          "kind": "date",
+          "presentRows": 20,
+          "nullRows": 0,
+          "distinctValues": 20,
+          "unique": true
+        },
+        {
+          "name": "id",
+          "property": "id",
+          "kind": "text",
+          "presentRows": 20,
+          "nullRows": 0,
+          "distinctValues": 20,
+          "unique": true
+        },
+        {
+          "name": "issued_on",
+          "property": "issued_on",
+          "kind": "date",
+          "presentRows": 20,
+          "nullRows": 0,
+          "distinctValues": 20,
+          "unique": true
+        },
+        {
+          "name": "status",
+          "property": "status",
+          "kind": "text",
+          "presentRows": 20,
+          "nullRows": 0,
+          "distinctValues": 3,
+          "unique": false,
+          "literals": [
+            "draft",
+            "paid",
+            "void"
+          ]
+        },
+        {
+          "name": "subtotal",
+          "property": "subtotal",
+          "kind": "decimal",
+          "scale": 2,
+          "presentRows": 20,
+          "nullRows": 0,
+          "distinctValues": 20,
+          "unique": true
+        },
+        {
+          "name": "tax",
+          "property": "tax",
+          "kind": "decimal",
+          "scale": 2,
+          "presentRows": 20,
+          "nullRows": 0,
+          "distinctValues": 20,
+          "unique": true
+        },
+        {
+          "name": "total",
+          "property": "total",
+          "kind": "decimal",
+          "scale": 2,
+          "presentRows": 20,
+          "nullRows": 0,
+          "distinctValues": 20,
+          "unique": true
+        }
+      ]
+    }
+  ],
+  "links": [],
+  "laws": [
+    {
+      "dataset": "orders",
+      "id": "order_subtotal_non_negative",
+      "kind": "non_negative",
+      "expression": "subtotal >= 0",
+      "satisfiedRows": 20,
+      "violatedRows": 0,
+      "sampleViolationIds": [],
+      "confidence": "high",
+      "enforced": true
+    },
+    {
+      "dataset": "orders",
+      "id": "order_tax_non_negative",
+      "kind": "non_negative",
+      "expression": "tax >= 0",
+      "satisfiedRows": 20,
+      "violatedRows": 0,
+      "sampleViolationIds": [],
+      "confidence": "high",
+      "enforced": true
+    },
+    {
+      "dataset": "orders",
+      "id": "order_total_non_negative",
+      "kind": "non_negative",
+      "expression": "total >= 0",
+      "satisfiedRows": 20,
+      "violatedRows": 0,
+      "sampleViolationIds": [],
+      "confidence": "high",
+      "enforced": true
+    },
+    {
+      "dataset": "orders",
+      "id": "order_total_balances",
+      "kind": "additive",
+      "expression": "total == subtotal + tax",
+      "satisfiedRows": 19,
+      "violatedRows": 1,
+      "sampleViolationIds": [
+        "O7"
+      ],
+      "confidence": "medium",
+      "enforced": false
+    },
+    {
+      "dataset": "orders",
+      "id": "order_issued_on_not_after_due_on",
+      "kind": "temporal_order",
+      "expression": "issued_on <= due_on",
+      "satisfiedRows": 20,
+      "violatedRows": 0,
+      "sampleViolationIds": [],
+      "confidence": "high",
+      "enforced": true
+    }
+  ],
+  "markings": [],
+  "quarantine": [
+    {
+      "dataset": "orders",
+      "reason": "law_violation",
+      "rule": "order_total_balances",
+      "rows": 1,
+      "rowIds": [
+        "O7"
+      ]
+    }
+  ],
+  "warnings": [
+    "Types, keys, links, laws and markings are inferred from at most 4096 sampled rows per dataset. Review every proposal.",
+    "1 law proposals have violations or nullable operands and are emitted as review comments."
+  ]
+}

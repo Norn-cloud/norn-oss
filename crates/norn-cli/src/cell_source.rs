@@ -394,24 +394,15 @@ mod tests {
     use super::resolve_target;
     use crate::cell::Target;
 
-    fn base_target() -> Target {
-        Target::default()
-    }
-
-    #[rustfmt::skip]
     #[test]
-    fn resolves_default_named_and_cli_overridden_targets_from_manifest() {
+    fn resolves_manifest_targets_and_refuses_missing_fields_and_raw_secrets() {
         crate::test_support::assert_hegel(3, |tc| {
             let generated = tc.draw(gs::from_regex("org_dev[a-z]{4}"));
             let scratch = TempWorkspace::new("targets")?;
-            scratch.write(
-                        "norn.json",
-                &json!({"format": "norn-project/1", "name": "demo-app", "sources": ["src"], "scope": {"orgId": "org_fallback", "environmentId": "dev_fallback"}, "defaultTarget": "dev", "targets": {"dev": {"url": "http://127.0.0.1:8787", "org": generated.as_str(), "env": "dev", "tokenEnv": "NORN_DEV_TOKEN"}, "staging": {"url": "https://staging.example.com", "org": "org_stage", "env": "staging"}}})
-                    .to_string(),
-            )?;
-            let src_dir = scratch.path().join("src");
-            std::fs::create_dir_all(&src_dir)?;
-            let mut req = base_target();
+            let manifest = json!({"format": "norn-project/1", "name": "demo-app", "sources": ["src"], "scope": {"orgId": "org_fallback", "environmentId": "dev_fallback"}, "defaultTarget": "dev", "targets": {"dev": {"url": "http://127.0.0.1:8787", "org": generated.as_str(), "env": "dev", "tokenEnv": "NORN_DEV_TOKEN"}, "staging": {"url": "https://staging.example.com", "org": "org_stage", "env": "staging"}}});
+            scratch.write("norn.json", &manifest.to_string())?;
+            std::fs::create_dir_all(scratch.path().join("src"))?;
+            let mut req = Target::default();
             req.source_input.source = Some(scratch.path().to_path_buf());
             let dev = resolve_target(&req)?;
             assert_eq!(dev.url, "http://127.0.0.1:8787");
@@ -426,28 +417,18 @@ mod tests {
             assert_eq!(staging.env, "preview");
             assert_eq!(staging.token_env, None);
             req.profile = Some("prod".to_owned());
-            let err = resolve_target(&req).err().ok_or("missing target profile must fail closed")?;
+            let err = resolve_target(&req).err().ok_or("prod must fail closed")?;
             assert!(err.contains("prod"), "{err}");
-            Ok(())
-        });
-    }
-
-    #[rustfmt::skip]
-    #[test]
-    fn refuses_missing_fields_and_raw_secrets_in_manifest_targets() {
-        crate::test_support::assert_hegel(3, |tc| {
-            let generated = tc.draw(gs::from_regex("sk_[0-9a-z]{8,40}"));
-            let scratch = TempWorkspace::new("bad-targets")?;
-            scratch.write(
-                        "norn.json",
-                &json!({"format": "norn-project/1", "name": "bad-secret-app", "sources": ["src"], "defaultTarget": "dev", "targets": {"dev": {"url": "https://cells.example.com", "token": generated.as_str()}}})
-                    .to_string(),
-            )?;
+            let secret = tc.draw(gs::from_regex("sk_[0-9a-z]{8,40}"));
+            let bad = TempWorkspace::new("bad-targets")?;
+            let manifest = json!({"format": "norn-project/1", "name": "bad-secret-app", "sources": ["src"], "defaultTarget": "dev", "targets": {"dev": {"url": "https://cells.example.com", "token": secret.as_str()}}});
+            bad.write("norn.json", &manifest.to_string())?;
             let lonely = TempWorkspace::new("no-manifest")?;
-            for (source, needles) in
-            [(scratch.path(), &["tokenEnv"][..]), (lonely.path(), &["--url", "Example norn.json"][..])]
-            {
-                let mut req = base_target();
+            for (source, needles) in [
+                (bad.path(), &["tokenEnv"][..]),
+                (lonely.path(), &["--url", "Example norn.json"][..]),
+            ] {
+                let mut req = Target::default();
                 req.source_input.source = Some(source.to_path_buf());
                 let err = resolve_target(&req).err().ok_or("must refuse")?;
                 assert!(needles.iter().all(|needle| err.contains(needle)), "{err}");

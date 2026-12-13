@@ -872,7 +872,6 @@ mod tests {
         Ok(dir)
     }
 
-    #[rustfmt::skip]
     #[test]
     fn credentials_and_proxy_follow_transport_policy() {
         crate::test_support::assert_hegel(256, |tc| {
@@ -895,7 +894,6 @@ mod tests {
         });
     }
 
-    #[rustfmt::skip]
     #[cfg(unix)]
     #[test]
     fn linked_or_oversized_packs_are_refused_not_followed() {
@@ -935,7 +933,6 @@ mod tests {
         });
     }
 
-    #[rustfmt::skip]
     #[cfg(unix)]
     #[test]
     fn directory_listing_memory_is_bounded_while_enumerating() {
@@ -955,7 +952,6 @@ mod tests {
         });
     }
 
-    #[rustfmt::skip]
     #[cfg(target_os = "linux")]
     #[test]
     fn a_fifo_artifact_is_refused_without_blocking() {
@@ -970,7 +966,6 @@ mod tests {
         });
     }
 
-    #[rustfmt::skip]
     #[cfg(unix)]
     #[test]
     fn oracle_plan_and_apply_send_one_snapshot_with_exact_numbers() {
