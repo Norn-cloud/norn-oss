@@ -1,5 +1,3 @@
-//! Scope isolation for entity dependencies and extension fields read or written by actions.
-
 use crate::checker_fixture::check_set;
 use crate::ir_fixture as ir;
 use norn_checker::{
@@ -70,10 +68,6 @@ fn findings_for(findings: &[Diagnostic], artifact_id: &str) -> Vec<String> {
         .collect()
 }
 
-#[allow(
-    clippy::indexing_slicing,
-    reason = "the action fixture and its effect program are JSON objects"
-)]
 fn action(
     id: &str,
     scope: &Value,

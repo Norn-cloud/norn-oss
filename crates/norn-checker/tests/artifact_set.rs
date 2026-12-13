@@ -1,21 +1,3 @@
-#![allow(
-    clippy::expect_used,
-    clippy::panic,
-    clippy::indexing_slicing,
-    missing_docs,
-    reason = "integration-test crate"
-)]
-
-//! The artifact-set resolver and the T3 entry point that
-//! runs the per-kind set checks over the resolved set.
-//!
-//! The cases are data: `fixtures/ir/artifact-set/*.case.json` each name an
-//! installed base, an optional tenant layer, and candidate artifacts (a
-//! fixture path under `fixtures/`, optionally with top-level envelope members
-//! replaced by `patch`), and list the exact `(artifactId, code, pointer)`
-//! findings of [`check_artifact_set`]. Every resolution code has at least one
-//! negative case, and valid sets have an empty expectation.
-
 use crate::core_preservation_fixtures::read_json;
 use std::collections::BTreeSet;
 use std::fs;
@@ -30,7 +12,6 @@ fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures")
 }
 
-/// A case artifact: a fixture path, or `{fixture, patch}`.
 fn artifact(entry: &Value) -> ArtifactEnvelope {
     let path = entry.as_str().or_else(|| entry["fixture"].as_str());
     let mut value = read_json(&fixtures().join(path.expect("fixture path")));
@@ -53,7 +34,6 @@ fn located(f: norn_checker::Diagnostic) -> Vec<String> {
     vec![id, code, f.span.map_or_default(|span| span.pointer)]
 }
 
-/// `(artifactId, code, pointer)` of every [`check_artifact_set`] finding.
 fn run(case: &Value) -> Vec<Vec<String>> {
     diagnostics(case).into_iter().map(located).collect()
 }

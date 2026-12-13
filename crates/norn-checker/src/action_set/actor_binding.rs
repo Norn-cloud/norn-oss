@@ -891,7 +891,6 @@ mod tests {
             .expect("fixture artifact")
     }
 
-    /// The scoped view the fixture's actions resolve names through.
     fn scoped(artifacts: &[ArtifactEnvelope]) -> ScopedView<'_> {
         ScopedView::of(&artifacts[0], artifacts, &[], &BTreeSet::new())
     }

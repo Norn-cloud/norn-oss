@@ -12,6 +12,14 @@
     clippy::duplicate_mod,
     reason = "each suite keeps the visibility and the shared helpers it had as its own test binary"
 )]
+#![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used,
+    missing_docs,
+    reason = "integration fixtures fail loudly"
+)]
 
 mod artifact_set;
 mod check_receipt;
@@ -38,7 +46,6 @@ mod lifecycle_writes;
 mod mapping;
 mod metric;
 mod object_types;
-mod obligations;
 mod ontology_pack;
 mod ontology_registry;
 mod principal_inputs;
@@ -49,7 +56,6 @@ mod quantity_ledger_expression;
 mod quantity_ledger_properties;
 mod restatement;
 mod transform;
-mod transform_sql;
 mod v2_extension;
 
 #[path = "support/checker_fixture.rs"]

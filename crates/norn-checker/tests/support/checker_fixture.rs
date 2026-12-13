@@ -41,7 +41,6 @@ pub(crate) fn assert_code(findings: &[Diagnostic], code: &str) {
     );
 }
 
-#[allow(clippy::expect_used, reason = "typed fixture envelope")]
 pub(crate) fn envelope(id: &str, kind: &str, payload: &serde_json::Value) -> ArtifactEnvelope {
     let (ns, name) = id.split_once('.').expect("qualified id");
     serde_json::from_value(

@@ -1,8 +1,5 @@
 #![allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
     clippy::pedantic,
-    missing_docs,
     reason = "focused contract tests use fixture-oriented helpers"
 )]
 #![deny(

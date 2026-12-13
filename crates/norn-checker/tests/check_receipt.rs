@@ -1,22 +1,7 @@
-#![allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    missing_docs,
-    reason = "integration-test crate"
-)]
-
-//! The checker receipt binds the ZEN Expression type
-//! environment reference and the expression checker profile into
-//! the receipt beside the resource-limit profile, the artifact-set identity,
-//! the checker version, and the findings digest.
-
 use std::collections::BTreeSet;
 
-use norn_checker::{
-    CheckReceipt, CheckedArtifactSet, EntityArtifactSetContext, TenantLayer,
-    check_artifact_set_with_receipt,
-};
-use norn_ir::{ArtifactEnvelope, PropertyTypeName, ResourceLimitProfile};
+use norn_checker::{CheckReceipt, EntityArtifactSetContext, check_artifact_set_with_receipt};
+use norn_ir::{ArtifactEnvelope, ResourceLimitProfile};
 use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
 
@@ -32,10 +17,6 @@ const SUPPLIER: &str =
 const SKU: &str =
     include_str!("../../../fixtures/ir/entity-v2/artifact-set/retail-sku.entity.json");
 
-fn json_of(source: &str) -> Value {
-    serde_json::from_str(source).expect("fixture should parse")
-}
-
 fn envelopes(values: &[Value]) -> Vec<ArtifactEnvelope> {
     values
         .iter()
@@ -46,50 +27,20 @@ fn envelopes(values: &[Value]) -> Vec<ArtifactEnvelope> {
 
 fn registry_layer() -> Vec<Value> {
     [CATALOG, INTERFACE, SUPPLIER, SKU]
-        .into_iter()
-        .map(json_of)
-        .collect()
-}
-
-fn check_with(
-    artifacts: &[Value],
-    base: &[Value],
-    registry: &BTreeSet<PropertyTypeName>,
-    tenant: Option<TenantLayer<'_>>,
-    limits: &ResourceLimitProfile,
-) -> CheckedArtifactSet {
-    let base = envelopes(base);
-    let context = EntityArtifactSetContext {
-        registry,
-        base: &base,
-        tenant,
-    };
-    check_artifact_set_with_receipt(
-        &fixture_sources(&envelopes(artifacts), context.base),
-        &context,
-        limits,
-    )
-    .expect("receipt should be issued")
-}
-
-fn check(artifacts: &[Value]) -> CheckedArtifactSet {
-    check_with(
-        artifacts,
-        &[],
-        &BTreeSet::new(),
-        None,
-        &ResourceLimitProfile::norn_limits_v1(),
-    )
+        .map(|source| serde_json::from_str::<Value>(source).expect("fixture should parse"))
+        .into()
 }
 
 fn receipt(artifacts: &[Value]) -> CheckReceipt {
-    let checked = check(artifacts);
-    assert_eq!(
-        checked.diagnostics,
-        [],
-        "fixture set should be clean: {:?}",
-        checked.diagnostics
-    );
+    let context = EntityArtifactSetContext {
+        registry: &BTreeSet::new(),
+        base: &[],
+        tenant: None,
+    };
+    let sources = fixture_sources(&envelopes(artifacts), &[]);
+    let limits = ResourceLimitProfile::norn_limits_v1();
+    let checked = check_artifact_set_with_receipt(&sources, &context, &limits).expect("receipt");
+    assert_eq!(checked.diagnostics, [], "fixture set should be clean");
     checked.receipt
 }
 

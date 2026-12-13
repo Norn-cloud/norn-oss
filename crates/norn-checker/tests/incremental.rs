@@ -1,9 +1,3 @@
-#![allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    missing_docs,
-    reason = "differential admission fixtures"
-)]
 use std::collections::BTreeSet;
 
 use norn_checker::{Admission, AdmissionCache};

@@ -1,9 +1,3 @@
-#![allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    missing_docs,
-    reason = "integration scenarios"
-)]
 use crate::checker_fixture::check_set as findings;
 use crate::checker_fixture::ints;
 use crate::ir_fixture as ir;

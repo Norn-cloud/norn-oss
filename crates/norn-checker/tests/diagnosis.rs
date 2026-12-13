@@ -1,4 +1,3 @@
-//! DIAG-CORE-1, DIAG-REPAIR-1 and DIAG-UNKNOWN-1.
 use norn_checker::consistency::diagnosis::{ChaseOracle, Declaration, Oracle, Verdict, diagnose};
 use norn_checker::consistency::{
     Atom, ChaseBudget, Dependency, Egd, Fact, RuleOrigin, Term, Theory, Value,
@@ -110,8 +109,6 @@ fn chase_matches_exhaustive_diagnosis() {
     });
 }
 
-/// Every oracle over four declarations is an antichain of non-empty minimal
-/// cores (Dedekind M(4) = 168, less the antichain holding the empty set).
 #[test]
 fn every_conflict_antichain_matches_exhaustive() {
     let members =

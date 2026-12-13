@@ -1,8 +1,5 @@
 #![allow(
-    clippy::expect_used,
     clippy::pedantic,
-    clippy::unwrap_used,
-    missing_docs,
     reason = "boundary contract tests intentionally fail hard on broken fixtures"
 )]
 #![deny(

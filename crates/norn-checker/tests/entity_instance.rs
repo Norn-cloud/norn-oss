@@ -1,10 +1,4 @@
-#![allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    clippy::needless_pass_by_value,
-    missing_docs,
-    reason = "integration-test crate"
-)]
+#![allow(clippy::needless_pass_by_value, reason = "integration-test crate")]
 
 use crate::ir_fixture as ir;
 use norn_checker::entity_instance::EffectiveProperty;

@@ -1,17 +1,10 @@
 #![allow(
     clippy::arithmetic_side_effects,
-    clippy::expect_used,
-    clippy::indexing_slicing,
     clippy::needless_pass_by_value,
-    clippy::panic,
     clippy::string_slice,
     clippy::too_many_lines,
-    missing_docs,
     reason = "integration-test crate"
 )]
-
-//! `ViewIR` v1 typed transforms: admission laws and the exact interpreter
-//! (VIEW-TYPE-1 … VIEW-ENGINE-1).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -309,7 +302,6 @@ fn add_days(start: &str, days: u32) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-/// 0 = Monday, counted from the Monday 2019-12-30.
 fn weekday(date: &str) -> u32 {
     days_between("2019-12-30", date) % 7
 }

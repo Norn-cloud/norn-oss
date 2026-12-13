@@ -1,4 +1,3 @@
-//! AGREEMENT-1: models against the evaluator, seeded mutants, and the corpora.
 use super::agreement::{
     ENGINE_LIMIT, Field, INTEGER_LIMIT, Model, Modelled, Operator, Report, RuleExpression, Shape,
     Verdict, check, check_with, decimal, model, rules, verdict,
@@ -97,7 +96,6 @@ fn program_of(source: &str, fields: &BTreeMap<String, Field>) -> CoreProgram {
 fn modelled(source: &str, fields: &BTreeMap<String, Field>) -> Model {
     model(&program_of(source, fields), fields).unwrap_or_else(|err| panic!("{source}: {err}"))
 }
-/// Seeded mutant: `<` modelled as `<=` and `>` as `>=`.
 fn loosened(original: &Model) -> Option<Model> {
     let mut mutant = original.clone();
     let Shape::Predicate(cmps) = &mut mutant.shape else {
@@ -112,7 +110,6 @@ fn loosened(original: &Model) -> Option<Model> {
     }
     (mutant.shape != original.shape).then_some(mutant)
 }
-/// Seeded mutant: every literal read without its rescale to the common scale.
 fn unscaled(original: &Model) -> Option<Model> {
     let factor = 10_i128.checked_pow(original.scale)?;
     let strip = |tm: &mut Affine| tm.constant = tm.constant.checked_div(factor).unwrap_or_default();
@@ -184,7 +181,6 @@ fn load_artifacts(dir: &Path) -> Vec<ArtifactEnvelope> {
     }
     out
 }
-/// Every `artifacts` dir under `registry/` and `fixtures/`, pooled with core artifacts.
 pub(crate) fn corpus() -> Vec<(String, Vec<ArtifactEnvelope>, BTreeSet<String>)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut core = load_artifacts(&root.join("registry/core/artifacts"));

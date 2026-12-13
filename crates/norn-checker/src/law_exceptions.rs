@@ -69,8 +69,6 @@ mod tests {
     use norn_testkit::hegel::generators as gs;
     use std::collections::{BTreeMap, BTreeSet};
 
-    /// The recursive fold this module ran before the level fold,
-    /// kept as the differential oracle.
     fn legacy_fold<'a>(
         law: &str,
         ids: &[&'a str],
@@ -136,9 +134,6 @@ mod tests {
 
     const NAMES: [&str; 6] = ["law", "a", "b", "c", "d", "e"];
 
-    /// `lifted` equals the recursive fold on every input, including
-    /// cycles, duplicates, dangling targets and short `matched`; the
-    /// applied set equals it on every admitted tree.
     #[test]
     fn level_fold_matches_the_recursive_fold() {
         crate::hegel(4096, |tc| {

@@ -2954,7 +2954,6 @@ mod tests {
         serde_json::from_str(source).expect("fixture should parse")
     }
 
-    /// `(code, path)` of every diagnostic for an envelope JSON value.
     fn findings(envelope: Value) -> Vec<(String, String)> {
         let envelope: ArtifactEnvelope =
             serde_json::from_value(envelope).expect("envelope should decode leniently");

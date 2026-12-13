@@ -1,6 +1,3 @@
-//! Wire fixtures for checker tests. They preserve omission and explicit null so
-//! test cases can exercise both typed admission and malformed input.
-
 use serde_json::{Map, Value, json};
 
 pub(crate) struct Envelope {
@@ -190,10 +187,6 @@ pub(crate) fn decision_table_graph(name: &str, facts: &Value) -> Value {
 }
 
 #[track_caller]
-#[allow(
-    clippy::expect_used,
-    reason = "a fixture must contain the object being edited"
-)]
 pub(crate) fn set_member(document: &mut Value, pointer: &str, value: Value) {
     if let Some(existing) = document.pointer_mut(pointer) {
         *existing = value;

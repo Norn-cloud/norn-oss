@@ -3256,11 +3256,6 @@ mod nested_budget_tests {
 
     use super::*;
 
-    /// VAL-EXACT-1 / MAP-DECIMAL-TEXT-1: a mapped decimal field and an action
-    /// wire decimal accept exactly the same text, as the same value: sign,
-    /// leading zeros, exponent, whitespace and precision (the 96-bit decimal
-    /// range). A declared scale bounds both sites after decoding; inputs stay
-    /// within the action site's scale (18) so only the decoders are compared.
     #[test]
     fn mapping_and_action_wire_decimals_correspond() {
         let wire: norn_ir::JsonValue =

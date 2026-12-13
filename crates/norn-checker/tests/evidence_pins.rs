@@ -1,10 +1,3 @@
-//! PROOF-BIND-1 / PROOF-STALE identity correspondence; no solver is simulated.
-#![allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    missing_docs,
-    reason = "evidence identity scenarios"
-)]
 use norn_checker::obligations::evidence::{
     EvidenceError, EvidenceIdentity, EvidencePins, EvidenceTool,
 };

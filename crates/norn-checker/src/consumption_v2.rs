@@ -909,9 +909,6 @@ mod tests {
 
     use super::*;
 
-    /// Graph-only oracle, including graphs that lifecycle admission would reject.
-    /// Enumerate simple traces until the first repeat, dead end or consumption.
-    /// With three live states every trace stops within three steps.
     fn trace_oracle(lc: &Lifecycle) -> ClaimProgress {
         let mut work: Vec<_> = lc
             .initial
@@ -956,8 +953,6 @@ mod tests {
         }
     }
 
-    /// All 512 directed graphs without self edges and all seven nonempty
-    /// initial sets include competing traces and cycles behind a prefix.
     #[test]
     fn three_state_progress_table() {
         let live = ["a", "b", "c"];

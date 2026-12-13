@@ -1,11 +1,6 @@
 #![allow(
     clippy::arithmetic_side_effects,
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    clippy::panic,
     clippy::pedantic,
-    clippy::unwrap_used,
-    missing_docs,
     reason = "bounded property tests use compact generated vectors and assertion-oriented test failures"
 )]
 #![deny(

@@ -1,6 +1,3 @@
-//! PRINCIPAL-INPUT-1: the admission matrix of a `decide` rule's
-//! declared principal inputs and the principal attribute catalog.
-
 use crate::ir_fixture as ir;
 use std::collections::BTreeSet;
 
@@ -63,7 +60,6 @@ fn empty_list() -> Value {
     json!({"type": "array", "items": ir::empty_schema()})
 }
 
-/// A decide rule that reads `principal.isApprover` and declares three inputs.
 fn rule_payload() -> Value {
     json!({
         "ruleVersion": "2.0",
@@ -101,7 +97,6 @@ fn rule_payload() -> Value {
 
 const FACTS_CELL: &str = "/graph/nodes/1/content/rules/0/out_facts";
 
-/// `rule_payload` with the member at each JSON pointer replaced.
 fn rule_with(changes: &[(&str, Value)]) -> TestResult<Value> {
     let mut payload = rule_payload();
     for (pointer, value) in changes {
@@ -112,7 +107,6 @@ fn rule_with(changes: &[(&str, Value)]) -> TestResult<Value> {
     Ok(payload)
 }
 
-/// The error codes of checking the entity, `policies` and one rule together.
 fn codes(rule: &Value, policies: &[ArtifactEnvelope]) -> TestResult<BTreeSet<String>> {
     let mut artifacts = vec![entity()?];
     artifacts.extend_from_slice(policies);

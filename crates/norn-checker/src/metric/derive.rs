@@ -739,97 +739,12 @@ fn candidate(
 }
 
 #[cfg(test)]
-pub(crate) fn conservation_terms(expression: &str) -> Option<(PropertyId, Vec<PropertyId>)> {
-    if expression.len() > 16_384 {
-        return None;
-    }
-    let expression = unwrap(expression)?;
-    let (left, right) = expression.split_once("==")?;
-    let left = sum_terms(left, 0)?;
-    let right = sum_terms(right, 0)?;
-    let [input] = left.as_slice() else {
-        return None;
-    };
-    if right.len() < 2
-        || right.len() > 64
-        || right.contains(input)
-        || right.iter().collect::<BTreeSet<_>>().len() != right.len()
-    {
-        return None;
-    }
-    Some((input.clone(), right))
-}
-
-#[cfg(test)]
-fn unwrap(mut text: &str) -> Option<&str> {
-    text = text.trim();
-    let mut wrappers = 0u8;
-    while text.starts_with('(') {
-        wrappers = wrappers.checked_add(1)?;
-        if wrappers > 16 {
-            return None;
-        }
-        let mut depth = 0u32;
-        let mut end = None;
-        for (index, byte) in text.bytes().enumerate() {
-            match byte {
-                b'(' => depth = depth.checked_add(1)?,
-                b')' => {
-                    depth = depth.checked_sub(1)?;
-                    if depth == 0 {
-                        end = Some(index);
-                        break;
-                    }
-                }
-                _ => {}
-            }
-        }
-        if end?.checked_add(1)? != text.len() {
-            break;
-        }
-        text = text.get(1..text.len().checked_sub(1)?)?.trim();
-    }
-    Some(text)
-}
-
-#[cfg(test)]
-fn sum_terms(text: &str, depth: u8) -> Option<Vec<PropertyId>> {
-    if depth > 64 {
-        return None;
-    }
-    let text = unwrap(text)?;
-    let mut nesting = 0u32;
-    for (index, byte) in text.bytes().enumerate() {
-        match byte {
-            b'(' => nesting = nesting.checked_add(1)?,
-            b')' => nesting = nesting.checked_sub(1)?,
-            b'+' if nesting == 0 => {
-                let mut terms = sum_terms(text.get(..index)?, depth.checked_add(1)?)?;
-                terms.extend(sum_terms(
-                    text.get(index.checked_add(1)?..)?,
-                    depth.checked_add(1)?,
-                )?);
-                return (terms.len() <= 64).then_some(terms);
-            }
-            _ => {}
-        }
-    }
-    let id = text.strip_prefix("self.")?;
-    (id.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'))
-    .then(|| vec![PropertyId(id.to_owned())])
-}
-
-#[cfg(test)]
 mod ontology_derived_measures {
     #![allow(
         clippy::expect_used,
         clippy::indexing_slicing,
         reason = "typed fixture construction and assertions"
     )]
-    use norn_testkit::hegel::generators as gs;
 
     use super::*;
     use norn_ir::metric::{
@@ -938,7 +853,6 @@ mod ontology_derived_measures {
         LawRoot::Entity("demo.Conversion".to_owned())
     }
 
-    /// [`super::derive_metric_space`] as the fixtures' one shared scope sees them.
     fn derive_metric_space(
         artifacts: &[ArtifactEnvelope],
         registry: &BTreeSet<norn_ir::PropertyTypeName>,
@@ -1071,25 +985,5 @@ mod ontology_derived_measures {
             compute::arithmetic::ratio(showcase[0], showcase[1]),
             Some(980_000)
         );
-    }
-
-    #[test]
-    fn structural_conservation_preserves_terms() {
-        crate::hegel(256, |tc| {
-            let a = tc.draw(gs::from_regex("[a-z]{1,12}"));
-            let b = tc.draw(gs::from_regex("[a-z]{1,12}"));
-            let c = tc.draw(gs::from_regex("[a-z]{1,12}"));
-            let wrappers = tc.draw(gs::integers::<usize>().max_value(7));
-            tc.assume(a != b && a != c && b != c);
-            let expression = format!(
-                "{}self.{a} == (self.{b} + self.{c}){}",
-                "(".repeat(wrappers),
-                ")".repeat(wrappers)
-            );
-            assert_eq!(
-                conservation_terms(&expression),
-                Some((PropertyId(a), vec![PropertyId(b), PropertyId(c)]))
-            );
-        });
     }
 }

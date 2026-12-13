@@ -1,10 +1,3 @@
-#![allow(
-    clippy::expect_used,
-    clippy::panic,
-    missing_docs,
-    reason = "registry correspondence tests"
-)]
-
 #[path = "../../../registry/core/src/units.rs"]
 mod units;
 
@@ -124,9 +117,6 @@ fn val_unit_admission_preserves_case_and_system() {
     });
 }
 
-/// Real unit codes, the same codes with every letter's case flipped, and
-/// arbitrary short codes: a bare regex almost never produced a real code, so
-/// the admitted branch went unexercised.
 fn unit_code() -> impl gs::PrintableGenerator<String> {
     let real: Vec<String> = units::UNITS.iter().map(|unit| unit.0.to_owned()).collect();
     let flipped: Vec<String> = real

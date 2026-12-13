@@ -1002,9 +1002,6 @@ mod tests {
     fn q(n: i64) -> Rational {
         Rational::new(n, 1).unwrap()
     }
-    /// [`super::check`] with the writers' own bound actions installed: the
-    /// fixtures model the installed revisions. The pin itself is tested in
-    /// `cons_bound_action_must_be_the_installed_revision`.
     fn check(c: &[Coordinate], w: &[Writer], certificate: &[Rational]) -> Result<(), Failure> {
         let pins = w
             .iter()

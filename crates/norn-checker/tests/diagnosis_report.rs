@@ -1,4 +1,3 @@
-//! Refusal pins never constitute proof or admission evidence.
 use norn_checker::consistency::report::{Attempt, diagnose_attempt};
 use norn_expr::schema::Schema;
 use norn_testkit::hegel::generators as gs;

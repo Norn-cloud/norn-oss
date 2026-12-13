@@ -1,5 +1,3 @@
-#![allow(clippy::expect_used, missing_docs, reason = "integration-test crate")]
-
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -221,7 +219,7 @@ fn link_and_key_model() {
         links.push(role);
     });
     let compiled = ERP.compile(payload, &schema, pool);
-    hegel::Hegel::new(|tc| {
+    crate::checker_fixture::hegel(32, |tc| {
         let suffix = tc.draw(hegel::generators::integers::<u32>());
         let key = format!("EVENT-{suffix}");
         let party = format!("PARTY-{suffix}");
@@ -242,12 +240,5 @@ fn link_and_key_model() {
         assert_eq!((&event.key, &first.key, &second.key), (&key, &key, &key));
         assert_eq!((&first.target_key, &second.target_key), (&party, &key));
         assert_ne!(first.provenance.transform, second.provenance.transform);
-    })
-    .settings(
-        hegel::Settings::new()
-            .test_cases(32)
-            .derandomize(true)
-            .database(None),
-    )
-    .run();
+    });
 }

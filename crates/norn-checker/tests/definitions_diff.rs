@@ -1,11 +1,3 @@
-#![allow(
-    clippy::expect_used,
-    clippy::unwrap_used,
-    clippy::indexing_slicing,
-    missing_docs,
-    reason = "integration-test assertions"
-)]
-
 use norn_checker::{DefinitionDiff, decode_artifact_json, diff_definition_sets};
 use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};

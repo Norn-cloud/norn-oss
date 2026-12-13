@@ -1,12 +1,3 @@
-//! LABEL-LOCALE-1: label catalogs are admitted only when well-formed, and only
-//! for definitions the set or the installed base declares; a downstream
-//! catalog overlays upstream labels, two candidate catalogs never compete.
-#![allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    missing_docs,
-    reason = "integration scenarios"
-)]
 use crate::checker_fixture::{codes, envelope, one, set_codes};
 use crate::ir_fixture as ir;
 use norn_checker::check_artifact;
@@ -15,7 +6,6 @@ use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
-/// `sales.Invoice` with an inline `status` enum and a `number`.
 fn invoice() -> ArtifactEnvelope {
     let props = json!([
         ir::primitive_property("number", "text"),
@@ -36,8 +26,6 @@ fn labels(id: &str, entries: &Value) -> ArtifactEnvelope {
     )
 }
 
-/// Any embedding, override or isolate control in a label or description
-/// refuses: stored text never reorders the ids rendered around it.
 #[test]
 fn bidi_controls_in_label_text_refuse() {
     crate::checker_fixture::hegel(256, |tc| {
@@ -56,9 +44,6 @@ fn bidi_controls_in_label_text_refuse() {
     });
 }
 
-/// A label or description is admitted exactly when its text, as sent, is
-/// NFC: a canonically equivalent spelling (a base letter and a combining
-/// mark, marks out of canonical order) refuses with its own code.
 #[test]
 fn text_is_admitted_exactly_when_it_is_nfc() {
     crate::checker_fixture::hegel(256, |tc| {
@@ -81,8 +66,6 @@ fn text_is_admitted_exactly_when_it_is_nfc() {
     });
 }
 
-/// Plain Arabic and Latin text with digits, including LRM/RLM/ALM marks
-/// (legitimate in Arabic text), is admitted in any well-formed locale.
 #[test]
 fn plain_text_in_well_formed_locales_is_admitted() {
     crate::checker_fixture::hegel(256, |tc| {
@@ -124,8 +107,6 @@ fn missing_label_findings(
         .collect()
 }
 
-/// LABEL-COVERAGE-1: the warning lists exactly the declared definitions
-/// with no label in the required locale in either layer.
 #[test]
 fn the_missing_list_is_exactly_the_unlabelled_complement() {
     crate::checker_fixture::hegel(256, |tc| {

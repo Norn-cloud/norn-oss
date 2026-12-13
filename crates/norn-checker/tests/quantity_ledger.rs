@@ -1,8 +1,5 @@
 #![allow(
-    clippy::expect_used,
     clippy::pedantic,
-    clippy::unwrap_used,
-    missing_docs,
     reason = "fixture-oriented contract tests use explicit panic-on-broken-fixture assertions"
 )]
 #![deny(

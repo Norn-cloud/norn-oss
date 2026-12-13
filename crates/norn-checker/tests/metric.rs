@@ -1,10 +1,3 @@
-#![allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    missing_docs,
-    reason = "integration-test assertions and fixture mutation"
-)]
-
 use std::collections::BTreeSet;
 
 use norn_ir::WholeNumber;

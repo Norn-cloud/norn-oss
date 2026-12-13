@@ -1,4 +1,3 @@
-//! Old algorithm is a test oracle only, never a production fallback.
 #![allow(
     clippy::expect_used,
     clippy::arithmetic_side_effects,
@@ -66,9 +65,6 @@ fn every_small_single_parent_graph_matches_the_old_oracle() {
     });
 }
 
-/// The recursive `ancestor` pack, run whole by the same executor. It shares no
-/// rule with the one-step program the checker iterates, so agreement here
-/// checks two independent rule packs against each other and the Rust oracle.
 fn executor_cycles(parents: &[Option<usize>]) -> BTreeSet<usize> {
     use norn_datalog::{ExecBudget, Facts, Value, overlap};
 

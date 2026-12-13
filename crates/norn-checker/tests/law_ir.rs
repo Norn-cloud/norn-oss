@@ -1,10 +1,4 @@
-#![allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    clippy::pedantic,
-    missing_docs,
-    reason = "law contract assertions"
-)]
+#![allow(clippy::pedantic, reason = "law contract assertions")]
 
 use crate::{
     checker_fixture::{assert_code, check_set},

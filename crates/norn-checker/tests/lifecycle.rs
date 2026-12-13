@@ -1,11 +1,4 @@
-#![allow(
-    clippy::expect_used,
-    clippy::panic,
-    clippy::indexing_slicing,
-    clippy::pedantic,
-    missing_docs,
-    reason = "integration-test crate"
-)]
+#![allow(clippy::pedantic, reason = "integration-test crate")]
 #![deny(
     clippy::match_wildcard_for_single_variants,
     clippy::format_collect,
@@ -15,8 +8,6 @@
     clippy::needless_pass_by_value,
     clippy::large_futures
 )]
-
-//! Lifecycle validation codes, guard narrowing, and interface inheritance.
 
 use crate::checker_fixture::code_pointers;
 use crate::ir_fixture as ir;
@@ -45,7 +36,6 @@ fn typed_guard(name: &str) -> serde_json::Value {
         .clone()
 }
 
-/// Check `object_types` as a layer over the base `base`, for `tenant`.
 fn run(
     object_types: &[ObjectTypeDef],
     base: &[ObjectTypeDef],

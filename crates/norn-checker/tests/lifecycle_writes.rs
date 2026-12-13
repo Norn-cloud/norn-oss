@@ -1,19 +1,3 @@
-#![allow(
-    clippy::expect_used,
-    clippy::panic,
-    clippy::indexing_slicing,
-    missing_docs,
-    reason = "integration-test crate"
-)]
-
-//! Lifecycle writes: the canonical fact change of a
-//! decide graph (T2), and decision and action writes of lifecycle properties
-//! against the effective lifecycles of an artifact set (T3). The negative
-//! artifact-set cases are `fixtures/ir/artifact-set/lifecycle-*.case.json`
-//! (run by `tests/artifact_set.rs`); these tests cover every fact-change
-//! shape rule, the effective (inherited, narrowed) machines, and where
-//! string enums are admitted.
-
 use crate::{checker_fixture::check_set, ir_fixture as ir};
 
 use norn_checker::Diagnostic;

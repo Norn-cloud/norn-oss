@@ -733,8 +733,6 @@ mod admission_tests {
         DeonticModality::Prohibition,
     ];
 
-    /// A small grounding: per norm (grade, layer, applicable bits, excepted
-    /// bits), the declared edges, the protected set and the context count.
     type Grounding = (
         Vec<GroundedNorm>,
         Vec<ConstitutionLayer>,
@@ -791,7 +789,6 @@ mod admission_tests {
             .collect()
     }
 
-    /// The former decision: the explainer oracle's whole-set query.
     fn oracle_admits(
         (norms, layers, edges, protected, contexts): &Grounding,
         candidate: bool,
@@ -822,7 +819,6 @@ mod admission_tests {
         ));
     }
 
-    /// The gate's pinned mutant witnesses, as the core and the oracle see them.
     fn witness(w: &witnesses::Witness) -> (Grounding, Vec<decision::Norm>, Vec<Vec<bool>>) {
         const RANKS: [ConstitutionLayer; 5] = [
             ConstitutionLayer::Religious,
@@ -868,8 +864,6 @@ mod admission_tests {
         )
     }
 
-    /// Every pinned witness carries the oracle's verdict, and the unmutated
-    /// core agrees with it; the gate requires each mutant to disagree.
     #[test]
     fn witnesses_match_the_oracle() {
         fn set<T: Ord + Clone>(items: &[T]) -> BTreeSet<T> {
@@ -919,9 +913,6 @@ mod admission_tests {
         });
     }
 
-    /// U3 is behaviour-preserving: the proved core admits exactly what the
-    /// whole-set oracle query admitted, on both admission paths, and an
-    /// admitted order resolves with every context certified.
     #[test]
     fn core_decides_exactly_as_the_whole_set_query() {
         crate::hegel(256, |tc| {
@@ -945,8 +936,6 @@ mod admission_tests {
         });
     }
 
-    /// The closure certificate is exact: with any one entry of the true
-    /// closure flipped, nothing is admitted.
     #[test]
     fn any_wrong_closure_entry_refuses() {
         crate::hegel(256, |tc| {

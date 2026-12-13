@@ -1,15 +1,3 @@
-#![allow(
-    clippy::expect_used,
-    clippy::panic,
-    clippy::indexing_slicing,
-    missing_docs,
-    reason = "integration-test crate"
-)]
-
-//! The restatement golden fixtures (`fixtures/restatement/cases.json`), byte
-//! for byte, with their hashes. The same fixtures run through the WASM ABI
-//! (`norn-checker-wasm/tests/restatement.rs`) and in Studio.
-
 use norn_checker::metric::restate::{restate_question, restatement_sha256};
 use norn_ir::{MetricDefinition, QuestionIR};
 use norn_testkit::hegel::generators as gs;
@@ -165,17 +153,12 @@ mod semantic {
     }
 }
 
-/// What a question means: its IR with the fields that only name it cleared.
 fn meaning(question: &QuestionIR) -> QuestionIR {
     let mut meaning = question.clone();
     meaning.name = String::new();
     meaning
 }
 
-/// Two questions read alike exactly when they mean the same thing: a
-/// change to any one semantic field changes the words, so the signed
-/// hash. `other` supplies the changed field; it often holds the same
-/// value, which must then read alike.
 #[test]
 fn a_change_in_meaning_changes_the_words_and_the_hash() {
     crate::checker_fixture::hegel(1024, |tc| {

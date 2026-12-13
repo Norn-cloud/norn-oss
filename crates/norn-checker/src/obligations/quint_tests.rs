@@ -1,4 +1,3 @@
-//! Declaration lowering correspondence, not solver evidence.
 #![allow(
     clippy::expect_used,
     clippy::indexing_slicing,
