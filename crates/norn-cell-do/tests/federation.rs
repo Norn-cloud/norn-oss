@@ -6,7 +6,7 @@ use norn_cell::federation::{
     AuthorityBoundary as Boundary, AuthorityKind::Store, CellCommand as Cmd, FederationError as Fe,
     NornCell, PartitionPlacement as Place, PartitionTopology,
 };
-use norn_cell::{HostStore, Model, StoreOptions};
+use norn_cell::{CellError::LedgerCorrupt, HostStore, Model, StoreOptions};
 use norn_cell_do::federation::{DELIVER_PATH, HostedActor, PlacementReview, StoreSource};
 use norn_cell_do::federation::{DispatchRequest, DispatchResponse};
 use norn_cell_do::tenant::{Served, Tenant};
@@ -125,10 +125,8 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
             kind: EngineFaultKind::Crash,
         });
     };
-    let reply = DispatchResponse {
-        status: received.status,
-        body: received.body.clone(),
-    };
+    let ack = |status, body| DispatchResponse { status, body };
+    let reply = ack(received.status, received.body.clone());
     crash();
     let interrupted = actor(&mut src)?.acknowledge_dispatch(3, lost, Some(reply.clone()));
     assert!(interrupted.is_err());
@@ -144,10 +142,8 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
     let retried = retry.first().ok_or("no retry")?;
     assert_eq!(post(&mut dst, retried.body(), 5), received);
     let sender = actor(&mut src)?;
-    assert!(matches!(
-        sender.submit(68, 3, reservation(&page_budget, 1)),
-        Err(Fe::ClockRegression)
-    ));
+    let regressed = sender.submit(68, 3, reservation(&page_budget, 1));
+    assert!(matches!(regressed, Err(Fe::ClockRegression)));
     for request in [lost, retried] {
         assert!(sender.acknowledge_dispatch(3, request, Some(reply.clone()))?);
         let pending = sender.actor().outbox(0, 1)?;
@@ -300,8 +296,12 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
     let (x, mut a) = mount("a", 1, 1, "dev", Current)?;
     check("rotated", &x, &mut a, &y, &mut b)?;
     let stale = prepared.first().ok_or("missing")?;
-    let (status, body) = (reply.status, reply.body);
-    let ack = DispatchResponse { status, body };
-    assert!(!actor(&mut a)?.acknowledge_dispatch(12, stale, Some(ack))?);
+    let response = ack(reply.status, reply.body);
+    assert!(!actor(&mut a)?.acknowledge_dispatch(12, stale, Some(response))?);
+    let latest = actor(&mut b)?.actor().recovery_checkpoint()?;
+    let old = mount("b", 2, 0, "dev", Restore(&latest));
+    let err = old.err().ok_or("accepted stale snapshot")?;
+    let cause = err.downcast_ref::<Fe>();
+    assert!(matches!(cause, Some(Fe::Store(LedgerCorrupt { .. }))));
     Ok(())
 }
