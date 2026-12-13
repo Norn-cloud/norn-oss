@@ -604,8 +604,7 @@ pub use embedded::{EmbeddedOlap, shared};
 
 #[cfg(all(test, feature = "datafusion"))]
 mod tests {
-    use super::{EmbeddedOlap, EngineAnswer, execute};
-    use norn_cell::analytics::TenantId;
+    use super::*;
     const FR: &str = r#"{"tenant":"{T}","world":"main","links":[],"modelPin":"m1","tables":[{"name":"t.Sale","pin":"p1","columns":[{"id":"region","kind":"text","nullable":false},{"id":"amount","kind":"decimal","scale":2,"nullable":false},{"id":"at","kind":"timestamp","nullable":false}]}]}"#;
     const SY: &str = r#"{"tenant":"{T}","world":"main","after":0,"through":1,"modelPin":"m1","schemaPins":{"t.Sale":"p1"},"links":[],"rows":[{"table":"t.Sale","objectType":"t.Sale","id":"s1","version":1,"commitSeq":1,"scope":"org_a/prod","model":"m1","bad":false,"values":[{"t":"text","v":"eu"},{"t":"number","v":"12.50"},{"t":"instant","v":{"text":"2025-01-02T00:00:00Z","secs":1735776000,"nanos":0}}]}]}"#;
     const EX: &str = r#"{"tenant":"{T}","source":{"kind":"mirror","world":"main","table":"t.Sale","frontier":1,"scope":"org_a/prod","excluded":[]},"columns":["region"],"format":"jsonl","modelPin":"m1"}"#;
@@ -617,10 +616,10 @@ mod tests {
             memory_limit: "64MB".into(),
             threads: 1,
         };
-        let (e, hc) = (EmbeddedOlap::new(cfg).expect("emb"), crate::config::HostConfig::default());
+        let (e, hc) = (EmbeddedOlap::new(cfg).expect("emb"), HostConfig::default());
         let http = reqwest::Client::new();
         let call = |t: &TenantId, bt: &TenantId, op: &'static str, tpl: &'static str| {
-            let c = norn_api::analytics_routes::EngineCall {
+            let c = EngineCall {
                 op: op.to_owned(),
                 digest: String::new(),
                 body: tpl.replace("{T}", bt.as_str()),
@@ -640,7 +639,7 @@ mod tests {
             panic!("expected an export")
         };
         let (status, _, mut chunks) = response.into_parts();
-        let ok = matches!(chunks.recv().await, Some(rivetkit::ResponseChunk::Data { data, .. })
+        let ok = matches!(chunks.recv().await, Some(ResponseChunk::Data { data, .. })
             if status == 200 && String::from_utf8_lossy(&data).contains("\"eu\""));
         let bad = call(&t2, &t1, "frontier", FR).await;
         assert!(cat.is_file() && ok && matches!(bad, EngineAnswer::Answer(401, _)));

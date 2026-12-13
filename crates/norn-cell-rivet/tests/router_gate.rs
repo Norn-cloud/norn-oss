@@ -37,14 +37,12 @@ async fn req(h: &Host, path: &str, a: Opt<'_>, body: Opt<'_>, ws: Opt<'_>) -> re
     let mut b = body.map_or_else(|| h.2.get(&url), |v| h.2.post(&url).body(v.to_owned()));
     b = a.into_iter().fold(b, |r, v| r.header("authorization", v));
     if let Some(proto) = ws {
-        let hs = [
-            ("sec-websocket-key", "BwcHBwcHBwcHBwcHBwcHBw=="),
-            ("connection", "upgrade"),
-            ("upgrade", "websocket"),
-            ("sec-websocket-version", "13"),
-            ("sec-websocket-protocol", proto),
-        ];
-        b = hs.into_iter().fold(b, |r, (k, v)| r.header(k, v));
+        b = b
+            .header("sec-websocket-key", "BwcHBwcHBwcHBwcHBwcHBw==")
+            .header("connection", "upgrade")
+            .header("upgrade", "websocket")
+            .header("sec-websocket-version", "13")
+            .header("sec-websocket-protocol", proto);
     }
     b.send().await.unwrap()
 }
@@ -119,10 +117,15 @@ async fn standard_http_and_websocket_gate_verify_before_contacting_the_engine() 
             assert_eq!(((s1, c1.as_str()), (s2, c2.as_str())), (exp, exp));
         }
     }
-    let (tok, over) = (ujwt("org_a", 10, 3), "x".repeat(actor::MAX_BODY.saturating_add(1)));
-    let t = Some(tok.as_str());
-    for (p, a) in [(ME_DEV, None), ("/v1/me", t), (DELIVER_PATH, t)] {
-        assert_eq!(req(&h, p, a, None, None).await.status(), 403);
+    let tok = ujwt("org_a", 10, 3);
+    let over = "x".repeat(actor::MAX_BODY.saturating_add(1));
+    let (t, post) = (Some(tok.as_str()), Some("{}"));
+    for (p, a, b) in [
+        (ME_DEV, None, None),
+        ("/v1/me", t, None),
+        (DELIVER_PATH, t, post),
+    ] {
+        assert_eq!(req(&h, p, a, b, None).await.status(), 403);
     }
     let tl = refusal(req(&h, &deliv, t, Some(&over), None).await).await;
     assert!(tl == (413, "request.too_large".into()) && n(&h.1.0) == 0);
@@ -154,14 +157,14 @@ async fn standard_http_and_websocket_gate_verify_before_contacting_the_engine() 
     tokio::time::resume();
     assert!(send().await.status().as_u16() == 503 && n(&srv.3.0) == 2 && n(&srv.1.0) > 0);
     let cz_h = host(config::HostProfile::CellZero, false, "prod").await;
-    let c = config::CELL_ZERO_ORG;
+    let (c, svc, rr) = (config::CELL_ZERO_ORG, "service", "cloud.reconciler");
     let cz = format!("/v1/me?orgId={c}&environmentId=prod");
-    let rec = Some((c, "service", "cloud.reconciler", "api_key"));
+    let rec = Some((c, svc, rr, "api_key"));
     for (path, claims) in [
         (cz.as_str(), None),
         (cz.as_str(), Some((c, "user", "owner", "password"))),
-        (cz.as_str(), Some((c, "service", "cloud.admin", "api_key"))),
-        (cz.as_str(), Some(("org_a", "service", "cloud.reconciler", "api_key"))),
+        (cz.as_str(), Some((c, svc, "cloud.admin", "api_key"))),
+        (cz.as_str(), Some(("org_a", svc, rr, "api_key"))),
         ("/v1/me?orgId=org_a&environmentId=prod", rec),
         ("/v1/me", rec),
     ] {
@@ -170,10 +173,7 @@ async fn standard_http_and_websocket_gate_verify_before_contacting_the_engine() 
         assert_eq!(got, (403, "authz.denied".into()));
     }
     assert_eq!(n(&cz_h.1.0), 0);
-    for (k, r, a) in [
-        ("service", "cloud.reconciler", "api_key"),
-        ("user", "cloud.viewer", "password"),
-    ] {
+    for (k, r, a) in [(svc, rr, "api_key"), ("user", "cloud.viewer", "password")] {
         let (before, auth) = (n(&cz_h.1.0), jwt(c, k, r, a, 10, 3));
         let st = req(&cz_h, &cz, Some(&auth), None, None).await.status();
         assert!(st == 503 && n(&cz_h.1.0) > before);
@@ -255,5 +255,6 @@ fn session_capabilities_crdt_presence_and_ifc_telemetry_invariants() {
     assert!(sc(r#"["org_a","dev"]"#) == "org_a/dev" && sc(r#"["org_b","dev"]"#) == "org_b/dev");
     assert!(actor::scope_of(None).is_err() && actor::scope_of(Some(r#"["only"]"#)).is_err());
     assert!(config::HostConfig::default().federation_host.is_none());
+    assert!(config::HostConfig::from_env().federation_host.is_none());
     drop(norn_cell_rivet::registry());
 }

@@ -233,21 +233,21 @@ mod tests {
         }
         let p = vec![at("93.184.216.34"), at("2606:2800:220:1::1")];
         assert!(checked(api, p.clone(), &[]) == Ok(p) && checked(api, vec![], &listed).is_err());
-        let ok_cfg = r#"{"NORN_SOURCE_ALLOWED_HOSTS":"a.example, b"}"#;
-        let bad_cfg = r#"{"NORN_SOURCE_ALLOWED_HOSTS":"https://a.example:8443/x"}"#;
-        assert!(Outbound::new("{}").is_ok() && Outbound::new(ok_cfg).is_ok());
-        assert!(Outbound::new(bad_cfg).is_err());
+        let cfg = |v| format!(r#"{{"NORN_SOURCE_ALLOWED_HOSTS":"{v}"}}"#);
+        assert!(Outbound::new("{}").is_ok() && Outbound::new(&cfg("a.example, b")).is_ok());
+        assert!(Outbound::new(&cfg("https://a.example:8443/x")).is_err());
         let ln = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://localhost:{}/", ln.local_addr().unwrap().port());
         let srv = std::thread::spawn(move || {
             let (mut s, _) = ln.accept().unwrap();
             let _read = s.read(&mut [0_u8; 1024]).unwrap();
-            let rsp = b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n";
-            s.write_all(rsp).unwrap();
+            s.write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n")
+                .unwrap();
         });
-        let (c0, c1) = (pinned_client(vec![]), pinned_client(vec!["localhost".into()]));
-        assert!(c0.unwrap().get(&url).send().await.is_err());
-        assert_eq!(c1.unwrap().get(&url).send().await.unwrap().status(), 204);
+        let c0 = pinned_client(vec![]).unwrap();
+        let c1 = pinned_client(vec!["localhost".into()]).unwrap();
+        assert!(c0.get(&url).send().await.is_err());
+        assert_eq!(c1.get(&url).send().await.unwrap().status(), 204);
         srv.join().unwrap();
     }
 }
