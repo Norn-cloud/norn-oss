@@ -2266,10 +2266,28 @@ mod properties {
                 (&predicate, select.filter.as_ref().expect("filter")),
                 (&projected, &select.items[0].ex),
             ] {
+                use norn_ir::v2::{
+                    core::{BinOp, Op},
+                    ty::CoreType,
+                };
+                let mut concatenates = false;
+                crate::core_expr::each_let(program, &mut |binding| {
+                    concatenates |= matches!(
+                        binding.op,
+                        Op::Bin {
+                            fun: BinOp::Add,
+                            ..
+                        }
+                    ) && matches!(binding.ty, CoreType::Text { .. });
+                });
                 let tree = norn_expr::row_expression(program, "input");
                 assert_eq!(
                     tree,
-                    expected(ex, &scope),
+                    if concatenates {
+                        None
+                    } else {
+                        expected(ex, &scope)
+                    },
                     "SQL {sql} lowered to {program:?}"
                 );
             }

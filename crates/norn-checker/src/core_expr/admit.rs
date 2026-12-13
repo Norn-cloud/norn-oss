@@ -85,6 +85,9 @@ pub(crate) fn core_type_matches_zen(actual: &CoreType, declared: &Type, env: &Ze
                 ..
             },
         ) => u64::from(qty.amount.scale) == *scale && qty.unit == *unit,
+        (CoreType::Text { max_bytes }, Type::Enum { values }) => values
+            .iter()
+            .all(|value| u32::try_from(value.len()).is_ok_and(|bytes| bytes <= *max_bytes)),
         (CoreType::Enum { values }, Type::Enum { values: declared }) => {
             declared.iter().all(|item| values.contains(item))
                 && values.iter().all(|item| declared.iter().any(|d| d == item))

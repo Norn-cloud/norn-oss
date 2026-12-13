@@ -182,7 +182,10 @@ fn link_and_key_model() {
         }
     }
     let mut payload = ERP.payload();
-    let key_prog: Value = serde_json::from_str(r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"text","maxBytes":256},"op":{"kind":"read","path":{"alias":"input","property":"name"}}}],"result":0}}"#).expect("key prog");
+    let key_prog = payload
+        .pointer("/maps/1/subject")
+        .expect("order key")
+        .clone();
     array(&mut payload, "/maps/1/links").push(json!({
         "link":"second_party", "targetMap":"customer", "key":key_prog
     }));
