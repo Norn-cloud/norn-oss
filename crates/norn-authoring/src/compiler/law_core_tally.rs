@@ -40,8 +40,8 @@ impl LawLowerer<'_> {
     /// fallback binds the list, the sum, and the outer side in written order,
     /// and lowering errors propagate. When the sum is written first, the item
     /// filter literal is probed before the outer side is lowered, and an outer
-    /// side lowered for a tally that is then refused is dropped and lowered
-    /// again after the fold, so it is bound once and after the sum.
+    /// side lowered for a tally that is then refused keeps its ids and is
+    /// moved after the fold, so it is lowered once and bound after the sum.
     pub(super) fn lower_sum_compare(
         &mut self,
         op: CompareOp,
@@ -64,6 +64,7 @@ impl LawLowerer<'_> {
             Some(self.lower(outer, depth)?)
         };
         let list = self.lower(shape.list, sum_depth)?;
+        let mut deferred = Vec::new();
         if let Some((elem, _)) = list_shape(&list.1)
             && tally_term_type(elem, shape.field).is_some()
             && (outer_lowered.is_some()
@@ -74,18 +75,18 @@ impl LawLowerer<'_> {
             if outer_lowered.is_none() && !outer_zero {
                 outer_lowered = Some(self.lower(outer, depth)?);
             }
+            let probed = self.mark();
             let cmp = if sum_first { op } else { flip_compare(op) };
             let tally =
                 self.tally_sum_compare(&shape, (list.0, elem), outer_lowered.as_ref(), cmp, depth)?;
             if tally.is_some() {
                 return Ok(tally);
             }
-            self.rollback(mark);
-            if sum_first {
-                outer_lowered = None;
-            }
+            self.rollback(probed);
+            deferred = self.lets.split_off(mark.0);
         }
         let sum = self.fold_sum(list, shape.mapped, sum_depth)?;
+        self.lets.append(&mut deferred);
         let outer = match outer_lowered {
             Some(lowered) => lowered,
             None => self.lower(outer, depth)?,
@@ -217,11 +218,10 @@ impl LawLowerer<'_> {
         (self.lets.len(), self.next)
     }
 
-    /// Drops the lets bound since `mark`: leaf constants and, when the sum is
-    /// written first, the outer side. Collection reads are bound before any
-    /// mark, binders are popped on return, and `retype_in` only rewrites the
-    /// constants an operand binds itself, so nothing kept refers to the
-    /// dropped ids.
+    /// Drops the lets bound since `mark`: tally-only leaf constants.
+    /// Collection reads are bound before any mark, binders are popped on
+    /// return, and `retype_in` only rewrites the constants an operand binds
+    /// itself, so nothing kept refers to the dropped ids.
     fn rollback(&mut self, (len, next): Mark) {
         self.lets.truncate(len);
         self.next = next;
