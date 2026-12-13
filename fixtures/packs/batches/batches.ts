@@ -23,6 +23,9 @@ export const Batch = Norn.type({
   links: [{ id: "holding", target: Holding, cardinality: { to: "one", from: "many" } }],
 })
 
+const Grams = Norn.decimal(3, { unit: { system: "ucum", code: "g" } })
+const BatchMass = Schema.Struct({ input_g: Grams, output_g: Grams, loss_g: Grams })
+
 export const MassConserved = Norn.law({
   id: "lab.batch.mass_conserved.law",
   title: "A batch loses no mass: input equals output plus recorded loss.",
@@ -36,9 +39,9 @@ export const MassConserved = Norn.law({
     provenance: { source: "authoring_sdk", sourcePath: "fixtures/packs/batches/batches.ts" },
     scope: { root: { kind: "entity", id: "lab.Batch" }, objectTypes: ["lab.Batch"] },
     subject: "lab.Batch",
-    condition: "true",
+    condition: Norn.expression(BatchMass, () => true),
     modality: { kind: "always" },
-    response: { kind: "predicate", expression: "self.input_g == self.output_g + self.loss_g" },
+    response: { kind: "predicate", expression: Norn.expression(BatchMass, self => self.input_g === self.output_g + self.loss_g) },
   },
   dependencies: [{ artifactId: "lab.Batch.entity", kind: "entity", version: "0.1.0", required: true }],
 })

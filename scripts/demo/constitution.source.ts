@@ -33,7 +33,7 @@ export const Conservation = Norn.law({
     provenance: { source: "authoring_sdk", sourcePath: "scripts/demo/constitution.source.ts" },
     scope: { root: { kind: "entity", id: "constitution.Melt" }, objectTypes: ["constitution.Melt"] },
     subject: "constitution.Melt", modality: { kind: "always" },
-    response: { kind: "predicate", expression: "self.input_fine_g == self.output_fine_g + self.loss_fine_g" },
+    response: { kind: "predicate", expression: Norn.expression(StoredMeasurements, self => self.input_fine_g === self.output_fine_g + self.loss_fine_g) },
   },
 })
 

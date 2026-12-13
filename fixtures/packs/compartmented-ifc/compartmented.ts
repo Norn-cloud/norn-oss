@@ -133,6 +133,8 @@ export const Dispatch = Norn.type({
   ],
 })
 
+const DossierCode = Schema.Struct({ code: Schema.String })
+
 export const DossierCodeNonEmpty = Norn.law({
   id: "intel.dossier.code_non_empty.law",
   title: "Every dossier carries a non-empty code",
@@ -149,9 +151,9 @@ export const DossierCodeNonEmpty = Norn.law({
     },
     scope: { root: { kind: "entity", id: "intel.Dossier" }, objectTypes: ["intel.Dossier"] },
     subject: "intel.Dossier",
-    condition: "true",
+    condition: Norn.expression(DossierCode, () => true),
     modality: { kind: "always" },
-    response: { kind: "predicate", expression: "self.code != ''" },
+    response: { kind: "predicate", expression: Norn.expression(DossierCode, self => self.code !== "") },
   },
   dependencies: [{ artifactId: "intel.Dossier.entity", kind: "entity", version: "0.1.0", required: true }],
 })

@@ -29,7 +29,7 @@ export default Norn.flow(
     if (invoice.overdue) {
       yield* Norn.perform("overdue_notice", notify, { invoiceId: invoice.id, outcome: "overdue" })
     } else {
-      yield* Effect.fail(new InvoiceVoid({ invoiceId: invoice.id }))
+      return yield* Effect.fail(new InvoiceVoid({ invoiceId: invoice.id }))
     }
     return { receipt: receipt.receiptId, delivered: notices[0].delivered }
   }).pipe(

@@ -7,7 +7,7 @@ export default Norn.flow(
   Effect.gen(function* () {
     const invoice = yield* Norn.perform("load", loadInvoice, { invoiceId: "inv-1" })
     if (invoice.status === "draft") {
-      yield* Effect.fail(new InvoiceVoid({ invoiceId: invoice.id }))
+      return yield* Effect.fail(new InvoiceVoid({ invoiceId: invoice.id }))
     }
     return { outcome: "issued", invoice: invoice.id }
   }).pipe(Effect.catchTag("InvoiceVoid", (voided) => Effect.succeed({ outcome: "void", invoice: voided.invoiceId }))),

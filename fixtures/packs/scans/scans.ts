@@ -96,6 +96,9 @@ export const FieldEvidence = Norn.type({
 
 
 
+const DocumentBooking = Schema.Struct({ ledger_entry: Schema.NullOr(Schema.Struct({ amount: Money })) })
+const BookedDocument = Schema.Struct({ total: Money, ledger_entry: Schema.Struct({ amount: Money }) })
+
 export const TotalMatchesLedger = Norn.law({
   id: "docs.ScannedDocument.total_matches_ledger.law", title: "A booked document's total equals its journal entry", version: "0.1.0",
   dependencies: [{ artifactId: "docs.ScannedDocument.entity", kind: "entity", version: "0.1.0", required: true }],
@@ -105,8 +108,8 @@ export const TotalMatchesLedger = Norn.law({
     provenance: { source: "authoring_sdk", sourcePath: "fixtures/packs/scans/scans.ts" },
     subject: "docs.ScannedDocument",
     scope: { root: { kind: "entity", id: "docs.ScannedDocument" }, objectTypes: ["docs.ScannedDocument"] },
-    condition: "self.ledger_entry != null",
-    modality: { kind: "always" }, response: { kind: "predicate", expression: "self.total == self.ledger_entry.amount" },
+    condition: Norn.expression(DocumentBooking, self => self.ledger_entry !== null),
+    modality: { kind: "always" }, response: { kind: "predicate", expression: Norn.expression(BookedDocument, self => self.total === self.ledger_entry.amount) },
   },
 })
 

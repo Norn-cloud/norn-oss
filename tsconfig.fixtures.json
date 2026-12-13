@@ -43,9 +43,9 @@
           "returnEffectInGen": "error",
           "runEffectInsideEffect": "error",
           "tryCatchInEffectGen": "error",
-          "unnecessaryEffectGen": "off",
+          "unnecessaryEffectGen": "error",
           "unsafeEffectTypeAssertion": "error",
-          "missingReturnYieldStar": "off"
+          "missingReturnYieldStar": "error"
         }
       }
     ]
@@ -55,7 +55,19 @@
     "tools/norn-ts/corpus/**/*.ts",
     "tools/lint/corpus/**/*.ts"
   ],
-  "files": [],
+  "files": [
+    "fixtures/law-ir/laws.source.ts",
+    "fixtures/packs/batches/batches.ts",
+    "fixtures/packs/compartmented-ifc/compartmented.ts",
+    "fixtures/packs/scans/scans.ts",
+    "fixtures/packs/single-currency-clearing/clearing.ts",
+    "fixtures/stress/purchase.ts",
+    "registry/packs/canon/records.ts",
+    "registry/packs/place/place.ts",
+    "registry/packs/rea/rea.ts",
+    "scripts/demo/constitution.source.ts",
+    "scripts/demo/jewelry.source.ts"
+  ],
   "exclude": [
     "**/invalid/**",
     "**/reject/**"

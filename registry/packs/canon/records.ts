@@ -222,6 +222,9 @@ export const LineItem = Norn.interfaceType({
   links: [{ id: "document", target: ItemizedDocument, cardinality: { to: "one", from: "many", required: true } }],
 })
 
+const LineAmount = Norn.decimal(2, { currency: "currency", additivity: { kind: "additive" } })
+const ItemizedTotal = Schema.Struct({ total: LineAmount, lines: Schema.Array(Schema.Struct({ amount: LineAmount })) })
+
 export const TotalMatchesLines = Norn.law({
   id: "canon.ItemizedDocument.total_matches_lines.law", title: "An itemized document's total equals the sum of its lines", version: "0.1.0",
   dependencies: [{ artifactId: "canon.ItemizedDocument.interface", kind: "entity", version: "0.1.0", required: true }],
@@ -231,7 +234,7 @@ export const TotalMatchesLines = Norn.law({
     provenance: { source: "authoring_sdk", sourcePath: "registry/packs/canon/records.ts" },
     subject: "canon.ItemizedDocument",
     scope: { root: { kind: "entity", id: "canon.ItemizedDocument" }, objectTypes: ["canon.ItemizedDocument"] },
-    condition: "len(self.lines) > 0",
-    modality: { kind: "always" }, response: { kind: "predicate", expression: "self.total == sum(map(self.lines, #.amount))" },
+    condition: Norn.expression(ItemizedTotal, self => self.lines.length > 0),
+    modality: { kind: "always" }, response: { kind: "predicate", expression: Norn.expression(ItemizedTotal, self => self.total === Norn.sum(self.lines.map(line => line.amount))) },
   },
 })

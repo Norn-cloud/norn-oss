@@ -497,8 +497,8 @@ export const GeoLocatedWgs84BoundsLaw = Norn.law({
     modality: { kind: "always" },
     response: {
       kind: "predicate",
-      expression:
-        "(self.latitude ?? 0) >= -90 and (self.latitude ?? 0) <= 90 and (self.longitude ?? 0) >= -180 and (self.longitude ?? 0) <= 180 and (self.accuracy_m ?? 0) >= 0",
+      expression: Norn.expression(GeoProps, self =>
+        (self.latitude ?? 0) >= -90 && (self.latitude ?? 0) <= 90 && (self.longitude ?? 0) >= -180 && (self.longitude ?? 0) <= 180 && (self.accuracy_m ?? 0) >= 0),
     },
   },
 })

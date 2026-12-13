@@ -1,4 +1,20 @@
+import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
+
+const SalesOrder = Schema.Struct({ status: Schema.Literals(["open", "shipped"]), paid: Schema.Boolean })
+const PurchaseOrder = Schema.Struct({ status: Schema.Literals(["draft", "approved"]), amount: Schema.Int, approved_amount: Schema.Int })
+const Request = Schema.Struct({ status: Schema.Literals(["requested", "accepted", "rejected"]) })
+const Paid: Norn.CoreProgram = {
+  params: [],
+  body: {
+    lets: [
+      { id: 0, ty: { kind: "bool" }, op: { kind: "read", path: { alias: "self", property: "paid" } } },
+      { id: 1, ty: { kind: "bool" }, op: { kind: "const", value: { kind: "bool", value: true } } },
+      { id: 2, ty: { kind: "bool" }, op: { kind: "bin", fun: "eq", lhs: 0, rhs: 1 } },
+    ],
+    result: 2,
+  },
+}
 
 export const no_unpaid_ship = Norn.law({
   "id": "erpnext.no_unpaid_ship.law",
@@ -29,7 +45,7 @@ export const no_unpaid_ship = Norn.law({
     },
     "response": {
       "kind": "predicate",
-      "expression": "self.status == 'shipped' and self.paid == false"
+      "expression": Norn.expression(SalesOrder, self => self.status === "shipped" && self.paid === false)
     }
   },
   "dependencies": [
@@ -71,9 +87,9 @@ export const approved_amount = Norn.law({
     },
     "response": {
       "kind": "predicate",
-      "expression": "self.amount != self.approved_amount"
+      "expression": Norn.expression(PurchaseOrder, self => self.amount !== self.approved_amount)
     },
-    "condition": "self.status == 'approved'"
+    "condition": Norn.expression(PurchaseOrder, self => self.status === "approved")
   },
   "dependencies": [
     {
@@ -117,7 +133,7 @@ export const request_terminal = Norn.law({
     },
     "response": {
       "kind": "predicate",
-      "expression": "self.status == 'accepted' or self.status == 'rejected'"
+      "expression": Norn.expression(Request, self => self.status === "accepted" || self.status === "rejected")
     },
     "timing": {
       "kind": "within",
@@ -160,11 +176,11 @@ export const open_until_paid = Norn.law({
     "subject": "erpnext.SalesOrder",
     "modality": {
       "kind": "until",
-      "predicate": "self.paid == true"
+      "predicate": Paid
     },
     "response": {
       "kind": "predicate",
-      "expression": "self.status == 'open'"
+      "expression": Norn.expression(SalesOrder, self => self.status === "open")
     }
   },
   "dependencies": [

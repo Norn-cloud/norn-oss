@@ -551,6 +551,31 @@ export const ReversibleEvent = Norn.interfaceType({
   ],
 })
 
+const Measured = {
+  unit: Schema.NullOr(Norn.ref("ucum.unit_code")),
+  currency: Schema.NullOr(Norn.ref("core.code")),
+}
+const EventAction = Schema.Literals(["transfer_ownership", "transfer_custody", "consume", "produce"])
+const EventFacts = Schema.Struct({ quantity: Norn.ref("core.quantity"), action: EventAction, ...Measured })
+const HoldMeasure = Schema.Struct({ ...Measured, resource: Schema.Struct(Measured) })
+const EventReversal = Schema.Struct({ reverses: Schema.NullOr(EventFacts) })
+const EventWithOriginal = Schema.Struct({ quantity: Norn.ref("core.quantity"), action: EventAction, ...Measured, reverses: EventFacts })
+const ReversibleFlag = Schema.Struct({ is_reversal: Schema.Boolean, reverses: Schema.NullOr(Schema.Struct({ is_reversal: Schema.Boolean })) })
+const ReversibleWithOriginal = Schema.Struct({ is_reversal: Schema.Boolean, reverses: Schema.Struct({ is_reversal: Schema.Boolean }) })
+const HoldableBalance = Schema.Struct({
+  quantity: Norn.ref("core.quantity"),
+  holds: Schema.Array(Schema.Struct({ status: Schema.Literals(["open", "released", "consumed", "expired"]), quantity: Norn.ref("core.quantity") })),
+})
+const ValuedEffects = Schema.Struct({ effects: Schema.Array(Schema.Struct({ amount: Norn.ref("core.money_amount") })) })
+const ValuedLeg = Schema.Struct({ currency: Norn.ref("core.code"), event: Schema.Struct({ valuation_currency: Norn.ref("core.code") }) })
+const ExchangeLegs = Schema.Struct({
+  give_event: Schema.Struct({ action: EventAction }),
+  take_event: Schema.Struct({ action: EventAction }),
+  inside_agent: Schema.Struct({ display_name: Norn.ref("core.display_name") }),
+  outside_agent: Schema.Struct({ display_name: Norn.ref("core.display_name") }),
+})
+const ConversionLegs = Schema.Struct({ input_event: Schema.Struct({ action: EventAction }), output_event: Schema.Struct({ action: EventAction }) })
+
 export const HoldMeasureMatchesResource = Norn.law({
   id: "core.Hold.measure_matches_resource.law",
   title: "A hold's unit and currency match its target resource",
@@ -571,8 +596,9 @@ export const HoldMeasureMatchesResource = Norn.law({
     modality: { kind: "always" },
     response: {
       kind: "predicate",
-      expression:
-        "((self.unit == null) == (self.resource.unit == null)) and ((self.unit ?? '') == (self.resource.unit ?? '')) and ((self.currency == null) == (self.resource.currency == null)) and ((self.currency ?? '') == (self.resource.currency ?? ''))",
+      expression: Norn.expression(HoldMeasure, self =>
+        (self.unit === null) === (self.resource.unit === null) && (self.unit ?? "") === (self.resource.unit ?? "") &&
+        (self.currency === null) === (self.resource.currency === null) && (self.currency ?? "") === (self.resource.currency ?? "")),
     },
   },
 })
@@ -594,12 +620,15 @@ export const EconomicEventReversalMatchesOriginal = Norn.law({
     provenance: { source: "authoring_sdk", sourcePath: "registry/core/src/rea.ts" },
     subject: "core.EconomicEvent",
     scope: { root: { kind: "entity", id: "core.EconomicEvent" }, objectTypes: ["core.EconomicEvent"] },
-    condition: "self.reverses != null",
+    condition: Norn.expression(EventReversal, self => self.reverses !== null),
     modality: { kind: "always" },
     response: {
       kind: "predicate",
-      expression:
-        "self.quantity == self.reverses.quantity and ((self.unit == null) == (self.reverses.unit == null)) and ((self.unit ?? '') == (self.reverses.unit ?? '')) and ((self.currency == null) == (self.reverses.currency == null)) and ((self.currency ?? '') == (self.reverses.currency ?? '')) and self.action == self.reverses.action",
+      expression: Norn.expression(EventWithOriginal, self =>
+        self.quantity === self.reverses.quantity &&
+        (self.unit === null) === (self.reverses.unit === null) && (self.unit ?? "") === (self.reverses.unit ?? "") &&
+        (self.currency === null) === (self.reverses.currency === null) && (self.currency ?? "") === (self.reverses.currency ?? "") &&
+        self.action === self.reverses.action),
     },
   },
 })
@@ -620,11 +649,11 @@ export const ReversibleEventNoDoubleReversal = Norn.law({
     provenance: { source: "authoring_sdk", sourcePath: "registry/core/src/rea.ts" },
     subject: "core.ReversibleEvent",
     scope: { root: { kind: "entity", id: "core.ReversibleEvent" }, objectTypes: ["core.ReversibleEvent"] },
-    condition: "self.reverses != null",
+    condition: Norn.expression(ReversibleFlag, self => self.reverses !== null),
     modality: { kind: "always" },
     response: {
       kind: "predicate",
-      expression: "self.is_reversal == true and self.reverses.is_reversal == false",
+      expression: Norn.expression(ReversibleWithOriginal, self => self.is_reversal === true && self.reverses.is_reversal === false),
     },
   },
 })
@@ -645,11 +674,11 @@ export const ReversibleEventFlagRequiresLink = Norn.law({
     provenance: { source: "authoring_sdk", sourcePath: "registry/core/src/rea.ts" },
     subject: "core.ReversibleEvent",
     scope: { root: { kind: "entity", id: "core.ReversibleEvent" }, objectTypes: ["core.ReversibleEvent"] },
-    condition: "self.is_reversal == true",
+    condition: Norn.expression(ReversibleFlag, self => self.is_reversal === true),
     modality: { kind: "always" },
     response: {
       kind: "predicate",
-      expression: "self.reverses != null",
+      expression: Norn.expression(ReversibleFlag, self => self.reverses !== null),
     },
   },
 })
@@ -671,11 +700,11 @@ export const HoldableResourceOpenHoldsWithinQuantity = Norn.law({
     provenance: { source: "authoring_sdk", sourcePath: "registry/core/src/rea.ts" },
     subject: "core.HoldableResource",
     scope: { root: { kind: "entity", id: "core.HoldableResource" }, objectTypes: ["core.HoldableResource"] },
-    condition: "len(self.holds) > 0",
+    condition: Norn.expression(HoldableBalance, self => self.holds.length > 0),
     modality: { kind: "always" },
     response: {
       kind: "predicate",
-      expression: "sum(map(self.holds, #.status == 'open' ? #.quantity : 0)) <= self.quantity",
+      expression: Norn.expression(HoldableBalance, self => Norn.sum(self.holds.map(hold => hold.status === "open" ? hold.quantity : 0)) <= self.quantity),
     },
   },
 })
@@ -697,11 +726,11 @@ export const ValuedEventEffectsBalance = Norn.law({
     provenance: { source: "authoring_sdk", sourcePath: "registry/core/src/rea.ts" },
     subject: "core.ValuedEvent",
     scope: { root: { kind: "entity", id: "core.ValuedEvent" }, objectTypes: ["core.ValuedEvent"] },
-    condition: "len(self.effects) > 0",
+    condition: Norn.expression(ValuedEffects, self => self.effects.length > 0),
     modality: { kind: "always" },
     response: {
       kind: "predicate",
-      expression: "sum(map(self.effects, #.amount)) == 0",
+      expression: Norn.expression(ValuedEffects, self => Norn.sum(self.effects.map(effect => effect.amount)) === 0),
     },
   },
 })
@@ -726,7 +755,7 @@ export const ValuedLedgerEffectCurrencyMatchesEvent = Norn.law({
     modality: { kind: "always" },
     response: {
       kind: "predicate",
-      expression: "self.currency == self.event.valuation_currency",
+      expression: Norn.expression(ValuedLeg, self => self.currency === self.event.valuation_currency),
     },
   },
 })
@@ -822,8 +851,9 @@ export const DualityExchangeTransfers = Norn.law({
     modality: { kind: "always" },
     response: {
       kind: "predicate",
-      expression:
-        "(self.give_event.action == 'transfer_ownership' or self.give_event.action == 'transfer_custody') and (self.take_event.action == 'transfer_ownership' or self.take_event.action == 'transfer_custody')",
+      expression: Norn.expression(ExchangeLegs, self =>
+        (self.give_event.action === "transfer_ownership" || self.give_event.action === "transfer_custody") &&
+        (self.take_event.action === "transfer_ownership" || self.take_event.action === "transfer_custody")),
     },
   },
 })
@@ -848,7 +878,7 @@ export const DualityExchangeParticipation = Norn.law({
     modality: { kind: "always" },
     response: {
       kind: "predicate",
-      expression: "self.inside_agent.display_name != self.outside_agent.display_name",
+      expression: Norn.expression(ExchangeLegs, self => self.inside_agent.display_name !== self.outside_agent.display_name),
     },
   },
 })
@@ -873,8 +903,7 @@ export const BalancedConversionCoupling = Norn.law({
     modality: { kind: "always" },
     response: {
       kind: "predicate",
-      expression:
-        "self.input_event.action == 'consume' and self.output_event.action == 'produce'",
+      expression: Norn.expression(ConversionLegs, self => self.input_event.action === "consume" && self.output_event.action === "produce"),
     },
   },
 })
