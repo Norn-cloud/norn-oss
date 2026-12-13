@@ -506,11 +506,9 @@ proptest::proptest! {
             )
         };
 
-        for (transition, from) in [
-            ("publish", "submitted"),
-            ("publish", "draft"),
-            ("leap", "draft"),
-        ] {
+        for (transition, from) in
+            [("publish", "submitted"), ("publish", "draft"), ("leap", "draft")]
+        {
             let events = vec![fired(&key, "status", transition, from, "published")];
             let error = cell
                 .commit(document_put(&key, version, "published", 3, events))
@@ -541,7 +539,7 @@ proptest::proptest! {
         );
         assert!(
             matches!(&direct, LifecycleInitRefusal::UnrecordedChange { reason }
-                if reason.contains("changes only through a declared transition")),
+                    if reason.contains("changes only through a declared transition")),
             "{direct:?}"
         );
         assert_eq!(frozen(&cell), before);
@@ -565,10 +563,7 @@ proptest::proptest! {
             version,
             "published",
             1,
-            vec![
-                status_transition(&both, "submit"),
-                status_transition(&both, "publish"),
-            ],
+            vec![status_transition(&both, "submit"), status_transition(&both, "publish")],
         ))
         .expect("both recorded transitions");
         assert_status(&cell, &both, "published");
@@ -592,14 +587,10 @@ proptest::proptest! {
                 )
                 .expect("the decision prepares");
                 assert!(
-                    commit
-                        .events
-                        .iter()
-                        .any(|event| matches!(event, FactEvent::Modified { .. })),
+                    commit.events.iter().any(|event| matches!(event, FactEvent::Modified { .. })),
                     "the kernel records its aggregate beside the transitions"
                 );
-                cell.commit(commit)
-                    .expect("prepared commit is admitted on the direct path");
+                cell.commit(commit).expect("prepared commit is admitted on the direct path");
             } else {
                 commit_decision(&mut cell, &catalog, &slice, &turn, &output)
                     .expect("a decision transitions an existing object");
@@ -625,10 +616,7 @@ proptest::proptest! {
             cell.commit(document_put(&key, version, "submitted", 9, Vec::new()))
                 .expect_err("a change in an immutable state"),
         );
-        assert_eq!(
-            (refused, changed),
-            (key.clone(), immutable("pages", "submitted"))
-        );
+        assert_eq!((refused, changed), (key.clone(), immutable("pages", "submitted")));
         let (_, recorded) = refusal(
             cell.commit(document_put(
                 &key,
@@ -641,7 +629,7 @@ proptest::proptest! {
         );
         assert!(
             matches!(&recorded, LifecycleInitRefusal::UnrecordedChange { reason }
-                if reason.contains("immutable status state submitted")),
+                    if reason.contains("immutable status state submitted")),
             "{recorded:?}"
         );
         let (_, defaulted) = refusal(
@@ -672,7 +660,7 @@ proptest::proptest! {
         );
         assert!(
             matches!(&forged, LifecycleInitRefusal::IllegalTransition { transition, .. }
-                if transition == "reopen"),
+                    if transition == "reopen"),
             "{forged:?}"
         );
         let (_, changed) = refusal(
@@ -723,7 +711,7 @@ proptest::proptest! {
         );
         assert!(
             matches!(&sibling, LifecycleInitRefusal::UnrecordedChange { reason }
-                if reason.contains("names another type")),
+                    if reason.contains("names another type")),
             "{sibling:?}"
         );
         assert_eq!(frozen(&cell), before);
@@ -761,9 +749,7 @@ proptest::proptest! {
         assert_eq!(frozen(&cell), before);
 
         let (mut commit, authorization) = observe(&cell, &observed, 2, Some("published"));
-        commit
-            .writes
-            .push(write(&other, version, doc("published", 2)));
+        commit.writes.push(write(&other, version, doc("published", 2)));
         let (refused, rider) = refusal(
             cell.commit_observed(commit, authorization)
                 .expect_err("the unsealed write is an ordinary update"),
@@ -773,8 +759,7 @@ proptest::proptest! {
         assert_eq!(frozen(&cell), before);
 
         let (commit, authorization) = observe(&cell, &observed, 2, Some("published"));
-        cell.commit_observed(commit, authorization)
-            .expect("the sealed observation commits");
+        cell.commit_observed(commit, authorization).expect("the sealed observation commits");
         assert_status(&cell, &observed, "published");
         assert_status(&cell, &other, "draft");
     }
@@ -794,16 +779,8 @@ proptest::proptest! {
                 FactVersion::ABSENT,
                 json!({ "label": "forged", "issuer": "person:anyone" }),
             ),
-            write(
-                &existing,
-                version,
-                json!({ "label": "plain", "issuer": "person:anyone" }),
-            ),
-            FactWrite {
-                key: existing.clone(),
-                expected: version,
-                mutation: FactMutation::Delete,
-            },
+            write(&existing, version, json!({ "label": "plain", "issuer": "person:anyone" })),
+            FactWrite { key: existing.clone(), expected: version, mutation: FactMutation::Delete },
         ];
         for rider in riders {
             let (mut commit, authorization) = observe(&cell, &observed, 2, None);
@@ -831,9 +808,7 @@ proptest::proptest! {
         assert_eq!(frozen(&cell), before);
 
         let (mut commit, authorization) = observe(&cell, &observed, 2, None);
-        commit
-            .writes
-            .push(write(&existing, version, json!({ "label": "renamed" })));
+        commit.writes.push(write(&existing, version, json!({ "label": "renamed" })));
         cell.commit_observed(commit, authorization)
             .expect("the sealed observation and an ordinary write commit");
         assert!(cell.load(&observed).expect("loads").values.is_some());
@@ -851,12 +826,10 @@ proptest::proptest! {
             json!({ "id": "edition", "type": { "kind": "text" }, "default": "first" }),
         ]));
         let mut cell = open_at(&path, first.clone());
-        cell.install_definitions(first, input(&first_set, 10), Some(0))
-            .expect("first definitions");
+        cell.install_definitions(first, input(&first_set, 10), Some(0)).expect("first definitions");
         let key = document(object_id);
         let version = submitted(&mut cell, &key, 3);
-        cell.commit(transition_put(&key, version, "published", 3, "publish"))
-            .expect("published");
+        cell.commit(transition_put(&key, version, "published", 3, "publish")).expect("published");
         let draft = document("D-2");
         create(&mut cell, &draft, doc("draft", 1));
 
@@ -889,7 +862,7 @@ proptest::proptest! {
         );
         assert!(
             matches!(&changed, LifecycleInitRefusal::ImmutableState { property, .. }
-                if property == "edition"),
+                    if property == "edition"),
             "{changed:?}"
         );
         assert_eq!(frozen(&cell), before);

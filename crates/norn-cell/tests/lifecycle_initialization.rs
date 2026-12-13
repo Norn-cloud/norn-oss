@@ -169,20 +169,12 @@ proptest::proptest! {
         let catalog = model.type_catalog();
         let slice = load_slice(&cell, [document()]).expect("slice");
         let output = create_and_publish(pages);
-        commit_decision(
-            &mut cell,
-            &catalog,
-            &slice,
-            &turn("create-and-publish"),
-            &output,
-        )
-        .expect("create, submit and publish in one decision");
+        commit_decision(&mut cell, &catalog, &slice, &turn("create-and-publish"), &output)
+            .expect("create, submit and publish in one decision");
         assert_eq!(status(&cell, &document()).as_deref(), Some("published"));
         let mut direct = self::cell();
         let prepared = prepared_create_and_publish(&direct, pages);
-        direct
-            .commit(prepared)
-            .expect("legal sequence admitted on direct path");
+        direct.commit(prepared).expect("legal sequence admitted on direct path");
         assert_eq!(status(&direct, &document()).as_deref(), Some("published"));
     }
 
@@ -205,13 +197,9 @@ proptest::proptest! {
                 .expect_err("unsealed write is an ordinary first write"),
         );
         assert_eq!(refused, forged);
-        assert_eq!(
-            (snapshot(&cell, &observed), snapshot(&cell, &forged)),
-            before
-        );
+        assert_eq!((snapshot(&cell, &observed), snapshot(&cell, &forged)), before);
         let (commit, authorization) = observe_document(&cell);
-        cell.commit_observed(commit, authorization)
-            .expect("sealed observation commits");
+        cell.commit_observed(commit, authorization).expect("sealed observation commits");
         assert!(cell.load(&observed).expect("loads").values.is_some());
     }
 
@@ -220,33 +208,16 @@ proptest::proptest! {
         let mut cell = cell();
         let key = document();
         let before = snapshot(&cell, &key);
-        let forged = put(
-            &key,
-            values(json!({"status": "published", "pages": pages})),
-            vec![],
-        );
-        let legal = put(
-            &key,
-            values(json!({"status": "draft", "pages": pages})),
-            vec![],
-        );
-        let racing = put(
-            &key,
-            values(json!({"status": "draft", "pages": pages.saturating_add(1)})),
-            vec![],
-        );
+        let forged = put(&key, values(json!({"status": "published", "pages": pages})), vec![]);
+        let legal = put(&key, values(json!({"status": "draft", "pages": pages})), vec![]);
+        let racing =
+            put(&key, values(json!({"status": "draft", "pages": pages.saturating_add(1)})), vec![]);
         refusal(cell.commit(forged.clone()).expect_err("forged first write"));
         assert_eq!(snapshot(&cell, &key), before);
         let receipt = cell.commit(legal).expect("legal first write wins");
         assert_eq!(receipt.written[0].version, FactVersion(1));
-        assert!(matches!(
-            cell.commit(racing).expect_err("exists"),
-            CommitError::Conflict { .. }
-        ));
-        assert!(matches!(
-            cell.commit(forged).expect_err("exists"),
-            CommitError::Conflict { .. }
-        ));
+        assert!(matches!(cell.commit(racing).expect_err("exists"), CommitError::Conflict { .. }));
+        assert!(matches!(cell.commit(forged).expect_err("exists"), CommitError::Conflict { .. }));
         assert_eq!(status(&cell, &key).as_deref(), Some("draft"));
         assert_eq!(cell.load(&key).expect("loads").version, FactVersion(1));
     }
