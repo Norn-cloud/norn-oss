@@ -15,6 +15,7 @@ const abi = await import(pathToFileURL(resolve(pkgDir, "norn_checker_wasm.js")).
 abi.initSync({ module: readFileSync(resolve(pkgDir, "norn_checker_wasm_bg.wasm")) });
 
 const read = (path) => readFileSync(join(repoRoot, path), "utf8");
+const program = (c) => c.programFile ? read(c.programFile) : c.programJson;
 const withInlineLayout = (artifact) => {
   const graph = artifact.payload.graph;
   graph.viewport = { x: 12.5, y: -4, zoom: 1.25 };
@@ -70,8 +71,8 @@ const calls = {
   ruleGrades: (c) => abi.ruleGrades(artifactsText(c)),
   analyzeStructural: (c) =>
     abi.analyzeStructural(artifactsText(c), c.base ? contextText(c) : undefined),
-  checkCoreProgram: (c) => abi.checkCoreProgram(c.programJson),
-  evaluateCoreProgram: (c) => abi.evaluateCoreProgram(c.programJson, c.inputsJson ?? "{}"),
+  checkCoreProgram: (c) => abi.checkCoreProgram(program(c)),
+  evaluateCoreProgram: (c) => abi.evaluateCoreProgram(program(c), c.inputsJson ?? "{}"),
   canonicalRuntimeValue: (c) => abi.canonicalRuntimeValue(c.value),
   functionContract: (c) =>
     abi.functionContract(

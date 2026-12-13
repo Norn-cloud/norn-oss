@@ -931,6 +931,165 @@
       }
     },
     {
+      "name": "core-fold-admission",
+      "call": "checkCoreProgram",
+      "programFile": "crates/norn-checker-wasm/tests/parity/record-fold.json",
+      "expectedCore": {
+        "total": false,
+        "costBound": 51,
+        "traps": [
+          {
+            "at": 2,
+            "kind": "out-of-range"
+          },
+          {
+            "at": 7,
+            "kind": "unwrap-none"
+          }
+        ]
+      }
+    },
+    {
+      "name": "core-fold-empty",
+      "call": "evaluateCoreProgram",
+      "programFile": "crates/norn-checker-wasm/tests/parity/record-fold.json",
+      "inputsJson": "{\"params\":[[]]}",
+      "expectedCore": {
+        "exit": "value",
+        "value": {
+          "kind": "int",
+          "value": 0
+        },
+        "trap": null,
+        "fuelUsed": 12,
+        "executedReads": {}
+      }
+    },
+    {
+      "name": "core-fold-ordered",
+      "call": "evaluateCoreProgram",
+      "programFile": "crates/norn-checker-wasm/tests/parity/record-fold.json",
+      "inputsJson": "{\"params\":[[{\"amount\":3},{\"amount\":6},{\"amount\":9}]],\"reads\":[{\"path\":{\"alias\":\"input\",\"property\":\"adjustment\"},\"value\":1}]}",
+      "expectedCore": {
+        "exit": "value",
+        "value": {
+          "kind": "int",
+          "value": 7
+        },
+        "trap": null,
+        "fuelUsed": 51,
+        "executedReads": {
+          "reads": [
+            {
+              "alias": "input",
+              "property": "adjustment"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "core-fold-reversed",
+      "call": "evaluateCoreProgram",
+      "programFile": "crates/norn-checker-wasm/tests/parity/record-fold.json",
+      "inputsJson": "{\"params\":[[{\"amount\":9},{\"amount\":6},{\"amount\":3}]],\"reads\":[{\"path\":{\"alias\":\"input\",\"property\":\"adjustment\"},\"value\":1}]}",
+      "expectedCore": {
+        "exit": "trap",
+        "value": null,
+        "trap": {
+          "at": 2,
+          "kind": "out-of-range"
+        },
+        "fuelUsed": 38,
+        "executedReads": {
+          "reads": [
+            {
+              "alias": "input",
+              "property": "adjustment"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "core-fold-missing",
+      "call": "evaluateCoreProgram",
+      "programFile": "crates/norn-checker-wasm/tests/parity/record-fold.json",
+      "inputsJson": "{\"params\":[[{\"amount\":2}]]}",
+      "expectedCore": {
+        "exit": "trap",
+        "value": null,
+        "trap": {
+          "at": 7,
+          "kind": "unwrap-none"
+        },
+        "fuelUsed": 21,
+        "executedReads": {
+          "reads": [
+            {
+              "alias": "input",
+              "property": "adjustment"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "core-fold-first-out-of-range",
+      "call": "evaluateCoreProgram",
+      "programFile": "crates/norn-checker-wasm/tests/parity/record-fold.json",
+      "inputsJson": "{\"params\":[[{\"amount\":10},{\"amount\":1}]],\"reads\":[{\"path\":{\"alias\":\"input\",\"property\":\"adjustment\"},\"value\":1}]}",
+      "expectedCore": {
+        "exit": "trap",
+        "value": null,
+        "trap": {
+          "at": 2,
+          "kind": "out-of-range"
+        },
+        "fuelUsed": 25,
+        "executedReads": {
+          "reads": [
+            {
+              "alias": "input",
+              "property": "adjustment"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "core-fold-too-many",
+      "call": "evaluateCoreProgram",
+      "programFile": "crates/norn-checker-wasm/tests/parity/record-fold.json",
+      "inputsJson": "{\"params\":[[{\"amount\":1},{\"amount\":2},{\"amount\":3},{\"amount\":4}]],\"reads\":[{\"path\":{\"alias\":\"input\",\"property\":\"adjustment\"},\"value\":1}]}",
+      "expectedCore": "error",
+      "errorPrefix": "error: invalid inputsJson: parameter value has the wrong Core type"
+    },
+    {
+      "name": "core-fold-unbound-field",
+      "call": "evaluateCoreProgram",
+      "programFile": "crates/norn-checker-wasm/tests/parity/record-fold.json",
+      "inputsJson": "{\"params\":[[{}]],\"reads\":[{\"path\":{\"alias\":\"input\",\"property\":\"adjustment\"},\"value\":1}]}",
+      "expectedCore": "error",
+      "errorPrefix": "error: invalid inputsJson: parameter value has the wrong Core type"
+    },
+    {
+      "name": "core-fold-unknown-field",
+      "call": "evaluateCoreProgram",
+      "programFile": "crates/norn-checker-wasm/tests/parity/record-fold.json",
+      "inputsJson": "{\"params\":[[{\"amount\":3,\"unused\":1}]],\"reads\":[{\"path\":{\"alias\":\"input\",\"property\":\"adjustment\"},\"value\":1}]}",
+      "expectedCore": "error",
+      "errorPrefix": "error: invalid inputsJson: parameter value has the wrong Core type"
+    },
+    {
+      "name": "core-fold-wrong-type",
+      "call": "evaluateCoreProgram",
+      "programFile": "crates/norn-checker-wasm/tests/parity/record-fold.json",
+      "inputsJson": "{\"params\":[[{\"amount\":\"2\"}]],\"reads\":[{\"path\":{\"alias\":\"input\",\"property\":\"adjustment\"},\"value\":1}]}",
+      "expectedCore": "error",
+      "errorPrefix": "error: invalid inputsJson: parameter value has the wrong Core type"
+    },
+    {
       "name": "core-fuel-limit",
       "call": "evaluateCoreProgram",
       "programJson": "{\"params\":[],\"body\":{\"lets\":[{\"id\":0,\"ty\":{\"kind\":\"list\",\"maxLen\":1000,\"elem\":{\"kind\":\"text\",\"maxBytes\":63872}},\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"input\",\"property\":\"batch\"}}},{\"id\":1,\"ty\":{\"kind\":\"text\",\"maxBytes\":63744},\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"input\",\"property\":\"tail\"}}}],\"result\":1}}",

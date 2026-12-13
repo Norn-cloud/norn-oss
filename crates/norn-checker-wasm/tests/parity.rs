@@ -52,6 +52,8 @@ fn context_text(case: &Value) -> String {
 }
 fn run(case: &Value) -> String {
     let s = |k: &str| case[k].as_str().expect(k);
+    let file = case["programFile"].as_str().map(read);
+    let program = || file.as_deref().unwrap_or_else(|| s("programJson"));
     let raw = case["artifactsText"].as_str();
     let arts = || raw.map_or_else(|| array_text(case, "artifacts"), str::to_owned);
     let res = match s("call") {
@@ -83,11 +85,10 @@ fn run(case: &Value) -> String {
         "analyzeStructural" => {
             w::analyze_structural_with_context_json(&arts(), &context_text(case))
         }
-        "checkCoreProgram" => w::check_core_program_json(s("programJson")),
-        "evaluateCoreProgram" => w::evaluate_core_program_json(
-            s("programJson"),
-            case["inputsJson"].as_str().unwrap_or("{}"),
-        ),
+        "checkCoreProgram" => w::check_core_program_json(program()),
+        "evaluateCoreProgram" => {
+            w::evaluate_core_program_json(program(), case["inputsJson"].as_str().unwrap_or("{}"))
+        }
         "canonicalRuntimeValue" => w::canonical_runtime_value_json(s("value")),
         "functionContract" => w::function_contract_json(
             &read(s("manifest")),
@@ -119,9 +120,8 @@ fn writes_native_outputs_for_the_wasm_parity_run() {
     for case in &cases() {
         let name = case["name"].as_str().expect("name");
         assert!(names.insert(name), "duplicate case {name}");
-        let expected = case
-            .get("expectedCore")
-            .or_else(|| case.get("expectedAdmission"));
+        let core = case.get("expectedCore");
+        let expected = core.or_else(|| case.get("expectedAdmission"));
         if expected.is_none() && dir.is_none() {
             continue;
         }
