@@ -330,9 +330,42 @@ fn submit_and_publish(key: &FactKey) -> DecisionOutput {
 }
 
 #[test]
-fn a_forged_skipped_or_guard_failing_transition_record_is_refused() {
+fn lifecycle_admission_binds_each_record_to_its_concrete_subject() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(4),
+        &("subject-[a-z0-9]{1,30}"),
+        |object_id| {
+            a_forged_skipped_or_guard_failing_transition_record_is_refused(&object_id);
+            a_legal_transition_with_its_recorded_event_is_admitted(&object_id);
+            an_object_in_an_immutable_or_terminal_state_refuses_unrecorded_changes(&object_id);
+            an_inherited_lifecycle_is_governed_on_update(&object_id);
+            a_sealed_observation_reconciles_an_existing_lifecycle_and_exempts_only_its_own_writes(
+                &object_id,
+            );
+            an_unsealed_write_on_an_observed_commit_cannot_carry_a_protected_value(&object_id);
+            a_definition_migration_keeps_lifecycle_states_and_the_rule_still_governs_them(
+                &object_id,
+            );
+            runtime.block_on(
+                a_history_restore_rebuilds_lifecycle_states_and_the_rule_still_governs_them(
+                    &object_id,
+                ),
+            );
+            a_two_lifecycle_object_governs_both_lifecycles_and_enforces_immutable_intersection(
+                &object_id,
+            );
+            Ok(())
+        },
+    );
+}
+
+fn a_forged_skipped_or_guard_failing_transition_record_is_refused(object_id: &str) {
     let mut cell: Cell = open();
-    let key = document("D-1");
+    let key = document(object_id);
     let empty = document("D-2");
     let version = create(&mut cell, &key, doc("draft", 3));
     let unguarded = create(&mut cell, &empty, doc("draft", 0));
@@ -386,10 +419,9 @@ fn a_forged_skipped_or_guard_failing_transition_record_is_refused() {
     assert_eq!(frozen(&cell), before);
 }
 
-#[test]
-fn a_legal_transition_with_its_recorded_event_is_admitted() {
+fn a_legal_transition_with_its_recorded_event_is_admitted(object_id: &str) {
     let mut cell: Cell = open();
-    let key = document("D-1");
+    let key = document(object_id);
     let version = submitted(&mut cell, &key, 3);
     assert_status(&cell, &key, "submitted");
     cell.commit(transition_put(&key, version, "published", 3, "publish"))
@@ -446,10 +478,9 @@ fn a_legal_transition_with_its_recorded_event_is_admitted() {
     }
 }
 
-#[test]
-fn an_object_in_an_immutable_or_terminal_state_refuses_unrecorded_changes() {
+fn an_object_in_an_immutable_or_terminal_state_refuses_unrecorded_changes(object_id: &str) {
     let mut cell: Cell = open();
-    let key = document("D-1");
+    let key = document(object_id);
     let version = submitted(&mut cell, &key, 3);
     let before = frozen(&cell);
     let immutable = |property: &str, state: &str| LifecycleInitRefusal::ImmutableState {
@@ -523,10 +554,9 @@ fn an_object_in_an_immutable_or_terminal_state_refuses_unrecorded_changes() {
         .expect("an identical row is not a change");
 }
 
-#[test]
-fn an_inherited_lifecycle_is_governed_on_update() {
+fn an_inherited_lifecycle_is_governed_on_update(object_id: &str) {
     let mut cell: Cell = open();
-    let key = FactKey::new("test.Memo", "M-1");
+    let key = FactKey::new("test.Memo", object_id);
     let version = create(&mut cell, &key, json!({ "body": "first" }));
     let before = frozen(&cell);
     let (refused, inherited) = refusal(
@@ -547,7 +577,7 @@ fn an_inherited_lifecycle_is_governed_on_update() {
             written: Some("closed".into()),
         }
     );
-    let record = FactKey::new("test.Record", "M-1");
+    let record = FactKey::new("test.Record", object_id);
     let (_, sibling) = refusal(
         cell.commit(put(
             &key,
@@ -628,10 +658,11 @@ fn observe(
     .into_parts()
 }
 
-#[test]
-fn a_sealed_observation_reconciles_an_existing_lifecycle_and_exempts_only_its_own_writes() {
+fn a_sealed_observation_reconciles_an_existing_lifecycle_and_exempts_only_its_own_writes(
+    object_id: &str,
+) {
     let mut cell: ObservedCell = open();
-    let observed = document("D-1");
+    let observed = document(object_id);
     let other = document("D-2");
     create(&mut cell, &observed, doc("draft", 2));
     let version = create(&mut cell, &other, doc("draft", 2));
@@ -672,10 +703,9 @@ fn a_sealed_observation_reconciles_an_existing_lifecycle_and_exempts_only_its_ow
 /// `check_protected` exempts a sealed observation per write, as the
 /// lifecycle, version, invariant and law stages do. A type with no lifecycle
 /// reaches no other stage that would refuse the protected value.
-#[test]
-fn an_unsealed_write_on_an_observed_commit_cannot_carry_a_protected_value() {
+fn an_unsealed_write_on_an_observed_commit_cannot_carry_a_protected_value(object_id: &str) {
     let mut cell: ObservedCell = open();
-    let observed = document("D-1");
+    let observed = document(object_id);
     let forged = FactKey::new("test.Badge", "B-1");
     let existing = FactKey::new("test.Badge", "B-2");
     let version = create(&mut cell, &existing, json!({ "label": "plain" }));
@@ -792,8 +822,7 @@ fn open_at(path: &std::path::Path, model: Model) -> Cell {
 /// A pinned definition migration writes existing rows outside commit
 /// admission: a published document gains a defaulted member and keeps its
 /// state. Afterwards the same rule governs it under the new model.
-#[test]
-fn a_definition_migration_keeps_lifecycle_states_and_the_rule_still_governs_them() {
+fn a_definition_migration_keeps_lifecycle_states_and_the_rule_still_governs_them(object_id: &str) {
     let directory = tempfile::tempdir().expect("directory");
     let path = directory.path().join("cell.sqlite");
     let (first, first_set) = installable(&definitions(&[]));
@@ -803,7 +832,7 @@ fn a_definition_migration_keeps_lifecycle_states_and_the_rule_still_governs_them
     let mut cell = open_at(&path, first.clone());
     cell.install_definitions(first, input(&first_set, 10), Some(0))
         .expect("first definitions");
-    let key = document("D-1");
+    let key = document(object_id);
     let version = submitted(&mut cell, &key, 3);
     cell.commit(transition_put(&key, version, "published", 3, "publish"))
         .expect("published");
@@ -858,14 +887,15 @@ fn a_definition_migration_keeps_lifecycle_states_and_the_rule_still_governs_them
 /// An authenticated history restore replays committed history outside commit
 /// admission: objects in non-initial states are rebuilt as they were, and
 /// the restored cell enforces the same rule.
-#[tokio::test]
-async fn a_history_restore_rebuilds_lifecycle_states_and_the_rule_still_governs_them() {
+async fn a_history_restore_rebuilds_lifecycle_states_and_the_rule_still_governs_them(
+    object_id: &str,
+) {
     let directory = tempfile::tempdir().expect("directory");
     let source = directory.path().join("cell.sqlite");
     let target = directory.path().join("restored.sqlite");
     let model = common::model_of(&types(&[]));
     let mut cell = open_at(&source, model.clone());
-    let key = document("D-1");
+    let key = document(object_id);
     let version = submitted(&mut cell, &key, 3);
     cell.commit(transition_put(&key, version, "published", 3, "publish"))
         .expect("published");
@@ -958,10 +988,11 @@ fn open_dual() -> Cell {
 /// lifecycle B stays fixed, and once lifecycle B enters an immutable state,
 /// unrecorded non-lifecycle writes are refused even while lifecycle A remains
 /// in a mutable state.
-#[test]
-fn a_two_lifecycle_object_governs_both_lifecycles_and_enforces_immutable_intersection() {
+fn a_two_lifecycle_object_governs_both_lifecycles_and_enforces_immutable_intersection(
+    object_id: &str,
+) {
     let mut cell = open_dual();
-    let key = FactKey::new("test.Dual", "DUAL-1");
+    let key = FactKey::new("test.Dual", object_id);
     let v1 = create(
         &mut cell,
         &key,
