@@ -260,6 +260,7 @@ impl<E: SqlEngine> DevHost<E> {
                 .ok_or_else(denied)?;
             let record = export.definition_install.ok_or_else(denied)?;
             if set.version != version
+                || export.bindings.get("packSealPolicy") != Some(&fingerprint)
                 || record.installed != set
                 || store
                     .read()

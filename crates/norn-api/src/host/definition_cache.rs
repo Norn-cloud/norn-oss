@@ -386,9 +386,11 @@ mod tests {
                 if allowed { assert_eq!(result.map_err(|e| e.message)?.pack_seal_deviations().map_err(|e| e.message)?, Some(vec![])); }
                 else { assert_eq!(result.err().ok_or("unprotected boot")?.code, "defs.sealed"); }
             }
-            NativeEngine::open(&path, StoreOptions { journal_mode: norn_cell::JournalMode::Wal, ..StoreOptions::default() }).and_then(|raw|
-                raw.definition_writes(|| raw.execute(r#"UPDATE "_norn_export_journal" SET "record" = '{}' WHERE "commit_seq" IN (SELECT "commit_seq" FROM "_norn_definition_version")"#, &[])))?;
-            assert!(LocalCell::open_sealed_wal_file(&path, scope.clone(), 2, &LocalCellPacks { base_artifacts: &[], app_artifacts: &[] }, policy()?).is_err());
+            let alter = |sql| NativeEngine::open(&path, StoreOptions { journal_mode: norn_cell::JournalMode::Wal, ..StoreOptions::default() }).and_then(|raw| raw.definition_writes(|| raw.execute_batch(sql)));
+            alter("UPDATE _norn_meta SET key='lost' WHERE key='binding:packSealPolicy'")?;
+            assert!(LocalCell::open_wal_file(&path, scope.clone(), 2, &LocalCellPacks::default()).err().and_then(|e| e.extra?.cause).is_some_and(|c| c.contains("pack seal binding disagrees")));
+            alter("UPDATE _norn_meta SET key='binding:packSealPolicy' WHERE key='lost'; UPDATE _norn_export_journal SET record='{}' WHERE commit_seq IN (SELECT commit_seq FROM _norn_definition_version)")?;
+            assert!(LocalCell::open_sealed_wal_file(&path, scope.clone(), 2, &LocalCellPacks::default(), policy()?).is_err());
         }
         let late = DevHost::from_store(HostStore::provision_definitions(NativeEngine::open(&dir.path().join("late.sqlite"), StoreOptions::default())?, model(&original)?, &def_input(original.clone(), "late", 1), &scope.key())?, scope.clone(), |c| c.payload.clone()).map_err(|e| e.message)?.with_pack_seal(policy()?);
         assert!(late.pack_seal_deviations().is_err());
@@ -443,11 +445,9 @@ mod tests {
         assert_eq!(list_once()?, 0);
         let v1_key = [1_u8; 32];
         host.cache_view_rows(v1_key, &[serde_json::Map::new()]).map_err(|e| e.message)?;
-        let hit_a = host.cached_view_rows(&v1_key).map_err(|e| e.message)?.ok_or("missing cached view rows")?;
-        let hit_b = host.cached_view_rows(&v1_key).map_err(|e| e.message)?.ok_or("missing repeat view rows")?;
-        assert!(Arc::ptr_eq(&hit_a, &hit_b), "view result cache hit");
-        let oversize = vec![serde_json::Map::new(); super::MAX_CACHED_VIEW_ROWS.saturating_add(1)];
-        host.cache_view_rows([2_u8; 32], &oversize).map_err(|e| e.message)?;
+        let cached = || host.cached_view_rows(&v1_key).map_err(|e| e.message)?.ok_or_else(|| "missing cached view rows".to_owned());
+        assert!(Arc::ptr_eq(&cached()?, &cached()?), "view result cache hit");
+        host.cache_view_rows([2_u8; 32], &vec![serde_json::Map::new(); super::MAX_CACHED_VIEW_ROWS.saturating_add(1)]).map_err(|e| e.message)?;
         assert!(host.cached_view_rows(&[2_u8; 32]).map_err(|e| e.message)?.is_none(), "oversize view skipped");
         for i in 0_u8..=u8::try_from(super::MAX_CACHED_VIEW_RESULTS)? { host.cache_view_rows([i.saturating_add(10); 32], &[]).map_err(|e| e.message)?; }
         assert!(host.cached_view_rows(&v1_key).map_err(|e| e.message)?.is_none(), "fifo eviction");

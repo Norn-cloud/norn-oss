@@ -218,6 +218,39 @@ pub(crate) fn verify_active<E: SqlEngine>(
     )
 }
 
+impl<E: SqlEngine> HostStore<E> {
+    /// Compare live seal metadata with the hash-checked active install before
+    /// reopening. A missing metadata row alone cannot establish an unsealed cell.
+    ///
+    /// # Errors
+    /// Missing, corrupt or inconsistent installation evidence.
+    pub fn read_pack_seal(
+        engine: &E,
+        active: &InstalledDefinitionSet,
+    ) -> Result<Option<String>, CellError> {
+        let pin = Self::read_binding(engine, "packSealPolicy")?;
+        let corrupt = || CellError::LedgerCorrupt {
+            seq: active.commit_seq,
+            reason: "pack seal binding disagrees with active install".to_owned(),
+        };
+        let record =
+            crate::export_journal::read_record(engine, active.commit_seq)?.ok_or_else(corrupt)?;
+        let install = record.definition_install.ok_or_else(corrupt)?;
+        let recorded = install
+            .diff
+            .get("packSealPolicy")
+            .map(|value| value.as_str().ok_or_else(corrupt))
+            .transpose()?;
+        if &install.installed != active
+            || record.bindings.get("packSealPolicy") != pin.as_ref()
+            || recorded != pin.as_deref()
+        {
+            return Err(corrupt());
+        }
+        Ok(pin)
+    }
+}
+
 /// Pin the provisioning host's policy alongside scope in the first transaction.
 /// Only trusted host admission authenticates a signature. The store prevents
 /// subsequent writers from silently omitting or replacing the policy binding.

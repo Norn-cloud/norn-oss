@@ -196,7 +196,7 @@ fn open_or_provision_store(
     clock_ms: u64,
 ) -> Result<HostStore<NativeEngine>, Refusal> {
     if let Some(active) = HostStore::read_active_definitions(&engine).map_err(Refusal::host)? {
-        let pin = HostStore::read_binding(&engine, "packSealPolicy").map_err(Refusal::host)?;
+        let pin = HostStore::read_pack_seal(&engine, &active).map_err(Refusal::host)?;
         PackSeal::check_reopen(seal, pin.as_deref())?;
         let retained =
             kernel_set::retained_artifacts(&active.canonical_set).map_err(Refusal::host)?;
@@ -266,14 +266,14 @@ impl LocalCell {
     ) -> Result<Self, Refusal> {
         Self::validate_scope(&scope)?;
         let engine = NativeEngine::open_in_memory_from_file(src).map_err(Refusal::host)?;
-        let pin = HostStore::read_binding(&engine, "packSealPolicy").map_err(Refusal::host)?;
-        PackSeal::check_reopen(None, pin.as_deref())?;
         let Some(active) = HostStore::read_active_definitions(&engine).map_err(Refusal::host)?
         else {
             return Err(Refusal::host(
                 "cached scenario snapshot has no active definitions",
             ));
         };
+        let pin = HostStore::read_pack_seal(&engine, &active).map_err(Refusal::host)?;
+        PackSeal::check_reopen(None, pin.as_deref())?;
         let retained =
             kernel_set::retained_artifacts(&active.canonical_set).map_err(Refusal::host)?;
         let model = kernel_set::serving_model_installed(&retained, &active.model_hash)
