@@ -654,17 +654,19 @@ fn claim_convergence_endpoint_validation_and_forgery() {
     let (types, mut cell, claim) = claim_fixture(false);
     let catalog = TypeCatalog::new(&types);
     norn_testkit::finite::check_property(
-        [(SOURCE, "one", true), (TARGET, "missing", false)],
-        |(ty, key, wrong_type)| {
+        [SOURCE, TARGET]
+            .into_iter()
+            .flat_map(|ty| (0..8).map(move |i| (ty, format!("missing-{i}")))),
+        |(ty, key)| {
             let mut claim = claim.clone();
             claim.target = Some(ObservedLinkTarget {
                 object_type: ObjectTypeName(ty.into()),
-                key: key.into(),
+                key,
             });
             let (commit, authority) = claim_commit(&catalog, &cell, &claim, JsonObject::new());
             let edge = commit.links[0].key.clone();
             let error = cell.commit_observed(commit, authority).unwrap_err();
-            if wrong_type {
+            if ty != TARGET {
                 assert!(matches!(error, CommitError::LinkTarget { .. }));
             } else {
                 assert!(matches!(error, CommitError::DanglingLink { .. }));

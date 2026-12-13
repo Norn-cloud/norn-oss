@@ -62,18 +62,21 @@ fn optimization_fork_slack_warm_basis_reopt_and_milp_infeasibility() -> Result<(
     assert_eq!(b.receipt().objective_value, Some(24.0));
 
     crate::check_oracle(
-        [
-            (r#"{"rhsOverrides":{"budget":10}}"#, Some(28.0)),
-            (r#"{"weightOverrides":{"y":5}}"#, Some(38.0)),
-            (r#"{"maskedObjectIds":["item-x"]}"#, Some(7.0)),
-            (r#"{"boundOverrides":{"x":{"upper":6}}}"#, Some(20.0)),
-        ],
-        |(raw, exp)| -> Result<(), SolveError> {
-            let o = ov(raw)?;
+        (4..=12)
+            .flat_map(|n| {
+                [
+                    format!(r#"{{"rhsOverrides":{{"budget":{n}}}}}"#),
+                    format!(r#"{{"weightOverrides":{{"y":{n}}}}}"#),
+                    format!(r#"{{"boundOverrides":{{"x":{{"upper":{n}}}}}}}"#),
+                ]
+            })
+            .chain([r#"{"maskedObjectIds":["item-x"]}"#.to_owned()]),
+        |raw| -> Result<(), SolveError> {
+            let o = ov(&raw)?;
             let f = b.fork(&o)?;
-            assert_eq!(f.receipt.objective_value, exp);
             let eff = b.edited_problem(&b.compile_edits(&o)?, &o);
             let cold_m = solve_milp(&eff, &SolverConfig::default())?;
+            assert_eq!(f.receipt.objective_value, cold_m.objective_value);
             assert_eq!(f.receipt.solution, cold_m.solution);
             assert!(f.receipt.max_constraint_violation <= 1e-8);
             Ok(())

@@ -536,20 +536,17 @@ mod tests {
             property: norn_ir::PropertyId("currency".into()),
         };
         crate::check_property(
-            [
-                ("USD", true),
-                ("usd", false),
-                ("US", false),
-                ("USDD", false),
-                ("bad", false),
-            ],
-            |(code, ok)| {
+            ["", "U", "US", "USD", "USDD"]
+                .into_iter()
+                .flat_map(|prefix| ('A'..='z').map(move |suffix| format!("{prefix}{suffix}"))),
+            |code| {
+                let ok = matches!(code.as_bytes(), [b'A'..=b'Z', b'A'..=b'Z', b'A'..=b'Z']);
                 let env = ZenTypeEnv::input_only(BTreeMap::new(), crate::EnvOptions::default())
                     .unwrap()
                     .bind_operand(
                         "currency",
                         Type::Enum {
-                            values: vec![code.into()],
+                            values: vec![code.clone()],
                         },
                     )
                     .unwrap();

@@ -38,13 +38,14 @@ fn widget_ux_raw_json_rejects_only_numbers_that_change_through_jsonvalue() {
 
     crate::check_property(
         [
-            ("9007199254740993", false),
-            ("0.3000000000000000000000000001", false),
-            ("9007199254740992", true),
-            ("0.1", true),
-        ],
-        |(literal, accepted)| {
-            let envelope = widget_envelope_with_raw_filter_number(literal);
+            "0.1".to_owned(),
+            "0.3000000000000000000000000001".to_owned(),
+        ]
+        .into_iter()
+        .chain((9_007_199_254_740_980_u64..=9_007_199_254_741_024).map(|v| v.to_string())),
+        |literal| {
+            let accepted = literal.parse::<f64>().expect("finite decimal").to_string() == literal;
+            let envelope = widget_envelope_with_raw_filter_number(&literal);
             let raw: RawWidget<'_> = serde_json::from_str(&envelope).expect("raw widget envelope");
             let filter = format!(r#"{{"kind":"literal","value":{literal}}}"#);
             for (ingress, observed) in [
@@ -132,21 +133,14 @@ fn widget_ux_value_ingress_guards_precision_without_changing_legacy_paths() {
 
 #[test]
 fn whole_numbers_accept_integral_values_only() {
-    crate::check_property(
-        [
-            (json!(3), true),
-            (json!(3.0), true),
-            (json!(0), true),
-            (json!(1.5), false),
-            (json!(-1), false),
-            (json!("3"), false),
-        ],
-        |(value, ok)| {
+    crate::check_property(-64_i32..=64, |n| {
+        for value in [json!(n), json!(f64::from(n) / 2.0), json!(n.to_string())] {
+            let ok = value.as_f64().is_some_and(|x| x >= 0.0 && x.fract() == 0.0);
             assert_eq!(
                 serde_json::from_value::<WholeNumber>(value.clone()).is_ok(),
                 ok,
                 "{value}"
             );
-        },
-    );
+        }
+    });
 }

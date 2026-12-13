@@ -411,29 +411,17 @@ fn predicates_and_aggregates_conceal_hidden_members_before_limits() {
     let types = types();
     let rules = [batch_rule(1, false)];
     norn_testkit::finite::check_property(
-        [
-            (
-                true,
-                2,
-                &["C1", "C2"][..],
-                0,
-                None,
-                "action.slice_unavailable",
-            ),
-            (true, 1, &["C1"][..], 0, Some("C1"), HIDDEN),
-            (
-                true,
-                50,
-                &["C0", "C1", "C2"][..],
-                100_000,
-                None,
-                "action.slice_unavailable",
-            ),
-            (true, 50, &[][..], 0, Some("C0"), HIDDEN),
-            (false, 1, &["C1"][..], 0, Some("C1"), HIDDEN),
-            (false, 10, &["C1"][..], 300_000, Some("C1"), HIDDEN),
-        ],
-        |(predicate, max, ids, bytes, hidden, expected)| {
+        [true, false].into_iter().flat_map(|predicate| {
+            [0, 300_000].into_iter().flat_map(move |bytes| {
+                [Some("C1"), None]
+                    .into_iter()
+                    .filter(move |h| predicate || h.is_some())
+                    .map(move |hidden| (predicate, bytes, hidden))
+            })
+        }),
+        |(predicate, bytes, hidden)| {
+            let max = 1;
+            let ids = ["C1"];
             let catalog = TypeCatalog::new(&types);
             let catalog = if predicate {
                 catalog.with_action_rules(&rules)
@@ -459,9 +447,11 @@ fn predicates_and_aggregates_conceal_hidden_members_before_limits() {
                 &Authority { hidden, ..ALLOW },
             )
             .unwrap_err();
-            assert_eq!(refusal.code(), expected);
             if hidden.is_some() {
+                assert_eq!(refusal.code(), HIDDEN);
                 assert!(matches!(refusal, ActionRefusal::TargetNotFound));
+            } else {
+                assert_eq!(refusal.code(), "action.slice_unavailable");
             }
             assert_eq!(cell.load(&fk(PLAN, "P1")).unwrap(), before);
             assert_eq!(cell.ledger().len(), ledger);
