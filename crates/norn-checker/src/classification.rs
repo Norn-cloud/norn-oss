@@ -1,6 +1,5 @@
 //! GRAPH-CLASS-1: pure membership over complete, schema-checked base snapshots.
 use crate::{ArtifactRef, EntityArtifactSetContext};
-use norn_expr::{EvaluationBudget, Expression, Value};
 use norn_ir::{ArtifactEnvelope, DefinedConceptRoot, RuntimeValue};
 use std::collections::BTreeSet;
 
@@ -17,8 +16,7 @@ impl IncompleteClassification {
 /// This holds no membership state and cannot emit effects or write objects.
 pub struct Classifier {
     root: DefinedConceptRoot,
-    expression: Expression,
-    paths: BTreeSet<Vec<String>>,
+    expression: norn_core::AdmittedCore,
     definitions: Vec<ArtifactRef>,
 }
 
@@ -45,11 +43,6 @@ impl Classifier {
         let pool: Vec<_> = std::iter::once(artifact).chain(context.base).collect();
         let expression = crate::defined_concepts::qualify(artifact, &root, &pool, context.registry)
             .map_err(|_error| IncompleteClassification)?;
-        let paths = norn_expr::expression_read_paths(root.predicate.as_str(), "self")
-            .map_err(|_error| IncompleteClassification)?;
-        if paths.contains(&Vec::new()) {
-            return Err(IncompleteClassification);
-        }
         let definitions = pool
             .into_iter()
             .map(ArtifactRef::of)
@@ -58,7 +51,6 @@ impl Classifier {
         Ok(Self {
             root,
             expression,
-            paths,
             definitions,
         })
     }
@@ -106,49 +98,28 @@ impl Classifier {
         }
         let mut fuel = self.root.bounds.decide.fuel_units;
         for (id, row) in rows {
-            let RuntimeValue::Object(_) = row else {
+            let RuntimeValue::Object(fields) = row else {
                 return Err(IncompleteClassification);
             };
-            if !seen.insert(id) || self.paths.iter().any(|path| !present(row, path)) {
+            if !seen.insert(id)
+                || self
+                    .expression
+                    .read_types()
+                    .keys()
+                    .any(|path| !fields.contains_key(path.property.as_str()))
+            {
                 return Err(IncompleteClassification);
             }
-            let value = Value::try_from(row).map_err(|_error| IncompleteClassification)?;
-            let attempt = self.expression.evaluate_metered(
-                &Value::object([("self", value)]),
-                EvaluationBudget::new(fuel),
-            );
-            fuel = fuel
-                .checked_sub(attempt.units_used)
-                .ok_or(IncompleteClassification)?;
-            match attempt
-                .result
-                .map_err(|_error| IncompleteClassification)?
-                .into_value()
+            if crate::lifecycle_guard::evaluate_admitted_runtime_row(
+                &self.expression,
+                fields,
+                &mut fuel,
+            )
+            .map_err(|_error| IncompleteClassification)?
             {
-                Value::Bool(true) => {
-                    members.insert(id.clone());
-                }
-                Value::Bool(false) => {}
-                Value::Null
-                | Value::Number(_)
-                | Value::String(_)
-                | Value::Array(_)
-                | Value::Object(_) => return Err(IncompleteClassification),
+                members.insert(id.clone());
             }
         }
         Ok(members)
     }
-}
-
-fn present(mut value: &RuntimeValue, path: &[String]) -> bool {
-    for member in path {
-        let RuntimeValue::Object(fields) = value else {
-            return false;
-        };
-        let Some(next) = fields.get(member) else {
-            return false;
-        };
-        value = next;
-    }
-    true
 }

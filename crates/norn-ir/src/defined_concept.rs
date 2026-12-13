@@ -1,6 +1,6 @@
 //! Defined concepts classify existing identities; membership grants no write authority.
 use crate::members::present_non_null;
-use crate::{JsonObject, ResourceLimitProfile, ZenExpression, definition_catalog::MemberRef};
+use crate::{JsonObject, ResourceLimitProfile, definition_catalog::MemberRef};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -15,8 +15,8 @@ pub struct DefinedConceptRoot {
     pub version: String,
     /// Exact type member in an entity artifact required by this artifact.
     pub base: MemberRef,
-    /// A pure Boolean expression over the authorized base snapshot.
-    pub predicate: ZenExpression,
+    /// A total Boolean Core program over the authorized base snapshot.
+    pub predicate: crate::v2::core::CoreProgram,
     /// Exact member dependencies, including other classifications.
     pub dependencies: Vec<MemberRef>,
     /// Existing resource vocabulary and units, capped by the admitted profile.

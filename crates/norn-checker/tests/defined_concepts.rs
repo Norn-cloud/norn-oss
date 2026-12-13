@@ -4,24 +4,32 @@
     missing_docs,
     reason = "integration scenarios"
 )]
+use crate::checker_fixture::check_set as findings;
 use crate::ir_fixture as ir;
 use norn_checker::EntityArtifactSetContext;
 use norn_ir::{ArtifactEnvelope, ResourceLimitProfile};
 use serde_json::json;
 use std::collections::BTreeSet;
 
+const CORE_PROGRAMS: &str = include_str!("../../../fixtures/ir/defined-concept-test-programs.json");
+
+fn core_program(name: &str) -> serde_json::Value {
+    serde_json::from_str::<serde_json::Value>(CORE_PROGRAMS).expect("fixtures")["programs"][name]
+        .clone()
+}
+
 fn declaration(id: &str, version: &str, dependencies: &[(&str, &str)]) -> ArtifactEnvelope {
     serde_json::from_value(ir::Envelope::draft(id, "defined_concept", "test", "Class", version).depending_on(json!(dependencies.iter().map(|(id, version)| json!({
             "artifactId":id, "version":version, "kind":"defined_concept", "required":true
         })).collect::<Vec<_>>())).payload(json!({"id":id, "version":version,
             "base":{"artifactId":"test.Item.entity", "version":"1.0.0", "member":{"kind":"type", "typeName":"test.Item"}},
-            "predicate":"true", "bounds":ResourceLimitProfile::norn_limits_v1(),
+            "predicate":core_program("true"), "bounds":ResourceLimitProfile::norn_limits_v1(),
             "dependencies":dependencies.iter().map(|(id, version)| json!({
                 "artifactId":id, "version":version, "member":{"kind":"artifact"}
             })).collect::<Vec<_>>()}))).expect("wire declaration")
 }
 fn cycles(candidates: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<String> {
-    crate::checker_fixture::check_set(candidates, base)
+    findings(candidates, base)
         .into_iter()
         .filter(|finding| finding.code.as_str() == "core.graph.cycle")
         .filter_map(|finding| finding.artifact_id)
@@ -86,14 +94,8 @@ fn item() -> ArtifactEnvelope {
 fn qualified() -> ArtifactEnvelope {
     let mut wire = serde_json::to_value(declaration("test.HighValue", "1.0.0", &[])).expect("wire");
     wire["dependencies"] = json!([ir::dependency("test.Item.entity", "entity", "1.0.0")]);
-    wire["payload"]["predicate"] = json!("self.amount > 100");
+    wire["payload"]["predicate"] = core_program("amount-gt-100");
     serde_json::from_value(wire).expect("qualified declaration")
-}
-fn findings(
-    candidates: &[ArtifactEnvelope],
-    base: &[ArtifactEnvelope],
-) -> Vec<norn_checker::Diagnostic> {
-    crate::checker_fixture::check_set(candidates, base)
 }
 #[test]
 fn cross_artifact_admission_types_a_pure_boolean_over_the_exact_base() {
@@ -145,6 +147,14 @@ fn cross_artifact_admission_types_a_pure_boolean_over_the_exact_base() {
 #[test]
 fn missing_pins_members_types_and_unbounded_or_impure_predicates_refuse() {
     let original = serde_json::to_value(qualified()).expect("wire");
+    let mut legacy = original.clone();
+    legacy["payload"]["predicate"] = json!("fetch('https://example.com')");
+    let raw = serde_json::from_value(legacy).expect("envelope retains raw fields");
+    assert!(
+        findings(&[raw], &[item()])
+            .iter()
+            .any(|d| d.code.as_str() == "defined_concept.validation.invalid_payload")
+    );
     for (pointer, value) in [
         ("/dependencies", json!([])),
         ("/dependencies/0/required", json!(false)),
@@ -158,10 +168,12 @@ fn missing_pins_members_types_and_unbounded_or_impure_predicates_refuse() {
             json!([{"artifactId":"test.Item.entity", "version":"1.0.0",
             "member":{"kind":"property", "typeName":"test.Item", "property":"absent"}}]),
         ),
-        ("/payload/predicate", json!("self.amount")),
-        ("/payload/predicate", json!("self.absent > 0")),
-        ("/payload/predicate", json!("fetch('https://example.com')")),
+        ("/payload/predicate", core_program("amount-read")),
+        ("/payload/predicate", core_program("unknown-amount-gt-zero")),
+        ("/payload/predicate", core_program("parameter")),
+        ("/payload/predicate", core_program("foreign")),
         ("/payload/bounds/id", json!("unadmitted")),
+        ("/payload/bounds/decide/fuel_units", json!(1)),
     ] {
         let mut wire = original.clone();
         *wire.pointer_mut(pointer).expect("field") = value;

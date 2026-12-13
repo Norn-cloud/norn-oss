@@ -1414,7 +1414,7 @@ define_payload_root!(
             id => "id" as String,
             version => "version" as String,
             base => "base" as definition_catalog::MemberRef,
-            predicate => "predicate" as ZenExpression,
+            predicate => "predicate" as v2::core::CoreProgram,
             dependencies => "dependencies" as Vec<definition_catalog::MemberRef>,
             bounds => "bounds" as ResourceLimitProfile
         }

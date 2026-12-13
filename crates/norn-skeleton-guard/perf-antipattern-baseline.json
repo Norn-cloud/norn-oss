@@ -194,7 +194,6 @@
   "crates/norn-checker/src/artifact_set.rs:loop-linear-scan": 1,
   "crates/norn-checker/src/artifact_set/pack_instances.rs:loop-heavy-work": 1,
   "crates/norn-checker/src/automation.rs:loop-linear-scan": 3,
-  "crates/norn-checker/src/classification.rs:loop-linear-scan": 1,
   "crates/norn-checker/src/consistency/chase.rs:loop-linear-scan": 3,
   "crates/norn-checker/src/consistency/diagnosis.rs:loop-linear-scan": 2,
   "crates/norn-checker/src/consistency/divergence.rs:loop-linear-scan": 2,

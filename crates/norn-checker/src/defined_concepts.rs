@@ -243,7 +243,7 @@ pub(crate) fn qualify(
     root: &DefinedConceptRoot,
     pool: &[&ArtifactEnvelope],
     registry: &BTreeSet<norn_ir::PropertyTypeName>,
-) -> Result<norn_expr::Expression, &'static str> {
+) -> Result<norn_core::AdmittedCore, &'static str> {
     use crate::entity_artifacts::{Decoded, decode_v2};
     use norn_ir::definition_catalog::Member;
     if root.id.is_empty() || root.version != artifact.version || !bounded(&root.bounds) {
@@ -256,9 +256,9 @@ pub(crate) fn qualify(
     let Decoded::Root(base) = decode_v2(target) else {
         return Err("base must pin an EntityIR v2 definition");
     };
-    let (object, declared) = match base.as_ref() {
-        norn_ir::EntityRoot::V2(root) => (true, root.object_type.name.as_str()),
-        norn_ir::EntityRoot::V2Interface(root) => (false, root.interface.name.as_str()),
+    let declared = match base.as_ref() {
+        norn_ir::EntityRoot::V2(root) => root.object_type.name.as_str(),
+        norn_ir::EntityRoot::V2Interface(root) => root.interface.name.as_str(),
         norn_ir::EntityRoot::V1(_)
         | norn_ir::EntityRoot::V2Extension(_)
         | norn_ir::EntityRoot::V2PropertyTypes(_)
@@ -284,23 +284,11 @@ pub(crate) fn qualify(
         }
     }
     let closure = entity_closure(artifact, target, pool)?;
-    let env = crate::entity_scopes::ScopedView::of(artifact, &closure, &[], registry)
-        .type_env(
-            norn_expr::EnvOptions::from_limit_profile(&root.bounds),
-            false,
-        )
-        .map_err(|_error| "the exact base closure must have a supported type environment")?;
-    let env = if object {
-        env.bind_self(&norn_ir::ObjectTypeName(type_name.clone()))
-    } else {
-        env.bind_interface_self(&norn_ir::InterfaceName(type_name.clone()))
+    let view = crate::entity_scopes::ScopedView::of(artifact, &closure, &[], registry);
+    let expression =
+        crate::entity_model::admit_classification(&view, base.as_ref(), &root.predicate)?;
+    if expression.report().cost_bound > root.bounds.decide.fuel_units {
+        return Err("classification predicate exceeds its declared fuel bound");
     }
-    .map_err(|_error| "the pinned base must bind self")?;
-    let expression = norn_expr::Expression::compile(root.predicate.as_str())
-        .map_err(|_error| "classification predicate must be a supported pure expression")?;
-    norn_expr::check_expression_with(&expression, &env, &norn_expr::Type::Bool, &root.bounds)
-        .map_err(
-            |_error| "classification predicate must be Boolean within its declared resource bounds",
-        )?;
     Ok(expression)
 }

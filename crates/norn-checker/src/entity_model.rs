@@ -343,6 +343,49 @@ pub fn effective_object_types(
     Ok(checker.effective_objects())
 }
 
+/// Resolve the same inherited domains used for invariants, limited to the
+/// exact definition closure pinned by this classification.
+pub(crate) fn admit_classification(
+    view: &crate::entity_scopes::ScopedView<'_>,
+    base: &norn_ir::EntityRoot,
+    program: &norn_ir::v2::core::CoreProgram,
+) -> Result<norn_core::AdmittedCore, &'static str> {
+    let layer = view.layer();
+    let catalog: Vec<_> = layer.catalog.iter().map(|(_, def)| def.clone()).collect();
+    let context = EntityContext {
+        catalog: &catalog,
+        registry: view.registry(),
+        base: EntityModel::EMPTY,
+        tenant: None,
+    };
+    let mut checker = Checker::new(&layer.as_model(), &context, &Roots::DOCUMENT, false);
+    checker
+        .prepare()
+        .map_err(|_error| "classification inheritance exceeds its bounds")?;
+    if !checker.out.is_empty() || !checker.cyclic.is_empty() {
+        return Err("classification must have an unambiguous acyclic base");
+    }
+    let subject = match base {
+        norn_ir::EntityRoot::V2(root) if checker.types.contains_key(&root.object_type.name) => {
+            links::InvariantSubject::Object(&root.object_type.name)
+        }
+        norn_ir::EntityRoot::V2Interface(root)
+            if checker.interfaces.contains_key(&root.interface.name) =>
+        {
+            links::InvariantSubject::Interface(&root.interface.name)
+        }
+        norn_ir::EntityRoot::V1(_)
+        | norn_ir::EntityRoot::V2(_)
+        | norn_ir::EntityRoot::V2Interface(_)
+        | norn_ir::EntityRoot::V2Extension(_)
+        | norn_ir::EntityRoot::V2PropertyTypes(_)
+        | norn_ir::EntityRoot::V2Markings(_) => return Err("the pinned base must bind self"),
+    };
+    links::check_snapshot(program, &checker.invariant_property_types(subject)).map_err(
+        |_error| "classification requires a total Boolean Core program over the pinned base",
+    )
+}
+
 pub(crate) type EffectiveObjects = BTreeMap<
     usize,
     (

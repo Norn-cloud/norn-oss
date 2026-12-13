@@ -11,9 +11,10 @@ use crate::property_types::{error, span_at};
 pub(in crate::entity_model) fn check_snapshot(
     program: &norn_ir::v2::core::CoreProgram,
     properties: &BTreeMap<String, Vec<CoreType>>,
-) -> Result<(), String> {
+) -> Result<norn_core::AdmittedCore, String> {
     let core = crate::lifecycle_guard::admit(program)?;
-    check_reads(&core, properties)
+    check_reads(&core, properties)?;
+    Ok(core)
 }
 
 fn check_reads(
