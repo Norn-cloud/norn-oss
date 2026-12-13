@@ -208,6 +208,6 @@ fn missing_required_property_on_produced_row_is_refused() {
         let mut call = step("make", json!({"item": "i1"}), json!({}));
         call["expectRefusal"] = json!("missing-property");
         let out = execute("replay-trace", &json!({"pack": pack, "steps": [call]})).unwrap();
-        assert_eq!(out["refusals"][0][property], "missing-property");
+        assert_eq!(out["refusals"][0]["code"], "missing-property");
     });
 }

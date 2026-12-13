@@ -555,11 +555,11 @@ fn scaled_binary_wire_semantics_rounding_bounds_and_traps() {
 
     finite::check_property(-10..=10, |a| {
         for b in -10..=10 {
-            for (op, want) in [("add", a + b), ("sub", a - b), ("mul", a * b)] {
+            for (op, want) in [("add", a + b), ("subtract", a - b), ("multiply", a * b)] {
                 let got = run_scaled(op, &a.to_string(), &b.to_string(), 0, "refuse").unwrap();
                 assert_eq!(got["value"], want.to_string());
             }
-            let got = run_scaled("div", &a.to_string(), &b.to_string(), 0, "refuse");
+            let got = run_scaled("divide", &a.to_string(), &b.to_string(), 0, "refuse");
             if b == 0 {
                 assert_eq!(got.unwrap_err().code(), "div-by-zero");
             } else if a % b != 0 {
