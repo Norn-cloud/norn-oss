@@ -25,7 +25,7 @@ pub(crate) enum Ty {
     Decimal(DecimalType),
     Quantity {
         amount: DecimalType,
-        unit: Json,
+        unit: UnitRef,
     },
     Currency,
     Text {
@@ -57,6 +57,23 @@ pub(crate) struct DecimalType {
     hi: String,
     #[serde(default)]
     rounding: Rounding,
+}
+
+/// Reference to a unit of measure in a standard unit vocabulary, matching
+/// `norn-ir`'s `UnitRef` wire contract without linking production crates.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct UnitRef {
+    system: UnitSystem,
+    code: String,
+}
+
+/// Standard unit vocabulary, matching `norn-ir`'s `UnitSystem`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum UnitSystem {
+    Ucum,
+    Qudt,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -342,7 +359,7 @@ impl Ty {
         )
     }
 
-    pub(crate) fn unit(&self) -> Option<&Json> {
+    pub(crate) fn unit(&self) -> Option<&UnitRef> {
         match self {
             Self::Quantity { unit, .. } => Some(unit),
             Self::Bool
@@ -364,7 +381,7 @@ impl Ty {
     /// Whether `self` can receive a decimal value with `unit`, matching
     /// `norn-core`'s `abs::fit` for `Abs::Dec`: `Decimal`, matching `Quantity`,
     /// or any `Option` wrapper around one; never `Int` or other non-decimals.
-    pub(crate) fn accepts_decimal_with_unit(&self, unit: Option<&Json>) -> bool {
+    pub(crate) fn accepts_decimal_with_unit(&self, unit: Option<&UnitRef>) -> bool {
         let mut target = self;
         while let Self::Option { inner } = target {
             target = inner.as_ref();

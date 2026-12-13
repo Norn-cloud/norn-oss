@@ -2300,6 +2300,7 @@ fn list_concat_enforces_bounds_canonical_bytes_order_and_traps() {
     let kg2 = qty_of(2, "ucum", "kg", "refuse");
     let kg3 = qty_of(3, "ucum", "kg", "refuse");
     let kg2_even = qty_of(2, "ucum", "kg", "half_even");
+    let kg2_qudt = qty_of(2, "qudt", "unit:KiloGM", "refuse");
     let g2 = qty_of(2, "ucum", "g", "refuse");
     for (left_elem, right_elem, out_elem) in [
         (int(), text(8), int()),
@@ -2307,6 +2308,8 @@ fn list_concat_enforces_bounds_canonical_bytes_order_and_traps() {
         (dec(2), dec(3), dec(2)),
         (kg2.clone(), g2.clone(), kg2.clone()),
         (kg2.clone(), kg2.clone(), g2.clone()),
+        (kg2.clone(), kg2_qudt.clone(), kg2.clone()),
+        (kg2.clone(), kg2.clone(), kg2_qudt.clone()),
         (kg2.clone(), kg2.clone(), dec(2)),
         (dec(2), dec(2), kg2.clone()),
         (opt_of(&int()), int(), opt_of(&int())),
@@ -2366,6 +2369,14 @@ fn list_concat_enforces_bounds_canonical_bytes_order_and_traps() {
             json!(["2.50"]),
             json!(["1.25", "2.50"]),
         ),
+        (
+            kg2_qudt.clone(),
+            kg2_qudt.clone(),
+            kg2_qudt,
+            json!(["1.25"]),
+            json!(["2.50"]),
+            json!(["1.25", "2.50"]),
+        ),
     ] {
         let conforming = concat_prog(
             &list_of(2, &left_elem),
@@ -2375,6 +2386,25 @@ fn list_concat_enforces_bounds_canonical_bytes_order_and_traps() {
         assert_eq!(
             eval(&json!({"program":conforming,"input":{"a":left_val,"b":right_val}})),
             want
+        );
+    }
+
+    // Malformed Quantity UnitRef payloads inside ListConcat element types fail closed as invalid-ir.
+    for bad_qty in [
+        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"}}),
+        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":"kg"}),
+        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":{"system":"si","code":"kg"}}),
+        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":{"system":"ucum","code":"kg","extra":true}}),
+    ] {
+        let bad_list = concat_prog(&list_of(2, &bad_qty), &list_of(2, &kg2), &list_of(4, &kg2));
+        assert_eq!(
+            execute(
+                "eval-program",
+                &json!({"program":bad_list,"input":{"a":[],"b":[]}})
+            )
+            .unwrap_err()
+            .code(),
+            "invalid-ir"
         );
     }
 
@@ -3326,6 +3356,19 @@ fn scaled_binary_wire_semantics_rounding_bounds_and_traps() {
             json!("4.00"),
         ),
         (
+            kg2_qudt.clone(),
+            "decimal",
+            json!("1.25"),
+            kg2_qudt.clone(),
+            "decimal",
+            json!("2.75"),
+            "add",
+            2,
+            "refuse",
+            kg2_qudt.clone(),
+            json!("4.00"),
+        ),
+        (
             kg2.clone(),
             "decimal",
             json!("3.50"),
@@ -3517,6 +3560,161 @@ fn scaled_binary_wire_semantics_rounding_bounds_and_traps() {
                 .unwrap_err()
                 .code(),
             "type"
+        );
+    }
+
+    // Strict UnitRef decoding: reject raw strings, wrong vocabularies/casing, missing fields,
+    // wrong field types, and unknown fields across active, dormant, param, rule-output, and setting sites.
+    let valid_rule_v3 = json!({
+        "ruleVersion": "3",
+        "params": {},
+        "output": kg2,
+        "program": program(&[constant(0, &kg2, "decimal", json!("1.00"))], 0)
+    });
+    assert_eq!(eval(&valid_rule_v3), json!("1.00"));
+    let setting_prog = program(
+        &[bind(0, &kg2, json!({"kind":"read-setting","key":"rate"}))],
+        0,
+    );
+    assert_eq!(
+        eval(&json!({
+            "program": setting_prog,
+            "today": "2026-06-01",
+            "settings": [{"key":"rate","effectiveFrom":"2026-01-01","type":kg2,"value":"1.25"}]
+        })),
+        json!("1.25")
+    );
+    let malformed_qtys = [
+        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"}}),
+        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":"kg"}),
+        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":null}),
+        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":1}),
+        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":true}),
+        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":[]}),
+        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":{}}),
+        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":{"system":"ucum"}}),
+        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":{"code":"kg"}}),
+        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":{"system":"si","code":"kg"}}),
+        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":{"system":"UCUM","code":"kg"}}),
+        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":{"system":"QUDT","code":"unit:KiloGM"}}),
+        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":{"system":"Ucum","code":"kg"}}),
+        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":{"system":1,"code":"kg"}}),
+        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":{"system":null,"code":"kg"}}),
+        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":{"system":"ucum","code":1}}),
+        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":{"system":"ucum","code":null}}),
+        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":{"system":"ucum","code":["kg"]}}),
+        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":{"system":"ucum","code":"kg","extra":true}}),
+        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":{"system":"qudt","code":"unit:KiloGM","uri":"https://example.invalid"}}),
+    ];
+    for bad_qty in &malformed_qtys {
+        let bad_scaled = program(
+            &[
+                constant(0, bad_qty, "decimal", json!("1.00")),
+                constant(1, &kg2, "decimal", json!("2.00")),
+                bind(
+                    2,
+                    &kg2,
+                    json!({
+                        "kind":"scaled-binary",
+                        "fun":"add",
+                        "lhs":0,
+                        "rhs":1,
+                        "scale":2,
+                        "rounding":"refuse"
+                    }),
+                ),
+            ],
+            2,
+        );
+        assert_eq!(
+            execute("eval-program", &json!({"program":bad_scaled}))
+                .unwrap_err()
+                .code(),
+            "invalid-ir"
+        );
+    }
+    let bad_unit_qty = &malformed_qtys[1];
+    let bad_scaled_out = program(
+        &[
+            constant(0, &kg2, "decimal", json!("1.00")),
+            constant(1, &kg2, "decimal", json!("2.00")),
+            bind(
+                2,
+                &opt_of(bad_unit_qty),
+                json!({
+                    "kind":"scaled-binary",
+                    "fun":"add",
+                    "lhs":0,
+                    "rhs":1,
+                    "scale":2,
+                    "rounding":"refuse"
+                }),
+            ),
+        ],
+        2,
+    );
+    let mut bad_param_prog = program(&[bind(0, &kg2, json!({"kind":"param","param":0}))], 0);
+    bad_param_prog["params"] = json!([{"name":"x","ty":bad_unit_qty}]);
+    let dormant_bad_unit = program(
+        &[
+            constant(0, &boolean, "bool", json!(false)),
+            constant(1, &kg2, "decimal", json!("1.00")),
+            bind(
+                2,
+                &kg2,
+                json!({
+                    "kind":"if",
+                    "cond":0,
+                    "then":{
+                        "lets":[constant(3, bad_unit_qty, "decimal", json!("1.00"))],
+                        "result":1
+                    },
+                    "otherwise":{"lets":[],"result":1}
+                }),
+            ),
+        ],
+        2,
+    );
+    let mut table_bad_unit = program(
+        &[
+            constant(0, &boolean, "bool", json!(true)),
+            constant(1, &kg2, "decimal", json!("1.00")),
+            bind(2, &kg2, json!({"kind":"match","table":0,"scrutinees":[0]})),
+        ],
+        2,
+    );
+    table_bad_unit["tables"] = json!([{
+        "columns":[boolean],
+        "hitPolicy":"first",
+        "arms":[
+            {"pats":[{"kind":"bool","value":true}],"body":{"lets":[],"result":1}},
+            {"pats":[{"kind":"wild"}],"body":{
+                "lets":[constant(3, bad_unit_qty, "decimal", json!("1.00"))],
+                "result":1
+            }}
+        ]
+    }]);
+    let bad_rule_v3 = json!({
+        "ruleVersion": "3",
+        "params": {},
+        "output": bad_unit_qty,
+        "program": program(&[constant(0, &kg2, "decimal", json!("1.00"))], 0)
+    });
+    for req in [
+        json!({"program":bad_scaled_out}),
+        json!({"program":bad_param_prog,"input":{"x":"1.00"}}),
+        json!({"program":dormant_bad_unit}),
+        json!({"program":table_bad_unit}),
+        bad_rule_v3,
+        json!({
+            "program": setting_prog,
+            "today": "2026-06-01",
+            "settings": [{"key":"rate","effectiveFrom":"2026-01-01","type":bad_unit_qty,"value":"1.25"}]
+        }),
+    ] {
+        assert_eq!(
+            execute("eval-program", &req).unwrap_err().code(),
+            "invalid-ir"
         );
     }
 
