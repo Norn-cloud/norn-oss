@@ -197,6 +197,7 @@ fn reconcile_scoped_instances_before_admission() {
         let entries = case["artifacts"].as_array_mut().expect("artifacts");
         let template = entries.last().expect("leaf").clone();
         let (mut instances, mut proposals) = (Vec::new(), Vec::new());
+        let blocked = matches!(mismatch, "downstream" | "dangling");
         let keys = mismatch.split('+').filter(|k| contract.get(*k).is_some());
         effect["authority"] = json!("cafe\u{0301}");
         for key in keys.clone() {
@@ -235,20 +236,20 @@ fn reconcile_scoped_instances_before_admission() {
             let target = json!({"instanceId":id,"pack":endpoint});
             instances.push(json!({"instanceId":id,"scope":pack.scope,"pack":endpoint,"imports":{},
                 "instances":if mismatch == "alternative" && i == 1 {&[][..]} else {children.as_slice()}}));
-            if matches!(mismatch, "upstream" | "alternative") {
+            if matches!(mismatch, "upstream" | "alternative" | "dangling") {
                 children = vec![target.clone()];
             }
-            match (selected == Some(i), mismatch) {
-                (true, "extra") => import = json!({"re\u{0301}serve":target,"unreviewed":target}),
-                (true, _) => import = json!({"re\u{0301}serve":target}),
-                _ => {}
+            if selected == Some(i) {
+                import["re\u{0301}serve"] = target;
             }
             entries.push(entry);
         }
         match mismatch {
+            "extra" => import["unreviewed"] = import["re\u{0301}serve"].clone(),
             "tenant" => instances[1]["scope"]["tenantId"] = json!("foreign"),
             "stale" => import["re\u{0301}serve"]["pack"]["sha256"] = json!("a".repeat(64)),
             "removed" => instances.truncate(1),
+            "dangling" => instances[1]["instances"][0]["instanceId"] = json!("missing"),
             "downstream" => instances[1]["instances"] = json!([import["re\u{0301}serve"]]),
             _ => {}
         }
@@ -262,7 +263,7 @@ fn reconcile_scoped_instances_before_admission() {
         let mut set = artifacts(&case, "artifacts");
         let review = norn_checker::artifact_set::review_pack_bindings;
         let items = review(&set, &[]).obligations;
-        if mismatch == "downstream" {
+        if blocked {
             case["artifacts"][0]["patch"]["payload"]["instances"][0]["imports"] = json!({});
             let unbound = review(&artifacts(&case, "artifacts"), &[]).obligations;
             assert_eq!(json!(unbound[0].reason), "missing_provider");
@@ -284,17 +285,16 @@ fn reconcile_scoped_instances_before_admission() {
         let codes: Vec<_> = findings.iter().map(|d| d.code.as_str()).collect();
         let wanted = (!expected.is_empty()).then(|| format!("core.composition.{expected}"));
         assert_eq!(codes, wanted.as_slice(), "{mismatch}: {findings:?}");
-        assert!((!expected.is_empty() && mismatch != "downstream") || items.is_empty());
+        assert!((!expected.is_empty() && !blocked) || items.is_empty());
         if mismatch.is_empty() && count > 0 && selected.is_none() {
             assert_eq!(items[0].proposals.len(), count.min(8));
             let message = &findings[0].message;
             proposals.sort_unstable();
             assert_eq!(proposals.len(), count);
             assert!(message.contains(&proposals[..count.min(8)].join(", ")));
-            if count > 8 {
-                assert!(!message.contains(&proposals[8]));
-                assert!(message.contains("showing first 8 of 10 compatible candidates"));
-            }
+            assert!(proposals.iter().skip(8).all(|p| !message.contains(p)));
+            let notice = "showing first 8 of 10 compatible candidates";
+            assert_eq!(message.contains(notice), count > 8);
         }
     }
 }

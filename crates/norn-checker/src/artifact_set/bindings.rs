@@ -371,10 +371,10 @@ impl<'a> DiscoveryIndex<'a> {
 }
 
 /// Only propose uniquely pinned, same-scope endpoints that cannot close an
-/// import or containment cycle or depend on an existing cycle. Traverse reverse edges once per consumer
-/// with candidate offers, before counting or truncating proposals.
-/// A declared dependency determines
-/// a release, never an alias, effect or authority. Require a reviewed edge to
+/// import or containment cycle or depend on a cycle or dangling pin. Traverse
+/// reverse edges once per consumer before counting or truncating proposals.
+/// A declared dependency determines a release, never an alias, effect or
+/// authority. Require a reviewed edge to
 /// that release, not every effect it happens to offer.
 pub(super) fn discover(
     releases: &Releases<'_>,

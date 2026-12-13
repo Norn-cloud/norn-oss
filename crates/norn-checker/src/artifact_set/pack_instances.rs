@@ -114,6 +114,7 @@ pub fn review_pack_bindings(
     let declarations = collect_pack_instance_declarations(&pool);
     let mut findings = Vec::new();
     let mut valid = BTreeSet::new();
+    let mut dangling = BTreeSet::new();
     let mut edges = BTreeMap::new();
     let mut by_identity = BTreeMap::<(crate::entity_scopes::ScopeKey, &str), Vec<usize>>::new();
     for (index, (_, _, instance)) in declarations.iter().enumerate() {
@@ -189,6 +190,7 @@ pub fn review_pack_bindings(
             if let [target] = resolved.as_slice() {
                 targets.insert(*target);
             } else {
+                dangling.insert(index);
                 reject(
                     "core.composition.unresolved_pin",
                     "instance reference must resolve uniquely in the same scope with its exact pack pin",
@@ -196,7 +198,7 @@ pub fn review_pack_bindings(
             }
         }
     }
-    let blocked = report_cycles(&edges, &declarations, &mut findings);
+    let blocked = unavailable_providers(&edges, &declarations, &valid, dangling, &mut findings);
     let obligations = super::bindings::discover(
         &releases,
         &declarations,
@@ -211,12 +213,17 @@ pub fn review_pack_bindings(
     }
 }
 
-fn report_cycles(
+/// Keep the consumer visible for repair, but never offer an instance whose
+/// own import or containment chain cannot be resolved. Kahn order visits each
+/// acyclic prerequisite before its dependents.
+fn unavailable_providers(
     edges: &BTreeMap<usize, BTreeSet<usize>>,
     declarations: &[(&ArtifactEnvelope, String, PackInstance)],
+    valid: &BTreeSet<usize>,
+    mut dangling: BTreeSet<usize>,
     findings: &mut Vec<Diagnostic>,
 ) -> BTreeSet<usize> {
-    let (_, blocked) = topological_order(edges, |index| index);
+    let (ordered, mut blocked) = topological_order(edges, |index| index);
     for group in cycle_groups(edges, &blocked) {
         if let Some((owner, pointer, _)) = group.first().and_then(|index| declarations.get(*index))
         {
@@ -228,5 +235,15 @@ fn report_cycles(
             ));
         }
     }
+    for index in ordered {
+        if !BTreeSet::contains(valid, &index)
+            || edges
+                .get(&index)
+                .is_some_and(|targets| !targets.is_disjoint(&dangling))
+        {
+            dangling.insert(index);
+        }
+    }
+    blocked.extend(dangling);
     blocked
 }
