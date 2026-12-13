@@ -1492,9 +1492,12 @@ if [ "$1" = "$FAIL" ]; then exit 19; fi
             shutil.copyfile(affected.REPO / helper, root / helper)
             (root / config).parent.mkdir(parents=True)
             cargo = root / "cargo"
-            cargo.write_text('#!/bin/sh\necho "$MBX_REMOTE_NAMESPACE $MBX_REMOTE_MODE $MBX_STATS_REPORT $*"\n'
+            cargo.write_text('#!/bin/sh\necho "$MBX_REMOTE_NAMESPACE $MBX_REMOTE_MODE $MBX_STATS_REPORT $CARGO_TARGET_DIR $*"\n'
                              'if [ "$1" = "$FAIL" ]; then exit 19; fi\n')
             cargo.chmod(0o755)
+            nproc = root / "nproc"
+            nproc.write_text('#!/bin/sh\necho "${TEST_CPUS:-8}"\n')
+            nproc.chmod(0o755)
             subprocess.run(["git", "init", "-q"], cwd=root, check=True)
             for seeded in (False, True):
                 if seeded:
@@ -1502,15 +1505,20 @@ if [ "$1" = "$FAIL" ]; then exit 19; fi
                 subprocess.run(["git", "add", "."], cwd=root, check=True)
                 subprocess.run(["git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid",
                                 "commit", "-qm", "base"], cwd=root, check=True)
-                for mode in ("read-only", "read-write"):
+                for mode, cpus in (("read-only", "8"), ("read-write", "4")):
                     env = dict(PATH=tmp + os.pathsep + os.defpath, NORN_CI_BASE="HEAD", NORN_CI_MBX_REPORTS=tmp,
-                               NORN_CI_SCOPE="affected" if mode == "read-only" else "full",
+                               NORN_CI_SCOPE="affected" if mode == "read-only" else "full", TEST_CPUS=cpus,
                                MBX_REMOTE_NAMESPACE="norn-oss-checks", MBX_REMOTE_MODE=mode)
                     output = subprocess.check_output(["bash", "-c", script], cwd=root, env=env, text=True)
                     rows = [line.split() for line in output.splitlines()]
                     expected = "norn-oss-checks" + ("/wasm-target" if seeded or mode == "read-write" else "")
-                    self.assertEqual([row[3] for row in rows], ["check", "check", "clippy", "clippy"])
+                    self.assertEqual([row[4] for row in rows], ["check", "check", "clippy", "clippy"])
                     self.assertEqual(len({row[2] for row in rows}), 4)
+                    if cpus == "8":
+                        self.assertTrue(all(row[3].endswith("/wasm/check") for row in rows[:2]))
+                        self.assertTrue(all(row[3].endswith("/wasm/clippy") for row in rows[2:]))
+                    else:
+                        self.assertTrue(all(row[3].endswith("/wasm") for row in rows))
                     for row in rows:
                         self.assertEqual(row[:2], [expected, mode])
                         self.assertRegex(Path(row[2]).name, r"^wasm-target\.\d+\.json$")
