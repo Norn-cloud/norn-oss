@@ -133,52 +133,65 @@ fn item_label(host: &DevHost<NativeEngine>, principals: &FixturePrincipals) -> V
         .unwrap_or(Value::Null)
 }
 
-/// S3 (INGEST-BATCH-1): a hosted load of 100 distinct source ids the cell
-/// splits into 100 commits (every row keys the same item) is charged for
-/// those commits: it stops within the budget and answers where to resume,
-/// and the resumed loads land the rest with no row lost or reported twice.
 #[test]
 fn a_load_the_cell_splits_is_charged_per_commit_and_resumes() {
-    let (host, principals) = host();
-    let mut connect = connect();
-    let snapshot = same_item(100);
-    let mut from = 0_usize;
-    let (mut reported, mut landed, mut calls) = (0_u64, 0_u64, 0);
-    while from < snapshot.len() {
-        let body =
-            json!({ "profile": export()["profile"], "snapshot": snapshot[from..] }).to_string();
-        let (status, loaded) = load(&mut connect, &host, &principals, ADMIN, &body);
-        assert_eq!(status, 200, "{loaded}");
-        let rows = u64::try_from(snapshot.len() - from).unwrap();
-        let fits = (16_400 - 100 * rows) / 800;
-        assert!(loaded["commits"].as_u64().unwrap() <= fits, "{loaded}");
-        reported += loaded["rows"].as_u64().unwrap();
-        landed += loaded["landed"].as_u64().unwrap() + loaded["alreadyLanded"].as_u64().unwrap();
-        calls += 1;
-        assert!(calls < 30, "a load always makes progress: {loaded}");
-        match loaded["next"].as_u64() {
-            Some(next) => from += usize::try_from(next).unwrap(),
-            None => from = snapshot.len(),
+    crate::hosted::assert_hegel(5, |case| {
+        let size = usize::from(
+            case.draw(
+                norn_testkit::hegel::generators::integers::<u8>()
+                    .min_value(40)
+                    .max_value(100),
+            ),
+        );
+        let (host, principals) = host();
+        let mut connect = connect();
+        let snapshot = same_item(size);
+        let mut from = 0_usize;
+        let (mut reported, mut landed, mut calls) = (0_u64, 0_u64, 0);
+        while from < snapshot.len() {
+            let body =
+                json!({ "profile": export()["profile"], "snapshot": snapshot[from..] }).to_string();
+            let (status, loaded) = load(&mut connect, &host, &principals, ADMIN, &body);
+            assert_eq!(status, 200, "{loaded}");
+            let rows = u64::try_from(snapshot.len() - from).unwrap();
+            let fits = (16_400 - 100 * rows) / 800;
+            assert!(loaded["commits"].as_u64().unwrap() <= fits, "{loaded}");
+            reported += loaded["rows"].as_u64().unwrap();
+            landed +=
+                loaded["landed"].as_u64().unwrap() + loaded["alreadyLanded"].as_u64().unwrap();
+            calls += 1;
+            assert!(calls < 30, "a load always makes progress: {loaded}");
+            match loaded["next"].as_u64() {
+                Some(next) => from += usize::try_from(next).unwrap(),
+                None => from = snapshot.len(),
+            }
         }
-    }
-    assert!(calls > 1, "the first load stopped at its budget");
-    assert_eq!(reported, 100);
-    assert_eq!(landed, 100);
-    assert_eq!(item_label(&host, &principals), json!("L99"));
+        assert!(calls > 1, "the first load stopped at its budget");
+        let rows = u64::try_from(size).unwrap();
+        assert_eq!((reported, landed), (rows, rows));
+        assert_eq!(
+            item_label(&host, &principals),
+            json!(format!("L{}", size.saturating_sub(1)))
+        );
+    });
 }
 
 #[test]
 fn a_load_resumes_past_disputed_and_repeated_runs() {
-    for (disputed, valid, exp) in [
-        (&[0, 1, 2, 3][..], 96, (100, 4, 96)),
-        (&[0; 5][..], 87, (92, 5, 87)),
-    ] {
-        let (rep, quar, land, calls) = load_past_disputes(disputed, valid);
-        assert!(
-            calls > 1 && (rep, quar, land) == exp,
-            "{calls} {rep}/{quar}/{land}"
+    use norn_testkit::hegel::generators::{integers, vecs};
+    crate::hosted::assert_hegel(5, |case| {
+        let disputed = case.draw(vecs(integers::<u8>().max_value(3)).min_size(1).max_size(6));
+        let disputed: Vec<_> = disputed.into_iter().map(usize::from).collect();
+        let valid = case.draw(integers::<u8>().min_value(87).max_value(96));
+        let (reported, quarantined, landed, calls) =
+            load_past_disputes(&disputed, usize::from(valid));
+        let bad = u64::try_from(disputed.len()).unwrap();
+        assert!(calls > 1);
+        assert_eq!(
+            (reported, quarantined, landed),
+            (bad.saturating_add(u64::from(valid)), bad, u64::from(valid))
         );
-    }
+    });
 }
 
 #[allow(

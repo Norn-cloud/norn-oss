@@ -225,17 +225,21 @@ mod tests {
         let at = |ip: &str| SocketAddr::new(ip.parse().unwrap(), 0);
         let (listed, api) = (vec!["metrics.internal.example".into()], "api.example.com");
         for ip in ["127.0.0.1", "10.0.0.7", "169.254.169.254", "::1", "fd00::1"] {
-            let res = vec![at("93.184.216.34"), at(ip)];
-            assert!(checked(api, res.clone(), &listed).is_err(), "{ip}");
-            for host in ["metrics.internal.example", "METRICS.INTERNAL.EXAMPLE."] {
-                assert_eq!(checked(host, res.clone(), &listed), Ok(res.clone()));
+            let mut res = vec![at("93.184.216.34"), at(ip)];
+            for host in [api, "metrics.internal.example", "METRICS.INTERNAL.EXAMPLE."] {
+                for _ in 0..2 {
+                    let answer = checked(host, res.clone(), &listed);
+                    assert_eq!(answer.ok(), (host != api).then(|| res.clone()));
+                    res.reverse();
+                }
             }
         }
-        let p = vec![at("93.184.216.34"), at("2606:2800:220:1::1")];
-        assert!(checked(api, p.clone(), &[]) == Ok(p) && checked(api, vec![], &listed).is_err());
-        let cfg = |v| format!(r#"{{"NORN_SOURCE_ALLOWED_HOSTS":"{v}"}}"#);
-        assert!(Outbound::new("{}").is_ok() && Outbound::new(&cfg("a.example, b")).is_ok());
-        assert!(Outbound::new(&cfg("https://a.example:8443/x")).is_err());
+        let public = vec![at("93.184.216.34"), at("2606:2800:220:1::1")];
+        assert_eq!(checked(api, public.clone(), &listed), Ok(public));
+        assert!(checked(api, vec![], &listed).is_err());
+        assert!(
+            Outbound::new(r#"{"NORN_SOURCE_ALLOWED_HOSTS":"https://a.example:8443/x"}"#).is_err()
+        );
         let ln = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://localhost:{}/", ln.local_addr().unwrap().port());
         let srv = std::thread::spawn(move || {

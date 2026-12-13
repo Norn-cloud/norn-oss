@@ -253,29 +253,38 @@ fn reopened_approval_requires_the_requester_and_commits_once() {
     });
 }
 
-/// The requester's melt reads, as a holder of a grant.
-fn melt_as_approver<E: SqlEngine>(cell: &Cell<E>) -> u16 {
-    crate::step_cell::read_melt(cell, APPROVER).0
-}
-
-/// APPROVAL-RECOVERY-REVOKED: the requester's roles are revoked after
-/// the call parked. Neither the approval nor its replay runs the call with
-/// the roles recorded when it parked, and the requester's own retry is
-/// decided under its current authority: denied, and not recorded, so the
-/// call stays approved and not executed.
 #[test]
-fn a_requester_revoked_after_parking_never_gets_the_call_run() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("cell.sqlite");
-    let id = parked(&path);
-    let mut cell = cell_on(file(&path), false);
-    cell.principals = FixturePrincipals::new(REVOKED, std::sync::Arc::clone(&cell.caller));
-    assert_approval_waiting(approve(&cell, &id));
-    assert_approval_waiting(approve(&cell, &id));
-    assert_eq!(melt_as_approver(&cell), 404, "nothing ran on the old roles");
-    assert_status(retry(&cell), 403);
-    assert_eq!(melt_as_approver(&cell), 404);
-    assert_eq!(standing(&cell, &id), not_executed());
+fn approval_requires_current_authority_after_each_reopen() {
+    use hegel::generators::{sampled_from, vecs};
+    crate::hosted::assert_hegel(6, |case| {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cell.sqlite");
+        let id = parked(&path);
+        let mut cell = cell_on(file(&path), false);
+        cell.principals = FixturePrincipals::new(REVOKED, std::sync::Arc::clone(&cell.caller));
+        assert_approval_waiting(approve(&cell, &id));
+        assert_approval_waiting(approve(&cell, &id));
+        assert_eq!(crate::step_cell::read_melt(&cell, APPROVER).0, 404);
+        drop(cell);
+        let before = commit_count(&path);
+        let retries = case.draw(vecs(sampled_from(vec![true, false])).max_size(6));
+        for revoked in [true, false].into_iter().chain(retries) {
+            let mut cell = cell_on(file(&path), false);
+            let caller = std::sync::Arc::clone(&cell.caller);
+            cell.principals = if revoked {
+                FixturePrincipals::new(REVOKED, caller)
+            } else {
+                FixturePrincipals::new(NAMES, caller).with_role_table("fixtures/2")
+            };
+            assert_status(retry(&cell), 403);
+            assert_eq!(crate::step_cell::read_melt(&cell, APPROVER).0, 404);
+            assert_eq!(standing(&cell, &id), not_executed());
+            assert_eq!(commit_count(&path), before);
+        }
+        let cell = cell_on(file(&path), false);
+        assert_status(retry(&cell), 200);
+        assert_eq!(standing(&cell, &id), committed());
+    });
 }
 
 /// Export every commit of the cell on `path` and restore it to `target`.
@@ -769,28 +778,6 @@ fn end_attempt(path: &Path, (command, generation): &(String, u64)) {
 
 fn attempt_ended() -> Value {
     json!({ "committed": false, "code": "approval.attempt_ended", "state": "refused" })
-}
-
-/// S2: an approval is consumed only by its requester's own authenticated
-/// principal, compared under the dispatch's hold: the same subject verified
-/// from another role table is another principal, denied without anything
-/// recorded, and the call stays approved for the requester.
-#[test]
-fn a_requester_verified_from_another_role_table_never_consumes_the_approval() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("cell.sqlite");
-    let id = approved(&path);
-    let mut cell = cell_on(file(&path), false);
-    cell.principals = FixturePrincipals::new(NAMES, std::sync::Arc::clone(&cell.caller))
-        .with_role_table("fixtures/2");
-    assert_status(retry(&cell), 403);
-    assert_eq!(melt(&cell).0, 404, "nothing ran");
-    assert_eq!(standing(&cell, &id), not_executed());
-    drop(cell);
-
-    let cell = cell_on(file(&path), false);
-    assert_status(retry(&cell), 200);
-    assert_eq!(standing(&cell, &id), committed());
 }
 
 fn drive_racing_approval(

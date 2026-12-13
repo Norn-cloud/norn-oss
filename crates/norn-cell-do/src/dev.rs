@@ -1074,171 +1074,146 @@ mod tests {
         (dir, root)
     }
 
-    /// A manifest that names fewer principals than the last session leaves
-    /// no token file of the dropped ones; the kept ones, every other session
-    /// file, and whatever a dropped link names stay.
     #[test]
-    fn dropped_principals_keep_no_token_file() {
-        let (_dir, root) = project();
-        let state = private_dir(&root).unwrap();
-        for file in [
-            "dev.principal.1.token",
-            "dev.principal.2.token",
-            "dev.principal.3.token",
-            "dev.token",
-            "dev.principal.x.token",
-        ] {
-            write_private(&state.join(file), "secret\n").unwrap();
+    fn principal_token_cleanup_matches_live_indices() {
+        for keep in 0..=4 {
+            let (_dir, root) = project();
+            let state = private_dir(&root).unwrap();
+            let token = |i| state.join(format!("dev.principal.{i}.token"));
+            let target = root.join("kept");
+            std::fs::write(&target, "keep").unwrap();
+            for index in 0..=5 {
+                write_private(&token(index), "secret").unwrap();
+            }
+            for name in ["dev.token", "dev.principal.x.token"] {
+                write_private(&state.join(name), "keep").unwrap();
+            }
+            symlink(&target, token(6)).unwrap();
+            remove_stale_principal_tokens(&state, keep).unwrap();
+            for index in 0..=6 {
+                assert_eq!(token(index).exists(), (1..=keep).contains(&index));
+            }
+            for path in [
+                target,
+                state.join("dev.token"),
+                state.join("dev.principal.x.token"),
+            ] {
+                assert_eq!(std::fs::read_to_string(path).unwrap(), "keep");
+            }
         }
+    }
+
+    #[test]
+    fn worker_environment_matches_the_secret_namespaces() {
+        let (_dir, root) = project();
+        for suffix in [
+            "KEK",
+            "KEK_ID",
+            "KEKS_PREVIOUS",
+            "GITHUB_CLIENT_SECRET",
+            "REDIRECT_URL",
+            "ALLOWED_HOSTS",
+        ] {
+            let secrets = ["NORN_VAULT_", "NORN_OAUTH_"]
+                .map(|p| std::ffi::OsString::from(format!("{p}{suffix}")));
+            let public = ["PATH".into(), format!("NORN_SOURCE_{suffix}").into()];
+            let inherited = secrets.iter().cloned().chain(public);
+            let worker = worker_command("worker", &[], &root, inherited);
+            let removed = worker
+                .get_envs()
+                .filter_map(|(k, v)| v.is_none().then_some(k.to_owned()));
+            assert_eq!(
+                removed.collect::<std::collections::BTreeSet<_>>(),
+                secrets.into_iter().collect()
+            );
+        }
+    }
+
+    #[test]
+    fn cell_paths_cannot_escape_through_any_component() {
+        let (_dir, root) = project();
         let outside = tempfile::tempdir().unwrap();
-        let target = outside.path().join("kept");
-        std::fs::write(&target, "not a token\n").unwrap();
-        symlink(&target, state.join("dev.principal.4.token")).unwrap();
-        remove_stale_principal_tokens(&state, 1).unwrap();
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), "not a token\n");
-        let mut left: Vec<String> = std::fs::read_dir(&state)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .collect();
-        left.sort();
-        assert_eq!(
-            left,
-            [
-                "dev.principal.1.token",
-                "dev.principal.x.token",
-                "dev.token"
-            ]
-        );
-    }
-
-    /// CONN-SECRET-ENV-1: the compile worker never inherits a vault KEK or
-    /// an OAuth client variable; other variables pass through.
-    #[test]
-    fn the_worker_never_inherits_connection_secrets() {
-        let (_dir, root) = project();
-        let inherited = [
-            concat!("NORN_", "VAULT_KEK"),
-            concat!("NORN_", "VAULT_KEK_ID"),
-            concat!("NORN_", "VAULT_KEKS_PREVIOUS"),
-            "NORN_OAUTH_GITHUB_CLIENT_SECRET",
-            "NORN_OAUTH_REDIRECT_URL",
-            "NORN_SOURCE_ALLOWED_HOSTS",
-            "PATH",
-        ]
-        .map(std::ffi::OsString::from);
-        let command = worker_command("worker", &[], &root, inherited.into_iter());
-        let mut removed: Vec<_> = command
-            .get_envs()
-            .filter(|(_, value)| value.is_none())
-            .map(|(name, _)| name.to_string_lossy().into_owned())
-            .collect();
-        removed.sort();
-        assert_eq!(
-            removed,
-            [
-                "NORN_OAUTH_GITHUB_CLIENT_SECRET",
-                "NORN_OAUTH_REDIRECT_URL",
-                concat!("NORN_", "VAULT_KEK"),
-                concat!("NORN_", "VAULT_KEKS_PREVIOUS"),
-                concat!("NORN_", "VAULT_KEK_ID"),
-            ]
-        );
-    }
-
-    #[test]
-    fn the_cell_stays_inside_the_project() {
-        let (_dir, root) = project();
-        assert!(cell_path(&root, ".norn/cell.sqlite").is_ok());
-        for cell in [
+        symlink(outside.path(), root.join("linked")).unwrap();
+        symlink(outside.path().join("x.sqlite"), root.join("cell.sqlite")).unwrap();
+        for path in [
             "/tmp/other.sqlite",
             "../other.sqlite",
             ".norn/../../other.sqlite",
             ".",
             ".norn/.",
             "",
+            "cell.sqlite",
         ] {
-            let refused = cell_path(&root, cell).err().unwrap();
-            assert_eq!(refused.code, "norn.project.cell_outside", "{cell}");
+            assert_eq!(
+                cell_path(&root, path).err().unwrap().code,
+                "norn.project.cell_outside"
+            );
         }
-        let elsewhere = tempfile::tempdir().unwrap();
-        symlink(elsewhere.path(), root.join("linked")).unwrap();
-        assert_eq!(
-            cell_path(&root, "linked/sub/cell.sqlite")
-                .err()
-                .unwrap()
-                .code,
-            "norn.project.cell_outside"
-        );
-        assert!(!elsewhere.path().join("sub").exists());
-        assert_eq!(
-            cell_path(&root, "linked/cell.sqlite").err().unwrap().code,
-            "norn.project.cell_outside"
-        );
-        std::fs::create_dir_all(root.join("cells")).unwrap();
-        symlink(
-            elsewhere.path().join("x.sqlite"),
-            root.join("cells/cell.sqlite"),
-        )
-        .unwrap();
-        assert_eq!(
-            cell_path(&root, "cells/cell.sqlite").err().unwrap().code,
-            "norn.project.cell_outside"
-        );
+        for depth in 0..5 {
+            let name = format!("{}cell.sqlite", "sub/".repeat(depth));
+            assert!(cell_path(&root, &format!(".norn/{name}")).is_ok());
+            let escaped = cell_path(&root, &format!("linked/{name}"));
+            assert_eq!(escaped.err().unwrap().code, "norn.project.cell_outside");
+        }
+        assert!(!outside.path().join("sub").exists());
     }
 
     #[test]
-    fn the_token_file_is_owner_only_and_never_followed() {
+    fn token_rotation_replaces_the_inode_and_restricts_access() {
         let (_dir, root) = project();
         let state = private_dir(&root).unwrap();
         let token = state.join("dev.token");
-        write_private(&token, "a\n").unwrap();
-        assert_eq!(
-            std::fs::metadata(&token).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-        std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o644)).unwrap();
-        write_private(&token, "b\n").unwrap();
-        assert_eq!(
-            std::fs::metadata(&token).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-        assert_eq!(std::fs::read_to_string(&token).unwrap(), "b\n");
-        std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let mut earlier_reader = File::open(&token).unwrap();
-        write_private(&token, "secret\n").unwrap();
-        let mut seen = String::new();
-        std::io::Read::read_to_string(&mut earlier_reader, &mut seen).unwrap();
-        assert_eq!(seen, "b\n");
-        assert_eq!(std::fs::read_to_string(&token).unwrap(), "secret\n");
-        std::fs::remove_file(&token).unwrap();
-        let target = root.join("victim");
-        std::fs::write(&target, "keep").unwrap();
-        symlink(&target, &token).unwrap();
-        assert_eq!(
-            write_private(&token, "c\n").err().unwrap().code,
-            "norn.dev.unsafe_state"
-        );
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+        write_private(&token, "initial").unwrap();
+        let mut previous = String::from("initial");
+        for mode in 0o600..=0o677 {
+            assert_eq!(
+                std::fs::metadata(&token).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            std::fs::set_permissions(&token, std::fs::Permissions::from_mode(mode)).unwrap();
+            let mut reader = File::open(&token).unwrap();
+            let next = format!("secret-{mode}");
+            write_private(&token, &next).unwrap();
+            let mut seen = String::new();
+            std::io::Read::read_to_string(&mut reader, &mut seen).unwrap();
+            assert_eq!(seen, previous);
+            assert_eq!(std::fs::read_to_string(&token).unwrap(), next);
+            previous = next;
+        }
     }
 
     #[test]
-    fn a_symlinked_state_directory_is_refused() {
-        let (_dir, root) = project();
-        let elsewhere = tempfile::tempdir().unwrap();
-        symlink(elsewhere.path(), root.join(".norn")).unwrap();
-        assert_eq!(
-            private_dir(&root).err().unwrap().code,
-            "norn.dev.unsafe_state"
-        );
-    }
-
-    #[test]
-    fn the_lock_is_never_opened_through_a_symlink() {
-        let (_dir, root) = project();
-        let state = private_dir(&root).unwrap();
-        let target = root.join("elsewhere.lock");
-        symlink(&target, state.join("dev.lock")).unwrap();
-        assert_eq!(lock(&state).err().unwrap().code, "norn.dev.io");
-        assert!(!target.exists());
+    fn state_paths_refuse_symlinks_without_touching_targets() {
+        for exists in [false, true] {
+            let (_dir, root) = project();
+            let outside = tempfile::tempdir().unwrap();
+            let target = outside.path().join("victim");
+            if exists {
+                std::fs::write(&target, "keep").unwrap();
+            }
+            let state = root.join(".norn");
+            symlink(outside.path(), &state).unwrap();
+            assert_eq!(
+                private_dir(&root).err().unwrap().code,
+                "norn.dev.unsafe_state"
+            );
+            std::fs::remove_file(&state).unwrap();
+            let state = private_dir(&root).unwrap();
+            for name in ["dev.token", "dev.lock"] {
+                symlink(&target, state.join(name)).unwrap();
+            }
+            assert_eq!(lock(&state).err().unwrap().code, "norn.dev.io");
+            assert_eq!(
+                write_private(&state.join("dev.token"), "secret")
+                    .err()
+                    .unwrap()
+                    .code,
+                "norn.dev.unsafe_state"
+            );
+            assert_eq!(target.exists(), exists);
+            if exists {
+                assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+            }
+        }
     }
 }

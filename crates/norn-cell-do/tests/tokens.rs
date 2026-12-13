@@ -106,96 +106,73 @@ fn defs_at(demo: &Demo, authorization: Option<&str>, now: u64) -> server::Respon
 }
 
 #[test]
-fn a_signed_studio_session_reads_through_its_declared_role() {
-    let demo = demo();
-    for role in ["owner", "admin", "member", "viewer"] {
-        let token = sign(1, "k1", &claims("user", "org_demo", role, "password"));
-        assert_eq!(defs(&demo, Some(&token)).status, 200, "{role}");
-    }
-    let service = sign(1, "k1", &claims("service", "org_demo", "viewer", "api_key"));
-    assert_eq!(defs(&demo, Some(&service)).status, 200);
-}
-
-#[test]
-fn every_rejected_token_gets_the_anonymous_denial() {
+fn signed_session_authority_matches_the_scope_and_credential_model() {
     let demo = demo();
     let anonymous = defs(&demo, None);
     assert_eq!(anonymous.status, 403);
-    let mut expired = claims("user", "org_demo", "admin", "password");
-    expired["iat"] = json!(NOW - 900);
-    expired["exp"] = json!(NOW - 600);
-    let mut long_lived = claims("user", "org_demo", "admin", "password");
-    long_lived["exp"] = json!(NOW + 3_600);
-    let mut other_issuer = claims("user", "org_demo", "admin", "password");
-    other_issuer["iss"] = json!("https://attacker.example");
-    let mut other_audience = claims("user", "org_demo", "admin", "password");
-    other_audience["aud"] = json!("someone-else");
-    for (case, token) in [
-        ("expired", sign(1, "k1", &expired)),
-        ("over five minutes", sign(1, "k1", &long_lived)),
-        (
-            "forged",
-            sign(9, "k1", &claims("user", "org_demo", "admin", "password")),
-        ),
-        (
-            "unknown key id",
-            sign(9, "k9", &claims("user", "org_demo", "admin", "password")),
-        ),
-        (
-            "foreign organization",
-            sign(1, "k1", &claims("user", "org_other", "admin", "password")),
-        ),
-        (
-            "undeclared role",
-            sign(1, "k1", &claims("user", "org_demo", "analyst", "password")),
-        ),
-        (
-            "service as admin",
-            sign(1, "k1", &claims("service", "org_demo", "admin", "api_key")),
-        ),
-        ("other issuer", sign(1, "k1", &other_issuer)),
-        ("other audience", sign(1, "k1", &other_audience)),
-        ("not a bearer", "Basic dTE6cGFzcw==".to_owned()),
-    ] {
-        let refused = defs(&demo, Some(&token));
-        assert_eq!(
-            (refused.status, &refused.body),
-            (403, &anonymous.body),
-            "{case}"
-        );
+    let check = |token: &str, allowed| {
+        let answer = defs(&demo, Some(token));
+        if allowed {
+            assert_eq!(answer.status, 200);
+            assert_eq!(defs(&demo, None).status, 403);
+        } else {
+            assert_eq!((answer.status, &answer.body), (403, &anonymous.body));
+        }
+    };
+    check("Basic dTE6cGFzcw==", false);
+    for org in ["org_demo", "org_other"] {
+        for role in ["owner", "admin", "member", "viewer", "analyst"] {
+            for (kind, amr) in [("user", "password"), ("service", "api_key")] {
+                let allowed = org == "org_demo"
+                    && if kind == "service" {
+                        matches!(role, "viewer" | "member")
+                    } else {
+                        role != "analyst"
+                    };
+                let claims = claims(kind, org, role, amr);
+                check(&sign(1, "k1", &claims), allowed);
+                check(&sign(9, "k1", &claims), false);
+                check(&sign(9, "k9", &claims), false);
+            }
+        }
+    }
+    for mask in 1..16 {
+        let mut c = claims("user", "org_demo", "admin", "password");
+        if mask & 1 != 0 {
+            c["iat"] = json!(NOW - 900);
+            c["exp"] = json!(NOW - 600);
+        }
+        if mask & 2 != 0 {
+            c["exp"] = json!(NOW + 3600);
+        }
+        if mask & 4 != 0 {
+            c["iss"] = json!("https://attacker.example");
+        }
+        if mask & 8 != 0 {
+            c["aud"] = json!("someone-else");
+        }
+        check(&sign(1, "k1", &c), false);
     }
 }
 
 #[test]
 fn an_unknown_key_id_asks_for_one_refetch_and_new_keys_take_effect() {
-    let demo = demo();
-    let rotated = sign(2, "k2", &claims("user", "org_demo", "admin", "password"));
-    assert_eq!(defs(&demo, Some(&rotated)).status, 403);
-    assert!(
-        demo.tokens.take_unknown_kid(NOW),
-        "an unknown kid is reported"
-    );
-    assert!(!demo.tokens.take_unknown_kid(NOW), "and reported once");
-    let forged = sign(9, "k1", &claims("user", "org_demo", "admin", "password"));
-    assert_eq!(defs(&demo, Some(&forged)).status, 403);
-    assert!(!demo.tokens.take_unknown_kid(NOW));
-    demo.tokens
-        .replace_jwks(&jwks(&[(1, "k1"), (2, "k2")]), NOW)
-        .unwrap();
-    assert_eq!(defs(&demo, Some(&rotated)).status, 200);
-    assert!(
-        demo.tokens.replace_jwks("{\"keys\":[]}", NOW).is_err(),
-        "an empty JWKS keeps the old keys"
-    );
-    assert_eq!(defs(&demo, Some(&rotated)).status, 200);
-}
-
-#[test]
-fn a_verified_caller_does_not_outlive_its_request() {
-    let demo = demo();
-    let token = sign(1, "k1", &claims("user", "org_demo", "admin", "password"));
-    assert_eq!(defs(&demo, Some(&token)).status, 200);
-    assert_eq!(defs(&demo, None).status, 403);
+    crate::hosted::assert_hegel(6, |case| {
+        let seed = case.draw(norn_testkit::hegel::generators::integers::<u8>().min_value(2));
+        let demo = self::demo();
+        let token = admin_at(seed, "k2", NOW);
+        assert_eq!(defs(&demo, Some(&token)).status, 403);
+        assert!(demo.tokens.take_unknown_kid(NOW));
+        assert!(!demo.tokens.take_unknown_kid(NOW));
+        assert_eq!(admin_status(&demo, seed, "k1", NOW), 403);
+        assert!(!demo.tokens.take_unknown_kid(NOW));
+        demo.tokens
+            .replace_jwks(&jwks(&[(1, "k1"), (seed, "k2")]), NOW)
+            .unwrap();
+        assert_eq!(defs(&demo, Some(&token)).status, 200);
+        assert!(demo.tokens.replace_jwks(r#"{"keys":[]}"#, NOW).is_err());
+        assert_eq!(defs(&demo, Some(&token)).status, 200);
+    });
 }
 
 fn access(demo: &Demo, query: &str, authorization: Option<&str>) -> server::Response {
@@ -213,87 +190,47 @@ fn access(demo: &Demo, query: &str, authorization: Option<&str>) -> server::Resp
     )
 }
 
-/// `GET /v1/access`: the verified principal and the cell's actual PDP decision
-/// per capability, with the grant-table role that grants it.
 #[test]
-fn the_access_document_reports_each_roles_decisions() {
-    let demo = demo();
-    let viewer = sign(1, "k1", &claims("user", "org_demo", "viewer", "password"));
-    let response = access(&demo, SCOPE, Some(&viewer));
-    assert_eq!(response.status, 200, "{}", response.body);
-    let document: Value = serde_json::from_str(&response.body).unwrap();
-    assert_eq!(
-        document["principal"],
-        json!({ "subjectId": "user:u1", "actorKind": "user", "roles": ["viewer"], "roleTable": "studio-roles/1" })
-    );
-    assert_eq!(
-        (document["policy"].as_str(), document["grantTable"].as_str()),
-        (Some("demo.host.read"), Some("norn-cell-do-grants/3"))
-    );
-    assert_eq!(
-        document["capabilities"],
-        json!({
-            "population": { "decision": "permit", "rule": "norn-cell-do-grants/3:viewer" },
-            "values": { "decision": "deny", "rule": null },
-            "sources": { "decision": "deny", "rule": null },
-        })
-    );
-    let admin = sign(1, "k1", &claims("user", "org_demo", "admin", "password"));
-    let document: Value = serde_json::from_str(&access(&demo, SCOPE, Some(&admin)).body).unwrap();
-    for capability in ["population", "values", "sources"] {
-        assert_eq!(
-            document["capabilities"][capability],
-            json!({ "decision": "permit", "rule": "norn-cell-do-grants/3:admin" }),
-            "{capability}"
-        );
-    }
-}
-
-/// `GET /v1/access?objectType=`: each declared role's read decisions on that
-/// one collection, from the read PDP; a collection the cell does not publish
-/// is the shared denial.
-#[test]
-fn the_access_document_tells_each_roles_reads_of_one_collection() {
+fn access_documents_agree_with_the_role_grant_model() {
     let demo = demo();
     let member = sign(1, "k1", &claims("user", "org_demo", "member", "password"));
-    let object_type = demo.object_types[0].clone();
+    let object_type = &demo.object_types[0];
     let response = access(
         &demo,
         &format!("{SCOPE}&objectType={object_type}"),
         Some(&member),
     );
-    assert_eq!(response.status, 200, "{}", response.body);
-    let document: Value = serde_json::from_str(&response.body).unwrap();
-    assert_eq!(document["objectType"], json!(object_type));
-    let decisions: Vec<(String, [Value; 3])> = document["roles"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|role| {
-            (
-                role["role"].as_str().unwrap().to_owned(),
-                ["population", "values", "sources"]
-                    .map(|name| role["read"][name]["decision"].clone()),
-            )
-        })
-        .collect();
-    let (permit, deny) = (json!("permit"), json!("deny"));
-    assert_eq!(
-        decisions,
-        [
-            (
-                "viewer".to_owned(),
-                [permit.clone(), deny.clone(), deny.clone()]
-            ),
-            ("member".to_owned(), [permit.clone(), permit.clone(), deny]),
-            (
-                "admin".to_owned(),
-                [permit.clone(), permit.clone(), permit.clone()]
-            ),
-            ("owner".to_owned(), [permit.clone(), permit.clone(), permit]),
-        ]
-    );
-    assert_eq!(document["roles"][0]["actions"].as_array().unwrap().len(), 0);
+    assert_eq!(response.status, 200);
+    let page: Value = serde_json::from_str(&response.body).unwrap();
+    assert_eq!(page["objectType"], json!(object_type));
+    assert_eq!(page["roles"].as_array().unwrap().len(), 4);
+    assert_eq!(page["roles"][0]["actions"], json!([]));
+    for (rank, role) in ["viewer", "member", "admin", "owner"]
+        .into_iter()
+        .enumerate()
+    {
+        let token = sign(1, "k1", &claims("user", "org_demo", role, "password"));
+        let response = access(&demo, SCOPE, Some(&token));
+        assert_eq!(response.status, 200);
+        let doc: Value = serde_json::from_str(&response.body).unwrap();
+        assert_eq!(
+            doc["principal"],
+            json!({"subjectId":"user:u1","actorKind":"user","roles":[role],"roleTable":"studio-roles/1"})
+        );
+        assert_eq!(doc["policy"], "demo.host.read");
+        assert_eq!(doc["grantTable"], "norn-cell-do-grants/3");
+        assert_eq!(page["roles"][rank]["role"], role);
+        for (min, name) in ["population", "values", "sources"].into_iter().enumerate() {
+            let permit = rank >= min;
+            let decision = if permit { "permit" } else { "deny" };
+            let rule = permit.then(|| format!("norn-cell-do-grants/3:{role}"));
+            assert_eq!(page["roles"][rank]["read"][name]["decision"], decision);
+            assert_eq!(
+                doc["capabilities"][name],
+                json!({"decision":decision,"rule":rule})
+            );
+        }
+    }
     let unknown = access(&demo, &format!("{SCOPE}&objectType=no.Such"), Some(&member));
     assert_eq!(unknown.status, 403, "{}", unknown.body);
 }
@@ -380,11 +317,8 @@ fn jwks_refresh_expiry_and_retry_intervals_enforce_s3() {
 
     let retry_demo = self::demo();
     let unknown = admin_at(9, "k9", NOW);
-    for (at, want_flag) in [
-        (NOW, true),
-        (NOW + JWKS_RETRY_SECS - 1, false),
-        (NOW + JWKS_RETRY_SECS, true),
-    ] {
+    for at in NOW..=NOW + JWKS_RETRY_SECS {
+        let want_flag = (at - NOW).is_multiple_of(JWKS_RETRY_SECS);
         assert_eq!(defs_at(&retry_demo, Some(&unknown), at).status, 403);
         assert_eq!(retry_demo.tokens.take_unknown_kid(at), want_flag);
     }
@@ -409,8 +343,14 @@ fn clock_rollbacks_stay_denied_until_a_fresh_jwks_refetch() {
 
     let bounded = self::demo();
     let edge = NOW + JWKS_MAX_STALE_SECS;
-    for (at, want) in [(edge, 200), (edge - 120, 403), (edge + 60, 403)] {
-        assert_eq!(admin_status(&bounded, 1, "k1", at), want);
+    let mut latest = NOW;
+    for at in [edge, edge - 120, edge + 60] {
+        let permit = at >= latest && at <= edge;
+        latest = latest.max(at);
+        assert_eq!(
+            admin_status(&bounded, 1, "k1", at),
+            if permit { 200 } else { 403 }
+        );
     }
     let probe = self::demo();
     assert!(!probe.tokens.refresh_due(NOW + 200));
@@ -428,7 +368,8 @@ fn clock_rollbacks_stay_denied_until_a_fresh_jwks_refetch() {
     let later = rback + JWKS_MAX_AGE_SECS;
     assert!(!rec.tokens.refresh_due(later - 1) && rec.tokens.refresh_due(later));
     let redge = rback + JWKS_MAX_STALE_SECS;
-    for (at, want) in [(redge, 200), (redge + 1, 403)] {
+    for at in redge - 1..=redge + 1 {
+        let want = if at <= redge { 200 } else { 403 };
         assert_eq!(admin_status(&rec, 1, "k1", at), want);
     }
 }

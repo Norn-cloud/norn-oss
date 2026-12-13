@@ -433,10 +433,13 @@ fn replay_keeps_the_receipt_and_pins_the_original_base() {
         assert_eq!(receipt, first);
         assert_eq!(cell.defs(Some(&owner), now), installed);
     };
-    replay(&mut cell, NOW + 60);
-    drop(cell);
-    let mut cell = open(&path, &sc);
-    replay(&mut cell, NOW + 120);
+    for (step, reopen) in [false, true, true, false].into_iter().enumerate() {
+        if reopen {
+            drop(cell);
+            cell = open(&path, &sc);
+        }
+        replay(&mut cell, NOW + 30 * u64::try_from(step + 1).unwrap());
+    }
     for different in [&plain, &sub(&[])] {
         let response = cell.at(
             "POST",

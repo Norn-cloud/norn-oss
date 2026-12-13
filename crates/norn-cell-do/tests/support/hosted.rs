@@ -352,3 +352,10 @@ pub(crate) fn assert_hegel(cases: u64, property: impl FnMut(norn_testkit::hegel:
         .suppress_health_check([HealthCheck::TooSlow]);
     Hegel::new(property).settings(settings).run();
 }
+
+pub(crate) fn with_command_id(mut check: impl FnMut(&str)) {
+    assert_hegel(4, |case| {
+        let n = case.draw(norn_testkit::hegel::generators::integers::<u32>());
+        check(&format!("command-{n}"));
+    });
+}

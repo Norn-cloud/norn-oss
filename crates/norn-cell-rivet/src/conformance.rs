@@ -1019,16 +1019,19 @@ mod tests {
     #[rustfmt::skip]
     #[tokio::test]
     async fn hold_lifecycle_and_wake_seam_fault_recovery() -> anyhow::Result<()> {
-        for (raw, expected) in [("stmt:2", Some(Hold::Statement { n: 2, ms: None })), ("stmt:2:0", Some(Hold::Statement { n: 2, ms: Some(0) })), ("turn-end", Some(Hold::TurnEnd { ms: None })), ("turn-end:0", Some(Hold::TurnEnd { ms: Some(0) })), ("stmt:bad", None)] {
-            assert_eq!(parse_hold(raw), expected);
-        }
-        assert!(marker_ok(&"a".repeat(16)) && !marker_ok("a"));
         let seams = Seams::default();
-        seams.reset(parse_hold("stmt:2:0"), None);
-        seams.ran(false); seams.begin();
-        (0..3).for_each(|_| seams.ran(true));
-        let stats = serde_json::json!({"statements":4,"inTransaction":3,"transactions":1});
-        assert!(seams.finish() == (3, Some(true)) && *seams.last.borrow() == stats);
+        for n in 1..=5 {
+            for count in 0_u64..=5 {
+                let hold = parse_hold(&format!("stmt:{n}:0"));
+                assert_eq!(hold,Some(Hold::Statement {n,ms:Some(0)}));
+                seams.reset(hold,None);
+                seams.ran(false); seams.begin();
+                (0..count).for_each(|_| seams.ran(true));
+                assert_eq!(seams.finish(),(count,Some(count>=n)));
+                assert_eq!(*seams.last.borrow(),serde_json::json!({"statements":count.saturating_add(1),"inTransaction":count,"transactions":1}));
+            }
+        }
+        assert!(parse_hold("stmt:bad").is_none() && marker_ok(&"a".repeat(16)) && !marker_ok("a"));
         seams.reset(parse_hold("turn-end:0"), None);
         seams.begin(); seams.before_commit();
         let empty = seams.reached.get();

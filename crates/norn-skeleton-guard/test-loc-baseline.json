@@ -7,9 +7,9 @@
     "norn-builtins": 507,
     "norn-canonical": 604,
     "norn-cell": 55785,
-    "norn-cell-do": 26355,
-    "norn-cell-rivet": 434,
-    "norn-cell-wasm": 229,
+    "norn-cell-do": 26331,
+    "norn-cell-rivet": 432,
+    "norn-cell-wasm": 228,
     "norn-cert": 342,
     "norn-checker": 33794,
     "norn-checker-wasm": 268,
@@ -18,7 +18,7 @@
     "norn-datalog": 780,
     "norn-expr": 4238,
     "norn-formats": 1145,
-    "norn-intake-gateway": 668,
+    "norn-intake-gateway": 664,
     "norn-ir": 3857,
     "norn-kernel": 12539,
     "norn-kpi-bench": 213,
@@ -29,7 +29,7 @@
     "norn-skeleton-guard": 3903,
     "norn-testkit": 17045,
     "norn-ui-checker": 2707,
-    "norn-workers": 546
+    "norn-workers": 518
   },
   "ts": {
     "@norn/authoring": 12315,

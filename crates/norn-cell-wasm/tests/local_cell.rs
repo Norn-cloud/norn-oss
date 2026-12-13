@@ -17,8 +17,7 @@ use treasury::{BLIND, Cell, SCOPE, fixture, keys, msg, principal, seeded};
 #[rustfmt::skip]
 fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Result<(), Box<dyn std::error::Error>> {
     let (key, mut cell) = (SigningKey::from_bytes(&[7; 32]), seeded()?);
-    let (definitions, policies) = fixture(&key);
-    let defs = Definitions::from_json(&definitions)?;
+    let (definitions, policies) = fixture(&key); let defs = Definitions::from_json(&definitions)?;
     let (supervisor, revoked, mut cases) = (principal("sam", &["supervisor"], true), principal("sam", &[], true), Vec::new());
     let issue = |who: &Principal, m: &ActionMsg, now_ms: u64| policies.issue(&defs, who, m, Grant { now_ms, ttl_ms: 10, nonce: format!("n{now_ms}"), key: &key });
     let local = |cases: &mut Vec<Value>, cell: &Cell, who: &Principal, m: &ActionMsg, token: Option<CapabilityToken>, now_ms: u64| -> Result<norn_cell_wasm::Preflight, Box<dyn std::error::Error>> {
@@ -46,9 +45,7 @@ fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Resu
     let probe = |counted: &str| { let mut m = msg("probe_count", counted); m.input.insert("counted".into(), RuntimeValue::String(counted.into())); m };
     let guesses = [both(&mut cases, &cell, &cal, &probe("990.00"))?, both(&mut cases, &cell, &cal, &probe("1010.00"))?].map(code);
     assert_eq!(guesses, [Some("ifc.uncleared".to_owned()), Some("ifc.uncleared".to_owned())], "a guess either side of the balance must refuse alike");
-    let aliased = msg("merge_shifts", "t1");
-    let alias_server = decide(&Ctx { defs: &defs, host: &cell, principal: &supervisor, consumed: &BTreeSet::new(), now_ms: 10, authz: &policies }, &aliased);
-    assert_eq!((code(alias_server), local(&mut cases, &cell, &supervisor, &aliased, None, 10)?.refusal.map(|r| r.code)), (Some("claims.already_consumed".to_owned()), Some("claims.already_consumed".to_owned())));
+    assert_eq!(code(both(&mut cases, &cell, &supervisor, &msg("merge_shifts", "t1"))?), Some("claims.already_consumed".to_owned()));
     let closed = both(&mut cases, &cell, &supervisor, &msg("begin_count", "t1"))?.preflight.refusal.ok_or("not open")?;
     assert_eq!((closed.code.as_str(), closed.reason.as_ref().map(|r| r.law.as_str()), closed.explanation.as_str()), ("treasury.shift_not_open", Some("treasury.begin_count.refuse.shift_not_open"), "shift.status must be open."));
     let seen = |who: Principal| Snapshot::capture(&cell, who, &keys(), BTreeSet::new(), 10).map(|s| s.rows.iter().any(|row| row.values.as_ref().is_some_and(|v| v.contains_key("expected_balance"))));
@@ -85,9 +82,7 @@ fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Resu
         Ok(captured.rows.first().and_then(|row| row.values.as_ref()).map(|values| values.keys().cloned().collect::<Vec<_>>()))
     };
     assert_eq!((drawer(json!({"": [], "currency": []}))?, drawer(json!({"": [BLIND], "currency": [], "expected_balance": []}))?), (Some(vec!["currency".to_owned()]), None));
-    if let Some(dir) = std::env::var_os("NORN_CELL_WASM_PARITY_OUT") {
-        std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(std::path::Path::new(&dir).join("cases.json"), json!({"definitions": definitions, "cases": cases}).to_string()))?;
-    }
+    if let Some(dir) = std::env::var_os("NORN_CELL_WASM_PARITY_OUT").map(std::path::PathBuf::from) { std::fs::create_dir_all(&dir)?; std::fs::write(dir.join("cases.json"), json!({"definitions": definitions, "cases": cases}).to_string())?; }
     Ok(())
 }
 
@@ -98,16 +93,20 @@ fn a_pinned_cell_refuses_stray_deltas_and_a_what_if_fork_never_moves_or_unmasks_
     let load = |who: Principal| -> Result<LocalCell, Box<dyn std::error::Error>> { Ok(LocalCell::load(&definitions, &serde_json::to_string(&Snapshot::capture(&cell, who, &keys(), BTreeSet::new(), 10)?.pinned(SCOPE, 3))?)?) };
     let read = |local: &LocalCell, query: &Value| -> Result<Value, Box<dyn std::error::Error>> { Ok(serde_json::from_str(&local.query_json(&query.to_string())?)?) };
     let (drawer, open) = (json!({"objectType": "treasury.CashDrawer", "select": ["expected_balance"]}), json!({"objectType": "treasury.CashShift", "where": {"status": "counting"}, "select": ["status"]}));
-    for (who, before, after) in [(principal("sam", &["supervisor"], true), json!({"expected_balance": "1000.00"}), json!({"expected_balance": "990.00"})), (principal("cal", &["cashier"], false), json!({}), json!({}))] {
+    for (who, cleared) in [(principal("sam", &["supervisor"], true), true), (principal("cal", &["cashier"], false), false)] {
+        let visible = |amount: &str| if cleared {json!({"expected_balance": amount})} else {json!({})};
+        let (before,after) = (visible("1000.00"),visible("990.00"));
         let parent = load(who)?;
         let fork = parent.fork_json(Some(json!({"rows": [{"objectType": "treasury.CashDrawer", "key": "d1", "values": {"expected_balance": "990.00"}}]}).to_string().as_str()))?;
         assert_eq!((read(&fork, &drawer)?.pointer("/rows/0/values"), read(&fork, &open)?.pointer("/rows/0/key"), read(&parent, &drawer)?.pointer("/rows/0/values")), (Some(&after), Some(&json!("s1")), Some(&before)), "a fork reads its overlay, never unmasks it, never writes through");
     }
-    let mut local = load(principal("sam", &["supervisor"], true))?;
-    for (scope, base, version, refused) in [("other/dev", 3, 4, Some("delta.scope_mismatch")), (SCOPE, 2, 4, Some("delta.out_of_order")), (SCOPE, 3, 3, Some("delta.not_advancing")), (SCOPE, 3, 4, None), (SCOPE, 3, 5, Some("delta.out_of_order"))] {
-        assert_eq!(local.apply(&json!({"scopeKey": scope, "baseVersion": base, "version": version}).to_string()).err().map(|e| e.0.split(':').next().unwrap_or_default().to_owned()).as_deref(), refused, "{scope}@{base}->{version}");
-    }
-    assert_eq!(read(&local, &drawer)?.get("version"), Some(&json!(4)));
+    let (mut local,mut head) = (load(principal("sam", &["supervisor"], true))?,3);
+    for scope in ["other/dev", SCOPE] { for base in 1..=6 { for version in 1..=7 {
+        let refused = if scope != SCOPE {Some("delta.scope_mismatch")} else if base != head {Some("delta.out_of_order")} else if version <= head {Some("delta.not_advancing")} else {head = version; None};
+        let delta = json!({"scopeKey": scope, "baseVersion": base, "version": version});
+        assert_eq!(local.apply(&delta.to_string()).err().map(|e| e.0.split(':').next().unwrap_or_default().to_owned()).as_deref(), refused, "{delta}");
+        assert_eq!(read(&local, &drawer)?.get("version"), Some(&json!(head)));
+    }}}
     Ok(())
 }
 
@@ -116,7 +115,7 @@ fn a_pinned_cell_refuses_stray_deltas_and_a_what_if_fork_never_moves_or_unmasks_
 fn conformance_corpus_answers_match_the_manifest() -> Result<(), Box<dyn std::error::Error>> {
     const MANIFEST: &str = include_str!("../../../fixtures/v2_conformance/manifest.json");
     let answer = norn_cell_wasm::conformance_json(MANIFEST)?;
-    let (got, manifest): (Value, Value) = (serde_json::from_str(&answer)?, serde_json::from_str(MANIFEST)?);
+    let (got, manifest) = (serde_json::from_str::<Value>(&answer)?, serde_json::from_str::<Value>(MANIFEST)?);
     for (section, key, want) in [("parity", "value", "want"), ("builtins", "value", "want"), ("unsupported", "construct", "construct")] {
         let (rows, answers) = (manifest.get(section).and_then(Value::as_array).ok_or(section)?, got.get(section).and_then(Value::as_array).ok_or(section)?);
         assert_eq!(answers.iter().map(|answer| answer.get(key)).collect::<Vec<_>>(), rows.iter().map(|row| row.get(want)).collect::<Vec<_>>(), "{section}");

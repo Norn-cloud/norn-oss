@@ -288,73 +288,74 @@ fn a_cells_credential_reaches_nothing_of_another_cell_and_cannot_tell_it_exists(
 }
 
 #[test]
-fn an_expired_or_overlong_credential_is_refused() {
+fn credential_lifetime_tracks_the_daemon_clock() {
     let host = issuer("k1", 7);
     let daemon = daemon(&[&host]);
     let a = tenant("org_a/prod");
-    let uniform = refused(&daemon);
-    let credential = mint(&host, &a, "frontier", &frontier(&a));
-    assert_eq!(
-        status(&daemon.call("frontier", &credential, &frontier(&a))),
-        "200"
-    );
-    daemon.clock.set(NOW + CREDENTIAL_LIFETIME_MS);
-    assert_eq!(daemon.call("frontier", &credential, &frontier(&a)), uniform);
-    daemon.clock.set(NOW);
-    let overlong = host.mint_until(
-        &a,
-        "frontier",
-        frontier(&a).as_bytes(),
-        NOW + MAX_CREDENTIAL_LIFETIME_MS + 1,
-    );
-    assert_eq!(daemon.call("frontier", &overlong, &frontier(&a)), uniform);
+    let denial = refused(&daemon);
+    let request = frontier(&a);
+    for ttl in [
+        1,
+        CREDENTIAL_LIFETIME_MS,
+        MAX_CREDENTIAL_LIFETIME_MS,
+        MAX_CREDENTIAL_LIFETIME_MS + 1,
+    ] {
+        let expires = NOW + ttl;
+        let token = host.mint_until(&a, "frontier", request.as_bytes(), expires);
+        for at in [NOW, expires - 1, expires, expires + 1] {
+            daemon.clock.set(at);
+            let answer = daemon.call("frontier", &token, &request);
+            if at < expires && expires - at <= MAX_CREDENTIAL_LIFETIME_MS {
+                assert_eq!(status(&answer), "200");
+            } else {
+                assert_eq!(answer, denial);
+            }
+        }
+    }
 }
 
 #[test]
-fn a_rotated_out_key_is_refused_and_rotation_needs_no_restart() {
+fn only_active_keys_authorize_the_exact_signed_request() {
     let (old, new) = (issuer("old", 1), issuer("new", 2));
     let daemon = daemon(&[&old]);
-    let a = tenant("org_a/prod");
-    let uniform = refused(&daemon);
-    let (by_old, by_new) = (
-        mint(&old, &a, "frontier", &frontier(&a)),
-        mint(&new, &a, "frontier", &frontier(&a)),
-    );
-    let ask = |credential: &str| daemon.call("frontier", credential, &frontier(&a));
-    assert_eq!(status(&ask(&by_old)), "200");
-    assert_eq!(ask(&by_new), uniform, "not yet added");
-    write_keyring(&daemon.keys, &[&old, &new]);
-    assert_eq!(status(&ask(&by_old)), "200");
-    assert_eq!(status(&ask(&by_new)), "200");
-    write_keyring(&daemon.keys, &[&new]);
-    assert_eq!(ask(&by_old), uniform);
-    assert_eq!(status(&ask(&by_new)), "200");
-    std::fs::remove_file(&daemon.keys).unwrap();
-    assert_eq!(ask(&by_new), uniform);
-    std::fs::write(&daemon.keys, "not a keyring\n").unwrap();
-    assert_eq!(ask(&by_new), uniform);
-}
-
-/// OLAP-03: a credential is good for the one operation and body it was minted
-/// for; a captured read's credential never authorizes a write, and it writes
-/// nothing. Replaying the same request byte for byte within its life is the
-/// documented residual window.
-#[test]
-fn a_credential_is_good_for_its_own_operation_and_body_only() {
-    let host = issuer("k1", 7);
-    let daemon = daemon(&[&host]);
-    let a = tenant("org_a/prod");
-    let uniform = refused(&daemon);
-    let read = mint(&host, &a, "frontier", &frontier(&a));
-    assert_eq!(daemon.call("sync", &read, &sync(&a, 0, 3)), uniform);
+    let tenant = tenant("org_a/prod");
+    let denial = refused(&daemon);
+    let request = frontier(&tenant);
     let staging =
-        json!({ "tenant": &a, "world": "staging", "tables": [], "modelPin": "m" }).to_string();
-    assert_eq!(daemon.call("frontier", &read, &staging), uniform);
-    assert_eq!(daemon.call("export", &read, &export(&a)), uniform);
-    assert_eq!(
-        body(&daemon.call("frontier", &read, &frontier(&a))),
-        r#"{"frontier":0}"#
-    );
+        json!({"tenant": &tenant,"world":"staging","tables":[],"modelPin":"m"}).to_string();
+    let tokens = [&old, &new].map(|key| mint(key, &tenant, "frontier", &request));
+    for mask in [1, 3, 2, 0] {
+        let keys: Vec<_> = [&old, &new]
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, k)| (mask & (1 << i) != 0).then_some(k))
+            .collect();
+        if keys.is_empty() {
+            std::fs::remove_file(&daemon.keys).unwrap();
+        } else {
+            write_keyring(&daemon.keys, &keys);
+        }
+        for (i, key) in tokens.iter().enumerate() {
+            for (op, data) in [
+                ("sync", sync(&tenant, 0, 3)),
+                ("export", export(&tenant)),
+                ("frontier", staging.clone()),
+                ("frontier", request.clone()),
+            ] {
+                let response = daemon.call(op, key, &data);
+                if mask & (1 << i) != 0 && op == "frontier" && data == request {
+                    assert_eq!(status(&response), "200");
+                    assert_eq!(body(&response), r#"{"frontier":0}"#);
+                } else {
+                    assert_eq!(response, denial);
+                }
+            }
+        }
+    }
+    std::fs::write(&daemon.keys, "not a keyring\n").unwrap();
+    for token in tokens {
+        assert_eq!(daemon.call("frontier", &token, &request), denial);
+    }
 }
 
 /// OLAP-04: the scope is decided before the request is routed or parsed. A
