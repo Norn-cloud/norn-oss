@@ -2,7 +2,6 @@
 //! specialisation (`specialisation-projected/1`).
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_expr::expression_reads;
 use norn_ir::mapping::MappingDocument;
 use norn_ir::{
     ActionEffectProgram, ActionRoot, ArtifactEnvelope, ArtifactKind, EntityRoot, LawIR,
@@ -575,18 +574,18 @@ pub(super) fn law_footprint(
         named_types.insert(state.object_type.clone());
     }
 
-    let mut expressions: Vec<String> = Vec::new();
+    let mut programs: Vec<&norn_ir::v2::core::CoreProgram> = Vec::new();
     if let Some(cond) = &law.condition {
-        expressions.push(cond.as_str().to_owned());
+        programs.push(cond);
     }
     for exception in &law.exceptions {
-        expressions.push(exception.condition.as_str().to_owned());
+        programs.push(&exception.condition);
     }
     let mut conservative_links_required = false;
     let mut invariant_fields = BTreeSet::new();
     match &law.response {
         LawResponse::Predicate { expression } => {
-            expressions.push(expression.as_str().to_owned());
+            programs.push(expression);
         }
         LawResponse::Invariant {
             object_type,
@@ -618,7 +617,7 @@ pub(super) fn law_footprint(
 
     let linked_types = collect_linked_footprint_types(
         &concrete_types,
-        &expressions,
+        &programs,
         &invariant_fields,
         conservative_links_required,
         index,
@@ -647,7 +646,7 @@ pub(super) fn law_footprint(
 
 fn collect_linked_footprint_types(
     concrete_types: &BTreeSet<String>,
-    expressions: &[String],
+    programs: &[&norn_ir::v2::core::CoreProgram],
     invariant_fields: &BTreeSet<String>,
     conservative_links_required: bool,
     index: &CatalogIndex,
@@ -663,9 +662,9 @@ fn collect_linked_footprint_types(
                 obj.property(field)
                     .is_some_and(|prop| !prop.is_computed() && prop.unsupported().is_none())
             })
-            && expressions
+            && programs
                 .iter()
-                .all(|expr| reads_only_direct_stored_properties(expr, obj));
+                .all(|prog| reads_only_direct_stored_properties(prog, obj));
         if !direct_only && visited.insert(concrete.clone()) {
             pending.push(concrete.clone());
         }
@@ -691,17 +690,19 @@ fn collect_linked_footprint_types(
     Some(linked_types)
 }
 
-fn reads_only_direct_stored_properties(expression: &str, object: &EffectiveObjectType) -> bool {
-    let Ok(reads) = expression_reads(expression, "self") else {
+fn reads_only_direct_stored_properties(
+    program: &norn_ir::v2::core::CoreProgram,
+    object: &EffectiveObjectType,
+) -> bool {
+    let Ok(admitted) = crate::lifecycle_guard::admit(program) else {
         return false;
     };
-    if reads.whole_root {
-        return false;
-    }
-    reads.fields.iter().all(|field| {
-        object
-            .property(field)
-            .is_some_and(|prop| !prop.is_computed() && prop.unsupported().is_none())
+    admitted.read_types().keys().all(|path| {
+        path.alias == "self"
+            && path.hops.is_empty()
+            && object
+                .property(path.property.as_str())
+                .is_some_and(|prop| !prop.is_computed() && prop.unsupported().is_none())
     })
 }
 

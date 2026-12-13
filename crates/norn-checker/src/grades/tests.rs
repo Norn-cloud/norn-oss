@@ -12,6 +12,13 @@ use crate::receipt::{ArtifactRef, RECEIPT_HASH_PROFILE};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
+fn amount_positive_program() -> norn_ir::v2::core::CoreProgram {
+    serde_json::from_str(
+        r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"read","path":{"alias":"self","property":"amount"}}},{"id":1,"ty":{"kind":"decimal","scale":2,"lo":"0.00","hi":"0.00"},"op":{"kind":"const","value":{"kind":"decimal","value":"0.00"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}}],"result":2}}"#,
+    )
+    .expect("amount_positive CoreProgram")
+}
+
 fn rule(enforced: bool, protected: bool) -> Rule {
     let prefix = if protected { "core" } else { "test" };
     Rule {
@@ -20,7 +27,7 @@ fn rule(enforced: bool, protected: bool) -> Rule {
         member: "test.amount_positive".into(),
         protection: RuleProtection::from_protected(protected),
         enforcement: RuleEnforcement::from_enforced(enforced),
-        expressions: vec![RuleExpression::Source("self.amount > 0".into())],
+        expressions: vec![RuleExpression::program(amount_positive_program())],
         fields: Ok(BTreeMap::from([("amount".to_owned(), Field::decimal(2))])),
     }
 }
@@ -38,7 +45,7 @@ fn evidence(proof: LawProofStatus, identity: EvidenceIdentity) -> Evidence {
 fn mismatch() -> Mismatch {
     Mismatch {
         input: BTreeMap::from([("amount".to_owned(), "0.00".to_owned())]),
-        evaluator: "exact",
+        evaluator: "core",
         model: "true".into(),
         answer: "false".into(),
     }
@@ -102,7 +109,7 @@ fn a_disagreement_grades_unknown_and_refuses_only_protected_rules() {
 fn fixture() -> Vec<norn_ir::ArtifactEnvelope> {
     [
         json!({"irVersion":"0.1","artifactId":"test.Amount.entity","kind":"entity","namespace":"test","name":"entity","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":{"name":"test.Amount","properties":[{"id":"id","type":{"kind":"text"}},{"id":"amount","type":{"kind":"decimal","scale":2}}]}}}),
-        json!({"irVersion":"0.1","artifactId":"test.Amount.positive.law","kind":"law","namespace":"test","name":"law","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":"test.Amount.entity","kind":"entity","required":true,"version":"0.1.0"}],"provenance":{"source":"authoring_sdk"},"payload":{"lawVersion":"0.1","id":"test.amount_positive","owner":"test.controls","severity":"error","rationale":"Amounts are positive.","provenance":{"source":"authoring_sdk"},"scope":{"root":{"kind":"entity","id":"test.Amount"},"objectTypes":["test.Amount"]},"subject":"test.Amount","modality":{"kind":"always"},"response":{"kind":"predicate","expression":"self.amount > 0"}}}),
+        json!({"irVersion":"0.1","artifactId":"test.Amount.positive.law","kind":"law","namespace":"test","name":"law","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":"test.Amount.entity","kind":"entity","required":true,"version":"0.1.0"}],"provenance":{"source":"authoring_sdk"},"payload":{"lawVersion":"0.1","id":"test.amount_positive","owner":"test.controls","severity":"error","rationale":"Amounts are positive.","provenance":{"source":"authoring_sdk"},"scope":{"root":{"kind":"entity","id":"test.Amount"},"objectTypes":["test.Amount"]},"subject":"test.Amount","modality":{"kind":"always"},"response":{"kind":"predicate","expression":serde_json::to_value(amount_positive_program()).expect("core program")}}}),
     ]
     .into_iter()
     .map(|artifact| serde_json::from_value(artifact).expect("typed artifact"))
@@ -147,15 +154,23 @@ fn pinned(artifacts: &[norn_ir::ArtifactEnvelope]) -> serde_json::Value {
     .expect("pin")
 }
 
+fn with_pin(
+    mut set: Vec<norn_ir::ArtifactEnvelope>,
+    pin: serde_json::Value,
+) -> Vec<norn_ir::ArtifactEnvelope> {
+    set.push(serde_json::from_value(pin).expect("pin envelope"));
+    set
+}
+
 fn protected_and_findings(artifacts: &[norn_ir::ArtifactEnvelope]) -> (bool, Vec<&'static str>) {
     let grading = grade_rules(artifacts, &BTreeSet::new(), &[]);
-    let protected = grading
+    let law = grading
         .grades
         .iter()
         .find(|entry| entry.artifact_id == "test.Amount.positive.law")
-        .expect("the law is graded")
-        .protected;
-    (protected, grading.findings.iter().map(|f| f.code).collect())
+        .expect("the law is graded");
+    let findings = grading.findings.iter().map(|f| f.code).collect();
+    (law.protected, findings)
 }
 
 /// GRADE-1 trusts only verified pins: a verified pin protects its law, a pin
@@ -166,19 +181,14 @@ fn grading_protects_only_through_verified_pins_and_reports_failed_ones() {
     let defeat = crate::core_preservation::codes::CONSTITUTIONAL_DEFEAT;
     let members = fixture();
     let pin = pinned(&members);
-    let with_pin = |pin: serde_json::Value, members: Vec<norn_ir::ArtifactEnvelope>| {
-        let mut set = members;
-        set.push(serde_json::from_value(pin).expect("pin envelope"));
-        set
-    };
 
-    let (protected, findings) = protected_and_findings(&with_pin(pin.clone(), members.clone()));
+    let (protected, findings) = protected_and_findings(&with_pin(members.clone(), pin.clone()));
     assert!(protected, "a verified pin protects its member law");
     assert!(findings.is_empty(), "{findings:?}");
 
     let mut forged = pin.clone();
     forged["payload"]["extensions"]["norn.profile/1.0.0"]["digest"] = json!("00".repeat(32));
-    let (protected, findings) = protected_and_findings(&with_pin(forged, members.clone()));
+    let (protected, findings) = protected_and_findings(&with_pin(members.clone(), forged));
     assert!(!protected, "a pin that does not verify protects nothing");
     assert!(findings.contains(&defeat), "{findings:?}");
 
@@ -186,7 +196,7 @@ fn grading_protects_only_through_verified_pins_and_reports_failed_ones() {
     let mut law = serde_json::to_value(&substituted[1]).expect("law json");
     law["payload"]["rationale"] = json!("Amounts are positive, reworded.");
     substituted[1] = serde_json::from_value(law).expect("law");
-    let (protected, findings) = protected_and_findings(&with_pin(pin, substituted));
+    let (protected, findings) = protected_and_findings(&with_pin(substituted, pin));
     assert!(!protected, "a substituted member is not protected");
     assert!(findings.contains(&defeat), "{findings:?}");
 }
@@ -200,12 +210,6 @@ fn grading_refuses_undeclared_exports_and_malformed_profile_slots() {
     let defeat = crate::core_preservation::codes::CONSTITUTIONAL_DEFEAT;
     let members = fixture();
     let pin = pinned(&members);
-    let with_pin = |pin: serde_json::Value| {
-        let mut set = members.clone();
-        set.push(serde_json::from_value(pin).expect("pin envelope"));
-        set
-    };
-
     let mut overreaching = pin.clone();
     let slot = &mut overreaching["payload"]["extensions"]["norn.profile/1.0.0"];
     let pinned_members: Vec<PinnedMember> = slot["members"]
@@ -218,24 +222,20 @@ fn grading_refuses_undeclared_exports_and_malformed_profile_slots() {
             digest: member["digest"].as_str().expect("digest").to_owned(),
         })
         .collect();
-    let laws = vec![
-        "test.amount_positive".to_owned(),
-        "test.undeclared".to_owned(),
-    ];
+    let laws = vec!["test.amount_positive".into(), "test.undeclared".into()];
+    let digest = profile_digest("test.grading", "0.1.0", &pinned_members, &laws).expect("digest");
     slot["laws"] = json!(laws);
-    slot["digest"] =
-        json!(profile_digest("test.grading", "0.1.0", &pinned_members, &laws).expect("digest"));
-    let grading = grade_rules(&with_pin(overreaching), &BTreeSet::new(), &[]);
-    let defeats: Vec<&str> = grading
-        .findings
-        .iter()
-        .filter(|finding| finding.code == defeat)
-        .map(|finding| finding.message.as_str())
-        .collect();
+    slot["digest"] = json!(digest);
+    let grading = grade_rules(
+        &with_pin(members.clone(), overreaching),
+        &BTreeSet::new(),
+        &[],
+    );
     assert!(
-        defeats
+        grading
+            .findings
             .iter()
-            .any(|message| message.contains("test.undeclared")),
+            .any(|f| f.code == defeat && f.message.contains("test.undeclared")),
         "{grading:?}"
     );
     assert!(
@@ -248,7 +248,7 @@ fn grading_refuses_undeclared_exports_and_malformed_profile_slots() {
 
     let mut malformed = pin;
     malformed["payload"]["extensions"]["norn.profile/1.0.0"]["laws"] = json!(null);
-    let (protected, findings) = protected_and_findings(&with_pin(malformed));
+    let (protected, findings) = protected_and_findings(&with_pin(members, malformed));
     assert!(!protected, "a malformed slot protects nothing");
     assert!(findings.contains(&defeat), "{findings:?}");
 }

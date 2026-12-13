@@ -5,10 +5,13 @@
 //! complete writer coverage, the declared functional and faithful affine deltas.
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_core::{Abs, CoreEnv, Totality, admit_core};
 use norn_ir::function::Digest;
 use norn_ir::runtime::RuntimeValue;
-use norn_ir::v2::row::{RowComparison, RowExpr};
-use norn_ir::{ActionRoot, ArtifactEnvelope, ArtifactKind, UnitRef, ZenExpression};
+use norn_ir::v2::core::{BinOp, CoreProgram, Let, Op, ReadPath, ReadSource, UnOp};
+use norn_ir::v2::idx::ValueId;
+use norn_ir::v2::ty::CoreType;
+use norn_ir::{ActionRoot, ArtifactEnvelope, ArtifactKind, UnitRef};
 
 /// The extracted, proved acceptance decision for one writer.
 pub mod decision;
@@ -92,6 +95,12 @@ pub const MAX_ALIAS_CASES: usize = 256;
 pub const MAX_ALIASED_KEYS: usize = 6;
 /// The expression root of action input fields in preconditions.
 const INPUT_ROOT: &str = "input";
+/// Fuel budget for admitting one precondition Core program when extracting
+/// key-inequality evidence.
+const GUARD_ADMIT_BUDGET: u64 = 10_000;
+/// Maximum bindings permitted in one precondition program when extracting
+/// key-inequality evidence.
+const MAX_GUARD_BINDINGS: usize = 256;
 
 /// Each row is one coordinate; columns are independent symbolic parameters,
 /// followed by a constant column. Every possible parameter value is checked.
@@ -146,7 +155,7 @@ pub struct BoundAction {
     action_id: String,
     /// `None` when the root does not canonicalize; it then matches no pin.
     digest: Option<Digest>,
-    preconditions: Vec<ZenExpression>,
+    preconditions: Vec<CoreProgram>,
 }
 
 impl BoundAction {
@@ -170,7 +179,7 @@ impl BoundAction {
 /// The exact content digest of an action definition: the SHA-256 of its
 /// typed root's exact canonical JSON
 /// ([`norn_canonical::canonical_json_exact_of`]). It does not normalize
-/// Unicode: ZEN compares member names and string literals byte for byte, so
+/// Unicode: Core compares member names and string literals byte for byte, so
 /// two roots share it only when every field the kernel reads, preconditions
 /// included, has the same bytes.
 fn action_digest(action: &ActionRoot) -> Option<Digest> {
@@ -236,7 +245,7 @@ impl InstalledActions {
 
     /// The preconditions of `source` when it is the installed revision of
     /// its action; `None` keeps every key-equality case.
-    fn guards<'a>(&self, source: &'a WriterSource) -> Option<&'a [ZenExpression]> {
+    fn guards<'a>(&self, source: &'a WriterSource) -> Option<&'a [CoreProgram]> {
         let WriterSource::Action(action) = source else {
             return None;
         };
@@ -353,49 +362,189 @@ fn validate(
     Ok(())
 }
 
+/// Whether `op` lies in the closed straight-line pure fragment accepted as
+/// conservation guard evidence (no conditionals, loops, tables, settings,
+/// presence probes, parameters, policy transforms, or computed builtins).
+const fn guard_op_allowed(op: &Op) -> bool {
+    match op {
+        Op::Const { .. }
+        | Op::Read { .. }
+        | Op::Bin { .. }
+        | Op::Un {
+            fun: UnOp::Not | UnOp::Neg,
+            ..
+        } => true,
+        Op::Param { .. }
+        | Op::Exists { .. }
+        | Op::Un {
+            fun: UnOp::Abs | UnOp::IsSome | UnOp::Len | UnOp::Trim,
+            ..
+        }
+        | Op::Div { .. }
+        | Op::ScaledBinary { .. }
+        | Op::Tally { .. }
+        | Op::DateAddMonths { .. }
+        | Op::IntervalsOverlap { .. }
+        | Op::StartsWith { .. }
+        | Op::Take { .. }
+        | Op::Tokens { .. }
+        | Op::DaysBetween { .. }
+        | Op::SecondsBetween { .. }
+        | Op::AddDays { .. }
+        | Op::AddSeconds { .. }
+        | Op::ResolveLocalTimestamp { .. }
+        | Op::ListConcat { .. }
+        | Op::If { .. }
+        | Op::Match { .. }
+        | Op::Fold { .. }
+        | Op::Unwrap { .. }
+        | Op::Record { .. }
+        | Op::List { .. }
+        | Op::Field { .. }
+        | Op::Declassify { .. }
+        | Op::Endorse { .. }
+        | Op::ReadSetting { .. } => false,
+    }
+}
+
+/// Whether `ty` is an unambiguous canonical string-key type whose equality
+/// matches stored row-key identity byte for byte.
+const fn is_canonical_key_type(ty: &CoreType) -> bool {
+    match ty {
+        CoreType::Text { .. } | CoreType::Enum { .. } | CoreType::Currency => true,
+        CoreType::Bool
+        | CoreType::Int(_)
+        | CoreType::Decimal(_)
+        | CoreType::Quantity(_)
+        | CoreType::Instant
+        | CoreType::Date
+        | CoreType::Duration
+        | CoreType::Option { .. }
+        | CoreType::List { .. }
+        | CoreType::Record { .. }
+        | CoreType::JsonExt => false,
+    }
+}
+
+/// Whether `path` is a direct top-level `input.<field>` read without hops,
+/// empty/dotted property names, surrounding whitespace, or control characters.
+fn is_direct_input_read(path: &ReadPath) -> bool {
+    let property = path.property.as_str();
+    path.alias == INPUT_ROOT
+        && path.hops.is_empty()
+        && !property.is_empty()
+        && property.trim() == property
+        && !property.chars().any(char::is_control)
+        && !property.contains('.')
+}
+
+/// Top-level `input.<field>` name from a canonical string-key `Op::Read`.
+fn input_key_field<'a>(id: ValueId, bindings: &BTreeMap<ValueId, &'a Let>) -> Option<&'a str> {
+    let binding = bindings.get(&id)?;
+    let Op::Read { path } = &binding.op else {
+        return None;
+    };
+    (is_canonical_key_type(&binding.ty) && is_direct_input_read(path))
+        .then_some(path.property.as_str())
+}
+
+fn collect_unequal_conjuncts(
+    root: ValueId,
+    bindings: &BTreeMap<ValueId, &Let>,
+    out: &mut BTreeSet<(String, String)>,
+) {
+    let mut stack = vec![root];
+    let mut visited = BTreeSet::new();
+    while let Some(id) = stack.pop() {
+        if !visited.insert(id) {
+            continue;
+        }
+        let Some(op) = bindings.get(&id).map(|binding| &binding.op) else {
+            continue;
+        };
+        let pair = if let Op::Bin {
+            fun: BinOp::And,
+            lhs,
+            rhs,
+        } = op
+        {
+            stack.extend([*rhs, *lhs]);
+            None
+        } else if let Op::Bin {
+            fun: BinOp::Ne,
+            lhs,
+            rhs,
+        } = op
+        {
+            Some((*lhs, *rhs))
+        } else if let Op::Un {
+            fun: UnOp::Not,
+            arg,
+        } = op
+            && let Some(Op::Bin {
+                fun: BinOp::Eq,
+                lhs,
+                rhs,
+            }) = bindings.get(arg).map(|node| &node.op)
+        {
+            Some((*lhs, *rhs))
+        } else {
+            None
+        };
+        if let Some((lhs, rhs)) = pair
+            && let (Some(left), Some(right)) = (
+                input_key_field(lhs, bindings),
+                input_key_field(rhs, bindings),
+            )
+            && left != right
+        {
+            out.insert((left.min(right).to_owned(), left.max(right).to_owned()));
+        }
+    }
+}
+
 /// Input-field pairs, ordered, that an installed action's preconditions
 /// prove unequal. Only top-level conjuncts `input.a != input.b` and
-/// `not (input.a == input.b)` count; source outside the lowerable subset, an
-/// unbound writer and an action that is not the installed revision prove
+/// `not (input.a == input.b)` over admitted, total, straight-line,
+/// canonical-key `CoreProgram` guards count; malformed, foreign, conditional,
+/// or ambiguous guards, unbound writers, and non-installed revisions prove
 /// nothing.
-fn proved_unequal(guards: Option<&[ZenExpression]>) -> BTreeSet<(String, String)> {
-    fn pair(a: &RowExpr, b: &RowExpr, out: &mut BTreeSet<(String, String)>) {
-        if let (RowExpr::Column(a), RowExpr::Column(b)) = (a, b)
-            && a != b
-        {
-            out.insert((a.min(b).clone(), a.max(b).clone()));
-        }
-    }
-    fn conjuncts(tree: &RowExpr, out: &mut BTreeSet<(String, String)>) {
-        match tree {
-            RowExpr::And(a, b) => {
-                conjuncts(a, out);
-                conjuncts(b, out);
-            }
-            RowExpr::Compare(RowComparison::NotEqual, a, b) => pair(a, b, out),
-            RowExpr::Not(inner) => {
-                if let RowExpr::Compare(RowComparison::Equal, a, b) = &**inner {
-                    pair(a, b, out);
-                }
-            }
-            RowExpr::Null
-            | RowExpr::Bool(_)
-            | RowExpr::Number(_)
-            | RowExpr::Text(_)
-            | RowExpr::Column(_)
-            | RowExpr::Negate(_)
-            | RowExpr::Arithmetic(..)
-            | RowExpr::Compare(..)
-            | RowExpr::Or(..)
-            | RowExpr::Coalesce(..)
-            | RowExpr::Conditional(..) => {}
-        }
-    }
+fn proved_unequal(guards: Option<&[CoreProgram]>) -> BTreeSet<(String, String)> {
     let mut out = BTreeSet::new();
+    let env = CoreEnv {
+        aliases: BTreeMap::from([(INPUT_ROOT.to_owned(), ReadSource::Input)]),
+        budget: GUARD_ADMIT_BUDGET,
+    };
     for precondition in guards.unwrap_or_default() {
-        if let Ok(Some(tree)) = norn_expr::row_expression(precondition.as_str(), INPUT_ROOT) {
-            conjuncts(&tree, &mut out);
+        let lets = &precondition.body.lets;
+        if !precondition.params.is_empty()
+            || !precondition.tables.is_empty()
+            || lets.len() > MAX_GUARD_BINDINGS
+            || !lets.iter().all(|binding| guard_op_allowed(&binding.op))
+        {
+            continue;
         }
+        let Ok(core) = admit_core(precondition.clone(), &env) else {
+            continue;
+        };
+        let footprints = core.footprints();
+        let prefetch = &footprints.prefetch;
+        if core.range() != &Abs::Bool
+            || !matches!(core.totality(), Totality::Total)
+            || !core.settings().is_empty()
+            || *prefetch != footprints.output
+            || !prefetch.whole_aliases.is_empty()
+            || !prefetch.link_hops.is_empty()
+            || !prefetch.by_source.iter().all(|(source, footprint)| {
+                *source == ReadSource::Input
+                    && footprint.exists.is_empty()
+                    && footprint.reads.iter().all(is_direct_input_read)
+            })
+        {
+            continue;
+        }
+        let bindings: BTreeMap<_, _> = lets.iter().map(|binding| (binding.id, binding)).collect();
+        collect_unequal_conjuncts(precondition.body.result, &bindings, &mut out);
     }
     out
 }
@@ -848,12 +997,281 @@ fn first_unbalanced(
 )]
 mod tests {
     use super::*;
-    use norn_ir::UnitSystem;
+    use norn_ir::v2::core::{Block, Literal, Param, ScaledOp};
+    use norn_ir::v2::idx::{Idx, IdxVec, TableId};
+    use norn_ir::v2::matching::{Arm, HitPolicyV3, MatchTable, Pat};
+    use norn_ir::v2::ty::{DecimalTy, IntRange};
+    use norn_ir::{DecimalLiteral, LinkId, PropertyId, Rounding, UnitSystem};
     use proptest::prelude::*;
+
+    const TEXT_TY: CoreType = CoreType::Text { max_bytes: 64 };
+    const INT_TY: CoreType = CoreType::Int(IntRange {
+        lo: -1_000,
+        hi: 1_000,
+    });
+    const NE_FT: &str = "from:t to:t ne(0,1)";
+    const CONVERT: &[&[i64]] = &[&[-1, 0, 0], &[0, 1, 0], &[1, -1, 0]];
+    /// `label = guards`, ` | `-separated, that exclude `input.from == input.to`.
+    const POSITIVE: &[&str] = &[
+        "ne_from_to = from:t to:t ne(0,1)",
+        "ne_to_from = to:t from:t ne(0,1)",
+        "not_eq = from:t to:t eq(0,1) not(2)",
+        "and_amount = amount:i #0:i gt(0,1) from:t to:t ne(3,4) and(2,5)",
+        "separate_guards = amount:i #0:i gt(0,1) | NE",
+        "currency_keys = from:c to:c ne(0,1)",
+        "enum_keys = from:e to:e ne(0,1)",
+    ];
+    /// `label = guard` for every guard that must not exclude `from == to`.
+    const NEGATIVE: &[&str] = &[
+        "unrelated_amount_gt_zero = amount:i #0:i gt(0,1)",
+        "other_field_fee = from:t fee:t ne(0,1)",
+        "disjunction_or = amount:i #0:i gt(0,1) from:t to:t ne(3,4) or(2,5)",
+        "negated_inequality = NE not(2)",
+        "equality_only = from:t to:t eq(0,1)",
+        "foreign_self = self/from:t self/to:t ne(0,1)",
+        "foreign_slice = slice/from:t slice/to:t ne(0,1)",
+        "foreign_aggregates = aggregates/from:t aggregates/to:t ne(0,1)",
+        "foreign_actor_stamp = self/actor:rec fld(0):t to:t ne(1,2)",
+        "foreign_clock_sibling = NE clock/nowIso:t eq(3,3) and(2,4)",
+        "foreign_empty_alias = /from:t /to:t ne(0,1)",
+        "foreign_mixed = from:t self/to:t ne(0,1)",
+        "foreign_sibling_conjunct = NE slice/active and(2,3)",
+        "foreign_dead_read = NE self/actor:t @2",
+        "nested_hop_path = input/nested/from:t to:t ne(0,1)",
+        "unsupported_len_op = NE memo:t len(3):n #0:n gt(4,5) and(2,6)",
+        "unsupported_list_concat = NE left_list:l1 right_list:l1 cat(3,4):l2 eq(5,5) and(2,6)",
+        "unsupported_scaled_binary = NE left_amt:d10 right_amt:d10 sadd(3,4):d20 eq(5,5) and(2,6)",
+        "unsupported_exists_op = NE ex(input/from) and(2,3)",
+        "irrelevant_dead_read = NE memo:t @2",
+        "malformed_empty = ",
+        "malformed_empty_property = NE input/:t eq(3,3) and(2,4)",
+        "malformed_whitespace_property = NE ~from~:t eq(3,3) and(2,4)",
+        "malformed_dotted_property = NE from.id:t eq(3,3) and(2,4)",
+        "malformed_read_conflict = NE from:i eq(3,3) and(2,4)",
+        "malformed_type_mismatch = from:t to:i ne(0,1)",
+        "malformed_non_bool = from:t",
+        "malformed_fallible_overflow = NE left_num:w right_num:w add(3,4):w #0:w gt(5,6) and(2,7)",
+        "ambiguous_self_compare = from:t from:t ne(0,1)",
+        "ambiguous_option_key = from:o to:o ne(0,1)",
+        "ambiguous_json_ext = from:j to:j ne(0,1)",
+        "ambiguous_int_key = from:i to:i ne(0,1)",
+        "ambiguous_computed_operand = from:t '':t0 add(0,1):t to:t ne(2,3)",
+        "ambiguous_dead_binding = NE #T",
+    ];
+
+    /// The fixture type named by `code`; an empty code is `Bool`.
+    fn ty(code: &str) -> CoreType {
+        let dec = |hi: &str| {
+            let (lo, hi) = (DecimalLiteral("0.00".into()), DecimalLiteral(hi.into()));
+            CoreType::Decimal(Box::new(DecimalTy {
+                scale: 2,
+                lo,
+                hi,
+                rounding: None,
+            }))
+        };
+        let (elem, max) = (Box::new(TEXT_TY), i64::MAX);
+        let values = BTreeSet::from(["acct_a", "acct_b"].map(String::from));
+        let members = BTreeMap::from([("subjectId".into(), TEXT_TY)]);
+        match code {
+            "" => CoreType::Bool,
+            "t" => TEXT_TY,
+            "t0" => CoreType::Text { max_bytes: 0 },
+            "i" => INT_TY,
+            "n" => CoreType::Int(IntRange { lo: 0, hi: 64 }),
+            "w" => CoreType::Int(IntRange { lo: 0, hi: max }),
+            "c" => CoreType::Currency,
+            "j" => CoreType::JsonExt,
+            "o" => CoreType::Option { inner: elem },
+            "e" => CoreType::Enum { values },
+            "l1" => CoreType::List { elem, max_len: 1 },
+            "l2" => CoreType::List { elem, max_len: 2 },
+            "d10" => dec("10.00"),
+            "d20" => dec("20.00"),
+            "rec" => CoreType::Record { members },
+            _ => unreachable!("fixture type {code}"),
+        }
+    }
+
+    /// `[alias/][hop/]*property`, `~` standing for a space; the alias
+    /// defaults to the action input.
+    fn read_path(spec: &str) -> ReadPath {
+        let mut parts: Vec<&str> = spec.split('/').collect();
+        let property = PropertyId(parts.pop().unwrap().replace('~', " "));
+        let alias = parts.first().copied().unwrap_or(INPUT_ROOT);
+        let hops = parts.iter().skip(1).map(|h| LinkId((*h).into())).collect();
+        ReadPath {
+            alias: alias.into(),
+            hops,
+            property,
+        }
+    }
+
+    /// One binding `body[:type]`: `#<int>` / `#T` / `#F` / `'text'` constants,
+    /// `op(args)` over earlier binding ids, otherwise a read path.
+    fn binding(token: &str) -> (CoreType, Op) {
+        let (body, code) = token.rsplit_once(':').unwrap_or((token, ""));
+        let op = if let Some(lit) = body.strip_prefix('#') {
+            let value = lit.parse().map_or(Literal::Bool(lit == "T"), Literal::Int);
+            Op::Const { value }
+        } else if let Some(text) = body.strip_prefix('\'') {
+            let value = Literal::Text(text.strip_suffix('\'').unwrap().into());
+            Op::Const { value }
+        } else if let Some(spec) = body.strip_prefix("ex(").and_then(|p| p.strip_suffix(')')) {
+            let path = read_path(spec);
+            Op::Exists { path }
+        } else if let Some((name, args)) = body.strip_suffix(')').and_then(|b| b.split_once('(')) {
+            let args: Vec<&str> = args.split(',').collect();
+            let id = |i: usize| ValueId::from_raw(args[i].parse().unwrap());
+            let (lhs, rhs) = (id(0), args.get(1).map_or(id(0), |_| id(1)));
+            let (arg, record, field) = (lhs, lhs, "subjectId".into());
+            let (scale, rounding, not, len) = (2, Rounding::HalfEven, UnOp::Not, UnOp::Len);
+            let fun = match name {
+                "not" => return (ty(code), Op::Un { fun: not, arg }),
+                "len" => return (ty(code), Op::Un { fun: len, arg }),
+                "fld" => return (ty(code), Op::Field { record, field }),
+                "cat" => return (ty(code), Op::ListConcat { lhs, rhs }),
+                "sadd" => ScaledOp::Add,
+                bin => {
+                    let fun = serde_json::from_value(serde_json::json!(bin)).unwrap();
+                    return (ty(code), Op::Bin { fun, lhs, rhs });
+                }
+            };
+            Op::ScaledBinary {
+                fun,
+                lhs,
+                rhs,
+                scale,
+                rounding,
+            }
+        } else {
+            let path = read_path(body);
+            Op::Read { path }
+        };
+        (ty(code), op)
+    }
+
+    /// A typed guard from space-separated bindings with ids `0..`; `NE`
+    /// expands to `input.from != input.to`, and a trailing `@id` picks a
+    /// result other than the last binding.
+    fn prog(spec: &str) -> CoreProgram {
+        let (mut lets, mut result) = (Vec::new(), ValueId::from_raw(0));
+        for token in spec.replace("NE", NE_FT).split_whitespace() {
+            if let Some(id) = token.strip_prefix('@') {
+                result = ValueId::from_raw(id.parse().unwrap());
+                continue;
+            }
+            let (ty, op) = binding(token);
+            result = ValueId::from_raw(u32::try_from(lets.len()).unwrap());
+            lets.push(Let { id: result, ty, op });
+        }
+        let body = Block { lets, result };
+        let (params, tables) = (IdxVec::new(), IdxVec::new());
+        CoreProgram {
+            params,
+            tables,
+            body,
+        }
+    }
+
+    fn guard_ne(left: &str, right: &str) -> CoreProgram {
+        prog(&format!("{left}:t {right}:t ne(0,1)"))
+    }
+
+    fn block_one(raw_id: u32, token: &str) -> Block {
+        let (id, (ty, op)) = (ValueId::from_raw(raw_id), binding(token));
+        let lets = vec![Let { id, ty, op }];
+        Block { lets, result: id }
+    }
+
+    fn push_let(prog: &mut CoreProgram, op: Op) {
+        let id = ValueId::from_raw(u32::try_from(prog.body.lets.len()).unwrap());
+        let ty = CoreType::Bool;
+        prog.body.lets.push(Let { id, ty, op });
+        prog.body.result = id;
+    }
+
+    /// `spec` followed by `if input.flag { then } else { otherwise }`.
+    fn with_if(spec: &str, then: (u32, &str), otherwise: (u32, &str)) -> CoreProgram {
+        let (mut guard, cond) = (prog(spec), ValueId::from_raw(0));
+        let then = block_one(then.0, then.1);
+        let otherwise = block_one(otherwise.0, otherwise.1);
+        let op = Op::If {
+            cond,
+            then,
+            otherwise,
+        };
+        push_let(&mut guard, op);
+        guard
+    }
+
+    /// ` | `-separated guards.
+    fn guards(specs: &str) -> Vec<CoreProgram> {
+        specs.split(" | ").map(prog).collect()
+    }
+
+    fn cases(table: &[&'static str]) -> Vec<(&'static str, Vec<CoreProgram>)> {
+        let case = |(label, specs): (&'static str, &str)| (label, guards(specs));
+        let split = |case: &&'static str| case.split_once(" = ").unwrap();
+        table.iter().map(split).map(case).collect()
+    }
+
+    fn negative_control_guards() -> Vec<(&'static str, Vec<CoreProgram>)> {
+        let mut out = cases(NEGATIVE);
+        let top = with_if("flag from:t to:t", (4, "ne(1,2)"), (5, "#T"));
+        let mut conj = with_if("flag from:t to:t ne(1,2)", (6, "#T"), (7, "#T"));
+        push_let(&mut conj, binding("and(4,3)").1);
+        let mut match_table = prog("flag from:t to:t");
+        let (pats, guard, body) = (vec![Pat::Wild], None, block_one(4, "ne(1,2)"));
+        let mut arms = IdxVec::new();
+        arms.push(Arm { pats, guard, body }).unwrap();
+        let (hit_policy, columns) = (HitPolicyV3::First, vec![CoreType::Bool]);
+        let table = MatchTable {
+            hit_policy,
+            columns,
+            arms,
+        };
+        match_table.tables.push(table).unwrap();
+        let (table, scrutinees) = (TableId::from_raw(0), vec![ValueId::from_raw(0)]);
+        push_let(&mut match_table, Op::Match { table, scrutinees });
+        let mut redefined = guard_ne("from", "to");
+        redefined.body.lets[1].id = ValueId::from_raw(0);
+        let mut parameterized = guard_ne("from", "to");
+        let (name, ty) = ("extra".into(), TEXT_TY);
+        parameterized.params.push(Param { name, ty }).unwrap();
+        out.extend([
+            ("conditional_if_top", vec![top]),
+            ("conditional_if_conjunct", vec![conj]),
+            ("conditional_match_table", vec![match_table]),
+            ("malformed_redefined_id", vec![redefined]),
+            ("malformed_parameterized", vec![parameterized]),
+        ]);
+        out
+    }
+
+    fn kind(res: Result<(), Failure>) -> &'static str {
+        match res {
+            Ok(()) => "ok",
+            Err(Failure::Malformed) => "malformed",
+            Err(Failure::Unbalanced { .. }) => "unbalanced",
+            Err(Failure::Aliased { .. }) => "aliased",
+            Err(Failure::Unknown(w)) if w.starts_with(ALIAS_UNLOWERABLE_CODE) => "unlowerable",
+            Err(Failure::Unknown(w)) if w.starts_with(ALIAS_BOUND_CODE) => "bound",
+            Err(Failure::Unknown(_)) => "unknown",
+        }
+    }
+
+    fn aliased(res: Result<(), Failure>) -> Vec<AliasedCell> {
+        match res {
+            Err(Failure::Aliased { code, cells, .. }) if code == KEY_ALIAS_CODE => cells,
+            other => panic!("expected a key-alias refusal, got {other:?}"),
+        }
+    }
 
     fn q(n: i64) -> Rational {
         Rational::new(n, 1).unwrap()
     }
+
     /// [`super::check`] with the writers' own bound actions installed: the
     /// fixtures model the installed revisions. The pin itself is tested in
     /// `cons_bound_action_must_be_the_installed_revision`.
@@ -861,619 +1279,351 @@ mod tests {
         let pins = w
             .iter()
             .filter_map(|writer| match &writer.source {
-                WriterSource::Action(action) => {
-                    Some((action.action_id.clone(), action.digest.clone()?))
-                }
+                WriterSource::Action(a) => Some((a.action_id.clone(), a.digest.clone()?)),
                 WriterSource::Unbound => None,
             })
             .collect();
         super::check(c, w, certificate, &InstalledActions { pins })
     }
-    fn system() -> (Vec<Coordinate>, Vec<Writer>) {
-        let coordinates = ["input", "output", "loss"]
-            .into_iter()
-            .map(|id| Coordinate {
-                id: id.into(),
-                scope: BTreeMap::from([("book".into(), "primary".into())]),
-                unit: UnitRef {
-                    system: UnitSystem::Ucum,
-                    code: "g".into(),
-                },
-                weight: q(1),
-                cell: None,
-            })
-            .collect();
-        let writer = Writer {
-            id: "convert".into(),
-            delta: Delta::Affine(vec![
-                vec![q(-1), q(0), q(0)],
-                vec![q(0), q(1), q(0)],
-                vec![q(1), q(-1), q(0)],
-            ]),
-            assigns: vec!["input".into(), "output".into(), "loss".into()],
-            source: WriterSource::Unbound,
-        };
-        (coordinates, vec![writer])
+
+    fn check_xfer(c: &[Coordinate], guards: &[CoreProgram]) -> &'static str {
+        kind(check(c, &[transfer(c, guards)], &[q(1); 2]))
     }
 
-    fn stored(id: &str, object_type: &str, root: &str, key: CellKey) -> Coordinate {
+    fn pin(root: &ActionRoot) -> InstalledActions {
+        InstalledActions::pin(std::slice::from_ref(root)).unwrap()
+    }
+
+    /// A transfer bound to `root`, checked against `installed` alone.
+    fn pinned(c: &[Coordinate], root: &ActionRoot, installed: &InstalledActions) -> &'static str {
+        let mut writer = transfer(c, &[]);
+        writer.source = WriterSource::Action(BoundAction::of(root));
+        kind(super::check(c, &[writer], &[q(1); 2], installed))
+    }
+
+    fn coordinate(id: &str, code: &str, cell: Option<Cell>) -> Coordinate {
+        let (system, code) = (UnitSystem::Ucum, code.into());
+        let scope = BTreeMap::from([("book".into(), "primary".into())]);
+        let (id, unit, weight) = (id.into(), UnitRef { system, code }, q(1));
         Coordinate {
-            id: id.into(),
-            scope: BTreeMap::from([("book".into(), "primary".into())]),
-            unit: UnitRef {
-                system: UnitSystem::Ucum,
-                code: "USD".into(),
-            },
-            weight: q(1),
-            cell: Some(Cell {
-                object_type: object_type.into(),
-                root: root.into(),
-                member: "balance".into(),
-                key,
-            }),
+            id,
+            scope,
+            unit,
+            weight,
+            cell,
         }
     }
+
+    fn rows(rows: &[&[i64]]) -> Vec<Vec<Rational>> {
+        let row = |row: &&[i64]| row.iter().map(|&n| q(n)).collect::<Vec<_>>();
+        rows.iter().map(row).collect()
+    }
+
+    fn system() -> (Vec<Coordinate>, Vec<Writer>) {
+        let ids = ["input", "output", "loss"];
+        let c: Vec<_> = ids.map(|id| coordinate(id, "g", None)).into();
+        let mut convert = writer("convert", CONVERT, &c, &[]);
+        convert.source = WriterSource::Unbound;
+        (c, vec![convert])
+    }
+
+    fn stored(id: &str, object_type: &str, key: CellKey) -> Coordinate {
+        let (object_type, root, member) = (object_type.into(), "Account".into(), "balance".into());
+        let cell = Cell {
+            object_type,
+            root,
+            member,
+            key,
+        };
+        coordinate(id, "USD", Some(cell))
+    }
+
     fn keyed(bindings: &[&str]) -> Vec<Coordinate> {
-        bindings
-            .iter()
-            .map(|b| {
-                stored(
-                    &format!("Bal[{b}]"),
-                    "Account",
-                    "Account",
-                    CellKey::Input((*b).into()),
-                )
-            })
-            .collect()
+        let balance = |b: &&str| stored(&format!("Bal[{b}]"), "Account", input(b));
+        bindings.iter().map(balance).collect()
     }
-    fn action(id: &str, guard: &[&str]) -> ActionRoot {
-        serde_json::from_value(serde_json::json!({"actionId": id, "scopeRequired": [], "idempotent": false, "ledgered": false, "inputSchema": {"type": "object"}, "outputSchema": {"type": "object"}, "preconditions": guard})).unwrap()
+
+    fn action(id: &str, guards: &[CoreProgram]) -> ActionRoot {
+        let mut root: ActionRoot = serde_json::from_value(serde_json::json!({
+            "actionId": id,
+            "scopeRequired": [],
+            "idempotent": false,
+            "ledgered": false,
+            "inputSchema": {"type": "object"},
+            "outputSchema": {"type": "object"}
+        }))
+        .unwrap();
+        root.preconditions = guards.to_vec();
+        root
     }
-    fn writer(id: &str, rows: Vec<Vec<Rational>>, c: &[Coordinate], guard: &[&str]) -> Writer {
+
+    fn writer(id: &str, delta: &[&[i64]], c: &[Coordinate], guards: &[CoreProgram]) -> Writer {
+        let source = WriterSource::Action(BoundAction::of(&action(id, guards)));
+        let assigns = c.iter().map(|c| c.id.clone()).collect();
+        let delta = Delta::Affine(rows(delta));
         Writer {
             id: id.into(),
-            delta: Delta::Affine(rows),
-            assigns: c.iter().map(|c| c.id.clone()).collect(),
-            source: WriterSource::Action(BoundAction::of(&action(id, guard))),
+            delta,
+            assigns,
+            source,
         }
     }
-    fn transfer(c: &[Coordinate], guard: &[&str]) -> Writer {
-        writer(
-            "transfer",
-            vec![vec![q(-1), q(0)], vec![q(1), q(0)]],
-            c,
-            guard,
-        )
+
+    fn transfer(c: &[Coordinate], guards: &[CoreProgram]) -> Writer {
+        writer("transfer", &[&[-1, 0], &[1, 0]], c, guards)
+    }
+
+    fn input(key: &str) -> CellKey {
+        CellKey::Input(key.into())
+    }
+
+    fn set_cell(c: &mut [Coordinate], i: usize, edit: impl FnOnce(&mut Cell)) {
+        edit(c[i].cell.as_mut().unwrap());
     }
 
     #[test]
     fn cons_linear_and_guard_rules_table() {
         let (c, mut w) = system();
         assert_eq!(check(&c, &w, &[q(1); 3]), Ok(()));
-        let Delta::Affine(rows) = &mut w[0].delta else {
-            unreachable!()
-        };
-        rows[2] = vec![q(0); 3];
+        w[0].delta = Delta::Affine(rows(&[&[-1, 0, 0], &[0, 1, 0], &[0, 0, 0]]));
+        let res = check(&c, &w, &[q(1); 3]);
         assert!(
-            matches!(check(&c, &w, &[q(1); 3]), Err(Failure::Unbalanced { column: 0, residual, .. }) if residual == q(-1))
+            matches!(res, Err(Failure::Unbalanced { column: 0, residual, .. }) if residual == q(-1))
         );
-
         let (mut c, w) = system();
         c[2].unit.code = "mg".into();
-        assert!(matches!(
-            check(&c, &w, &[q(1); 3]),
-            Err(Failure::Unbalanced { .. })
-        ));
+        assert_eq!(kind(check(&c, &w, &[q(1); 3])), "unbalanced");
         c[2].unit.code = "g".into();
         c[2].scope.insert("book".into(), "other".into());
-        assert!(matches!(
-            check(&c, &w, &[q(1); 3]),
-            Err(Failure::Unbalanced { .. })
-        ));
+        assert_eq!(kind(check(&c, &w, &[q(1); 3])), "unbalanced");
         for cert in [vec![q(0); 3], vec![q(1); 2]] {
             assert_eq!(check(&c, &w, &cert), Err(Failure::Malformed));
         }
-
         let (c, mut w) = system();
         w[0].delta = Delta::Unknown("nonlinear multiplication".into());
-        assert!(
-            matches!(check(&c, &w, &[q(1); 3]), Err(Failure::Unknown(r)) if r.contains("nonlinear"))
-        );
+        let res = check(&c, &w, &[q(1); 3]);
+        assert!(matches!(res, Err(Failure::Unknown(r)) if r.contains("nonlinear")));
         assert!(Rational::new(1, 0).is_none() && Rational::new(2, -4) == Rational::new(-1, 2));
-        assert_eq!(
-            (
-                Rational::new(i64::MIN, i64::MIN),
-                q(i64::MAX).add(q(1)),
-                q(i64::MAX).mul(q(i64::MAX))
-            ),
-            (Some(q(1)), None, None)
-        );
+        let edges = (Rational::new(i64::MIN, i64::MIN), q(i64::MAX).add(q(1)));
+        assert_eq!(edges, (Some(q(1)), None));
+        assert_eq!(q(i64::MAX).mul(q(i64::MAX)), None);
         w[0].delta = Delta::Affine(vec![vec![q(0)]; 2]);
         assert_eq!(check(&c, &w, &[q(1); 3]), Err(Failure::Malformed));
 
         let c = keyed(&["from", "to"]);
-        let Failure::Aliased {
-            code,
-            writer,
-            cells,
-            column,
-            ..
-        } = check(&c, &[transfer(&c, &[])], &[q(1); 2]).unwrap_err()
-        else {
-            panic!("alias")
-        };
-        assert_eq!(
-            (code, writer.as_str(), column, cells.len()),
-            (KEY_ALIAS_CODE, "transfer", 0, 1)
+        let res = check(&c, &[transfer(&c, &[])], &[q(1); 2]);
+        assert!(
+            matches!(&res, Err(Failure::Aliased { writer, column: 0, .. }) if writer == "transfer")
         );
+        let cells = aliased(res);
+        assert_eq!(cells.len(), 1);
         assert!(cells[0].coordinates == ["Bal[from]", "Bal[to]"] && cells[0].survivor.is_some());
 
-        for guards in [
-            &["input.from != input.to"][..],
-            &["input.to != input.from"],
-            &["not (input.from == input.to)"],
-            &["input.amount > 0 and input.from != input.to"],
-            &["input.amount > 0", "input.from != input.to"],
-        ] {
-            assert_eq!(
-                check(&c, &[transfer(&c, guards)], &[q(1); 2]),
-                Ok(()),
-                "{guards:?}"
-            );
+        for (label, guards) in cases(POSITIVE) {
+            assert_eq!(check_xfer(&c, &guards), "ok", "{label}");
         }
-        for bad in [
-            "input.amount > 0",
-            "input.from != input.fee",
-            "input.from != input.to or input.amount > 0",
-            "not (input.from != input.to)",
-            "self.from != self.to",
-            "input.from != input.to and len(input.memo) > 0",
-            "input.from !=",
-        ] {
-            assert!(
-                matches!(
-                    check(&c, &[transfer(&c, &[bad])], &[q(1); 2]),
-                    Err(Failure::Aliased { .. })
-                ),
-                "{bad}"
-            );
+        for (label, guards) in negative_control_guards() {
+            assert_eq!(check_xfer(&c, &guards), "aliased", "{label}");
         }
-        let computed: Vec<_> = ["from", "to"]
-            .iter()
-            .map(|k| {
-                stored(
-                    &format!("Bal[{k}]"),
-                    "Account",
-                    "Account",
-                    CellKey::Computed(format!("lower(input.{k})")),
-                )
-            })
-            .collect();
+        let lower = |k: &str| CellKey::Computed(format!("lower(input.{k})"));
+        let computed = ["from", "to"].map(|k| stored(&format!("Bal[{k}]"), "Account", lower(k)));
         let mut repeated = keyed(&["from", "to"]);
-        repeated[1].cell.as_mut().unwrap().key = CellKey::Input("from".into());
-        for coords in [&computed, &repeated] {
-            assert!(matches!(
-                check(
-                    coords,
-                    &[transfer(coords, &["input.from != input.to"])],
-                    &[q(1); 2]
-                ),
-                Err(Failure::Aliased { .. })
-            ));
+        set_cell(&mut repeated, 1, |cell| cell.key = input("from"));
+        let ne_from_to = [guard_ne("from", "to")];
+        for coords in [&computed[..], &repeated[..]] {
+            assert_eq!(check_xfer(coords, &ne_from_to), "aliased");
         }
-        let unguarded = transfer(&c, &[]);
-        let mut borrowed = unguarded.clone();
-        borrowed.source = WriterSource::Action(BoundAction::of(&action(
-            "guarded_transfer",
-            &["input.from != input.to"],
-        )));
+        let mut borrowed = transfer(&c, &[]);
+        let guarded = action("guarded_transfer", &ne_from_to);
+        borrowed.source = WriterSource::Action(BoundAction::of(&guarded));
         assert_eq!(check(&c, &[borrowed], &[q(1); 2]), Err(Failure::Malformed));
-        let mut unbound = unguarded;
+        let mut unbound = transfer(&c, &[]);
         unbound.source = WriterSource::Unbound;
-        assert!(matches!(
-            check(&c, &[unbound], &[q(1); 2]),
-            Err(Failure::Aliased { .. })
-        ));
-        assert_eq!(
-            BoundAction::of(&action("transfer", &[])).action_id(),
-            "transfer"
-        );
+        assert_eq!(kind(check(&c, &[unbound], &[q(1); 2])), "aliased");
+        let bound = BoundAction::of(&action("transfer", &[]));
+        assert_eq!(bound.action_id(), "transfer");
     }
 
     #[test]
     fn cons_bound_action_must_be_the_installed_revision() {
         let c = keyed(&["from", "to"]);
+        let ne_from_to = guard_ne("from", "to");
         let unguarded = action("transfer", &[]);
-        let installed = InstalledActions::pin(std::slice::from_ref(&unguarded)).unwrap();
-        let mut forged = unguarded;
-        forged
-            .preconditions
-            .push(ZenExpression("input.from != input.to".into()));
-        let mut probe = transfer(&c, &[]);
-        probe.source = WriterSource::Action(BoundAction::of(&forged));
-        assert!(matches!(
-            super::check(&c, std::slice::from_ref(&probe), &[q(1); 2], &installed),
-            Err(Failure::Aliased { .. })
-        ));
-        assert!(matches!(
-            super::check(
-                &c,
-                std::slice::from_ref(&probe),
-                &[q(1); 2],
-                &InstalledActions::none()
-            ),
-            Err(Failure::Aliased { .. })
-        ));
-        let guarded = action("transfer", &["input.from != input.to"]);
-        let installed = InstalledActions::pin(std::slice::from_ref(&guarded)).unwrap();
-        assert_eq!(
-            super::check(
-                &c,
-                &[transfer(&c, &["input.from != input.to"])],
-                &[q(1); 2],
-                &installed
-            ),
-            Ok(())
-        );
+        let mut forged = unguarded.clone();
+        forged.preconditions.push(ne_from_to.clone());
+        assert_eq!(pinned(&c, &forged, &pin(&unguarded)), "aliased");
+        assert_eq!(pinned(&c, &forged, &InstalledActions::none()), "aliased");
+        let guarded = action("transfer", &[ne_from_to.clone()]);
+        assert_eq!(pinned(&c, &guarded, &pin(&guarded)), "ok");
         let set = include_str!("../../../norn-kernel/tests/fixtures/action-writer.json");
         let installed = InstalledActions::from_canonical_set(set).unwrap();
         let sources: Vec<serde_json::Value> = serde_json::from_str(set).unwrap();
-        let root: ActionRoot = sources
-            .iter()
-            .find_map(|source| serde_json::from_value(source.get("payload")?.clone()).ok())
-            .unwrap();
+        let payload =
+            |s: &serde_json::Value| serde_json::from_value(s.get("payload")?.clone()).ok();
+        let root: ActionRoot = sources.iter().find_map(payload).unwrap();
         let genuine = WriterSource::Action(BoundAction::of(&root));
         assert!(installed.guards(&genuine).is_some());
         let mut clone = root;
-        clone
-            .preconditions
-            .push(ZenExpression("input.from != input.to".into()));
-        assert_eq!(
-            installed.guards(&WriterSource::Action(BoundAction::of(&clone))),
-            None
-        );
+        clone.preconditions.push(ne_from_to);
+        let cloned = WriterSource::Action(BoundAction::of(&clone));
+        assert_eq!(installed.guards(&cloned), None);
         assert_eq!(installed.guards(&WriterSource::Unbound), None);
-        assert_eq!(
-            InstalledActions::pin(&[action("t", &[]), action("t", &[])]),
-            Err(Failure::Malformed)
-        );
-        assert_eq!(
-            InstalledActions::from_canonical_set("{}"),
-            Err(Failure::Malformed)
-        );
+        let duplicate = InstalledActions::pin(&[action("t", &[]), action("t", &[])]);
+        assert_eq!(duplicate, Err(Failure::Malformed));
+        let garbage = InstalledActions::from_canonical_set("{}");
+        assert_eq!(garbage, Err(Failure::Malformed));
     }
 
     #[test]
     fn cons_bound_action_digest_is_exact_not_nfc() {
         let (composed, decomposed) = ("\u{e9}", "e\u{301}");
+        let digest = |root: &ActionRoot| BoundAction::of(root).digest;
         let c = keyed(&[decomposed, "to"]);
-        let original = action("transfer", &[&format!("input['{composed}'] != input.to")]);
-        let edited = action("transfer", &[&format!("input['{decomposed}'] != input.to")]);
-        let bind = |root: &ActionRoot| {
-            let mut writer = transfer(&c, &[]);
-            writer.source = WriterSource::Action(BoundAction::of(root));
-            writer
-        };
-        assert_ne!(
-            BoundAction::of(&original).digest,
-            BoundAction::of(&edited).digest
-        );
-        let installed = InstalledActions::pin(std::slice::from_ref(&original)).unwrap();
-        assert!(matches!(
-            super::check(&c, &[bind(&edited)], &[q(1); 2], &installed),
-            Err(Failure::Aliased { .. })
-        ));
-        let installed = InstalledActions::pin(std::slice::from_ref(&edited)).unwrap();
-        assert_eq!(
-            super::check(&c, &[bind(&edited)], &[q(1); 2], &installed),
-            Ok(())
-        );
+        let original = action("transfer", &[guard_ne(composed, "to")]);
+        let edited = action("transfer", &[guard_ne(decomposed, "to")]);
+        assert_ne!(digest(&original), digest(&edited));
+        assert_eq!(pinned(&c, &edited, &pin(&original)), "aliased");
+        assert_eq!(pinned(&c, &original, &pin(&original)), "aliased");
+        assert_eq!(pinned(&c, &edited, &pin(&edited)), "ok");
         let c = keyed(&["from", "to"]);
-        let guard = |right: &str| {
-            action(
-                "transfer",
-                &[
-                    "input.from != input.to",
-                    &format!("'{composed}' == '{right}'"),
-                ],
-            )
-        };
+        let literal = |right: &str| prog(&format!("'{composed}':t '{right}':t eq(0,1)"));
+        let guard = |right: &str| action("transfer", &[guard_ne("from", "to"), literal(right)]);
         let (original, edited) = (guard(composed), guard(decomposed));
-        assert_ne!(
-            BoundAction::of(&original).digest,
-            BoundAction::of(&edited).digest
-        );
-        let installed = InstalledActions::pin(std::slice::from_ref(&original)).unwrap();
-        let mut writer = transfer(&c, &[]);
-        writer.source = WriterSource::Action(BoundAction::of(&edited));
-        assert!(matches!(
-            super::check(&c, &[writer], &[q(1); 2], &installed),
-            Err(Failure::Aliased { .. })
-        ));
+        assert_ne!(digest(&original), digest(&edited));
+        assert_eq!(pinned(&c, &edited, &pin(&original)), "aliased");
     }
 
     #[test]
-    fn cons_aliasing_canonical_storage_partitions_and_bounds_table() {
+    fn cons_aliasing_canonical_storage_table() {
+        let ne_from_to = [guard_ne("from", "to")];
+        let fixed = |key: &str| CellKey::Fixed(key.into());
+        let route = || CellKey::Computed("route(input.to)".into());
         let one_row = || {
-            vec![
-                stored("cash", "Account", "Account", CellKey::Fixed("cash".into())),
-                stored(
-                    "wallet_cash",
-                    "Wallet",
-                    "Account",
-                    CellKey::Fixed("cash".into()),
-                ),
-            ]
+            let wallet = stored("wallet_cash", "Wallet", fixed("cash"));
+            vec![stored("cash", "Account", fixed("cash")), wallet]
         };
-        let raise = |c: &[Coordinate]| Writer {
-            id: "raise".into(),
-            delta: Delta::Affine(vec![vec![q(1)], vec![q(0)]]),
-            assigns: vec![c[0].id.clone()],
-            source: WriterSource::Action(BoundAction::of(&action("raise", &[]))),
-        };
-        let is_unlowerable = |r: Result<(), Failure>| matches!(r, Err(Failure::Unknown(w)) if w.starts_with(ALIAS_UNLOWERABLE_CODE));
-        let mut c0 = one_row();
-        c0[0].weight = q(0);
-        for (idx, key) in [
-            (None, None),
-            (Some(1), Some(CellKey::Computed("route(input.to)".into()))),
-            (Some(0), Some(CellKey::Computed("route(input.to)".into()))),
-            (Some(1), Some(CellKey::Input("to".into()))),
+        let raise = |c: &[Coordinate]| writer("raise", &[&[1], &[0]], &c[..1], &[]);
+        for (w0, at, key, w1, want) in [
+            (0, 1, fixed("cash"), 1, "unlowerable"),
+            (0, 1, route(), 1, "unlowerable"),
+            (0, 0, route(), 1, "unlowerable"),
+            (0, 1, input("to"), 1, "unlowerable"),
+            (0, 1, fixed("bank"), 5, "ok"),
+            (1, 1, fixed("cash"), 1, "unbalanced"),
         ] {
-            let mut c = c0.clone();
-            if let (Some(i), Some(k)) = (idx, key) {
-                c[i].cell.as_mut().unwrap().key = k;
-            }
-            assert!(is_unlowerable(check(
-                &c,
-                &[raise(&c)],
-                &[c[0].weight, c[1].weight]
-            )));
+            let mut c = one_row();
+            (c[0].weight, c[1].weight) = (q(w0), q(w1));
+            set_cell(&mut c, at, |cell| cell.key = key);
+            assert_eq!(kind(check(&c, &[raise(&c)], &[q(w0), q(w1)])), want);
         }
-        let mut apart = c0;
-        apart[1].cell.as_mut().unwrap().key = CellKey::Fixed("bank".into());
-        apart[1].weight = q(5);
-        assert_eq!(check(&apart, &[raise(&apart)], &[q(0), q(5)]), Ok(()));
-        let even = one_row();
-        assert!(matches!(
-            check(&even, &[raise(&even)], &[q(1); 2]),
-            Err(Failure::Unbalanced { .. })
-        ));
         let mut moved = one_row();
-        moved[1].cell.as_mut().unwrap().key = CellKey::Fixed("bank".into());
-        moved.push(stored(
-            "routed",
-            "Wallet",
-            "Account",
-            CellKey::Computed("route(input.to)".into()),
-        ));
-        let shift = Writer {
-            id: "shift".into(),
-            delta: Delta::Affine(vec![vec![q(1)], vec![q(-1)], vec![q(0)]]),
-            assigns: vec!["cash".into(), "wallet_cash".into()],
-            source: WriterSource::Unbound,
-        };
-        assert_eq!(
-            check(&moved, std::slice::from_ref(&shift), &[q(1); 3]),
-            Ok(())
-        );
+        set_cell(&mut moved, 1, |cell| cell.key = fixed("bank"));
+        moved.push(stored("routed", "Wallet", route()));
+        let mut shift = writer("shift", &[&[1], &[-1], &[0]], &moved[..2], &[]);
+        shift.source = WriterSource::Unbound;
+        assert_eq!(kind(check(&moved, &[shift.clone()], &[q(1); 3])), "ok");
         moved[2].weight = q(2);
-        assert!(is_unlowerable(check(&moved, &[shift], &[q(1), q(1), q(2)])));
+        let res = check(&moved, &[shift], &[q(1), q(1), q(2)]);
+        assert_eq!(kind(res), "unlowerable");
 
         let c3 = keyed(&["from", "to", "k"]);
-        let rows3 = vec![vec![q(-1), q(0)], vec![q(1), q(0)], vec![q(0), q(0)]];
-        let Failure::Aliased { cells, .. } = check(
-            &c3,
-            &[writer(
-                "touch",
-                rows3.clone(),
-                &c3,
-                &["input.from != input.to"],
-            )],
-            &[q(1); 3],
-        )
-        .unwrap_err() else {
-            panic!("alias")
-        };
-        assert!(
-            cells
-                .iter()
-                .any(|cell| cell.survivor.as_deref() == Some("Bal[k]"))
-        );
-        let g_all = "input.from != input.to and input.k != input.from and input.k != input.to";
-        assert_eq!(
-            check(
-                &c3,
-                &[writer("touch", rows3.clone(), &c3, &[g_all])],
-                &[q(1); 3]
-            ),
-            Ok(())
-        );
-        let mut ro = writer("touch", rows3.clone(), &c3, &["input.from != input.to"]);
-        ro.assigns.retain(|id| id != "Bal[k]");
-        assert_eq!(check(&c3, &[ro], &[q(1); 3]), Ok(()));
-        let mut unl = writer("touch", rows3, &c3, &["input.from != input.to"]);
-        unl.assigns.retain(|id| id != "Bal[to]");
-        assert_eq!(check(&c3, &[unl], &[q(1); 3]), Err(Failure::Malformed));
-
-        let c_stor = vec![
-            stored(
-                "Account[from]",
-                "Account",
-                "Account",
-                CellKey::Input("from".into()),
-            ),
-            stored(
-                "Wallet[to]",
-                "Wallet",
-                "Account",
-                CellKey::Input("to".into()),
-            ),
-        ];
-        assert!(matches!(
-            check(&c_stor, &[transfer(&c_stor, &[])], &[q(1); 2]),
-            Err(Failure::Aliased { .. })
-        ));
-        assert_eq!(
-            check(
-                &c_stor,
-                &[transfer(&c_stor, &["input.from != input.to"])],
-                &[q(1); 2]
-            ),
-            Ok(())
-        );
-        let mut other = c_stor.clone();
-        other[1].cell.as_mut().unwrap().object_type = "Escrow".into();
-        other[1].cell.as_mut().unwrap().root = "Escrow".into();
-        assert_eq!(check(&other, &[transfer(&other, &[])], &[q(1); 2]), Ok(()));
-        other[1].cell.as_mut().unwrap().root = "Account".into();
-        other[1].cell.as_mut().unwrap().member = "held".into();
-        assert_eq!(check(&other, &[transfer(&other, &[])], &[q(1); 2]), Ok(()));
-        let mut split = c_stor.clone();
-        split[1].cell.as_mut().unwrap().object_type = "Account".into();
-        split[1].cell.as_mut().unwrap().root = "Party".into();
-        assert_eq!(
-            check(&split, &[transfer(&split, &[])], &[q(1); 2]),
-            Err(Failure::Malformed)
-        );
+        let touch = |g: &[CoreProgram]| writer("touch", &[&[-1, 0], &[1, 0], &[0, 0]], &c3, g);
+        let cells = aliased(check(&c3, &[touch(&ne_from_to)], &[q(1); 3]));
+        let survives = |cell: &AliasedCell| cell.survivor.as_deref() == Some("Bal[k]");
+        assert!(cells.iter().any(survives));
+        let all = prog("NE k:t ne(3,0) and(2,4) ne(3,1) and(5,6)");
+        assert_eq!(check(&c3, &[touch(&[all])], &[q(1); 3]), Ok(()));
+        for (dropped, want) in [("Bal[k]", Ok(())), ("Bal[to]", Err(Failure::Malformed))] {
+            let mut w = touch(&ne_from_to);
+            w.assigns.retain(|id| id != dropped);
+            assert_eq!(check(&c3, &[w], &[q(1); 3]), want);
+        }
+        let wallet_to = stored("Wallet[to]", "Wallet", input("to"));
+        let c_stor = vec![stored("Account[from]", "Account", input("from")), wallet_to];
+        assert_eq!(check_xfer(&c_stor, &[]), "aliased");
+        assert_eq!(check_xfer(&c_stor, &ne_from_to), "ok");
+        for (object_type, root, member, want) in [
+            ("Escrow", "Escrow", "balance", "ok"),
+            ("Escrow", "Account", "held", "ok"),
+            ("Account", "Party", "balance", "malformed"),
+        ] {
+            let mut c = c_stor.clone();
+            set_cell(&mut c, 1, |cell| {
+                (cell.object_type, cell.root) = (object_type.into(), root.into());
+                cell.member = member.into();
+            });
+            assert_eq!(check_xfer(&c, &[]), want, "{object_type}.{root}.{member}");
+        }
         let mut books = c_stor.clone();
         books[1].scope.insert("book".into(), "other".into());
-        assert!(is_unlowerable(check(
-            &books,
-            &[transfer(&books, &[])],
-            &[q(1); 2]
-        )));
-        assert!(matches!(
-            check(
-                &books,
-                &[transfer(&books, &["input.from != input.to"])],
-                &[q(1); 2]
-            ),
-            Err(Failure::Unbalanced { .. })
-        ));
+        assert_eq!(check_xfer(&books, &[]), "unlowerable");
+        assert_eq!(check_xfer(&books, &ne_from_to), "unbalanced");
         let mut mixed = c_stor;
         mixed[1].cell = None;
-        assert!(is_unlowerable(check(
-            &mixed,
-            &[transfer(&mixed, &[])],
-            &[q(1); 2]
-        )));
+        assert_eq!(check_xfer(&mixed, &[]), "unlowerable");
 
         let two = one_row();
-        let Failure::Aliased { cells, .. } =
-            check(&two, &[transfer(&two, &[])], &[q(1); 2]).unwrap_err()
-        else {
-            panic!("alias")
-        };
+        let cells = aliased(check(&two, &[transfer(&two, &[])], &[q(1); 2]));
         assert_eq!(cells[0].coordinates, ["cash", "wallet_cash"]);
-        assert!(matches!(
-            check(
-                &two,
-                &[transfer(&two, &["input.from != input.to"])],
-                &[q(1); 2]
-            ),
-            Err(Failure::Aliased { .. })
-        ));
-        let mut apart2 = two.clone();
-        apart2[1].cell.as_mut().unwrap().key = CellKey::Fixed("bank".into());
-        assert_eq!(
-            check(&apart2, &[transfer(&apart2, &[])], &[q(1); 2]),
-            Ok(())
-        );
-        for (key, guard) in [
-            (CellKey::Computed("route(input.to)".into()), &[][..]),
-            (CellKey::Input("to".into()), &["input.to != \"cash\""][..]),
+        for (key, guards, want) in [
+            (fixed("cash"), ne_from_to.to_vec(), "aliased"),
+            (fixed("bank"), Vec::new(), "ok"),
+            (route(), Vec::new(), "aliased"),
+            (input("to"), vec![prog("to:t 'cash':t ne(0,1)")], "aliased"),
         ] {
-            let mut r = two.clone();
-            r[1].cell.as_mut().unwrap().key = key;
-            assert!(matches!(
-                check(&r, &[transfer(&r, guard)], &[q(1); 2]),
-                Err(Failure::Aliased { .. })
-            ));
+            let mut c = two.clone();
+            set_cell(&mut c, 1, |cell| cell.key = key);
+            assert_eq!(check_xfer(&c, &guards), want);
         }
+    }
 
-        assert_eq!(
-            key_partitions(&[0, 1, 2], &|_, _| false, MAX_ALIAS_CASES).unwrap(),
-            vec![
-                vec![vec![0, 1, 2]],
-                vec![vec![0, 1], vec![2]],
-                vec![vec![0, 2], vec![1]],
-                vec![vec![0], vec![1, 2]],
-                vec![vec![0], vec![1], vec![2]]
-            ]
-        );
-        assert_eq!(
-            key_partitions(
-                &[0, 1, 2],
-                &|x, y| matches!((x.min(y), x.max(y)), (0, 1) | (1, 2)),
-                MAX_ALIAS_CASES
-            )
-            .unwrap(),
-            vec![vec![vec![0, 2], vec![1]], vec![vec![0], vec![1], vec![2]]]
-        );
-
-        let cabc = keyed(&["a", "b", "c"]);
-        let split3 = |g: &[&str]| {
-            writer(
-                "split",
-                vec![
-                    vec![q(-1), q(0), q(0)],
-                    vec![q(0), q(1), q(0)],
-                    vec![q(1), q(-1), q(0)],
-                ],
-                &cabc,
-                g,
-            )
+    #[test]
+    fn cons_aliasing_partitions_and_bounds_table() {
+        let partitions = |apart: &dyn Fn(usize, usize) -> bool| {
+            key_partitions(&[0, 1, 2], apart, MAX_ALIAS_CASES).unwrap()
         };
-        assert_eq!(
-            check(
-                &cabc,
-                &[split3(&[
-                    "input.a != input.b and input.b != input.c and input.a != input.c"
-                ])],
-                &[q(1); 3]
-            ),
-            Ok(())
-        );
-        for (guards, expected_coords) in [
-            (
-                &["input.a != input.b and input.b != input.c"][..],
-                &["Bal[a]", "Bal[c]"][..],
-            ),
-            (
-                &["input.a != input.b", "input.a != input.c"],
-                &["Bal[b]", "Bal[c]"],
-            ),
-            (&[], &["Bal[a]", "Bal[b]", "Bal[c]"]),
+        let expected = [
+            vec![vec![0, 1, 2]],
+            vec![vec![0, 1], vec![2]],
+            vec![vec![0, 2], vec![1]],
+            vec![vec![0], vec![1, 2]],
+            vec![vec![0], vec![1], vec![2]],
+        ];
+        assert_eq!(partitions(&|_, _| false), expected);
+        let apart = |x: usize, y: usize| matches!((x.min(y), x.max(y)), (0, 1) | (1, 2));
+        let sparse = [expected[2].clone(), expected[4].clone()];
+        assert_eq!(partitions(&apart), sparse);
+        let cabc = keyed(&["a", "b", "c"]);
+        let split = |guards: &[CoreProgram]| writer("split", CONVERT, &cabc, guards);
+        let all = prog("a:t b:t ne(0,1) c:t ne(1,3) and(2,4) ne(0,3) and(5,6)");
+        assert_eq!(check(&cabc, &[split(&[all])], &[q(1); 3]), Ok(()));
+        for (spec, expected) in [
+            ("a:t b:t ne(0,1) c:t ne(1,3) and(2,4)", ["Bal[a]", "Bal[c]"]),
+            ("a:t b:t ne(0,1) | a:t c:t ne(0,1)", ["Bal[b]", "Bal[c]"]),
         ] {
-            let Failure::Aliased { cells, .. } =
-                check(&cabc, &[split3(guards)], &[q(1); 3]).unwrap_err()
-            else {
-                panic!("alias")
-            };
-            assert_eq!(cells[0].coordinates, expected_coords);
+            let cells = aliased(check(&cabc, &[split(&guards(spec))], &[q(1); 3]));
+            assert_eq!(cells[0].coordinates, expected);
         }
+        let cells = aliased(check(&cabc, &[split(&[])], &[q(1); 3]));
+        assert_eq!(cells[0].coordinates, ["Bal[a]", "Bal[b]", "Bal[c]"]);
 
         let bindings = ["k0", "k1", "k2", "k3", "k4", "k5", "k6"];
         for (n, neg) in [(7_usize, -6_i64), (6, -5)] {
             let cn = keyed(&bindings[..n]);
-            let mut rows = vec![vec![q(1), q(0)]; n];
-            rows[0] = vec![q(neg), q(0)];
-            assert!(
-                matches!(check(&cn, &[writer("fan_out", rows, &cn, &[])], &vec![q(1); n]), Err(Failure::Unknown(w)) if w.starts_with(ALIAS_BOUND_CODE))
-            );
+            let first = [neg, 0];
+            let mut delta: Vec<&[i64]> = vec![&[1, 0][..]; n];
+            delta[0] = &first;
+            let fan_out = writer("fan_out", &delta, &cn, &[]);
+            assert_eq!(kind(check(&cn, &[fan_out], &vec![q(1); n])), "bound");
         }
         let mut uneven = keyed(&["from", "to"]);
         uneven[1].weight = q(2);
-        assert!(is_unlowerable(check(
-            &uneven,
-            &[transfer(&uneven, &[])],
-            &[q(1), q(2)]
-        )));
+        let uneven_check = |w: Writer| kind(check(&uneven, &[w], &[q(1), q(2)]));
+        assert_eq!(uneven_check(transfer(&uneven, &[])), "unlowerable");
         for extra in ["Bal[nowhere]", "Bal[to]"] {
             let mut w = transfer(&uneven, &[]);
             w.assigns.push(extra.into());
-            assert_eq!(check(&uneven, &[w], &[q(1), q(2)]), Err(Failure::Malformed));
+            assert_eq!(uneven_check(w), "malformed");
         }
     }
 
@@ -1485,11 +1635,14 @@ mod tests {
             prop_assert_eq!(r.add(neg), Some(q(0)));
             prop_assert_eq!(r.mul(q(amount)).unwrap().add(neg.mul(q(amount)).unwrap()), Some(q(0)));
             let (mut c, mut w) = system();
-            for coordinate in &mut c { coordinate.weight = Rational::new(1, d).unwrap(); }
-            prop_assert_eq!(check(&c, &w, &[Rational::new(1, d).unwrap(); 3]), Ok(()));
-            let Delta::Affine(rows) = &mut w[0].delta else { unreachable!() };
-            rows[2][2] = q(amount);
-            prop_assert_eq!(check(&c, &w, &[Rational::new(1, d).unwrap(); 3]).is_ok(), amount == 0);
+            let unit = Rational::new(1, d).unwrap();
+            for coordinate in &mut c {
+                coordinate.weight = unit;
+            }
+            prop_assert_eq!(check(&c, &w, &[unit; 3]), Ok(()));
+            let Delta::Affine(delta) = &mut w[0].delta else { unreachable!() };
+            delta[2][2] = q(amount);
+            prop_assert_eq!(check(&c, &w, &[unit; 3]).is_ok(), amount == 0);
         }
     }
 }

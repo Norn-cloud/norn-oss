@@ -14,7 +14,7 @@ pub(super) fn law_checks(
     for row in laws {
         let member = row.law.id.clone();
         let excepted = !row.law.exceptions.is_empty();
-        if let Some(text) = &row.law.condition {
+        if let Some(program) = &row.law.condition {
             let member = format!("{member} condition");
             let meaning = Meaning {
                 excepted,
@@ -24,7 +24,7 @@ pub(super) fn law_checks(
                 never: "the law's condition never holds, so the law never applies",
                 always: "the law's condition always holds",
             };
-            let normal = values.normalize(text.as_str(), "self", fields)?;
+            let normal = values.normalize_typed(program, fields)?;
             check_expression(values, &meaning, normal, fields)?;
         }
         let meaning = Meaning {

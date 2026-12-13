@@ -1,8 +1,14 @@
+use super::agreement::{
+    admit_agreement, canonical as decimal, core_read_matches_scale, evaluate_core_bool,
+    literal_scale,
+};
 use super::explicit::expr::{self, Node, Type};
 use super::explicit::linear::{self, Affine};
 use super::lifecycle::derived::DerivedFinding;
 use crate::grades::Grade;
 use crate::{EffectiveCatalog, EffectiveKind, EffectiveObjectType, EffectiveProperty};
+use norn_ir::v2::core::CoreProgram;
+use norn_ir::v2::ty::CoreType;
 use norn_ir::{
     ArtifactEnvelope, ArtifactKind, LawIR, LawModality, LawResponse, PropertyType, RuntimeValue,
 };
@@ -119,12 +125,17 @@ impl Values {
 struct Field<'a> {
     slot: usize,
     scale: u32,
+    integral: bool,
     min: Option<i128>,
     max: Option<i128>,
     property: Option<&'a EffectiveProperty>,
 }
 
 type Table<'a> = BTreeMap<String, Field<'a>>;
+
+fn read_fits(ty: &CoreType, field: &Field<'_>) -> bool {
+    core_read_matches_scale(ty, field.scale) && (field.integral || !matches!(ty, CoreType::Int(_)))
+}
 
 fn scale_of(kind: &PropertyType) -> Option<u32> {
     match kind {
@@ -217,6 +228,7 @@ fn table<'a>(
                 Field {
                     slot,
                     scale,
+                    integral: matches!(kind, PropertyType::Integer { .. }),
                     min,
                     max,
                     property,
@@ -237,30 +249,45 @@ struct Normal {
 
 enum Replay {
     Guard(Box<norn_core::AdmittedCore>),
-    Expression { source: String, root: &'static str },
+    Core {
+        core: Box<norn_core::AdmittedCore>,
+        root: &'static str,
+    },
     Unconditional,
 }
 
-fn normalize(source: &str, root: &'static str, fields: &Table<'_>) -> Result<Normal, String> {
-    let reads: BTreeSet<String> = norn_expr::expression_read_paths(source, root)
-        .map_err(|error| error.to_string())?
-        .into_iter()
-        .filter_map(|path| path.into_iter().next())
-        .collect();
+fn normalize(
+    program: &CoreProgram,
+    root: &'static str,
+    fields: &Table<'_>,
+) -> Result<Normal, String> {
+    let core = admit_agreement(program, root)?;
+    if core.range() != &norn_core::Abs::Bool {
+        return Err("predicate program must return a Boolean".to_owned());
+    }
+    let mut reads = BTreeSet::new();
     let mut scale = None;
     let mut symbols = BTreeMap::new();
-    for name in &reads {
+    for (path, ty) in core.read_types() {
+        let name = path.property.as_str();
         let field = fields
             .get(name)
             .ok_or_else(|| format!("`{name}` is not a non-nullable number"))?;
+        if !read_fits(ty, field) {
+            return Err(format!("`{name}` does not match its numeric contract"));
+        }
         if scale.is_some_and(|seen| seen != field.scale) {
             return Err("the expression mixes decimal scales".into());
         }
         scale = Some(field.scale);
-        symbols.insert(name.clone(), format!("s{}", field.slot));
+        reads.insert(name.to_owned());
+        symbols.insert(name.to_owned(), format!("s{}", field.slot));
     }
-    let scale = scale.unwrap_or(0);
-    let text = super::finite::expression(source, &symbols, scale)?;
+    let scale = match scale {
+        Some(scale) => scale,
+        None => literal_scale(program)?,
+    };
+    let text = super::finite::expression(program, &symbols, scale, root)?;
     let slots: BTreeMap<String, usize> = fields
         .values()
         .map(|field| (format!("s{}", field.slot), field.slot))
@@ -270,8 +297,8 @@ fn normalize(source: &str, root: &'static str, fields: &Table<'_>) -> Result<Nor
         node,
         scale,
         reads,
-        replay: Replay::Expression {
-            source: source.to_owned(),
+        replay: Replay::Core {
+            core: Box::new(core),
             root,
         },
         negated: false,
@@ -509,25 +536,6 @@ fn decide(
     }
 }
 
-fn decimal(value: i128, scale: u32) -> String {
-    let width = usize::try_from(scale).unwrap_or(0);
-    let digits = format!(
-        "{:0>pad$}",
-        value.unsigned_abs(),
-        pad = width.saturating_add(1)
-    );
-    let sign = if value < 0 { "-" } else { "" };
-    let text = match digits.split_at_checked(digits.len().saturating_sub(width)) {
-        Some((whole, fraction)) if !fraction.is_empty() => format!("{sign}{whole}.{fraction}"),
-        Some(_) | None => format!("{sign}{digits}"),
-    };
-    if text.contains('.') {
-        text.trim_end_matches('0').trim_end_matches('.').to_owned()
-    } else {
-        text
-    }
-}
-
 fn valuation(env: &[i128], normal: &Normal, fields: &Table<'_>) -> BTreeMap<String, String> {
     normal
         .reads
@@ -547,7 +555,6 @@ fn revalidates(
     expected: bool,
     work: &mut u64,
 ) -> Result<bool, String> {
-    let mut record = BTreeMap::new();
     let mut runtime_record = BTreeMap::new();
     for (name, text) in values {
         let Ok(stored) = RuntimeValue::from_json_text(text) else {
@@ -560,41 +567,24 @@ fn revalidates(
         if !admitted {
             return Ok(false);
         }
-        if matches!(&normal.replay, Replay::Guard(_)) {
-            runtime_record.insert(name.clone(), stored);
-        } else {
-            let Ok(number) = text.parse::<norn_expr::Number>() else {
-                return Ok(false);
-            };
-            record.insert(name.clone(), norn_expr::Value::Number(number));
-        }
+        runtime_record.insert(name.clone(), stored);
     }
-    let (source, root) = match &normal.replay {
+    match &normal.replay {
         Replay::Guard(core) => {
             let answer =
                 crate::lifecycle_guard::evaluate_admitted_runtime_row(core, &runtime_record, work)?;
-            return Ok((answer != normal.negated) == expected);
+            Ok((answer != normal.negated) == expected)
         }
-        Replay::Unconditional => return Ok(expected != normal.negated),
-        Replay::Expression { source, root } => (source, *root),
-    };
-    linear::spend(work, source.len().saturating_add(16))?;
-    let context = norn_expr::Value::object([(root, norn_expr::Value::Object(record))]);
-    let Ok(compiled) = norn_expr::Expression::compile(source) else {
-        return Ok(false);
-    };
-    let allowance = (*work).min(norn_expr::EvaluationBudget::default().units());
-    let attempt = compiled.evaluate_exact_metered(
-        &context,
-        norn_expr::EvaluationBudget::new(allowance),
-        None,
-    );
-    linear::spend(
-        work,
-        usize::try_from(attempt.units_used).unwrap_or(usize::MAX),
-    )?;
-    let answer = attempt.result.map(norn_expr::Evaluation::into_value);
-    Ok(matches!(answer, Ok(norn_expr::Value::Bool(flag)) if (flag != normal.negated) == expected))
+        Replay::Core { core, root } => {
+            let Some(answer) =
+                evaluate_core_bool(core, root, &runtime_record, work, linear::BUDGET)?
+            else {
+                return Ok(false);
+            };
+            Ok((answer != normal.negated) == expected)
+        }
+        Replay::Unconditional => Ok(expected != normal.negated),
+    }
 }
 
 struct Meaning<'a> {
@@ -607,34 +597,56 @@ struct Meaning<'a> {
 }
 
 impl Values {
+    fn charge_program(
+        &mut self,
+        program: &CoreProgram,
+        fields: &Table<'_>,
+    ) -> Result<(), Exhausted> {
+        self.charge(
+            program
+                .body
+                .lets
+                .len()
+                .saturating_mul(128)
+                .saturating_add(fields.len())
+                .saturating_add(16),
+        )
+    }
+
     fn normalize(
         &mut self,
-        source: &str,
+        program: &CoreProgram,
         root: &'static str,
         fields: &Table<'_>,
     ) -> Result<Result<Normal, String>, Exhausted> {
-        self.charge(
-            source
-                .len()
-                .saturating_mul(8)
-                .saturating_add(fields.len())
-                .saturating_add(16),
-        )?;
-        Ok(normalize(source, root, fields))
+        self.charge_program(program, fields)?;
+        Ok(normalize(program, root, fields))
+    }
+
+    fn normalize_typed(
+        &mut self,
+        program: &CoreProgram,
+        fields: &Table<'_>,
+    ) -> Result<Result<Normal, String>, Exhausted> {
+        self.charge_program(program, fields)?;
+        Ok(typed_guard_normal(program, fields))
     }
 
     fn law(&mut self, law: &LawIR, fields: &Table<'_>) -> Result<LawParts, Exhausted> {
-        let condition_text = law.condition.as_ref().map_or(0, |text| text.as_str().len());
-        let response_text = match &law.response {
-            LawResponse::Predicate { expression } => expression.as_str().len(),
+        let condition_size = law
+            .condition
+            .as_ref()
+            .map_or(0, |prog| prog.body.lets.len().saturating_mul(16));
+        let response_size = match &law.response {
+            LawResponse::Predicate { expression } => expression.body.lets.len().saturating_mul(16),
             LawResponse::Invariant { .. }
             | LawResponse::TranslationPreserves { .. }
             | LawResponse::Action { .. }
             | LawResponse::Transition { .. } => 0,
         };
         self.charge(
-            condition_text
-                .saturating_add(response_text)
+            condition_size
+                .saturating_add(response_size)
                 .saturating_mul(8)
                 .saturating_add(fields.len())
                 .saturating_add(32),
@@ -758,7 +770,7 @@ fn required(law: &LawIR, fields: &Table<'_>) -> Result<Normal, String> {
     let LawResponse::Predicate { expression } = &law.response else {
         return Err("the response is not a predicate".into());
     };
-    let mut normal = normalize(expression.as_str(), "self", fields)?;
+    let mut normal = typed_guard_normal(expression, fields)?;
     match law.modality {
         LawModality::Always {} => {}
         LawModality::Never {} => {
@@ -774,7 +786,7 @@ fn required(law: &LawIR, fields: &Table<'_>) -> Result<Normal, String> {
 
 fn condition(law: &LawIR, fields: &Table<'_>) -> Result<Normal, String> {
     match &law.condition {
-        Some(condition) => normalize(condition.as_str(), "self", fields),
+        Some(condition) => typed_guard_normal(condition, fields),
         None => Ok(Normal {
             node: Node::Bool(true),
             scale: 0,
@@ -822,9 +834,9 @@ fn precondition_checks(values: &mut Values, artifact: &ArtifactEnvelope) -> Resu
         .collect();
     let fields = table(kinds.iter().map(|(name, kind)| (name.as_str(), kind, None)));
     for (index, precondition) in preconditions.iter().enumerate() {
-        let normal = match precondition.as_str() {
-            Some(source) => values.normalize(source, "input", &fields)?,
-            None => Err("not an expression".to_owned()),
+        let normal = match serde_json::from_value::<CoreProgram>(precondition.clone()) {
+            Ok(program) => values.normalize(&program, "input", &fields)?,
+            Err(_) => Err("not a typed Core expression".to_owned()),
         };
         let member = format!("precondition {index}");
         let meaning = Meaning {
@@ -969,8 +981,8 @@ pub fn check_values_within(
 }
 
 #[cfg(test)]
-fn holds(source: &str, fields: &Table<'_>, env: &[i128]) -> Option<bool> {
-    let normal = normalize(source, "self", fields).ok()?;
+fn holds(program: &CoreProgram, fields: &Table<'_>, env: &[i128]) -> Option<bool> {
+    let normal = normalize(program, "self", fields).ok()?;
     expr::truth(&normal.node, env).ok()
 }
 

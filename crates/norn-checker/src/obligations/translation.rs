@@ -391,8 +391,6 @@ struct Inputs {
     before: Side,
     common: Option<(u32, Option<UnitRef>)>,
     lines: Vec<String>,
-    fields: BTreeMap<String, String>,
-    symbols: BTreeSet<String>,
 }
 
 fn inputs(source: &EffectiveObjectType) -> Lowered<Inputs> {
@@ -402,8 +400,6 @@ fn inputs(source: &EffectiveObjectType) -> Lowered<Inputs> {
         "(set-logic QF_UFLIA)".to_owned(),
         "(declare-sort Id 0)".to_owned(),
     ];
-    let mut symbols = BTreeSet::new();
-    let mut fields = BTreeMap::new();
     for (index, property) in source.properties.iter().enumerate() {
         let symbol = format!("s{index}");
         let id = property.id.0.clone();
@@ -425,8 +421,6 @@ fn inputs(source: &EffectiveObjectType) -> Lowered<Inputs> {
                         }
                     }
                 }
-                symbols.insert(symbol.clone());
-                fields.insert(id.clone(), symbol.clone());
                 before.numbers.insert(
                     id,
                     transition::Affine {
@@ -447,8 +441,6 @@ fn inputs(source: &EffectiveObjectType) -> Lowered<Inputs> {
         before,
         common,
         lines,
-        fields,
-        symbols,
     })
 }
 
@@ -498,8 +490,6 @@ fn lower(view: &ScopedView<'_>, id: &str) -> Lowered<Queries> {
         before,
         common,
         mut lines,
-        fields,
-        symbols,
     } = inputs(source)?;
     let (scale, _unit) = common.clone().ok_or("source has no decimal property")?;
     let after = translated(&before, target, assignments, common.as_ref())?;
@@ -509,13 +499,7 @@ fn lower(view: &ScopedView<'_>, id: &str) -> Lowered<Queries> {
         }
     }
     if let Some(condition) = &law.condition {
-        let condition = condition.as_str();
-        demand(!condition.contains("input."), "translation reads only self")?;
-        let scaled = finite::expression(condition, &fields, scale)?;
-        for premise in agreement::comparisons(&scaled, &symbols)?
-            .iter()
-            .map(Comparison::smt)
-        {
+        for premise in before.invariant(condition, scale)? {
             lines.push(format!("(assert {premise})"));
         }
     }

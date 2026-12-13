@@ -191,7 +191,9 @@ fn derive_domains(context: &Context<'_>, work: &mut Work) -> Result<Derived, Str
         .sum::<usize>();
     let source_bytes = sources
         .iter()
-        .map(String::len)
+        .map(|program| {
+            norn_canonical::serialize_json_verbatim(program).map_or(usize::MAX, |bytes| bytes.len())
+        })
         .sum::<usize>()
         .saturating_add(guard_bytes);
     work.charge(
@@ -215,7 +217,7 @@ fn derive_domains(context: &Context<'_>, work: &mut Work) -> Result<Derived, Str
         }
     }
     for source in &sources {
-        read.extend(reads(source).ok_or("a guard or law does not parse")?);
+        read.extend(crate::law_core::direct_self_fields(source));
     }
     let mut derived = Derived {
         domains: BTreeMap::new(),
@@ -328,84 +330,26 @@ fn grade(check: &mut LifecycleCheck, finite: bool, mutable: &[String]) {
     };
 }
 
-fn reads(source: &str) -> Option<BTreeSet<String>> {
-    norn_expr::expression_read_paths(source, "self")
-        .ok()
-        .map(|paths| {
-            paths
-                .into_iter()
-                .filter_map(|path| path.into_iter().next())
-                .collect()
-        })
-}
-
-fn deciding_sources(
+fn deciding_sources<'a>(
     object: &EffectiveObjectType,
-    laws: &[(&ArtifactEnvelope, norn_ir::LawIR)],
-) -> Result<Vec<String>, String> {
-    let mut sources = Vec::new();
-    let is_a = |name: &str| {
-        object.lineage.iter().any(|ty| ty.as_str() == name)
-            || object.interfaces.iter().any(|ty| ty.as_str() == name)
+    laws: &'a [(&ArtifactEnvelope, norn_ir::LawIR)],
+) -> Result<Vec<&'a norn_ir::v2::core::CoreProgram>, String> {
+    let is_a = |n: &str| {
+        object.lineage.iter().any(|t| t.as_str() == n)
+            || object.interfaces.iter().any(|t| t.as_str() == n)
     };
+    let mut sources = Vec::new();
     for (_, law) in laws.iter().filter(|(_, law)| is_a(&law.subject)) {
-        sources.extend(law.condition.iter().map(|c| c.as_str().to_owned()));
+        sources.extend(law.condition.iter());
         if let LawModality::Until { predicate } = &law.modality {
-            sources.push(predicate.as_str().to_owned());
+            sources.push(predicate);
         }
-        match &law.response {
-            LawResponse::Predicate { expression } => sources.push(expression.as_str().to_owned()),
-            LawResponse::Invariant { .. }
-            | LawResponse::TranslationPreserves { .. }
-            | LawResponse::Action { .. }
-            | LawResponse::Transition { .. } => {
-                return Err("a governing law's response is not a row predicate".into());
-            }
-        }
+        let LawResponse::Predicate { expression } = &law.response else {
+            return Err("a governing law's response is not a row predicate".into());
+        };
+        sources.push(expression);
     }
     Ok(sources)
-}
-
-fn literals(source: &str) -> (Vec<String>, Vec<String>) {
-    let mut numbers = Vec::new();
-    let mut texts = Vec::new();
-    let mut rest = String::new();
-    let mut chars = source.chars();
-    while let Some(ch) = chars.next() {
-        if ch == '\'' || ch == '"' {
-            let mut text = String::new();
-            while let Some(next) = chars.next() {
-                if next == '\\' {
-                    if let Some(escaped) = chars.next() {
-                        text.push(escaped);
-                    }
-                } else if next == ch {
-                    break;
-                } else {
-                    text.push(next);
-                }
-            }
-            texts.push(text);
-            rest.push(' ');
-        } else {
-            rest.push(ch);
-        }
-    }
-    let mut current = String::new();
-    let mut previous = ' ';
-    for ch in rest.chars().chain([' ']) {
-        let starts = current.is_empty()
-            && ch.is_ascii_digit()
-            && !(previous.is_ascii_alphanumeric() || previous == '_' || previous == '.');
-        if starts || (!current.is_empty() && (ch.is_ascii_digit() || ch == '.')) {
-            current.push(ch);
-        } else if !current.is_empty() {
-            numbers.push(current.trim_end_matches('.').to_owned());
-            current.clear();
-        }
-        previous = ch;
-    }
-    (numbers, texts)
 }
 
 fn coefficient(text: &str, scale: u32) -> Option<i128> {
@@ -466,10 +410,10 @@ fn decimal_scale(kind: &PropertyType) -> u32 {
     }
 }
 
-fn text_literals(reading: &[&String]) -> Vec<String> {
+fn text_literals(reading: &[&norn_ir::v2::core::CoreProgram]) -> Vec<String> {
     reading
         .iter()
-        .flat_map(|source| literals(source).1)
+        .flat_map(|source| crate::law_core::extract_literals(source).1)
         .filter_map(|text| quoted(&text))
         .collect()
 }
@@ -477,11 +421,12 @@ fn text_literals(reading: &[&String]) -> Vec<String> {
 fn read_candidates(
     property: &crate::EffectiveProperty,
     kind: &PropertyType,
-    sources: &[String],
+    sources: &[&norn_ir::v2::core::CoreProgram],
 ) -> Result<(Vec<String>, bool), String> {
-    let reading: Vec<&String> = sources
+    let reading: Vec<&norn_ir::v2::core::CoreProgram> = sources
         .iter()
-        .filter(|source| reads(source).is_some_and(|names| names.contains(property.id.as_str())))
+        .copied()
+        .filter(|source| crate::law_core::direct_self_fields(source).contains(property.id.as_str()))
         .collect();
     let complete = !property.nullable;
     Ok(match kind {
@@ -513,7 +458,7 @@ fn read_candidates(
             }
             let mut points = BTreeSet::from([-1_i128, 0, 1]);
             for source in &reading {
-                for number in literals(source).0 {
+                for number in crate::law_core::extract_literals(source).0 {
                     if let Some(value) = coefficient(&number, scale) {
                         points.extend([value.saturating_sub(1), value, value.saturating_add(1)]);
                     }
@@ -545,7 +490,7 @@ fn read_candidates(
 fn domain(
     property: &crate::EffectiveProperty,
     read: bool,
-    sources: &[String],
+    sources: &[&norn_ir::v2::core::CoreProgram],
 ) -> Result<(Vec<String>, bool), String> {
     let EffectiveKind::Base(kind) = &property.kind else {
         return Err(format!(

@@ -37,6 +37,11 @@ fn fixture() -> Vec<Value> {
     let source = entity("test.Source", &cases()["source"], "tax");
     let target = entity("test.Target", &cases()["target"], "gross");
     let pin = |id: &str| json!({"artifactId":id,"kind":"entity","required":true,"version":"0.1.0"});
+    let mut cond_rule: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/law-ir/decimal-floor.json"
+    ))
+    .expect("floor");
+    cond_rule["program"]["body"]["lets"][0]["op"]["path"]["property"] = json!("net");
     let law = json!({"irVersion":"0.1","artifactId":"test.Payable.law","kind":"law",
         "namespace":"test","name":"law","version":"0.1.0","lifecycle":"draft",
         "scope":{"orgId":"org_demo","environmentId":"dev"},
@@ -45,7 +50,7 @@ fn fixture() -> Vec<Value> {
         "payload":{"lawVersion":"0.1","id":"test.payable","owner":"test.controls","severity":"error",
             "rationale":"Translation keeps the payable amount.","provenance":{"source":"authoring_sdk"},
             "scope":{"root":{"kind":"app","id":"test"},"objectTypes":["test.Source"]},
-            "subject":"test.Source","condition":"self.net >= 0","modality":{"kind":"always"},
+            "subject":"test.Source","condition":cond_rule["program"],"modality":{"kind":"always"},
             "response":{"kind":"translation_preserves","targetType":"test.Target",
                 "assignments":{"ref":snapshot("id"),"gross":snapshot("sum")},
                 "observation":{"id":"payable","source":snapshot("sum"),"target":snapshot("gross")}}}});

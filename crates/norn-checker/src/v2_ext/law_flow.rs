@@ -446,6 +446,18 @@ fn linear(
         | Op::Bin { .. }
         | Op::Div { .. }
         | Op::DateAddMonths { .. }
+        | Op::IntervalsOverlap { .. }
+        | Op::StartsWith { .. }
+        | Op::Take { .. }
+        | Op::Tokens { .. }
+        | Op::DaysBetween { .. }
+        | Op::SecondsBetween { .. }
+        | Op::AddDays { .. }
+        | Op::AddSeconds { .. }
+        | Op::ResolveLocalTimestamp { .. }
+        | Op::ListConcat { .. }
+        | Op::ScaledBinary { .. }
+        | Op::Tally { .. }
         | Op::If { .. }
         | Op::Match { .. }
         | Op::Fold { .. }
@@ -521,6 +533,18 @@ pub(super) fn each_let<'a>(core: &'a CoreProgram, visit: &mut impl FnMut(&'a Let
                 | Op::Bin { .. }
                 | Op::Div { .. }
                 | Op::DateAddMonths { .. }
+                | Op::IntervalsOverlap { .. }
+                | Op::StartsWith { .. }
+                | Op::Take { .. }
+                | Op::Tokens { .. }
+                | Op::DaysBetween { .. }
+                | Op::SecondsBetween { .. }
+                | Op::AddDays { .. }
+                | Op::AddSeconds { .. }
+                | Op::ResolveLocalTimestamp { .. }
+                | Op::ListConcat { .. }
+                | Op::ScaledBinary { .. }
+                | Op::Tally { .. }
                 | Op::Match { .. }
                 | Op::Unwrap { .. }
                 | Op::Record { .. }
@@ -599,6 +623,18 @@ pub fn holds(
         | Op::Bin { .. }
         | Op::Div { .. }
         | Op::DateAddMonths { .. }
+        | Op::IntervalsOverlap { .. }
+        | Op::StartsWith { .. }
+        | Op::Take { .. }
+        | Op::Tokens { .. }
+        | Op::DaysBetween { .. }
+        | Op::SecondsBetween { .. }
+        | Op::AddDays { .. }
+        | Op::AddSeconds { .. }
+        | Op::ResolveLocalTimestamp { .. }
+        | Op::ListConcat { .. }
+        | Op::ScaledBinary { .. }
+        | Op::Tally { .. }
         | Op::If { .. }
         | Op::Match { .. }
         | Op::Fold { .. }
@@ -654,6 +690,18 @@ pub fn framed(
         | Op::Bin { .. }
         | Op::Div { .. }
         | Op::DateAddMonths { .. }
+        | Op::IntervalsOverlap { .. }
+        | Op::StartsWith { .. }
+        | Op::Take { .. }
+        | Op::Tokens { .. }
+        | Op::DaysBetween { .. }
+        | Op::SecondsBetween { .. }
+        | Op::AddDays { .. }
+        | Op::AddSeconds { .. }
+        | Op::ResolveLocalTimestamp { .. }
+        | Op::ListConcat { .. }
+        | Op::ScaledBinary { .. }
+        | Op::Tally { .. }
         | Op::If { .. }
         | Op::Match { .. }
         | Op::Fold { .. }
