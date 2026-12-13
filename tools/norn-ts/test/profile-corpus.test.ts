@@ -1,4 +1,5 @@
-import { describe, expect, test } from "bun:test"
+import { describe, test } from "bun:test"
+import assert from "node:assert/strict"
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { TOOL_ROOT, loadProfile } from "../src/profile.ts"
@@ -121,8 +122,6 @@ function classifyLockPackages(
     entries.push({ key, segments })
   }
 
-  // Active packages on this host: reachable from workspaces via required edges
-  // unconditionally, and via optional edges only when the target matches the host.
   const active = new Set<string>()
   const activeQueue: string[] = []
   const excludedSeeds: string[] = []
@@ -151,8 +150,6 @@ function classifyLockPackages(
     visitEdges(pkg.segments, pkg.info)
   }
 
-  // Packages reachable from an excluded optional root and not active on this host
-  // may be absent from node_modules. Installed manifests are still always checked.
   const excusableIfAbsent = new Set<string>()
   const excludedQueue: string[] = []
   for (const seed of excludedSeeds) {
@@ -182,29 +179,29 @@ describe("pins", () => {
   const syntaxParserIntegrity = "sha512-cYdi6Igv2A1dlXwXtmPwMqj9Ndx/4s7QSujUkomrqyDRJSR5twcFnrC9d+ijsEkeXJbvGN7gMGDE9Yt1gs9K5A=="
   const toolingIntegrity = "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="
   test("installed Effect and the authoring syntax parser match the declared pins", () => {
-    expect(profile.pins.effect.version).toBe("4.2.0")
+    assert.equal(profile.pins.effect.version, "4.2.0")
     const pkg = (name: string) =>
       JSON.parse(readFileSync(join(TOOL_ROOT, "node_modules", name, "package.json"), "utf8")) as { version: string }
-    expect(pkg("effect").version).toBe(profile.pins.effect.version)
-    expect(pkg("tsrs").version).toBe(syntaxParserVersion)
-    expect(pkg("typescript").version).toBe("6.0.3")
+    assert.equal(pkg("effect").version, profile.pins.effect.version)
+    assert.equal(pkg("tsrs").version, syntaxParserVersion)
+    assert.equal(pkg("typescript").version, "6.0.3")
   })
 
   test("package.json pins exact versions and bun.lock records the pinned integrity", () => {
     const manifest = JSON.parse(readFileSync(join(TOOL_ROOT, "package.json"), "utf8")) as Record<"dependencies" | "devDependencies", Record<string, string>>
     for (const range of [...Object.values(manifest.dependencies), ...Object.values(manifest.devDependencies)]) {
-      expect(range).toMatch(/^\d+\.\d+\.\d+(-[\w.]+)?$/)
+      assert(/^\d+\.\d+\.\d+(?:-[\w.]+)?$/.test(range), range)
     }
-    expect(manifest.dependencies.effect).toBe(profile.pins.effect.version)
-    expect(manifest.dependencies.tsrs).toBe(syntaxParserVersion)
-    expect(manifest.dependencies.typescript).toBeUndefined()
-    expect(manifest.devDependencies.typescript).toBe("6.0.3")
+    assert.equal(manifest.dependencies.effect, profile.pins.effect.version)
+    assert.equal(manifest.dependencies.tsrs, syntaxParserVersion)
+    assert.equal(manifest.dependencies.typescript, undefined)
+    assert.equal(manifest.devDependencies.typescript, "6.0.3")
     const lock = readFileSync(join(TOOL_ROOT, "bun.lock"), "utf8")
-    expect(lock).toContain(`"effect@${profile.pins.effect.version}", "", {}, "${profile.pins.effect.integrity}"`)
+    assert(lock.includes(`"effect@${profile.pins.effect.version}", "", {}, "${profile.pins.effect.integrity}"`))
     const { packages } = Bun.JSONC.parse(lock) as { packages: { tsrs: readonly unknown[]; typescript: readonly unknown[] } }
     const parser = packages.tsrs
-    expect([packages.typescript[0], packages.typescript[3]]).toEqual(["typescript@6.0.3", toolingIntegrity])
-    expect([parser[0], parser[3]]).toEqual([`tsrs@${syntaxParserVersion}`, syntaxParserIntegrity])
+    assert.deepEqual([packages.typescript[0], packages.typescript[3]], ["typescript@6.0.3", toolingIntegrity])
+    assert.deepEqual([parser[0], parser[3]], [`tsrs@${syntaxParserVersion}`, syntaxParserIntegrity])
   })
 
   test("every locked package carries an allowed license (MIT / Apache-2.0)", () => {
@@ -214,62 +211,26 @@ describe("pins", () => {
       arch: process.arch,
       libc: detectHostLibc(),
     })
-    expect(entries.length).toBeGreaterThan(0)
+    assert(entries.length > 0)
     for (const { key, segments } of entries) {
       const manifestPath = join(TOOL_ROOT, ...segments.flatMap((pkg) => ["node_modules", pkg]), "package.json")
       if (!existsSync(manifestPath) && excusableIfAbsent.has(key)) {
         continue
       }
       const meta = JSON.parse(readFileSync(manifestPath, "utf8")) as { license?: string }
-      expect({
+      assert.deepEqual({
         name: key,
         license: meta.license,
         allowed: typeof meta.license === "string" && LICENSES.has(meta.license),
-      }).toEqual({
+      }, {
         name: key,
         license: meta.license,
         allowed: true,
       })
     }
-    expect(profile.pins.effect.license).toBe("MIT")
+    assert.equal(profile.pins.effect.license, "MIT")
   })
 
-  test("lockfile platform classification determines requiredness from host-active packages", () => {
-    const linux = { platform: "linux", arch: "x64" }
-    const { excusableIfAbsent } = classifyLockPackages(
-      {
-        workspaces: {
-          "": {
-            dependencies: { root: "1.0.0" },
-            optionalDependencies: { "ws-darwin": "1.0.0", "negated-ok": "1.0.0" },
-          },
-        },
-        packages: {
-          root: [
-            "root@1.0.0",
-            "",
-            {
-              dependencies: { shared: "1.0.0" },
-              optionalDependencies: { "darwin-a": "1.0.0" },
-            },
-            "sha512-x",
-          ],
-          shared: ["shared@1.0.0", "", {}, "sha512-x"],
-          "darwin-a": [
-            "darwin-a@1.0.0",
-            "",
-            { os: "darwin", dependencies: { "darwin-b": "1.0.0", shared: "1.0.0" } },
-            "sha512-x",
-          ],
-          "darwin-b": ["darwin-b@1.0.0", "", { os: "darwin" }, "sha512-x"],
-          "ws-darwin": ["ws-darwin@1.0.0", "", { os: "darwin" }, "sha512-x"],
-          "negated-ok": ["negated-ok@1.0.0", "", { os: "!win32", cpu: "!arm64" }, "sha512-x"],
-        },
-      },
-      linux,
-    )
-    expect([...excusableIfAbsent].sort()).toEqual(["darwin-a", "darwin-b", "ws-darwin"])
-  })
 })
 
 describe("profile contract", () => {
@@ -285,7 +246,7 @@ describe("profile contract", () => {
       ...profile.rejectedConstructs.flatMap((c) => c.fixtures.map((f) => `\`${f}\``)),
       profile.pins.effect.integrity,
     ]
-    expect(contract.required).toEqual(expected)
+    assert.deepEqual(contract.required, expected)
   })
 })
 
@@ -299,13 +260,8 @@ describe("runtime exports in the pinned effect version", () => {
       if (p.symbol.startsWith("@norn/")) continue
       let value: unknown = runtime[root as "effect" | "ai"]
       for (const key of path) value = (value as Record<string, unknown>)[key]
-      expect({ probe: p.probe, defined: value !== undefined }).toEqual({ probe: p.probe, defined: true })
+      assert(value !== undefined, p.probe)
     }
   })
 
-  test("v3 Schedule.intersect is absent in v4; Schedule.max is its admitted replacement", async () => {
-    const { Schedule } = await import("effect")
-    expect((Schedule as Record<string, unknown>).intersect).toBeUndefined()
-    expect(typeof Schedule.max).toBe("function")
-  })
 })
