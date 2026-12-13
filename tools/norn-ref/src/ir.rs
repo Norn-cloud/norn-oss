@@ -271,7 +271,7 @@ pub(crate) struct TallyFilter {
     deny_unknown_fields
 )]
 pub(crate) enum TallyMeasure {
-    Count,
+    Count {},
     SumCompare {
         #[serde(default)]
         field: Option<String>,

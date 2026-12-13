@@ -52,6 +52,19 @@ fn order(lhs: &Value, rhs: &Value) -> Result<Ordering> {
     }
 }
 
+fn exact(value: &Value, ty: &Ty) -> Result<()> {
+    let Some(scale) = ty.numeric_scale() else {
+        return Ok(());
+    };
+    let dec = value.number()?;
+    dec.validate_scaled()?;
+    if dec.scale == scale {
+        Ok(())
+    } else {
+        Err(Fault::Code("type"))
+    }
+}
+
 fn member<'v>(item: &'v Value, name: &str) -> Result<&'v Value> {
     match item {
         Value::Record(fields) => fields.get(name).ok_or(Fault::Code("field")),
@@ -86,7 +99,7 @@ pub(super) fn plan<'a>(
             .saturating_add(type_weight(rhs));
     }
     let scale = match measure {
-        TallyMeasure::Count if matches!(out, Ty::Int { .. }) => 0,
+        TallyMeasure::Count {} if matches!(out, Ty::Int { .. }) => 0,
         TallyMeasure::SumCompare {
             field: name,
             cmp,
@@ -120,15 +133,29 @@ pub(super) fn eval(
     let slot = |id: u32| regs.get(&id).ok_or(Fault::Code("unbound"));
     let Plan { cost, scale } = plan(list, filter, measure, out, |id| slot(id).map(|s| &s.ty))?;
     charge_units(fuel, cost)?;
-    let Value::List(items) = &slot(list)?.value else {
+    let xs = slot(list)?;
+    let (Value::List(items), Ty::List { elem, .. }) = (&xs.value, &xs.ty) else {
         return Err(Fault::Code("type"));
     };
+    let filter = filter
+        .map(|f| -> Result<_> {
+            let rhs = slot(f.rhs)?;
+            exact(&rhs.value, &rhs.ty)?;
+            Ok((f, member_ty(elem, &f.field)?, &rhs.value))
+        })
+        .transpose()?;
+    if let TallyMeasure::SumCompare { rhs, .. } = measure {
+        let rhs = slot(*rhs)?;
+        exact(&rhs.value, &rhs.ty)?;
+    }
     let (mut count, mut sum) = (0_i64, 0_i128);
     for item in items {
-        if let Some(f) = filter
-            && !holds(f.cmp, order(member(item, &f.field)?, &slot(f.rhs)?.value)?)
-        {
-            continue;
+        if let Some((f, lhs_ty, rhs)) = filter {
+            let lhs = member(item, &f.field)?;
+            exact(lhs, lhs_ty)?;
+            if !holds(f.cmp, order(lhs, rhs)?) {
+                continue;
+            }
         }
         count = count.checked_add(1).ok_or(Fault::Code("overflow"))?;
         if let TallyMeasure::SumCompare { field: name, .. } = measure {
@@ -146,7 +173,7 @@ pub(super) fn eval(
         }
     }
     match measure {
-        TallyMeasure::Count => Ok(Value::Int(count)),
+        TallyMeasure::Count {} => Ok(Value::Int(count)),
         TallyMeasure::SumCompare { cmp, rhs, .. } => {
             let total = Dec {
                 mantissa: sum,

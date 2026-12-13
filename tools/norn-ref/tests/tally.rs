@@ -312,8 +312,64 @@ fn types_units_and_wire_shapes_are_checked() {
         json!({"kind":"tally","list":0,"filter":{"field":"a","cmp":"equal","rhs":2,"x":0},
             "measure":{"kind":"count"}}),
         json!({"kind":"tally","list":0,"measure":{"kind":"count"},"extra":0}),
+        json!({"kind":"tally","list":0,"measure":{"kind":"count","rhs":1}}),
+        json!({"kind":"tally","list":0,"measure":{"kind":"count","cmp":"equal"}}),
+        json!({"kind":"tally","list":0,"measure":"count"}),
+        json!({"kind":"tally","list":"0","measure":{"kind":"count"}}),
+        json!({"kind":"tally","list":0,"measure":{"kind":"sum-compare","cmp":"equal","rhs":"1"}}),
+        json!({"kind":"tally","list":0,"measure":{"kind":"sum-compare","cmp":1,"rhs":1}}),
+        json!({"kind":"tally","list":0,"measure":{"kind":"sum-compare","field":1,"cmp":"equal","rhs":1}}),
+        json!({"kind":"tally","list":0,"filter":{"field":"a","cmp":"equal","rhs":"2"},
+            "measure":{"kind":"count"}}),
+        json!({"kind":"tally","list":0,"filter":{"field":7,"cmp":"equal","rhs":2},
+            "measure":{"kind":"count"}}),
     ] {
         assert_eq!(fx.run(bad, &int()), Err("invalid-ir".to_owned()));
+    }
+}
+
+#[test]
+fn outer_numeric_operands_fit_96_bit_scale_before_comparing() {
+    let past = "79228162514264337593543950336";
+    let huge = json!({"kind":"decimal","scale":0,"lo":format!("-{past}"),"hi":past});
+    let fine = json!({"kind":"decimal","scale":29,"lo":"-1","hi":"1"});
+    let tiny = format!("0.{}", "0".repeat(29));
+    let ints = || Fixture::new(list(&int(), 4), json!([]));
+    let by_row = || Fixture::new(list(&row(), 4), json!([]));
+    let cases = [
+        (
+            "sum rhs at 2^96-1",
+            ints().r(wide(0), MAX96).sum(None, "less", None),
+            json!(true),
+        ),
+        (
+            "sum rhs past 2^96",
+            ints().r(huge.clone(), past).sum(None, "less", None),
+            json!("overflow"),
+        ),
+        (
+            "sum rhs scale 29",
+            ints().r(fine.clone(), &tiny).sum(None, "equal", None),
+            json!("overflow"),
+        ),
+        (
+            "filter rhs past 2^96",
+            by_row().f(huge, past).count(Some(("a", "equal"))),
+            json!("overflow"),
+        ),
+        (
+            "filter rhs scale 29",
+            by_row().f(fine, &tiny).count(Some(("a", "less"))),
+            json!("overflow"),
+        ),
+        (
+            "filter rhs at 2^96-1",
+            by_row().f(wide(0), MAX96).count(Some(("a", "less"))),
+            json!(0),
+        ),
+    ];
+    for (case, got, want) in cases {
+        assert_eq!(got, want, "{case}");
     }
 }
 
@@ -366,6 +422,14 @@ fn fuel_is_precharged_from_max_len_and_operand_weights() {
             text(64),
             json!(0),
             5 * (1 + 3 + 2),
+        ),
+        (
+            tally(count(), Some(("t", "equal"))),
+            20_000,
+            &one,
+            text(1 << 24),
+            json!(0),
+            10_000 * (1 + 3 + (1 + (1 << 20) / 64)),
         ),
     ];
     for (op, max_len, items, frhs, want, cost) in cases {
