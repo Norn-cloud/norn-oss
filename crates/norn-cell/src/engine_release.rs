@@ -576,28 +576,31 @@ mod tests {
     use super::*;
 
     #[cfg(feature = "native")]
-    #[test]
-    fn every_version_after_the_floor_has_a_migration() {
-        let engine = crate::engine::NativeEngine::open_in_memory().expect("in-memory engine");
-        assert!((1..=STORAGE_VERSION).contains(&UPGRADES_FROM));
-        assert!(
-            CHANNEL
-                .iter()
-                .map(|entry| entry.version)
-                .eq(1..=STORAGE_VERSION)
-        );
-        let mut ran = Vec::new();
-        let chain = run_chain(UPGRADES_FROM, STORAGE_VERSION, |to| {
-            ran.push(to);
-            migrate_to(&engine, to)
-        });
-        assert!(chain.is_ok(), "{chain:?}");
-        let expected: Vec<u32> = (UPGRADES_FROM.saturating_add(1)..=STORAGE_VERSION).collect();
-        assert_eq!(ran, expected);
-        assert!(matches!(
-            migrate_to(&engine, STORAGE_VERSION.saturating_add(1)),
-            Err(CellError::EngineUpgradeUnsupported { .. })
-        ));
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+        #[test]
+            fn every_version_after_the_floor_has_a_migration(future in 1u32..100_000) {
+                let engine = crate::engine::NativeEngine::open_in_memory().expect("in-memory engine");
+                assert!((1..=STORAGE_VERSION).contains(&UPGRADES_FROM));
+                assert!(
+                    CHANNEL
+                        .iter()
+                        .map(|entry| entry.version)
+                        .eq(1..=STORAGE_VERSION)
+                );
+                let mut ran = Vec::new();
+                let chain = run_chain(UPGRADES_FROM, STORAGE_VERSION, |to| {
+                    ran.push(to);
+                    migrate_to(&engine, to)
+                });
+                assert!(chain.is_ok(), "{chain:?}");
+                let expected: Vec<u32> = (UPGRADES_FROM.saturating_add(1)..=STORAGE_VERSION).collect();
+                assert_eq!(ran, expected);
+                assert!(matches!(
+                    migrate_to(&engine, STORAGE_VERSION.saturating_add(future)),
+                    Err(CellError::EngineUpgradeUnsupported { .. })
+                ));
+            }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
