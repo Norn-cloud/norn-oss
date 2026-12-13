@@ -16,7 +16,7 @@ use norn_cell::engine::{
     validate_bindings, validate_value,
 };
 use norn_cell::{CellError, ClaimOutcome, HostStore, Model, SqliteCell, StoreOptions};
-use norn_ir::v2::core::{BinOp, Block, CoreProgram, Let, Literal, Op, ReadPath};
+use norn_ir::v2::core::{BinOp, Block, CoreProgram, Let, Literal, ReadPath};
 use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
 use norn_ir::v2::ty::{CoreType, IntRange};
 use norn_ir::{
@@ -74,6 +74,7 @@ enum WireInput {
 #[rustfmt::skip]
 mod harness {
     use super::*;
+    use norn_ir::v2::core::Op;
     impl From<&LawInput> for WireInput {
         fn from(i: &LawInput) -> Self { match *i { LawInput::Timer(v) => Self::Timer(v), LawInput::Result(v) => Self::Result(v), LawInput::Observed(v) => Self::Observed(v) } }
     }
