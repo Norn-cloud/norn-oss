@@ -328,6 +328,82 @@ pub(super) fn expression(
 ) -> Result<String, String> {
     expr::expression(program, fields, scale, alias)
 }
+fn core_predicate_tokens(
+    pred: &crate::lifecycle_guard::Predicate,
+    fields: &BTreeMap<String, String>,
+    scale: u32,
+) -> Result<String, String> {
+    use crate::lifecycle_guard::Predicate as P;
+    let binary = |lhs: &P, op: &str, rhs: &P, parens: bool| -> Result<String, String> {
+        let l = core_predicate_tokens(lhs, fields, scale)?;
+        let r = core_predicate_tokens(rhs, fields, scale)?;
+        let out = if parens {
+            format!("({l}) {op} ({r})")
+        } else {
+            format!("{l} {op} {r}")
+        };
+        demand(
+            out.len() <= 4096,
+            "expanded expression exceeds exact arithmetic budget",
+        )?;
+        Ok(out)
+    };
+    match pred {
+        P::Bool(true) => Ok("true".to_owned()),
+        P::Bool(false) => Ok("false".to_owned()),
+        P::Read(path) if path.alias == "self" && path.hops.is_empty() => fields
+            .get(path.property.as_str())
+            .cloned()
+            .ok_or_else(|| "unsupported field read".into()),
+        P::Int(value) => Ok(scaled(&value.to_string(), scale)?.to_string()),
+        P::Decimal(text) => Ok(scaled(text, scale)?.to_string()),
+        P::Add(a, b) => binary(a, "+", b, false),
+        P::Sub(a, b) => {
+            let l = core_predicate_tokens(a, fields, scale)?;
+            let r = core_predicate_tokens(b, fields, scale)?;
+            let out = if matches!(b.as_ref(), P::Add(_, _) | P::Sub(_, _)) {
+                format!("{l} - ({r})")
+            } else {
+                format!("{l} - {r}")
+            };
+            demand(
+                out.len() <= 4096,
+                "expanded expression exceeds exact arithmetic budget",
+            )?;
+            Ok(out)
+        }
+        P::Eq(a, b) => binary(a, "==", b, false),
+        P::Ne(a, b) => binary(a, "!=", b, false),
+        P::Lt(a, b) => binary(a, "<", b, false),
+        P::Le(a, b) => binary(a, "<=", b, false),
+        P::Gt(a, b) => binary(a, ">", b, false),
+        P::Ge(a, b) => binary(a, ">=", b, false),
+        P::And(a, b) => binary(a, "and", b, true),
+        P::Or(a, b) => binary(a, "or", b, true),
+        P::Not(inner) => Ok(format!(
+            "not ({})",
+            core_predicate_tokens(inner, fields, scale)?
+        )),
+        _ => Err("unsupported law Core program construct".into()),
+    }
+}
+
+fn core_expression(
+    program: &norn_ir::v2::core::CoreProgram,
+    fields: &BTreeMap<String, String>,
+    scale: u32,
+) -> Result<String, String> {
+    crate::lifecycle_guard::admit(program)?;
+    let pred = crate::lifecycle_guard::predicate(program)
+        .ok_or("unsupported law Core program construct")?;
+    let result = core_predicate_tokens(&pred, fields, scale)?;
+    demand(
+        result.len() <= 4096,
+        "expanded expression exceeds exact arithmetic budget",
+    )?;
+    Ok(result)
+}
+
 #[allow(
     clippy::too_many_lines,
     reason = "one closed lowering profile with explicit refusal at every unsupported declaration"

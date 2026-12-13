@@ -116,6 +116,14 @@ fn collect_action_expressions(action: &ActionRoot) -> Vec<&str> {
     exprs
 }
 
+fn program_uses_interval_capability(program: &norn_ir::v2::core::CoreProgram) -> bool {
+    let mut uses_interval = false;
+    crate::v2_ext::each_op(program, &mut |_op| {
+        let _ = &mut uses_interval;
+    });
+    uses_interval
+}
+
 pub(super) fn check_law_artifact(
     artifact: &ArtifactEnvelope,
     index: &TypeIndex,
@@ -125,21 +133,24 @@ pub(super) fn check_law_artifact(
     else {
         return;
     };
-    let mut exprs = Vec::new();
-    exprs.extend(law.condition.as_ref().map(norn_ir::ZenExpression::as_str));
-    match &law.modality {
-        LawModality::Until { predicate } => exprs.push(predicate.as_str()),
-        LawModality::Always {} | LawModality::Never {} | LawModality::Eventually {} => {}
-    }
-    match &law.response {
-        LawResponse::Predicate { expression } => exprs.push(expression.as_str()),
+    let until_uses_interval = match &law.modality {
+        LawModality::Until { predicate } => uses_allen_interval_builtin(predicate.as_str()),
+        LawModality::Always {} | LawModality::Never {} | LawModality::Eventually {} => false,
+    };
+    let response_program = match &law.response {
+        LawResponse::Predicate { expression } => Some(expression),
         LawResponse::TranslationPreserves { .. }
         | LawResponse::Invariant { .. }
         | LawResponse::Action { .. }
-        | LawResponse::Transition { .. } => {}
-    }
-    exprs.extend(law.exceptions.iter().map(|e| e.condition.as_str()));
-    if exprs.into_iter().any(uses_allen_interval_builtin)
+        | LawResponse::Transition { .. } => None,
+    };
+    let core_uses_interval = law
+        .condition
+        .iter()
+        .chain(response_program)
+        .chain(law.exceptions.iter().map(|e| &e.condition))
+        .any(program_uses_interval_capability);
+    if (until_uses_interval || core_uses_interval)
         && !index.object_satisfies_any(&law.subject, TIME_INTERVAL_ANCESTORS)
     {
         push_interval(

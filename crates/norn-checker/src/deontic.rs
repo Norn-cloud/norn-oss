@@ -415,7 +415,6 @@ fn check(
     cancellation_proved: bool,
 ) -> Result<(), RequirementRefusal> {
     use RequirementRefusal as R;
-    use norn_expr::{Expression, Type, check_expression};
     let rule = &requirement.norm;
     let law = &rule.law;
     let root = match &law.scope.root {
@@ -491,6 +490,30 @@ fn check(
     if !declared.is_empty() && matches!(law.response, LawResponse::Invariant { .. }) {
         return Err(R::ExceptionResponse);
     }
+    let check_core_predicate = |program: &norn_ir::v2::core::CoreProgram| -> Result<(), R> {
+        if env.record(law.subject.as_str()).is_some() {
+            crate::law_core::admit_law_program(
+                program,
+                env,
+                law.subject.as_str(),
+                &law.settings,
+                false,
+            )
+            .map_err(|_error| R::PredicateType)?;
+            return Ok(());
+        }
+        let admitted = crate::lifecycle_guard::admit(program).map_err(|_error| R::PredicateType)?;
+        let input = env.record(norn_expr::env::INPUT_RECORD);
+        for (path, ty) in admitted.read_types() {
+            if !input
+                .and_then(|record| record.fields.get(path.property.as_str()))
+                .is_some_and(|field| cancel_read_covers(ty, &field.ty))
+            {
+                return Err(R::PredicateType);
+            }
+        }
+        Ok(())
+    };
     if let Some(cancel) = within.and_then(|(w, _millis)| w.cancel.as_ref()) {
         let admitted = crate::lifecycle_guard::admit(cancel).map_err(|_error| R::PredicateType)?;
         let input = env.record(norn_expr::env::INPUT_RECORD);
@@ -509,8 +532,7 @@ fn check(
         .chain(response)
         .chain(declared.iter().map(|e| &e.condition))
     {
-        let expression = Expression::compile(&predicate.0).map_err(|_error| R::PredicateType)?;
-        check_expression(&expression, env, &Type::Bool).map_err(|_error| R::PredicateType)?;
+        check_core_predicate(predicate)?;
     }
     Ok(())
 }
@@ -602,20 +624,47 @@ pub fn lower_declared_order(
             excepted: BTreeSet::new(),
         })
         .collect();
+    let admitted_response = crate::lifecycle_guard::admit(response).map_err(Unknown::Expression)?;
+    let mut admitted_rules = Vec::with_capacity(rules.len());
+    for rule in rules {
+        let cond = rule
+            .law
+            .condition
+            .as_ref()
+            .map(crate::lifecycle_guard::admit)
+            .transpose()
+            .map_err(Unknown::Expression)?;
+        let declared = exception_home(rule).ok_or_else(invalid)?;
+        let excs = declared
+            .iter()
+            .map(|exception| crate::lifecycle_guard::admit(&exception.condition))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(Unknown::Expression)?;
+        admitted_rules.push((cond, declared, excs));
+    }
     for (context, input) in domain.values.into_iter().enumerate() {
         let runtime: norn_ir::RuntimeValue = serde_json::from_value(input)
             .map_err(|error| Unknown::Expression(error.to_string()))?;
-        let value = norn_expr::Value::try_from(&runtime)
-            .map_err(|error| Unknown::Expression(error.to_string()))?;
-        normative_boolean(&response.0, &value)?;
-        for (rule, norm) in rules.iter().zip(&mut norms) {
-            let applicable = rule.law.condition.as_ref().map_or(Ok(true), |condition| {
-                normative_boolean(&condition.0, &value)
-            })?;
-            let declared = exception_home(rule).ok_or_else(invalid)?;
-            let matched = declared
+        let norn_ir::RuntimeValue::Object(root_map) = &runtime else {
+            return Err(Unknown::Expression(
+                "normative context must be an object".into(),
+            ));
+        };
+        let Some(norn_ir::RuntimeValue::Object(self_row)) = root_map.get("self") else {
+            return Err(Unknown::Expression(
+                "normative context must bind `self` as an object".into(),
+            ));
+        };
+        normative_boolean(&admitted_response, self_row)?;
+        for ((rule, norm), (cond, declared, excs)) in
+            rules.iter().zip(&mut norms).zip(&admitted_rules)
+        {
+            let applicable = cond
+                .as_ref()
+                .map_or(Ok(true), |condition| normative_boolean(condition, self_row))?;
+            let matched = excs
                 .iter()
-                .map(|exception| normative_boolean(&exception.condition.0, &value))
+                .map(|exception| normative_boolean(exception, self_row))
                 .collect::<Result<Vec<_>, _>>()?;
             let (excepted, _applied) =
                 crate::law_exceptions::fold(&rule.law.id, declared, &matched);
@@ -636,19 +685,12 @@ pub fn lower_declared_order(
 }
 
 fn normative_boolean(
-    expression: &str,
-    context: &norn_expr::Value,
+    core: &norn_core::AdmittedCore,
+    row: &norn_ir::RuntimeObject,
 ) -> Result<bool, crate::table_analysis::Unknown> {
-    match crate::finite::expression(expression, context)? {
-        norn_expr::Value::Bool(value) => Ok(value),
-        norn_expr::Value::Null
-        | norn_expr::Value::Number(_)
-        | norn_expr::Value::String(_)
-        | norn_expr::Value::Array(_)
-        | norn_expr::Value::Object(_) => Err(crate::table_analysis::Unknown::Expression(
-            "normative predicate is not Boolean".into(),
-        )),
-    }
+    let mut work = crate::law_core::LAW_CORE_BUDGET;
+    crate::lifecycle_guard::evaluate_admitted_runtime_row(core, row, &mut work)
+        .map_err(crate::table_analysis::Unknown::Expression)
 }
 
 fn normative_binding(rule: &DeonticRule, first: &DeonticRule) -> bool {

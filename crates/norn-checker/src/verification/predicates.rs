@@ -34,6 +34,30 @@ impl PredicateCheck<'_> {
         }
     }
 
+    pub(super) fn law_program(
+        &self,
+        program: &norn_ir::v2::core::CoreProgram,
+        subject_name: &str,
+        settings: &[norn_ir::LawSettingBinding],
+        pointer: &str,
+        out: &mut Vec<Diagnostic>,
+    ) {
+        if let Err(error) = crate::law_core::admit_law_program(
+            program,
+            self.env,
+            subject_name,
+            settings,
+            self.inherited,
+        ) {
+            out.push(finding(
+                codes::PREDICATE_TYPE,
+                self.artifact,
+                pointer,
+                error,
+            ));
+        }
+    }
+
     /// A law's exception conditions and response are evaluated only when its
     /// condition holds, so they are checked with every read path the condition
     /// proves non-null as non-null (`when: self.link != null`, then `self.link.amount`).

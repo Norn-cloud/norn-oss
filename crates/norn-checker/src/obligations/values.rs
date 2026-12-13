@@ -639,6 +639,23 @@ impl Values {
         Ok(typed_guard_normal(program, fields))
     }
 
+    fn normalize_typed(
+        &mut self,
+        program: &norn_ir::v2::core::CoreProgram,
+        fields: &Table<'_>,
+    ) -> Result<Result<Normal, String>, Exhausted> {
+        self.charge(
+            program
+                .body
+                .lets
+                .len()
+                .saturating_mul(128)
+                .saturating_add(fields.len())
+                .saturating_add(16),
+        )?;
+        Ok(typed_guard_normal(program, fields))
+    }
+
     fn law(&mut self, law: &LawIR, fields: &Table<'_>) -> Result<LawParts, Exhausted> {
         let condition_size = law
             .condition

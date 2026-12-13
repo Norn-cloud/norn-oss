@@ -75,21 +75,23 @@ impl<'a> PathCatalog<'a> {
         subjects: &mut BTreeSet<ObjectTypeName>,
     ) -> bool {
         let source = ObjectTypeName(law.subject.clone());
-        let until = match &law.modality {
-            LawModality::Until { predicate } => Some(predicate),
-            LawModality::Always {} | LawModality::Never {} | LawModality::Eventually {} => None,
+        let until_ok = match &law.modality {
+            LawModality::Until { predicate } => self.expression_reads(&source, predicate, subjects),
+            LawModality::Always {} | LawModality::Never {} | LawModality::Eventually {} => true,
         };
+        if !until_ok {
+            return false;
+        }
         let mut predicates = law
             .condition
             .iter()
-            .chain(law.exceptions.iter().map(|exception| &exception.condition))
-            .chain(until);
-        if !predicates.all(|expression| self.expression_reads(&source, expression, subjects)) {
+            .chain(law.exceptions.iter().map(|exception| &exception.condition));
+        if !predicates.all(|program| self.law_program_reads(&source, program, subjects)) {
             return false;
         }
         match &law.response {
             LawResponse::Predicate { expression } => {
-                self.expression_reads(&source, expression, subjects)
+                self.law_program_reads(&source, expression, subjects)
             }
             LawResponse::TranslationPreserves {
                 target_type,
@@ -183,6 +185,21 @@ impl<'a> PathCatalog<'a> {
         core.read_types()
             .keys()
             .all(|path| self.follow(source, std::slice::from_ref(&path.property.0), subjects))
+    }
+
+    fn law_program_reads(
+        &self,
+        source: &ObjectTypeName,
+        program: &norn_ir::v2::core::CoreProgram,
+        subjects: &mut BTreeSet<ObjectTypeName>,
+    ) -> bool {
+        let (mut paths, elements) = crate::law_core::program_self_paths(program);
+        for (collection, member) in elements {
+            paths.push(vec![collection, member]);
+        }
+        paths
+            .into_iter()
+            .all(|path| !path.is_empty() && self.follow(source, &path, subjects))
     }
 
     fn expression_reads(

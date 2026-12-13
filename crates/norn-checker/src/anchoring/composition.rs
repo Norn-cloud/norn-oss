@@ -449,8 +449,7 @@ impl TypeIndex {
             && law.exceptions.is_empty()
             && matches!(law.modality, LawModality::Always {})
             && let LawResponse::Predicate { expression } = law.response
-            && let Some((input, outputs)) =
-                crate::metric::derive::conservation_terms(expression.as_str())
+            && let Some((input, outputs)) = crate::law_core::conservation_terms_core(&expression)
         {
             self.conserved_fields.extend(
                 std::iter::once(input)

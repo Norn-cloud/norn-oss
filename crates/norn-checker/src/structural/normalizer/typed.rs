@@ -44,6 +44,20 @@ impl CanonicalNormalizer {
         });
         Self::from_ast(&source, raw, &mut vars)
     }
+
+    pub(crate) fn implies(condition: &CoreProgram, response: &CoreProgram) -> NormalizedExpr {
+        let cond = Self::program(condition);
+        let resp = Self::program(response);
+        let mut shared = BTreeMap::new();
+        let cond = cond.aligned(&mut shared);
+        let resp = resp.aligned(&mut shared);
+        let source = format!("(!({})) || ({})", cond.source, resp.source);
+        Self::finish(
+            &source,
+            N::Or(vec![N::Not(Box::new(cond.expr)), resp.expr]),
+            &shared,
+        )
+    }
 }
 
 impl NormalizedExpr {
