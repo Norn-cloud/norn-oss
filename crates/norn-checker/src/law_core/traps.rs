@@ -102,6 +102,18 @@ fn op_row_dependent<'a>(
         }
         Op::Record { fields } => fields.values().any(|id| index.row_deps.contains(id)),
         Op::List { items } => items.iter().any(|id| index.row_deps.contains(id)),
+        Op::If { .. } | Op::Fold { .. } | Op::Match { .. } => {
+            compound_op_row_dependent(op, program, index)
+        }
+    }
+}
+
+fn compound_op_row_dependent<'a>(
+    op: &'a Op,
+    program: &'a CoreProgram,
+    index: &mut LawValueIndex<'a>,
+) -> bool {
+    match op {
         Op::If {
             cond,
             then,
@@ -148,6 +160,33 @@ fn op_row_dependent<'a>(
             }
             dep
         }
+        Op::Const { .. }
+        | Op::Param { .. }
+        | Op::Read { .. }
+        | Op::Exists { .. }
+        | Op::ReadSetting { .. }
+        | Op::Un { .. }
+        | Op::Bin { .. }
+        | Op::Div { .. }
+        | Op::DateAddMonths { .. }
+        | Op::IntervalsOverlap { .. }
+        | Op::StartsWith { .. }
+        | Op::Take { .. }
+        | Op::Tokens { .. }
+        | Op::DaysBetween { .. }
+        | Op::SecondsBetween { .. }
+        | Op::AddDays { .. }
+        | Op::AddSeconds { .. }
+        | Op::ResolveLocalTimestamp { .. }
+        | Op::ListConcat { .. }
+        | Op::ScaledBinary { .. }
+        | Op::Tally { .. }
+        | Op::Unwrap { .. }
+        | Op::Record { .. }
+        | Op::List { .. }
+        | Op::Field { .. }
+        | Op::Declassify { .. }
+        | Op::Endorse { .. } => false,
     }
 }
 

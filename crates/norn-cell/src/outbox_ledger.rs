@@ -1034,7 +1034,7 @@ mod tests {
     }
 
     #[test]
-    fn load_epochs_rejects_corrupt_or_contradictory_rows() -> Result<(), CellError> {
+    fn load_epochs_rejects_corrupt_or_contradictory_rows() {
         norn_testkit::check_property(
             &norn_testkit::Settings::new(file!()).cases(6),
             &(2i64..1_000_000),
@@ -1105,6 +1105,5 @@ mod tests {
                     .map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
             },
         );
-        Ok(())
     }
 }

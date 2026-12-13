@@ -319,10 +319,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sampling_is_read_only_typed_and_cell_bounded() -> Result<(), Box<dyn std::error::Error>> {
+    fn sampling_is_read_only_typed_and_cell_bounded() {
         norn_testkit::check_property(
             &norn_testkit::Settings::new(file!()).cases(6),
-            &(65537usize..131072),
+            &(65_537usize..131_072),
             |width| {
                 let run = || -> Result<(), Box<dyn std::error::Error>> {
                     let ddl = "CREATE TABLE t (id INTEGER PRIMARY KEY, r REAL, b BLOB);";
@@ -363,6 +363,5 @@ mod tests {
                     .map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
             },
         );
-        Ok(())
     }
 }

@@ -56,7 +56,7 @@ fn exercise<T: Termination>(
     ACTIVE.set(Some(Run {
         root: tempfile::tempdir()?,
         options,
-        files: Default::default(),
+        files: std::collections::BTreeSet::default(),
     }));
     let outcome = law().report();
     let run = ACTIVE.take().ok_or("lost storage case")?;
@@ -68,7 +68,10 @@ fn exercise<T: Termination>(
             db.query("PRAGMA integrity_check", &[])?,
             [vec![SqlValue::from("ok")]]
         );
-        assert!(db.query("PRAGMA foreign_key_check", &[])?.is_empty());
+        assert_eq!(
+            db.query("PRAGMA foreign_key_check", &[])?,
+            Vec::<Vec<SqlValue>>::new()
+        );
     }
     Ok(())
 }

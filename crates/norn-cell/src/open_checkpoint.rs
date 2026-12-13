@@ -727,7 +727,7 @@ mod tests {
     /// fork pin, and the key. A row MAC'd for one cell or fork does not verify
     /// for another or for `main`, and one changed column, or another key, fails it.
     #[test]
-    fn the_mac_binds_the_row_the_cell_and_the_key() -> Result<(), CellError> {
+    fn the_mac_binds_the_row_the_cell_and_the_key() {
         norn_testkit::check_property(
             &norn_testkit::Settings::new(file!()).cases(6),
             &("cell-a[a-z]{1,20}"),
@@ -775,7 +775,6 @@ mod tests {
                     .map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
             },
         );
-        Ok(())
     }
 
     /// S5: a checkpoint table of an older layout, with no
@@ -784,8 +783,7 @@ mod tests {
     /// used before reads the missing column back as its own name when the
     /// mode is on.
     #[test]
-    fn an_older_checkpoint_layout_refuses_under_either_quoted_string_mode() -> Result<(), CellError>
-    {
+    fn an_older_checkpoint_layout_refuses_under_either_quoted_string_mode() {
         norn_testkit::check_property(
             &norn_testkit::Settings::new(file!()).cases(6),
             &("legacy_[a-z]{1,20}"),
@@ -821,6 +819,5 @@ mod tests {
                     .map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
             },
         );
-        Ok(())
     }
 }

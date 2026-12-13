@@ -1323,7 +1323,7 @@ mod tests {
         ] {
             let mut definition = previous.definition.clone();
             definition.revision = 2;
-            definition.payload = payload.to_owned();
+            payload.clone_into(&mut definition.payload);
             definition.payload_sha256 = payload_sha256(payload);
             let result = store.install_retained_definition(
                 model.clone(),

@@ -336,7 +336,7 @@ async fn wipe_restore_preserves_all_tables_receipts_links_and_export_continuatio
         store.bind("scope", "org_demo/dev").expect("binding");
         let first = initial_batch();
         store.commit(&first).expect("first");
-        let exact = Value::from_json_text(&format!(
+        let exact = Value::from_json_text(format!(
             r#"{{"amount":9007199254740993.{number}123456789}}"#
         ))
         .expect("exact");

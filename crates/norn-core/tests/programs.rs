@@ -6,7 +6,7 @@ use std::fmt::Debug;
 use std::str::FromStr;
 use std::sync::OnceLock;
 
-use norn_core::{CoreEnv, Dec, Value};
+use norn_core::{CoreEnv, Dec as CoreDec, Value};
 use norn_ir::v2::core::{
     BinOp, Block, CoreProgram, DateOverflowMode, Let, Literal, Op, Param, ReadPath, ReadSource,
     UnOp,
@@ -466,9 +466,9 @@ pub fn value_of(src: &mut Src, ty: &CoreType) -> Value {
             Value::Int(i64::try_from(picked).unwrap())
         }
         CoreType::Decimal(d) => {
-            let lo = Dec::parse(d.lo.as_str()).unwrap().mantissa();
-            let hi = Dec::parse(d.hi.as_str()).unwrap().mantissa();
-            Value::Dec(Dec::new(pick_i128(src, lo, hi, false), d.scale).unwrap())
+            let lo = CoreDec::parse(d.lo.as_str()).unwrap().mantissa();
+            let hi = CoreDec::parse(d.hi.as_str()).unwrap().mantissa();
+            Value::Dec(CoreDec::new(pick_i128(src, lo, hi, false), d.scale).unwrap())
         }
         CoreType::Option { inner } if src.flip() => Value::None,
         CoreType::Option { inner } => Value::Some(Box::new(value_of(src, inner))),
@@ -504,10 +504,10 @@ where
     digits.parse().unwrap()
 }
 /// A decimal string, or a `[mantissa, scale]` pair.
-pub fn dec_of(raw: &Json) -> Dec {
+pub fn dec_of(raw: &Json) -> CoreDec {
     raw.as_str().map_or_else(
-        || Dec::new(number(&raw[0]), number(&raw[1])).unwrap(),
-        |digits| Dec::parse(digits).unwrap(),
+        || CoreDec::new(number(&raw[0]), number(&raw[1])).unwrap(),
+        |digits| CoreDec::parse(digits).unwrap(),
     )
 }
 fn expand(raw: &Json, bind: &Json) -> Json {

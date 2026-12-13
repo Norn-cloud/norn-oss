@@ -366,7 +366,6 @@ fn writer_fixture(source: &str) -> (Vec<ObjectTypeDef>, ActionRoot, [Synchronous
     (definitions, action, [rule])
 }
 
-/// INV-OVERDRAW, TXN-TWO, TXN-READSET-1, TXN-ATOMIC-1, TXN-IDEMPOTENT-1.
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
@@ -662,7 +661,6 @@ fn quantity_action() -> (ActionRoot, SynchronousRule) {
     (action, rule)
 }
 
-/// TXN-ALL: facts, links, postings, outbox and timer cancellation share one receipt.
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]

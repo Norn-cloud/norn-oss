@@ -897,7 +897,7 @@ mod tests {
         #![proptest_config(proptest::test_runner::Config::with_cases(3))]
         #[cfg(unix)]
         #[test]
-        fn linked_or_oversized_packs_are_refused_not_followed(generated in 550000_usize..700000) {
+        fn linked_or_oversized_packs_are_refused_not_followed(generated in 550_000_usize..700_000) {
             let check = || -> TestResult {
                 let root = scratch("refused")?;
                 let (pack, budget, outside) = (root.join("pack"), root.join("budget"), root.join("outside.json"));

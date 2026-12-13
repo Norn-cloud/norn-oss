@@ -102,7 +102,6 @@ fn identity_proposal(
     commit
 }
 
-/// ID-AUTHORED-RECREATE / ID-TOMBSTONE-REPLAY: native and canonical Creates refuse atomically.
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
@@ -407,7 +406,6 @@ fn delete_identity_retaining_reference(cell: &mut IdentityCell) {
     assert!(!cell.load_link(&link).expect("retired edge").exists());
 }
 
-/// ID-RENAME / ID-REF-1: recorded typed references retain A, even when B reuses A's old business key.
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]

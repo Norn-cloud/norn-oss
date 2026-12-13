@@ -28,7 +28,7 @@ fn d2(wide: bool) -> CoreType {
 struct CoreBuilder(Vec<Let>);
 impl CoreBuilder {
     fn bind(&mut self, ty: CoreType, op: Op) -> ValueId {
-        let id = ValueId::from_raw(u32::try_from(self.0.len()).expect("core id"));
+        let id = ValueId::from(u32::try_from(self.0.len()).expect("core id"));
         self.0.push(Let { id, ty, op });
         id
     }

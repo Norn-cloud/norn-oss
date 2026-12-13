@@ -92,7 +92,7 @@ fn scrap_yield_answers_are_the_evaluators_exact_documents() {
         .evaluate_question(&plan, corrected, |_| Ok(true))
         .expect("K2 answer");
     let as_of = store
-        .evaluate_question_known_at(&plan, context.clone(), k1.clone(), |_| Ok(true))
+        .evaluate_question_known_at(&plan, context.clone(), k1, |_| Ok(true))
         .expect("K1 as-of answer");
     norn_testkit::check_property(
         &norn_testkit::Settings::new(file!()).cases(8),

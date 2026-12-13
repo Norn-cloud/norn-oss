@@ -146,8 +146,6 @@ proptest::proptest! {
     }
 }
 
-/// Refused envelopes (unknown type, another resource kind or id, unqualified
-/// legacy history) issue nothing and leave the complete store state unchanged.
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
@@ -290,8 +288,6 @@ async fn cell_local_read_envelope_tokens_do_not_cross_cells_and_survive_restore(
     );
 }
 
-/// P5: a fork never issues a token labelled with the main world; the
-/// `Main` snapshot the read takes is refused on a fork store.
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]

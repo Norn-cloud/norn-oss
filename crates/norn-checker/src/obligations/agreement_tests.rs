@@ -295,7 +295,8 @@ fn registry_and_fixture_rules_agree_with_the_evaluator() {
 fn the_expression_corpora_agree_with_the_evaluator() {
     let text = include_str!("../../../norn-expr/tests/fixtures/zen_corpus.json");
     let corpus: serde_json::Value = serde_json::from_str(text).expect("zen json");
-    let (mut int_cmp, mut frac_pred, mut frac_num, mut rej_core, mut unsup) = (0_usize, 0, 0, 0, 0);
+    let (mut int_cmp, mut frac_pred, mut frac_num, mut rej_core, mut unsup) =
+        (0_usize, 0_usize, 0_usize, 0_usize, 0_usize);
     let empty = BTreeMap::new();
     for case in corpus["cases"].as_array().expect("cases") {
         let (mode, expr) = (case["mode"].as_str(), case["expression"].as_str());
@@ -313,7 +314,7 @@ fn the_expression_corpora_agree_with_the_evaluator() {
                     (_, Shape::Number(_)) => frac_num = frac_num.saturating_add(1),
                 }
                 let out = &case["output"];
-                match found.value(&empty).expect("const") {
+                match found.value(&BTreeMap::new()).expect("const") {
                     Modelled::Bool(flag) => assert_eq!(out.as_bool(), Some(flag)),
                     Modelled::Number(val) => assert_eq!(decimal(val, found.scale), out.to_string()),
                 }

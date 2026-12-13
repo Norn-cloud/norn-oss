@@ -779,8 +779,7 @@ mod link_candidate_index_tests {
     }
 
     #[test]
-    fn marking_snapshot_rows_seek_live_objects_and_markers_by_key() -> Result<(), crate::CellError>
-    {
+    fn marking_snapshot_rows_seek_live_objects_and_markers_by_key() {
         norn_testkit::check_property(
             &norn_testkit::Settings::new(file!()).cases(6),
             &("o:test[.]Item[A-Za-z]{1,16}"),
@@ -837,12 +836,10 @@ mod link_candidate_index_tests {
                     .map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
             },
         );
-        Ok(())
     }
 
     #[test]
-    fn link_sources_to_uses_covering_target_order_without_prefix_indexes()
-    -> Result<(), crate::CellError> {
+    fn link_sources_to_uses_covering_target_order_without_prefix_indexes() {
         norn_testkit::check_property(
             &norn_testkit::Settings::new(file!()).cases(6),
             &(1i64..1024),
@@ -905,7 +902,6 @@ mod link_candidate_index_tests {
                     .map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
             },
         );
-        Ok(())
     }
 
     proptest::proptest! {

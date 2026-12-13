@@ -872,7 +872,7 @@ mod native_tests {
     use crate::error::CellError;
 
     #[test]
-    fn restore_fence_load_fails_closed_on_corrupt_meta_rows() -> Result<(), CellError> {
+    fn restore_fence_load_fails_closed_on_corrupt_meta_rows() {
         norn_testkit::check_property(
             &norn_testkit::Settings::new(file!()).cases(6),
             &(1u64..1_000_000),
@@ -929,6 +929,5 @@ mod native_tests {
                     .map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
             },
         );
-        Ok(())
     }
 }

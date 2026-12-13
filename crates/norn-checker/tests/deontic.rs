@@ -5,15 +5,11 @@ use norn_checker::deontic::{
 use norn_ir::deontic::{DeonticModality as Dm, DeonticRule, RuleByteRange};
 
 use norn_ir::v2::core::CoreProgram;
-use norn_ir::{LawException, LawModality as Lm, LawTiming, ZenExpression};
+use norn_ir::{LawException, LawModality as Lm, LawTiming};
 use norn_testkit::hegel::{self, generators as gs};
 use serde_json::json;
 
 const BASE_NORM: &str = r#"{"law":{"lawVersion":"0.1","id":"sales.approve","owner":"policy-board","severity":"error","rationale":"Manager approval within 48 hours over 10000","provenance":{"source":"authoring_sdk"},"scope":{"root":{"kind":"app","id":"sales"},"objectTypes":["commerce.SalesOrder"]},"subject":"commerce.SalesOrder","condition":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"read","path":{"alias":"self","property":"total"}}},{"id":1,"ty":{"kind":"int","lo":10000,"hi":10000},"op":{"kind":"const","value":{"kind":"int","value":10000}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}}],"result":2}},"modality":{"kind":"eventually"},"timing":{"kind":"within","millis":"172800000"},"response":{"kind":"predicate","expression":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"read","path":{"alias":"self","property":"managerApproved"}}}],"result":0}}}},"modality":"obligation","authorityId":"sales-board","authorityVersion":"1","source":{"artifactId":"sales.rules","pointer":"/rules/0","bytes":{"start":0,"end":48}}}"#;
-
-fn zen(s: &str) -> ZenExpression {
-    ZenExpression(s.into())
-}
 
 #[rustfmt::skip]
 #[allow(clippy::expect_used, reason = "fixed deontic fixtures must parse and lower")]
@@ -48,7 +44,7 @@ fn hset(n: u64) -> hegel::Settings {
 #[allow(clippy::expect_used, reason = "fixed deontic fixtures must parse and lower")]
 fn lowering_fragment_defeat_source_and_property() {
     let fix = obligation();
-    let (always, never, eventually, until) = (Lm::Always {}, Lm::Never {}, Lm::Eventually {}, Lm::Until { predicate: zen("self.ready") });
+    let (always, never, eventually, until) = (Lm::Always {}, Lm::Never {}, Lm::Eventually {}, Lm::Until { predicate: core_read_bool("ready") });
     let (mm, pm) = (Some(Llr::ModalityMismatch), Some(Llr::Permission));
     let ts = [None, fix.law.timing.clone(), Some(LawTiming::BeforeDeadline { property: "approved_by".into() })];
     for (g, op, ord, tmd) in [

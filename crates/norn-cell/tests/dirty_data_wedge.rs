@@ -760,7 +760,7 @@ fn accounts(base_feed: bool, billing: bool) -> Vec<ArtifactEnvelope> {
         envelope("crm.Accountable.interface", "entity", json!({"entityVersion":"2.0","interface":{"name":INTERFACE,"properties":fields}}), json!([])),
         envelope("crm.Account.entity", "entity", json!({"entityVersion":"2.0","objectType":{"name":ACCOUNT,"implements":[INTERFACE],"properties":fields}}), json!([])),
     ]);
-    let law = |id, owner, subject, expression, rationale, dependencies| {
+    let law = |id, owner, subject, expression: serde_json::Value, rationale, dependencies| {
         envelope(
             &format!("{id}.law"),
             "law",

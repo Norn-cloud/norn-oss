@@ -4424,11 +4424,6 @@ mod tests {
         }
     }
 
-    /// MANIFEST-LAWS-1: `DuckDB` materializes a query's whole
-    /// result before its first row is read, so the candidate query of a
-    /// residue page carries no value: only each row's id, rules and value
-    /// bytes. Three residue rows of 3 MiB text each: the candidates read
-    /// three narrow rows, and the page reads and answers the one that fits.
     proptest::proptest! {
         #![proptest_config(proptest::test_runner::Config::with_cases(5))]
         #[test]

@@ -250,9 +250,6 @@ async fn revisions_install_atomically_compare_and_set_and_survive_restore(dashbo
     );
 }
 
-/// A retained revision never changes the kernel: installing one over another
-/// set or receipt is refused, so every definitions version a retained save
-/// commits has the kernel identity (receipt) of the one before it.
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
@@ -283,8 +280,6 @@ proptest::proptest! {
     }
 }
 
-/// A cell provisioned before the retained table existed gains it when the
-/// provisioning path reopens it, so retained installs and reads work.
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
@@ -445,10 +440,6 @@ impl norn_cell::engine::SqlEngine for ReadbackFault {
     }
 }
 
-/// an install answers the revision its own transaction committed,
-/// never a separate readback. A read that fails after the commit cannot turn
-/// a committed install into a refusal, so a host never keeps serving the
-/// old revision's policy over the new set.
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]

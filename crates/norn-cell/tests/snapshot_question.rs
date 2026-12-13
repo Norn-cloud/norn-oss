@@ -208,10 +208,6 @@ fn load(store: &mut HostStore, southern: i64) {
     }
 }
 
-/// METRIC-SNAPSHOT-ASOF-1 at a knowledge cutoff: the stock as it was known
-/// at each earlier commit, asked later, answers as it did then (a version
-/// committed since is not yet known), so a trace at the answer's frontier
-/// reads the members that answer named.
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(12))]
     #[test]
@@ -239,9 +235,6 @@ proptest::proptest! {
     }
 }
 
-/// "See the records" on a semi-additive card: the weekly stock answered,
-/// then moved by a later commit, traces at its answer's frontier and clock
-/// to every member of the week it named.
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
@@ -278,8 +271,6 @@ proptest::proptest! {
     }
 }
 
-/// Grouped by a non-time property, the stock is read as of the window's end,
-/// and each subject is in the group its as-of version names.
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]

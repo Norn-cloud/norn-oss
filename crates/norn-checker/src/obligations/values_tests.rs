@@ -124,7 +124,9 @@ fn evaluator(program: &CoreProgram, a: i128, b: i128) -> Option<bool> {
     let core = admit_core(program.clone(), &CoreEnv { aliases, budget }).ok()?;
     let mut reads = BTreeMap::new();
     for (path, ty) in core.read_types() {
-        let scaled = [a, b][["a", "b"].iter().position(|p| *p == path.property)?];
+        let scaled = [a, b][["a", "b"]
+            .iter()
+            .position(|p| *p == path.property.as_str())?];
         let raw = RuntimeValue::from_json_text(decimal(scaled, 2)).ok()?;
         let val = norn_core::persisted::core(ty, &raw)?.into_snapshot_read()?;
         reads.insert(path.clone(), val);
@@ -378,10 +380,15 @@ fn near_i64() -> impl Strategy<Value = i128> {
 
 fn int_shapes() -> impl Strategy<Value = Shape> {
     use BinOp::{And, Eq, Ge, Gt, Le, Lt, Ne, Or};
-    let cmps = prop::sample::select(vec![Eq, Ne, Lt, Le, Gt, Ge]);
-    let atom = (cmps, near_i64(), any::<bool>());
+    let atom = || {
+        (
+            prop::sample::select(vec![Eq, Ne, Lt, Le, Gt, Ge]),
+            near_i64(),
+            any::<bool>(),
+        )
+    };
     let joints = prop::sample::select(vec![And, Or]);
-    (atom.clone(), joints, atom, any::<bool>())
+    (atom(), joints, atom(), any::<bool>())
 }
 
 proptest! {

@@ -273,7 +273,6 @@ fn capture_observed_item(cell: &mut ItemCell, delivery: &str, key: &str, code: &
     commit_observed_snapshot(cell, &cat, &slice, &turn, snap).expect("captured");
 }
 
-/// Edits to migrated columns cannot clear quarantine.
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
@@ -703,7 +702,6 @@ fn bounds(vals: Vec<usize>) -> Vec<Option<usize>> {
     out
 }
 
-/// Batch results match point reads across every evidence and receipt budget threshold.
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
@@ -745,7 +743,6 @@ proptest::proptest! {
     }
 }
 
-/// A missing or altered emitting receipt fails closed on every batch path.
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]

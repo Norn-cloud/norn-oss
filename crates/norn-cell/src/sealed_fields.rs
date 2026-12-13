@@ -730,8 +730,7 @@ mod tests {
     };
 
     #[test]
-    fn seal_unseal_tamper_and_shred_preserves_receipt_chain()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn seal_unseal_tamper_and_shred_preserves_receipt_chain() {
         norn_testkit::check_property(
             &norn_testkit::Settings::new(file!()).cases(6),
             &(proptest::array::uniform16(proptest::num::u8::ANY)),
@@ -821,13 +820,11 @@ mod tests {
                     .map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
             },
         );
-        Ok(())
     }
 
     #[cfg(feature = "native")]
     #[test]
-    fn sqlite_subject_key_store_persists_and_shreds_atomically()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn sqlite_subject_key_store_persists_and_shreds_atomically() {
         norn_testkit::check_property(
             &norn_testkit::Settings::new(file!()).cases(6),
             &(proptest::array::uniform16(proptest::num::u8::ANY)),
@@ -861,6 +858,5 @@ mod tests {
                     .map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
             },
         );
-        Ok(())
     }
 }

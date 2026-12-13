@@ -38,10 +38,9 @@ fn def_opts(src: &str) -> DefOpts {
 }
 
 fn expected_code(path: &Path) -> Res<String> {
-    let strip = |l: &str| l.trim().strip_prefix("// expect: ").map(str::trim);
     read(path)?
         .lines()
-        .find_map(strip)
+        .find_map(|l| l.trim().strip_prefix("// expect: ").map(str::trim))
         .map(str::to_owned)
         .ok_or_else(|| format!("{} has no `// expect: CODE` header", path.display()).into())
 }
@@ -63,7 +62,7 @@ fn one_flow(
     o: &FlowOpts,
 ) -> Res<FlowCompileOutput> {
     match na::compile_flow_program(c, p, &[v], o)?.into_iter().next() {
-        Some(FlowOut::Ok(out)) => Ok(out),
+        Some(FlowOut::Ok(out)) => Ok(*out),
         _ => Err(format!("flow `{v}` failed").into()),
     }
 }
@@ -316,7 +315,7 @@ fn oracle_compiler_rejection_parity_preserves_profile_and_schema_refusals() -> R
         else {
             return Err(format!("`{name}` compiled").into());
         };
-        has_code(diagnostics, &expected_code(&closed_dir.join(name))?, name);
+        has_code(&diagnostics, &expected_code(&closed_dir.join(name))?, name);
     }
     Ok(())
 }

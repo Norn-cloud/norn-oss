@@ -82,11 +82,6 @@ proptest::proptest! {
     }
 }
 
-/// a single-write commit (no consumes, no idempotency key) has a
-/// receipt hash that commits to its values, so a reader without the Values
-/// grant could test guesses offline. A restricted bucket withholds it; an
-/// unrestricted bucket keeps it (the host keys it for a reader without
-/// whole-world Values).
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]

@@ -66,7 +66,19 @@ pub(super) fn effective_law_formula(
                 norn_ir::v2::ty::CoreType::Int(_) => 0_u32,
                 norn_ir::v2::ty::CoreType::Decimal(dec) => u32::from(dec.scale),
                 norn_ir::v2::ty::CoreType::Quantity(qty) => u32::from(qty.amount.scale),
-                _ => return Err("law comparison lacks numeric type evidence".to_owned()),
+                norn_ir::v2::ty::CoreType::Bool
+                | norn_ir::v2::ty::CoreType::Currency
+                | norn_ir::v2::ty::CoreType::Text { .. }
+                | norn_ir::v2::ty::CoreType::Enum { .. }
+                | norn_ir::v2::ty::CoreType::Instant
+                | norn_ir::v2::ty::CoreType::Date
+                | norn_ir::v2::ty::CoreType::Duration
+                | norn_ir::v2::ty::CoreType::Option { .. }
+                | norn_ir::v2::ty::CoreType::List { .. }
+                | norn_ir::v2::ty::CoreType::Record { .. }
+                | norn_ir::v2::ty::CoreType::JsonExt => {
+                    return Err("law comparison lacks numeric type evidence".to_owned());
+                }
             };
             if let Some(existing) = scale {
                 if existing != field_scale {
@@ -143,7 +155,14 @@ fn predicate_to_formula(
         P::Gt(a, b) => cmp(CmpOp::Gt, a, b, vars),
         P::Eq(a, b) => cmp(CmpOp::Eq, a, b, vars),
         P::Ne(a, b) => cmp(CmpOp::Ne, a, b, vars),
-        _ => Err("unsupported predicate construct in octagon law lock".to_owned()),
+        P::Read(_)
+        | P::Add(..)
+        | P::Sub(..)
+        | P::Int(_)
+        | P::Decimal(_)
+        | P::Text(_)
+        | P::Enum(_)
+        | P::None => Err("unsupported predicate construct in octagon law lock".to_owned()),
     }
 }
 
@@ -204,7 +223,20 @@ fn collect_linear(
                 vars,
             )
         }
-        _ => Err("non-linear or non-numeric operand in octagon law lock".to_owned()),
+        P::Bool(_)
+        | P::Read(_)
+        | P::Not(_)
+        | P::And(..)
+        | P::Or(..)
+        | P::Eq(..)
+        | P::Ne(..)
+        | P::Lt(..)
+        | P::Le(..)
+        | P::Gt(..)
+        | P::Ge(..)
+        | P::Text(_)
+        | P::Enum(_)
+        | P::None => Err("non-linear or non-numeric operand in octagon law lock".to_owned()),
     }
 }
 

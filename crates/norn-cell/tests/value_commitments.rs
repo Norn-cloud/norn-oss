@@ -639,7 +639,7 @@ proptest::proptest! {
             runtime(json!({"input":{"message":CLASSIFIED,"markings":["pii.contact"]}}));
         let observation =
             runtime(json!({"type":"observation.recorded","payload":{"message":CLASSIFIED}}));
-        let consume_observation = Consumption::Observation { observation_id: delivery.into() };
+        let consume_observation = Consumption::Observation { observation_id: delivery };
         for (event, consumes) in [(finding, None), (observation, Some(consume_observation))] {
             let mut store = mem();
             if consumes.is_some() {

@@ -551,15 +551,29 @@ export const ReversibleEvent = Norn.interfaceType({
   ],
 })
 
-const Measured = {
+const EventAction = Schema.Literals(["transfer_ownership", "transfer_custody", "consume", "produce"])
+const EventFacts = Schema.Struct({
+  quantity: Norn.ref("core.quantity"),
+  action: EventAction,
   unit: Schema.NullOr(Norn.ref("ucum.unit_code")),
   currency: Schema.NullOr(Norn.ref("core.code")),
-}
-const EventAction = Schema.Literals(["transfer_ownership", "transfer_custody", "consume", "produce"])
-const EventFacts = Schema.Struct({ quantity: Norn.ref("core.quantity"), action: EventAction, ...Measured })
-const HoldMeasure = Schema.Struct({ ...Measured, resource: Schema.Struct(Measured) })
+})
+const HoldMeasure = Schema.Struct({
+  unit: Schema.NullOr(Norn.ref("ucum.unit_code")),
+  currency: Schema.NullOr(Norn.ref("core.code")),
+  resource: Schema.Struct({
+    unit: Schema.NullOr(Norn.ref("ucum.unit_code")),
+    currency: Schema.NullOr(Norn.ref("core.code")),
+  }),
+})
 const EventReversal = Schema.Struct({ reverses: Schema.NullOr(EventFacts) })
-const EventWithOriginal = Schema.Struct({ quantity: Norn.ref("core.quantity"), action: EventAction, ...Measured, reverses: EventFacts })
+const EventWithOriginal = Schema.Struct({
+  quantity: Norn.ref("core.quantity"),
+  action: EventAction,
+  unit: Schema.NullOr(Norn.ref("ucum.unit_code")),
+  currency: Schema.NullOr(Norn.ref("core.code")),
+  reverses: EventFacts,
+})
 const ReversibleFlag = Schema.Struct({ is_reversal: Schema.Boolean, reverses: Schema.NullOr(Schema.Struct({ is_reversal: Schema.Boolean })) })
 const ReversibleWithOriginal = Schema.Struct({ is_reversal: Schema.Boolean, reverses: Schema.Struct({ is_reversal: Schema.Boolean }) })
 const HoldableBalance = Schema.Struct({

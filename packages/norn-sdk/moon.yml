@@ -12,3 +12,4 @@ tasks:
       - "group://typescript"
     deps:
       - "~:install"
+      - "authoring:install"

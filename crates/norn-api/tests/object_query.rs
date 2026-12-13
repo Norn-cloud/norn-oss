@@ -293,10 +293,10 @@ proptest::proptest! {
         assert!(!rows[0].withheld);
         assert_eq!(rows[0].withheld_properties.as_slice(), no_withheld);
         let point = |actor| get_queried_object(&host, &scope(), Some(actor), TYPE, WITHHELD[0], &Mapping).unwrap();
-        let row = point("pop");
-        assert!(row.withheld && row.values.is_none() && row.version.is_none());
-        let row = point("full");
-        assert!(!row.withheld && row.values.is_some());
+        let popped = point("pop");
+        assert!(popped.withheld && popped.values.is_none() && popped.version.is_none());
+        let full_row = point("full");
+        assert!(!full_row.withheld && full_row.values.is_some());
         for limit in ["1", "3", "8", "50"] {
             let all = pages(&host, "pop", &params(Some(limit), None, None));
             let expected = (1..=8).map(|id| format!("R-{id:02}")).collect::<Vec<_>>();

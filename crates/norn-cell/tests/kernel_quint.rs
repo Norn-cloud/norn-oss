@@ -1025,7 +1025,7 @@ proptest::proptest! {
         .expect("admission");
         let bounds = Bounds {
             action: "stress.receipt.inspect.action".into(),
-            identity: receipt.into(),
+            identity: receipt,
             inputs: BTreeMap::from([
                 ("delivered".into(), ("1".into(), "4".into())),
                 ("accepted".into(), ("0".into(), "4".into())),

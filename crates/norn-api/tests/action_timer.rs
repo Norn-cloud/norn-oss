@@ -50,7 +50,7 @@ fn call(host: &DevHost<FaultEngine>, action: &str, ids: &Value, now: u64) -> Che
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(6))]
     #[test]
-    fn expiry_is_atomic_after_a_store_failure_or_prior_confirmation(generated in 1_u64..3500000) {
+    fn expiry_is_atomic_after_a_store_failure_or_prior_confirmation(generated in 1_u64..3_500_000) {
         for confirmed in [false, true] {
             assert_timer_disposition(confirmed, generated).map_err(|e| proptest::test_runner::TestCaseError::fail(e.to_string()))?;
         }

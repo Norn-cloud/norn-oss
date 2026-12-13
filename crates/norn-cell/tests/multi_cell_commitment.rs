@@ -270,7 +270,7 @@ fn quota_transfer_dedupes_reordered_messages_and_survives_restore() -> TestResul
 }
 
 #[test]
-fn weighted_cuts_preserve_laws_only_with_bound_escrow() -> TestResult {
+fn weighted_cuts_preserve_laws_only_with_bound_escrow() {
     norn_testkit::check_property(
         &norn_testkit::Settings::new(file!()).cases(6),
         &(1u64..100),
@@ -327,5 +327,4 @@ fn weighted_cuts_preserve_laws_only_with_bound_escrow() -> TestResult {
             result.map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
         },
     );
-    Ok(())
 }

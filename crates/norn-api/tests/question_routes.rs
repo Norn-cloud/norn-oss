@@ -546,7 +546,7 @@ fn oracle_live_route_documents_conform_to_the_generated_sdk() {
         .collect();
     let live = cfg(Mode::Live);
     let trace = |fixture: &Fx, actor| fixture.tr_ok(actor, &fixture.live(actor).lineage_ref, WEEK);
-    let (mapped, plan, context, _, dir) = lineage_support::loaded();
+    let (mapped, plan, context, _, dir) = lineage_support::loaded_with_extra_source_bytes(0);
     let model = mapped.owner().model().clone();
     drop(mapped);
     let path = dir.path().join("cell.sqlite");
