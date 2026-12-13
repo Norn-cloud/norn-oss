@@ -493,7 +493,7 @@ mod tests {
                     def["name"] = json!(name);
                     let payload = json!({"entityVersion":"2.0","objectType":def});
                     let mut item = env(&name, "entity", "source.Synced.interface", payload);
-                    item["scope"]["workspaceId"] = json!(workspace);
+                    item["scope"]["workspaceId"] = json!(if workspace == "left" { generated.as_str() } else { workspace.as_str() });
                     pool[alias] = item;
                 }
                 let gates: Table<[String; 2]> = serde_json::from_value(data["cliGates"].clone())?;

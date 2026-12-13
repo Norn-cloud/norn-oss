@@ -271,7 +271,7 @@ fn wire(d: &impl serde::Serialize) -> String {
 fn h_commit(h: &HistoricalQuestionResult) -> &str {
     match &h.world {
         World::Historical { commit } => &commit.0,
-        _ => panic!("hist"),
+        World::Main | World::Fork { .. } => panic!("hist"),
     }
 }
 fn result_of(answer: &DisclosedAnswer) -> &QueryResult {
@@ -362,7 +362,6 @@ fn correction() -> FactWriteRow {
     put(E_ID, 75_000, 72_000, "2026-10-23T12:01:00Z", "gold")
 }
 
-#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn cfg(mode: Mode) -> Fx {
     cfg_with_skew(mode, 1)
 }
@@ -381,8 +380,8 @@ fn cfg_with_skew(mode: Mode, skew: u64) -> Fx {
             cutoff = (!matches!(mode, Mode::MissingCut)).then_some(point);
             cev(&mut store, &scope, CLOCK + 1000, vec![correction()], vec![]);
         }
-        Mode::Fresh => context.now_ms = context.now_ms.checked_add(1000).unwrap(),
-        Mode::Stale => context.now_ms = context.now_ms.checked_add(6000).unwrap(),
+        Mode::Fresh => context.now_ms = context.now_ms.checked_add(1000).expect("fresh clock"),
+        Mode::Stale => context.now_ms = context.now_ms.checked_add(6000).expect("stale clock"),
         Mode::Incomplete => {
             for watermark in context
                 .watermarks
@@ -404,7 +403,7 @@ fn cfg_with_skew(mode: Mode, skew: u64) -> Fx {
                         && values["metal"].as_str() == Some("gold")
                         && values["occurred_at"]
                             .as_str()
-                            .unwrap()
+                            .expect("fixture timestamp")
                             .starts_with("2026-10-23") =>
                     {
                         values.insert("occurred_at".into(), "2026-10-14T12:00:00Z".into());
@@ -414,7 +413,7 @@ fn cfg_with_skew(mode: Mode, skew: u64) -> Fx {
                             values,
                         })
                     }
-                    _ => None,
+                    FactWriteRow::Put { .. } | FactWriteRow::Delete { .. } => None,
                 })
                 .collect::<Vec<_>>();
             assert_eq!(moves.len(), 3);

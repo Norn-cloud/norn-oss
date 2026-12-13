@@ -251,35 +251,27 @@ const LTV_APPRAISED: &str = "SubClassOf(ex-rt:LoanToValueRatio ObjectSomeValuesF
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(6))]
     #[test]
-    fn owl_closed_witness_policy_requires_existence_only(generated in proptest::bool::ANY) {
-        let import = ratios(if generated { WitnessPolicy::Closed } else { WitnessPolicy::Open });
+    fn filler_scoped_witnesses_follow_the_import_policy(closed in proptest::bool::ANY) {
+        let import = ratios(if closed { WitnessPolicy::Closed } else { WitnessPolicy::Open });
         let interfaces = interfaces(&import);
-        let argument = link(&interfaces, "ex.rt.LoanToValueRatio", "has_argument").unwrap();
-        assert_eq!(argument["target"], "ex.rt.Quantity");
-        assert_eq!(argument["cardinality"]["required"] == true, generated);
+        let argument = link(&interfaces, "ex.rt.LoanToValueRatio", "has_argument");
+        assert_eq!(argument.is_some(), closed);
+        if let Some(argument) = argument {
+            assert_eq!(argument["target"], "ex.rt.Quantity");
+            assert_eq!(argument["cardinality"]["required"], true);
+        }
         for axiom in [LTV_PRINCIPAL, LTV_APPRAISED] {
             let entry = import.loss_report.entry(&SourceElement::definition("owl.axiom", axiom)).unwrap();
-            assert!(
-                matches!(&entry.disposition, Disposition::Mapped { degraded: Some(d), .. } if d.code == "format.owl.filler_scoped"),
-                "{axiom}: {:?}",
-                entry.disposition
-            );
+            let disposition = &entry.disposition;
+            if closed {
+                assert!(matches!(disposition, Disposition::Mapped { degraded: Some(d), .. } if d.code == "format.owl.filler_scoped"), "{axiom}: {disposition:?}");
+            } else {
+                assert!(matches!(disposition, Disposition::Deferred { code, .. } if code == "format.owl.filler_scoped"), "{axiom}: {disposition:?}");
+            }
         }
         let owns = link(&interfaces, "ex.rt.Holder", "owns").unwrap();
         assert_eq!(owns["cardinality"]["to"], "many");
     }
-}
-
-fn property<'a>(
-    interfaces: &'a BTreeMap<String, Value>,
-    class: &str,
-    id: &str,
-) -> Option<&'a Value> {
-    interfaces[class]["properties"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|property| property["id"] == id)
 }
 
 proptest::proptest! {
