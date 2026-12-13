@@ -4,9 +4,14 @@ use std::str::FromStr;
 
 use serde::Deserialize;
 
+use crate::ir::{MAX_SCALED_SCALE, ScaledOp};
 use crate::{Fault, Result};
 
-#[derive(Clone, Copy, Debug, Default, Deserialize)]
+/// Maximum 96-bit decimal mantissa magnitude (`2^96 - 1`), matching Core's
+/// fixed-precision decimal bound without linking production crates.
+pub(crate) const MAX_SCALED_MANTISSA: i128 = (1_i128 << 96) - 1;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Rounding {
     #[default]
@@ -133,6 +138,88 @@ pub(crate) fn signed(n: u128, negative: bool) -> Result<i128> {
     Ok(if negative { -n } else { n })
 }
 
+fn pow10(exp: u8) -> Option<i128> {
+    10_i128.checked_pow(u32::from(exp))
+}
+
+fn normalize_parts(mut mantissa: i128, mut scale: u8) -> (i128, u8) {
+    if mantissa == 0 {
+        return (0, 0);
+    }
+    while scale > 0 {
+        let Some(rem) = mantissa.checked_rem(10) else {
+            break;
+        };
+        if rem != 0 {
+            break;
+        }
+        let Some(next) = mantissa.checked_div(10) else {
+            break;
+        };
+        mantissa = next;
+        scale -= 1;
+    }
+    (mantissa, scale)
+}
+
+fn scaled_coefficient(scale: u8, value: Dec) -> Result<i128> {
+    let (mantissa, norm_scale) = normalize_parts(value.mantissa, value.scale);
+    if scale > MAX_SCALED_SCALE {
+        return Err(Fault::Code("type"));
+    }
+    let places = scale
+        .checked_sub(norm_scale)
+        .ok_or(Fault::Code("rounding-required"))?;
+    let factor = pow10(places).ok_or(Fault::Code("overflow"))?;
+    mantissa.checked_mul(factor).ok_or(Fault::Code("overflow"))
+}
+
+pub(crate) fn rounded_quotient(
+    rounding: Rounding,
+    numerator: i128,
+    denominator: i128,
+) -> Result<i128> {
+    if denominator == 0 {
+        return Err(Fault::Code("div-by-zero"));
+    }
+    let quotient = numerator
+        .checked_div(denominator)
+        .ok_or(Fault::Code("overflow"))?;
+    let remainder = numerator
+        .checked_rem(denominator)
+        .ok_or(Fault::Code("overflow"))?;
+    if remainder == 0 {
+        return Ok(quotient);
+    }
+    let same_sign = (numerator < 0) == (denominator < 0);
+    let round_away = match rounding {
+        Rounding::Refuse => return Err(Fault::Code("rounding-required")),
+        Rounding::TowardZero => false,
+        Rounding::Floor => !same_sign,
+        Rounding::HalfEven | Rounding::HalfAwayFromZero => {
+            let magnitude = remainder.unsigned_abs();
+            let complement = denominator
+                .unsigned_abs()
+                .checked_sub(magnitude)
+                .ok_or(Fault::Code("overflow"))?;
+            let tie_rounds = match rounding {
+                Rounding::HalfAwayFromZero => true,
+                Rounding::HalfEven => quotient.checked_rem(2) != Some(0),
+                Rounding::Refuse | Rounding::TowardZero | Rounding::Floor => false,
+            };
+            magnitude > complement || (magnitude == complement && tie_rounds)
+        }
+    };
+    if round_away {
+        let direction = if same_sign { 1_i128 } else { -1_i128 };
+        quotient
+            .checked_add(direction)
+            .ok_or(Fault::Code("overflow"))
+    } else {
+        Ok(quotient)
+    }
+}
+
 impl Dec {
     /// Divide and quantize once at the requested scale.
     ///
@@ -242,11 +329,63 @@ impl Dec {
             _ => Err(Fault::Code("operator")),
         }
     }
+
+    /// Checked fixed-scale binary operation over exact `i128` intermediates
+    /// with a 96-bit final decimal bound (`scale <= 18`).
+    ///
+    /// # Errors
+    /// Returns `type` for `scale > 18`, `rounding-required` when an operand is
+    /// finer than `scale` or `Rounding::Refuse` sees a non-zero remainder,
+    /// `div-by-zero` for a zero divisor after checked dividend scaling, or
+    /// `overflow` when an intermediate exceeds `i128` or the final mantissa
+    /// exceeds 96 bits.
+    pub(crate) fn scaled_binary(
+        self,
+        rhs: Self,
+        op: ScaledOp,
+        scale: u8,
+        rounding: Rounding,
+    ) -> Result<Self> {
+        if scale > MAX_SCALED_SCALE {
+            return Err(Fault::Code("type"));
+        }
+        let left = scaled_coefficient(scale, self)?;
+        let right = scaled_coefficient(scale, rhs)?;
+        let factor = pow10(scale).ok_or(Fault::Code("overflow"))?;
+        let checked = match op {
+            ScaledOp::Add => left.checked_add(right).ok_or(Fault::Code("overflow"))?,
+            ScaledOp::Subtract => left.checked_sub(right).ok_or(Fault::Code("overflow"))?,
+            ScaledOp::Multiply => {
+                let product = left.checked_mul(right).ok_or(Fault::Code("overflow"))?;
+                rounded_quotient(rounding, product, factor)?
+            }
+            ScaledOp::Divide => {
+                let dividend = left.checked_mul(factor).ok_or(Fault::Code("overflow"))?;
+                rounded_quotient(rounding, dividend, right)?
+            }
+        };
+        if !(-MAX_SCALED_MANTISSA..=MAX_SCALED_MANTISSA).contains(&checked) {
+            return Err(Fault::Code("overflow"));
+        }
+        Ok(Self {
+            mantissa: checked,
+            scale,
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Dec, Rounding};
+    use super::{Dec, MAX_SCALED_MANTISSA, Rounding, rounded_quotient};
+    use crate::ir::ScaledOp;
+
+    const ALL_ROUNDINGS: [Rounding; 5] = [
+        Rounding::Refuse,
+        Rounding::TowardZero,
+        Rounding::HalfEven,
+        Rounding::HalfAwayFromZero,
+        Rounding::Floor,
+    ];
 
     #[test]
     fn scaling_handles_full_width_and_deep_fractional_places() -> crate::Result<()> {
@@ -302,6 +441,201 @@ mod tests {
                 let paid = Dec::from(numerator).div(Dec::from(60), 0, Rounding::HalfEven)?;
                 assert_eq!(paid, Dec::from(expected));
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn scaled_rounded_quotient_covers_small_domain_and_i128_min() {
+        for rounding in ALL_ROUNDINGS {
+            for n in i8::MIN..=i8::MAX {
+                let n = i128::from(n);
+                for d in i8::MIN..=i8::MAX {
+                    let d = i128::from(d);
+                    let got = rounded_quotient(rounding, n, d);
+                    if d == 0 {
+                        assert_eq!(got.unwrap_err().code(), "div-by-zero");
+                        continue;
+                    }
+                    if rounding == Rounding::Refuse && n % d != 0 {
+                        assert_eq!(got.unwrap_err().code(), "rounding-required");
+                        continue;
+                    }
+                    let actual = got.unwrap();
+                    match rounding {
+                        Rounding::Refuse | Rounding::TowardZero => assert_eq!(actual, n / d),
+                        Rounding::Floor => {
+                            let (nn, dd) = if d < 0 { (-n, -d) } else { (n, d) };
+                            assert!(actual * dd <= nn && nn < (actual + 1) * dd);
+                        }
+                        Rounding::HalfEven | Rounding::HalfAwayFromZero => {
+                            let err = (n - actual * d).abs();
+                            assert!(2 * err <= d.abs());
+                            if 2 * err == d.abs() {
+                                if rounding == Rounding::HalfEven {
+                                    assert_eq!(actual % 2, 0);
+                                } else {
+                                    assert_eq!(actual.abs(), (n / d).abs() + 1);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for n in [i128::MIN, i128::MIN + 1, -1, 0, 1, i128::MAX] {
+                for d in [0_i128, 1, -1] {
+                    let got = rounded_quotient(rounding, n, d);
+                    if d == 0 {
+                        assert_eq!(got.unwrap_err().code(), "div-by-zero");
+                    } else if n == i128::MIN && d == -1 {
+                        assert_eq!(got.unwrap_err().code(), "overflow");
+                    } else {
+                        assert_eq!(got.unwrap(), if d == 1 { n } else { -n });
+                    }
+                }
+            }
+        }
+        let (half, min_div_3) = (1_i128 << 126, i128::MIN / 3);
+        let cases: [(i128, i128, [std::result::Result<i128, &str>; 5]); 7] = [
+            (
+                -half,
+                i128::MIN,
+                [Err("rounding-required"), Ok(0), Ok(0), Ok(1), Ok(0)],
+            ),
+            (
+                half,
+                i128::MIN,
+                [Err("rounding-required"), Ok(0), Ok(0), Ok(-1), Ok(-1)],
+            ),
+            (
+                1,
+                i128::MIN,
+                [Err("rounding-required"), Ok(0), Ok(0), Ok(0), Ok(-1)],
+            ),
+            (
+                i128::MIN + 1,
+                i128::MIN,
+                [Err("rounding-required"), Ok(0), Ok(1), Ok(1), Ok(0)],
+            ),
+            (
+                i128::MAX,
+                i128::MIN,
+                [Err("rounding-required"), Ok(0), Ok(-1), Ok(-1), Ok(-1)],
+            ),
+            (i128::MIN, i128::MIN, [Ok(1), Ok(1), Ok(1), Ok(1), Ok(1)]),
+            (
+                i128::MIN,
+                3,
+                [
+                    Err("rounding-required"),
+                    Ok(min_div_3),
+                    Ok(min_div_3 - 1),
+                    Ok(min_div_3 - 1),
+                    Ok(min_div_3 - 1),
+                ],
+            ),
+        ];
+        for (n, d, wants) in cases {
+            for (rounding, want) in ALL_ROUNDINGS.into_iter().zip(wants) {
+                let got = rounded_quotient(rounding, n, d);
+                match want {
+                    Ok(v) => assert_eq!(got.unwrap(), v, "{rounding:?} {n}/{d}"),
+                    Err(code) => assert_eq!(got.unwrap_err().code(), code, "{rounding:?} {n}/{d}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn scaled_binary_enforces_i128_intermediates_96bit_final_and_scale_limit() -> crate::Result<()>
+    {
+        let max_dec = Dec {
+            mantissa: MAX_SCALED_MANTISSA,
+            scale: 0,
+        };
+        let min_dec = Dec {
+            mantissa: -MAX_SCALED_MANTISSA,
+            scale: 0,
+        };
+        let ten_10 = Dec {
+            mantissa: 10_i128.pow(10),
+            scale: 0,
+        };
+        let ten_19 = Dec {
+            mantissa: 10_i128.pow(19),
+            scale: 0,
+        };
+        let neg_ten_19 = Dec {
+            mantissa: -10_i128.pow(19),
+            scale: 0,
+        };
+        let over_scale_zero = Dec {
+            mantissa: 0,
+            scale: 19,
+        };
+        let one_0100: Dec = "1.0100".parse()?;
+        let fine: Dec = "0.001".parse()?;
+
+        // Exact i128 intermediates (>96-bit) that land back inside 96 bits succeed.
+        assert_eq!(
+            ten_19
+                .scaled_binary(neg_ten_19, ScaledOp::Add, 18, Rounding::Refuse)?
+                .to_string(),
+            "0.000000000000000000"
+        );
+        assert_eq!(
+            max_dec
+                .scaled_binary(Dec::from(10), ScaledOp::Divide, 1, Rounding::Refuse)?
+                .to_string(),
+            "7922816251426433759354395033.5"
+        );
+        assert_eq!(
+            one_0100
+                .scaled_binary(over_scale_zero, ScaledOp::Add, 2, Rounding::Refuse)?
+                .to_string(),
+            "1.01"
+        );
+
+        // Precise trap mapping across scale limit, operand precision, 96-bit bound,
+        // intermediate overflow, and div-by-zero precedence.
+        for rounding in ALL_ROUNDINGS {
+            assert_eq!(
+                fine.scaled_binary(Dec::from(1), ScaledOp::Add, 2, rounding)
+                    .unwrap_err()
+                    .code(),
+                "rounding-required"
+            );
+        }
+        for (a, b, op, scale, code) in [
+            (Dec::from(1), Dec::from(1), ScaledOp::Add, 19, "type"),
+            (max_dec, Dec::from(1), ScaledOp::Add, 0, "overflow"),
+            (min_dec, Dec::from(1), ScaledOp::Subtract, 0, "overflow"),
+            (ten_10, Dec::from(1), ScaledOp::Multiply, 18, "overflow"),
+            (ten_10, Dec::from(0), ScaledOp::Divide, 18, "overflow"),
+            (
+                Dec::from(0),
+                Dec::from(0),
+                ScaledOp::Divide,
+                2,
+                "div-by-zero",
+            ),
+            (
+                Dec {
+                    mantissa: i128::MIN,
+                    scale: 0,
+                },
+                Dec::from(-1),
+                ScaledOp::Divide,
+                0,
+                "overflow",
+            ),
+        ] {
+            assert_eq!(
+                a.scaled_binary(b, op, scale, Rounding::Refuse)
+                    .unwrap_err()
+                    .code(),
+                code
+            );
         }
         Ok(())
     }

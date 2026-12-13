@@ -5,6 +5,7 @@ use crate::decimal::Rounding;
 use crate::value::Ty;
 
 pub(crate) const MAX_TAKE_SCALARS: u32 = 16_384;
+pub(crate) const MAX_SCALED_SCALE: u8 = 18;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -208,6 +209,17 @@ pub(crate) enum Op {
     List {
         items: Vec<u32>,
     },
+    ListConcat {
+        lhs: u32,
+        rhs: u32,
+    },
+    ScaledBinary {
+        fun: ScaledOp,
+        lhs: u32,
+        rhs: u32,
+        scale: u8,
+        rounding: Rounding,
+    },
     Field {
         record: u32,
         field: String,
@@ -224,6 +236,15 @@ pub(crate) enum Op {
         key: String,
         as_of: Option<u32>,
     },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum ScaledOp {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
 }
 
 #[derive(Debug, Deserialize)]

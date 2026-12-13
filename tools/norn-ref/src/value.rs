@@ -246,6 +246,11 @@ fn charge_canonical_string(text: &str, remaining: u64) -> Option<u64> {
     Some(left)
 }
 
+fn canonical_string_bytes(text: &str, limit: u64) -> Option<u64> {
+    let rem = charge_canonical_string(text, limit)?;
+    Some(limit - rem)
+}
+
 fn charge_canonical_value(value: &Value, depth: usize, remaining: u64) -> Option<u64> {
     if depth > MAX_JSON_NESTING_DEPTH {
         return None;
@@ -452,5 +457,133 @@ impl Ty {
             }
             _ => Err(Fault::Code("type")),
         }
+    }
+
+    fn measure_conformed(&self, value: &Value) -> Result<Option<(u64, usize)>> {
+        match (self, value) {
+            (Self::Decimal(t) | Self::Quantity { amount: t, .. }, v) => {
+                let d = v.number()?.rescale(t.scale, t.rounding)?;
+                if d < t.lo.parse()? || d > t.hi.parse()? {
+                    return Err(Fault::Code("out-of-range"));
+                }
+                Ok(Some((canonical_decimal_bytes(d), 0)))
+            }
+            (Self::Int { lo, hi }, Value::Int(n)) if (*lo..=*hi).contains(n) => {
+                Ok(Some((signed_int_bytes(i128::from(*n)), 0)))
+            }
+            (Self::Enum { values }, Value::Enum(s) | Value::Text(s)) if values.contains(s) => {
+                Ok(canonical_string_bytes(s, MAX_LIST_CANONICAL_BYTES).map(|bytes| (bytes, 0)))
+            }
+            (Self::Int { .. } | Self::Enum { .. }, _) => Err(Fault::Code("out-of-range")),
+            (Self::Text { max_bytes }, Value::Text(s)) => {
+                if s.len() > (*max_bytes).min(MAX_TEXT_BYTES) {
+                    Err(Fault::Code("text-too-long"))
+                } else {
+                    Ok(canonical_string_bytes(s, MAX_LIST_CANONICAL_BYTES).map(|bytes| (bytes, 0)))
+                }
+            }
+            (Self::Currency, Value::Text(s))
+                if s.len() == 3 && s.bytes().all(|c| c.is_ascii_uppercase()) =>
+            {
+                Ok(Some((5, 0)))
+            }
+            (Self::Option { .. }, Value::Option(None)) => Ok(Some((4, 0))),
+            (Self::Date, Value::Date(_)) => Ok(Some((12, 0))),
+            (Self::Instant, Value::Instant(nanos)) | (Self::Duration, Value::Duration(nanos)) => {
+                Ok(Some((signed_int_bytes(*nanos), 0)))
+            }
+            (Self::Bool, Value::Bool(flag)) => Ok(Some((if *flag { 4 } else { 5 }, 0))),
+            (Self::JsonExt, Value::Json(raw)) => Ok(canonical_string_bytes(
+                &raw.0.to_string(),
+                MAX_LIST_CANONICAL_BYTES,
+            )
+            .map(|bytes| (bytes, 0))),
+            (Self::Option { inner }, v) => {
+                let inner_v = if let Value::Option(Some(inner_v)) = v {
+                    inner_v.as_ref()
+                } else {
+                    v
+                };
+                inner.measure_conformed(inner_v)
+            }
+            (Self::List { elem, .. }, Value::List(items)) => {
+                self.check_list_len(items.len())?;
+                let mut remaining = list_canonical_budget(items.len());
+                let mut height = 0_usize;
+                for item in items {
+                    match elem.measure_conformed(item)? {
+                        Some((bytes, item_height)) => {
+                            let child_height = item_height.saturating_add(1);
+                            if child_height > MAX_JSON_NESTING_DEPTH {
+                                remaining = None;
+                            } else {
+                                height = height.max(child_height);
+                                remaining = remaining.and_then(|left| left.checked_sub(bytes));
+                            }
+                        }
+                        None => remaining = None,
+                    }
+                }
+                let left = remaining.ok_or(Fault::Code("list-too-long"))?;
+                Ok(Some((MAX_LIST_CANONICAL_BYTES - left, height)))
+            }
+            (Self::Record { members }, Value::Record(fields))
+                if members.keys().eq(fields.keys()) =>
+            {
+                let mut remaining = MAX_LIST_CANONICAL_BYTES.checked_sub(2);
+                let mut height = 0_usize;
+                if !fields.is_empty() {
+                    let commas = u64::try_from(fields.len().saturating_sub(1)).ok();
+                    remaining = remaining.and_then(|left| left.checked_sub(commas?));
+                    for (name, field) in fields {
+                        remaining = remaining
+                            .and_then(|left| charge_canonical_string(name, left)?.checked_sub(1));
+                        match members[name].measure_conformed(field)? {
+                            Some((bytes, field_height)) => {
+                                let child_height = field_height.saturating_add(1);
+                                if child_height > MAX_JSON_NESTING_DEPTH {
+                                    remaining = None;
+                                } else {
+                                    height = height.max(child_height);
+                                    remaining = remaining.and_then(|left| left.checked_sub(bytes));
+                                }
+                            }
+                            None => remaining = None,
+                        }
+                    }
+                }
+                Ok(remaining.map(|left| (MAX_LIST_CANONICAL_BYTES - left, height)))
+            }
+            _ => Err(Fault::Code("type")),
+        }
+    }
+
+    /// Concatenate `left` and `right` under `self`, checking combined item count,
+    /// element conformance, and the 1 MiB canonical byte bound before allocating
+    /// or copying the output list.
+    pub(crate) fn concat_lists(&self, left: &[Value], right: &[Value]) -> Result<Value> {
+        let Self::List { elem, .. } = self else {
+            return Err(Fault::Code("type"));
+        };
+        let total_len = left
+            .len()
+            .checked_add(right.len())
+            .ok_or(Fault::Code("list-too-long"))?;
+        self.check_list_len(total_len)?;
+        let mut remaining = list_canonical_budget(total_len);
+        for raw in left.iter().chain(right.iter()) {
+            match elem.measure_conformed(raw)? {
+                Some((bytes, height)) if height < MAX_JSON_NESTING_DEPTH => {
+                    remaining = remaining.and_then(|left_bytes| left_bytes.checked_sub(bytes));
+                }
+                _ => remaining = None,
+            }
+        }
+        remaining.ok_or(Fault::Code("list-too-long"))?;
+        let mut out = Vec::with_capacity(total_len);
+        for raw in left.iter().chain(right.iter()) {
+            out.push(elem.conform(raw.clone())?);
+        }
+        Ok(Value::List(out))
     }
 }

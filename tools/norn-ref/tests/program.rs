@@ -1220,9 +1220,7 @@ fn resolve_local_timestamp_validates_enum_dst_policies_including_dormant_branche
     let opt_dst = json!({"kind":"option","inner":dst_enum});
     let ny = "America/New_York";
     let base = "2025-01-15T09:00:00";
-    let resolve_op = |l: u32, z: u32, p: u32| {
-        json!({"kind":"resolve-local-timestamp","local":l,"zone":z,"policy":p})
-    };
+    let resolve_op = |l: u32, z: u32, p: u32| json!({"kind":"resolve-local-timestamp","local":l,"zone":z,"policy":p});
 
     // Valid constant text literals (even with wider maxBytes) keep policy weight 1.
     for (lit, expected) in [
@@ -1520,4 +1518,762 @@ fn resolve_local_timestamp_validates_enum_dst_policies_including_dormant_branche
         execute("eval-program", &setting_req).unwrap_err().code(),
         "out-of-range"
     );
+}
+
+#[test]
+fn list_concat_enforces_bounds_canonical_bytes_order_and_traps() {
+    let list_of = |max: usize, elem: &Value| json!({"kind":"list","maxLen":max,"elem":elem});
+    let text = |max: usize| json!({"kind":"text","maxBytes":max});
+    let concat_prog = |left_ty: &Value, right_ty: &Value, out_ty: &Value| {
+        let mut p = program(
+            &[
+                bind(0, left_ty, json!({"kind":"param","param":0})),
+                bind(1, right_ty, json!({"kind":"param","param":1})),
+                bind(2, out_ty, json!({"kind":"list-concat","lhs":0,"rhs":1})),
+            ],
+            2,
+        );
+        p["params"] = json!([{"name":"a","ty":left_ty},{"name":"b","ty":right_ty}]);
+        p
+    };
+
+    // Order preservation, empty operands, duplicates, and 1-unit fuel convention.
+    let ints4 = list_of(4, &int());
+    let basic = concat_prog(&ints4, &ints4, &ints4);
+    for (a, b, want) in [
+        (json!([]), json!([]), json!([])),
+        (json!([]), json!([1, 2]), json!([1, 2])),
+        (json!([1, 2]), json!([]), json!([1, 2])),
+        (json!([1, 2]), json!([3, 1]), json!([1, 2, 3, 1])),
+    ] {
+        let got = execute(
+            "eval-program",
+            &json!({"program":basic,"input":{"a":a,"b":b},"fuel":3}),
+        )
+        .unwrap();
+        assert_eq!(got, json!({"value":want,"fuelUsed":3}));
+    }
+    assert_eq!(
+        execute(
+            "eval-program",
+            &json!({"program":basic,"input":{"a":[1],"b":[2]},"fuel":2})
+        )
+        .unwrap_err()
+        .code(),
+        "out-of-fuel"
+    );
+
+    // Self-concatenation (lhs == rhs) preserves order and duplicates.
+    let mut self_cat = program(
+        &[
+            bind(0, &ints4, json!({"kind":"param","param":0})),
+            bind(1, &ints4, json!({"kind":"list-concat","lhs":0,"rhs":0})),
+        ],
+        1,
+    );
+    self_cat["params"] = json!([{"name":"a","ty":ints4}]);
+    assert_eq!(
+        execute(
+            "eval-program",
+            &json!({"program":self_cat,"input":{"a":[1, 2]},"fuel":2})
+        )
+        .unwrap(),
+        json!({"value":[1, 2, 1, 2],"fuelUsed":2})
+    );
+
+    // Declared maxLen and hard 10_000 item ceiling enforced before copying.
+    for (max, left_n, right_n, accepted) in [
+        (0_usize, 0_usize, 0_usize, true),
+        (3, 2, 1, true),
+        (3, 2, 2, false),
+        (20_000, 5_000, 5_000, true),
+        (20_000, 5_000, 5_001, false),
+    ] {
+        let in_ty = list_of(10_000, &int());
+        let out_ty = list_of(max, &int());
+        let p = concat_prog(&in_ty, &in_ty, &out_ty);
+        let left = vec![json!(7); left_n];
+        let right = vec![json!(7); right_n];
+        let got = execute(
+            "eval-program",
+            &json!({"program":p,"input":{"a":left,"b":right}}),
+        );
+        if accepted {
+            assert_eq!(
+                got.unwrap()["value"].as_array().unwrap().len(),
+                left_n + right_n
+            );
+        } else {
+            assert_eq!(got.unwrap_err().code(), "list-too-long");
+        }
+    }
+
+    // Aggregate 1 MiB canonical byte bound and later-element trap precedence across lhs ++ rhs.
+    let wide = text(400_000);
+    let elem = text(350_000);
+    let in_pair = list_of(2, &wide);
+    let out_four = list_of(4, &elem);
+    let bounded_cat = concat_prog(&in_pair, &in_pair, &out_four);
+    for (len, tail, trap) in [
+        (349_521_usize, 0_usize, None),
+        (349_521, 1, Some("list-too-long")),
+        (350_000, 350_001, Some("text-too-long")),
+    ] {
+        let a = "x".repeat(len);
+        let b = "y".repeat(tail);
+        let got = execute(
+            "eval-program",
+            &json!({"program":bounded_cat,"input":{"a":[a, a],"b":[a, b]}}),
+        );
+        match trap {
+            Some(code) => assert_eq!(got.unwrap_err().code(), code),
+            None => assert_eq!(got.unwrap()["value"].as_array().unwrap().len(), 4),
+        }
+    }
+
+    // Item-count overflow traps list-too-long before inspecting elements.
+    let over_count = concat_prog(&list_of(1, &wide), &list_of(1, &wide), &list_of(1, &elem));
+    assert_eq!(
+        execute(
+            "eval-program",
+            &json!({
+                "program": over_count,
+                "input": {"a": ["x".repeat(350_000)], "b": ["y".repeat(350_001)]}
+            })
+        )
+        .unwrap_err()
+        .code(),
+        "list-too-long"
+    );
+
+    // Control-character escaping (6-byte) at exact 1 MiB across lhs ++ rhs.
+    let full_text = text(1_048_576);
+    let one_text = list_of(1, &full_text);
+    let two_text = list_of(2, &full_text);
+    let esc_cat = concat_prog(&one_text, &one_text, &two_text);
+    let s1 = "\u{001f}".repeat(87_380);
+    let s2_fit = format!("{}abc", "\u{001f}".repeat(87_381));
+    let s2_over = format!("{}abcd", "\u{001f}".repeat(87_381));
+    assert_eq!(
+        eval(&json!({"program":esc_cat,"input":{"a":[s1],"b":[s2_fit]}}))
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        execute(
+            "eval-program",
+            &json!({"program":esc_cat,"input":{"a":[s1],"b":[s2_over]}})
+        )
+        .unwrap_err()
+        .code(),
+        "list-too-long"
+    );
+
+    // Canonical record sizing with normalized decimals and unquoted integers across lhs ++ rhs.
+    let rec_ty = json!({"kind":"record","members":{"d":dec(2),"n":int(),"pad":text(600_000)}});
+    let rec_cat = concat_prog(
+        &list_of(1, &rec_ty),
+        &list_of(1, &rec_ty),
+        &list_of(2, &rec_ty),
+    );
+    let max_i64 = i64::MAX.to_string();
+    let min_i64 = i64::MIN.to_string();
+    let row0 = json!({"d":"1.00","n":max_i64,"pad":"x".repeat(524_247)});
+    for (d, n, accepted) in [
+        ("1.00", max_i64.as_str(), true),
+        ("10.00", max_i64.as_str(), false),
+        ("1.00", min_i64.as_str(), false),
+    ] {
+        let row1 = json!({"d":d,"n":n,"pad":"x".repeat(524_246)});
+        let got = execute(
+            "eval-program",
+            &json!({"program":rec_cat,"input":{"a":[row0],"b":[row1]}}),
+        );
+        if accepted {
+            assert_eq!(got.unwrap()["value"].as_array().unwrap().len(), 2);
+        } else {
+            assert_eq!(got.unwrap_err().code(), "list-too-long");
+        }
+    }
+
+    // Nested list canonical byte accounting across lhs ++ rhs.
+    let inner_list = list_of(1, &text(600_000));
+    let nested_cat = concat_prog(
+        &list_of(1, &inner_list),
+        &list_of(1, &inner_list),
+        &list_of(2, &inner_list),
+    );
+    assert_eq!(
+        eval(&json!({
+            "program": nested_cat,
+            "input": {"a": [["x".repeat(524_283)]], "b": [["y".repeat(524_282)]]}
+        }))
+        .as_array()
+        .unwrap()
+        .len(),
+        2
+    );
+    assert_eq!(
+        execute(
+            "eval-program",
+            &json!({
+                "program": nested_cat,
+                "input": {"a": [["x".repeat(524_283)]], "b": [["y".repeat(524_283)]]}
+            })
+        )
+        .unwrap_err()
+        .code(),
+        "list-too-long"
+    );
+
+    // Element narrowing conformance (integer range and decimal rescaling).
+    let narrow_int = json!({"kind":"int","lo":0,"hi":4});
+    let narrow_cat = concat_prog(&ints4, &ints4, &list_of(4, &narrow_int));
+    assert_eq!(
+        eval(&json!({"program":narrow_cat,"input":{"a":[1, 2],"b":[3, 4]}})),
+        json!([1, 2, 3, 4])
+    );
+    assert_eq!(
+        execute(
+            "eval-program",
+            &json!({"program":narrow_cat,"input":{"a":[1, 2],"b":[3, 5]}})
+        )
+        .unwrap_err()
+        .code(),
+        "out-of-range"
+    );
+    let dec3 = list_of(2, &dec(3));
+    let dec2_even =
+        json!({"kind":"decimal","scale":2,"lo":"-1000","hi":"1000","rounding":"half_even"});
+    let dec2_refuse =
+        json!({"kind":"decimal","scale":2,"lo":"-1000","hi":"1000","rounding":"refuse"});
+    assert_eq!(
+        eval(&json!({
+            "program": concat_prog(&dec3, &dec3, &list_of(4, &dec2_even)),
+            "input": {"a": ["1.004"], "b": ["2.006"]}
+        })),
+        json!(["1.00", "2.01"])
+    );
+    assert_eq!(
+        execute(
+            "eval-program",
+            &json!({
+                "program": concat_prog(&dec3, &dec3, &list_of(4, &dec2_refuse)),
+                "input": {"a": ["1.004"], "b": ["2.006"]}
+            })
+        )
+        .unwrap_err()
+        .code(),
+        "rounding-required"
+    );
+
+    // Wire validation, wrong types, and unbound operands.
+    let bad_wire = program(
+        &[
+            bind(0, &ints4, json!({"kind":"list","items":[]})),
+            bind(
+                1,
+                &ints4,
+                json!({"kind":"list-concat","lhs":0,"rhs":0,"extra":true}),
+            ),
+        ],
+        1,
+    );
+    assert_eq!(
+        execute("eval-program", &json!({"program":bad_wire}))
+            .unwrap_err()
+            .code(),
+        "invalid-ir"
+    );
+    for (out_ty, lhs, rhs, code) in [
+        (int(), 0, 0, "type"),
+        (ints4.clone(), 1, 0, "type"),
+        (ints4.clone(), 0, 1, "type"),
+        (ints4.clone(), 99, 0, "unbound"),
+        (ints4, 0, 99, "unbound"),
+    ] {
+        let p = program(
+            &[
+                bind(0, &list_of(2, &int()), json!({"kind":"list","items":[]})),
+                constant(1, &int(), "int", json!(1)),
+                bind(
+                    2,
+                    &out_ty,
+                    json!({"kind":"list-concat","lhs":lhs,"rhs":rhs}),
+                ),
+            ],
+            2,
+        );
+        assert_eq!(
+            execute("eval-program", &json!({"program":p}))
+                .unwrap_err()
+                .code(),
+            code
+        );
+    }
+
+    // Dormant branch validation: non-list operand rejected statically; persisted enum list checked via peek_read.
+    let boolean = json!({"kind":"bool"});
+    let dormant_bad_concat = program(
+        &[
+            constant(0, &boolean, "bool", json!(false)),
+            bind(1, &list_of(2, &int()), json!({"kind":"list","items":[]})),
+            constant(2, &int(), "int", json!(1)),
+            bind(
+                3,
+                &list_of(4, &int()),
+                json!({
+                    "kind":"if",
+                    "cond":0,
+                    "then":{
+                        "lets":[bind(4, &list_of(4, &int()), json!({"kind":"list-concat","lhs":1,"rhs":2}))],
+                        "result":4
+                    },
+                    "otherwise":{"lets":[],"result":1}
+                }),
+            ),
+        ],
+        3,
+    );
+    assert_eq!(
+        execute("eval-program", &json!({"program":dormant_bad_concat}))
+            .unwrap_err()
+            .code(),
+        "type"
+    );
+    let enum_list = list_of(2, &json!({"kind":"enum","values":["a","b"]}));
+    let dormant_enum_concat = program(
+        &[
+            constant(0, &boolean, "bool", json!(false)),
+            bind(1, &enum_list, json!({"kind":"list","items":[]})),
+            bind(
+                2,
+                &enum_list,
+                json!({
+                    "kind":"if",
+                    "cond":0,
+                    "then":{
+                        "lets":[
+                            bind(3, &enum_list, json!({"kind":"read","path":{"alias":"doc","property":"tags"}})),
+                            bind(4, &enum_list, json!({"kind":"list-concat","lhs":1,"rhs":3}))
+                        ],
+                        "result":4
+                    },
+                    "otherwise":{"lets":[],"result":1}
+                }),
+            ),
+        ],
+        2,
+    );
+    assert_eq!(
+        execute(
+            "eval-program",
+            &json!({"program":dormant_enum_concat,"reads":{"doc":{"tags":["bogus"]}}})
+        )
+        .unwrap_err()
+        .code(),
+        "out-of-range"
+    );
+}
+
+#[test]
+fn scaled_binary_wire_semantics_rounding_bounds_and_traps() {
+    let wide_dec = |scale: u8| {
+        json!({
+            "kind":"decimal",
+            "scale":scale,
+            "lo":"-79228162514264337593543950335",
+            "hi":"79228162514264337593543950335"
+        })
+    };
+    let frac_scale = |s: &str| {
+        s.split_once('.')
+            .map_or(0_u8, |(_, frac)| u8::try_from(frac.len()).unwrap())
+    };
+    let run_scaled = |fun: &str, lhs: &str, rhs: &str, scale: u8, rounding: &str| {
+        let p = program(
+            &[
+                constant(0, &wide_dec(frac_scale(lhs)), "decimal", json!(lhs)),
+                constant(1, &wide_dec(frac_scale(rhs)), "decimal", json!(rhs)),
+                bind(
+                    2,
+                    &wide_dec(scale),
+                    json!({
+                        "kind":"scaled-binary",
+                        "fun":fun,
+                        "lhs":0,
+                        "rhs":1,
+                        "scale":scale,
+                        "rounding":rounding
+                    }),
+                ),
+            ],
+            2,
+        );
+        execute("eval-program", &json!({"program":p}))
+    };
+
+    // Wire decoding: reject non-kebab-case op names, missing/bad rounding, and unknown fields.
+    for bad_op in [
+        json!({"kind":"scaled-binary","fun":"Add","lhs":0,"rhs":1,"scale":2,"rounding":"refuse"}),
+        json!({"kind":"scaled-binary","fun":"sub","lhs":0,"rhs":1,"scale":2,"rounding":"refuse"}),
+        json!({"kind":"scaled-binary","fun":"mul","lhs":0,"rhs":1,"scale":2,"rounding":"refuse"}),
+        json!({"kind":"scaled-binary","fun":"div","lhs":0,"rhs":1,"scale":2,"rounding":"refuse"}),
+        json!({"kind":"scaled-binary","fun":"add","lhs":0,"rhs":1,"scale":2}),
+        json!({"kind":"scaled-binary","fun":"add","lhs":0,"rhs":1,"scale":2,"rounding":"half-even"}),
+        json!({"kind":"scaled-binary","fun":"add","lhs":0,"rhs":1,"scale":2,"rounding":"refuse","extra":1}),
+    ] {
+        let p = program(
+            &[
+                constant(0, &dec(2), "decimal", json!("1.00")),
+                constant(1, &dec(2), "decimal", json!("2.00")),
+                bind(2, &dec(2), bad_op),
+            ],
+            2,
+        );
+        assert_eq!(
+            execute("eval-program", &json!({"program":p}))
+                .unwrap_err()
+                .code(),
+            "invalid-ir"
+        );
+    }
+
+    // Static scale <= 18 admission applies even inside untaken branches and match tables.
+    let boolean = json!({"kind":"bool"});
+    for bad_scale in [19_u8, 28] {
+        let untaken_if = program(
+            &[
+                constant(0, &boolean, "bool", json!(false)),
+                constant(1, &dec(2), "decimal", json!("1.00")),
+                bind(
+                    2,
+                    &dec(2),
+                    json!({
+                        "kind":"if",
+                        "cond":0,
+                        "then":{
+                            "lets":[bind(3, &wide_dec(bad_scale), json!({
+                                "kind":"scaled-binary",
+                                "fun":"add",
+                                "lhs":1,
+                                "rhs":1,
+                                "scale":bad_scale,
+                                "rounding":"refuse"
+                            }))],
+                            "result":3
+                        },
+                        "otherwise":{"lets":[],"result":1}
+                    }),
+                ),
+            ],
+            2,
+        );
+        assert_eq!(
+            execute("eval-program", &json!({"program":untaken_if}))
+                .unwrap_err()
+                .code(),
+            "type"
+        );
+    }
+    let dormant_bad_operand = program(
+        &[
+            constant(0, &boolean, "bool", json!(false)),
+            constant(1, &dec(2), "decimal", json!("1.00")),
+            bind(
+                2,
+                &dec(2),
+                json!({
+                    "kind":"if",
+                    "cond":0,
+                    "then":{
+                        "lets":[bind(3, &dec(2), json!({
+                            "kind":"scaled-binary",
+                            "fun":"add",
+                            "lhs":1,
+                            "rhs":0,
+                            "scale":2,
+                            "rounding":"refuse"
+                        }))],
+                        "result":3
+                    },
+                    "otherwise":{"lets":[],"result":1}
+                }),
+            ),
+        ],
+        2,
+    );
+    assert_eq!(
+        execute("eval-program", &json!({"program":dormant_bad_operand}))
+            .unwrap_err()
+            .code(),
+        "type"
+    );
+    let mut table_bad_scale = program(
+        &[
+            constant(0, &boolean, "bool", json!(true)),
+            constant(1, &dec(2), "decimal", json!("1.00")),
+            bind(
+                2,
+                &dec(2),
+                json!({"kind":"match","table":0,"scrutinees":[0]}),
+            ),
+        ],
+        2,
+    );
+    table_bad_scale["tables"] = json!([{
+        "columns":[boolean],
+        "hitPolicy":"first",
+        "arms":[
+            {"pats":[{"kind":"bool","value":true}],"body":{"lets":[],"result":1}},
+            {"pats":[{"kind":"wild"}],"body":{
+                "lets":[bind(3, &wide_dec(19), json!({
+                    "kind":"scaled-binary",
+                    "fun":"add",
+                    "lhs":1,
+                    "rhs":1,
+                    "scale":19,
+                    "rounding":"refuse"
+                }))],
+                "result":3
+            }}
+        ]
+    }]);
+    assert_eq!(
+        execute("eval-program", &json!({"program":table_bad_scale}))
+            .unwrap_err()
+            .code(),
+        "type"
+    );
+
+    // All four kebab-case ops across all five rounding modes, ties, signs, trailing zeros,
+    // and scale == 18.
+    for (fun, lhs, rhs, scale, rounding, want) in [
+        ("add", "1.25", "2.75", 2_u8, "refuse", Ok("4.00")),
+        ("subtract", "1.25", "2.75", 2, "refuse", Ok("-1.50")),
+        (
+            "multiply",
+            "0.5",
+            "0.25",
+            2,
+            "refuse",
+            Err("rounding-required"),
+        ),
+        ("multiply", "0.5", "0.25", 2, "toward_zero", Ok("0.12")),
+        ("multiply", "0.5", "0.25", 2, "half_even", Ok("0.12")),
+        (
+            "multiply",
+            "0.5",
+            "0.25",
+            2,
+            "half_away_from_zero",
+            Ok("0.13"),
+        ),
+        ("multiply", "0.5", "0.25", 2, "floor", Ok("0.12")),
+        (
+            "multiply",
+            "-0.5",
+            "0.01",
+            2,
+            "refuse",
+            Err("rounding-required"),
+        ),
+        ("multiply", "-0.5", "0.01", 2, "toward_zero", Ok("0.00")),
+        ("multiply", "-0.5", "0.01", 2, "half_even", Ok("0.00")),
+        (
+            "multiply",
+            "-0.5",
+            "0.01",
+            2,
+            "half_away_from_zero",
+            Ok("-0.01"),
+        ),
+        ("multiply", "-0.5", "0.01", 2, "floor", Ok("-0.01")),
+        ("multiply", "-0.15", "0.1", 2, "half_even", Ok("-0.02")),
+        ("divide", "1", "4", 2, "refuse", Ok("0.25")),
+        ("divide", "1", "3", 2, "refuse", Err("rounding-required")),
+        ("divide", "1", "3", 2, "toward_zero", Ok("0.33")),
+        ("divide", "2", "3", 2, "half_even", Ok("0.67")),
+        ("divide", "-1", "3", 2, "toward_zero", Ok("-0.33")),
+        ("divide", "-1", "3", 2, "floor", Ok("-0.34")),
+        ("divide", "-1", "3", 2, "half_even", Ok("-0.33")),
+        ("divide", "1", "-2", 0, "floor", Ok("-1")),
+        ("divide", "1", "-2", 0, "half_even", Ok("0")),
+        ("divide", "1", "-2", 0, "half_away_from_zero", Ok("-1")),
+        (
+            "add",
+            "1.0100",
+            "0.0000000000000000000",
+            2,
+            "refuse",
+            Ok("1.01"),
+        ),
+        (
+            "add",
+            "0",
+            "0.000000000000000001",
+            18,
+            "refuse",
+            Ok("0.000000000000000001"),
+        ),
+    ] {
+        let got = run_scaled(fun, lhs, rhs, scale, rounding);
+        match want {
+            Ok(text) => assert_eq!(got.unwrap(), json!({"value":text,"fuelUsed":3})),
+            Err(code) => assert_eq!(got.unwrap_err().code(), code),
+        }
+    }
+
+    // Operands finer than declared scale always trap rounding-required, regardless of mode.
+    for rounding in [
+        "refuse",
+        "toward_zero",
+        "half_even",
+        "half_away_from_zero",
+        "floor",
+    ] {
+        assert_eq!(
+            run_scaled("add", "0.001", "1", 2, rounding)
+                .unwrap_err()
+                .code(),
+            "rounding-required"
+        );
+    }
+
+    // Exact i128 intermediates (>96-bit), 96-bit final range, intermediate overflow,
+    // and dividend-overflow-before-zero-divisor precedence.
+    assert_eq!(
+        run_scaled(
+            "add",
+            "10000000000000000000",
+            "-10000000000000000000",
+            18,
+            "refuse"
+        )
+        .unwrap()["value"],
+        json!("0.000000000000000000")
+    );
+    assert_eq!(
+        run_scaled("divide", "79228162514264337593543950335", "10", 1, "refuse").unwrap()["value"],
+        json!("7922816251426433759354395033.5")
+    );
+    for (fun, lhs, rhs, scale, code) in [
+        (
+            "add",
+            "79228162514264337593543950335",
+            "1",
+            0_u8,
+            "overflow",
+        ),
+        (
+            "subtract",
+            "-79228162514264337593543950335",
+            "1",
+            0,
+            "overflow",
+        ),
+        ("multiply", "10000000000", "1", 18, "overflow"),
+        ("divide", "10000000000", "0", 18, "overflow"),
+        ("divide", "0", "0", 2, "div-by-zero"),
+        ("divide", "1", "0", 2, "div-by-zero"),
+    ] {
+        assert_eq!(
+            run_scaled(fun, lhs, rhs, scale, "refuse")
+                .unwrap_err()
+                .code(),
+            code
+        );
+    }
+
+    // Integer operands, integer target at scale 0 vs non-zero scale, wrong types, unbound, fuel.
+    let int_div = program(
+        &[
+            constant(0, &int(), "int", json!(7)),
+            constant(1, &int(), "int", json!(2)),
+            bind(
+                2,
+                &int(),
+                json!({
+                    "kind":"scaled-binary",
+                    "fun":"divide",
+                    "lhs":0,
+                    "rhs":1,
+                    "scale":0,
+                    "rounding":"half_even"
+                }),
+            ),
+        ],
+        2,
+    );
+    assert_eq!(
+        execute("eval-program", &json!({"program":int_div,"fuel":3})).unwrap(),
+        json!({"value":4,"fuelUsed":3})
+    );
+    assert_eq!(
+        execute("eval-program", &json!({"program":int_div,"fuel":2}))
+            .unwrap_err()
+            .code(),
+        "out-of-fuel"
+    );
+
+    let int_nonzero_scale = program(
+        &[
+            constant(0, &int(), "int", json!(7)),
+            constant(1, &int(), "int", json!(2)),
+            bind(
+                2,
+                &int(),
+                json!({
+                    "kind":"scaled-binary",
+                    "fun":"add",
+                    "lhs":0,
+                    "rhs":1,
+                    "scale":2,
+                    "rounding":"refuse"
+                }),
+            ),
+        ],
+        2,
+    );
+    assert_eq!(
+        execute("eval-program", &json!({"program":int_nonzero_scale}))
+            .unwrap_err()
+            .code(),
+        "type"
+    );
+
+    for (lhs, rhs, code) in [
+        (0, 1, "type"),
+        (1, 0, "type"),
+        (99, 0, "unbound"),
+        (0, 99, "unbound"),
+    ] {
+        let bad = program(
+            &[
+                constant(0, &dec(2), "decimal", json!("1.00")),
+                constant(1, &boolean, "bool", json!(true)),
+                bind(
+                    2,
+                    &dec(2),
+                    json!({
+                        "kind":"scaled-binary",
+                        "fun":"add",
+                        "lhs":lhs,
+                        "rhs":rhs,
+                        "scale":2,
+                        "rounding":"refuse"
+                    }),
+                ),
+            ],
+            2,
+        );
+        assert_eq!(
+            execute("eval-program", &json!({"program":bad}))
+                .unwrap_err()
+                .code(),
+            code
+        );
+    }
 }

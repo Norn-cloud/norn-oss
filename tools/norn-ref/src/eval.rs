@@ -2,8 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value as Json;
 
+use crate::decimal::Rounding;
 use crate::ir::{
-    Block, DateMode, Literal, MAX_TAKE_SCALARS, Op, Path, Policy, Program, Setting, Table,
+    Block, DateMode, Literal, MAX_SCALED_SCALE, MAX_TAKE_SCALARS, Op, Path, Policy, Program,
+    ScaledOp, Setting, Table,
 };
 use crate::value::{
     MAX_TEXT_BYTES, Ty, Value, charge_list_item, list_canonical_budget, text_weight,
@@ -167,6 +169,57 @@ fn validate_resolve_ops(env: &BTreeMap<u32, BindingInfo>, ids: [u32; 3]) -> Resu
     Ok(())
 }
 
+fn validate_list_concat_ops(
+    env: &BTreeMap<u32, BindingInfo>,
+    ty: &Ty,
+    lhs: u32,
+    rhs: u32,
+) -> Result<()> {
+    if !matches!(ty, Ty::List { .. }) {
+        return Err(Fault::Code("type"));
+    }
+    if let Some(info) = env.get(&lhs)
+        && !matches!(info.ty, Ty::List { .. })
+    {
+        return Err(Fault::Code("type"));
+    }
+    if let Some(info) = env.get(&rhs)
+        && !matches!(info.ty, Ty::List { .. })
+    {
+        return Err(Fault::Code("type"));
+    }
+    Ok(())
+}
+
+fn validate_scaled_binary_ops(
+    env: &BTreeMap<u32, BindingInfo>,
+    ty: &Ty,
+    lhs: u32,
+    rhs: u32,
+    scale: u8,
+) -> Result<()> {
+    if scale > MAX_SCALED_SCALE || (scale != 0 && matches!(ty, Ty::Int { .. })) {
+        return Err(Fault::Code("type"));
+    }
+    if let Some(info) = env.get(&lhs)
+        && !matches!(
+            info.ty,
+            Ty::Int { .. } | Ty::Decimal(_) | Ty::Quantity { .. }
+        )
+    {
+        return Err(Fault::Code("type"));
+    }
+    if let Some(info) = env.get(&rhs)
+        && !matches!(
+            info.ty,
+            Ty::Int { .. } | Ty::Decimal(_) | Ty::Quantity { .. }
+        )
+    {
+        return Err(Fault::Code("type"));
+    }
+    Ok(())
+}
+
 struct Validator<'a> {
     program: &'a Program,
     visited_tables: BTreeSet<usize>,
@@ -195,6 +248,14 @@ impl Validator<'_> {
                 }
                 Op::Take { count, .. } if *count > MAX_TAKE_SCALARS => {
                     return Err(Fault::Code("type"));
+                }
+                Op::ListConcat { lhs, rhs } => {
+                    validate_list_concat_ops(&env, &binding.ty, *lhs, *rhs)?;
+                }
+                Op::ScaledBinary {
+                    lhs, rhs, scale, ..
+                } => {
+                    validate_scaled_binary_ops(&env, &binding.ty, *lhs, *rhs, *scale)?;
                 }
                 Op::ResolveLocalTimestamp {
                     local,
@@ -467,6 +528,56 @@ fn eval_list(ty: &Ty, items: &[u32], regs: &Registers) -> Result<Value> {
     Ok(Value::List(out))
 }
 
+fn eval_list_concat(ty: &Ty, lhs: u32, rhs: u32, regs: &Registers) -> Result<Value> {
+    if !matches!(ty, Ty::List { .. }) {
+        return Err(Fault::Code("type"));
+    }
+    let left = match &regs.get(&lhs).ok_or(Fault::Code("unbound"))?.value {
+        Value::List(items) => items,
+        _ => return Err(Fault::Code("type")),
+    };
+    let right = match &regs.get(&rhs).ok_or(Fault::Code("unbound"))?.value {
+        Value::List(items) => items,
+        _ => return Err(Fault::Code("type")),
+    };
+    ty.concat_lists(left, right)
+}
+
+fn eval_scaled_binary(
+    ty: &Ty,
+    fun: ScaledOp,
+    operands: (u32, u32),
+    site: (u8, Rounding),
+    regs: &Registers,
+) -> Result<Value> {
+    let (lhs, rhs) = operands;
+    let (scale, rounding) = site;
+    if scale > MAX_SCALED_SCALE {
+        return Err(Fault::Code("type"));
+    }
+    let left = regs
+        .get(&lhs)
+        .ok_or(Fault::Code("unbound"))?
+        .value
+        .number()?;
+    let right = regs
+        .get(&rhs)
+        .ok_or(Fault::Code("unbound"))?
+        .value
+        .number()?;
+    let dec = left.scaled_binary(right, fun, scale, rounding)?;
+    if matches!(ty, Ty::Int { .. }) {
+        if scale != 0 {
+            return Err(Fault::Code("type"));
+        }
+        Ok(Value::Int(
+            i64::try_from(dec.mantissa).map_err(Fault::number("overflow"))?,
+        ))
+    } else {
+        Ok(Value::Dec(dec))
+    }
+}
+
 fn eval_intervals_overlap(regs: &Registers, ids: [u32; 4]) -> Result<Value> {
     let get = |id: u32| {
         regs.get(&id)
@@ -505,7 +616,7 @@ impl Machine<'_> {
         for binding in &block.lets {
             charge(fuel)?;
             let v = self.op(&binding.op, &binding.ty, &regs, fuel, depth + 1)?;
-            let v = if matches!(binding.op, Op::List { .. }) {
+            let v = if matches!(binding.op, Op::List { .. } | Op::ListConcat { .. }) {
                 v
             } else {
                 binding.ty.conform(v)?
@@ -667,6 +778,14 @@ impl Machine<'_> {
                 Ok(Value::Record(out))
             }
             Op::List { items } => eval_list(ty, items, regs),
+            Op::ListConcat { lhs, rhs } => eval_list_concat(ty, *lhs, *rhs, regs),
+            Op::ScaledBinary {
+                fun,
+                lhs,
+                rhs,
+                scale,
+                rounding,
+            } => eval_scaled_binary(ty, *fun, (*lhs, *rhs), (*scale, *rounding), regs),
             Op::Field { record, field } => {
                 let Value::Record(r) = get(record)? else {
                     return Err(Fault::Code("type"));
