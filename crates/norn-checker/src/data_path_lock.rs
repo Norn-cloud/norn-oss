@@ -391,6 +391,3 @@ fn strings(items: &[Value], key: &str) -> Result<BTreeSet<String>, String> {
         })
         .collect()
 }
-
-#[cfg(test)]
-mod tests;

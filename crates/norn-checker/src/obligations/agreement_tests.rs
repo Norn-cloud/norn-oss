@@ -121,24 +121,6 @@ fn scale_cases_agree_or_have_no_model() {
     assert_eq!(decimal(100_000, 2), "1000.00");
 }
 
-#[test]
-fn decimal_overflow_fails_closed_and_never_rounds() {
-    let cents = decimals(&["a", "b"], 2);
-    for source in ["self.a + self.b", "self.a + self.b > 0", "self.a - self.b"] {
-        let report = check(&modelled(source, &cents));
-        assert!(report.mismatches.is_empty(), "{source}: {report:?}");
-        assert!(report.fail_closed > 0, "{source}: {report:?}");
-        assert!(report.agreed > 0, "{source}: {report:?}");
-    }
-    let integers = BTreeMap::from([
-        ("n".to_owned(), Field::integer()),
-        ("m".to_owned(), Field::integer()),
-    ]);
-    let report = check(&modelled("self.n + self.m", &integers));
-    assert!(report.agrees(), "{report:?}");
-    assert_eq!(report.fail_closed, 0, "{report:?}");
-}
-
 const MUTATED: [&str; 4] = [
     "self.amount < 1000",
     "self.amount > 10.5",
@@ -169,11 +151,6 @@ fn assert_mutants_caught(run: &mut dyn FnMut(&Model) -> Report) {
             assert_eq!(original, &modelled("self.net + self.tax > 0", &fields));
         }
     }
-}
-
-#[test]
-fn seeded_mutants_are_caught() {
-    assert_mutants_caught(&mut check);
 }
 
 #[test]

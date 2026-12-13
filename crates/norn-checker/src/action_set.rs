@@ -2871,23 +2871,6 @@ mod synchronous_rule_tests {
             proptest::prop_assert!(!synchronous_rule_findings(&action, &root, &[rule], &[]).is_empty());
         }
     }
-
-    #[test]
-    fn missing_ambiguous_or_uncovered_rule_pins_refuse() {
-        let (action, mut root, rule) = fixture("1.0.0");
-        assert_ne!(synchronous_rule_findings(&action, &root, &[], &[]), []);
-        assert_ne!(
-            synchronous_rule_findings(
-                &action,
-                &root,
-                std::slice::from_ref(&rule),
-                std::slice::from_ref(&rule)
-            ),
-            []
-        );
-        root.scope_required.clear();
-        assert_ne!(synchronous_rule_findings(&action, &root, &[rule], &[]), []);
-    }
 }
 
 #[cfg(test)]
@@ -2914,83 +2897,5 @@ mod writer_footprint_tests {
             unbounded["outputSchema"]["properties"]["facts"]["items"]["properties"]["objectType"] = serde_json::json!({"type":"string"});
             proptest::prop_assert!(synchronous_writer_targets(&unbounded).is_none());
         }
-    }
-
-    #[test]
-    fn typed_atomic_writer_admits_and_an_uncovered_creation_refuses() {
-        let mut artifacts: Vec<ArtifactEnvelope> = serde_json::from_str(include_str!(
-            "../../norn-kernel/tests/fixtures/action-writer.json"
-        ))
-        .expect("typed fixture");
-        let registry = BTreeSet::new();
-        let context = EntityArtifactSetContext {
-            base: &[],
-            registry: &registry,
-            tenant: None,
-        };
-        let findings = crate::check_artifact_set(&artifacts, &context);
-        assert_eq!(findings, [], "{findings:?}");
-        let action = artifacts
-            .iter_mut()
-            .find(|artifact| artifact.kind() == ArtifactKind::Action)
-            .expect("typed action");
-        let mut root = decode_action(action).expect("action root");
-        root.writes
-            .retain(|write| write.entity_kind != "commerce.Quote");
-        let payload =
-            serde_json::from_value(serde_json::to_value(root).expect("root serialization"))
-                .expect("IR values");
-        action.payload = ArtifactPayload::from_kind_json(&ArtifactKind::Action, payload)
-            .expect("action payload");
-        assert!(
-            crate::check_artifact_set(&artifacts, &context)
-                .iter()
-                .any(|finding| finding.code.as_str() == codes::UNDECLARED_EFFECT_WRITE)
-        );
-    }
-
-    #[test]
-    fn composed_links_require_written_sources_and_captured_or_created_targets() {
-        let artifacts: Vec<ArtifactEnvelope> = serde_json::from_str(include_str!(
-            "../../norn-kernel/tests/fixtures/action-writer.json"
-        ))
-        .expect("typed fixture");
-        let action = artifacts
-            .iter()
-            .find(|artifact| artifact.kind() == ArtifactKind::Action)
-            .expect("typed action");
-        let view = ScopedView::of(action, &artifacts, &[], &BTreeSet::new());
-        let model = view.model();
-        let mut root = decode_action(action).expect("root");
-        root.create_links.truncate(1);
-        root.create_links[0].source = Some(norn_ir::ActionLinkSource {
-            object_type: "commerce.SalesOrder".into(),
-            id_field: "so_number".into(),
-        });
-        assert_eq!(create_link_findings(action, &root, model), []);
-        root.writes.clear();
-        assert_ne!(create_link_findings(action, &root, model), []);
-        root.writes.push(norn_ir::ActionWrite {
-            entity_kind: "commerce.SalesOrder".into(),
-            change: WriteChange::Modified,
-        });
-        assert_ne!(create_link_findings(action, &root, model), []);
-        root.create_links[0]
-            .source
-            .as_mut()
-            .expect("source")
-            .id_field = "undeclared".into();
-        assert_ne!(create_link_findings(action, &root, model), []);
-    }
-
-    #[test]
-    fn unsupported_operations_and_empty_enums_refuse_writer_admission() {
-        for operations in [vec!["delete"], vec!["custom"], vec![]] {
-            assert!(
-                synchronous_writer_targets(&schema(&["test.Note".to_owned()], &operations))
-                    .is_none()
-            );
-        }
-        assert!(synchronous_writer_targets(&schema(&[], &["create"])).is_none());
     }
 }

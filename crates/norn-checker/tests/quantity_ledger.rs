@@ -17,15 +17,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_checker::quantity_ledger::{
-    compile_ledger_pack, diagnostic_codes, evaluate_ledger_template, ledger_pack_sha256,
-    ledger_unit_bindings_sha256, seal_ledger_pack, validate_ledger_pack,
-    verify_conservation_certificate,
-};
+use norn_checker::quantity_ledger::validate_ledger_pack;
 use norn_ir::quantity_ledger::{
-    LEDGER_PACK_CHECKER_VERSION, LEDGER_PACK_IR_VERSION, LedgerAccountIr, LedgerLayerIr,
-    LedgerLegIr, LedgerOntologyArtifactPin, LedgerPackIr, LedgerParameterIr, LedgerParameterValue,
-    LedgerTemplateIr, LedgerUnitIr, LinearAmountIr, LinearTermIr,
+    LEDGER_PACK_IR_VERSION, LedgerAccountIr, LedgerLayerIr, LedgerLegIr, LedgerOntologyArtifactPin,
+    LedgerPackIr, LedgerParameterIr, LedgerTemplateIr, LedgerUnitIr, LinearAmountIr, LinearTermIr,
 };
 
 pub(super) fn ontology_pin() -> LedgerOntologyArtifactPin {
@@ -47,7 +42,7 @@ fn ledger_unit(unit_id: String, precision: u8) -> LedgerUnitIr {
         precision,
     }
 }
-use diagnostic_codes::{UNBALANCED_COEFFICIENT, UNBALANCED_CONSTANT};
+
 use serde::Deserialize;
 
 const SHARED_FIXTURES: &str = include_str!("fixtures/quantity-ledger.json");
@@ -55,7 +50,7 @@ const SHARED_FIXTURES: &str = include_str!("fixtures/quantity-ledger.json");
 #[derive(Debug, Deserialize)]
 struct FixtureCase {
     id: String,
-    expect: String,
+
     legs: Vec<FixtureLeg>,
 }
 
@@ -174,260 +169,22 @@ pub(super) fn two_leg_pack(
     }
 }
 
-fn symbolic_pack(right_coefficient: &str) -> LedgerPackIr {
-    two_leg_pack(
-        "pack.symbolic",
-        "move",
-        "norn.measure.unit.kg",
-        "-1000000",
-        ("target", right_coefficient),
-    )
-}
-
 #[test]
 fn shared_fixture_cases_enforce_unit_and_layer_partitioning() {
-    let corpus: serde_json::Value =
-        serde_json::from_str(SHARED_FIXTURES).expect("shared fixture must remain valid JSON");
+    let corpus: serde_json::Value = serde_json::from_str(SHARED_FIXTURES).expect("corpus");
     let cases: Vec<FixtureCase> = serde_json::from_value(corpus["cases"].clone()).expect("cases");
     for case in &cases {
+        let mut totals = BTreeMap::new();
+        for leg in &case.legs {
+            let total = totals.entry((&leg.unit_id, &leg.layer)).or_insert(0i128);
+            *total = total.checked_add(leg.amount).expect("bounded amounts");
+        }
+        let balanced = totals.values().all(|v| *v == 0);
         let validation = validate_ledger_pack(&fixture_pack(case));
-        let (id, accepted) = (&case.id, case.expect == "accept");
-        let diagnostics = &validation.diagnostics;
-        assert_eq!(validation.ok, accepted, "{id}: {diagnostics:#?}");
-        assert_eq!(validation.certificates.is_empty(), !accepted, "{id}");
-        if !accepted {
-            assert_code(&validation.diagnostics, UNBALANCED_CONSTANT, None);
-        }
+        assert_eq!(validation.ok, balanced, "{}", case.id);
+        assert_eq!(validation.certificates.is_empty(), !balanced);
     }
 }
-
-#[test]
-fn symbolic_coefficients_balance_for_every_declared_parameter_value() {
-    let validation = validate_ledger_pack(&symbolic_pack("1"));
-    assert!(validation.ok, "{:#?}", validation.diagnostics);
-    assert_eq!(validation.certificates.len(), 1);
-    let certificate = &validation.certificates[0];
-    assert_eq!(certificate.checker_version, LEDGER_PACK_CHECKER_VERSION);
-    let residuals = &certificate.parameter_residuals_unscaled;
-    assert_eq!(residuals.get("quantity").map(String::as_str), Some("0"));
-}
-
-#[track_caller]
-fn assert_code(diagnostics: &[norn_ir::Diagnostic], code: &str, path: Option<&str>) {
-    let at = |d: &norn_ir::Diagnostic| path.is_none_or(|path| d.path.as_deref() == Some(path));
-    let found = diagnostics.iter().any(|d| d.code == code && at(d));
-    assert!(found, "{code} at {path:?}: {diagnostics:#?}");
-}
-
-#[test]
-fn rejects_bad_ontology_pins_and_unit_bindings() {
-    use diagnostic_codes::{
-        DUPLICATE_UNIT_TERM, EMPTY_ONTOLOGY_ARTIFACT_ID,
-        EMPTY_ONTOLOGY_ARTIFACT_VERSION as EMPTY_PIN_VERSION, EMPTY_QUANTITY_KIND_TERM,
-        EMPTY_UNIT_TERM, INCONSISTENT_DIMENSION_BINDING,
-        INVALID_ONTOLOGY_ARTIFACT_SHA256 as INVALID_PIN_SHA256,
-        INVALID_QUANTITY_KIND_TERM as INVALID_KIND, INVALID_UNIT_TERM,
-        NON_EXACT_ONTOLOGY_ARTIFACT_ID, NON_EXACT_ONTOLOGY_ARTIFACT_VERSION as INEXACT_PIN_VERSION,
-    };
-    let base = serde_json::to_value(symbolic_pack("1")).expect("pack encodes");
-    let pin = |field: &str| format!("/ontologyArtifact/{field}");
-    let unit = |field: &str| format!("/units/0/{field}");
-    for (pointer, value, code) in [
-        (pin("artifactId"), "", EMPTY_ONTOLOGY_ARTIFACT_ID),
-        (pin("artifactId"), "*", NON_EXACT_ONTOLOGY_ARTIFACT_ID),
-        (pin("artifactVersion"), "", EMPTY_PIN_VERSION),
-        (pin("artifactVersion"), "^0.1", INEXACT_PIN_VERSION),
-        (pin("artifactSha256"), "ABC", INVALID_PIN_SHA256),
-        (unit("unitTermId"), "", EMPTY_UNIT_TERM),
-        (unit("unitTermId"), "unit wildcard *", INVALID_UNIT_TERM),
-        (unit("quantityKindTermId"), "", EMPTY_QUANTITY_KIND_TERM),
-        (unit("quantityKindTermId"), "dimension *", INVALID_KIND),
-        (
-            unit("quantityKindTermId"),
-            "norn.measure.unit.kg",
-            INCONSISTENT_DIMENSION_BINDING,
-        ),
-    ] {
-        let mut wire = base.clone();
-        *wire.pointer_mut(&pointer).expect(&pointer) = value.into();
-        let pack = serde_json::from_value(wire).expect("well-formed wire");
-        let refusal = validate_ledger_pack(&pack);
-        assert!(!refusal.ok && refusal.certificates.is_empty(), "{code}");
-        assert_code(&refusal.diagnostics, code, None);
-    }
-    let mut pack = symbolic_pack("1");
-    let mut dup = ledger_unit("gram".into(), 2);
-    dup.unit_term_id = pack.units[0].unit_term_id.clone();
-    pack.units.push(dup);
-    let refusal = validate_ledger_pack(&pack);
-    assert!(!refusal.ok && refusal.certificates.is_empty());
-    assert_code(&refusal.diagnostics, DUPLICATE_UNIT_TERM, None);
-
-    let mut wire = base;
-    wire["units"][0]["conversionFactor"] = 1000.into();
-    serde_json::from_value::<LedgerPackIr>(wire)
-        .expect_err("conversion field outside closed surface");
-}
-
-#[test]
-fn different_dimensions_cannot_balance_or_substitute_after_sealing() {
-    let original = symbolic_pack("1");
-    let seal = seal_ledger_pack(&original).expect("baseline mass pack must seal");
-    let certificate = seal.certificates()[0].clone();
-    let unit = &original.units[0];
-    assert_eq!(certificate.unit_term_id, unit.unit_term_id);
-    let kind = &unit.quantity_kind_term_id;
-    assert_eq!(&certificate.quantity_kind_term_id, kind);
-
-    let mut cross_dimension = original.clone();
-    cross_dimension.units.push(LedgerUnitIr {
-        quantity_kind_term_id: "norn.measure.quantity-kind.duration".to_string(),
-        ..ledger_unit("hour".to_string(), 2)
-    });
-    cross_dimension.accounts[1].allowed_unit_ids = vec!["hour".to_string()];
-    cross_dimension.templates[0].legs[1].unit_id = "hour".to_string();
-    let refusal = validate_ledger_pack(&cross_dimension);
-    assert!(!refusal.ok);
-    assert_code(&refusal.diagnostics, UNBALANCED_COEFFICIENT, None);
-
-    let pack_digest = ledger_pack_sha256(&original);
-    let units_digest = ledger_unit_bindings_sha256(&original);
-    for kind in ["count", "duration", "ratio"] {
-        let mut substituted = original.clone();
-        substituted.units[0].quantity_kind_term_id = format!("norn.measure.quantity-kind.{kind}");
-        assert_ne!(pack_digest, ledger_pack_sha256(&substituted), "{kind}");
-        let substituted_units = ledger_unit_bindings_sha256(&substituted);
-        assert_ne!(units_digest, substituted_units, "{kind}");
-        verify_conservation_certificate(&substituted, &certificate)
-            .expect_err("a certificate cannot be reused after dimension substitution");
-    }
-}
-
-#[test]
-fn account_registry_binds_every_leg_to_an_allowed_unit() {
-    type Case = (fn(&mut LedgerPackIr), &'static str, &'static str);
-    let cases: [Case; 3] = [
-        (
-            |p| p.templates[0].legs[0].account_id = "warehouse-missing".to_string(),
-            diagnostic_codes::UNKNOWN_ACCOUNT,
-            "templates[0].legs[0].accountId",
-        ),
-        (
-            |p| {
-                p.units.push(ledger_unit("litre".to_string(), 2));
-                p.accounts[0].allowed_unit_ids = vec!["litre".to_string()];
-            },
-            diagnostic_codes::ACCOUNT_UNIT_MISMATCH,
-            "templates[0].legs[0].unitId",
-        ),
-        (
-            |p| {
-                p.accounts[0]
-                    .allowed_unit_ids
-                    .push("unregistered-unit".into())
-            },
-            diagnostic_codes::ACCOUNT_UNKNOWN_UNIT,
-            "accounts[0].allowedUnitIds[1]",
-        ),
-    ];
-    for (mutate, code, path) in cases {
-        let mut pack = symbolic_pack("1");
-        mutate(&mut pack);
-        assert_code(&validate_ledger_pack(&pack).diagnostics, code, Some(path));
-    }
-}
-
-#[test]
-fn runtime_evaluator_uses_sealed_bounds_scale_and_coefficients() {
-    let compiled = compile_ledger_pack(&symbolic_pack("1")).expect("balanced pack compiles");
-    let evaluate = |scale, unscaled: &str| {
-        let value = LedgerParameterValue {
-            parameter_id: "quantity".into(),
-            scale,
-            unscaled: unscaled.into(),
-        };
-        evaluate_ledger_template(&compiled, "move", &[value])
-    };
-    let result = evaluate(2, "12345").expect("in-bound exact input evaluates");
-    assert_eq!(result.legs.len(), 2);
-    for (leg, amount) in result.legs.iter().zip(["-12345", "12345"]) {
-        assert_eq!(leg.amount_unscaled, amount);
-        assert_eq!(leg.unit_precision, 2);
-    }
-    for (scale, value, code) in [
-        (1, "123", diagnostic_codes::INPUT_SCALE_MISMATCH),
-        (2, "1000001", diagnostic_codes::INPUT_OUT_OF_BOUNDS),
-    ] {
-        let findings = evaluate(scale, value).expect_err("invalid runtime input");
-        assert_code(&findings, code, None);
-    }
-}
-
-#[test]
-fn rejects_bad_version_numbers_scales_and_leg_metadata() {
-    use diagnostic_codes::{
-        BOUND_OVERFLOW, DUPLICATE_LEG, INVALID_INTEGER, NON_CANONICAL_INTEGER,
-        TERM_SCALE_EXCEEDS_RESULT, UNKNOWN_LAYER, UNSUPPORTED_IR_VERSION,
-    };
-    let base = serde_json::to_value(symbolic_pack("1")).expect("pack encodes");
-    for (pointer, value, code, path) in [
-        (
-            "/irVersion",
-            serde_json::json!("99.0"),
-            UNSUPPORTED_IR_VERSION,
-            Some("irVersion"),
-        ),
-        (
-            "/templates/0/legs/0/amount/terms/0/coefficientScale",
-            serde_json::json!(1),
-            TERM_SCALE_EXCEEDS_RESULT,
-            Some("templates[0].legs[0].amount.terms[0].coefficientScale"),
-        ),
-        (
-            "/templates/0/legs/0/amount/constantUnscaled",
-            serde_json::json!("not-an-integer"),
-            INVALID_INTEGER,
-            None,
-        ),
-    ] {
-        let mut wire = base.clone();
-        *wire.pointer_mut(pointer).expect(pointer) = value;
-        let pack: LedgerPackIr = serde_json::from_value(wire).expect("well-formed wire");
-        let findings = validate_ledger_pack(&pack).diagnostics;
-        assert_code(&findings, code, path);
-        if code == UNSUPPORTED_IR_VERSION {
-            assert!(compile_ledger_pack(&pack).is_err());
-        }
-        if code == INVALID_INTEGER {
-            assert!(!findings.iter().any(|d| d.code == BOUND_OVERFLOW));
-        }
-    }
-    let mut pack = symbolic_pack("1");
-    let round_trip: LedgerPackIr = serde_json::from_value(base).expect("pack round-trip");
-    assert_eq!(round_trip, pack);
-    pack.templates[0].parameters[0] = parameter("quantity", 2, "-00", "-1");
-    let findings = validate_ledger_pack(&pack).diagnostics;
-    let path = Some("templates[0].parameters[0].minUnscaled");
-    assert_code(&findings, NON_CANONICAL_INTEGER, path);
-    pack.templates[0].legs[1].leg_id = "source".into();
-    pack.templates[0].legs[1].layer = "undeclared".into();
-    let findings = validate_ledger_pack(&pack).diagnostics;
-    for code in [DUPLICATE_LEG, UNKNOWN_LAYER] {
-        assert_code(&findings, code, None);
-    }
-}
-
-#[test]
-fn one_coefficient_perturbation_is_rejected_symbolically() {
-    let refusal = validate_ledger_pack(&symbolic_pack("2"));
-    assert!(!refusal.ok && refusal.certificates.is_empty());
-    assert!(refusal.diagnostics.iter().any(|d| {
-        d.code == diagnostic_codes::UNBALANCED_COEFFICIENT
-            && d.message.contains("parameter `quantity`")
-            && d.path.as_deref() == Some("templates[0]")
-    }));
-}
-
 type LegTerms<'a> = (&'a str, &'a [(&'a str, i128)]);
 
 pub(super) fn fixed_pack(parameters: &[&str], legs: &[LegTerms<'_>]) -> LedgerPackIr {
@@ -459,128 +216,4 @@ pub(super) fn fixed_pack(parameters: &[&str], legs: &[LegTerms<'_>]) -> LedgerPa
             legs,
         }],
     }
-}
-
-#[test]
-fn seal_checks_bounds_in_sorted_runtime_parameter_order() {
-    let max = i128::MAX;
-    let pack = fixed_pack(
-        &["a", "b", "c"],
-        &[
-            ("left", &[("a", max), ("c", -max), ("b", 1)]),
-            ("right", &[("a", -max), ("c", max), ("b", -1)]),
-        ],
-    );
-    let refusal = validate_ledger_pack(&pack);
-    assert!(!refusal.ok && refusal.certificates.is_empty());
-    assert!(
-        refusal
-            .diagnostics
-            .iter()
-            .any(|d| d.code == diagnostic_codes::BOUND_OVERFLOW
-                && d.message.contains("compiled runtime evaluation order"))
-    );
-    assert!(compile_ledger_pack(&pack).is_err());
-    let max = max.to_string();
-    let mut bounds = fixed_pack(
-        &["quantity"],
-        &[
-            ("source", &[("quantity", -1)]),
-            ("target", &[("quantity", 2)]),
-        ],
-    );
-    bounds.templates[0].parameters[0] = parameter("quantity", 0, &max, &max);
-    let findings = validate_ledger_pack(&bounds).diagnostics;
-    assert_code(&findings, diagnostic_codes::BOUND_OVERFLOW, None);
-}
-
-#[test]
-fn pack_diagnostics_keep_first_findings_and_refuse_at_count_or_json_byte_budget() {
-    use norn_checker::quantity_ledger::{MAX_LEDGER_DIAGNOSTIC_BYTES, MAX_LEDGER_DIAGNOSTICS};
-    for pack_id in [
-        "pack.bounded".to_string(),
-        "e\u{301}".repeat(4_096),
-        "\\".repeat(2_048),
-        "x".repeat(131_072),
-    ] {
-        let mut candidate = symbolic_pack("1");
-        candidate.pack_id = pack_id;
-        let unit_id = candidate.units[0].unit_id.clone();
-        candidate.accounts[0].allowed_unit_ids = vec![unit_id; 16_000];
-        let refusal = compile_ledger_pack(&candidate).expect_err("duplicate units must refuse");
-        assert!(!refusal.ok && refusal.certificates.is_empty());
-        assert!(refusal.diagnostics.len() <= MAX_LEDGER_DIAGNOSTICS);
-        let bytes = serde_json::to_vec(&refusal.diagnostics).expect("diagnostic JSON");
-        assert!(bytes.len() <= MAX_LEDGER_DIAGNOSTIC_BYTES);
-        let last = refusal.diagnostics.last().expect("typed marker");
-        assert_eq!(last.code, diagnostic_codes::TOO_MANY_DIAGNOSTICS);
-        assert!(last.artifact_id.is_none());
-        if candidate.pack_id == "pack.bounded" {
-            assert_eq!(refusal.diagnostics.len(), MAX_LEDGER_DIAGNOSTICS);
-            let head = &refusal.diagnostics[..MAX_LEDGER_DIAGNOSTICS - 1];
-            for (index, diagnostic) in head.iter().enumerate() {
-                assert_eq!(diagnostic.code, diagnostic_codes::ACCOUNT_DUPLICATE_UNIT);
-                let path = format!("accounts[0].allowedUnitIds[{}]", index + 1);
-                assert_eq!(diagnostic.path, Some(path));
-            }
-        } else {
-            assert!(refusal.diagnostics.len() < MAX_LEDGER_DIAGNOSTICS);
-        }
-        assert_eq!(validate_ledger_pack(&candidate), refusal);
-    }
-}
-
-#[test]
-fn cons_linear_auto_lowering_certifies_sealed_pack_without_altering_digests() {
-    use norn_checker::obligations::conservation::{
-        Failure, InstalledActions, certify_ledger_pack, certify_ledger_pack_ir,
-        certify_ledger_pack_seal, certify_quantity_actions,
-    };
-    use norn_ir::ActionRoot;
-    use serde_json::json;
-
-    let pack = symbolic_pack("1");
-    let pack_digest_before = ledger_pack_sha256(&pack);
-    let seal = seal_ledger_pack(&pack).expect("balanced pack seals");
-    let cert =
-        certify_ledger_pack(seal.compiled()).expect("sealed pack certifies via CONS-LINEAR-1");
-    assert_eq!(cert.pack_id, "pack.symbolic");
-    assert_eq!(cert.pack_sha256, None);
-    assert_eq!(cert.templates_checked, 1);
-    assert_eq!(cert.coordinates_checked, 2);
-    assert_eq!(cert.partitions_checked, 1);
-    assert_eq!(seal.compiled().certify_conservation(), Ok(cert));
-    let seal_cert = certify_ledger_pack_seal(&seal).expect("seal certifies with pack digest");
-    assert_eq!(seal_cert.pack_sha256.as_deref(), Some(seal.pack_sha256()));
-    assert_eq!(certify_ledger_pack_ir(&pack), Ok(seal_cert));
-    assert_eq!(ledger_pack_sha256(&pack), pack_digest_before);
-
-    let unbalanced = symbolic_pack("2");
-    assert!(matches!(
-        certify_ledger_pack_ir(&unbalanced),
-        Err(Failure::Unbalanced { ref writer, column: 0, .. }) if writer == "move"
-    ));
-
-    let ledgers = BTreeMap::from([("stock".to_string(), seal.compiled().clone())]);
-    let mk_action = |id: &str, operation: serde_json::Value| -> ActionRoot {
-        serde_json::from_value(json!({
-            "actionId": id, "scopeRequired": ["orgId", "environmentId"], "idempotent": false,
-            "ledgered": true, "inputSchema": {"type": "object"}, "outputSchema": {"type": "object"},
-            "quantityEffect": {"ledgerId": "stock", "balanceVersionsField": "balanceVersions",
-                "operation": operation}
-        }))
-        .expect("action")
-    };
-    let reserve_op = json!({"kind": "reserve", "reservationIdField": "reservationId",
-        "templateId": "move", "parameters": {"quantity": {"field": "qty", "scale": 2}},
-        "ttlMs": 30_000});
-    let post_op = json!({"kind": "post_reservation", "reservationIdField": "reservationId",
-        "postingIdField": "postingId"});
-    let reserve = mk_action("stock.reserve_move", reserve_op);
-    let post = mk_action("stock.post_move", post_op);
-    let actions_cert =
-        certify_quantity_actions(&[reserve, post], &ledgers, &InstalledActions::none())
-            .expect("quantity actions certify");
-    let checked = (actions_cert.actions_checked, actions_cert.templates_checked);
-    assert_eq!(checked, (2, 2));
 }

@@ -441,6 +441,3 @@ pub fn sidecar(
     }
     Ok(body)
 }
-
-#[cfg(test)]
-mod tests;

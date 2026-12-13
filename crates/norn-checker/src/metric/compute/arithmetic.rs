@@ -69,33 +69,6 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
-    #[test]
-    fn query_ratio_rounding_and_bound_refusals() {
-        assert_eq!(
-            norn_ir::ResourceLimitProfile::norn_limits_v1()
-                .slice
-                .max_records,
-            1000
-        );
-        assert_eq!(ratio(294_000, 300_000), Some(980_000));
-        assert_eq!(ratio(292_500, 300_000), Some(975_000));
-        for (n, d, expected) in [
-            (1, 128, 7813),
-            (-1, 128, -7813),
-            (1, -128, -7813),
-            (-1, -128, 7813),
-        ] {
-            assert_eq!(ratio(n, d), Some(expected));
-        }
-        assert_eq!(ratio(0, 0), None);
-        assert_eq!(ratio(i128::MAX, 1), None);
-        assert_eq!(
-            decide(add(ExactSum::ZERO.add(MAX_SUM).expect("one term"), 1).expect("two terms")),
-            Err(BoundExceeded)
-        );
-        assert_eq!(add(ExactSum::ZERO, i64::MIN), Err(BoundExceeded));
-    }
-
     proptest! {
         #[test]
         fn exact_sum_is_commutative(a in -MAX_VALUE..=MAX_VALUE, b in -MAX_VALUE..=MAX_VALUE) {

@@ -10,8 +10,8 @@ use norn_ir::v2::ty::{CoreType, IntRange};
 use norn_ir::{ConsumptionMode, Lifecycle, ObjectTypeName, PropertyId, TransitionId};
 use norn_mc::{
     ActionModel, CounterexampleTrace, FairnessMode, FieldDomain, FieldSpec, FieldValue, LawSpec,
-    LifecycleModel, McConfig, McModel, McOutcome, McProgram, ObjectTypeModel, Property, StepLabel,
-    Update, ViolationKind, Write,
+    LifecycleModel, McConfig, McModel, McOutcome, McProgram, ObjectTypeModel, Property, Update,
+    ViolationKind, Write,
 };
 use serde_json::json;
 
@@ -538,10 +538,6 @@ pub(crate) fn violation(outcome: &McOutcome) -> &CounterexampleTrace {
         panic!("expected a violation, got {outcome:?}");
     };
     trace
-}
-
-pub(crate) fn act(name: &str) -> StepLabel {
-    StepLabel::Action { name: name.into() }
 }
 
 pub(crate) fn verdict(outcome: &McOutcome) -> Option<(ViolationKind, Property)> {

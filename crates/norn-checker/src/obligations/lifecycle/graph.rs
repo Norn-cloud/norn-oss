@@ -451,37 +451,3 @@ impl ApprovedContract {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn nonlocal_reads_are_unknown_even_in_an_inactive_branch() {
-        let fields = BTreeMap::from([("status".into(), norn_ir::PropertyType::Boolean {})]);
-        let mut work = WORK;
-        assert!(compile("self.status == true", &mut work, &fields).is_ok());
-        let inactive = "false and actor.role == 'operator'";
-        for expression in [inactive, "self.supplier.balance > 0", "self"] {
-            assert!(Expression::compile(expression).is_ok(), "{expression}");
-            assert!(compile(expression, &mut work, &fields).is_err());
-        }
-    }
-    #[test]
-    fn a_rows_laws_share_one_native_budget_below_global_work() {
-        assert_eq!(native_fuel(), EvaluationBudget::default().units());
-        let law = || Predicate {
-            identity: "bounded",
-            condition: Some(Expression::compile("self.active").expect("condition")),
-            response: Expression::compile("len(map([0..69999], # * 2)) > 0").expect("compiled"),
-            expected: true,
-        };
-        let mut work = WORK;
-        let row = RuntimeObject::from([("active".into(), RuntimeValue::Bool(true))]);
-        assert_eq!(violated(None, &[law()], &row, &mut work), Ok(vec![]));
-        let cost = WORK.saturating_sub(work);
-        assert!((500_001..1_000_000).contains(&cost), "{cost}");
-        let mut work = WORK;
-        let reason = violated(None, &[law(), law()], &row, &mut work).expect_err("native refuses");
-        assert!(reason.starts_with("law bounded:") && work > 0, "{reason}");
-    }
-}

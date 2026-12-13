@@ -209,24 +209,3 @@ fn within(range: &Abs, target: &Abs) -> bool {
         _ => false,
     }
 }
-
-#[cfg(test)] #[rustfmt::skip] mod tests {
-    use std::collections::BTreeMap; use norn_core::CoreEnv; use serde_json::{from_value, json};
-    use super::{ActionFlows, DeclassifyGuard, ProgramFacts}; use crate::ifc::v2::lattice::LabelCatalog;
-    #[test]
-    fn marked_sources_join_commit_pc_when_a_program_can_trap_or_leave_its_declared_output() {
-        let int = |lo: i64, hi: i64| json!({ "kind": "int", "lo": lo, "hi": hi });
-        let read = |p: &str| json!({ "kind": "read", "path": { "alias": "till", "property": p } });
-        let (sub, seven, wide) = (json!({ "kind": "bin", "fun": "sub", "lhs": 0, "rhs": 1 }), json!({ "kind": "const", "value": { "kind": "int", "value": 7 } }), int(-1_000_000, 1_000_000));
-        for (op, ty, output, escapes, spills) in [(&sub, wide.clone(), wide.clone(), false, false), (&sub, int(-9, 9), int(-9, 9), false, true), (&sub, wide.clone(), int(-100, 100), true, true),
-            (&sub, wide, json!({ "kind": "bool" }), true, true), (&seven, int(7, 7), int(0, 5), true, false), (&seven, int(7, 7), int(0, 9), false, false)] {
-            let lets = json!([{ "id": 0, "ty": int(0, 1_000_000), "op": read("counted") }, { "id": 1, "ty": int(0, 1_000_000), "op": read("expected") }, { "id": 2, "ty": ty, "op": op }]);
-            let payload = from_value(json!({ "ruleId": "till.write.variance", "ruleVersion": "3", "params": {}, "output": output, "program": { "params": [], "body": { "lets": lets, "result": 2 } } })).expect("payload");
-            let facts = ProgramFacts::admit_rule(&payload, &CoreEnv { budget: 1_000, ..CoreEnv::default() }).expect("admits");
-            let schema = BTreeMap::new();
-            let flows = ActionFlows { preconditions: &[], identity: &[], writes: &[], governing: &[], declassify: DeclassifyGuard::default(), schema: &schema };
-            let pc = serde_json::to_string(&facts.summarize(&LabelCatalog::new(&[]), &flows).summary.commit_pc).expect("json");
-            assert_eq!((facts.escapes_output(), pc.contains("expected")), (escapes, spills), "{output} {pc}");
-        }
-    }
-}

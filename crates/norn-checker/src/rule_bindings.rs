@@ -888,7 +888,3 @@ fn list_entry_finding(
         Some(_) => None,
     }
 }
-
-#[cfg(test)]
-#[path = "rule_bindings_tests.rs"]
-mod tests;

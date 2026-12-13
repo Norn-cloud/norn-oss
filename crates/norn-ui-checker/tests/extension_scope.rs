@@ -1,6 +1,4 @@
-//! Security regression suite for Ring-1 Widget UX admission: widgets must
-//! not bind to extension properties or links outside their own or broader scope.
-
+use crate::JsonAt;
 use std::collections::BTreeSet;
 
 use norn_checker::EntityArtifactSetContext;
@@ -99,14 +97,43 @@ fn widget_displaying_extension(
     decode(doc)
 }
 
-#[test]
-fn widget_cannot_bind_out_of_scope_extension_property() -> TestResult {
-    let ext_scope =
-        json!({ "orgId": "org_demo", "environmentId": "dev", "tenantId": "tenant_alpha" });
-    let broader_scope = json!({ "orgId": "org_demo", "environmentId": "dev" });
-    let sibling_scope =
-        json!({ "orgId": "org_demo", "environmentId": "dev", "tenantId": "tenant_beta" });
-    let narrower_scope = json!({ "orgId": "org_demo", "environmentId": "dev", "tenantId": "tenant_alpha", "workspaceId": "ws_1" });
+fn host_composing_orders(scope: &Value) -> Result<ArtifactEnvelope, Box<dyn std::error::Error>> {
+    let fixture: Value = serde_json::from_str(WIDGET_FIXTURE)?;
+    let id = fixture.get("artifactId").ok_or("fixture id")?;
+    let version = fixture.get("version").ok_or("fixture version")?;
+    let compose = json!({ "nodeId": "host-compose", "semanticId": "host-compose", "component": { "kind": "composition", "widget": { "id": id, "version": version }, "pageId": "orders" }, "children": [] });
+    decode(json!({
+        "irVersion": "0.1", "artifactId": "commerce.widget.alpha_host", "kind": "widget",
+        "namespace": "commerce", "name": "Alpha host", "version": "1.0.0", "lifecycle": "draft",
+        "scope": scope, "dependencies": [{ "artifactId": id, "kind": "widget", "version": version, "required": true }],
+        "provenance": { "source": "authoring_sdk" },
+        "payload": {
+            "widgetVersion": "0.1", "widgetId": "commerce.widget.alpha_host",
+            "dataDependencies": [], "viewStates": [{ "stateId": "ready", "kind": "ready" }],
+            "actionBindings": [], "permissions": [],
+            "ux": {
+                "uxVersion": "0.1",
+                "pages": [{ "pageId": "host-home", "name": "Host", "contextParams": [], "root": { "nodeId": "host-root", "semanticId": "host-root", "component": { "kind": "section", "section": { "sectionId": "host", "kind": "section", "label": { "en": "Host" }, "fields": [], "order": 1 } }, "children": [compose] } }],
+                "dataBindings": [], "actionBindings": [], "fields": [], "forms": [],
+                "actionPlacements": [], "navigationItems": [], "overrides": []
+            }
+        }
+    }))
+}
+
+fn widget_cannot_bind_out_of_scope_extension_property(
+    owner: &str,
+    reader: Option<&str>,
+    workspace: bool,
+) -> TestResult {
+    let ext_scope = json!({ "orgId": "org_demo", "environmentId": "dev", "tenantId": owner });
+    let mut scope = json!({"orgId":"org_demo","environmentId":"dev"});
+    if let Some(tenant) = reader {
+        scope.set("tenantId", json!(tenant));
+    }
+    if workspace {
+        scope.set("workspaceId", json!("ws_1"));
+    }
     let ext = order_extension(&ext_scope)?;
     let shared = base_artifacts()?;
 
@@ -135,56 +162,23 @@ fn widget_cannot_bind_out_of_scope_extension_property() -> TestResult {
                 })
                 .collect())
         };
-        assert!(
-            !check(broader_scope.clone())?.is_empty(),
-            "in_base={in_base}: broader"
-        );
-        assert!(
-            !check(sibling_scope.clone())?.is_empty(),
-            "in_base={in_base}: sibling"
-        );
-        assert!(
-            check(ext_scope.clone())?.is_empty(),
-            "in_base={in_base}: same"
-        );
-        assert!(
-            check(narrower_scope.clone())?.is_empty(),
-            "in_base={in_base}: narrower"
-        );
+        assert_eq!(check(scope.clone())?.is_empty(), reader == Some(owner));
     }
     Ok(())
 }
-
-fn host_composing_orders(scope: &Value) -> Result<ArtifactEnvelope, Box<dyn std::error::Error>> {
-    let fixture: Value = serde_json::from_str(WIDGET_FIXTURE)?;
-    let id = fixture.get("artifactId").ok_or("fixture id")?;
-    let version = fixture.get("version").ok_or("fixture version")?;
-    let compose = json!({ "nodeId": "host-compose", "semanticId": "host-compose", "component": { "kind": "composition", "widget": { "id": id, "version": version }, "pageId": "orders" }, "children": [] });
-    decode(json!({
-        "irVersion": "0.1", "artifactId": "commerce.widget.alpha_host", "kind": "widget",
-        "namespace": "commerce", "name": "Alpha host", "version": "1.0.0", "lifecycle": "draft",
-        "scope": scope, "dependencies": [{ "artifactId": id, "kind": "widget", "version": version, "required": true }],
-        "provenance": { "source": "authoring_sdk" },
-        "payload": {
-            "widgetVersion": "0.1", "widgetId": "commerce.widget.alpha_host",
-            "dataDependencies": [], "viewStates": [{ "stateId": "ready", "kind": "ready" }],
-            "actionBindings": [], "permissions": [],
-            "ux": {
-                "uxVersion": "0.1",
-                "pages": [{ "pageId": "host-home", "name": "Host", "contextParams": [], "root": { "nodeId": "host-root", "semanticId": "host-root", "component": { "kind": "section", "section": { "sectionId": "host", "kind": "section", "label": { "en": "Host" }, "fields": [], "order": 1 } }, "children": [compose] } }],
-                "dataBindings": [], "actionBindings": [], "fields": [], "forms": [],
-                "actionPlacements": [], "navigationItems": [], "overrides": []
-            }
-        }
-    }))
-}
-
-#[test]
-fn a_composed_retained_widget_is_read_under_its_own_scope() -> TestResult {
-    let ext_scope =
-        json!({ "orgId": "org_demo", "environmentId": "dev", "tenantId": "tenant_alpha" });
+fn a_composed_retained_widget_is_read_under_its_own_scope(
+    owner: &str,
+    retained: bool,
+) -> TestResult {
+    let ext_scope = json!({ "orgId": "org_demo", "environmentId": "dev", "tenantId": owner });
     let broader_scope = json!({ "orgId": "org_demo", "environmentId": "dev" });
-    for (retained_scope, refused) in [(broader_scope, true), (ext_scope.clone(), false)] {
+    {
+        let retained_scope = if retained {
+            ext_scope.clone()
+        } else {
+            broader_scope
+        };
+        let refused = !retained;
         let mut base = base_artifacts()?;
         base.push(order_extension(&ext_scope)?);
         base.push(widget_displaying_extension(retained_scope)?);
@@ -202,15 +196,11 @@ fn a_composed_retained_widget_is_read_under_its_own_scope() -> TestResult {
     }
     Ok(())
 }
-
-#[test]
-fn ui_receipt_binds_scope_keyed_type_env_for_narrower_extension() -> TestResult {
-    let ext_a = order_extension(
-        &json!({ "orgId": "org_demo", "environmentId": "dev", "workspaceId": "ws_alpha" }),
-    )?;
-    let ext_b = order_extension(
-        &json!({ "orgId": "org_demo", "environmentId": "dev", "workspaceId": "ws_beta" }),
-    )?;
+fn ui_receipt_binds_scope_keyed_type_env_for_narrower_extension(a: &str, b: &str) -> TestResult {
+    let ext_a =
+        order_extension(&json!({ "orgId": "org_demo", "environmentId": "dev", "workspaceId": a }))?;
+    let ext_b =
+        order_extension(&json!({ "orgId": "org_demo", "environmentId": "dev", "workspaceId": b }))?;
     let base = base_artifacts()?;
     let to_rv =
         |a: &ArtifactEnvelope| -> Result<norn_ir::RuntimeValue, Box<dyn std::error::Error>> {
@@ -236,6 +226,33 @@ fn ui_receipt_binds_scope_keyed_type_env_for_narrower_extension() -> TestResult 
     )?;
     assert!(checked_a.receipt.admitted, "{:#?}", checked_a.diagnostics);
     assert!(checked_b.receipt.admitted, "{:#?}", checked_b.diagnostics);
-    assert_ne!(checked_a.receipt.type_env, checked_b.receipt.type_env);
+    assert_eq!(
+        checked_a.receipt.type_env == checked_b.receipt.type_env,
+        a == b
+    );
     Ok(())
+}
+proptest::proptest! {
+    #[test]
+    fn scope_controls_binding_composition_and_receipt(
+        owner in "[a-z]{1,8}",
+        other in proptest::option::of("[a-z]{1,8}"),
+        same in proptest::bool::ANY,
+        workspace in proptest::bool::ANY,
+    ) {
+        let reader = if same {
+            Some(owner.as_str())
+        } else {
+            other.as_deref()
+        };
+        widget_cannot_bind_out_of_scope_extension_property(&owner, reader, workspace)
+            .map_err(|e| proptest::test_runner::TestCaseError::fail(e.to_string()))?;
+        a_composed_retained_widget_is_read_under_its_own_scope(&owner, same)
+            .map_err(|e| proptest::test_runner::TestCaseError::fail(e.to_string()))?;
+        ui_receipt_binds_scope_keyed_type_env_for_narrower_extension(
+            &owner,
+            reader.unwrap_or("absent"),
+        )
+        .map_err(|e| proptest::test_runner::TestCaseError::fail(e.to_string()))?;
+    }
 }

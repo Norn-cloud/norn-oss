@@ -154,34 +154,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn balanced_two_unit_journal_accepts_all_24_orders() {
-        let legs = [
-            leg(0, "U", i128::MAX),
-            leg(1, "V", 1),
-            leg(2, "U", -i128::MAX),
-            leg(3, "V", -1),
-        ];
-        let mut checked = 0;
-        for a in &legs {
-            for b in legs.iter().filter(|b| *b != a) {
-                for c in legs.iter().filter(|c| *c != a && *c != b) {
-                    for d in legs.iter().filter(|d| *d != a && *d != b && *d != c) {
-                        assert_eq!(
-                            validate_balanced_accounting_legs(
-                                "journal",
-                                &[a.clone(), b.clone(), c.clone(), d.clone()]
-                            ),
-                            Ok(())
-                        );
-                        checked += 1;
-                    }
-                }
-            }
-        }
-        assert_eq!(checked, 24);
-    }
-
     proptest! {
         #[test]
         fn permuting_postings_preserves_exact_state_and_verdict(

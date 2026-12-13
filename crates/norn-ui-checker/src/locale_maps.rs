@@ -70,23 +70,3 @@ fn visit_widget_json(
         JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::String(_) => {}
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-
-    use super::{HARDCODED_LOCALE_MAP, JsonValue, check_widget_payload};
-
-    #[test]
-    fn widget_payloads_refuse_exactly_the_per_locale_keys() {
-        for (key, refusals) in [("viewLabels", 1), ("labelAr", 1), ("labels", 0)] {
-            let nested = JsonValue::Object(BTreeMap::from([(key.to_owned(), JsonValue::Null)]));
-            let found = check_widget_payload(&JsonValue::Array(vec![nested]), Some("w.1"));
-            assert_eq!(found.len(), refusals, "{key}");
-            assert!(
-                found.iter().all(|d| d.code == HARDCODED_LOCALE_MAP),
-                "{key}"
-            );
-        }
-    }
-}

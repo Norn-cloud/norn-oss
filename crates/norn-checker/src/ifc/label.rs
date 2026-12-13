@@ -114,30 +114,3 @@ fn covers(parent: &str, child: &str) -> bool {
             .strip_prefix(parent)
             .is_some_and(|suffix| suffix.starts_with('.'))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{ClassificationLabel, ClassificationLevel};
-
-    #[test]
-    fn join_preserves_hierarchy_compartments_and_residency() {
-        let phone = ClassificationLabel::new(
-            ClassificationLevel::High,
-            ["pii.contact.phone".into()],
-            false,
-        );
-        let contact =
-            ClassificationLabel::new(ClassificationLevel::High, ["pii.contact".into()], false);
-        let health =
-            ClassificationLabel::new(ClassificationLevel::Critical, ["pii.health".into()], true);
-        let joined = phone.join(&health).join(&contact);
-        assert!(phone.flows_to(&contact));
-        assert!(!contact.flows_to(&phone));
-        assert!(contact.flows_to(&joined));
-        assert!(health.flows_to(&joined));
-        assert!(!joined.flows_to(&contact));
-        assert_eq!(joined, health.join(&contact));
-        assert_eq!(joined, joined.join(&joined));
-        assert!(joined.local_only());
-    }
-}

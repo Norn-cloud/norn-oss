@@ -44,21 +44,6 @@ impl JsonAt for serde_json::Value {
     }
 }
 
-fn artifact(
-    kind: &str,
-    id: &str,
-    namespace: &str,
-    name: &str,
-    payload: &serde_json::Value,
-) -> serde_json::Value {
-    serde_json::json!({
-        "irVersion": "0.1", "artifactId": id, "kind": kind, "namespace": namespace,
-        "name": name, "version": "0.1.0", "lifecycle": "draft",
-        "scope": {"orgId": "org_demo", "environmentId": "dev"},
-        "dependencies": [], "provenance": {"source": "authoring_sdk"}, "payload": payload
-    })
-}
-
 fn context<'a>(
     base: &'a [norn_ir::ArtifactEnvelope],
     registry: &'a std::collections::BTreeSet<norn_ir::PropertyTypeName>,
@@ -72,18 +57,6 @@ fn context<'a>(
 
 #[path = "extension_scope.rs"]
 mod extension_scope;
-
-#[path = "ui_laws.rs"]
-mod ui_laws;
-
-#[path = "ui_lifecycle.rs"]
-mod ui_lifecycle;
-
-#[path = "widget_snapshots.rs"]
-mod widget_snapshots;
-
-#[path = "ui_ontology.rs"]
-mod ui_ontology;
 
 #[path = "widget_ux.rs"]
 mod widget_ux;

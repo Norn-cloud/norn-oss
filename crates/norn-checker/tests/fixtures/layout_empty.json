@@ -1,6 +1,0 @@
-{
-    "artifactId":"rule.empty","kind":"rule",
-    "payload":{"ruleVersion":"2.0","graph":{
-        "nodes":[{"id":"node","name":"Node","type":"inputNode"}],"edges":[]
-    }}
-}

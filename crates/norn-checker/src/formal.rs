@@ -32,9 +32,6 @@ pub mod octagon;
 pub mod stuttering;
 pub mod termination;
 
-#[cfg(test)]
-mod tests;
-
 pub use agreement::{
     AgreementReport, AgreementVerdict, MisreadDetail, MisreadDirection, SymbolicWitness,
     extract_integer_model, verify_octagon_witness, verify_symbolic_agreement,

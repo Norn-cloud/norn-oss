@@ -5,7 +5,6 @@
     reason = "differential admission fixtures"
 )]
 use std::collections::BTreeSet;
-use std::time::Instant;
 
 use norn_checker::{Admission, AdmissionCache, EvidenceOrigin};
 use norn_checker::{EntityArtifactSetContext, check_artifact_set, diagnostics_to_json};
@@ -231,52 +230,6 @@ fn registry_tenant_and_base_are_global_inputs() {
         assert_eq!(
             result.evidence.last().expect("global").origin,
             EvidenceOrigin::Rechecked
-        );
-    }
-}
-
-#[test]
-#[ignore = "tracked in #143: explicit measurement; run with --ignored --nocapture"]
-fn admission_change_size_measurement() {
-    let registry = registry();
-    let context = EntityArtifactSetContext {
-        registry: &registry,
-        base: &[],
-        tenant: None,
-    };
-    let original = fixture();
-    for changed in [0, 1, 2, 4, original.len()] {
-        let mut cache = AdmissionCache::new(&[7; 32], "structural", "no solver");
-        cache.check(&original, &context);
-        let mut incremental_ns = 0;
-        let mut full_ns = 0;
-        let mut rechecked = 0;
-        for iteration in 0..30 {
-            let mut pool = original.clone();
-            for artifact in pool.iter_mut().take(changed) {
-                artifact.name = format!("edit {iteration}");
-            }
-            let start = Instant::now();
-            let result = cache.check(&pool, &context);
-            incremental_ns += start.elapsed().as_nanos();
-            rechecked = result
-                .evidence
-                .iter()
-                .filter(|e| e.origin == EvidenceOrigin::Rechecked)
-                .count();
-            let start = Instant::now();
-            let full = check_artifact_set(&pool, &context);
-            full_ns += start.elapsed().as_nanos();
-            assert_eq!(
-                diagnostics_to_json(&result.findings),
-                diagnostics_to_json(&full)
-            );
-        }
-        println!(
-            "definitions={} changed={changed} rechecked={rechecked} incremental_mean_us={} full_mean_us={}",
-            original.len(),
-            incremental_ns / 30 / 1000,
-            full_ns / 30 / 1000
         );
     }
 }

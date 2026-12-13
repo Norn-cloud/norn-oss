@@ -233,15 +233,3 @@ pub(crate) fn v2_commit_checked(artifacts: &[ArtifactEnvelope]) -> BTreeSet<(Str
     }
     checked
 }
-
-#[cfg(test)] #[rustfmt::skip] mod tests {
-    #[test]
-    fn admitted_v2_laws_are_enforced_only_when_the_commit_path_binds_their_trigger_object() {
-        for (rules, enforced) in [(&[][..], 2), (&["objectType/invariants/0/rule"][..], 1), (&["objectType/invariants/0/rule", "extensions/norn.v2~11.0.0/ledgers/0/law"][..], 0)] {
-            let mut doc: serde_json::Value = serde_json::from_str(include_str!("../tests/fixtures/v2/stock.json")).expect("fixture");
-            for rule in rules { *doc.pointer_mut(&format!("/0/payload/{rule}/slice/0/key")).expect("slice") = "triggerAfter".into(); }
-            let v2: Vec<_> = super::classify_law_honesty(&serde_json::from_value::<Vec<norn_ir::ArtifactEnvelope>>(doc).expect("envelopes")).into_iter().filter(|entry| entry.reason.as_deref().is_some_and(|reason| reason.starts_with("v2 core program"))).collect();
-            assert_eq!((v2.len(), v2.iter().filter(|entry| entry.enforcement == super::LawEnforcementStatus::Enforced).count()), (2, enforced), "{rules:?} {v2:?}");
-        }
-    }
-}

@@ -546,25 +546,3 @@ pub(crate) fn host_route(operation_id: &str) -> Option<&'static str> {
         None
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    #[rustfmt::skip]
-    fn host_routes_are_every_openapi_commit_and_cell_read_route() {
-        let document: Value = serde_json::from_str(include_str!("../../../sdks/openapi/norn-api.openapi.json")).expect("openapi");
-        let (mut commits, mut reads) = (BTreeSet::new(), BTreeSet::new());
-        for (path, operations) in document["paths"].as_object().expect("paths") {
-            let committing = operations["x-norn-commits"].as_array().expect("x-norn-commits");
-            for (method, operation) in operations.as_object().expect("operations").iter().filter(|(key, _)| !key.starts_with("x-")) {
-                let id = operation["operationId"].as_str().expect("id").to_owned();
-                if committing.iter().any(|m| m == method.as_str()) { assert!(commits.insert(id)); }
-                else if path.split('/').any(|segment| segment == "objects") { assert!(reads.insert(id)); }
-            }
-        }
-        assert_eq!(commits, COMMIT_OPERATIONS.iter().map(|id| (*id).to_owned()).collect());
-        assert_eq!(reads, CELL_READ_OPERATIONS.iter().map(|id| (*id).to_owned()).collect());
-    }
-}

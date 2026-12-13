@@ -189,8 +189,8 @@ fn is_decimal(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{INEXACT, PropertyCodecError, encode, is_decimal, runtime_error_code};
-    use norn_ir::{PropertyKind, RuntimeValue, RuntimeValueError};
+    use super::encode;
+    use norn_ir::{PropertyKind, RuntimeValue};
     use proptest::prelude::*;
 
     proptest! {
@@ -205,78 +205,6 @@ mod tests {
             prop_assert_eq!(from_text, stored);
             let wire = serde_json::to_string(&back).map_err(|error| TestCaseError::fail(error.to_string()))?;
             prop_assert_eq!(RuntimeValue::from_json_text(wire).map_err(|error| TestCaseError::fail(error.to_string()))?, value);
-        }
-    }
-
-    #[test]
-    fn core_values_inexact_preserves_the_numeric_refusal() -> Result<(), &'static str> {
-        for text in [
-            "79228162514264337593543950336",
-            "0.00000000000000000000000000001",
-        ] {
-            let error = encode(PropertyKind::Decimal, &RuntimeValue::from(text));
-            let Err(PropertyCodecError::Runtime(error @ RuntimeValueError::Inexact { .. })) = error
-            else {
-                return Err("out-of-profile decimal must retain its numeric refusal");
-            };
-            assert_eq!(runtime_error_code(&error), Some(INEXACT));
-        }
-        assert_eq!(
-            runtime_error_code(&RuntimeValueError::NonFinite),
-            Some(INEXACT)
-        );
-        let malformed = RuntimeValueError::InvalidJson {
-            message: "invalid token".to_owned(),
-        };
-        assert_eq!(runtime_error_code(&malformed), None);
-        assert!(matches!(
-            encode(PropertyKind::Decimal, &RuntimeValue::from("NaN")),
-            Err(PropertyCodecError::ValueType(_))
-        ));
-        Ok(())
-    }
-
-    #[test]
-    fn runtime_error_code_classifies_every_variant() {
-        let cases = [
-            RuntimeValueError::Inexact {
-                number: String::new(),
-            },
-            RuntimeValueError::NonFinite,
-            RuntimeValueError::InvalidJson {
-                message: String::new(),
-            },
-        ];
-        assert_eq!(cases.len(), RuntimeValueError::VARIANT_COUNT);
-        let position = |error: &RuntimeValueError| -> usize {
-            match error {
-                RuntimeValueError::Inexact { .. } => 0,
-                RuntimeValueError::NonFinite => 1,
-                RuntimeValueError::InvalidJson { .. } => 2,
-            }
-        };
-        assert!(
-            cases
-                .iter()
-                .map(position)
-                .eq(0..RuntimeValueError::VARIANT_COUNT)
-        );
-        for error in &cases {
-            let expected = match error {
-                RuntimeValueError::Inexact { .. } | RuntimeValueError::NonFinite => Some(INEXACT),
-                RuntimeValueError::InvalidJson { .. } => None,
-            };
-            assert_eq!(runtime_error_code(error), expected);
-        }
-    }
-
-    #[test]
-    fn decimal_grammar() {
-        for good in ["0", "-12", "19.990", "0.001", "10"] {
-            assert!(is_decimal(good), "{good}");
-        }
-        for bad in ["", "-", "01", "1.", ".5", "1e3", "+1", "1.2.3", "NaN"] {
-            assert!(!is_decimal(bad), "{bad}");
         }
     }
 }

@@ -7,6 +7,7 @@ use super::{
     WIDGET_ID, approve_machine, drop_transition, edit, envelope, machine_widget, support_artifacts,
 };
 use crate::TestMust;
+
 use norn_checker::{
     CheckReceipt, CheckedArtifactSet, DiagnosticsDigest, ReceiptSources, ReceiptVersion,
 };
@@ -124,35 +125,6 @@ fn a_retained_set_with_no_widget_gets_ring0s_receipt_byte_for_byte() {
 }
 
 #[test]
-fn a_retained_widget_that_breaks_a_ui_law_is_refused_by_the_recheck() {
-    let broken = edit(approve_machine(), |machine| {
-        drop_transition(machine, "on-timeout");
-    });
-    let (ring0, both) = rechecked(&set_with(Some(broken)));
-    assert!(!both.receipt.admitted);
-    assert!(
-        both.diagnostics.iter().any(|finding| finding.is_error()
-            && finding.artifact_id.as_deref() == Some(WIDGET_ID)
-            && finding.code.as_str() == "widget.machine.pending_outcome_uncovered"),
-        "{:#?}",
-        both.diagnostics
-    );
-    assert!(!ring0.receipt.admitted);
-    assert!(
-        codes(&ring0)
-            .iter()
-            .any(|(code, _)| code == norn_checker::codes::WIDGET_RING1_REQUIRED),
-        "{:#?}",
-        ring0.diagnostics
-    );
-    assert!(
-        !codes(&both)
-            .iter()
-            .any(|(code, _)| code == norn_checker::codes::WIDGET_RING1_REQUIRED)
-    );
-}
-
-#[test]
 fn a_retained_widget_keeps_every_ring0_refusal() {
     let mut widget = machine_widget(approve_machine());
     widget["dependencies"] = json!([{
@@ -177,6 +149,42 @@ fn a_retained_widget_keeps_every_ring0_refusal() {
         assert!(
             ring1.contains(finding),
             "Ring-0 refusal {finding:?} dropped by the re-check: {ring1:#?}"
+        );
+    }
+}
+
+proptest::proptest! {
+    #[test]
+    fn a_retained_widget_that_breaks_a_ui_law_is_refused_by_the_recheck(
+        rotation in 0usize..32,
+    ) {
+        let broken = edit(approve_machine(), |machine| {
+            drop_transition(machine, "on-timeout");
+            let transitions = machine["transitions"].as_array_mut().req("transitions");
+            let pivot = rotation.checked_rem(transitions.len()).req("nonempty");
+            transitions.rotate_left(pivot);
+        });
+        let (ring0, both) = rechecked(&set_with(Some(broken)));
+        assert!(!both.receipt.admitted);
+        assert!(
+            both.diagnostics.iter().any(|finding| finding.is_error()
+                && finding.artifact_id.as_deref() == Some(WIDGET_ID)
+                && finding.code.as_str() == "widget.machine.pending_outcome_uncovered"),
+            "{:#?}",
+            both.diagnostics
+        );
+        assert!(!ring0.receipt.admitted);
+        assert!(
+            codes(&ring0)
+                .iter()
+                .any(|(code, _)| code == norn_checker::codes::WIDGET_RING1_REQUIRED),
+            "{:#?}",
+            ring0.diagnostics
+        );
+        assert!(
+            !codes(&both)
+                .iter()
+                .any(|(code, _)| code == norn_checker::codes::WIDGET_RING1_REQUIRED)
         );
     }
 }

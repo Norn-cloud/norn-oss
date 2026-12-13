@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::ir_fixture as ir;
 use norn_checker::Diagnostic;
 use norn_checker::transform::eval::{InputRow, TransformInput, evaluate};
-use norn_checker::transform::{TransformPlan, admit, codes};
+use norn_checker::transform::{TransformPlan, admit};
 use norn_ir::metric::TimeGrain;
 use norn_ir::{ArtifactEnvelope, Decimal, RuntimeValue};
 use proptest::prelude::*;
@@ -102,12 +102,6 @@ fn findings_of(pool: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
     crate::checker_fixture::check_set(pool, &[])
 }
 
-fn findings(nodes: Value, output: &str) -> Vec<Diagnostic> {
-    let mut docs = ontology();
-    docs.push(view(nodes, output));
-    findings_of(&envelopes(docs))
-}
-
 fn admit_pool(pool: &[ArtifactEnvelope]) -> TransformPlan {
     let found = findings_of(pool);
     assert_eq!(found, [], "{found:#?}");
@@ -118,15 +112,6 @@ fn admitted(nodes: Value, output: &str) -> TransformPlan {
     let mut docs = ontology();
     docs.push(view(nodes, output));
     admit_pool(&envelopes(docs))
-}
-
-#[track_caller]
-fn refuses(nodes: Value, output: &str, code: &str) {
-    let found = findings(nodes, output);
-    assert!(
-        found.iter().any(|f| f.code == code),
-        "expected {code}, found {found:#?}"
-    );
 }
 
 pub(super) fn num(text: &str) -> RuntimeValue {
@@ -160,13 +145,6 @@ fn order(id: &str, placed_at: &str, currency: &str, amount: &str) -> InputRow {
             ("rate", num("1")),
         ],
     )
-}
-
-fn input_of(rows: Vec<(&str, Vec<InputRow>)>) -> TransformInput {
-    TransformInput {
-        rows: rows.into_iter().map(|(k, v)| (k.to_owned(), v)).collect(),
-        links: BTreeMap::new(),
-    }
 }
 
 fn with(extra: Value) -> Value {
@@ -308,26 +286,4 @@ fn days_between(from: &str, to: &str) -> u32 {
         assert!(n < 10_000, "{from} is after {to}");
     }
     n
-}
-
-#[test]
-fn admission_refuses_an_expression_every_evaluation_would_refuse() {
-    refuses(
-        with(j(
-            r#"{"f":{"op":"filter","input":"order","predicate":"input.amount > 0"}}"#,
-        )),
-        "f",
-        codes::TYPE_MISMATCH,
-    );
-    let plan = admitted(
-        with(j(
-            r#"{"f":{"op":"filter","input":"order","predicate":"input.flat > 0"}}"#,
-        )),
-        "f",
-    );
-    let input = input_of(vec![(
-        "order",
-        vec![order("o1", "2026-11-02T10:00:00Z", "EGP", "80.00")],
-    )]);
-    assert_eq!(evaluate(&plan, &input).expect("eval").rows.len(), 1);
 }

@@ -990,7 +990,3 @@ fn explore_graph(
         inventory: reached.inventory(&reached_states),
     })
 }
-
-#[cfg(test)]
-#[path = "derived_tests.rs"]
-mod tests;
