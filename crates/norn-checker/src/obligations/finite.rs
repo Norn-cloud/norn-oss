@@ -1,9 +1,10 @@
 //! PROOF-TRANSITION-1: checker-owned, backend-neutral finite declaration relation.
-use super::{ApprovedContract, Challenge, ChallengeError, DefinitionSource};
-use norn_ir::verification::finite::{
-    AssignmentOrigin, CreateRelation, Derivation, FiniteInput, ScalarState,
+use super::transition::{
+    AssignmentOrigin, Bindings, CreateRelation, Derivation, FiniteInput, Number, Predicate,
+    ScalarState,
 };
-use norn_ir::{ActionRoot, ArtifactKind, LawIR, ZenExpression};
+use super::{ApprovedContract, Challenge, ChallengeError, DefinitionSource};
+use norn_ir::{ActionRoot, ArtifactKind, LawIR};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -348,6 +349,8 @@ fn lower(
         .and_then(|n| at(n, "scale").as_u64())
         .and_then(|n| u32::try_from(n).ok())
         .ok_or("no numeric properties")?;
+    let input_symbols = Bindings::bind(choices.iter().map(|field| field.symbol.clone()).collect());
+    let state_symbols = Bindings::bind(state.iter().map(|field| field.symbol.clone()).collect());
     for (index, derivation) in action.derive.iter().enumerate() {
         demand(
             !derivation.input_required || fields.contains_key(&derivation.field),
@@ -360,7 +363,7 @@ fn lower(
         let value = expression(derivation.expression.as_str(), &fields, scale)?;
         derivations.push(Derivation {
             property: norn_ir::PropertyId(derivation.field.clone()),
-            expression: ZenExpression(value.clone()),
+            expression: Number::parse(&value, &input_symbols)?,
             input_required: derivation.input_required,
         });
         origins.insert(
@@ -384,7 +387,10 @@ fn lower(
     }
     let mut guards = Vec::new();
     for guard in &action.preconditions {
-        guards.push(expression(guard.as_str(), &fields, scale)?);
+        guards.push(Predicate::parse(
+            &expression(guard.as_str(), &fields, scale)?,
+            &input_symbols,
+        )?);
     }
     for property in &object.properties {
         let id = property.id.as_str();
@@ -441,10 +447,8 @@ fn lower(
     let updates = assignments
         .iter()
         .map(|(id, variable)| {
-            fields
-                .get(id)
-                .map(|value| (variable.clone(), ZenExpression(value.clone())))
-                .ok_or("missing writer field")
+            let value = fields.get(id).ok_or("missing writer field")?;
+            Number::parse(value, &input_symbols).map(|term| (variable.clone(), term))
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(CreateRelation {
@@ -458,8 +462,8 @@ fn lower(
         derivations,
         origins,
         updates,
-        guards: guards.into_iter().map(ZenExpression).collect(),
-        condition: ZenExpression(condition),
-        response: ZenExpression(response),
+        guards,
+        condition: Predicate::parse(&condition, &state_symbols)?,
+        response: Predicate::parse(&response, &state_symbols)?,
     })
 }

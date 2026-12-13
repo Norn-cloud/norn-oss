@@ -6,7 +6,7 @@
 //! literals and synthetic state/input symbols. Only checker-owned lowering
 //! qualifies a relation; constructing this native view supplies no evidence.
 
-use crate::{ObjectTypeName, PropertyId, PropertyType, ZenExpression};
+use crate::{ObjectTypeName, PropertyId, PropertyType};
 
 /// Where the final stored value came from; never an implicit universal claim.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,11 +21,11 @@ pub enum AssignmentOrigin {
 
 /// One derivation, retained in declaration order after earlier substitutions.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Derivation {
+pub struct Derivation<Number> {
     /// Source target property.
     pub property: PropertyId,
     /// Exact substituted, scaled expression.
-    pub expression: ZenExpression,
+    pub expression: Number,
     /// Whether the runtime requires the target input before this derivation.
     pub input_required: bool,
 }
@@ -57,7 +57,7 @@ pub struct FiniteInput {
 /// Finite empty-to-singleton creation and its pointwise law interpretation.
 /// Numeric variables are zero while absent; no stored object is implied.
 #[derive(Debug, Clone, PartialEq)]
-pub struct CreateRelation {
+pub struct CreateRelation<Number, Predicate> {
     /// Exact governing law artifact.
     pub law_artifact: String,
     /// Exact selected writer artifact.
@@ -73,15 +73,15 @@ pub struct CreateRelation {
     /// Numeric caller fields absent under this profile, including derived fields.
     pub absent_inputs: Vec<PropertyId>,
     /// Sequential source derivations, before preconditions and stored defaults.
-    pub derivations: Vec<Derivation>,
+    pub derivations: Vec<Derivation<Number>>,
     /// Final value source, keyed by the corresponding stored state symbol.
     pub origins: std::collections::BTreeMap<String, AssignmentOrigin>,
     /// Simultaneous post-state assignments, keyed by state symbol.
-    pub updates: Vec<(String, ZenExpression)>,
+    pub updates: Vec<(String, Number)>,
     /// Ordered native preconditions after derivation substitution.
-    pub guards: Vec<ZenExpression>,
+    pub guards: Vec<Predicate>,
     /// Law applicability on an existing object.
-    pub condition: ZenExpression,
+    pub condition: Predicate,
     /// Required predicate, including an admitted Never negation.
-    pub response: ZenExpression,
+    pub response: Predicate,
 }

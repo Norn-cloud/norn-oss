@@ -268,7 +268,7 @@ fn finite_relation_is_backend_neutral() {
         .iter()
         .find(|field| field.property.as_str() == "difference")
         .expect("declaration");
-    let update = |model: &norn_ir::verification::finite::CreateRelation| {
+    let update = |model: &super::transition::CreateRelation| {
         model
             .updates
             .iter()
@@ -306,8 +306,8 @@ fn finite_relation_is_backend_neutral() {
 }
 
 fn check_affine_origins(
-    original: &norn_ir::verification::finite::CreateRelation,
-    mutant: &norn_ir::verification::finite::CreateRelation,
+    original: &super::transition::CreateRelation,
+    mutant: &super::transition::CreateRelation,
     difference: &str,
 ) {
     use super::transition::{Affine, AssignmentOrigin, project};
@@ -368,7 +368,11 @@ fn affine_relation_retains_derivation_order_and_input_requirements() {
     assert!(!model.derivations[0].input_required);
     assert!(model.derivations[1].input_required);
     let symbolic = super::transition::project(&model);
+    assert!(symbolic.derivations[0].is_ok());
     assert_eq!(symbolic.derivations[0], symbolic.derivations[1]);
+    let mut unbound = model.clone();
+    unbound.inputs.clear();
+    assert!(super::transition::project(&unbound).derivations[0].is_err());
     let target = model
         .state
         .iter()
@@ -398,6 +402,9 @@ fn affine_unknown_is_explicit_for_opaque_nonlinear_and_non_equality_parts() {
         "x == y and x == 0",
         "not(x == y)",
         "x == y == 0",
+        "true == false",
+        "x == true",
+        "x == y or false",
         "true",
     ] {
         assert!(equality(source, &symbols).is_err(), "{source}");
