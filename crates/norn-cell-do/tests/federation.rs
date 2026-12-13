@@ -151,8 +151,7 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
         assert_eq!(pending.frontier.sequences().get(&origin), Some(&68));
     }
     let genesis = EscrowBudget::new("cap".into(), 100, shares(60, 40))?;
-    let budget = &genesis.id()?;
-    let fixture = include_str!("fixtures/federation.json");
+    let (budget, fixture) = (&genesis.id()?, include_str!("fixtures/federation.json"));
     let ([ref id, ref other], model): ([CommitmentId; 2], Value) = serde_json::from_str(fixture)?;
     let check = |step: &str, x: &Cell, a: &mut Host, y: &Cell, b: &mut Host| -> Result {
         let project = |cell: &Cell| -> Result<_> {
@@ -166,7 +165,8 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
             Ok((rights, states, row))
         };
         let due = |host: &Host| host.next_due_with_dispatch(20).map_err(|e| e.code);
-        for (native, wake) in [(x, due(a)?), (y, due(b)?)] {
+        let wakes = [due(a)?, due(b)?];
+        for (native, wake) in [x, y].into_iter().zip(wakes) {
             let retry = (!native.outbox(0, 1)?.value.is_empty()).then_some(20);
             assert_eq!(wake, native.next_expiry()?.into_iter().chain(retry).min());
         }
