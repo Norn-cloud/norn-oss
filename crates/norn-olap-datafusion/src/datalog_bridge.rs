@@ -3,9 +3,9 @@
 //! to its fixpoint and hands the derived tuples back to `DataFusion` as a typed,
 //! labelled `MemTable`. `DataFusion` never runs inside the fixpoint.
 //!
-//! Work is bounded before evaluation by the input fact budget and, for
-//! relations declared acyclic, by a cycle check on their first two columns;
-//! the derived row budget is checked once the fixpoint is reached.
+//! After parsing, charge every inline fact and every required Arrow row
+//! before loading tuples. Check acyclic inputs on their first two columns.
+//! The output limit applies after the fixpoint and does not bound intermediate work.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
@@ -48,6 +48,7 @@ pub struct DatalogOutput<'a> {
 /// Fail-closed work bounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DatalogBudget {
+    /// All program facts plus required Arrow rows, before deduplication.
     pub max_input_facts: usize,
     pub max_output_rows: usize,
 }
@@ -92,6 +93,7 @@ impl std::error::Error for BridgeError {}
 pub struct RecursiveBatch {
     pub batch: RecordBatch,
     pub label: LabelSet,
+    /// Total charged to the input budget, including repeated fact declarations.
     pub input_facts: usize,
 }
 
@@ -120,7 +122,6 @@ pub fn evaluate_recursive(
     let needed = parsed.needed([output.predicate]);
     let mut storage = InMemoryStorage::new();
     let mut label = LabelSet::default();
-    let mut input_facts = 0_usize;
     let mut by_predicate: BTreeMap<&str, Vec<&DatalogRelation<'_>>> = BTreeMap::new();
     for relation in inputs {
         by_predicate
@@ -140,6 +141,19 @@ pub fn evaluate_recursive(
             "program defines governed input predicate `{name}`"
         )));
     }
+    let limit = budget.max_input_facts;
+    let input_facts = std::iter::once(parsed.facts.len())
+        .chain(
+            needed
+                .iter()
+                .filter_map(|name| by_predicate.get(name.as_str()))
+                .flatten()
+                .map(|relation| relation.batch.num_rows()),
+        )
+        .try_fold(0_usize, |total, count| {
+            total.checked_add(count).filter(|sum| *sum <= limit)
+        })
+        .ok_or(BridgeError::InputBudget { limit })?;
     for predicate in &needed {
         let Some(predicate_relations) = by_predicate.get(predicate.as_str()) else {
             continue;
@@ -147,12 +161,6 @@ pub fn evaluate_recursive(
         let mut combined_tuples = Vec::new();
         let mut require_acyclic = false;
         for relation in predicate_relations {
-            input_facts = input_facts.saturating_add(relation.batch.num_rows());
-            if input_facts > budget.max_input_facts {
-                return Err(BridgeError::InputBudget {
-                    limit: budget.max_input_facts,
-                });
-            }
             if relation.acyclic {
                 if relation.columns.len() < 2 {
                     return Err(BridgeError::Program(format!(
