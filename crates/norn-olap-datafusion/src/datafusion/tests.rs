@@ -123,9 +123,9 @@ fn landings_are_bounded_and_idle_ones_expire_with_their_files() {
 #[test]
 #[rustfmt::skip]
 fn load_bounds_and_keyless_filters() { norn_testkit::assert_hegel(3, |tc| {
+    use super::query::{Typed, TypedFilter, filters_hold};
+    use super::values::Cell;
     use norn_testkit::hegel::generators as gs; let day = tc.draw(gs::integers::<u8>().min_value(1).max_value(28)); let size = tc.draw(gs::integers::<usize>().min_value(3_145_728).max_value(4_194_303));
-        use super::query::{Typed, TypedFilter, filters_hold};
-        use super::values::Cell;
         let keyless = [Cell::Text(format!("2024-01-{day:02}"))];
         for negate in [false,true] {
             let f = TypedFilter { index:0,negate,test:Typed::Instant(0,0) };
@@ -178,11 +178,11 @@ fn wide_parquet_rows_load_in_batches_their_size_allows() {
 #[test]
 #[rustfmt::skip]
 fn held_merge_matches_in_memory_sort() { norn_testkit::assert_hegel(6, |tc| {
-    use norn_testkit::hegel::generators as gs; let parts = tc.draw(gs::vecs(gs::vecs(gs::tuples!(gs::integers::<u64>().min_value(1).max_value(4), gs::optional(gs::from_regex("r[0-2]")), gs::from_regex("[a-c]"))).min_size(1).max_size(11),).min_size(2).max_size(5));
     use super::columnar::{self, Sink};
     use super::files::{Caps, Meter};
     use super::laws::HeldRow;
     use super::staging::{held_schema, write_held};
+    use norn_testkit::hegel::generators as gs; let parts = tc.draw(gs::vecs(gs::vecs(gs::tuples!(gs::integers::<u64>().min_value(1).max_value(4), gs::optional(gs::from_regex("r[0-2]")), gs::from_regex("[a-c]"))).min_size(1).max_size(11)).min_size(2).max_size(5));
     let dir = tempfile::tempdir().expect("dir");
     let table = table();
     let mut expected = Vec::new();

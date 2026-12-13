@@ -139,9 +139,9 @@ fn load_bounds_survive_skew() {
 #[test]
 #[rustfmt::skip]
 fn an_unreadable_field_type_refuses_before_any_batch_decodes() { norn_testkit::assert_hegel(6, |tc| {
+    use datafusion::arrow::array::ListArray;
+    use datafusion::arrow::datatypes::Int32Type;
     use norn_testkit::hegel::generators as gs; let generated = tc.draw(gs::integers::<i32>());
-        use datafusion::arrow::array::ListArray;
-        use datafusion::arrow::datatypes::Int32Type;
         let (_dir, engine) = engine("32MB");
         let encoding = parquet::basic::Encoding::DELTA_LENGTH_BYTE_ARRAY;
         let values = ListArray::from_iter_primitive::<Int32Type, _, _>([Some(vec![Some(generated)])]);
@@ -203,7 +203,7 @@ fn check_held_slices(width: usize) {
     let rows = [held(1, width), held(2, width), held(3, width), held(4, 99)];
     let slices = |input: &[HeldRow]| held_slices(input, 100);
     assert_eq!(slices(&rows).expect("slices"), [0..2, 2..3, 3..4]);
-    assert!(slices(&[]).expect("none").is_empty());
+    assert_eq!(slices(&[]).expect("none"), [0..0; 0]);
     assert_eq!(slices(&[held(1, 100)]).expect_err("past").code, EXHAUSTED);
     assert_eq!(Caps::of(64 << 30).flush, MAX_BATCH_BYTES);
     assert_eq!(Caps::of(1 << 20).flush, 128 << 10);

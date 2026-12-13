@@ -56,34 +56,30 @@ fn analytics_vortex_and_parquet_match_exact_cell_question() {
         inline_members: 0,
         model_pin: String::new(),
     };
+    let assert_differential = |actual: &norn_cell::analytics::EvaluateResponse| {
+        assert_eq!(actual.buckets.len(), exact.rows.len());
+        for bucket in &actual.buckets {
+            let group = bucket_value(&bucket.group).expect("bucket key");
+            let row = exact
+                .rows
+                .values()
+                .find(|r| r.bucket == group)
+                .expect("row");
+            let totals: Vec<_> = bucket
+                .totals
+                .iter()
+                .map(|t| Decimal::parse(&format!("{t}e-6")).expect("coef"))
+                .collect();
+            assert_eq!(totals, row.totals);
+            assert_eq!(usize::try_from(bucket.count).expect("n"), row.members.len());
+        }
+    };
     for format in [ColumnarFormat::Parquet, ColumnarFormat::Vortex] {
         engine
             .load_with_format(&request, &file, format)
             .expect("load");
         let actual = engine.evaluate(&question).expect("analytics answer");
-        assert_differential(&exact, &actual);
+        assert_differential(&actual);
         assert_eq!(engine.evaluate(&question).expect("warm answer"), actual);
-    }
-}
-
-fn assert_differential(
-    exact: &norn_cell::compute::QueryResult,
-    actual: &norn_cell::analytics::EvaluateResponse,
-) {
-    assert_eq!(actual.buckets.len(), exact.rows.len());
-    for bucket in &actual.buckets {
-        let group = bucket_value(&bucket.group).expect("bucket key");
-        let row = exact
-            .rows
-            .values()
-            .find(|r| r.bucket == group)
-            .expect("row");
-        let totals: Vec<_> = bucket
-            .totals
-            .iter()
-            .map(|t| Decimal::parse(&format!("{t}e-6")).expect("coef"))
-            .collect();
-        assert_eq!(totals, row.totals);
-        assert_eq!(usize::try_from(bucket.count).expect("n"), row.members.len());
     }
 }
