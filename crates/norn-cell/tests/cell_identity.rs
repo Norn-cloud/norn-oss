@@ -22,15 +22,23 @@ fn model() -> Model {
 fn a() -> CellId {
     id("00112233445566778899aabbccddeeff")
 }
-fn b() -> CellId {
-    id("ffeeddccbbaa99887766554433221100")
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(12))]
+    #[test]
+    fn history_is_bound_to_one_identity(first in "[a-f0-9]{32}",other in "[a-f0-9]{32}") {
+        proptest::prop_assume!(first!=other);
+        let source=id(&first);
+        let foreign=id(&other);
+        tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime").block_on(restore(&source,&foreign));
+        identity_drift(&source,&foreign);
+        journal_drift(&source,&foreign);
+    }
 }
 
-#[tokio::test]
-async fn restore_requires_same_explicit_identity_and_export_refuses_unqualified_history() {
+async fn restore(source: &CellId, foreign: &CellId) {
     let dir = tempfile::tempdir().expect("directory");
     let engine = NativeEngine::open_in_memory().expect("engine");
-    let mut store = HostStore::from_engine_bound(engine, model(), &a()).expect("source");
+    let mut store = HostStore::from_engine_bound(engine, model(), source).expect("source");
     store.bind("scope", "org_demo/dev").expect("scope");
     store
         .commit(&CommitBatch {
@@ -44,7 +52,7 @@ async fn restore_requires_same_explicit_identity_and_export_refuses_unqualified_
     let target = dir.path().join("restored.sqlite");
     let mut bindings = BTreeMap::from([
         ("scope".into(), "org_demo/dev".into()),
-        ("cell_id".into(), String::from(b())),
+        ("cell_id".into(), String::from(foreign.clone())),
         (
             "cell_identity_format".into(),
             norn_cell::cell_identity::FORMAT.into(),
@@ -77,7 +85,7 @@ async fn restore_requires_same_explicit_identity_and_export_refuses_unqualified_
         Err(RestoreError::IdentityMismatch)
     ));
     assert!(!target.exists());
-    bindings.insert("cell_id".into(), String::from(a()));
+    bindings.insert("cell_id".into(), String::from(source.clone()));
     HostStore::restore_from(
         &mut exporter,
         &target,
@@ -89,7 +97,7 @@ async fn restore_requires_same_explicit_identity_and_export_refuses_unqualified_
     .await
     .expect("same identity restore");
     let restored = HostStore::open(&target, model(), StoreOptions::default()).expect("reopen");
-    assert_eq!(restored.cell_id().expect("id"), Some(a()));
+    assert_eq!(restored.cell_id().expect("id"), Some(source.clone()));
     let mut old = record;
     old.bindings.remove("cell_identity_format");
     assert!(matches!(
@@ -104,19 +112,18 @@ async fn restore_requires_same_explicit_identity_and_export_refuses_unqualified_
     ));
 }
 
-#[test]
-fn export_refuses_identity_changed_under_an_open_handle() {
+fn identity_drift(source: &CellId, foreign: &CellId) {
     use norn_cell::engine::SqlEngine as _;
     let dir = tempfile::tempdir().expect("directory");
     let path = dir.path().join("cell.sqlite");
     let mut store =
-        HostStore::open_bound(&path, model(), StoreOptions::default(), &a()).expect("source");
+        HostStore::open_bound(&path, model(), StoreOptions::default(), source).expect("source");
     store.commit(&CommitBatch::default()).expect("commit");
     NativeEngine::open(&path, StoreOptions::default())
         .expect("engine")
         .execute(
             "UPDATE _norn_meta SET value = ?1 WHERE key = 'binding:cell_id'",
-            &[b().as_str().into()],
+            &[foreign.as_str().into()],
         )
         .expect("foreign identity fixture");
     assert!(matches!(
@@ -125,8 +132,10 @@ fn export_refuses_identity_changed_under_an_open_handle() {
     ));
 }
 
-#[test]
-fn unqualified_local_history_can_record_external_results() {
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(12))]
+    #[test]
+    fn unqualified_local_history_can_record_external_results(payload in ".{0,80}") {
     use norn_cell::engine::SqlEngine as _;
     use norn_cell::{EffectRow, OutboxCommand};
     let dir = tempfile::tempdir().expect("directory");
@@ -154,7 +163,7 @@ fn unqualified_local_history_can_record_external_results() {
         .expect("legacy enqueue");
     assert!(
         store
-            .record_performed("legacy-command", 0, &norn_ir::RuntimeValue::Bool(true))
+            .record_performed("legacy-command", 0, &norn_ir::RuntimeValue::String(payload.clone()))
             .expect("local result")
     );
     assert!(matches!(
@@ -170,23 +179,23 @@ fn unqualified_local_history_can_record_external_results() {
             .expect("command")
             .expect("pending")
             .result,
-        Some(norn_ir::RuntimeValue::Bool(true))
+        Some(norn_ir::RuntimeValue::String(payload))
     );
 }
 
-#[test]
-fn reopen_refuses_a_later_journal_identity_after_metadata_is_restored() {
+}
+fn journal_drift(source: &CellId, foreign: &CellId) {
     use norn_cell::engine::SqlEngine as _;
     let dir = tempfile::tempdir().expect("directory");
     let path = dir.path().join("cell.sqlite");
     let mut store =
-        HostStore::open_bound(&path, model(), StoreOptions::default(), &a()).expect("source");
+        HostStore::open_bound(&path, model(), StoreOptions::default(), source).expect("source");
     store.commit(&CommitBatch::default()).expect("first commit");
     store
         .commit(&CommitBatch::default())
         .expect("same-cell control");
     drop(store);
-    let mut store = HostStore::open_bound(&path, model(), StoreOptions::default(), &a())
+    let mut store = HostStore::open_bound(&path, model(), StoreOptions::default(), source)
         .expect("same-cell history reopens");
     let engine = NativeEngine::open(&path, StoreOptions::default()).expect("fixture engine");
     let change_identity = |identity: &CellId| {
@@ -197,14 +206,14 @@ fn reopen_refuses_a_later_journal_identity_after_metadata_is_restored() {
             )
             .expect("identity fixture");
     };
-    change_identity(&b());
+    change_identity(foreign);
     store
         .commit(&CommitBatch::default())
         .expect("later foreign journal fixture");
-    change_identity(&a());
+    change_identity(source);
     drop(store);
     assert!(matches!(
-        HostStore::open_bound(&path, model(), StoreOptions::default(), &a()),
+        HostStore::open_bound(&path, model(), StoreOptions::default(), source),
         Err(CellError::BindingMismatch { .. })
     ));
 }

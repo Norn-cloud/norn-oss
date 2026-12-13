@@ -103,57 +103,90 @@ fn model() -> Model {
     common::corpus_model()
 }
 
-/// A file store with rounds 1 (3 events) and 2 (2 events), tampered with
-/// `sql` behind the store's back; reopening must refuse it.
 #[expect(
     clippy::unwrap_in_result,
     reason = "This test fixture must panic on failed prerequisites rather than simulate a recoverable domain refusal"
 )]
-fn reopen_after(sql: &str) -> Result<HostStore, CellError> {
+fn reopen_after(sql: &str, first: u64, second: u64, inline: bool) -> Result<HostStore, CellError> {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("cell.sqlite");
     let mut store = HostStore::open(&path, model(), StoreOptions::default()).expect("opens");
-    store.commit(&batch(1, 3)).expect("commits");
-    store.commit(&batch(2, 2)).expect("commits");
+    store.commit(&batch(1, first)).expect("first");
+    store.commit(&batch(2, second)).expect("second");
+    let record = serde_json::to_string(&store.export_record(2).expect("read").expect("record"))
+        .expect("text");
     drop(store);
     let raw = rusqlite::Connection::open(&path).expect("raw open");
-    raw.execute(sql, []).expect("tampers");
+    if inline {
+        raw.execute(
+            "UPDATE _norn_export_journal SET record = ?1 WHERE commit_seq = 2",
+            [record],
+        )
+        .expect("inline");
+    }
+    assert_eq!(raw.execute(sql, []).expect("tampers"), 1);
     drop(raw);
     HostStore::open(&path, model(), StoreOptions::default())
 }
 
-/// Every out-of-band edit of the ledger or receipt table is refused on reopen:
-/// an orphan event at sequence zero and a forged event at their own sequence,
-/// a cleared idempotency key (which would let the same turn commit twice) and
-/// a renumbered receipt (which would skew every later commit number) as a
-/// corrupt ledger, and a receipt numbered below zero or below the exact
-/// integer range at all.
 #[test]
-#[rustfmt::skip]
 fn out_of_band_ledger_and_receipt_edits_are_refused_on_reopen() {
-    type Refused = fn(&Result<HostStore, CellError>) -> bool;
-    let cases: [(&str, &str, Refused); 8] = [
-        ("dropped receipt", "DELETE FROM _norn_receipt WHERE commit_seq = 2",
-            |reopened| matches!(reopened, Err(CellError::LedgerCorrupt { seq: 2, reason }) if reason.contains("receipt row is missing"))),
-        ("orphan event moved to another commit", "UPDATE _norn_ledger SET commit_seq = 2 WHERE seq = 3",
-            |reopened| matches!(reopened, Err(CellError::LedgerCorrupt { .. }))),
-        ("orphan event at sequence zero", "INSERT INTO _norn_ledger (seq, commit_seq, world, event, prev_hash, hash) VALUES (0, 1, 'main', '{\"type\":\"orphan\"}', 'unused', 'unused')",
-            |reopened| matches!(reopened, Err(CellError::LedgerCorrupt { seq: 0, .. }))),
-        ("tampered ledger event", "UPDATE _norn_ledger SET event = '{\"type\":\"forged\"}' WHERE seq = 2",
-            |reopened| matches!(reopened, Err(CellError::LedgerCorrupt { seq: 2, .. }))),
-        ("cleared idempotency key", "UPDATE _norn_receipt SET idempotency_key = NULL WHERE commit_seq = 1",
-            |reopened| matches!(reopened, Err(CellError::LedgerCorrupt { .. }))),
-        ("renumbered receipt", "UPDATE _norn_receipt SET commit_seq = 99 WHERE commit_seq = 2",
-            |reopened| matches!(reopened, Err(CellError::LedgerCorrupt { .. }))),
-        ("negatively numbered receipt", "INSERT INTO _norn_receipt SELECT -1, world, NULL, request_hash, receipt, receipt_hash FROM _norn_receipt WHERE commit_seq = 1",
-            Result::is_err),
-        ("receipt below the exact integer range", "INSERT INTO _norn_receipt SELECT -9007199254740993, world, NULL, request_hash, receipt, receipt_hash FROM _norn_receipt WHERE commit_seq = 1",
-            Result::is_err),
-    ];
-    for (label, sql, refused) in cases {
-        let reopened = reopen_after(sql);
-        assert!(refused(&reopened), "{label}: {reopened:?}");
-    }
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(8),
+        &(1u64..10, 1u64..10, 3u32..100_000, 0u64..20),
+        |(first, second, forged, event)| {
+            let tamper = |sql: &str| reopen_after(sql, first, second, false);
+            let delete = "DELETE FROM _norn_receipt WHERE commit_seq = 2";
+            assert!(
+                matches!(tamper(delete),Err(CellError::LedgerCorrupt{seq:2,reason}) if reason.contains("receipt row is missing"))
+            );
+            assert!(
+                matches!(reopen_after(delete,first,second,true),Err(CellError::LedgerCorrupt{seq,reason}) if seq==first+1 && reason=="ledger events without a receipt")
+            );
+            let target = 1 + event % (first + second);
+            let wrong = if target <= first { 2 } else { 1 };
+            let replace = format!(
+                r#"UPDATE _norn_ledger SET event = '{{"type":"forged"}}' WHERE seq = {target}"#
+            );
+            let inline = reopen_after(&replace, first, second, true);
+            assert!(
+                matches!(&inline, Err(CellError::LedgerCorrupt { seq, reason }) if *seq == target && reason == "entry hash does not verify"),
+                "{inline:?}"
+            );
+            let stored = tamper(&replace);
+            let expected = if target <= first {
+                (target, "entry hash does not verify")
+            } else {
+                (2, "export journal record does not verify")
+            };
+            assert!(
+                matches!(&stored, Err(CellError::LedgerCorrupt { seq, reason }) if (*seq, reason.as_str()) == expected),
+                "{stored:?}"
+            );
+            for sql in [
+                format!("UPDATE _norn_ledger SET commit_seq = {wrong} WHERE seq = {target}"),
+                format!(
+                    "UPDATE _norn_receipt SET idempotency_key = NULL WHERE commit_seq = {wrong}"
+                ),
+                format!("UPDATE _norn_receipt SET commit_seq = {forged} WHERE commit_seq = 2"),
+            ] {
+                assert!(
+                    matches!(tamper(&sql), Err(CellError::LedgerCorrupt { .. })),
+                    "{sql}"
+                );
+            }
+            assert!(matches!(
+                tamper(
+                    r#"INSERT INTO _norn_ledger (seq,commit_seq,world,event,prev_hash,hash) VALUES (0,1,'main','{"type":"orphan"}','unused','unused')"#
+                ),
+                Err(CellError::LedgerCorrupt { seq: 0, .. })
+            ));
+            for number in [1, u64::from(forged), 9_007_199_254_740_993] {
+                assert!(tamper(&format!("INSERT INTO _norn_receipt SELECT -{number},world,NULL,request_hash,receipt,receipt_hash FROM _norn_receipt WHERE commit_seq = 1")).is_err());
+            }
+            Ok(())
+        },
+    );
 }
 
 #[test]
@@ -240,26 +273,6 @@ fn a_crash_at_any_commit_point_recovers_to_a_committed_state() {
     }
 }
 
-/// The ledger's own guard: with commit 2's journal row a self-contained
-/// record again (no residue to rebuild from the receipt), dropping receipt 2
-/// leaves events 4 and 5 without a receipt and the ledger pass refuses them.
-#[test]
-#[rustfmt::skip]
-fn orphan_ledger_events_without_a_journal_residue_are_refused() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("cell.sqlite");
-    let mut store = HostStore::open(&path, model(), StoreOptions::default()).expect("opens");
-    for (round, size) in [(1, 3), (2, 2)] { store.commit(&batch(round, size)).expect("commits"); }
-    let record = serde_json::to_string(&store.export_record(2).expect("read").expect("record")).expect("text");
-    drop(store);
-    let raw = rusqlite::Connection::open(&path).expect("raw open");
-    raw.execute("UPDATE _norn_export_journal SET record = ?1 WHERE commit_seq = 2", [record]).expect("inline");
-    raw.execute("DELETE FROM _norn_receipt WHERE commit_seq = 2", []).expect("tampers");
-    drop(raw);
-    let reopened = HostStore::open(&path, model(), StoreOptions::default());
-    assert!(matches!(&reopened, Err(CellError::LedgerCorrupt { seq: 4, reason }) if reason == "ledger events without a receipt"), "{reopened:?}");
-}
-
 #[cfg(unix)]
 #[rustfmt::skip]
 mod sigkill {
@@ -291,10 +304,8 @@ mod sigkill {
         (input, record)
     }
 
-    #[test]
     fn writer() {
         use norn_cell::engine::SqlEngine as _;
-        if std::env::args_os().next().as_deref() != Some(std::ffi::OsStr::new(CHILD)) { return; }
         let line = std::io::stdin().lock().lines().next().expect("path").expect("read");
         let mut store = open(Path::new(&line));
         let journal = store.conn.query_row("PRAGMA journal_mode", &[], |row| row.get::<String>(0)).expect("journal mode");
@@ -315,12 +326,13 @@ mod sigkill {
     #[test]
     fn sigkill_recovers_the_acknowledged_prefix() {
         use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
+        if std::env::args_os().next().as_deref() == Some(std::ffi::OsStr::new(CHILD)) {return writer();}
         let dir = tempfile::tempdir().expect("directory");
         let path = dir.path().join("crash.sqlite");
         drop(open(&path));
         #[expect(clippy::disallowed_methods, reason = "the crash test must kill an isolated writer process")]
         let mut child = Command::new(std::env::current_exe().expect("test binary")).arg0(CHILD)
-            .args(["--exact", "suites::recovery::sigkill::writer", "--nocapture"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("child process");
+            .args(["--exact", "suites::recovery::sigkill::sigkill_recovers_the_acknowledged_prefix", "--nocapture"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("child process");
         writeln!(child.stdin.take().expect("input"), "{}", path.display()).expect("path");
         let ((send, lines), output) = (std::sync::mpsc::channel(), std::io::BufReader::new(child.stdout.take().expect("output")));
         std::thread::spawn(move || output.lines().try_for_each(|line| send.send(line)));

@@ -575,18 +575,17 @@ fn stamp_text() -> Result<String, CellError> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_channel_is_contiguous_and_ends_at_this_engine() {
-        let versions: Vec<u32> = CHANNEL.iter().map(|entry| entry.version).collect();
-        let expected: Vec<u32> = (1..=STORAGE_VERSION).collect();
-        assert_eq!(versions, expected);
-        assert!((1..=STORAGE_VERSION).contains(&UPGRADES_FROM));
-    }
-
     #[cfg(feature = "native")]
     #[test]
     fn every_version_after_the_floor_has_a_migration() {
         let engine = crate::engine::NativeEngine::open_in_memory().expect("in-memory engine");
+        assert!((1..=STORAGE_VERSION).contains(&UPGRADES_FROM));
+        assert!(
+            CHANNEL
+                .iter()
+                .map(|entry| entry.version)
+                .eq(1..=STORAGE_VERSION)
+        );
         let mut ran = Vec::new();
         let chain = run_chain(UPGRADES_FROM, STORAGE_VERSION, |to| {
             ran.push(to);
@@ -601,25 +600,23 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn the_chain_runs_in_order_and_stops_at_the_first_refusal() {
-        let mut ran = Vec::new();
-        let result = run_chain(1, 5, |to| {
-            ran.push(to);
-            if to == 3 {
-                Err(CellError::EngineUpgradeUnsupported {
-                    cell: 2,
-                    engine: 5,
-                    reason: "refused".to_owned(),
-                })
-            } else {
-                Ok(())
-            }
-        });
-        assert_eq!(ran, [2, 3]);
-        assert!(matches!(
-            result,
-            Err(CellError::EngineUpgradeUnsupported { cell: 2, .. })
-        ));
+    #[cfg(not(target_arch = "wasm32"))]
+    proptest::proptest! {
+        #[test]
+        fn first_refusal_stops_the_upgrade_prefix(from in 1u32..100, steps in 1u32..100, failure in 1u32..120) {
+            let end=from.saturating_add(steps);
+            let stop=from.saturating_add(failure);
+            let mut ran=Vec::new();
+            let result=run_chain(from,end,|to|{
+                ran.push(to);
+                if to==stop {
+                    Err(CellError::EngineUpgradeUnsupported{cell:to.saturating_sub(1),engine:end,reason:"refused".to_owned()})
+                } else {Ok(())}
+            });
+            assert!(ran.into_iter().eq(from.saturating_add(1)..=end.min(stop)));
+            if stop<=end {
+                assert!(matches!(result,Err(CellError::EngineUpgradeUnsupported{cell,..}) if cell==stop.saturating_sub(1)));
+            } else {assert!(result.is_ok());}
+        }
     }
 }

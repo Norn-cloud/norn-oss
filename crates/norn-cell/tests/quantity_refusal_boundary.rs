@@ -101,7 +101,10 @@ fn pure_state(store: &HostStore, quantity: &QuantityRequest) -> QuantityState {
         } => (reservation_id, Some(posting_id)),
         QuantityOperation::Void { reservation_id, .. }
         | QuantityOperation::Expire { reservation_id } => (reservation_id, None),
-        _ => unreachable!("resolution request"),
+        QuantityOperation::Define { .. }
+        | QuantityOperation::Post { .. }
+        | QuantityOperation::Reserve { .. }
+        | QuantityOperation::Reverse { .. } => unreachable!("resolution request"),
     };
     let r = store.read();
     QuantityState {

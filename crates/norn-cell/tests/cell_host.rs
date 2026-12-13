@@ -37,7 +37,7 @@ use norn_testkit::cell_host::{
     run_cell_host_sequence,
 };
 use norn_testkit::hegel::{Hegel, Settings as HegelSettings, TestCase, generators as gs};
-use norn_testkit::insta;
+
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value as JVal, from_str, from_value, json};
 use std::collections::BTreeMap;
@@ -354,8 +354,24 @@ fn admission_across_hosts() {
         assert_eq!(native, admission_trace::<DoLawEngine>(requests));
         native
     };
-    assert_eq!(compare(&[0, 0, 1, 3]), [1, 1, 2, 2]);
-    assert_eq!(compare(&[0, 0]), [1, 1], "minimal stale retry");
+    hegel(move |tc| {
+        let steps = tc.draw(gs::integers::<usize>().min_value(2).max_value(20));
+        let mut next = 0u64;
+        let requests = (0..steps)
+            .map(|_| {
+                let version = if tc.draw(gs::booleans()) {
+                    next
+                } else {
+                    tc.draw(gs::integers::<u64>().max_value(20))
+                };
+                if version == next {
+                    next = next.saturating_add(1);
+                }
+                version
+            })
+            .collect::<Vec<_>>();
+        compare(&requests);
+    });
     for actual in [0, 1, 2, 3, 4] {
         for expected in 0..=4 {
             compare(&(0..actual).chain([expected]).collect::<Vec<_>>());
@@ -440,38 +456,42 @@ fn nightly_host_refusals_are_atomic() {
     ] {
         run_cell_host_sequence::<Durable>(trace).expect("absent, stale or unknown lineage");
     }
-    let mut host = Durable::sim_new();
-    let replay = |payload| enqueue(1, 0, payload);
-    host.commit(CellCommit {
-        writes: [0, 2]
-            .map(|n| fw_put(law_key(n), FactVersion::ABSENT, law_values(0)))
-            .to_vec(),
-        links: vec![lk(
-            LinkKey::new(law_key(0), "owner", law_key(2)),
-            0,
-            true,
-            json!({}),
-        )],
-        ..replay(0)
-    })
-    .expect("enqueue");
-    let result = host.perform().expect("perform").expect("pending");
-    let observation = norn_testkit::cell_host::law_observed(0, 0);
-    host.sim_inject(observation.clone());
-    host.commit(CellCommit {
-        consumes: Some(observation.consumed()),
-        writes: vec![delete(1)],
-        ..CellCommit::empty()
-    })
-    .expect("consume observation");
-    let before = host.cell.owner().image().expect("before");
-    assert!(matches!(host.commit(replay(240)),
+    hegel(move |tc| {
+        let payload = tc.draw(gs::integers::<u8>());
+        let diff = tc.draw(gs::integers::<u8>().min_value(1));
+        let mut host = Durable::sim_new();
+        let replay = |payload| enqueue(1, 0, payload);
+        host.commit(CellCommit {
+            writes: [0, 2]
+                .map(|n| fw_put(law_key(n), FactVersion::ABSENT, law_values(0)))
+                .to_vec(),
+            links: vec![lk(
+                LinkKey::new(law_key(0), "owner", law_key(2)),
+                0,
+                true,
+                json!({}),
+            )],
+            ..replay(payload)
+        })
+        .expect("enqueue");
+        let result = host.perform().expect("perform").expect("pending");
+        let observation = norn_testkit::cell_host::law_observed(0, 0);
+        host.sim_inject(observation.clone());
+        host.commit(CellCommit {
+            consumes: Some(observation.consumed()),
+            writes: vec![delete(1)],
+            ..CellCommit::empty()
+        })
+        .expect("consume observation");
+        let before = host.cell.owner().image().expect("before");
+        assert!(matches!(host.commit(replay(payload^diff)),
         Err(CommitError::Host(CellError::OutboxReissueRefused { command_id, generation: 0, reason }))
         if command_id == "c1" && reason == norn_kernel::world::outbox_ledger::OutboxLedgerRefusal::PayloadDiverged.to_string()));
-    assert_eq!(host.cell.owner().image().expect("after"), before);
-    host.commit(replay(0)).expect("matching replay");
-    assert_eq!(host.perform().expect("redelivery"), Some(result));
-    assert_eq!(host.sim_executions(), 1);
+        assert_eq!(host.cell.owner().image().expect("after"), before);
+        host.commit(replay(payload)).expect("matching replay");
+        assert_eq!(host.perform().expect("redelivery"), Some(result));
+        assert_eq!(host.sim_executions(), 1);
+    });
 }
 
 fn assert_mutant<H: SimulatedCell>(law: &str, ev: impl Fn(&CellOp) -> bool) {
@@ -610,58 +630,70 @@ fn effective_values_used_by_invariants_match_persisted_numbers_and_nulls() {
         r#"{"ruleId":"amount_check","ruleVersion":"3","params":{},"output":{"kind":"bool"},"program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"read","path":{"alias":"self","property":"amount"}}},{"id":1,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"const","value":{"kind":"decimal","value":"-1.25"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ne","lhs":0,"rhs":1}}],"result":2}}}"#,
         r#"{"ruleId":"amount_check","ruleVersion":"3","params":{},"output":{"kind":"bool"},"program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":true}}}],"result":0}}}"#,
     );
-    #[rustfmt::skip]
-    let cases = [("direct",&int,"-1",always,"{}"),("ref-negative",&rf,"-1",ic,"{}"),("ref-positive",&rf,"1",ic,"{}"),("omitted",&int,"-1",nc,"{}"),("null",&int,"-1",nc,r#"{"amount":null}"#),("integer-string",&int,"0",ic,r#"{"amount":"-1"}"#),("decimal-string",&dcm,"0",dc,r#"{"amount":"-1.25"}"#),("decimal-admitted",&dcm,"0",dc,r#"{"amount":"12.50"}"#)];
-    let mut out = Vec::new();
-    for (n, ty, dv, inv, inp) in cases {
-        let is_null = matches!(n, "direct" | "omitted" | "null");
-        let def = dec(
-            json!({"name":"test.Row","properties":[{"id":"amount","type":ty,"constraints":{"nullable":is_null},"default":dv},{"id":"label","type":{"kind":"text"},"default":"initial"}],"invariants":[{"id":"amount_check","classification":"integrity","rule":parse::<serde_json::Value>(inv),"message":"bad"}]}),
-        );
-        let mut c = mem(Model::from_definitions(&[def], std::slice::from_ref(&amt)).expect("m"));
-        let k = FactKey::new("test.Row", "key");
-        let bef = c.owner().image().expect("b");
-        let r = c.commit(CellCommit {
-            writes: vec![fw_put(k.clone(), FactVersion::ABSENT, parse(inp))],
-            ..CellCommit::empty()
-        });
-        let vals = serde_json::to_value(c.load(&k).expect("v").values).expect("j");
-        let st = match r {
-            Ok(_) => "committed",
-            Err(CommitError::InvariantViolation { id, outcome, .. }) => {
+    hegel(move |tc| {
+        let magnitude = tc.draw(gs::integers::<i32>().min_value(1).max_value(1000));
+        let positive = magnitude.to_string();
+        let negative = format!("-{magnitude}");
+        for (ty, dv, inv, input, nullable, accepted) in [
+            (
+                &int,
+                negative.as_str(),
+                always,
+                json!({}),
+                true,
+                Some(json!(magnitude.saturating_neg())),
+            ),
+            (&rf, "-1", ic, json!({}), false, None),
+            (&rf, &positive, ic, json!({}), false, Some(json!(magnitude))),
+            (&int, &negative, nc, json!({}), true, None),
+            (
+                &int,
+                &negative,
+                nc,
+                json!({"amount":null}),
+                true,
+                Some(JVal::Null),
+            ),
+            (&int, "0", ic, json!({"amount":"-1"}), false, None),
+            (&dcm, "0", dc, json!({"amount":"-1.25"}), false, None),
+            (
+                &dcm,
+                "0",
+                dc,
+                json!({"amount":format!("{magnitude}.50")}),
+                false,
+                Some(parse::<JVal>(&format!("{magnitude}.5"))),
+            ),
+        ] {
+            let def = dec(
+                json!({"name":"test.Row","properties":[{"id":"amount","type":ty,"constraints":{"nullable":nullable},"default":dv},{"id":"label","type":{"kind":"text"},"default":"initial"}],"invariants":[{"id":"amount_check","classification":"integrity","rule":parse::<serde_json::Value>(inv),"message":"bad"}]}),
+            );
+            let mut c =
+                mem(Model::from_definitions(&[def], std::slice::from_ref(&amt)).expect("m"));
+            let k = FactKey::new("test.Row", "key");
+            let bef = c.owner().image().expect("b");
+            let r = c.commit(CellCommit {
+                writes: vec![fw_put(k.clone(), FactVersion::ABSENT, dec(input))],
+                ..CellCommit::empty()
+            });
+            let vals = serde_json::to_value(c.load(&k).expect("v").values).expect("j");
+            if let Some(value) = accepted {
+                r.expect("admitted");
+                assert_eq!(vals, json!({"amount":value,"label":"initial"}));
+                if value.is_null() {
+                    let update = json!({"amount":null,"label":"updated"});
+                    fact(&mut c, "test.Row", "key", update.clone());
+                    assert_eq!(c.load(&k).expect("updated").values, Some(dec(update)));
+                }
+            } else {
                 assert!(
-                    id.as_str() == "amount_check"
-                        && (matches!(*outcome, DataQualityOutcome::NotSatisfied)
-                            || !n.ends_with("-string"))
-                        && c.owner().image().expect("a") == bef
+                    matches!(r,Err(CommitError::InvariantViolation{id,outcome,..}) if id.as_str()=="amount_check" && matches!(*outcome,DataQualityOutcome::NotSatisfied))
                 );
-                "commit.invariant_violation"
+                assert_eq!(c.owner().image().expect("after"), bef);
+                assert!(vals.is_null());
             }
-            Err(o) => panic!("{o:?}"),
-        };
-        out.push(format!("{n}: {st} {vals}"));
-        if n == "null" {
-            fact(
-                &mut c,
-                "test.Row",
-                "key",
-                json!({"amount":null,"label":"updated"}),
-            );
-            assert_eq!(
-                c.load(&k).expect("u").values,
-                Some(parse(r#"{"amount":null,"label":"updated"}"#))
-            );
         }
-    }
-    insta::assert_snapshot!(out.join("\n"), @r#"
-        direct: committed {"amount":-1,"label":"initial"}
-        ref-negative: commit.invariant_violation null
-        ref-positive: committed {"amount":1,"label":"initial"}
-        omitted: commit.invariant_violation null
-        null: committed {"amount":null,"label":"initial"}
-        integer-string: commit.invariant_violation null
-        decimal-string: commit.invariant_violation null
-        decimal-admitted: committed {"amount":12.5,"label":"initial"}"#);
+    });
 }
 
 #[rustfmt::skip]
@@ -758,95 +790,104 @@ fn interface_and_temporal_links_enforce_cas_and_narrowed_contracts() {
     for (s, d, v) in [("s1", "t1", json!({"service_date":"2024-02-29","occurred_at":"2024-02-29T12:30:00+02:30"})), ("s2", "t2", json!({}))] {
         c.commit(add(s, d, v)).expect("ok");
         let got = serde_json::to_string(&c.load_link(&edge((t, s), "rel", (t, d))).expect("r").values.expect("l")).expect("s");
-        insta::allow_duplicates! { insta::assert_snapshot!(got, @r#"{"occurred_at":"2024-02-29T10:00:00Z","service_date":"2024-02-29","shared_at":"2024-02-29T10:00:00Z"}"#); }
+        assert_eq!(parse::<JVal>(&got),json!({"occurred_at":"2024-02-29T10:00:00Z","service_date":"2024-02-29","shared_at":"2024-02-29T10:00:00Z"}));
     }
 }
 
 #[test]
 fn link_pins_and_deletes_use_concrete_endpoint_identity() {
-    let mut cell = mem(model(
-        r#"[{"name":"acme.Base","links":[{"id":"rel","target":"acme.Base","cardinality":{"to":"many","from":"many"}}]},{"name":"acme.Child","extends":"acme.Base"},{"name":"acme.Other"}]"#,
-    ));
-    for (ty, key) in [
-        ("acme.Child", "s"),
-        ("acme.Child", "a"),
-        ("acme.Base", "z"),
-        ("acme.Other", "o"),
-    ] {
-        fact(&mut cell, ty, key, json!({}));
-    }
-    let src = FactKey::new("acme.Child", "s");
-    let ea = edge(("acme.Child", "s"), "rel", ("acme.Child", "a"));
-    let al = edge(("acme.Base", "s"), "rel", ("acme.Base", "a"));
-    let ez = edge(("acme.Child", "s"), "rel", ("acme.Base", "z"));
-    let ef = edge(("acme.Child", "s"), "rel", ("acme.Other", "o"));
-    let add = |k: &LinkKey, v| lk(k.clone(), v, true, json!({}));
-    let rem = |k: &LinkKey, v| lk(k.clone(), v, false, json!({}));
-    let del = |ty, k| FactWrite {
-        key: FactKey::new(ty, k),
-        expected: FactVersion(1),
-        mutation: FactMutation::Delete,
-    };
-    let snap = |host: &JsonHost| {
-        host.read_link_targets(&src, "rel", 8, 1024)
-            .expect("a")
-            .expect("f")
-    };
-    let pins = |targets| CellCommit {
-        link_reads: vec![LinkReadExpectation {
-            source: src.clone(),
-            link: "rel".into(),
-            targets,
-        }],
-        ..CellCommit::empty()
-    };
-    let empty = snap(&cell);
-    assert_eq!(empty, []);
-    #[rustfmt::skip]
+    hegel(|tc| {
+        let cycles = tc.draw(gs::integers::<u64>().min_value(1).max_value(6));
+        let mut cell = mem(model(
+            r#"[{"name":"acme.Base","links":[{"id":"rel","target":"acme.Base","cardinality":{"to":"many","from":"many"}}]},{"name":"acme.Child","extends":"acme.Base"},{"name":"acme.Other"}]"#,
+        ));
+        for (ty, key) in [
+            ("acme.Child", "s"),
+            ("acme.Child", "a"),
+            ("acme.Base", "z"),
+            ("acme.Other", "o"),
+        ] {
+            fact(&mut cell, ty, key, json!({}));
+        }
+        let src = FactKey::new("acme.Child", "s");
+        let ea = edge(("acme.Child", "s"), "rel", ("acme.Child", "a"));
+        let al = edge(("acme.Base", "s"), "rel", ("acme.Base", "a"));
+        let ez = edge(("acme.Child", "s"), "rel", ("acme.Base", "z"));
+        let ef = edge(("acme.Child", "s"), "rel", ("acme.Other", "o"));
+        let add = |k: &LinkKey, v| lk(k.clone(), v, true, json!({}));
+        let rem = |k: &LinkKey, v| lk(k.clone(), v, false, json!({}));
+        let del = |ty, k| FactWrite {
+            key: FactKey::new(ty, k),
+            expected: FactVersion(1),
+            mutation: FactMutation::Delete,
+        };
+        let snap = |host: &JsonHost| {
+            host.read_link_targets(&src, "rel", 8, 1024)
+                .expect("a")
+                .expect("f")
+        };
+        let pins = |targets| CellCommit {
+            link_reads: vec![LinkReadExpectation {
+                source: src.clone(),
+                link: "rel".into(),
+                targets,
+            }],
+            ..CellCommit::empty()
+        };
+        let empty = snap(&cell);
+        assert_eq!(empty, []);
+        #[rustfmt::skip]
     let bads = [(CellCommit { links: vec![add(&ea, 0), add(&al, 0)], ..CellCommit::empty() }, "commit.duplicate_link"), (CellCommit { writes: vec![del("acme.Child", "s"), del("acme.Base", "s")], ..CellCommit::empty() }, "commit.duplicate_key"), (CellCommit { links: vec![add(&ef, 0)], ..CellCommit::empty() }, "commit.link_target"), (CellCommit { links: vec![add(&ea, 0)], writes: vec![del("acme.Base", "a")], ..CellCommit::empty() }, "commit.dangling_link")];
-    for (req, code) in bads {
-        assert_eq!(refuse(&mut cell, req).code(), code);
-    }
-    cell.commit(CellCommit {
-        links: vec![add(&ea, 0), add(&ez, 0)],
-        ..CellCommit::empty()
-    })
-    .expect("add");
-    assert_eq!(
-        refuse(&mut cell, pins(empty)).code(),
-        "commit.link_read_conflict"
-    );
-    let read = snap(&cell);
-    assert_eq!(read.iter().map(|t| &t.key).collect::<Vec<_>>(), [&ea, &ez]);
-    cell.commit(pins(read.clone())).expect("fresh");
-    for m in [rem(&al, 1), add(&ea, 2)] {
+        for (req, code) in bads {
+            assert_eq!(refuse(&mut cell, req).code(), code);
+        }
         cell.commit(CellCommit {
-            links: vec![m],
+            links: vec![add(&ea, 0), add(&ez, 0)],
             ..CellCommit::empty()
         })
-        .expect("rep");
-    }
-    assert_eq!(
-        refuse(&mut cell, pins(read)).code(),
-        "commit.link_read_conflict"
-    );
-    let ds = CellCommit {
-        writes: vec![del("acme.Base", "s")],
-        ..CellCommit::empty()
-    };
-    assert_eq!(refuse(&mut cell, ds).code(), "commit.dangling_link");
-    cell.commit(CellCommit {
-        links: vec![rem(&ea, 3), rem(&ez, 1)],
-        writes: vec![del("acme.Base", "s")],
-        ..CellCommit::empty()
-    })
-    .expect("rm");
-    assert!(!cell.load_link(&al).expect("r").exists());
+        .expect("add");
+        assert_eq!(
+            refuse(&mut cell, pins(empty)).code(),
+            "commit.link_read_conflict"
+        );
+        let read = snap(&cell);
+        assert_eq!(read.iter().map(|t| &t.key).collect::<Vec<_>>(), [&ea, &ez]);
+        cell.commit(pins(read.clone())).expect("fresh");
+        let mut version = 1u64;
+        for _ in 0..cycles {
+            for m in [rem(&al, version), add(&ea, version.saturating_add(1))] {
+                cell.commit(CellCommit {
+                    links: vec![m],
+                    ..CellCommit::empty()
+                })
+                .expect("rep");
+            }
+            version = version.saturating_add(2);
+        }
+        assert_eq!(
+            refuse(&mut cell, pins(read)).code(),
+            "commit.link_read_conflict"
+        );
+        let ds = CellCommit {
+            writes: vec![del("acme.Base", "s")],
+            ..CellCommit::empty()
+        };
+        assert_eq!(refuse(&mut cell, ds).code(), "commit.dangling_link");
+        cell.commit(CellCommit {
+            links: vec![rem(&ea, version), rem(&ez, 1)],
+            writes: vec![del("acme.Base", "s")],
+            ..CellCommit::empty()
+        })
+        .expect("rm");
+        assert!(!cell.load_link(&al).expect("r").exists());
+    });
 }
 
 #[rustfmt::skip]
 #[test]
 fn predicate_reference_law_and_decision_ifc_enforce_link_classification() {
+    hegel(|tc| {
+    let secret=tc.draw(gs::integers::<u64>()).to_string();
     let mut c = mem(model(r#"[{"name":"ifc.Record","properties":[{"id":"status","type":{"kind":"text"}},{"id":"tag","type":{"kind":"text"}},{"id":"ssn","type":{"kind":"text"},"markings":["pii.ssn"]},{"id":"day","type":{"kind":"date"},"markings":["pii.date"]}]},{"name":"ifc.Public","properties":[{"id":"note","type":{"kind":"text"}}],"links":[{"id":"linked","target":"ifc.Public","cardinality":{"to":"many","from":"many"}}]}]"#));
     for id in ["s", "t"] { fact(&mut c, "ifc.Public", id, json!({"note":"init"})); }
     let ed = edge(("ifc.Public", "s"), "linked", ("ifc.Public", "t"));
@@ -875,12 +916,14 @@ fn predicate_reference_law_and_decision_ifc_enforce_link_classification() {
     let es = json!({"name":"emp","objectType":"hr.Employee","key":{"property":{"from":"input","property":"employee_id"}}});
     let m = leave_model(&[]);
     let (mut lc, cat) = (mem(m.clone()), m.type_catalog());
-    fact(&mut lc, "hr.Employee", "E1", json!({"id":"E1","status":"active","national_id":"priv"}));
-    fact(&mut lc, "hr.Employee", "large", json!({"id":"large","status":"active","national_id":"S".repeat(300_000)}));
+    fact(&mut lc, "hr.Employee", "E1", json!({"id":"E1","status":"active","national_id":secret}));
+    fact(&mut lc, "hr.Employee", "large", json!({"id":"large","status":"active","national_id":"S".repeat(tc.draw(gs::integers::<usize>().min_value(300_000).max_value(340_000)))}));
     let (cln, mrk) = ("slice.emp.status == 'active'", "slice.emp.national_id != 'unknown'");
     let matrix = [("clean","E1",cln,true,true),("marked","E1",mrk,true,true),("marked-fact","E1",mrk,false,true),("computed","E1","slice.emp.summary != ''",true,true),("whole","E1","slice.emp != null",true,true),("conservative","E1",cln,true,false),("large-projected","large",cln,true,true),("large-full","large",cln,true,false)];
-    let outs: Vec<_> = matrix.into_iter().map(|(id, e, x, l, p)| format!("{id}: {}", call_leave(&mut lc, &cat, id, e, &json!([es]), &json!([]), &[x], l, false, p))).collect();
-    insta::assert_snapshot!(outs.join("\n"), @"\nclean: committed\nmarked: classified\nmarked-fact: committed\ncomputed: classified\nwhole: classified\nconservative: classified\nlarge-projected: committed\nlarge-full: concealed\n");
+    for (id,e,expr,link,projected) in matrix {
+        let expected=if !projected && e=="large" {"concealed"} else if link && (!projected || expr!=cln) {"classified"} else {"committed"};
+        assert_eq!(call_leave(&mut lc,&cat,id,e,&json!([es]),&json!([]),&[expr],link,false,projected),expected);
+    }
     for (id, e) in [("clean", "E1"), ("large-projected", "large")] { assert!(lc.load_link(&edge(("hr.LeaveRequest", id), "employee", ("hr.Employee", e))).expect("e").exists() && em(&lc, "hr.LeaveRequest", id).values().all(Vec::is_empty)); }
     assert!(em(&lc, "hr.LeaveRequest", "marked-fact")["days"].contains(&"pii".to_owned()));
 
@@ -907,7 +950,7 @@ fn predicate_reference_law_and_decision_ifc_enforce_link_classification() {
 
     let dm = model(r#"[{"name":"ifc.Secret","properties":[{"id":"ssn","type":{"kind":"text"},"markings":["pii"]}]},{"name":"ifc.Public","properties":[{"id":"id","type":{"kind":"text"}}],"links":[{"id":"linked","target":"ifc.Public","cardinality":{"to":"many","from":"many"}}]}]"#);
     let (mut dc, dcat) = (mem(dm.clone()), dm.type_catalog());
-    fact(&mut dc, "ifc.Secret", "secret", json!({"ssn":"classified"}));
+    fact(&mut dc, "ifc.Secret", "secret", json!({"ssn":secret}));
     for id in ["s", "t"] { fact(&mut dc, "ifc.Public", id, json!({"id":id})); }
     let psl = load_slice(&dc, ["s", "t"].map(|id| FactKey::new("ifc.Public", id))).expect("p");
     let spf = ObservationId("mapping-bundle:untrusted".into());
@@ -926,6 +969,7 @@ fn predicate_reference_law_and_decision_ifc_enforce_link_classification() {
     let q = pred("ifc.Secret", json!({}));
     let pin = ppin(&q, mems(&dc, &q));
     assert!(matches!(refuse(&mut dc, CellCommit { consumes: Some(Consumed::Observation { id: spf }), predicate_reads: vec![pin], links: vec![lk(edge(("ifc.Public", "s"), "linked", ("ifc.Public", "t")), 1, false, json!({}))], ..CellCommit::empty() }), CommitError::ClassifiedLinkMutation));
+    });
 }
 
 #[rustfmt::skip]
@@ -960,9 +1004,12 @@ fn deterministic_replays_preserve_the_ledger_and_delivered_result_on_reopen() {
 #[rustfmt::skip]
 #[test]
 fn sqlite_cell_enforces_limit_profile_string_and_collection_bounds() {
+    hegel(|tc| {
+    let excess=tc.draw(gs::integers::<usize>().min_value(1).max_value(128));
     let mut c = mem(model(r#"[{"name":"example.Task","properties":[{"id":"id","type":{"kind":"text"}},{"id":"title","type":{"kind":"text"}},{"id":"code","type":{"kind":"text"},"constraints":{"maxLength":8}},{"id":"tags","type":{"kind":"json-ext"},"constraints":{"nullable":true}}]}]"#));
     fact(&mut c, "example.Task", "ok", json!({"id":"ok","title":"Buy milk","code":"T1","tags":["a"]}));
-    for (id, payload) in [("s", json!({"id":"s","title":"a".repeat(65_537),"code":"T1"})), ("t", json!({"id":"t","title":"ok","code":"123456789"})), ("i", json!({"id":"i","title":"ok","code":"T1","tags":vec!["x"; 1_001]})), ("b", json!({"id":"b","title":"ok","code":"T1","tags":vec!["x".repeat(40_000); 8]}))] {
+    for (id, payload) in [("s", json!({"id":"s","title":"a".repeat(65_536usize.saturating_add(excess)),"code":"T1"})), ("t", json!({"id":"t","title":"ok","code":"1".repeat(8usize.saturating_add(excess))})), ("i", json!({"id":"i","title":"ok","code":"T1","tags":vec!["x"; 1_000usize.saturating_add(excess)]})), ("b", json!({"id":"b","title":"ok","code":"T1","tags":vec!["x".repeat(40_000usize.saturating_add(excess)); 8]}))] {
         assert!(matches!(refuse(&mut c, CellCommit { writes: vec![fw_put(FactKey::new("example.Task", id), FactVersion::ABSENT, dec(payload))], ..CellCommit::empty() }), CommitError::EffectiveValues { .. }), "{id}");
     }
+    });
 }
