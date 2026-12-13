@@ -295,7 +295,9 @@ for rule, body, expected in [
     ("similar-binding", "let assessment = scope;", 0),
     ("assert-empty", 'assert!(closed_fact_records("[]").expect("empty list").is_empty());', 1),
     ("assert-empty", 'assert!(items.is_empty(),);', 1),
-    ("assert-empty", 'assert!(!items.is_empty()); assert!(items.is_empty(), "details"); '
+    ("assert-empty", 'assert!(!signed_ack.is_empty());', 1),
+    ("assert-empty", 'assert!(!items.is_empty(), "details"); assert!(items.is_empty(), "details"); '
+                     'assert!(!ready && items.is_empty()); assert_ne!(signed_ack, ""); '
                      'assert!(ready && items.is_empty()); assert_eq!(items, []); '
                      'debug_assert!(items.is_empty()); assert!(items.is_empty(1));', 0),
 ]:

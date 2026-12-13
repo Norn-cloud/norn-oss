@@ -49,7 +49,7 @@ impl Rule {
     const fn detail(self) -> &'static str {
         match self {
             Self::AssertEmpty => {
-                "consider assert_eq!(value, []) for comparable vectors or slices to show unexpected entries"
+                "compare with the empty value using assert_eq! or assert_ne! when possible to show the actual value"
             }
             Self::SimilarBinding => {
                 "local name differs from a parameter by one letter. Check clippy::similar_names"
@@ -286,7 +286,11 @@ impl<'ast> Visit<'ast> for Lints<'_> {
                 .any(|token| matches!(token, TokenTree::Ident(id) if id == "is_empty"))
             && let Ok(args) = mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated)
             && args.len() == 1
-            && let Some(Expr::MethodCall(call)) = args.first()
+            && let Some(condition) = args.first()
+            && let Expr::MethodCall(call) = (match condition {
+                Expr::Unary(unary) if matches!(unary.op, syn::UnOp::Not(_)) => unary.expr.as_ref(),
+                other => other,
+            })
             && call.method == "is_empty"
             && call.args.is_empty()
             && call.turbofish.is_none()

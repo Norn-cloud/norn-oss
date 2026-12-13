@@ -173,7 +173,7 @@ impl Cluster {
         let elapsed = before.elapsed();
         assert_eq!(sweep.attempted, 1);
         assert_eq!(sweep.acknowledged, u32::from(!lose_reply));
-        assert!(!signed_ack.is_empty());
+        assert_ne!(signed_ack, "");
         Ok((
             json!({
                 "dispatch_ns": elapsed.as_nanos(), "signed_request_bytes": request_bytes,
