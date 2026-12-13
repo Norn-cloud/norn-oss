@@ -56,11 +56,13 @@ ARCHIVE_SUBSETS = {
 
 
 def split_cell(targets: list[str]) -> bool:
-    # Separate competing native-cargo and oracle-cargo builds. Avoid a
-    # second cell package for dev-host unless both locks would serialize.
-    demo = "wasm:demo" in targets and bool({"authoring:suite", "scripts:clients", "authoring:dev-host"}.intersection(targets))
+    # Separate competing native-cargo and oracle-cargo builds without
+    # duplicating the wasm:cell build required by authoring:dev-host.
+    if "authoring:dev-host" in targets:
+        return False
+    demo = "wasm:demo" in targets and bool({"authoring:suite", "scripts:clients"}.intersection(targets))
     oracles = "wasm:compare-checker" in targets and bool(CHECKS_CELL.intersection(targets))
-    return (demo and oracles) if "authoring:dev-host" in targets else (demo or oracles)
+    return demo or oracles
 
 
 # Task groups invoked explicitly (for example by nightly.yml) but excluded from PR matrices.

@@ -262,7 +262,7 @@ class AffectedTests(unittest.TestCase):
                 self.assertTrue(parity.issubset(set(subset) - set(plan.targets("checks-lint"))))
             cell = {"wasm:demo", "wasm:compare-cell"}.intersection(subset)
             if "authoring:dev-host" in subset:
-                split = {"wasm:demo", "wasm:compare-checker"}.issubset(subset)
+                split = False
             else:
                 split = bool(cell and "wasm:compare-checker" in subset) or (
                     "wasm:demo" in subset and bool({"scripts:clients", "authoring:suite"}.intersection(subset)))
@@ -271,7 +271,7 @@ class AffectedTests(unittest.TestCase):
                 self.assertEqual(set(plan.targets("checks-cell")), cell)
                 self.assertIn("checks-runtime", groups)
             if subset == members:
-                self.assertEqual(groups, ["checks-runtime", "checks-cell", "checks-lint"])
+                self.assertEqual(groups, ["checks-runtime", "checks-lint"])
         full = affected.Plan(tasks, self.projects, None, None, root=self.root)
         self.assertEqual(full.groups(split_checks=True), full.groups())
 
