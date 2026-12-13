@@ -6,6 +6,8 @@ use std::process::{Command, ExitCode};
 
 use norn_skeleton_guard::ci::cache::{repository, resolve_cache_dir_from_common};
 
+#[path = "norn_guard/evidence.rs"]
+mod evidence;
 #[path = "norn_guard/local.rs"]
 mod local;
 #[path = "norn_guard/runnable_status.rs"]
@@ -20,7 +22,9 @@ const HELP: &str = "norn-gate [COMMAND] [OPTIONS]
   check [PATHS...]       Run workspace guards (default command)
   lint                   Check Rust and configuration syntax without Cargo
   local                  Run guards and check changed Rust files with rustfmt by default
-  pre-push               Alias for local
+  pre-push, preflight    Aliases for local
+  prove                  Check the manifest and run all Verus modules on a build host
+  explore                Check the manifest and run kernel Stateright tests on a build host
   report                 Audit clones, complexity, shape and tests
   quality                Report source quality findings
   runnable-status        Verify the eight documented release tests
@@ -36,6 +40,8 @@ const HELP: &str = "norn-gate [COMMAND] [OPTIONS]
   --no-cache --top N (0=all)
   check: --base REF --only NAME,... --verbose --no-cargo --cache-dir PATH --jobs N
   lint: --base REF --changed --fmt --no-fmt --jobs N --cache-dir PATH
+  prove: supply the CI Verus release on PATH and set VERUS_Z3_PATH to its bundled solver
+  prove and explore: retained Lean claims and hosted liveness require separate evidence
   local --merge --base REF [--with REF ...]  Check committed HEAD and optional branches together without building
   local --ci --base REF  Run affected core, checks and native groups on a clean committed merge on a build host
   local: --base REF --fast (alias --no-cargo) --clippy --test --all --jobs N --fmt --no-fmt --cache-dir PATH
@@ -60,6 +66,7 @@ enum CliCommand {
     Quality(QualityArgs),
     Lint(local::Args),
     Local(local::Args),
+    Evidence(evidence::Mode, Option<PathBuf>),
     RunnableStatus(runnable_status::Args),
     MoonCrates(MoonCratesArgs),
     RivetkitChannel(RivetkitChannelArgs),
@@ -76,6 +83,7 @@ impl CliCommand {
             Self::Quality(_) => "quality",
             Self::Lint(_) => "lint",
             Self::Local(_) => "local",
+            Self::Evidence(mode, _) => mode.name(),
             Self::RunnableStatus(_) => "runnable-status",
             Self::MoonCrates(_) => "moon-crates",
             Self::RivetkitChannel(_) => "rivetkit-channel",
@@ -165,7 +173,9 @@ fn named_command(name: &str) -> Option<CliCommand> {
     Some(match name {
         "check" => default_command(),
         "lint" => CliCommand::Lint(local::Args::default()),
-        "local" | "pre-push" => CliCommand::Local(local::Args::default()),
+        "prove" => CliCommand::Evidence(evidence::Mode::Prove, None),
+        "explore" => CliCommand::Evidence(evidence::Mode::Explore, None),
+        "local" | "pre-push" | "preflight" => CliCommand::Local(local::Args::default()),
         "report" => CliCommand::Report(ReportArgs::default()),
         "quality" => CliCommand::Quality(QualityArgs::default()),
         "runnable-status" => CliCommand::RunnableStatus(runnable_status::Args::default()),
@@ -251,6 +261,7 @@ fn parse_cli(mut args: impl Iterator<Item = String>) -> Result<Result<Cli, &'sta
             | CliCommand::RivetkitChannel(_)
             | CliCommand::ZenDependencyTree(_)
             | CliCommand::PublicApiBoundary(_)
+            | CliCommand::Evidence(_, _)
             | CliCommand::SizeBudget(_) => continue,
         };
         match flag {
@@ -283,6 +294,10 @@ fn parse_standalone_flag(
 ) -> Result<bool, String> {
     let name = command.name();
     match command {
+        CliCommand::Evidence(_, root) => match flag {
+            "--root" => *root = Some(value()?.into()),
+            _ => return Err(format!("{name} does not support {arg}")),
+        },
         CliCommand::RunnableStatus(args) => match flag {
             "--root" => args.root = Some(value()?.into()),
             "--junit" => args.junit = Some(value()?.into()),
@@ -603,6 +618,9 @@ fn run_standalone(command: &CliCommand) -> Option<Result<bool, String>> {
     };
     let resolve_root = |explicit: Option<&Path>| workspace_paths(explicit, &cwd).map(|(r, _)| r);
     Some(match command {
+        CliCommand::Evidence(mode, path) => {
+            resolve_root(path.as_deref()).and_then(|root| evidence::run(&root, *mode))
+        }
         CliCommand::RunnableStatus(args) => runnable_status::run(args),
         CliCommand::MoonCrates(args) => resolve_root(args.root.as_deref())
             .and_then(|root| norn_skeleton_guard::ci::moon_crates::run(&root, args.check)),
@@ -656,6 +674,7 @@ fn run(cli: Cli) -> Result<bool, String> {
         | CliCommand::RivetkitChannel(_)
         | CliCommand::ZenDependencyTree(_)
         | CliCommand::PublicApiBoundary(_)
+        | CliCommand::Evidence(_, _)
         | CliCommand::SizeBudget(_) => {
             return Err("standalone command was already dispatched".to_owned());
         }
@@ -716,6 +735,7 @@ fn run(cli: Cli) -> Result<bool, String> {
         | CliCommand::RivetkitChannel(_)
         | CliCommand::ZenDependencyTree(_)
         | CliCommand::PublicApiBoundary(_)
+        | CliCommand::Evidence(_, _)
         | CliCommand::SizeBudget(_) => Err("standalone command was already dispatched".to_owned()),
         CliCommand::Quality(args) => {
             let report = QualityReport::run(

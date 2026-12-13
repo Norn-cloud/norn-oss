@@ -148,6 +148,7 @@ fi
 replay_gate_failures() {
   python3 -I - "$1" "$upstream/replay" <<'PYTHON'
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -323,6 +324,36 @@ for change, expected in [({"aliases": []}, 1), ({"required": True}, 1), ({"short
 for path, expected in [("gone.md", 1), ("crates/norn-cli/cli.contract.json#format", 0)]:
     readme.write_text(f"[contract]({path})")
     check_rule("markdown-budget", "documentation-path", expected)
+# Exercise the built CLI and its actual inventory check. Only the external
+# tools are simulated. Successful empty runs must never count as evidence.
+tools = root / "tools"
+tools.mkdir(exist_ok=True)
+env = dict(os.environ, PATH=f"{tools.resolve()}:{os.environ['PATH']}")
+def replay(command, tool, body, expected, marker):
+    stub = tools / tool
+    stub.write_text("#!/bin/sh\n" + body + "\n")
+    stub.chmod(0o700)
+    result = subprocess.run([binary, command], env=env, text=True, capture_output=True)
+    if result.returncode != expected or marker not in result.stderr + result.stdout:
+        raise SystemExit(f"{command} replay failed: {result}")
+
+version = 'if [ "$1" = --version ]; then echo "Version: 0.2026.11.22.1ce6a59"; exit 0; fi\n'
+ok = 'echo "verification results:: 1 verified, 0 errors"'
+replay("prove", "verus", version + ok, 0, "Implementation contract")
+for bad in ["exit 0", ok.replace("1 verified", "0 verified"), ok + "\n" + ok]:
+    replay("prove", "verus", version + bad, 2, "missing or ambiguous proof results")
+replay("prove", "verus", version + ok + "\nexit 1", 2, "verus failed")
+models = [
+    "action_commit::stateright_approval::stateright_approval",
+    "outbox_ledger::stateright_operation_ledger_verifies_invariants_reachability_and_fence_bypass",
+    "stateright_admission::stateright_admission",
+    "stateright_ifc_migration::stateright_ifc_pair_and_reveal_migration",
+    "stateright_timer_overlay::stateright_commit_overlay_bfs_and_host_parity",
+    "stateright_timer_overlay::stateright_timer_schedule_bfs_and_host_parity",
+]
+passed = "\n".join(f'echo "test {case} ... ok"' for case in models)
+replay("explore", "cargo", passed, 0, "Bounded kernel exploration passed")
+replay("explore", "cargo", passed.replace("ok", "ignored", 1), 2, "missing bounded exploration")
 print("norn-gate replay passed, including visibility, imports, CLI and documentation controls")
 PYTHON
 }
