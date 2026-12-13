@@ -105,7 +105,7 @@ export function fieldOf(type: unknown): FieldSchema {
     case "int": {
       const bound = (raw: unknown): number | `${bigint}` => {
         if (typeof raw === "number" && Number.isSafeInteger(raw)) return raw
-        if (typeof raw === "string" && raw.length <= 20 && /^-?[1-9][0-9]+$/.test(raw)) {
+        if (typeof raw === "string" && raw.length <= 20 && /^-?[1-9]\d+$/.test(raw)) {
           const n = BigInt(raw)
           if (String(n) === raw && BigInt.asIntN(64, n) === n && (n < Number.MIN_SAFE_INTEGER || n > Number.MAX_SAFE_INTEGER)) return `${n}`
         }

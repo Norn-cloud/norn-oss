@@ -4,6 +4,9 @@ statement = "HostStore commits all effects atomically, and each eligible input c
 production_symbol = "norn_cell::HostStore::commit_guarded_inner"
 enforced_by = [
   { path = "crates/norn-cell/tests/cell_host.rs", symbol = "faulted_hosts_refine_the_cell_model" },
+  { path = "crates/norn-cell/tests/cell_host.rs", symbol = "sqlite_and_durable_object_hosts_refine_the_cell_model" },
+  { path = "crates/norn-cell/tests/cell_host.rs", symbol = "nightly_host_refusals_are_atomic" },
+  { path = "crates/norn-cell/tests/cell_host.rs", symbol = "rollback_and_result_mutants_violate_the_model" },
   { path = "crates/norn-cell/tests/cell_host.rs", symbol = "admission_across_hosts" },
   { path = "crates/norn-cell/tests/cell_host.rs", symbol = "admission_canary_replay" },
   { path = "crates/norn-cell/tests/cell_host.rs", symbol = "deterministic_replays_preserve_the_ledger_and_delivered_result_on_reopen" },

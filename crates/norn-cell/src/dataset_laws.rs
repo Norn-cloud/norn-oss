@@ -103,6 +103,8 @@ fn lower_invariant(
     Ok((lowered, fuel))
 }
 
+/// Keep arithmetic on the Core evaluator. The bulk decimal bound allows
+/// intermediate results beyond the signed integer domain.
 fn lower_fact(fact: norn_checker::lifecycle_guard::Predicate) -> Option<RowPredicate> {
     use RowPredicate as P;
     use norn_checker::lifecycle_guard::Predicate as F;
@@ -112,7 +114,7 @@ fn lower_fact(fact: norn_checker::lifecycle_guard::Predicate) -> Option<RowPredi
         F::Read(path) if path.alias == "self" && path.hops.is_empty() => {
             P::Column(path.property.as_str().to_owned())
         }
-        F::Read(_) | F::None => return None,
+        F::Read(_) | F::None | F::Add(..) | F::Sub(..) => return None,
         F::Int(n) => P::Number(n.to_string()),
         F::Decimal(s) => P::Number(norn_ir::Decimal::parse(&s).ok()?.canonical()),
         F::Text(s) | F::Enum(s) => P::Text(s),
