@@ -70,8 +70,8 @@ function check(protocol, seed, rows) {
   }
   if (protocol === "upload_worker") {
     const name = protocol + "." + seed;
-    const actions = ["init", "launch", "launch", "deliver", "deliver", "restart", "deliver", "deliver"];
-    const outcomes = ["Ready", "Launched", "Launched", "Accepted", "Accepted", "Restarted", "Duplicate", "Duplicate"];
+    const actions = ["init", "launch", "launch", "deliver", "deliver", "deliver", "restart", "deliver", "deliver"];
+    const outcomes = ["Ready", "Launched", "Launched", "Accepted", "Duplicate", "Accepted", "Restarted", "Duplicate", "Duplicate"];
     if (seed === 2) {
       actions.splice(4, 0, "restart");
       outcomes.splice(4, 0, "Restarted");
@@ -82,8 +82,8 @@ function check(protocol, seed, rows) {
       ]);
       assert.deepEqual(restart.after.network, restart.before.network);
       assert.equal(restart.after.restarts, 1);
-      assert.deepEqual(events[5].args, [1, 1, 1]);
-      assert.deepEqual(events[5].after.jobs[1], { generation: 1, lease: "Free", receipt: 1, applied: 1 });
+      assert.deepEqual(events[6].args, [1, 1, 1]);
+      assert.deepEqual(events[6].after.jobs[1], { generation: 1, lease: "Free", receipt: 1, applied: 1 });
       const overdue = structuredClone(events.slice(0, 5));
       overdue.at(-1).after.jobs[1].lease.Orphaned = 3;
       archive(name + ".overdue.ndjson", compare(protocol, overdue, "no_orphaned_lock"));
@@ -92,7 +92,20 @@ function check(protocol, seed, rows) {
     assert.deepEqual(events.map((e) => e.outcome), outcomes);
     assert.equal(events.at(-1).after.restarts, seed);
     assert.deepEqual(events[1].args, [0, seed]);
-    assert.equal(events[3].args[0], seed === 1 ? 1 : 0);
+    const pending = seed - 1;
+    const retryIndex = outcomes.indexOf("Duplicate");
+    const retry = events[retryIndex];
+    assert.equal(events[3].args[0], 1 - pending);
+    assert.deepEqual(retry.args, events[3].args);
+    assert.deepEqual(retry.after, { ...retry.before, delivered: events[3].after.delivered });
+    assert.deepEqual(retry.after.jobs[pending], {
+      generation: 1, lease: seed === 1 ? { Held: 0 } : { Orphaned: 0 }, receipt: null, applied: 0,
+    });
+    assert.deepEqual(events[retryIndex + 1].args, [pending, 1, 1]);
+    // A duplicate must not credit the other FIFO, even with its correct payload.
+    const crossed = structuredClone(events.slice(0, retryIndex + 1));
+    crossed.at(-1).after.jobs[pending] = { generation: 1, lease: "Free", receipt: 1, applied: 1 };
+    archive(name + ".crossed.ndjson", compare(protocol, crossed, "stale_receipt_rejected"));
     archive(name + ".ndjson", compare(protocol, events));
     const adverse = structuredClone(events.slice(0, -1));
     const last = adverse.at(-1);

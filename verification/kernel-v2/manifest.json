@@ -204,7 +204,7 @@
       "crates/norn-cell-do/tests/fixtures/federation.json": "6750195d275a066fbd26e41bd9dc96183866009cc0675ee29d341bafb1c07d71",
       "crates/norn-cell/examples/commitment_trace.rs": "e48cc7ab2ad8d1f5db6044879bba77e613520333ded042f45f11566dfa2df524",
       "formal/spock/commitment.spock": "1f45f5e3163a23772261c4c5d79630668232c81c1d286c29cdabd4b28ac4568e",
-      "formal/spock/native.mjs": "5f390e0c4e63d71f5072a1215751a956bfdb7f25b02f4ac7a3c649e79efd836d",
+      "formal/spock/native.mjs": "2685bf45cb80c4eae0e46bc3ffaf31c7a62d3aa9f19a6d097bdc56613fa1942c",
       "formal/spock/validate_traces.mjs": "23368ed1ebc5d741e7e05cea920ccf199bf1d35a1f229da771ed5397f10d65dc",
       "verification/protocols-v1/models/cell-commitment-escrow.qnt": "03275fafa505eeb18e1f99e4cea40078b0ea895dd34f9e59e6e747a1fcd184fc"
     }

@@ -100,8 +100,10 @@ impl Slot {
     }
 }
 
-/// Both seeds reopen after consumption. Seed two also loses its process
-/// after the first result is consumed but before the second worker responds.
+/// Retry the first delivery while the other FIFO is pending. Seed two loses
+/// its process before that retry. Both seeds reopen after consumption too.
+/// All launches precede the first restart, so every still-pending dispatch
+/// after it must continue to report an unknown outcome until consumption.
 pub(super) fn capture(seed: u8) -> Run<Vec<Value>> {
     let dir = tempfile::tempdir()?;
     let paths = [dir.path().join("a.db"), dir.path().join("b.db")];
@@ -114,6 +116,7 @@ pub(super) fn capture(seed: u8) -> Run<Vec<Value>> {
         ("init", 0),
         ("launch", 0),
         ("launch", 1),
+        ("deliver", first),
         ("deliver", first),
         ("deliver", second),
         ("restart", 0),
@@ -154,7 +157,7 @@ pub(super) fn capture(seed: u8) -> Run<Vec<Value>> {
         };
         let jobs = slots
             .iter_mut()
-            .map(|slot| slot.observe(action == "restart"))
+            .map(|slot| slot.observe(restarts != 0))
             .collect::<Run<Vec<_>>>()?;
         history.push(json!({"actor":actor,"action":action,"args":args,"outcome":outcome,"after":{"jobs":jobs,"network":network,"restarts":restarts,"delivered":delivered}}));
     }
