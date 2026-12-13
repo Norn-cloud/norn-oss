@@ -426,6 +426,7 @@ fn check_admission_contract(
     check_approval_contract(root, &manifest, findings)?;
     check_timer_contract(root, &manifest, modules, findings)?;
     check_federation_contract(root, &manifest, findings)?;
+    check_model_replay_contract(root, &manifest, findings)?;
     let contract = manifest
         .get("commitAdmissionCorrespondence")
         .ok_or_else(|| format!("{MANIFEST}: missing commit admission correspondence"))?;
@@ -616,6 +617,50 @@ fn check_retained_claims(
             "verification/exact-arith-v1/Scaled/TypesExternal.lean",
             "verification/exact-arith-v1/ScaledProof.lean",
             "verification/exact-arith-v1/ScaledReference.lean",
+        ],
+        findings,
+    )
+}
+
+fn check_model_replay_contract(
+    root: &Path,
+    manifest: &serde_json::Value,
+    findings: &mut Vec<Violation>,
+) -> Result<(), String> {
+    let contract = manifest
+        .get("modelReplayCorrespondence")
+        .ok_or_else(|| "missing model replay correspondence".to_owned())?;
+    for (suite, registration) in [
+        (
+            "crates/norn-cell/src/suites.rs",
+            r#"#[path = "../tests/kernel_quint.rs"] mod kernel_quint;"#,
+        ),
+        ("crates/norn-checker/tests/suites.rs", "mod artifact_set;"),
+    ] {
+        if !contains_tokens(&read(&root.join(suite))?, registration) {
+            findings.push(violation(
+                VERUS_MANIFEST_GUARD,
+                format!("{suite}: restore {registration}"),
+            ));
+        }
+    }
+    check_contract_pins(
+        root,
+        contract,
+        "model replay",
+        &[
+            "verification/kernel-v2/admission.mjs",
+            "verification/kernel-v2/models/commit-admission.spock",
+            "verification/kernel-v2/projection.mjs",
+            "verification/kernel-v2/models/projection-trust.spock",
+            "verification/kernel-v2/traces/index.json",
+            "crates/norn-cell/tests/kernel_quint.rs",
+            "formal/spock/handoff.spock",
+            "formal/spock/reconciliation.spock",
+            "formal/spock/backup.spock",
+            "crates/norn-checker/src/artifact_set/bindings.rs",
+            "crates/norn-checker/src/artifact_set/pack_instances.rs",
+            "crates/norn-checker/tests/artifact_set.rs",
         ],
         findings,
     )

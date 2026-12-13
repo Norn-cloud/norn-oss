@@ -145,6 +145,23 @@
       "inductiveScope": "No projected amount cap. Four ordered immutable entries of one or two. Zero denotes the unused suffix."
     }
   ],
+  "modelReplayCorrespondence": {
+    "scope": "Review pins for Spock models, historical trace inputs, SQLite replay and scoped pack reconciliation. Matching hashes establish source identity only. Nightly model checks and sampled host replays remain separate evidence and do not establish general Rust refinement.",
+    "sha256": {
+      "verification/kernel-v2/admission.mjs": "f290b128580cfe82a79fb32500ba5c27982ab9b5cdba2fa4c3524bf6b78eba18",
+      "verification/kernel-v2/models/commit-admission.spock": "0987f436f026ebce8241ac73f1f1d0cfa124ed3812dec4057005cf49075115df",
+      "verification/kernel-v2/projection.mjs": "d13b8369767c747e780b21969695c01eeaca65e82ad67a22f3ab89d1af508282",
+      "verification/kernel-v2/models/projection-trust.spock": "979b0ea03350ae4631369b28a82dc93f40d595dff1738def49f67dc14b4a9b5c",
+      "verification/kernel-v2/traces/index.json": "280b2f8f0e28d84900ff54fbe7f6f2bf33447780bb068ee82cb1409852dba9d3",
+      "crates/norn-cell/tests/kernel_quint.rs": "b7ba274f8bf0f6963e4c3306c6c790b46103f061d8e401f021cba45e94c63f71",
+      "formal/spock/handoff.spock": "b3f54d3d5ef4111fb83622f0dc577c56879f9ddccb6f244a08fdd12f7bf20917",
+      "formal/spock/reconciliation.spock": "feb8f42e39ddd8143139d560ec6f400b27b3e38b5fa5e90e82b2f0b535e95c3a",
+      "formal/spock/backup.spock": "c9062e94b8536b6b33a60ca96a1895fce40f6fd93693a18934d870b3d4c27145",
+      "crates/norn-checker/src/artifact_set/bindings.rs": "38c05e8de35c543e57aae3c1ab67196172f389419b85e72034e6904cf29bf733",
+      "crates/norn-checker/src/artifact_set/pack_instances.rs": "17948fe1009b0b47a2767a7573b02b1034d35665de4c99d0f2bce00eed27962b",
+      "crates/norn-checker/tests/artifact_set.rs": "ae9181e040224eebcc79d6ded713eadf1fb5be6630108d4cabb709ef8eebc133"
+    }
+  },
   "commitAdmissionCorrespondence": {
     "theorem": "commit_admission.admission_holds",
     "grade": "Checked proof for production CAS comparisons and replay classification. Exhaustive-finite admission replay reached 2849 states and found counterexamples for rollback and lost-acknowledgement mutants. Retain the Lean proof and existing host traces.",

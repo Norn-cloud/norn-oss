@@ -1,13 +1,23 @@
 // Compare every retained Quint admission step to the independent Spock model.
 // The prior durable state is the "before" witness of the step properties.
 import assert from "node:assert/strict";
-import { readFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 
 const root = dirname(fileURLToPath(import.meta.url));
+// Check the full retained corpus once before replaying the admission subset.
+const corpus = join(root, "traces");
+const { traces } = JSON.parse(readFileSync(join(corpus, "index.json"), "utf8"));
+assert.deepEqual(readdirSync(corpus).sort(), ["index.json", ...traces.map(t => t.file)].sort());
+for (const { file, traceSha256 } of traces) {
+  const digest = createHash("sha256").update(readFileSync(join(corpus, file))).digest("hex");
+  assert.equal(digest, traceSha256, file);
+}
+
 const spec = join(root, "models/commit-admission.spock");
 const binary = process.argv[2] ?? "spock";
 const verdicts = new Map(Object.entries({
