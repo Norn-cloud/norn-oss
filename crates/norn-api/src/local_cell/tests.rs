@@ -1153,7 +1153,17 @@ fn only_sets_that_accept_function_receipts_change_their_served_model() -> TestRe
         }
         assert!(!map || srv.serves_observed_tombstone(), "{name}");
         assert_ne!(served.model_hash(), rec, "{name}");
-        assert_eq!(mh(&ks::serving_model_installed(v, rec)?), *then, "{name}");
+        let installed = ks::serving_model_installed(v, rec).map_err(|error| {
+            let legacy = ks::kernel_model(v)
+                .map_err(|refusal| format!("kernel model: {refusal:?}"))
+                .and_then(|model| {
+                    aa::prepare_action_model(&model)
+                        .map(|model| mh(&model))
+                        .map_err(|refusal| refusal.message)
+                });
+            format!("{name}: {error}; pre-receipt ACTIONS baseline: {legacy:?}")
+        })?;
+        assert_eq!(mh(&installed), *then, "{name}");
     }
     assert!(receipt_rows.contains(&"crates/norn-api/tests/function_receipt_set.json"));
     assert!(golden.keys().all(|name| cur.contains_key(name)));
