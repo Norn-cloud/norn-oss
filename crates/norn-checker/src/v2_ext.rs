@@ -899,7 +899,7 @@ fn snapshot_env(names: impl Iterator<Item = String>) -> CoreEnv {
 }
 
 /// Every envelope of `artifacts` carrying the extension, with its payload JSON.
-fn extensions(artifacts: &[ArtifactEnvelope]) -> Vec<(&ArtifactEnvelope, Value)> {
+pub(crate) fn extensions(artifacts: &[ArtifactEnvelope]) -> Vec<(&ArtifactEnvelope, Value)> {
     artifacts
         .iter()
         .map(|artifact| (artifact, payload_json(artifact)))
