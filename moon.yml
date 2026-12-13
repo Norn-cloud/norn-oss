@@ -167,8 +167,7 @@ tasks:
       - "/scripts/ci/features.sh"
       - "$NORN_CI_CRATES"
       - "$NORN_CI_FEATURES_MODE"
-      - "$NORN_CI_BASE"
-      - "$GITHUB_EVENT_NAME"
+      - "$NORN_FEATURES_KEY"
     deps:
       - "~:refresh"
     options:

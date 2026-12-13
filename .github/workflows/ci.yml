@@ -248,7 +248,7 @@ jobs:
             ~/.cargo/registry/cache
           key: ${{ steps.guard-cache.outputs.cache-primary-key }}
       - name: Pack the Moon task cache for the cache job
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: |
           set -euo pipefail
           moon clean --lifetime "1 day" || true
@@ -256,7 +256,7 @@ jobs:
           printf '%s\n' "$NORN_CI_TOOLCHAIN" > "$RUNNER_TEMP/moon-cache/toolchain"
           tar -cf "$RUNNER_TEMP/moon-cache/cache.tar" .moon/cache/hashes .moon/cache/outputs
       - name: Hand the Moon task cache to the cache job
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: moon-cache-core
@@ -290,6 +290,7 @@ jobs:
       CARGO_PROFILE_WASM_RELEASE_LTO: "off"
       CARGO_PROFILE_WASM_CELL_LTO: "off"
       CARGO_PROFILE_WASM_RELEASE_CODEGEN_UNITS: "16"
+      CARGO_PROFILE_WASM_CELL_CODEGEN_UNITS: "16"
       NORN_WASM_OPT: "0"
       # Share the CLI build's dependency profile for the short native oracles.
       # Nextest and nightly parity keep the normal test profile.
@@ -392,11 +393,15 @@ jobs:
             export CARGO_PROFILE_TEST_LTO=false
             echo 'Using the base native cache profile (test LTO=false)'
           fi
-          if [[ $NORN_CI_TASK == checks* && $NORN_CI_SCOPE == affected ]] &&
-            ! git grep -q -E '^[[:space:]]+CARGO_PROFILE_WASM_RELEASE_LTO: "off"$' "$NORN_CI_BASE" -- .github/workflows/ci.yml; then
-            export CARGO_PROFILE_WASM_RELEASE_LTO=false
-            unset CARGO_PROFILE_WASM_CELL_LTO
-            echo 'Using the base WASM cache profile'
+          if [[ $NORN_CI_TASK == checks* && $NORN_CI_SCOPE == affected ]]; then
+            if ! git grep -q -E '^[[:space:]]+CARGO_PROFILE_WASM_RELEASE_LTO: "off"$' "$NORN_CI_BASE" -- .github/workflows/ci.yml; then
+              export CARGO_PROFILE_WASM_RELEASE_LTO=false
+              unset CARGO_PROFILE_WASM_CELL_LTO
+              echo 'Using the base WASM cache profile'
+            fi
+            if ! git grep -q -E '^[[:space:]]+CARGO_PROFILE_WASM_CELL_CODEGEN_UNITS: "16"$' "$NORN_CI_BASE" -- .github/workflows/ci.yml; then
+              unset CARGO_PROFILE_WASM_CELL_CODEGEN_UNITS
+            fi
           fi
           if [[ $NORN_CI_TASK == native-2 || $NORN_CI_TASK == native-tests ]]; then
             dir=$(mktemp -d "$RUNNER_TEMP/cli-contract.XXXXXX")
@@ -568,7 +573,7 @@ jobs:
       - name: Pack the Moon task cache for the cache job
         env:
           TASK_RESULT: ${{ steps.tasks.outcome }}
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        if: ${{ steps.tasks.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: |
           set -euo pipefail
           moon clean --lifetime "1 day" || true
@@ -589,7 +594,7 @@ jobs:
           fi
           tar -cf "$RUNNER_TEMP/moon-cache/cache.tar" .moon/cache/hashes "${outputs[@]}"
       - name: Hand the Moon task cache to the cache job
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        if: ${{ steps.tasks.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: moon-cache-${{ matrix.task }}
@@ -675,8 +680,8 @@ jobs:
 
   cache:
     name: cache (${{ matrix.task }})
-    needs: [core, test]
-    if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    needs: [plan, core, test, verus]
+    if: ${{ needs.plan.result == 'success' && needs.core.result == 'success' && needs.test.result == 'success' && needs.verus.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

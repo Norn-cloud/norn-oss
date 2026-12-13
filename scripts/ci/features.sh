@@ -65,6 +65,10 @@ if [[ ${1:-} == --plan ]]; then
   if [[ $run_canonical == true || $run_datafusion == true ]]; then echo run; else echo skip; fi
   exit 0
 fi
+if [[ ${1:-} == --key ]]; then
+  printf 'canonical=%s,datafusion=%s\n' "$run_canonical" "$run_datafusion"
+  exit 0
+fi
 
 export PYTHONSAFEPATH=1
 export PYTHONDONTWRITEBYTECODE=1

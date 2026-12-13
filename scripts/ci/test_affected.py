@@ -589,11 +589,19 @@ class WorkflowTests(unittest.TestCase):
         test = self.jobs["test"]
         self.assertEqual(self.jobs["core"]["needs"], ["plan"])
         self.assertEqual(test["needs"], ["plan"])
-        self.assertEqual(self.jobs["cache"]["needs"], ["core", "test"])
+        self.assertEqual(self.jobs["cache"]["needs"], ["plan", "core", "test", "verus"])
+        self.assertNotIn("always()", self.jobs["cache"]["if"])
+        self.assertIn("needs.verus.result == 'success'", self.jobs["cache"]["if"])
         self.assertEqual(self.jobs["ci"]["needs"], ["plan", "core", "test", "verus"])
         self.assertIn("needs.plan.result == 'success'", test["if"])
         self.assertIn("needs.plan.outputs.groups != '[]'", test["if"])
         self.assertNotIn("always()", test["if"])
+        self.assertEqual(test["env"]["CARGO_PROFILE_WASM_CELL_CODEGEN_UNITS"], "16")
+        rust_tasks = yaml.safe_load((affected.REPO / "moon.yml").read_text(encoding="utf-8"))["tasks"]
+        feature_inputs = rust_tasks["features"]["inputs"]
+        self.assertIn("$NORN_FEATURES_KEY", feature_inputs)
+        self.assertNotIn("$NORN_CI_BASE", feature_inputs)
+        self.assertNotIn("$GITHUB_EVENT_NAME", feature_inputs)
 
     def test_pr_runner_requires_all_trust_checks(self):
         routing = self.jobs["test"]["runs-on"]

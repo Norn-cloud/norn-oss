@@ -39,6 +39,12 @@ if [[ ${NORN_CI_SCOPE:-full} == affected ]]; then
   fi
   echo "::notice title=Affected $group::targets: ${targets[*]:-none}; crates: ${NORN_CI_CRATES:-all}"
 fi
+# Hash the derived feature-matrix decision instead of the per-push base SHA so
+# unchanged feature suites hit the Moon cache across pushes.
+if [[ $group == native-2 && -z ${NORN_FEATURES_KEY:-} ]]; then
+  NORN_FEATURES_KEY="$(bash scripts/ci/features.sh --key)"
+  export NORN_FEATURES_KEY
+fi
 # Choose resource limits only. Selection, target order and cache permissions stay independent.
 profile=${NORN_CI_PROFILE:-auto}
 if [[ $profile == auto ]]; then
