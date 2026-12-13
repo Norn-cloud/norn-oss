@@ -6,25 +6,21 @@ import { compileDefinitions } from "../src/native-compiler.ts"
 import { checker, CHECKER_PKG_ENV } from "./checker.ts"
 if (!checker && process.env.CI) throw new Error(`${CHECKER_PKG_ENV} is required in CI`)
 
-const SOURCE = `// Intent: a lifecycle in machine shape with outcome-classified endings, a fact,
-import { Schema } from "effect"
-import { Norn } from "@norn/authoring"
-
-const PositiveTotalGuard = {
+const totalGuard = (op: "gt" | "eq") => `{
   params: [],
   body: { lets: [
     { id: 0, ty: { kind: "int", lo: "-9223372036854775808", hi: "9223372036854775807" }, op: { kind: "read", path: { alias: "self", property: "total" } } },
     { id: 1, ty: { kind: "int", lo: 0, hi: 0 }, op: { kind: "const", value: { kind: "int", value: 0 } } },
-    { id: 2, ty: { kind: "bool" }, op: { kind: "bin", fun: "gt", lhs: 0, rhs: 1 } },
+    { id: 2, ty: { kind: "bool" }, op: { kind: "bin", fun: "${op}", lhs: 0, rhs: 1 } },
   ], result: 2 },
-} as const
-const ZeroTotalGuard = {
-  ...PositiveTotalGuard,
-  body: { ...PositiveTotalGuard.body, lets: [
-    ...PositiveTotalGuard.body.lets.slice(0, 2),
-    { id: 2, ty: { kind: "bool" }, op: { kind: "bin", fun: "eq", lhs: 0, rhs: 1 } },
-  ] },
-} as const
+} as const`
+
+const SOURCE = `// Intent: a lifecycle in machine shape with outcome-classified endings, a fact,
+import { Schema } from "effect"
+import { Norn } from "@norn/authoring"
+
+const PositiveTotalGuard = ${totalGuard("gt")}
+const ZeroTotalGuard = ${totalGuard("eq")}
 
 export const Order = Norn.type({
   name: "shop.Order",
