@@ -14,7 +14,7 @@
     "norn-checker": 9801,
     "norn-checker-wasm": 223,
     "norn-cli": 3837,
-    "norn-core": 1652,
+    "norn-core": 1352,
     "norn-datalog": 446,
     "norn-expr": 4016,
     "norn-formats": 1116,
