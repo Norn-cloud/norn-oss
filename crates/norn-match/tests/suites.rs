@@ -26,7 +26,8 @@ mod cases {
         DEFAULT_BUDGET, DEFAULT_MAX_NODES, EvalStep, MatchCursor, MatchError, Value, analyze_match,
         compile_match, eval_match, eval_match_all, step_match,
     };
-    use norn_testkit::proptest::prelude::*;
+    use norn_testkit::hegel::generators as gs;
+    use norn_testkit::hegel::{Hegel, Settings, TestCase};
 
     const ENUM: [&str; 3] = ["a", "b", "c"];
 
@@ -317,27 +318,46 @@ mod cases {
         }
     }
 
-    fn raw_arms() -> impl Strategy<Value = Vec<RawArm>> {
-        let interval = prop::option::of((0_i128..170, 0_i128..170));
-        let raw = (
-            any::<bool>(),
-            0_i64..8,
-            0_i64..8,
-            0_u8..9,
-            0_u8..5,
-            interval,
-            any::<bool>(),
-        );
-        prop::collection::vec(raw, 0..7)
+    fn raw_arms(tc: &TestCase) -> Vec<RawArm> {
+        let count = tc.draw(gs::integers::<usize>().min_value(0).max_value(6));
+        (0..count)
+            .map(|_| {
+                let interval = tc.draw(gs::booleans()).then(|| {
+                    let bound = || gs::integers::<i128>().min_value(0).max_value(169);
+                    (tc.draw(bound()), tc.draw(bound()))
+                });
+                (
+                    tc.draw(gs::booleans()),
+                    tc.draw(gs::integers::<i64>().min_value(0).max_value(7)),
+                    tc.draw(gs::integers::<i64>().min_value(0).max_value(7)),
+                    tc.draw(gs::integers::<u8>().min_value(0).max_value(8)),
+                    tc.draw(gs::integers::<u8>().min_value(0).max_value(4)),
+                    interval,
+                    tc.draw(gs::booleans()),
+                )
+            })
+            .collect()
     }
 
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(64))]
-        #[test]
-        fn dag_and_report_agree_with_first_match(raw in raw_arms(), policy in 0_usize..3) {
-            let policies = [HitPolicyV3::First, HitPolicyV3::Unique, HitPolicyV3::Collect];
-            check_table(&raw, policies[policy]);
-        }
+    #[test]
+    fn dag_and_report_agree_with_first_match() {
+        let policies = [
+            HitPolicyV3::First,
+            HitPolicyV3::Unique,
+            HitPolicyV3::Collect,
+        ];
+        Hegel::new(|tc| {
+            let raw = raw_arms(&tc);
+            let policy = tc.draw(gs::sampled_from(policies.to_vec()));
+            check_table(&raw, policy);
+        })
+        .settings(
+            Settings::new()
+                .test_cases(64)
+                .derandomize(true)
+                .database(None),
+        )
+        .run();
     }
 
     fn interval(lo: &str, hi: &str) -> Pat {
