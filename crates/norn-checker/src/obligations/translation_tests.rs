@@ -130,28 +130,27 @@ fn generated_translation_smt_checks_supported_fragment() {
     ] {
         let (source, target, property, expression, allowed) = case;
         let mut artifacts = fixture();
-        if let Some(format) = source {
-            artifacts[0]["payload"]["objectType"]["properties"][0]["type"]["format"] =
-                json!(format);
-        }
-        if let Some(format) = target {
-            artifacts[1]["payload"]["objectType"]["properties"][0]["type"]["format"] =
-                json!(format);
+        for (artifact, format) in artifacts.iter_mut().zip([source, target]) {
+            if let Some(format) = format {
+                artifact["payload"]["objectType"]["properties"][0]["type"]["format"] =
+                    json!(format);
+            }
         }
         assign(&mut artifacts, property, expression);
         let expected = allowed.then_some(&plain);
         assert_eq!(lowered(&artifacts).as_ref().ok(), expected, "{case:?}");
     }
-    let mut scale = fixture();
-    scale[1]["payload"]["objectType"]["properties"][1]["type"]["scale"] = json!(3);
-    let mut kind = fixture();
+    let [mut scale, mut kind, mut boolean, mut mixed, mut unbounded] =
+        std::array::from_fn(|_| fixture());
+    let target = &mut scale[1]["payload"]["objectType"];
+    target["properties"][1]["type"]["scale"] = json!(3);
+    for id in [0_usize, 1] {
+        target["invariants"][0]["rule"]["program"]["body"]["lets"][id]["ty"] = json!({"kind":"decimal","scale":3,"lo":"-79228162514264337593543950.335","hi":"79228162514264337593543950.335"});
+    }
     kind[0]["payload"]["objectType"]["properties"][1] =
         json!({"id":"payer","type":{"kind":"boolean"}});
-    let mut boolean = fixture();
     boolean[2]["payload"]["condition"] = json!("self.net >= 0 or self.tax >= 1");
-    let mut mixed = fixture();
     mixed[2]["payload"]["response"]["observation"]["source"] = snapshot("id");
-    let mut unbounded = fixture();
     unbounded[0]["payload"]["objectType"]["properties"][2]["constraints"] = json!({});
     for artifacts in [scale, kind, boolean, mixed, unbounded] {
         assert!(lowered(&artifacts).is_err(), "{:?}", artifacts[2]);
