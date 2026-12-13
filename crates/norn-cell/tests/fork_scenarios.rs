@@ -296,7 +296,27 @@ fn run_scripted_scenario(
 }
 
 #[test]
-fn main_cell_refuses_fork_scenario_and_guards_clocks_scopes_and_fixtures() -> TestResult {
+fn scenario_replay_and_nested_isolation_hold_across_fork_ids() {
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(5),
+        &("decision-[a-z0-9]{1,30}"),
+        |decision| {
+            let run = || -> TestResult {
+                main_cell_refuses_fork_scenario_and_guards_clocks_scopes_and_fixtures(&decision)?;
+                deterministic_scenario_replay_produces_identical_entropy_images_and_metrics(
+                    &decision,
+                )?;
+                nested_scenario_s1_isolates_virtual_clock_and_fixtures_from_d1_and_main(&decision)?;
+                Ok(())
+            };
+            run().map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
+        },
+    );
+}
+
+fn main_cell_refuses_fork_scenario_and_guards_clocks_scopes_and_fixtures(
+    decision: &str,
+) -> TestResult {
     let (model, plan) = sum_plan_and_model()?;
     let main_store = HostStore::open_in_memory(model)?;
     let main_dispatches = Arc::new(AtomicU64::new(0));
@@ -306,7 +326,7 @@ fn main_cell_refuses_fork_scenario_and_guards_clocks_scopes_and_fixtures() -> Te
 
     let fork_dispatches = Arc::new(AtomicU64::new(0));
     let fork_cell = open_sim_cell(
-        main_cell.owner().fork("world-fork-check", &base)?,
+        main_cell.owner().fork(decision, &base)?,
         Arc::clone(&fork_dispatches),
     )?;
     let behind_cell = open_sim_cell(
@@ -380,17 +400,18 @@ fn main_cell_refuses_fork_scenario_and_guards_clocks_scopes_and_fixtures() -> Te
     Ok(())
 }
 
-#[test]
-fn deterministic_scenario_replay_produces_identical_entropy_images_and_metrics() -> TestResult {
+fn deterministic_scenario_replay_produces_identical_entropy_images_and_metrics(
+    decision: &str,
+) -> TestResult {
     let (model, plan) = sum_plan_and_model()?;
     let main_store = HostStore::open_in_memory(model)?;
     let mut main_cell = open_sim_cell(main_store, Arc::new(AtomicU64::new(0)))?;
     seed_main_with_payment_and_timer(&mut main_cell)?;
 
     let (ctx_1, early_1, after_1, img_1) =
-        run_scripted_scenario(main_cell.owner(), &plan, "replay-sim", SEED_A)?;
+        run_scripted_scenario(main_cell.owner(), &plan, decision, SEED_A)?;
     let (ctx_2, early_2, after_2, img_2) =
-        run_scripted_scenario(main_cell.owner(), &plan, "replay-sim", SEED_A)?;
+        run_scripted_scenario(main_cell.owner(), &plan, decision, SEED_A)?;
     assert_eq!(ctx_1, ctx_2);
     assert_eq!(ctx_1.recorded_entropy.len(), 2);
     assert_eq!(early_1, early_2);
@@ -398,7 +419,7 @@ fn deterministic_scenario_replay_produces_identical_entropy_images_and_metrics()
     assert_eq!(img_1, img_2);
 
     let (ctx_b, _early_b, after_b, _img_b) =
-        run_scripted_scenario(main_cell.owner(), &plan, "replay-sim", SEED_B)?;
+        run_scripted_scenario(main_cell.owner(), &plan, decision, SEED_B)?;
     assert_ne!(ctx_1.recorded_entropy, ctx_b.recorded_entropy);
     assert_ne!(
         after_1
@@ -416,14 +437,12 @@ fn deterministic_scenario_replay_produces_identical_entropy_images_and_metrics()
 }
 
 fn open_decision_scenario_d1(
+    decision: &str,
     main_store: &HostStore,
     base: &LedgerHead,
 ) -> Result<(SimScenario, Arc<AtomicU64>), Box<dyn std::error::Error>> {
     let d1_dispatches = Arc::new(AtomicU64::new(0));
-    let d1_cell = open_sim_cell(
-        main_store.fork("decision-d1", base)?,
-        Arc::clone(&d1_dispatches),
-    )?;
+    let d1_cell = open_sim_cell(main_store.fork(decision, base)?, Arc::clone(&d1_dispatches))?;
     let mut d1 = ForkScenario::open(
         d1_cell,
         BTreeMap::from([("option".to_owned(), V::from("expedite-air"))]),
@@ -543,6 +562,7 @@ fn consume_s1_carrier_fixture(s1: &mut SimScenario) -> TestResult {
 }
 
 fn qualify_nested_stress_scenario(
+    decision: &str,
     d1: &SimScenario,
     d1_answer: &ForkQuestionResult,
     main_horizon: u64,
@@ -562,7 +582,7 @@ fn qualify_nested_stress_scenario(
             }
         },
     )?;
-    assert_eq!(s1.context().pin.parent, "decision-d1");
+    assert_eq!(s1.context().pin.parent, decision);
     assert_eq!(s1.context().pin.main_horizon, main_horizon);
     assert!(matches!(
         s1.owner().transparency_checkpoint(),
@@ -609,8 +629,9 @@ fn qualify_nested_stress_scenario(
     Ok(())
 }
 
-#[test]
-fn nested_scenario_s1_isolates_virtual_clock_and_fixtures_from_d1_and_main() -> TestResult {
+fn nested_scenario_s1_isolates_virtual_clock_and_fixtures_from_d1_and_main(
+    decision: &str,
+) -> TestResult {
     let (model, plan) = sum_plan_and_model()?;
     let main_store = HostStore::open_in_memory(model.clone())?;
     let main_dispatches = Arc::new(AtomicU64::new(0));
@@ -625,7 +646,7 @@ fn nested_scenario_s1_isolates_virtual_clock_and_fixtures_from_d1_and_main() -> 
     seed_main_with_payment_and_timer(&mut ref_main)?;
 
     let main_base = main_cell.owner().verified_head()?;
-    let (d1, d1_dispatches) = open_decision_scenario_d1(main_cell.owner(), &main_base)?;
+    let (d1, d1_dispatches) = open_decision_scenario_d1(decision, main_cell.owner(), &main_base)?;
     let d1_image_before_s1 = d1.owner().image()?;
     let d1_ctx_before_s1 = d1.context().clone();
     let d1_answer =
@@ -634,7 +655,7 @@ fn nested_scenario_s1_isolates_virtual_clock_and_fixtures_from_d1_and_main() -> 
     execute_main_perform_and_consume(&mut main_cell)?;
     execute_main_perform_and_consume(&mut ref_main)?;
 
-    qualify_nested_stress_scenario(&d1, &d1_answer, main_base.commits, &plan)?;
+    qualify_nested_stress_scenario(decision, &d1, &d1_answer, main_base.commits, &plan)?;
     assert_eq!(d1_dispatches.load(Ordering::SeqCst), 0);
 
     assert_eq!(d1.pending_commands()?.len(), 1);
