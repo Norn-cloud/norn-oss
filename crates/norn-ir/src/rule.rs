@@ -35,10 +35,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::JsonValue;
-use crate::ZenExpression;
 use crate::action::ActionCommandChildMerge;
 use crate::jdm::JdmGraph;
 use crate::members::{EmptyList, JsonFalse, WholeNumber, present_non_null};
+use crate::v2::core::CoreProgram;
 
 /// `ruleVersion` of a closed decision-table rule (RuleIR v1).
 pub const RULE_IR_V1_VERSION: &str = "0.1";
@@ -167,10 +167,10 @@ pub struct RuleSourceCommand {
     pub modified_property: String,
     /// Source fields whose values are derived from the decide input.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub fields: BTreeMap<String, ZenExpression>,
+    pub fields: BTreeMap<String, CoreProgram>,
     /// Owner-scoped child-table desired sets derived from the decide input.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub child_merges: Vec<ActionCommandChildMerge>,
+    pub child_merges: Vec<ActionCommandChildMerge<CoreProgram>>,
 }
 
 /// One declared principal input of a `decide` rule (PRINCIPAL-INPUT-1,

@@ -535,23 +535,23 @@ pub struct ActionCommand {
     pub expected_modified: Option<ZenExpression>,
     /// Owner-scoped child-table replacements declared by this command.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub child_merges: Vec<ActionCommandChildMerge>,
+    pub child_merges: Vec<ActionCommandChildMerge<ZenExpression>>,
 }
 
 /// A declarative owner-scoped complete desired set for one source child table.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ActionCommandChildMerge {
+pub struct ActionCommandChildMerge<E> {
     /// Parent field holding the source child rows.
     pub field: String,
     /// Child row field that records Norn ownership.
     pub ownership_field: String,
-    /// ZEN Expression yielding the owner marker written to each desired row.
-    pub ownership_value: ZenExpression,
+    /// Expression yielding the owner marker written to each desired row.
+    pub ownership_value: E,
     /// Child row field used to match an existing owned row.
     pub row_key_field: String,
-    /// ZEN Expression yielding the complete desired row array.
-    pub rows: ZenExpression,
+    /// Expression yielding the complete desired row array.
+    pub rows: E,
 }
 
 /// Closed set of outbound command operations.

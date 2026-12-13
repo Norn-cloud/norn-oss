@@ -2,9 +2,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_expr::{EnvOptions, Expression, Type, ZenTypeEnv, check_expression_with_root_bounds};
 use norn_ir::mapping::MappingIr;
 use norn_ir::source_schema::SourceSchemaIr;
+use norn_ir::v2::{
+    core::CoreProgram,
+    ty::{CoreType, IntRange},
+};
 use norn_ir::{
     ActionCommandOperation, ArtifactEnvelope, ArtifactKind, ArtifactPayload, ConnectorRoot,
     Diagnostic, JsonValue, ResourceLimitProfile, RuleContractV2, RuleRoot, RuleSourceCommand,
@@ -21,9 +24,7 @@ const SET_CODE: &str = "artifact_set.decision.invalid_source_command";
 
 macro_rules! decode {
     ($ty:ty, $value:expr) => {
-        serde_json::to_value($value)
-            .ok()
-            .and_then(|value| serde_json::from_value::<$ty>(value).ok())
+        ($value).decode::<$ty>().ok()
     };
 }
 
@@ -205,7 +206,7 @@ fn validate_declaration(
     root: &RuleRoot,
     command: &RuleSourceCommand,
     index: usize,
-    environment: Option<&ZenTypeEnv>,
+    environment: Option<&BTreeMap<String, CoreType>>,
     diagnostics: &mut ExpressionDiagnostics<'_>,
     artifact_id: Option<&str>,
 ) {
@@ -246,8 +247,8 @@ fn validate_declaration(
                 ));
             }
             check_expression(
-                expression.as_str(),
-                &Type::Json,
+                expression,
+                Output::Field,
                 env,
                 &format!("{path}.fields.{field}"),
                 diagnostics,
@@ -257,16 +258,16 @@ fn validate_declaration(
         for (merge_index, merge) in command.child_merges.iter().enumerate() {
             let merge_path = format!("{path}.childMerges[{merge_index}]");
             check_expression(
-                merge.ownership_value.as_str(),
-                &Type::text(),
+                &merge.ownership_value,
+                Output::Owner,
                 env,
                 &format!("{merge_path}.ownershipValue"),
                 diagnostics,
                 artifact_id,
             );
             check_expression(
-                merge.rows.as_str(),
-                &Type::Json.list(),
+                &merge.rows,
+                Output::Rows,
                 env,
                 &format!("{merge_path}.rows"),
                 diagnostics,
@@ -314,146 +315,111 @@ fn validate_activation_schema(
     }
 }
 
+enum Output {
+    Field,
+    Owner,
+    Rows,
+}
+
 fn check_expression(
-    source: &str,
-    expected: &Type,
-    environment: &ZenTypeEnv,
+    program: &CoreProgram,
+    expected: Output,
+    environment: &BTreeMap<String, CoreType>,
     path: &str,
     diagnostics: &mut ExpressionDiagnostics<'_>,
     artifact_id: Option<&str>,
 ) {
-    let expression = match Expression::compile(source) {
-        Ok(expression) => expression,
-        Err(error) => {
-            diagnostics.push(invalid_diagnostic(
-                CODE,
-                format!("source command expression is invalid: {error}"),
-                path,
-                artifact_id,
-            ));
-            return;
+    let checked = crate::lifecycle_guard::admit_snapshot(program).and_then(|core| {
+        for (read, ty) in core.read_types() {
+            if environment.get(read.property.as_str()) != Some(ty) {
+                return Err(format!(
+                    "undeclared or mistyped decision input {}",
+                    read.property.as_str()
+                ));
+            }
         }
-    };
-    if let Err(findings) = check_expression_with_root_bounds(
-        &expression,
-        environment,
-        expected,
-        &ResourceLimitProfile::norn_limits_v1(),
-        &crate::typed_roots::action_expression_root_bounds(environment),
-    ) {
-        let (cost, other): (Vec<_>, Vec<_>) = findings
-            .into_iter()
-            .partition(|finding| finding.code == norn_expr::check::codes::COST_EXCEEDS_BUDGET);
-        diagnostics.push_findings(cost, source, path, "source command", CODE, artifact_id);
-        if !other.is_empty() {
-            let details = other
-                .into_iter()
-                .map(|finding| format!("{} ({})", finding.message, finding.code))
-                .collect::<Vec<_>>()
-                .join("; ");
-            diagnostics.push(invalid_diagnostic(
-                CODE,
-                format!("source command expression is invalid: {details}"),
-                path,
-                artifact_id,
-            ));
+        match (expected, core.range()) {
+            (Output::Field, _)
+            | (Output::Owner, norn_core::Abs::Text { .. })
+            | (Output::Rows, norn_core::Abs::List { .. }) => Ok(()),
+            (Output::Owner, _) => Err("owner must be text".to_owned()),
+            (Output::Rows, _) => Err("rows must be a list".to_owned()),
         }
+    });
+    if let Err(reason) = checked {
+        diagnostics.push(invalid_diagnostic(CODE, reason, path, artifact_id));
     }
 }
 
-/// Reuse the expression engine's explicit nested-record input environment.
-fn environment(schema: &JsonValue) -> Option<ZenTypeEnv> {
-    let mut records = BTreeMap::new();
-    let root_type = schema_type(schema, "source_command_input", &mut records, 0)?;
-    let Type::Record(root_name) = root_type else {
+fn environment(schema: &JsonValue) -> Option<BTreeMap<String, CoreType>> {
+    let CoreType::Record { members } = schema_type(schema, 0)? else {
         return None;
     };
-    let fields = records.remove(&root_name)?;
-    let mut environment =
-        ZenTypeEnv::input_only_with_records(records, fields.clone(), EnvOptions::default()).ok()?;
-    for (name, ty) in fields {
-        environment = environment.bind_operand(&name, ty).ok()?;
-    }
-    Some(environment)
+    Some(members)
 }
 
-fn schema_type(
-    schema: &JsonValue,
-    name: &str,
-    records: &mut BTreeMap<String, BTreeMap<String, Type>>,
-    depth: usize,
-) -> Option<Type> {
+/// A Core record is closed and all keys are present. Only explicit nullability
+/// can become an Option. An unqualified JSON number supplies no exact scale.
+fn schema_type(schema: &JsonValue, depth: usize) -> Option<CoreType> {
     if depth > 32 {
         return None;
     }
     let object = schema.as_object()?;
-    let type_value = object.get("type")?;
-    if let Some(kinds) = type_value.as_array() {
-        let kinds: BTreeSet<_> = kinds
-            .iter()
-            .map(JsonValue::as_string)
-            .collect::<Option<_>>()?;
-        if kinds.len() != 2 || !kinds.contains("null") {
-            return None;
-        }
-        let kind = kinds.iter().find(|kind| **kind != "null")?;
-        let mut scalar = object.clone();
-        scalar.insert("type".to_owned(), JsonValue::String((*kind).to_owned()));
-        return schema_type(
-            &JsonValue::Object(scalar),
-            name,
-            records,
-            depth.saturating_add(1),
-        )
-        .map(Type::optional);
-    }
-    match type_value.as_string()? {
-        "string" => Some(Type::text()),
-        "integer" => Some(Type::Integer),
-        "number" => Some(Type::Number),
-        "boolean" => Some(Type::Bool),
-        "null" => Some(Type::Json),
-        "array" => schema_type(
-            object.get("items")?,
-            &format!("{name}_item"),
-            records,
-            depth.saturating_add(1),
-        )
-        .map(Type::list),
+    let (kind, nullable) = match object.get("type")? {
+        JsonValue::String(kind) => (kind.as_str(), false),
+        JsonValue::Array(types) => match types.as_slice() {
+            [a, b] if a.as_string() == Some("null") => (b.as_string()?, true),
+            [a, b] if b.as_string() == Some("null") => (a.as_string()?, true),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let limits = norn_ir::ValueLimits::DEFAULT;
+    let next = depth.saturating_add(1);
+    let ty = match kind {
+        "string" => CoreType::Text {
+            max_bytes: u32::try_from(limits.effective_string_max_bytes(None)).ok()?,
+        },
+        "integer" => CoreType::Int(IntRange {
+            lo: i64::MIN,
+            hi: i64::MAX,
+        }),
+        "boolean" => CoreType::Bool,
+        "array" => CoreType::List {
+            elem: Box::new(schema_type(object.get("items")?, next)?),
+            max_len: limits.default_collection_max_items,
+        },
         "object" => {
             if object.get("additionalProperties") != Some(&JsonValue::Bool(false)) {
                 return None;
             }
             let properties = object.get("properties")?.as_object()?;
-            let required: BTreeSet<_> = object
-                .get("required")
-                .and_then(JsonValue::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(JsonValue::as_string)
-                .collect();
-            let mut fields = BTreeMap::new();
-            for (index, (field, schema)) in properties.iter().enumerate() {
-                let ty = schema_type(
-                    schema,
-                    &format!("{name}_{index}"),
-                    records,
-                    depth.saturating_add(1),
-                )?;
-                fields.insert(
-                    field.clone(),
-                    if required.contains(field.as_str()) {
-                        ty
-                    } else {
-                        ty.optional()
-                    },
-                );
+            let required = object.get("required")?.as_array()?;
+            let keys = required
+                .iter()
+                .map(JsonValue::as_string)
+                .collect::<Option<BTreeSet<_>>>()?;
+            if keys.len() != required.len() || keys.len() != properties.len() {
+                return None;
             }
-            records.insert(name.to_owned(), fields);
-            Some(Type::Record(name.to_owned()))
+            let mut members = BTreeMap::new();
+            for (field, child) in properties {
+                if !keys.contains(field.as_str()) {
+                    return None;
+                }
+                members.insert(field.clone(), schema_type(child, next)?);
+            }
+            CoreType::Record { members }
         }
-        _ => None,
-    }
+        _ => return None,
+    };
+    Some(if nullable {
+        CoreType::Option {
+            inner: Box::new(ty),
+        }
+    } else {
+        ty
+    })
 }
 
 /// Resolve admitted source commands against exact connector/mapping contracts.
@@ -721,18 +687,13 @@ mod tests {
         ))
         .expect("recorded rule");
         let root = &mut fixture["payload"];
-        root["sourceCommands"] = json!([{
-            "id": "derive", "connector": "erpnext.connector", "mapping": "erpnext.mapping",
-            "map": "item", "doctype": "Item", "slice": "order", "modifiedProperty": "modified",
-            "fields": {"style_code": "slice.order.poNumber"}
-        }]);
-        root["slice"] =
-            json!([{"name":"order", "objectType":"erpnext.Item", "key":"triggerObject"}]);
-        root["triggers"] = json!([{"on":"modified", "objectType":"erpnext.Item"}]);
-        root["outputSchema"]["properties"]["commands"]["items"] = json!({
-            "type":"object", "properties":{"sourceCommandId":{"type":"string", "enum":["derive"]}},
-            "required":["sourceCommandId"], "additionalProperties":false
-        });
+        let data: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/source-command.json"))
+                .expect("source command");
+        for key in ["sourceCommands", "slice", "triggers"] {
+            root[key] = data[key].clone();
+        }
+        root["outputSchema"]["properties"]["commands"]["items"] = data["items"].clone();
         root.clone()
     }
 
@@ -756,25 +717,19 @@ mod tests {
     }
 
     #[test]
-    fn source_activations_reject_counterfeit_origin_and_undeclared_ids() {
-        let mut root = source_rule();
-        root["outputSchema"]["properties"]["commands"]["items"]["properties"]["actionId"] =
-            json!({"type":"string"});
-        assert!(diagnostics(root).iter().any(|finding| finding.code == CODE));
-        let mut root = source_rule();
-        root["outputSchema"]["properties"]["commands"]["items"]["properties"]["sourceCommandId"]
-            ["enum"] = json!(["other"]);
-        assert!(diagnostics(root).iter().any(|finding| finding.code == CODE));
-    }
-
-    #[test]
-    fn source_expressions_reject_unknown_reads_and_optional_targets() {
-        let mut root = source_rule();
-        root["sourceCommands"][0]["fields"]["style_code"] = json!("slice.order.not_declared");
-        assert!(diagnostics(root).iter().any(|finding| finding.code == CODE));
-        let mut root = source_rule();
-        root["slice"][0]["optional"] = json!(true);
-        assert!(diagnostics(root).iter().any(|finding| finding.code == CODE));
+    fn source_commands_reject_forged_activations_domains_reads_and_targets() {
+        let cases: [(&str, Value); 8] = serde_json::from_str(include_str!(
+            "../tests/fixtures/source-command-invalid.json"
+        ))
+        .expect("refusal cases");
+        for (pointer, value) in cases {
+            let mut root = source_rule();
+            *root.pointer_mut(pointer).expect("fixture path") = value;
+            assert!(
+                diagnostics(root).iter().any(|d| d.code == CODE),
+                "{pointer}"
+            );
+        }
     }
 
     #[test]

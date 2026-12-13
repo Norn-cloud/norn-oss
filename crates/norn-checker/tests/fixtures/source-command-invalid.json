@@ -1,0 +1,51 @@
+[
+  [
+    "/outputSchema/properties/commands/items/properties",
+    {
+      "sourceCommandId": {
+        "type": "string",
+        "enum": [
+          "derive"
+        ]
+      },
+      "actionId": {
+        "type": "string"
+      }
+    }
+  ],
+  [
+    "/outputSchema/properties/commands/items/properties/sourceCommandId/enum",
+    [
+      "other"
+    ]
+  ],
+  [
+    "/sourceCommands/0/fields/style_code",
+    "slice.order.poNumber"
+  ],
+  [
+    "/sourceCommands/0/fields/style_code/body/lets/0/op/path/property",
+    "undeclared"
+  ],
+  [
+    "/sourceCommands/0/fields/style_code/body/lets/0/op/path/alias",
+    "other"
+  ],
+  [
+    "/sourceCommands/0/fields/style_code/body/lets/2/op/field",
+    "undeclared"
+  ],
+  [
+    "/inputSchema/properties/slice/properties/order/properties/status/type",
+    "boolean"
+  ],
+  [
+    "/slice/0",
+    {
+      "name": "order",
+      "objectType": "erpnext.Item",
+      "key": "triggerObject",
+      "optional": true
+    }
+  ]
+]
