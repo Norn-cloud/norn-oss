@@ -4,10 +4,13 @@
 //! sentence can be shown and edited while the checker reads the statement.
 //! `tools/norn-ts/src/law-statement.ts` is the TS SDK's copy.
 
+use norn_ir::v2::core::CoreProgram;
+use norn_ir::v2::ty::CoreType;
 use serde_json::{Map, Value};
 use thiserror::Error;
 
 use super::canonical::{canonical_json, compact_canonical_json};
+use super::law_core::core_program_allowed_in_law;
 
 const MAX_SENTENCE_BYTES: usize = 262_144;
 const MAX_STATEMENT_BYTES: usize = 524_288;
@@ -67,8 +70,8 @@ impl LawMetadata {
 pub struct LawStatement {
     /// Scope JSON object (`LawScope`).
     pub scope: Value,
-    /// Optional ZEN condition predicate.
-    pub condition: Option<String>,
+    /// Optional typed `CoreProgram` condition predicate.
+    pub condition: Option<Value>,
     /// Subject component (entity/interface name).
     pub component: String,
     /// Obligation keyword (`"shall"`).
@@ -81,6 +84,49 @@ pub struct LawStatement {
     pub response: Value,
     /// Sidecar metadata.
     pub metadata: LawMetadata,
+}
+
+fn validate_core_program_slot(value: &Value, slot: &str) -> Result<(), StatementError> {
+    let program: CoreProgram = serde_json::from_value(value.clone())
+        .map_err(|err| StatementError::new(format!("{slot} must be a typed CoreProgram: {err}")))?;
+    if !program.params.is_empty() {
+        return Err(StatementError::new(format!(
+            "{slot} CoreProgram must have no parameters"
+        )));
+    }
+    let result_ty = program
+        .body
+        .lets
+        .iter()
+        .find(|binding| binding.id == program.body.result)
+        .map(|binding| &binding.ty);
+    if result_ty != Some(&CoreType::Bool) {
+        return Err(StatementError::new(format!(
+            "{slot} CoreProgram must return boolean"
+        )));
+    }
+    if !core_program_allowed_in_law(&program) {
+        return Err(StatementError::new(format!(
+            "{slot} CoreProgram reads only self paths and declared settings, with no params or policy transforms"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_modality_slot(value: &Value) -> Result<(), StatementError> {
+    let mod_obj = expect_object(value)?;
+    let kind = expect_string_field(mod_obj, "kind")?;
+    match kind.as_str() {
+        "until" => {
+            check_keys(mod_obj, &["kind", "predicate"], &["kind", "predicate"])?;
+            let pred = mod_obj
+                .get("predicate")
+                .ok_or_else(|| StatementError::new("missing until predicate"))?;
+            validate_core_program_slot(pred, "modality.predicate")
+        }
+        "always" | "never" | "eventually" => check_keys(mod_obj, &["kind"], &["kind"]),
+        _ => Err(StatementError::new("unsupported temporal word")),
+    }
 }
 
 /// Converts a `LawIR` JSON object (without exceptions) into a [`LawStatement`].
@@ -114,19 +160,29 @@ pub fn to_statement(law: &Value) -> Result<LawStatement, StatementError> {
         .ok_or_else(|| StatementError::new("missing scope"))?;
     let component = expect_string_field(obj, "subject")?;
     let condition = match obj.get("condition") {
-        Some(Value::String(s)) => Some(s.clone()),
-        Some(_) => return Err(StatementError::new("condition must be a string")),
+        Some(value) => {
+            validate_core_program_slot(value, "condition")?;
+            Some(value.clone())
+        }
         None => None,
     };
     let modality = obj
         .get("modality")
         .cloned()
         .ok_or_else(|| StatementError::new("missing modality"))?;
+    validate_modality_slot(&modality)?;
     let timing = obj.get("timing").cloned();
     let response = obj
         .get("response")
         .cloned()
         .ok_or_else(|| StatementError::new("missing response"))?;
+    let resp_obj = expect_object(&response)?;
+    if expect_string_field(resp_obj, "kind")? == "predicate" {
+        let expr = resp_obj
+            .get("expression")
+            .ok_or_else(|| StatementError::new("missing predicate expression"))?;
+        validate_core_program_slot(expr, "response.expression")?;
+    }
     Ok(LawStatement {
         scope,
         condition,
@@ -179,11 +235,20 @@ pub fn from_statement(statement: &LawStatement) -> Result<Value, StatementError>
         Value::String(statement.component.clone()),
     );
     if let Some(cond) = &statement.condition {
-        map.insert("condition".to_owned(), Value::String(cond.clone()));
+        validate_core_program_slot(cond, "condition")?;
+        map.insert("condition".to_owned(), cond.clone());
     }
+    validate_modality_slot(&statement.modality)?;
     map.insert("modality".to_owned(), statement.modality.clone());
     if let Some(timing) = &statement.timing {
         map.insert("timing".to_owned(), timing.clone());
+    }
+    let resp_obj = expect_object(&statement.response)?;
+    if expect_string_field(resp_obj, "kind")? == "predicate" {
+        let expr = resp_obj
+            .get("expression")
+            .ok_or_else(|| StatementError::new("missing predicate expression"))?;
+        validate_core_program_slot(expr, "response.expression")?;
     }
     map.insert("response".to_owned(), statement.response.clone());
     Ok(Value::Object(map))
@@ -201,15 +266,21 @@ fn quote_json(value: &Value) -> Result<String, StatementError> {
 pub fn render_sentence(statement: &LawStatement) -> Result<String, StatementError> {
     let scope_q = quote_json(&statement.scope)?;
     let cond_part = match &statement.condition {
-        Some(cond) => format!("When {}, ", quote_json(&Value::String(cond.clone()))?),
+        Some(cond) => {
+            validate_core_program_slot(cond, "condition")?;
+            format!("When {}, ", quote_json(cond)?)
+        }
         None => String::new(),
     };
     let comp_q = quote_json(&Value::String(statement.component.clone()))?;
+    validate_modality_slot(&statement.modality)?;
     let mod_obj = expect_object(&statement.modality)?;
     let mod_kind = expect_string_field(mod_obj, "kind")?;
     let modality = if mod_kind == "until" {
-        let pred = expect_string_field(mod_obj, "predicate")?;
-        format!("until {}", quote_json(&Value::String(pred))?)
+        let pred = mod_obj
+            .get("predicate")
+            .ok_or_else(|| StatementError::new("missing until predicate"))?;
+        format!("until {}", quote_json(pred)?)
     } else {
         mod_kind
     };
@@ -217,8 +288,11 @@ pub fn render_sentence(statement: &LawStatement) -> Result<String, StatementErro
     let resp_kind = expect_string_field(resp_obj, "kind")?;
     let behavior = match resp_kind.as_str() {
         "predicate" => {
-            let expr = expect_string_field(resp_obj, "expression")?;
-            format!("satisfy {}", quote_json(&Value::String(expr))?)
+            let expr = resp_obj
+                .get("expression")
+                .ok_or_else(|| StatementError::new("missing predicate expression"))?;
+            validate_core_program_slot(expr, "response.expression")?;
+            format!("satisfy {}", quote_json(expr)?)
         }
         "action" => {
             let id = expect_string_field(resp_obj, "artifactId")?;
@@ -434,7 +508,10 @@ fn validate_scope_slot(value: &Value) -> Result<(), StatementError> {
     )?;
     check_keys(root, &["kind", "id"], &["kind", "id"])?;
     let root_kind = expect_string_field(root, "kind")?;
-    if !matches!(root_kind.as_str(), "company" | "app" | "cell" | "entity") {
+    if !matches!(
+        root_kind.as_str(),
+        "company" | "app" | "cell" | "entity" | "pack"
+    ) {
         return Err(StatementError::new("unknown scope root"));
     }
     expect_string_field(root, "id")?;
@@ -480,7 +557,8 @@ pub fn parse_sentence(
     validate_scope_slot(&scope)?;
     reader.need(", ")?;
     let condition = if reader.take("When ") {
-        let c = reader.string()?;
+        let c = reader.atom()?;
+        validate_core_program_slot(&c, "condition")?;
         reader.need(", ")?;
         Some(c)
     } else {
@@ -508,8 +586,10 @@ pub fn parse_sentence(
 fn parse_modality(reader: &mut Reader<'_>) -> Result<Value, StatementError> {
     let mut map = Map::new();
     if reader.take("until ") {
+        let pred = reader.atom()?;
+        validate_core_program_slot(&pred, "modality.predicate")?;
         map.insert("kind".to_owned(), Value::String("until".to_owned()));
-        map.insert("predicate".to_owned(), Value::String(reader.string()?));
+        map.insert("predicate".to_owned(), pred);
     } else if reader.take("always") {
         map.insert("kind".to_owned(), Value::String("always".to_owned()));
     } else if reader.take("never") {
@@ -542,8 +622,10 @@ fn parse_response(reader: &mut Reader<'_>) -> Result<Value, StatementError> {
             Value::String(expect_string_field(slot, "invariantId")?),
         );
     } else if reader.take("satisfy ") {
+        let expr = reader.atom()?;
+        validate_core_program_slot(&expr, "response.expression")?;
         map.insert("kind".to_owned(), Value::String("predicate".to_owned()));
-        map.insert("expression".to_owned(), Value::String(reader.string()?));
+        map.insert("expression".to_owned(), expr);
     } else if reader.take("invoke ") {
         map.insert("kind".to_owned(), Value::String("action".to_owned()));
         map.insert("artifactId".to_owned(), Value::String(reader.string()?));

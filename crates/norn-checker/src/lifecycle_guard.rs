@@ -170,6 +170,18 @@ pub fn predicate(program: &CoreProgram) -> Option<Predicate> {
             | Op::Un { .. }
             | Op::Div { .. }
             | Op::DateAddMonths { .. }
+            | Op::IntervalsOverlap { .. }
+            | Op::StartsWith { .. }
+            | Op::Take { .. }
+            | Op::Tokens { .. }
+            | Op::DaysBetween { .. }
+            | Op::SecondsBetween { .. }
+            | Op::AddDays { .. }
+            | Op::AddSeconds { .. }
+            | Op::ResolveLocalTimestamp { .. }
+            | Op::ListConcat { .. }
+            | Op::ScaledBinary { .. }
+            | Op::Tally { .. }
             | Op::If { .. }
             | Op::Match { .. }
             | Op::Fold { .. }

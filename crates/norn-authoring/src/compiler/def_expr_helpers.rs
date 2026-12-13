@@ -3,6 +3,9 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use norn_ir::v2::core::CoreProgram;
+use norn_ir::v2::ty::CoreType;
+use serde_json::Value;
 use tsrs_ast::{Kind, Node, SourceFile, get_source_file_of_node};
 use tsrs_checker::Checker;
 use tsrs_core::P;
@@ -13,14 +16,20 @@ use super::def_helpers::{
 };
 use super::expr::{Binding, Expr, Scope, TemporalKind, parsed_temporal, render, type_of};
 use super::flow_syntax::{SyntaxCompiler, SyntaxConfig};
+use super::law_core::{
+    SubjectCoreMember, core_program_to_json, lower_law_expr, property_type_to_core,
+    refine_subject_from_declared, refine_subject_from_schema_node, resolve_law_property_type,
+    subject_from_value_schema, validate_law_core_program,
+};
 use super::types::{CompileError, diagnostic_for_node, is_string_literal_like};
 use super::value_schema::{ExpansionBudget, ObjectSchema, ValueSchema};
-use super::value_types::{PropertyType, registry_value_type};
+use super::value_types::PropertyType;
 
 struct SubjectAcc<'a> {
     seen: &'a mut HashSet<P<Node>>,
     properties: &'a mut BTreeMap<String, ValueSchema>,
     temporal: &'a mut BTreeMap<String, TemporalKind>,
+    core_fields: &'a mut BTreeMap<String, SubjectCoreMember>,
 }
 
 impl<'a> DefinitionCompiler<'a> {
@@ -337,23 +346,225 @@ impl DefinitionCompiler<'_> {
         render(&row.value, &outer).map_err(|err| CompileError::new(err.code, err.message, src_node))
     }
 
-    pub(crate) fn lambda(
+    pub(crate) fn law_predicate_core_at(
         &mut self,
         checker: &mut Checker,
         expansion: &mut ExpansionBudget,
         input: P<Node>,
-        self_schema: &SubjectSchema,
-    ) -> Result<String, CompileError> {
-        Ok(self.lambda_expr(checker, expansion, input, self_schema)?.1)
+        artifact_id: &str,
+        pointer: &str,
+        declared_subject: Option<&SubjectSchema>,
+    ) -> Result<Value, CompileError> {
+        self.source_map.push(DefinitionSource {
+            artifact_id: artifact_id.to_owned(),
+            pointer: pointer.to_owned(),
+            at: self.at(input),
+        });
+        let e = self.deref(checker, input)?;
+        if is_string_literal_like(e) {
+            return Err(CompileError::new(
+                "NORN-FLOW-LITERAL",
+                "a law predicate must be a typed CoreProgram or Norn.expression callback, not a ZEN string",
+                input,
+            ));
+        }
+        if e.kind() == Kind::CallExpression {
+            let id = self.call_id(checker, e);
+            let args = e.as_call_expression().arguments().nodes();
+            if id.as_deref() == Some("@norn/authoring#Norn.unsafeZen") {
+                return Err(CompileError::new(
+                    "NORN-FLOW-LITERAL",
+                    "a law predicate must be a typed CoreProgram or Norn.expression callback, never unsafeZen",
+                    e,
+                ));
+            }
+            if id.as_deref() == Some("@norn/authoring#Norn.expression") {
+                let program =
+                    self.law_expression_core(checker, expansion, e, args, declared_subject)?;
+                return core_program_to_json(&program, e);
+            }
+        }
+        let value = self.core_wire_json(checker, expansion, input, 0)?;
+        let program: CoreProgram = serde_json::from_value(value).map_err(|error| {
+            CompileError::new(
+                "NORN-FLOW-LITERAL",
+                format!("a law predicate is a typed CoreProgram: {error}"),
+                input,
+            )
+        })?;
+        validate_law_core_program(&program, input)?;
+        core_program_to_json(&program, input)
     }
 
-    pub(crate) fn lambda_expr(
+    fn match_declared_subject(
+        &mut self,
+        checker: &mut Checker,
+        expansion: &mut ExpansionBudget,
+        candidate: P<Node>,
+        subject_name: &str,
+    ) -> Result<Option<SubjectSchema>, CompileError> {
+        let Ok((call, members)) =
+            self.referenced(checker, candidate, ANY_TYPE, "a type definition")
+        else {
+            return Ok(None);
+        };
+        let Ok(name_node) = Self::member(&members, "name", call) else {
+            return Ok(None);
+        };
+        if self.string(checker, name_node).ok().as_deref() != Some(subject_name) {
+            return Ok(None);
+        }
+        let mut seen = HashSet::new();
+        self.subject_schema(checker, expansion, call, &members, true, &mut seen)
+            .map(Some)
+    }
+
+    pub(super) fn resolve_declared_subject_by_name(
+        &mut self,
+        checker: &mut Checker,
+        expansion: &mut ExpansionBudget,
+        anchor: P<Node>,
+        subject_name: &str,
+    ) -> Result<Option<SubjectSchema>, CompileError> {
+        let Some(sf) = get_source_file_of_node(anchor) else {
+            return Ok(None);
+        };
+        for &stmt in sf.as_node().statements() {
+            if stmt.kind() == Kind::VariableStatement {
+                let decls = stmt
+                    .as_variable_statement()
+                    .declaration_list
+                    .as_variable_declaration_list()
+                    .declarations
+                    .nodes();
+                for &decl in decls {
+                    let Some(init) = decl.as_variable_declaration().initializer() else {
+                        continue;
+                    };
+                    if let Some(found) =
+                        self.match_declared_subject(checker, expansion, init, subject_name)?
+                    {
+                        return Ok(Some(found));
+                    }
+                }
+            } else if stmt.kind() == Kind::ImportDeclaration
+                && let Some(named) = stmt
+                    .as_import_declaration()
+                    .import_clause
+                    .and_then(|clause| clause.as_import_clause().named_bindings())
+                    .filter(|bindings| bindings.kind() == Kind::NamedImports)
+            {
+                for &spec in named.as_named_imports().elements.nodes() {
+                    let local = spec.as_import_specifier().name();
+                    if let Some(found) =
+                        self.match_declared_subject(checker, expansion, local, subject_name)?
+                    {
+                        return Ok(Some(found));
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn law_expression_core(
+        &mut self,
+        checker: &mut Checker,
+        expansion: &mut ExpansionBudget,
+        e: P<Node>,
+        args: &[P<Node>],
+        declared_subject: Option<&SubjectSchema>,
+    ) -> Result<CoreProgram, CompileError> {
+        let (Some(&schema_arg), Some(&body)) = (args.first(), args.get(1)) else {
+            return Err(CompileError::new(
+                "NORN-FLOW-CAPTURE",
+                "use an inline expression callback",
+                e,
+            ));
+        };
+        if args.len() > 2 {
+            return Err(CompileError::new(
+                "NORN-FLOW-EXPRESSION",
+                "a law Norn.expression predicate binds self and takes no root options",
+                e,
+            ));
+        }
+        let read = self.schemas.read(checker, schema_arg)?;
+        let schema = self.schemas.expression_input(&read, expansion)?;
+        let bk = body.kind();
+        if bk != Kind::ArrowFunction && bk != Kind::FunctionExpression {
+            return Err(CompileError::new(
+                "NORN-FLOW-CAPTURE",
+                "use an inline expression callback",
+                e,
+            ));
+        }
+        let Some(sf) = get_source_file_of_node(e) else {
+            return Err(CompileError::new(
+                "NORN-FLOW-EXPRESSION",
+                "missing source file",
+                e,
+            ));
+        };
+        let mut syntax = self.syntax_compiler(sf);
+        let rows = syntax.decision_rows(body, checker, expansion, None)?;
+        self.warnings.extend(syntax.warnings);
+        let [row] = rows.as_slice() else {
+            return Err(CompileError::new(
+                "NORN-FLOW-EXPRESSION",
+                "use a conditional expression for a law predicate",
+                body,
+            ));
+        };
+        let src_node = syntax.find_expression_source(&row.value).unwrap_or(body);
+        let mut subject = subject_from_value_schema(schema.clone())
+            .map_err(|err| CompileError::new(err.code, err.message, src_node))?;
+        refine_subject_from_schema_node(&mut subject, &read);
+        if let Some(declared) = declared_subject {
+            refine_subject_from_declared(&mut subject, declared);
+        }
+        let mut scope = Scope::new();
+        scope.insert(
+            "input".to_owned(),
+            Binding::Zen {
+                zen: "self".to_owned(),
+                schema,
+            },
+        );
+        let value = parsed_temporal(row.value.clone(), &subject.temporal)
+            .map_err(|err| CompileError::new(err.code, err.message, src_node))?;
+        let inferred = type_of(&value, &scope)
+            .map_err(|err| CompileError::new(err.code, err.message, src_node))?;
+        if !matches!(inferred, ValueSchema::Boolean { .. }) {
+            return Err(CompileError::new(
+                "NORN-FLOW-EXPRESSION",
+                "a law predicate must be Boolean",
+                src_node,
+            ));
+        }
+        lower_law_expr(&value, &subject)
+            .map_err(|err| CompileError::new(err.code, err.message, src_node))
+    }
+
+    pub(crate) fn lambda_core(
         &mut self,
         checker: &mut Checker,
         expansion: &mut ExpansionBudget,
         input: P<Node>,
         self_schema: &SubjectSchema,
-    ) -> Result<(Expr, String), CompileError> {
+    ) -> Result<CoreProgram, CompileError> {
+        Ok(self
+            .lambda_core_expr(checker, expansion, input, self_schema)?
+            .1)
+    }
+
+    pub(crate) fn lambda_core_expr(
+        &mut self,
+        checker: &mut Checker,
+        expansion: &mut ExpansionBudget,
+        input: P<Node>,
+        self_schema: &SubjectSchema,
+    ) -> Result<(Expr, CoreProgram), CompileError> {
         let fn_node = self.deref(checker, input)?;
         let fk = fn_node.kind();
         if fk != Kind::ArrowFunction && fk != Kind::FunctionExpression {
@@ -386,20 +597,13 @@ impl DefinitionCompiler<'_> {
         let mut syntax = self.syntax_compiler(sf);
         let rows = syntax.decision_rows(fn_node, checker, expansion, None)?;
         self.warnings.append(&mut syntax.warnings);
-        let Some(row) = rows.first() else {
+        let [row] = rows.as_slice() else {
             return Err(CompileError::new(
                 "NORN-FLOW-EXPRESSION",
                 "use a conditional expression for a law predicate",
                 fn_node,
             ));
         };
-        if rows.len() != 1 {
-            return Err(CompileError::new(
-                "NORN-FLOW-EXPRESSION",
-                "use a conditional expression for a law predicate",
-                fn_node,
-            ));
-        }
         let src_node = syntax.find_expression_source(&row.value).unwrap_or(fn_node);
         let mut scope = Scope::new();
         scope.insert(
@@ -429,9 +633,9 @@ impl DefinitionCompiler<'_> {
                 src_node,
             ));
         }
-        let zen = render(&value, &scope)
+        let program = lower_law_expr(&value, self_schema)
             .map_err(|err| CompileError::new(err.code, err.message, src_node))?;
-        Ok((value, zen))
+        Ok((value, program))
     }
 
     pub(crate) fn subject_schema(
@@ -452,12 +656,14 @@ impl DefinitionCompiler<'_> {
         }
         let mut properties: BTreeMap<String, ValueSchema> = BTreeMap::new();
         let mut temporal: BTreeMap<String, TemporalKind> = BTreeMap::new();
+        let mut core_fields: BTreeMap<String, SubjectCoreMember> = BTreeMap::new();
         let is_iface = self.call_id(checker, call).as_deref() == Some(INTERFACE);
         {
             let mut acc = SubjectAcc {
                 seen,
                 properties: &mut properties,
                 temporal: &mut temporal,
+                core_fields: &mut core_fields,
             };
             if is_iface {
                 self.inherit_subject(
@@ -494,6 +700,7 @@ impl DefinitionCompiler<'_> {
             members,
             &mut properties,
             &mut temporal,
+            &mut core_fields,
         )?;
         if include_links && let Some(links_node) = members.get("links") {
             self.subject_links(
@@ -502,6 +709,7 @@ impl DefinitionCompiler<'_> {
                 links_node,
                 &mut properties,
                 &mut temporal,
+                &mut core_fields,
             )?;
         }
         seen.remove(&call);
@@ -509,9 +717,15 @@ impl DefinitionCompiler<'_> {
             schema: ValueSchema::object(ObjectSchema::record(properties, &[])),
             temporal,
             settings: None,
+            core_fields,
+            core_settings: BTreeMap::new(),
         })
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "accumulates value, temporal and Core schemas"
+    )]
     fn subject_properties(
         &mut self,
         checker: &mut Checker,
@@ -520,22 +734,13 @@ impl DefinitionCompiler<'_> {
         members: &Members,
         properties: &mut BTreeMap<String, ValueSchema>,
         temporal: &mut BTreeMap<String, TemporalKind>,
+        core_fields: &mut BTreeMap<String, SubjectCoreMember>,
     ) -> Result<(), CompileError> {
         for prop in self.project_members(checker, expansion, members, call)? {
             let declared = prop.projection.prop_type;
-            let resolved = match &declared {
-                PropertyType::Ref { name, .. } => registry_value_type(name).unwrap_or(declared),
-                PropertyType::Text { .. }
-                | PropertyType::Integer { .. }
-                | PropertyType::Decimal(_)
-                | PropertyType::DecimalBinding { .. }
-                | PropertyType::Boolean
-                | PropertyType::Timestamp { .. }
-                | PropertyType::Date
-                | PropertyType::Duration
-                | PropertyType::JsonExt
-                | PropertyType::Enum { .. } => declared,
-            };
+            let core_ty = property_type_to_core(&declared, prop.projection.nullable);
+            core_fields.insert(prop.id.clone(), SubjectCoreMember::Property(core_ty));
+            let resolved = resolve_law_property_type(&declared);
             match &resolved {
                 PropertyType::Date => {
                     temporal.insert(prop.id.clone(), TemporalKind::Date);
@@ -590,6 +795,7 @@ impl DefinitionCompiler<'_> {
         links_node: P<Node>,
         properties: &mut BTreeMap<String, ValueSchema>,
         temporal: &mut BTreeMap<String, TemporalKind>,
+        core_fields: &mut BTreeMap<String, SubjectCoreMember>,
     ) -> Result<(), CompileError> {
         for link_node in self.list(checker, links_node)? {
             let m = self.record(checker, link_node)?;
@@ -620,11 +826,37 @@ impl DefinitionCompiler<'_> {
                 Some(r) => self.boolean(checker, r)?,
                 None => false,
             };
+            let target_fields: BTreeMap<String, CoreType> = linked
+                .core_fields
+                .into_iter()
+                .filter_map(|(k, v)| match v {
+                    SubjectCoreMember::Property(ty) => Some((k, ty)),
+                    SubjectCoreMember::LinkOne { .. } | SubjectCoreMember::LinkMany { .. } => None,
+                })
+                .collect();
             let link_schema = if to == "many" {
+                core_fields.insert(
+                    link_id.clone(),
+                    SubjectCoreMember::LinkMany {
+                        fields: target_fields,
+                    },
+                );
                 ValueSchema::array(linked.schema)
             } else if required {
+                core_fields.insert(
+                    link_id.clone(),
+                    SubjectCoreMember::LinkOne {
+                        fields: target_fields,
+                    },
+                );
                 linked.schema
             } else {
+                core_fields.insert(
+                    link_id.clone(),
+                    SubjectCoreMember::LinkOne {
+                        fields: target_fields,
+                    },
+                );
                 ValueSchema::nullable(linked.schema)
             };
             properties.insert(link_id.clone(), link_schema);
@@ -668,6 +900,9 @@ impl DefinitionCompiler<'_> {
             }
             for (k, v) in inherited.temporal {
                 acc.temporal.insert(k, v);
+            }
+            for (k, v) in inherited.core_fields {
+                acc.core_fields.insert(k, v);
             }
         }
         Ok(())

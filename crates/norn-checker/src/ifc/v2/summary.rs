@@ -439,14 +439,48 @@ impl Walk<'_> {
                 };
                 (labels, Vec::new())
             }
-            Op::Un { arg: value, .. } | Op::Unwrap { value } | Op::Field { record: value, .. } => {
-                (self.labels(*value), vec![*value])
-            }
+            Op::Un { arg: value, .. }
+            | Op::Unwrap { value }
+            | Op::Field { record: value, .. }
+            | Op::Take { text: value, .. }
+            | Op::Tokens { text: value, .. } => (self.labels(*value), vec![*value]),
             Op::Record { fields } => self.operands(&fields.values().copied().collect::<Vec<_>>()),
             Op::List { items } => self.operands(items),
-            Op::Bin { lhs, rhs, .. } => self.operands(&[*lhs, *rhs]),
-            Op::Div { num, den, .. } => self.operands(&[*num, *den]),
-            Op::DateAddMonths { date, months, .. } => self.operands(&[*date, *months]),
+            Op::Bin { lhs: a, rhs: b, .. }
+            | Op::Div { num: a, den: b, .. }
+            | Op::DateAddMonths {
+                date: a, months: b, ..
+            }
+            | Op::StartsWith { text: a, prefix: b }
+            | Op::DaysBetween { from: a, to: b }
+            | Op::SecondsBetween { from: a, to: b }
+            | Op::AddDays { date: a, days: b }
+            | Op::AddSeconds {
+                instant: a,
+                seconds: b,
+            }
+            | Op::ListConcat { lhs: a, rhs: b }
+            | Op::ScaledBinary { lhs: a, rhs: b, .. } => self.operands(&[*a, *b]),
+            Op::Tally {
+                list,
+                filter,
+                measure,
+            } => self.operands(&crate::v2_ext::tally_operands(
+                *list,
+                filter.as_ref(),
+                measure,
+            )),
+            Op::ResolveLocalTimestamp {
+                local,
+                zone,
+                policy,
+            } => self.operands(&[*local, *zone, *policy]),
+            Op::IntervalsOverlap {
+                a_start,
+                a_end,
+                b_start,
+                b_end,
+            } => self.operands(&[*a_start, *a_end, *b_start, *b_end]),
             Op::If {
                 cond,
                 then,

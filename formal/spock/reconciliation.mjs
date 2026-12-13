@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { matchSpockTrace } from "./validate_traces.mjs";
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const [mode, dir, revision, spock, native] = process.argv.slice(2);
@@ -25,9 +25,16 @@ function archive(name, bytes) {
   if (mode === "capture") writeFileSync(path, bytes, { flag: "wx" });
   else assert.equal(readFileSync(path, "utf8"), bytes, name);
 }
+let current;
+function begin(name, steps = [], modelOnly = false) {
+  current = { name, steps, modelOnly, stage: "native", native: [], spock: null };
+}
 function check(set) {
   const input = JSON.stringify(set);
+  const observation = { input, inputSha256: hash(input) };
+  current.native.push(observation);
   const output = execFileSync(native, [], { input, encoding: "utf8", timeout: 30000, maxBuffer: 8 << 20 });
+  observation.output = output;
   const result = JSON.parse(output);
   assert.equal(result.format, "norn-checker-abi/check@1");
   assert.equal(result.receipt.admitted, result.admitted);
@@ -86,74 +93,123 @@ function attempt(candidate, pins, local) {
     releases: { buyer: candidate.buyer, stock: candidate.stock }, local };
 }
 const original = { release: 1, provider: 1, local: true, compatible: true };
-const held = releases(original);
-const accepted = attempt(held, held, true);
-assert.equal(accepted.admitted, true);
-assert.deepEqual(accepted.findings, []);
-assert.deepEqual(accepted.bindingObligations, []);
 const initial = { candidate: original, reviewed: null, active: null };
 const reviewed = { ...initial, reviewed: original };
 const active = { ...reviewed, active: original };
 const start = [{ state: initial }, { action: "review", args: [], state: reviewed },
   { action: "publish", args: [], state: active }];
 function compare(name, steps, result) {
-  const bytes = steps.map(row => JSON.stringify(row)).join("\n") + "\n";
+  assert.equal(current.name, name);
+  current.stage = "archive";
+  const bytes = trace(steps);
   archive(name + ".ndjson", bytes);
+  current.stage = "spock";
   const run = matchSpockTrace(spock, spec, "reconcile", bytes);
+  current.spock = { status: run.status, line: run.line, expected: result.admitted ? null : steps.length };
   assert.equal(run.status, result.admitted ? 0 : 14, name + " " + run.output);
   if (!result.admitted) assert.equal(run.line, steps.length, run.output);
   evidence.cases[name] = { sha256: hash(bytes), ...result, firstRefusal: result.admitted ? null : steps.length };
 }
-compare("original", start, accepted);
-for (const [name, change] of Object.entries({
-  consumer: { release: 2 }, provider: { provider: 2 }, scope: { local: false }, effect: { compatible: false },
-})) {
-  const b = { ...original, ...change };
-  const next = releases(b);
-  const drift = name === "consumer" || name === "provider";
-  for (const side of ["buyer", "stock"]) {
-    const changed = side === "buyer" ? name === "consumer" : name === "provider" || name === "effect";
-    assert.equal(next[side].sha256 !== held[side].sha256, changed);
+function trace(steps) {
+  return steps.map(row => JSON.stringify(row) + "\n").join("");
+}
+function reconcile() {
+  begin("original.release");
+  const held = releases(original);
+  begin("original", start);
+  const accepted = attempt(held, held, true);
+  assert.equal(accepted.admitted, true);
+  assert.deepEqual(accepted.findings, []);
+  assert.deepEqual(accepted.bindingObligations, []);
+  compare("original", start, accepted);
+  for (const [name, change] of Object.entries({
+    consumer: { release: 2 }, provider: { provider: 2 }, scope: { local: false }, effect: { compatible: false },
+  })) {
+    const b = { ...original, ...change };
+    begin(name + ".release");
+    const next = releases(b);
+    const drift = name === "consumer" || name === "provider";
+    for (const side of ["buyer", "stock"]) {
+      const changed = side === "buyer" ? name === "consumer" : name === "provider" || name === "effect";
+      assert.equal(next[side].sha256 !== held[side].sha256, changed);
+    }
+    const proposed = { ...active, candidate: b };
+    const prefix = [...start, { action: "propose", args: [b.release, b.provider, b.local, b.compatible], state: proposed }];
+    // This prefix only checks the model. A failed parse must not count as a refusal.
+    begin(name + ".proposal", prefix, true);
+    compare(name + ".proposal", prefix, { admitted: true, modelOnly: true });
+    const fresh = { ...proposed, reviewed: b };
+    const last = drift ? { action: "publish", args: [], state: { ...proposed, active: b } }
+      : { action: "review", args: [], state: fresh };
+    begin(name + ".refused", [...prefix, last]);
+    const result = attempt(next, drift ? held : next, b.local);
+    const code = name === "effect" ? "incompatible_binding" : "unresolved_pin";
+    assert.equal(result.admitted, false, name + " admitted an invalid binding");
+    // A tenant-local provider can pin the shared release. Only the buyer's
+    // import crosses scope. A stale stock digest fails at the provider itself.
+    assert.deepEqual(result.findings, [{
+      artifactId: root.artifactId, code: "core.composition." + code,
+      severity: "error", pointer: "/payload/instances/" + (name === "provider" ? 1 : 0),
+    }], name);
+    if (name === "effect") {
+      assert.deepEqual(result.bindingObligations, [{
+        scope: root.scope, consumer: { instanceId: "buyer", pack: next.buyer },
+        source: { import: "reserve" }, required: effect,
+        selected: { instanceId: "stock", pack: next.stock },
+        reason: "incompatible_selection", conflictingFields: ["unit"],
+        proposals: [], proposalCount: 0,
+      }]);
+    }
+    compare(current.name, current.steps, result);
+    if (drift) {
+      begin(name + ".refreshed", [...prefix, { action: "review", args: [], state: fresh },
+        { action: "publish", args: [], state: { ...fresh, active: b } }]);
+      const retry = attempt(next, next, true);
+      assert.equal(retry.admitted, true);
+      assert.deepEqual(retry.findings, []);
+      assert.deepEqual(retry.bindingObligations, []);
+      compare(current.name, current.steps, retry);
+    }
   }
-  const proposed = { ...active, candidate: b };
-  const prefix = [...start, { action: "propose", args: [b.release, b.provider, b.local, b.compatible], state: proposed }];
-  // This prefix only checks the model. A failed parse must not count as a refusal.
-  compare(name + ".proposal", prefix, { admitted: true, modelOnly: true });
-  const fresh = { ...proposed, reviewed: b };
-  const result = attempt(next, drift ? held : next, b.local);
-  const code = name === "effect" ? "incompatible_binding" : "unresolved_pin";
-  assert.equal(result.admitted, false, name + " admitted an invalid binding");
-  // A tenant-local provider can pin the shared release. Only the buyer's
-  // import crosses scope. A stale stock digest fails at the provider itself.
-  assert.deepEqual(result.findings, [{
-    artifactId: root.artifactId, code: "core.composition." + code,
-    severity: "error", pointer: "/payload/instances/" + (name === "provider" ? 1 : 0),
-  }], name);
-  if (name === "effect") {
-    assert.deepEqual(result.bindingObligations, [{
-      scope: root.scope, consumer: { instanceId: "buyer", pack: next.buyer },
-      source: { import: "reserve" }, required: effect,
-      selected: { instanceId: "stock", pack: next.stock },
-      reason: "incompatible_selection", conflictingFields: ["unit"],
-      proposals: [], proposalCount: 0,
-    }]);
-  }
-  const last = drift ? { action: "publish", args: [], state: { ...proposed, active: b } }
-    : { action: "review", args: [], state: fresh };
-  compare(name + ".refused", [...prefix, last], result);
-  if (drift) {
-    const retry = attempt(next, next, true);
-    assert.equal(retry.admitted, true);
-    assert.deepEqual(retry.findings, []);
-    assert.deepEqual(retry.bindingObligations, []);
-    compare(name + ".refreshed", [...prefix, { action: "review", args: [], state: fresh },
-      { action: "publish", args: [], state: { ...fresh, active: b } }], retry);
+  begin("receipt-uniqueness");
+  current.stage = "receipts";
+  // These seven attempts have distinct contents, even where admission agrees.
+  const attempts = Object.values(evidence.cases).filter(c => !c.modelOnly);
+  assert.equal(attempts.length, 7);
+  for (const key of ["setSha256", "receiptSha256"]) {
+    assert.equal(new Set(attempts.map(c => c[key])).size, attempts.length, key);
   }
 }
-// These seven attempts have distinct contents, even where admission agrees.
-const attempts = Object.values(evidence.cases).filter(c => !c.modelOnly);
-assert.equal(attempts.length, 7);
-for (const key of ["setSha256", "receiptSha256"]) {
-  assert.equal(new Set(attempts.map(c => c[key])).size, attempts.length, key);
+
+try {
+  reconcile();
+} catch (error) {
+  // Archive only the first failed attempt. A replay compares the same bytes
+  // without writing, and even a reproduced divergence must exit nonzero.
+  const { steps, ...attempt } = current;
+  // Native admission can fail before compare(). Ask the model independently
+  // so its earliest divergence is retained without masking the native error.
+  if (attempt.stage === "native" && steps.length) {
+    try {
+      const run = matchSpockTrace(spock, spec, "reconcile", trace(steps));
+      attempt.spock = { status: run.status, line: run.line,
+        expected: attempt.name.endsWith(".refused") ? steps.length : null };
+    } catch (modelError) {
+      attempt.spock = { error: modelError.code ?? modelError.name };
+    }
+  }
+  const line = attempt.spock?.line ?? steps.length;
+  const prefix = trace(steps.slice(0, line));
+  const failure = {
+    ...evidence, ...attempt, line: line || null, prefixSha256: hash(prefix),
+    fullSha256: hash(trace(steps)), error: error.code ?? error.name,
+    detail: String(error.message).replaceAll(native, "<native>").replaceAll(spock, "<spock>").replaceAll(dir, "<archive>"),
+  };
+  archive("failure.ndjson", prefix);
+  archive("failure.json", JSON.stringify(failure, null, 2) + "\n");
+  throw error;
+}
+for (const suffix of ["json", "ndjson"]) {
+  assert.ok(!existsSync(join(dir, "reconciliation.failure." + suffix)), "archived divergence no longer reproduced");
 }
 archive("json", JSON.stringify(evidence, null, 2) + "\n");

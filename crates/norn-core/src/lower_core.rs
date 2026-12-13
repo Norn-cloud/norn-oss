@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use norn_ir::v2::core::{
-    BinOp, Block, CoreProgram, DateOverflowMode, Let, Literal, Op, ReadPath, UnOp,
+    BinOp, Block, CoreProgram, DateOverflowMode, Let, Literal, MAX_TAKE_SCALARS, Op, ReadPath, UnOp,
 };
 use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
 use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange, QuantityTy};
@@ -49,6 +49,22 @@ pub enum CoreCall {
     DivRound { scale: u8, rounding: Rounding },
     /// `dateAddMonths(date, months)`.
     DateAddMonths { mode: DateOverflowMode },
+    /// `intervals_overlap(a_start, a_end, b_start, b_end)`.
+    IntervalsOverlap,
+    /// `trim(text)`.
+    Trim,
+    /// `startsWith(text, prefix)`.
+    StartsWith,
+    /// `take(text, count)` with static Unicode scalar cap `count <= 16_384`.
+    Take { count: u32 },
+    /// `days_between(from, to)`.
+    DaysBetween,
+    /// `add_days(date, days)`.
+    AddDays,
+    /// `add_seconds(instant, seconds)`.
+    AddSeconds,
+    /// `resolve_local_timestamp(local, zone, policy)`.
+    ResolveLocalTimestamp,
     /// `declassify(value)` under the named approved rule.
     Declassify { rule: String },
 }
@@ -419,6 +435,33 @@ impl Lower<'_> {
                 let (date, months, mode) = (*date, *months, *mode);
                 self.bind(CoreType::Date, Op::DateAddMonths { date, months, mode })
             }
+            (
+                CoreCall::IntervalsOverlap,
+                [
+                    (a_start, CoreType::Instant),
+                    (a_end, CoreType::Instant),
+                    (b_start, CoreType::Instant),
+                    (b_end, CoreType::Instant),
+                ],
+            ) => self.bind(
+                CoreType::Bool,
+                Op::IntervalsOverlap {
+                    a_start: *a_start,
+                    a_end: *a_end,
+                    b_start: *b_start,
+                    b_end: *b_end,
+                },
+            ),
+            (
+                CoreCall::Trim
+                | CoreCall::StartsWith
+                | CoreCall::Take { .. }
+                | CoreCall::DaysBetween
+                | CoreCall::AddDays
+                | CoreCall::AddSeconds
+                | CoreCall::ResolveLocalTimestamp,
+                args,
+            ) => self.core_text_or_temporal(call, args),
             (CoreCall::Declassify { rule }, [(value, ty)]) => {
                 let (value, rule) = (*value, rule.clone());
                 self.bind(ty.clone(), Op::Declassify { value, rule })
@@ -426,6 +469,7 @@ impl Lower<'_> {
             (
                 CoreCall::DivRound { .. }
                 | CoreCall::DateAddMonths { .. }
+                | CoreCall::IntervalsOverlap
                 | CoreCall::Declassify { .. },
                 _,
             ) => Err(unsupported(
@@ -433,6 +477,133 @@ impl Lower<'_> {
                 format!("{call:?} of {} arguments", lowered.len()),
             )),
         }
+    }
+
+    fn core_text_or_temporal(
+        &mut self,
+        call: &CoreCall,
+        args: &[Lowered],
+    ) -> Result<Lowered, Unsupported> {
+        match (call, args) {
+            (CoreCall::Trim, [(arg, ty @ CoreType::Text { .. })]) => self.bind(
+                ty.clone(),
+                Op::Un {
+                    fun: UnOp::Trim,
+                    arg: *arg,
+                },
+            ),
+            (
+                CoreCall::StartsWith,
+                [
+                    (text, CoreType::Text { .. }),
+                    (prefix, CoreType::Text { .. }),
+                ],
+            ) => self.bind(
+                CoreType::Bool,
+                Op::StartsWith {
+                    text: *text,
+                    prefix: *prefix,
+                },
+            ),
+            (CoreCall::Take { count }, [(text, CoreType::Text { max_bytes })]) => {
+                if *count > MAX_TAKE_SCALARS {
+                    return Err(unsupported(
+                        "take-bound",
+                        format!("take count {count} exceeds {MAX_TAKE_SCALARS}"),
+                    ));
+                }
+                let max_bytes = (*max_bytes).min((*count).saturating_mul(4));
+                self.bind(
+                    CoreType::Text { max_bytes },
+                    Op::Take {
+                        text: *text,
+                        count: *count,
+                    },
+                )
+            }
+            (CoreCall::DaysBetween, [(from, CoreType::Date), (to, CoreType::Date)]) => self.bind(
+                WIDE_INT,
+                Op::DaysBetween {
+                    from: *from,
+                    to: *to,
+                },
+            ),
+            (CoreCall::AddDays, [(date, CoreType::Date), (days, CoreType::Int(_))]) => self.bind(
+                CoreType::Date,
+                Op::AddDays {
+                    date: *date,
+                    days: *days,
+                },
+            ),
+            (CoreCall::AddSeconds, [(instant, CoreType::Instant), (seconds, CoreType::Int(_))]) => {
+                self.bind(
+                    CoreType::Instant,
+                    Op::AddSeconds {
+                        instant: *instant,
+                        seconds: *seconds,
+                    },
+                )
+            }
+            (
+                CoreCall::ResolveLocalTimestamp,
+                [
+                    (local, CoreType::Text { .. }),
+                    (zone, CoreType::Text { .. }),
+                    (policy, CoreType::Enum { values }),
+                ],
+            ) if crate::ops::is_dst_policy_enum(values) => self.bind(
+                CoreType::Instant,
+                Op::ResolveLocalTimestamp {
+                    local: *local,
+                    zone: *zone,
+                    policy: *policy,
+                },
+            ),
+            (
+                CoreCall::ResolveLocalTimestamp,
+                [
+                    (local, CoreType::Text { .. }),
+                    (zone, CoreType::Text { .. }),
+                    (policy, CoreType::Text { .. }),
+                ],
+            ) if self.is_valid_dst_policy_text_const(*policy) => self.bind(
+                CoreType::Instant,
+                Op::ResolveLocalTimestamp {
+                    local: *local,
+                    zone: *zone,
+                    policy: *policy,
+                },
+            ),
+            (
+                CoreCall::DivRound { .. }
+                | CoreCall::DateAddMonths { .. }
+                | CoreCall::IntervalsOverlap
+                | CoreCall::Trim
+                | CoreCall::StartsWith
+                | CoreCall::Take { .. }
+                | CoreCall::DaysBetween
+                | CoreCall::AddDays
+                | CoreCall::AddSeconds
+                | CoreCall::ResolveLocalTimestamp
+                | CoreCall::Declassify { .. },
+                _,
+            ) => Err(unsupported(
+                "call-arity",
+                format!("{call:?} of {} arguments", args.len()),
+            )),
+        }
+    }
+
+    fn is_valid_dst_policy_text_const(&self, id: ValueId) -> bool {
+        self.lets.iter().any(|binding| {
+            binding.id == id
+                && matches!(
+                    &binding.op,
+                    Op::Const {
+                        value: Literal::Text(text),
+                    } if crate::ops::is_dst_policy(text)
+                )
+        })
     }
 
     fn number(&mut self, text: &str) -> Result<Lowered, Unsupported> {

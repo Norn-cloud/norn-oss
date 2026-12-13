@@ -99,6 +99,18 @@ impl CongruenceClosure {
             | Op::Bin { .. }
             | Op::Div { .. }
             | Op::DateAddMonths { .. }
+            | Op::IntervalsOverlap { .. }
+            | Op::StartsWith { .. }
+            | Op::Take { .. }
+            | Op::Tokens { .. }
+            | Op::DaysBetween { .. }
+            | Op::SecondsBetween { .. }
+            | Op::AddDays { .. }
+            | Op::AddSeconds { .. }
+            | Op::ResolveLocalTimestamp { .. }
+            | Op::ListConcat { .. }
+            | Op::ScaledBinary { .. }
+            | Op::Tally { .. }
             | Op::Match { .. }
             | Op::Unwrap { .. }
             | Op::Record { .. }
@@ -138,6 +150,18 @@ impl CongruenceClosure {
             | Op::Exists { .. }
             | Op::Div { .. }
             | Op::DateAddMonths { .. }
+            | Op::IntervalsOverlap { .. }
+            | Op::StartsWith { .. }
+            | Op::Take { .. }
+            | Op::Tokens { .. }
+            | Op::DaysBetween { .. }
+            | Op::SecondsBetween { .. }
+            | Op::AddDays { .. }
+            | Op::AddSeconds { .. }
+            | Op::ResolveLocalTimestamp { .. }
+            | Op::ListConcat { .. }
+            | Op::ScaledBinary { .. }
+            | Op::Tally { .. }
             | Op::If { .. }
             | Op::Match { .. }
             | Op::Fold { .. }
@@ -159,6 +183,7 @@ const fn un_code(fun: UnOp) -> u8 {
         UnOp::Abs => 2,
         UnOp::IsSome => 3,
         UnOp::Len => 4,
+        UnOp::Trim => 5,
     }
 }
 

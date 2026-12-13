@@ -2,7 +2,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_datalog::graph::Budget;
-use norn_expr::expression_reads;
 use norn_ir::{
     ArtifactEnvelope, ArtifactKind, LawIR, LawModality, LawResponse, PropertyTypeName, Transition,
 };
@@ -299,28 +298,33 @@ pub(super) fn frame_reads(law: &LawIR, catalog: &EffectiveCatalog) -> Option<BTr
     if object.unsupported().is_some() {
         return None;
     }
-    let mut fields = independent_reads(expression.as_str(), object)?;
+    let mut fields = independent_reads(expression, object)?;
     if let Some(condition) = &law.condition {
-        fields.extend(independent_reads(condition.as_str(), object)?);
+        fields.extend(independent_reads(condition, object)?);
     }
     Some(fields)
 }
 
-fn independent_reads(expression: &str, object: &EffectiveObjectType) -> Option<BTreeSet<String>> {
-    let reads = expression_reads(expression, "self").ok()?;
-    let actor = expression_reads(expression, "actor").ok()?;
-    if reads.whole_root
-        || actor.whole_root
-        || !actor.fields.is_empty()
-        || reads.fields.iter().any(|field| {
-            object
-                .property(field)
-                .is_none_or(|property| property.is_computed() || property.unsupported().is_some())
-        })
-    {
-        return None;
+fn independent_reads(
+    program: &norn_ir::v2::core::CoreProgram,
+    object: &EffectiveObjectType,
+) -> Option<BTreeSet<String>> {
+    let admitted = crate::lifecycle_guard::admit(program).ok()?;
+    let mut fields = BTreeSet::new();
+    for path in admitted.read_types().keys() {
+        if path.alias != "self" || !path.hops.is_empty() {
+            return None;
+        }
+        let name = path.property.as_str();
+        if object
+            .property(name)
+            .is_none_or(|property| property.is_computed() || property.unsupported().is_some())
+        {
+            return None;
+        }
+        fields.insert(name.to_owned());
     }
-    Some(reads.fields)
+    Some(fields)
 }
 
 fn transition_frame(law: &LawIR, reads: Option<&[String]>, writer: &LawWriter) -> bool {

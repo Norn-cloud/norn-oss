@@ -142,8 +142,8 @@ fn no_lawful_initial_is_published_only_after_an_exhaustive_initial_domain() {
         let mut declarations = measured(bounded);
         let law = &mut declarations[1]["payload"];
         law.as_object_mut().expect("law").remove("condition");
-        law["response"] = json!({"kind":"predicate",
-            "expression":"self.loss_fine_g > 0.001 and self.loss_fine_g < 0.002"});
+        let q3 = json!({"kind":"quantity","amount":{"scale":3,"lo":"-79228162514264337593543950.335","hi":"79228162514264337593543950.335"},"unit":{"code":"g","system":"ucum"}});
+        law["response"] = json!({"kind":"predicate","expression":{"params":[],"body":{"lets":[{"id":0,"ty":q3,"op":{"kind":"read","path":{"alias":"self","property":"loss_fine_g"}}},{"id":1,"ty":q3,"op":{"kind":"const","value":{"kind":"decimal","value":"0.001"}}},{"id":2,"ty":q3,"op":{"kind":"const","value":{"kind":"decimal","value":"0.002"}}},{"id":3,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}},{"id":4,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"lt","lhs":0,"rhs":2}},{"id":5,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"and","lhs":3,"rhs":4}}],"result":5}}});
         let check = &checks(&declarations)[0];
         assert_eq!(check.grade, grade, "{}", check.reason);
         if bounded {
@@ -154,20 +154,11 @@ fn no_lawful_initial_is_published_only_after_an_exhaustive_initial_domain() {
     }
 }
 fn ticket(guard: &Value) -> Value {
-    let entity = json!({"irVersion":"0.1","artifactId":"test.Ticket.entity","kind":"entity",
-        "namespace":"test","name":"entity","version":"0.1.0","lifecycle":"draft",
-        "scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],
-        "provenance":{"source":"authoring_sdk"},
-        "payload":{"entityVersion":"2.0","objectType":{"name":"test.Ticket",
-            "identity":[{"name":"primary","properties":["id"]}],
-            "properties":[{"id":"id","type":{"kind":"text"}},
-                {"id":"urgent","immutableAfterCreate":true,"type":{"kind":"boolean"}},
-                {"id":"status","default":"open","type":{"kind":"enum","values":[
-                    {"value":"open"},{"value":"closed"},{"value":"archived"}]}}],
-            "lifecycles":[{"property":"status","initial":["open"],"terminal":["archived"],
-                "transitions":[
-                    {"id":"close","from":["open"],"to":"closed","guards":[guard]},
-                    {"id":"archive","from":["closed"],"to":"archived"}]}]}}});
+    let mut entity: Value = serde_json::from_str(
+        r#"{"irVersion":"0.1","artifactId":"test.Ticket.entity","kind":"entity","namespace":"test","name":"entity","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":{"name":"test.Ticket","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"urgent","immutableAfterCreate":true,"type":{"kind":"boolean"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"closed"},{"value":"archived"}]}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["archived"],"transitions":[{"id":"close","from":["open"],"to":"closed","guards":[]},{"id":"archive","from":["closed"],"to":"archived"}]}]}}}"#,
+    )
+    .expect("ticket");
+    entity["payload"]["objectType"]["lifecycles"][0]["transitions"][0]["guards"] = json!([guard]);
     json!([entity])
 }
 
@@ -277,7 +268,8 @@ fn shortest_refusal_ignores_row_order() {
 
 #[test]
 fn derived_literals_and_decimals_are_exact() {
-    let (numbers, strings) = literals("self.a > 10.50 and self.b == 'x\\'y' or self.c3 < 2");
+    let prog: norn_ir::v2::core::CoreProgram = serde_json::from_value(json!({"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":2,"lo":"10.50","hi":"10.50"},"op":{"kind":"const","value":{"kind":"decimal","value":"10.50"}}},{"id":1,"ty":{"kind":"text","maxBytes":8},"op":{"kind":"const","value":{"kind":"text","value":"x'y"}}},{"id":2,"ty":{"kind":"int","lo":2,"hi":2},"op":{"kind":"const","value":{"kind":"int","value":2}}}],"result":2}})).expect("prog");
+    let (numbers, strings) = crate::law_core::extract_literals(&prog);
     assert_eq!(numbers, ["10.50", "2"]);
     assert_eq!(strings, ["x'y"]);
     assert_eq!(coefficient("10.50", 2), Some(1050));
@@ -381,51 +373,14 @@ fn every_chart_draws_on_the_one_allowance() {
 }
 
 fn approval(set_fields: &Value) -> Value {
-    let entity = json!({"irVersion":"0.1","artifactId":"test.Order.entity","kind":"entity",
-        "namespace":"test","name":"entity","version":"0.1.0","lifecycle":"draft",
-        "scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],
-        "provenance":{"source":"authoring_sdk"},
-        "payload":{"entityVersion":"2.0","objectType":{"name":"test.Order",
-            "identity":[{"name":"primary","properties":["id"]}],
-            "properties":[{"id":"id","type":{"kind":"text"}},
-                {"id":"ready","type":{"kind":"boolean"}},
-                {"id":"status","default":"draft","type":{"kind":"enum","values":[
-                    {"value":"draft"},{"value":"approved"}]}}],
-            "lifecycles":[{"property":"status","initial":["draft"],"terminal":["approved"],
-                "transitions":[{"id":"approve","from":["draft"],"to":"approved"}]}]}}});
-    let law = json!({"irVersion":"0.1","artifactId":"test.Order.ready.law","kind":"law",
-        "namespace":"test","name":"law","version":"0.1.0","lifecycle":"draft",
-        "scope":{"orgId":"org_demo","environmentId":"dev"},
-        "dependencies":[{"artifactId":"test.Order.entity","kind":"entity","required":true,"version":"0.1.0"}],
-        "provenance":{"source":"authoring_sdk"},
-        "payload":{"lawVersion":"0.1","id":"test.approved_is_ready","owner":"test.controls",
-            "severity":"error","rationale":"Approved orders are ready.",
-            "provenance":{"source":"authoring_sdk"},
-            "scope":{"root":{"kind":"entity","id":"test.Order"},"objectTypes":["test.Order"]},
-            "subject":"test.Order","modality":{"kind":"always"},
-            "condition":"self.status == 'approved'",
-            "response":{"kind":"predicate","expression":"self.ready == true"}}});
-    let mut effect = json!({"kind":"fire_transition","objectIdField":"id","objectKind":"test.Order",
-        "entityArtifactId":"test.Order.entity","entityArtifactVersion":"0.1.0",
-        "lifecycle":"status","transition":"approve"});
+    let mut bundle: Value = serde_json::from_str(
+        r#"[{"irVersion":"0.1","artifactId":"test.Order.entity","kind":"entity","namespace":"test","name":"entity","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":{"name":"test.Order","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"ready","type":{"kind":"boolean"}},{"id":"status","default":"draft","type":{"kind":"enum","values":[{"value":"draft"},{"value":"approved"}]}}],"lifecycles":[{"property":"status","initial":["draft"],"terminal":["approved"],"transitions":[{"id":"approve","from":["draft"],"to":"approved"}]}]}}},{"irVersion":"0.1","artifactId":"test.Order.ready.law","kind":"law","namespace":"test","name":"law","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":"test.Order.entity","kind":"entity","required":true,"version":"0.1.0"}],"provenance":{"source":"authoring_sdk"},"payload":{"lawVersion":"0.1","id":"test.approved_is_ready","owner":"test.controls","severity":"error","rationale":"Approved orders are ready.","provenance":{"source":"authoring_sdk"},"scope":{"root":{"kind":"entity","id":"test.Order"},"objectTypes":["test.Order"]},"subject":"test.Order","modality":{"kind":"always"},"condition":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"enum","values":["draft","approved"]},"op":{"kind":"read","path":{"alias":"self","property":"status"}}},{"id":1,"ty":{"kind":"enum","values":["approved"]},"op":{"kind":"const","value":{"kind":"enum","value":"approved"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":1}}],"result":2}},"response":{"kind":"predicate","expression":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"read","path":{"alias":"self","property":"ready"}}}],"result":0}}}}},{"irVersion":"0.1","artifactId":"test.Order.approve.action","kind":"action","namespace":"test","name":"action","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":"test.Order.entity","kind":"entity","required":true,"version":"0.1.0"}],"provenance":{"source":"authoring_sdk"},"payload":{"actionId":"test.approve","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"},"ready":{"type":"boolean"}},"required":["id"]},"outputSchema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"}},"required":["id"]},"derive":[],"preconditions":[],"writes":[{"entityKind":"test.Order","change":"modified"}],"effectProgram":{"kind":"fire_transition","objectIdField":"id","objectKind":"test.Order","entityArtifactId":"test.Order.entity","entityArtifactVersion":"0.1.0","lifecycle":"status","transition":"approve"}}}]"#,
+    )
+    .expect("approval bundle");
     if let Some(fields) = set_fields.as_object().filter(|fields| !fields.is_empty()) {
-        effect["setFields"] = json!(fields);
+        bundle[2]["payload"]["effectProgram"]["setFields"] = json!(fields);
     }
-    let action = json!({"irVersion":"0.1","artifactId":"test.Order.approve.action","kind":"action",
-        "namespace":"test","name":"action","version":"0.1.0","lifecycle":"draft",
-        "scope":{"orgId":"org_demo","environmentId":"dev"},
-        "dependencies":[{"artifactId":"test.Order.entity","kind":"entity","required":true,"version":"0.1.0"}],
-        "provenance":{"source":"authoring_sdk"},
-        "payload":{"actionId":"test.approve","scopeRequired":["orgId","environmentId"],
-            "idempotent":true,"ledgered":true,
-            "inputSchema":{"type":"object","additionalProperties":false,
-                "properties":{"id":{"type":"string"},"ready":{"type":"boolean"}},"required":["id"]},
-            "outputSchema":{"type":"object","additionalProperties":false,
-                "properties":{"id":{"type":"string"}},"required":["id"]},
-            "derive":[],"preconditions":[],
-            "writes":[{"entityKind":"test.Order","change":"modified"}],
-            "effectProgram":effect}});
-    json!([entity, law, action])
+    bundle
 }
 
 #[test]

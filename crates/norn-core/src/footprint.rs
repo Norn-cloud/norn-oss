@@ -8,6 +8,8 @@ use norn_ir::LinkId;
 use norn_ir::v2::core::{Block, CoreProgram, Footprint, FootprintMap, Op, ReadPath, ReadSource};
 use norn_ir::v2::idx::ValueId;
 
+use crate::tally;
+
 /// Read paths grouped by source, with fail-closed aliases and link hops.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReadSet {
@@ -120,6 +122,18 @@ pub(crate) fn infer(
                 | Op::Bin { .. }
                 | Op::Div { .. }
                 | Op::DateAddMonths { .. }
+                | Op::IntervalsOverlap { .. }
+                | Op::StartsWith { .. }
+                | Op::Take { .. }
+                | Op::Tokens { .. }
+                | Op::DaysBetween { .. }
+                | Op::SecondsBetween { .. }
+                | Op::AddDays { .. }
+                | Op::AddSeconds { .. }
+                | Op::ResolveLocalTimestamp { .. }
+                | Op::ListConcat { .. }
+                | Op::Tally { .. }
+                | Op::ScaledBinary { .. }
                 | Op::Match { .. }
                 | Op::Unwrap { .. }
                 | Op::Record { .. }
@@ -203,6 +217,8 @@ impl Deps<'_> {
                 None,
             ),
             Op::Un { arg: value, .. }
+            | Op::Take { text: value, .. }
+            | Op::Tokens { text: value, .. }
             | Op::Unwrap { value }
             | Op::Field { record: value, .. }
             | Op::Declassify { value, .. }
@@ -212,9 +228,43 @@ impl Deps<'_> {
                 None,
             ),
             Op::List { items } => (self.all(items), None),
-            Op::Bin { lhs, rhs, .. } => (self.all(&[*lhs, *rhs]), None),
+            Op::Bin { lhs, rhs, .. }
+            | Op::ListConcat { lhs, rhs }
+            | Op::ScaledBinary { lhs, rhs, .. } => (self.all(&[*lhs, *rhs]), None),
+            Op::Tally {
+                list,
+                filter,
+                measure,
+            } => {
+                let operands: Vec<ValueId> = [
+                    Some(*list),
+                    filter.as_ref().map(|filter| filter.rhs),
+                    tally::measure_rhs(measure),
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
+                (self.all(&operands), None)
+            }
             Op::Div { num, den, .. } => (self.all(&[*num, *den]), None),
             Op::DateAddMonths { date, months, .. } => (self.all(&[*date, *months]), None),
+            Op::IntervalsOverlap {
+                a_start,
+                a_end,
+                b_start,
+                b_end,
+            } => (self.all(&[*a_start, *a_end, *b_start, *b_end]), None),
+            Op::StartsWith { text, prefix } => (self.all(&[*text, *prefix]), None),
+            Op::DaysBetween { from, to } | Op::SecondsBetween { from, to } => {
+                (self.all(&[*from, *to]), None)
+            }
+            Op::AddDays { date, days } => (self.all(&[*date, *days]), None),
+            Op::AddSeconds { instant, seconds } => (self.all(&[*instant, *seconds]), None),
+            Op::ResolveLocalTimestamp {
+                local,
+                zone,
+                policy,
+            } => (self.all(&[*local, *zone, *policy]), None),
             Op::If {
                 cond,
                 then,

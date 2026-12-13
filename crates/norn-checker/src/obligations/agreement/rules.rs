@@ -6,6 +6,7 @@ use crate::Diagnostic;
 use crate::core_preservation::profile::{Protection, verified_protection};
 use crate::law_honesty::{LawEnforcementStatus, classify_law};
 use crate::{EffectiveCatalog, EffectiveKind, EffectiveObjectType};
+use norn_ir::v2::core::CoreProgram;
 use norn_ir::{
     ArtifactEnvelope, ArtifactKind, LawIR, LawModality, LawResponse, PropertyType, PropertyTypeName,
 };
@@ -108,7 +109,7 @@ pub struct Rule {
     pub protection: RuleProtection,
     /// Whether every commit evaluates it.
     pub enforcement: RuleEnforcement,
-    /// Exact sources and programs it evaluates.
+    /// Typed Core programs it evaluates.
     pub expressions: Vec<RuleExpression>,
     /// The numeric fields those sources read, or why they have no contract.
     pub fields: Result<BTreeMap<String, Field>, String>,
@@ -191,15 +192,15 @@ impl Pool<'_> {
         let mut expressions: Vec<RuleExpression> = law
             .condition
             .iter()
-            .map(|condition| RuleExpression::Source(condition.as_str().to_owned()))
+            .map(|condition| RuleExpression::Program(Box::new(condition.clone())))
             .collect();
         if let LawModality::Until { predicate } = &law.modality {
-            expressions.push(RuleExpression::Source(predicate.as_str().to_owned()));
+            expressions.push(RuleExpression::Program(Box::new(predicate.clone())));
         }
         let mut fields = typed(&self.catalog, &law.subject);
         match &law.response {
             LawResponse::Predicate { expression } => {
-                expressions.push(RuleExpression::Source(expression.as_str().to_owned()));
+                expressions.push(RuleExpression::Program(Box::new(expression.clone())));
             }
             LawResponse::Invariant {
                 object_type,
@@ -297,23 +298,26 @@ impl Pool<'_> {
     }
 
     fn action(&mut self, payload: &Value) {
-        let preconditions: Vec<String> = list(payload.get("preconditions"))
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect();
+        let preconditions = list(payload.get("preconditions"));
         if !preconditions.is_empty() {
+            let mut expressions = Vec::new();
+            let fields = preconditions.iter().try_fold(
+                input_schema_fields(payload.get("inputSchema")),
+                |fields, precondition| {
+                    let program: CoreProgram = serde_json::from_value(precondition.clone())
+                        .map_err(|error| error.to_string())?;
+                    expressions.push(RuleExpression::Program(Box::new(program)));
+                    Ok(fields)
+                },
+            );
             self.rules.push(Rule {
                 kind: RuleKind::Precondition,
                 artifact_id: self.artifact.to_owned(),
                 member: "preconditions".into(),
                 protection: RuleProtection::from_protected(self.protection.member(self.artifact)),
                 enforcement: RuleEnforcement::Enforced,
-                expressions: preconditions
-                    .into_iter()
-                    .map(RuleExpression::Source)
-                    .collect(),
-                fields: Ok(input_schema_fields(payload.get("inputSchema"))),
+                expressions,
+                fields,
             });
         }
     }

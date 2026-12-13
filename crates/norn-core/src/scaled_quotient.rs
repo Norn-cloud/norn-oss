@@ -51,13 +51,20 @@ pub enum QuotientRefusal {
 
 #[cfg(not(verus_keep_ghost))]
 impl QuotientRefusal {
-    /// Static refusal message matching `FOLD-ARITHMETIC` diagnostics.
+    /// Static refusal message for each disjoint `FOLD-ARITHMETIC` refusal.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::ZeroDivisor | Self::Overflow => "zero divisor or quotient overflow",
+            Self::ZeroDivisor => "zero divisor",
+            Self::Overflow => "quotient overflow",
             Self::Inexact => "inexact result refused",
         }
+    }
+
+    /// Stable refusal message matching `FOLD-ARITHMETIC` diagnostics.
+    #[must_use]
+    pub const fn message(self) -> &'static str {
+        self.as_str()
     }
 }
 
@@ -69,8 +76,20 @@ impl From<QuotientRefusal> for &'static str {
 }
 
 #[cfg(not(verus_keep_ghost))]
-impl From<norn_ir::Rounding> for Rounding {
-    fn from(mode: norn_ir::Rounding) -> Self {
+impl std::fmt::Display for QuotientRefusal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+impl std::error::Error for QuotientRefusal {}
+
+#[cfg(not(verus_keep_ghost))]
+impl Rounding {
+    /// Convert a [`norn_ir::Rounding`] policy into [`Rounding`] in `const` contexts.
+    #[must_use]
+    pub const fn from_ir(mode: norn_ir::Rounding) -> Self {
         match mode {
             norn_ir::Rounding::Refuse => Self::Refuse,
             norn_ir::Rounding::TowardZero => Self::TowardZero,
@@ -78,6 +97,13 @@ impl From<norn_ir::Rounding> for Rounding {
             norn_ir::Rounding::HalfAwayFromZero => Self::HalfAwayFromZero,
             norn_ir::Rounding::Floor => Self::Floor,
         }
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+impl From<norn_ir::Rounding> for Rounding {
+    fn from(mode: norn_ir::Rounding) -> Self {
+        Self::from_ir(mode)
     }
 }
 
