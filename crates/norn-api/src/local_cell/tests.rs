@@ -149,9 +149,6 @@ proptest::proptest! {
         };
         check().expect("boundary law");
     }
-}
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
     #[test]
     fn local_cell_rejects_duplicate_base_ids_and_app_reserved_spoofing(generated in "core[.]spoof[a-z]{4}[.]entity") {
         let check = || -> TestResult {
@@ -169,9 +166,6 @@ proptest::proptest! {
         };
         check().expect("boundary law");
     }
-}
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
     #[test]
     fn normal_api_declared_till_reads_allow_manager_and_refuse_standard_roles(generated in "law_[a-z]{4,10}") {
         let check = || -> TestResult {
@@ -707,9 +701,6 @@ proptest::proptest! {
         };
         check().expect("boundary law");
     }
-}
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
     #[test]
     fn aggregate_outcome_never_depends_on_rows_the_caller_cannot_read(generated in "law_[a-z]{4,10}") {
         let check = || -> TestResult {
@@ -903,7 +894,7 @@ proptest::proptest! {
         let check = || -> TestResult {
             let (docs, mut versions) = (serde_json::from_str::<Vec<serde_json::Value>>(include_str!("../../../norn-checker/tests/fixtures/v2/stock.json"))?, Vec::new());
             for (pad, refused) in [(generated, ""), (crate::provision::MAX_PROVISION_BYTES, ""), (crate::definition_staging::MAX_STAGE_TOTAL_BYTES, "stage.bundle_too_large")] {
-                let arts = docs.iter().map(|doc| RawValue::from_string(doc.to_string().replacen('{', &format!("{{{}", " ".repeat(pad / docs.len())), 1))).collect::<Result<Vec<_>, _>>()?;
+                let arts = docs.iter().map(|doc| RawValue::from_string(doc.to_string().replacen('{', &format!("{{{}", " ".repeat(pad.checked_div(docs.len()).expect("stock has artifacts"))), 1))).collect::<Result<Vec<_>, _>>()?;
                 match LocalCell::open_in_memory(demo_scope(), DEFAULT_LOCAL_CLOCK_MS, &LocalCellPacks { base_artifacts: &[], app_artifacts: &arts }) { Ok(cell) if refused.is_empty() => versions.push(cell.active_definitions_version().map_err(rerr)?), Err(refusal) if refusal.code == refused => {}, other => return Err(format!("pad {pad}: {:?}", other.map(drop).map_err(rerr)).into()) }
             }
             assert!(matches!(versions.as_slice(), [Some(fast), Some(staged)] if fast == staged && *fast > 1), "{versions:?}"); Ok(())
@@ -1050,7 +1041,11 @@ fn envelopes_of(path: &std::path::Path) -> Result<Vec<norn_ir::ArtifactEnvelope>
     let val = RuntimeValue::from_json_text(&text).map_err(|e| e.to_string())?;
     match &val {
         RuntimeValue::Array(items) => items.iter().map(norn_ir::runtime::decode).collect(),
-        _ => norn_ir::runtime::decode(&val).map(|one| vec![one]),
+        RuntimeValue::Null
+        | RuntimeValue::Bool(_)
+        | RuntimeValue::Number(_)
+        | RuntimeValue::String(_)
+        | RuntimeValue::Object(_) => norn_ir::runtime::decode(&val).map(|one| vec![one]),
     }
 }
 fn json_files(dir: &std::path::Path, suffix: &str, found: &mut Vec<std::path::PathBuf>) {
@@ -1219,9 +1214,6 @@ proptest::proptest! {
         };
         check().expect("boundary law");
     }
-}
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
     #[test]
     fn wave2_hub_ifc_precondition_clearance_and_action_governed_slices(generated in "555-1[0-9]{3}") {
         let check = || -> TestResult {
