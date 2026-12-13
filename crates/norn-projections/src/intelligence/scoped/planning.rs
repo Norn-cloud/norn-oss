@@ -84,8 +84,9 @@ impl Projection<'_> {
             let LawResponse::Predicate { expression } = &law.response else {
                 return Err(refuse());
             };
+            let predicate_expr = serde_json::to_string(expression).map_err(|_| refuse())?;
             let (metric, lower_bound, upper_bound) =
-                crate::optimization::json::parse_predicate_bounds(&expression.0);
+                crate::optimization::json::parse_predicate_bounds(&predicate_expr);
             let field = metric
                 .as_deref()
                 .and_then(|m| m.strip_prefix("self."))
@@ -98,7 +99,7 @@ impl Projection<'_> {
                 goal_id: objective.goal_id.clone(),
                 scope_owner: objective.scope_owner.clone(),
                 metric_expr: Some(key),
-                predicate_expr: expression.0.clone(),
+                predicate_expr,
                 priority_tier: PriorityTier::ConstitutionalHard,
                 non_compensatory: true,
                 bounds: MetricBounds {
