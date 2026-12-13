@@ -65,7 +65,7 @@ mod tests {
             [(pin, &sha, Some(true)), (pin, &zero, Some(false)), ("https://example.test/x.xsd", &sha, None)]
             {
                 admission["files"] = json!([{"path": pin, "sha256": sha256}]);
-                let manifest = json!({"format": "xsd", "originalsBase": "https://example.test/doc/", "observedAt": "2026-11-11T00:00:00Z", "admission": admission, "projection": {"contract": "c.json", "select": ["x"]}});
+                let manifest = json!({"format": "xsd", "originalsBase": generated.trim_end_matches("invoice.xsd"), "observedAt": "2026-11-11T00:00:00Z", "admission": admission, "projection": {"contract": "c.json", "select": ["x"]}});
                 let path = dir.path().join("manifest.json");
                 std::fs::write(&path, manifest.to_string()).expect("manifest");
                 let args = super::SchemaArgs { manifest: path, originals: dir.path().to_path_buf() };

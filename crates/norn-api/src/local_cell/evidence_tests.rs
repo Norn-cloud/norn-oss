@@ -19,7 +19,7 @@ proptest::proptest! {
                 let ((head, _), _) = cell.prepare_read().map_err(rerr)?;
                 let mut pins: RunPolicy = serde_json::from_str(spec)?;
                 pins.run_ref = name.into();
-                pins.assertion.deadline_commit = head.checked_add(4 + u64::from(twice)).ok_or("end")?;
+                pins.assertion.deadline_commit = head.checked_add(if twice {5} else {4}).ok_or("end")?;
                 let [who, peer] = &["reader", "other"].map(|id| actor(id, &["admin", "member"]));
                 let start = |a: &LocalActor| cell.evidence(&scope_query(), a, &pins);
                 for role in ["member", "admin"] {

@@ -289,17 +289,15 @@ mod tests {
 
     #[test]
     fn holding_patch_sequences_preserve_omitted_values_and_links() {
-        assert_holding_patch_sequence(&[
-            HoldingPatch::Quantity(125_000),
-            HoldingPatch::ClearValuationAndOwner,
-        ]);
         let patches = proptest::prop_oneof![
             (1_i64..200_000).prop_map(HoldingPatch::Quantity),
             Just(HoldingPatch::ClearValuationAndOwner),
         ];
         let config = proptest::test_runner::Config::with_cases(12);
-        proptest::proptest!(config, |(program in proptest::collection::vec(patches, 1..=6))| {
-            assert_holding_patch_sequence(&program);
+        proptest::proptest!(config, |(qty in 1_i64..200_000, program in proptest::collection::vec(patches, 1..=6))| {
+            let mut steps = vec![HoldingPatch::Quantity(qty), HoldingPatch::ClearValuationAndOwner];
+            steps.extend(program);
+            assert_holding_patch_sequence(&steps);
         });
     }
 
