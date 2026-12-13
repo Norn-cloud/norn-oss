@@ -87,8 +87,7 @@ fn blob_path(export: &std::path::Path, hash: &str) -> std::path::PathBuf {
     export.join(object_path(hash).expect("path").as_ref())
 }
 
-async fn refuse_semantic_change(changed: Model, transition: bool) {
-    let original = semantic_model("A", "approved");
+async fn refuse_semantic_change(original: Model, changed: Model, transition: bool) {
     assert_eq!(original.ddl_hash(), changed.ddl_hash(), "identical DDL");
     assert_ne!(original.model_hash(), changed.model_hash());
     let dir = tempfile::tempdir().expect("directory");
@@ -163,18 +162,55 @@ async fn refuse_semantic_change(changed: Model, transition: bool) {
     );
 }
 
-#[tokio::test]
-async fn changed_default_with_identical_ddl_refuses_before_replay() {
-    refuse_semantic_change(semantic_model("B", "approved"), false).await;
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(4))]
+    #[test]
+    fn identical_ddl_cannot_authorize_changed_defaults_or_transitions(value in "[a-z]{1,20}") {
+        let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let source = semantic_model(&value, "approved");
+        runtime.block_on(refuse_semantic_change(source.clone(), semantic_model("B", "approved"), false));
+        runtime.block_on(refuse_semantic_change(source, semantic_model(&value, "declined"), true));
+    }
 }
 
-#[tokio::test]
-async fn changed_lifecycle_transition_with_identical_ddl_refuses_before_replay() {
-    refuse_semantic_change(semantic_model("A", "declined"), true).await;
+#[test]
+fn restore_checks_semantics_content_addresses_and_staging_cleanup() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(4),
+        &(61u64..91),
+        |number| {
+            runtime
+                .block_on(exports_without_model_hash_and_unsupported_versions_are_refused(number));
+            runtime.block_on(
+                wipe_restore_preserves_all_tables_receipts_links_and_export_continuation(number),
+            );
+            runtime.block_on(tampered_object_missing_object_broken_previous_receipt_and_sequence_are_typed_refusals(number));
+            runtime.block_on(
+                wrong_model_scope_bindings_existing_target_and_self_consistent_false_receipt_refuse(
+                    number,
+                ),
+            );
+            runtime.block_on(
+                missing_intermediate_commit_reordered_head_and_changed_manifest_are_refused(number),
+            );
+            runtime.block_on(
+                self_consistent_export_with_wrong_timer_preimage_fails_replay_and_cleans_staging(
+                    number,
+                ),
+            );
+            runtime.block_on(
+                spooled_restore_reproduces_many_commits_and_rejects_mid_chain_tamper(number),
+            );
+            Ok(())
+        },
+    );
 }
 
-#[tokio::test]
-async fn exports_without_model_hash_and_unsupported_versions_are_refused() {
+async fn exports_without_model_hash_and_unsupported_versions_are_refused(number: u64) {
     let dir = tempfile::tempdir().expect("directory");
     let export = dir.path().join("export");
     let target = dir.path().join("restored.sqlite");
@@ -194,7 +230,7 @@ async fn exports_without_model_hash_and_unsupported_versions_are_refused() {
         if remove_hash {
             changed.as_object_mut().expect("object").remove("modelHash");
         } else {
-            changed["format"] = json!("norn.cell.export/2");
+            changed["format"] = json!(format!("norn.cell.export/{number}"));
         }
         let address = hash(&value);
         let bytes = norn_ir::canonical::canonical_json_of(&value).expect("canonical");
@@ -287,8 +323,7 @@ fn initial_batch() -> CommitBatch {
     }
 }
 
-#[tokio::test]
-async fn wipe_restore_preserves_all_tables_receipts_links_and_export_continuation() {
+async fn wipe_restore_preserves_all_tables_receipts_links_and_export_continuation(number: u64) {
     for journal_mode in [JournalMode::Delete, JournalMode::Wal] {
         let dir = tempfile::tempdir().expect("directory");
         let path = dir.path().join("cell.sqlite");
@@ -301,8 +336,10 @@ async fn wipe_restore_preserves_all_tables_receipts_links_and_export_continuatio
         store.bind("scope", "org_demo/dev").expect("binding");
         let first = initial_batch();
         store.commit(&first).expect("first");
-        let exact =
-            Value::from_json_text(r#"{"amount":9007199254740993.123456789}"#).expect("exact");
+        let exact = Value::from_json_text(&format!(
+            r#"{{"amount":9007199254740993.{number}123456789}}"#
+        ))
+        .expect("exact");
         store
             .commit(&CommitBatch {
                 effects: vec![EffectRow::Enqueue {
@@ -435,8 +472,9 @@ fn write_record(dir: &std::path::Path, record: &ExportRecord, old_hash: &str) {
     .expect("write");
 }
 
-#[tokio::test]
-async fn tampered_object_missing_object_broken_previous_receipt_and_sequence_are_typed_refusals() {
+async fn tampered_object_missing_object_broken_previous_receipt_and_sequence_are_typed_refusals(
+    number: u64,
+) {
     let dir = tempfile::tempdir().expect("directory");
     let export = dir.path().join("export");
     let target = dir.path().join("restored.sqlite");
@@ -466,10 +504,10 @@ async fn tampered_object_missing_object_broken_previous_receipt_and_sequence_are
     ] {
         let mut changed = original.clone();
         match variant {
-            0 => changed.previous = "1".repeat(64),
-            1 => changed.receipt.hash = "1".repeat(64),
+            0 => changed.previous = format!("{number:064x}"),
+            1 => changed.receipt.hash = format!("{number:064x}"),
             2 => changed.receipt.body.commit_seq = 2,
-            _ => changed.entries[0].prev_hash = "1".repeat(64),
+            _ => changed.entries[0].prev_hash = format!("{number:064x}"),
         }
         let changed_hash = changed.hash().expect("hash");
         write_record(&export, &changed, &changed_hash);
@@ -496,8 +534,9 @@ async fn tampered_object_missing_object_broken_previous_receipt_and_sequence_are
     }
 }
 
-#[tokio::test]
-async fn wrong_model_scope_bindings_existing_target_and_self_consistent_false_receipt_refuse() {
+async fn wrong_model_scope_bindings_existing_target_and_self_consistent_false_receipt_refuse(
+    number: u64,
+) {
     let dir = tempfile::tempdir().expect("directory");
     let export = dir.path().join("export");
     let target = dir.path().join("restored.sqlite");
@@ -517,7 +556,7 @@ async fn wrong_model_scope_bindings_existing_target_and_self_consistent_false_re
         &mut exporter,
         &target,
         model(),
-        "other/dev",
+        &format!("other-{number}/dev"),
         &original.bindings,
     );
     assert!(matches!(r2.await, Err(RestoreError::IdentityMismatch)));
@@ -559,8 +598,7 @@ async fn wrong_model_scope_bindings_existing_target_and_self_consistent_false_re
     assert!(!target.exists());
 }
 
-#[tokio::test]
-async fn missing_intermediate_commit_reordered_head_and_changed_manifest_are_refused() {
+async fn missing_intermediate_commit_reordered_head_and_changed_manifest_are_refused(number: u64) {
     let dir = tempfile::tempdir().expect("directory");
     let export = dir.path().join("export");
     let target = dir.path().join("restored.sqlite");
@@ -600,7 +638,7 @@ async fn missing_intermediate_commit_reordered_head_and_changed_manifest_are_ref
     ));
     assert!(!target.exists());
     let mut changed_head = manifest;
-    changed_head.head_ledger_seq = 99;
+    changed_head.head_ledger_seq = number;
     std::fs::write(
         export.join(MANIFEST_PATH),
         serde_json::to_vec(&changed_head).expect("json"),
@@ -613,8 +651,9 @@ async fn missing_intermediate_commit_reordered_head_and_changed_manifest_are_ref
     assert!(!target.exists());
 }
 
-#[tokio::test]
-async fn self_consistent_export_with_wrong_timer_preimage_fails_replay_and_cleans_staging() {
+async fn self_consistent_export_with_wrong_timer_preimage_fails_replay_and_cleans_staging(
+    number: u64,
+) {
     let dir = tempfile::tempdir().expect("directory");
     let export = dir.path().join("export");
     let target = dir.path().join("restored.sqlite");
@@ -640,7 +679,7 @@ async fn self_consistent_export_with_wrong_timer_preimage_fails_replay_and_clean
     let mut second = store.export_record(2).expect("j").expect("second");
     second.consumed_input = Some(rv(json!({
         "kind": "timer", "commitSeq": 1,
-        "timer": {"timerId": "consume", "due": 999, "timer": {"input": "timer"}}
+        "timer": {"timerId": "consume", "due": number, "timer": {"input": "timer"}}
     })));
     let mut exporter = Exporter::local(&export).expect("exporter");
     exporter.append(&first).await.expect("first");
@@ -653,8 +692,7 @@ async fn self_consistent_export_with_wrong_timer_preimage_fails_replay_and_clean
     assert_eq!(dir_entries(dir.path()), 1);
 }
 
-#[tokio::test]
-async fn spooled_restore_reproduces_many_commits_and_rejects_mid_chain_tamper() {
+async fn spooled_restore_reproduces_many_commits_and_rejects_mid_chain_tamper(number: u64) {
     let dir = tempfile::tempdir().expect("dir");
     let (export, target) = (
         dir.path().join("export"),
@@ -663,7 +701,7 @@ async fn spooled_restore_reproduces_many_commits_and_rejects_mid_chain_tamper() 
     let mut store = HostStore::open_in_memory(model()).expect("store");
     store.bind("scope", "org_demo/dev").expect("bind");
     let mut exporter = Exporter::local(&export).expect("exporter");
-    for seq in 1..=60_u64 {
+    for seq in 1..=number {
         let vals = BTreeMap::from([(
             "name".into(),
             Value::from(format!("v-{seq:04}-{}", "z".repeat(512))),
@@ -695,7 +733,7 @@ async fn spooled_restore_reproduces_many_commits_and_rejects_mid_chain_tamper() 
         store.read().dump().expect("s")
     );
     let mid_hash = store
-        .export_record(30)
+        .export_record(number / 2)
         .expect("j")
         .expect("30")
         .hash()
