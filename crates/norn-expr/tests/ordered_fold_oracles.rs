@@ -103,16 +103,16 @@ fn emp_list() -> CoreProgram { build(|b| b.e(lty(rty(&[("id", txt())]), 1), Op::
 #[rustfmt::skip]
 fn enode(id: &str, exprs: Vec<(&str, CoreProgram)>) -> JdmNode {
     let expressions = exprs.into_iter().map(|(k, value)| JdmExpression { id: k.into(), key: k.into(), value }).collect();
-    JdmNode::ExpressionNode { id: id.into(), name: id.into(), content: JdmExpressionContent { expressions, input_field: None, output_path: None, execution_mode: None, pass_through: Some(false) } }
+    JdmNode::ExpressionNode { id: id.into(), name: id.into(), position: None, content: JdmExpressionContent { expressions, input_field: None, output_path: None, execution_mode: None, pass_through: Some(false) } }
 }
 #[rustfmt::skip]
 fn graph_of(mid: Vec<JdmNode>) -> JdmGraph {
-    let mut nodes = vec![JdmNode::InputNode { id: "in".into(), name: "in".into() }];
+    let mut nodes = vec![JdmNode::InputNode { id: "in".into(), name: "in".into(), position: None, content: None }];
     let (mut edges, mut prev) = (Vec::new(), "in".to_owned());
-    for (i, node) in mid.into_iter().enumerate() { let id = node.id().to_owned(); edges.push(JdmEdge { id: format!("e{i}"), source_id: prev, target_id: id.clone(), source_handle: None }); prev = id; nodes.push(node); }
-    nodes.push(JdmNode::OutputNode { id: "out".into(), name: "out".into() });
-    edges.push(JdmEdge { id: "eo".into(), source_id: prev, target_id: "out".into(), source_handle: None });
-    JdmGraph { nodes, edges, imports: Vec::new() }
+    for (i, node) in mid.into_iter().enumerate() { let id = node.id().to_owned(); edges.push(JdmEdge { id: format!("e{i}"), source_id: prev, target_id: id.clone(), source_handle: None, edge_type: None }); prev = id; nodes.push(node); }
+    nodes.push(JdmNode::OutputNode { id: "out".into(), name: "out".into(), position: None, content: None });
+    edges.push(JdmEdge { id: "eo".into(), source_id: prev, target_id: "out".into(), source_handle: None, edge_type: None });
+    JdmGraph { content_type: None, nodes, edges, imports: Vec::new(), settings: None }
 }
 #[rustfmt::skip]
 fn mk_rule(id: &str, ct: RuleContractV2, ins: &Json, outs: &Json, g: JdmGraph) -> Res<RuleRoot> {
@@ -130,7 +130,7 @@ fn fold_rule(id: &str, it: &Json, st: &Json, st_ty: CT, arith: FoldArithmetic, s
     let c_it = json!({"type":"object","properties":{"actionId":{"type":"string"},"state":st},"required":["actionId","state"],"additionalProperties":false});
     let r_out = json!({"type":"object","properties":{"facts":{"type":"array","items":rec},"commands":{"type":"array","items":c_it},"timers":{"type":"array","items":rec}},"required":["facts","commands","timers"],"additionalProperties":false});
     let ofold = OrderedFold { semantics_version: "1.0".into(), order: vec![FoldOrderKey { property: "id".into(), kind: FoldOrderKind::String }], identity: "id".into(), item_schema: serde_json::from_value(it.clone())?, accumulator_schema: serde_json::from_value(st.clone())?, initial: build(|b| b.r(st_ty.clone(), "slice", "initial")), max_items: 4096, max_accumulator_bytes: 1_048_576, arithmetic: arith };
-    let fnode = JdmNode::DecisionNode { id: "fold".into(), name: "fold".into(), content: JdmSubDecisionContent { key: "oracle.step".into(), input_field: Some("slice.items".into()), output_path: Some("result".into()), execution_mode: None, pass_through: Some(true), ordered_fold: Some(ofold) } };
+    let fnode = JdmNode::DecisionNode { id: "fold".into(), name: "fold".into(), position: None, content: JdmSubDecisionContent { key: "oracle.step".into(), input_field: Some("slice.items".into()), output_path: Some("result".into()), execution_mode: None, pass_through: Some(true), ordered_fold: Some(ofold) } };
     let (mut cb, mut params) = (F::new(), IdxVec::new());
     params.push(Param { name: "result".into(), ty: st_ty.clone() })?;
     let res = cb.e(st_ty.clone(), Op::Param { param: ParamId::from_raw(0) });

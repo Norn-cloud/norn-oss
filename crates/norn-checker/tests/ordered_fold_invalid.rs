@@ -47,12 +47,13 @@ fn ordered_fold_admits_valid_typed_neighbor_and_refuses_malformed_declarations()
         apply(&mut h, "", ps);
         bad(&set(&[e(h), e(valid.clone())], &ctx), &key, &l);
     }
-    let (mut leaf, mut nested) = (step, valid.clone());
-    apply(&mut leaf, "", lp);
-    apply(&mut nested, "", np);
-    bad(
-        &set(&[e(leaf), e(nested), e(valid)], &ctx),
-        &key,
-        "nested fold",
-    );
+    for (label, mut leaf, mut nested) in [("nested fold", step, valid.clone())] {
+        apply(&mut leaf, "", lp.clone());
+        apply(&mut nested, "", np.clone());
+        bad(
+            &set(&[e(leaf), e(nested), e(valid.clone())], &ctx),
+            &key,
+            label,
+        );
+    }
 }

@@ -307,19 +307,24 @@ mod tests {
                 result: ValueId::from_raw(7),
             },
         };
-        let projected = row_expression(&program, "row");
-        assert!(matches!(
-            projected,
-            Some(RowExpr::Compare(
-                RowComparison::Greater,
-                lhs,
-                _
-            )) if matches!(
-                lhs.as_ref(),
-                RowExpr::Arithmetic(RowArithmetic::Multiply, inner, _)
-                    if matches!(inner.as_ref(), RowExpr::Coalesce(_, _))
-            )
-        ));
-        assert!(row_expression(&program, "other").is_none());
+        for (root, expect_match) in [("row", true), ("other", false)] {
+            let projected = row_expression(&program, root);
+            if expect_match {
+                assert!(matches!(
+                    projected,
+                    Some(RowExpr::Compare(
+                        RowComparison::Greater,
+                        lhs,
+                        _
+                    )) if matches!(
+                        lhs.as_ref(),
+                        RowExpr::Arithmetic(RowArithmetic::Multiply, inner, _)
+                            if matches!(inner.as_ref(), RowExpr::Coalesce(_, _))
+                    )
+                ));
+            } else {
+                assert!(projected.is_none());
+            }
+        }
     }
 }

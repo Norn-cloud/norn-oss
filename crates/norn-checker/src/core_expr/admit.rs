@@ -249,9 +249,10 @@ fn resolve_path_type<'a>(path: &ReadPath, env: &'a ZenTypeEnv) -> Result<&'a Typ
         .get(&path.alias)
         .ok_or_else(|| format!("undeclared read alias {:?}", path.alias))?;
     for hop in &path.hops {
-        let stripped = match current {
-            Type::Optional(inner) => inner.as_ref(),
-            other => other,
+        let stripped = if let Type::Optional(inner) = current {
+            inner.as_ref()
+        } else {
+            current
         };
         let Type::Record(name) = stripped else {
             return Err(format!(
@@ -270,9 +271,10 @@ fn resolve_path_type<'a>(path: &ReadPath, env: &'a ZenTypeEnv) -> Result<&'a Typ
             .ok_or_else(|| format!("unknown hop {:?} on record {record_name:?}", hop.as_str()))?;
         current = &field.ty;
     }
-    let stripped = match current {
-        Type::Optional(inner) => inner.as_ref(),
-        other => other,
+    let stripped = if let Type::Optional(inner) = current {
+        inner.as_ref()
+    } else {
+        current
     };
     let Type::Record(name) = stripped else {
         return Err(format!(

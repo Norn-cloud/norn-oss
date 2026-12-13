@@ -221,20 +221,24 @@ mod tests {
             },
         };
 
-        assert_eq!(
-            program_reads(&program, "self"),
-            ExpressionReads {
-                fields: BTreeSet::from(["customer".to_owned(), "lines".to_owned()]),
-                whole_root: false,
-            }
-        );
-        assert_eq!(
-            program_reads(&program, "input"),
-            ExpressionReads {
-                fields: BTreeSet::new(),
-                whole_root: true,
-            }
-        );
+        for (alias, expected) in [
+            (
+                "self",
+                ExpressionReads {
+                    fields: BTreeSet::from(["customer".to_owned(), "lines".to_owned()]),
+                    whole_root: false,
+                },
+            ),
+            (
+                "input",
+                ExpressionReads {
+                    fields: BTreeSet::new(),
+                    whole_root: true,
+                },
+            ),
+        ] {
+            assert_eq!(program_reads(&program, alias), expected);
+        }
         assert_eq!(
             program_read_paths(&program, "self"),
             BTreeSet::from([

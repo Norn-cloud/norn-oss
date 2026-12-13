@@ -53,12 +53,13 @@ fn core_fuel_certificates_bounds_and_sticky_turn_fuel() {
     assert_eq!(cert.semantics, fuel_semantics().expect("semantics"));
     assert_eq!(cert.units, admitted.report().cost_bound);
     assert!(cert.verify(&prog, &env, &limits).is_ok());
-    let mut bad = cert.clone();
-    bad.units += 1;
-    assert!(bad.verify(&prog, &env, &limits).is_err());
-    bad = cert;
-    bad.semantics = "0".repeat(64);
-    assert!(bad.verify(&prog, &env, &limits).is_err());
+    let mut bad_units = cert.clone();
+    bad_units.units += 1;
+    let mut bad_sem = cert;
+    bad_sem.semantics = "0".repeat(64);
+    for bad in [bad_units, bad_sem] {
+        assert!(bad.verify(&prog, &env, &limits).is_err());
+    }
     assert!(certify_program(&prog, &CoreEnv { aliases: BTreeMap::new(), budget: 2 }, &limits).is_err());
     let inputs = ValidatedInputs::new(&admitted, Vec::new(), BTreeMap::new()).expect("inputs");
     let eval = evaluate_core_metered(&admitted, &inputs, EvaluationBudget::new(10_000)).result.expect("ok");

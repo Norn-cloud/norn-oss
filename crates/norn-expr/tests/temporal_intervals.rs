@@ -235,27 +235,29 @@ fn core_temporal_intervals_and_trap_admission() {
 fn temporal_literals_match_wire_validation() {
     use norn_expr::temporal::{canonical_timestamp, timestamp_ordering_key, validate_date};
 
-    for line in include_str!("fixtures/temporal_literals.txt").lines() {
-        let (input, expected) = line.split_once('|').expect("literal|expected");
-        if input.contains('T') {
-            let key = timestamp_ordering_key(input).ok();
-            assert_eq!(key.is_some(), !expected.is_empty(), "{input}");
-            if let Some(key) = key {
-                assert_eq!(timestamp_ordering_key(expected), Ok(key), "{input}");
-            }
-            if expected.is_empty() {
-                assert!(canonical_timestamp(input).is_err(), "{input}");
+    for source in [include_str!("fixtures/temporal_literals.txt")] {
+        for line in source.lines() {
+            let (input, expected) = line.split_once('|').expect("literal|expected");
+            if input.contains('T') {
+                let key = timestamp_ordering_key(input).ok();
+                assert_eq!(key.is_some(), !expected.is_empty(), "{input}");
+                if let Some(key) = key {
+                    assert_eq!(timestamp_ordering_key(expected), Ok(key), "{input}");
+                }
+                if expected.is_empty() {
+                    assert!(canonical_timestamp(input).is_err(), "{input}");
+                } else {
+                    assert_eq!(
+                        canonical_timestamp(input).as_deref(),
+                        Ok(expected),
+                        "{input}"
+                    );
+                }
+            } else if expected.is_empty() {
+                assert!(validate_date(input).is_err(), "{input}");
             } else {
-                assert_eq!(
-                    canonical_timestamp(input).as_deref(),
-                    Ok(expected),
-                    "{input}"
-                );
+                assert!(validate_date(input).is_ok(), "{input}");
             }
-        } else if expected.is_empty() {
-            assert!(validate_date(input).is_err(), "{input}");
-        } else {
-            assert!(validate_date(input).is_ok(), "{input}");
         }
     }
 }

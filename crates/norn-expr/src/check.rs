@@ -345,12 +345,25 @@ mod tests {
         let heavy_in = ValidatedInputs::new(&heavy, Vec::new(), BTreeMap::new()).expect("inputs");
         let cheap_in = ValidatedInputs::new(&cheap, Vec::new(), BTreeMap::new()).expect("inputs");
 
-        let zero = evaluate_core_metered(&cheap, &cheap_in, EvaluationBudget::new(0));
-        assert_eq!(zero.units_used, 0);
-        assert!(matches!(
-            zero.result,
-            Err(ExprError::BudgetExhausted { limit: 0, used: 1 })
-        ));
+        for (budget, expected_units, expected_val) in [(0_u64, 0_u64, None), (100, 3, Some(2_i64))]
+        {
+            let attempt = evaluate_core_metered(&cheap, &cheap_in, EvaluationBudget::new(budget));
+            match expected_val {
+                None => {
+                    assert_eq!(attempt.units_used, expected_units);
+                    assert!(matches!(
+                        attempt.result,
+                        Err(ExprError::BudgetExhausted { limit: 0, used: 1 })
+                    ));
+                }
+                Some(val) => {
+                    assert_eq!(
+                        attempt.result.expect("enough fuel").value(),
+                        &Value::from(val)
+                    );
+                }
+            }
+        }
 
         let mut fuel = TurnFuel::new(3);
         let first = fuel.spend(|budget| evaluate_core_metered(&heavy, &heavy_in, budget));
@@ -367,8 +380,5 @@ mod tests {
             second.result,
             Err(ExprError::BudgetExhausted { limit: 0, used: 1 })
         ));
-
-        let ok = evaluate_core_metered(&cheap, &cheap_in, EvaluationBudget::new(100));
-        assert_eq!(ok.result.expect("enough fuel").value(), &Value::from(2_i64));
     }
 }

@@ -417,7 +417,7 @@ fn derive_row_values<X>(
             aliases: BTreeMap::from([("input", input)]),
         };
         let evaluated =
-            evaluate_row_expression(catalog, program, &roots, false, remaining_fuel, &invalid)?;
+            evaluate_row_expression(catalog, program, &roots, false, remaining_fuel, invalid)?;
         let value = core_value_to_runtime(&evaluated).map_err(&invalid)?;
         proposed.insert(property.as_str().to_owned(), value);
     }
@@ -470,7 +470,7 @@ fn check_row_preconditions<X>(
             &roots,
             true,
             remaining_fuel,
-            &eval_error,
+            eval_error,
         )?;
         super::trace::observe_row_precondition(catalog, index, &evaluated);
         match evaluated {

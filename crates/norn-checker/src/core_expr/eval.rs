@@ -183,7 +183,8 @@ fn format_instant_nanos(nanos: i128) -> Result<String, String> {
         .map_err(|error| format!("instant days out of range: {error}"))?;
     let day_secs = u32::try_from(total_secs.rem_euclid(SECS_PER_DAY))
         .map_err(|error| format!("instant seconds out of range: {error}"))?;
-    let (year, month, day) = norn_ir::calendar::civil_from_days(days);
+    let (year, month, day) = norn_ir::calendar::civil_from_days(days)
+        .ok_or_else(|| format!("instant days out of range: {days}"))?;
     let hour = day_secs / 3600;
     let minute = (day_secs % 3600) / 60;
     let second = day_secs % 60;

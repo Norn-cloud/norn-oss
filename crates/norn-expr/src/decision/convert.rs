@@ -308,19 +308,26 @@ mod tests {
 
     #[test]
     fn normalize_value_nfc_and_collision_refusal() {
-        let norm =
-            normalize_value(&Value::object([("e\u{301}", Value::from("e\u{301}"))])).expect("nfc");
-        assert_eq!(norm, Value::object([("\u{e9}", Value::from("\u{e9}"))]));
-        assert!(
-            normalize_value(&Value::object([
-                ("\u{e9}", Value::from(1)),
-                ("e\u{301}", Value::from(2))
-            ]))
-            .is_err()
-        );
-        assert_eq!(
-            value_from_canonical(&value_to_canonical(&norm)).expect("rt"),
-            norm
-        );
+        for suffix in ["", "a", "é"] {
+            let nfc = format!("\u{e9}{suffix}");
+            let nfd = format!("e\u{301}{suffix}");
+            let norm = normalize_value(&Value::object([(nfd.as_str(), Value::from(nfd.as_str()))]))
+                .expect("nfc");
+            assert_eq!(
+                norm,
+                Value::object([(nfc.as_str(), Value::from(nfc.as_str()))])
+            );
+            assert!(
+                normalize_value(&Value::object([
+                    (nfc.as_str(), Value::from(1)),
+                    (nfd.as_str(), Value::from(2)),
+                ]))
+                .is_err()
+            );
+            assert_eq!(
+                value_from_canonical(&value_to_canonical(&norm)).expect("rt"),
+                norm
+            );
+        }
     }
 }

@@ -317,20 +317,18 @@ fn core_program_reads_literals_row_tree_and_action_derivations() {
         input_required: false,
     };
 
-    assert_eq!(
-        first_slice_derivation_index_for(
-            &[actor_step.clone(), user_step.clone(), slice_step.clone()],
-            PostSliceRoots::SliceOnly,
+    for (steps, expected) in [
+        (
+            vec![actor_step.clone(), user_step.clone(), slice_step.clone()],
+            Some(2),
         ),
-        Some(2)
-    );
-    assert_eq!(
-        first_slice_derivation_index_for(
-            &[actor_step.clone(), user_step.clone()],
-            PostSliceRoots::SliceOnly,
-        ),
-        None
-    );
+        (vec![actor_step.clone(), user_step.clone()], None),
+    ] {
+        assert_eq!(
+            first_slice_derivation_index_for(&steps, PostSliceRoots::SliceOnly),
+            expected
+        );
+    }
 
     let action: ActionRoot = serde_json::from_value(serde_json::json!({
         "actionId": "example.derive.test",

@@ -265,9 +265,11 @@ mod tests {
     #[test]
     fn boundary_walk_charges_values_keys_and_strings_and_stops_at_cap() {
         let value = Value::object([("ab", Value::from("xyz")), ("n", Value::from(1))]);
-        assert_eq!(boundary_units(&value, 100), 9);
-        let mut queued = 0;
-        assert_eq!(boundary_walk(&value, 2, &mut queued), 3);
-        assert!(queued <= 2);
+        for (cap, expected_units, max_queued) in [(100_u64, 9_u64, 3_u64), (2, 3, 2)] {
+            assert_eq!(boundary_units(&value, cap), expected_units);
+            let mut queued = 0;
+            assert_eq!(boundary_walk(&value, cap, &mut queued), expected_units);
+            assert!(queued <= max_queued);
+        }
     }
 }

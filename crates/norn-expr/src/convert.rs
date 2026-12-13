@@ -319,25 +319,28 @@ mod tests {
     #[test]
     fn keys_colliding_after_nfc_are_refused() {
         let int_ty = CoreType::Int(IntRange { lo: 0, hi: 100 });
-        let record_ty = CoreType::Record {
-            members: BTreeMap::from([
-                ("\u{e9}".to_owned(), int_ty.clone()),
-                ("x".to_owned(), int_ty),
-            ]),
-        };
-        let composed = Value::object([("\u{e9}", Value::from(1)), ("x", Value::from(2))]);
-        let converted = to_core_value(&composed, &record_ty);
-        assert!(converted.is_ok());
-        if let Ok(core_val) = converted {
-            assert_eq!(from_core_value(&core_val), Ok(composed));
-        }
+        crate::check_property(["", "a", "b", "é"], |suffix| {
+            let a = format!("\u{e9}{suffix}");
+            let b = format!("e\u{301}{suffix}");
+            let record_ty = CoreType::Record {
+                members: BTreeMap::from([
+                    (a.clone(), int_ty.clone()),
+                    ("x".to_owned(), int_ty.clone()),
+                ]),
+            };
+            let composed = Value::object([(a.as_str(), Value::from(1)), ("x", Value::from(2))]);
+            let converted = to_core_value(&composed, &record_ty);
+            assert!(converted.is_ok());
+            if let Ok(core_val) = converted {
+                assert_eq!(from_core_value(&core_val), Ok(composed));
+            }
 
-        let colliding = Value::object([("\u{e9}", Value::from(1)), ("e\u{301}", Value::from(2))]);
-        assert_eq!(
-            to_core_value(&colliding, &record_ty).err(),
-            Some(ExprError::KeyCollision {
-                key: "\u{e9}".to_owned()
-            })
-        );
+            let colliding =
+                Value::object([(a.as_str(), Value::from(1)), (b.as_str(), Value::from(2))]);
+            assert_eq!(
+                to_core_value(&colliding, &record_ty).err(),
+                Some(ExprError::KeyCollision { key: a })
+            );
+        });
     }
 }

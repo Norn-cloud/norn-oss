@@ -6,7 +6,7 @@ mod decimal_wire_tests {
 
     use norn_expr::schema::Schema;
     use norn_ir::v2::core::Literal;
-    use norn_ir::v2::ty::{CoreType, IntRange};
+    use norn_ir::v2::ty::CoreType;
 
     use crate::ui_core::core_type_matches_schema;
 
@@ -27,7 +27,8 @@ mod decimal_wire_tests {
             let (tx, text) = (CoreType::Text { max_bytes: 64 }, format!("{coefficient}.{fraction:02}"));
             let en = CoreType::Enum { values: BTreeSet::from([text.clone()]) };
             proptest::prop_assert!(accepts(&tx, Some(&Literal::Text(text.clone()))).is_ok() && accepts(&en, None).is_ok());
-            proptest::prop_assert!(accepts(&tx, Some(&Literal::Text(format!("{text}1")))).is_err());
+            let extra = format!("{text}1");
+            proptest::prop_assert!(accepts(&tx, Some(&Literal::Text(extra))).is_err());
         }
     }
 }

@@ -1058,10 +1058,14 @@ mod tests {
     #[test]
     fn nullable_closed_schemas_validate_null_and_the_complete_non_null_shape() {
         let scalar = Schema::parse(&type_array(&["integer", "null"]), "s").unwrap();
-        assert!(scalar.check(&Value::Null, "s").is_ok());
-        assert!(scalar.check(&num("42"), "s").is_ok());
-        assert!(scalar.check(&num("1.5"), "s").is_err());
-        assert!(scalar.check(&Value::from("42"), "s").is_err());
+        for (value, ok) in [
+            (Value::Null, true),
+            (num("42"), true),
+            (num("1.5"), false),
+            (Value::from("42"), false),
+        ] {
+            assert_eq!(scalar.check(&value, "s").is_ok(), ok);
+        }
 
         let object = obj(vec![
             (
@@ -1125,51 +1129,39 @@ mod tests {
         );
         assert!(Schema::parse(&action, "$input").is_err());
         let schema = Schema::parse_action(&action, "$input").unwrap();
-        assert!(
-            schema
-                .check(
-                    &Value::object([
-                        (
-                            "json",
-                            Value::object([("nested", Value::Array(vec![Value::from(true)]))]),
-                        ),
-                        ("email", Value::Null),
-                    ]),
-                    "$input",
-                )
-                .is_ok()
-        );
-        assert!(
-            schema
-                .check(
-                    &Value::object([
-                        ("json", Value::Null),
-                        ("email", Value::from("person@example.test")),
-                    ]),
-                    "$input",
-                )
-                .is_ok()
-        );
-        assert!(
-            schema
-                .check(
-                    &Value::object([("json", num("2.5")), ("email", Value::from(42)),]),
-                    "$input",
-                )
-                .is_err()
-        );
-        assert!(
-            schema
-                .check(
-                    &Value::object([
-                        ("json", Value::Null),
-                        ("email", Value::Null),
-                        ("unmapped", Value::from("blocked")),
-                    ]),
-                    "$input",
-                )
-                .is_err()
-        );
+        for (value, ok) in [
+            (
+                Value::object([
+                    (
+                        "json",
+                        Value::object([("nested", Value::Array(vec![Value::from(true)]))]),
+                    ),
+                    ("email", Value::Null),
+                ]),
+                true,
+            ),
+            (
+                Value::object([
+                    ("json", Value::Null),
+                    ("email", Value::from("person@example.test")),
+                ]),
+                true,
+            ),
+            (
+                Value::object([("json", num("2.5")), ("email", Value::from(42))]),
+                false,
+            ),
+            (
+                Value::object([
+                    ("json", Value::Null),
+                    ("email", Value::Null),
+                    ("unmapped", Value::from("blocked")),
+                ]),
+                false,
+            ),
+        ] {
+            assert_eq!(schema.check(&value, "$input").is_ok(), ok);
+        }
     }
 
     #[test]
@@ -1203,56 +1195,58 @@ mod tests {
 
     #[test]
     fn action_derivation_environment_skips_sum_aggregates_without_catalog() {
-        let raw = serde_json::json!({
-            "actionId": "example.rollup.record",
-            "scopeRequired": [],
-            "idempotent": true,
-            "ledgered": true,
-            "inputSchema": {
-                "type": "object",
-                "required": ["amount", "derived_total"],
-                "properties": {
-                    "amount": { "type": "integer" },
-                    "derived_total": { "type": "integer" }
+        crate::check_property(1..=12, |bound| {
+            let raw = serde_json::json!({
+                "actionId": "example.rollup.record",
+                "scopeRequired": [],
+                "idempotent": true,
+                "ledgered": true,
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["amount", "derived_total"],
+                    "properties": {
+                        "amount": { "type": "integer" },
+                        "derived_total": { "type": "integer" }
+                    },
+                    "additionalProperties": false
                 },
-                "additionalProperties": false
-            },
-            "outputSchema": {
-                "type": "object",
-                "required": ["amount"],
-                "properties": { "amount": { "type": "integer" } },
-                "additionalProperties": false
-            },
-            "aggregates": [{
-                "name": "sum_qty",
-                "objectType": "example.Line",
-                "filter": {},
-                "aggregate": { "kind": "sum", "property": "qty" },
-                "maxItems": 10
-            }],
-            "derive": [{
-                "field": "derived_total",
-                "inputRequired": false,
-                "expression": {
-                    "params": [],
-                    "body": {
-                        "lets": [
-                            { "id": 0, "ty": { "kind": "int", "lo": 0, "hi": 1000 }, "op": { "kind": "read", "path": { "alias": "input", "property": "amount" } } },
-                            { "id": 1, "ty": { "kind": "int", "lo": 2, "hi": 2 }, "op": { "kind": "const", "value": { "kind": "int", "value": 2 } } },
-                            { "id": 2, "ty": { "kind": "int", "lo": 0, "hi": 2000 }, "op": { "kind": "bin", "fun": "mul", "lhs": 0, "rhs": 1 } }
-                        ],
-                        "result": 2
+                "outputSchema": {
+                    "type": "object",
+                    "required": ["amount"],
+                    "properties": { "amount": { "type": "integer" } },
+                    "additionalProperties": false
+                },
+                "aggregates": [{
+                    "name": "sum_qty",
+                    "objectType": "example.Line",
+                    "filter": {},
+                    "aggregate": { "kind": "sum", "property": "qty" },
+                    "maxItems": bound
+                }],
+                "derive": [{
+                    "field": "derived_total",
+                    "inputRequired": false,
+                    "expression": {
+                        "params": [],
+                        "body": {
+                            "lets": [
+                                { "id": 0, "ty": { "kind": "int", "lo": 0, "hi": 1000 }, "op": { "kind": "read", "path": { "alias": "input", "property": "amount" } } },
+                                { "id": 1, "ty": { "kind": "int", "lo": 2, "hi": 2 }, "op": { "kind": "const", "value": { "kind": "int", "value": 2 } } },
+                                { "id": 2, "ty": { "kind": "int", "lo": 0, "hi": 2000 }, "op": { "kind": "bin", "fun": "mul", "lhs": 0, "rhs": 1 } }
+                            ],
+                            "result": 2
+                        }
                     }
-                }
-            }],
-            "preconditions": [],
-            "writes": []
+                }],
+                "preconditions": [],
+                "writes": []
+            });
+            let action: norn_ir::ActionRoot =
+                serde_json::from_value(raw).expect("valid action root fixture");
+            let env = super::action_derivation_environment(&action, 0)
+                .expect("derivation environment must not require catalog for sum aggregates");
+            assert!(!env.variables().contains_key("aggregates"));
+            assert!(super::action_environment(&action, None, 1).is_ok());
         });
-        let action: norn_ir::ActionRoot =
-            serde_json::from_value(raw).expect("valid action root fixture");
-        let env = super::action_derivation_environment(&action, 0)
-            .expect("derivation environment must not require catalog for sum aggregates");
-        assert!(!env.variables().contains_key("aggregates"));
-        assert!(super::action_environment(&action, None, 1).is_ok());
     }
 }

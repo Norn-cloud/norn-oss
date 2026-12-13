@@ -8,9 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_kernel::cell_host::{JsonObject, JsonValue};
 use norn_kernel::pack_mbt_support::{
-    ActionEffectProgram, AggregateFunction, BinOp, Block, CoreProgram, IrJsonValue, Let, Literal,
-    ObjectTypeDef, Op, PropertyId, PropertyType, PropertyTypeDef, SliceKey, UnOp, UpsertWriteMode,
-    ValueId,
+    ActionEffectProgram, AggregateFunction, BinOp, Block, CoreProgram, Decimal, IrJsonValue, Let,
+    Literal, ObjectTypeDef, Op, PropertyId, PropertyType, PropertyTypeDef, SliceKey, UnOp,
+    UpsertWriteMode, ValueId,
 };
 use norn_kernel::{ActionCall, ActionOutcome, DecisionTurn, TypeCatalog, World, commit_action};
 
@@ -70,8 +70,10 @@ fn literal_to_json(value: &Literal) -> JsonValue {
     match value {
         Literal::Bool(flag) => JsonValue::Bool(*flag),
         Literal::Int(number) => JsonValue::from(*number),
-        Literal::Decimal(decimal) => serde_json::from_str::<JsonValue>(decimal.as_str())
-            .unwrap_or_else(|_| JsonValue::String(decimal.as_str().to_owned())),
+        Literal::Decimal(decimal) => Decimal::parse_wire(decimal.as_str()).map_or_else(
+            |_| JsonValue::String(decimal.as_str().to_owned()),
+            JsonValue::Number,
+        ),
         Literal::Text(text) | Literal::Enum(text) | Literal::Date(text) => {
             JsonValue::String(text.clone())
         }
@@ -105,9 +107,9 @@ fn collect_conjunct_comparisons<'a>(
     collect_value_comparisons(block.result, &bindings, out, depth.saturating_add(1));
 }
 
-fn collect_value_comparisons<'a>(
+fn collect_value_comparisons(
     value_id: ValueId,
-    bindings: &BTreeMap<ValueId, &'a Let>,
+    bindings: &BTreeMap<ValueId, &Let>,
     out: &mut Vec<(BinOp, PrecondOperand, PrecondOperand)>,
     depth: usize,
 ) {
@@ -273,10 +275,14 @@ pub(super) fn prebind_input_literals_and_aggregates(
             | (PrecondOperand::Literal(lit), PrecondOperand::InputField(field)) => {
                 input.insert(field, lit);
             }
-            (PrecondOperand::InputField(field), PrecondOperand::Aggregate(_))
-            | (PrecondOperand::Aggregate(_), PrecondOperand::InputField(field))
-            | (PrecondOperand::MulInput(field), PrecondOperand::Aggregate(_))
-            | (PrecondOperand::Aggregate(_), PrecondOperand::MulInput(field)) => {
+            (
+                PrecondOperand::InputField(field) | PrecondOperand::MulInput(field),
+                PrecondOperand::Aggregate(_),
+            )
+            | (
+                PrecondOperand::Aggregate(_),
+                PrecondOperand::InputField(field) | PrecondOperand::MulInput(field),
+            ) => {
                 input.insert(field, JsonValue::from(0_i64));
             }
             _ => {}
@@ -646,7 +652,7 @@ pub(super) fn aggregate_upper_bounds(preconditions: &[CoreProgram]) -> Vec<(Stri
         match (op, lhs, rhs) {
             (BinOp::Le, PrecondOperand::InputField(field), PrecondOperand::Aggregate(agg))
             | (BinOp::Ge, PrecondOperand::Aggregate(agg), PrecondOperand::InputField(field)) => {
-                out.push((field, agg))
+                out.push((field, agg));
             }
             _ => {}
         }

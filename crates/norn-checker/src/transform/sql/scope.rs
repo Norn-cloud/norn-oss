@@ -164,27 +164,7 @@ impl<'s> Builder<'s> {
                 ))
             }
             Ex::Binary(op, left, right) => self.lower_binary(op, left, right, at),
-            Ex::IsNull(inner, negated) => {
-                let (arg, _) = self.lower(inner, at)?;
-                let (is_some, _) = self.push(
-                    CoreType::Bool,
-                    Op::Un {
-                        fun: UnOp::IsSome,
-                        arg,
-                    },
-                );
-                if *negated {
-                    Ok((is_some, CoreType::Bool))
-                } else {
-                    Ok(self.push(
-                        CoreType::Bool,
-                        Op::Un {
-                            fun: UnOp::Not,
-                            arg: is_some,
-                        },
-                    ))
-                }
-            }
+            Ex::IsNull(inner, negated) => self.lower_is_null(inner, *negated, at),
             Ex::Case(condition, then_ex, otherwise_ex) => {
                 let (cond, _) = self.lower(condition, at)?;
                 let (then_block, then_ty) = self.lower_block(then_ex, at)?;
@@ -280,6 +260,33 @@ impl<'s> Builder<'s> {
             }
         };
         Ok(self.push(out_ty, Op::Bin { fun, lhs, rhs }))
+    }
+
+    fn lower_is_null(
+        &mut self,
+        inner: &Ex,
+        negated: bool,
+        at: usize,
+    ) -> Result<(ValueId, CoreType), Refusal> {
+        let (arg, _) = self.lower(inner, at)?;
+        let (is_some, _) = self.push(
+            CoreType::Bool,
+            Op::Un {
+                fun: UnOp::IsSome,
+                arg,
+            },
+        );
+        if negated {
+            Ok((is_some, CoreType::Bool))
+        } else {
+            Ok(self.push(
+                CoreType::Bool,
+                Op::Un {
+                    fun: UnOp::Not,
+                    arg: is_some,
+                },
+            ))
+        }
     }
 
     fn lower_block(&mut self, ex: &Ex, at: usize) -> Result<(Block, CoreType), Refusal> {

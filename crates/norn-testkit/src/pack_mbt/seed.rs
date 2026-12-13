@@ -787,10 +787,10 @@ fn bind_input_to_preconditions<H: PackHost>(
     use super::seed_precond::PrecondOperand;
 
     for (lhs, rhs) in super::seed_precond::precondition_equalities(&admitted.root.preconditions) {
-        let (field, other) = match (lhs, rhs) {
-            (PrecondOperand::InputField(field), other) => (field, other),
-            (other, PrecondOperand::InputField(field)) => (field, other),
-            _ => continue,
+        let ((PrecondOperand::InputField(field), other)
+        | (other, PrecondOperand::InputField(field))) = (lhs, rhs)
+        else {
+            continue;
         };
         let value = match other {
             PrecondOperand::SliceProp { slice, prop } => {

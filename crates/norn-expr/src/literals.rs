@@ -294,14 +294,15 @@ mod tests {
 
         let found = object_literals(&program);
         assert_eq!(found.len(), 1);
-        assert_eq!(
-            found.first().and_then(|rec| rec.fields.get("kind")),
-            Some(&FieldValue::String("perform".to_owned()))
-        );
-        assert_eq!(
-            found.first().and_then(|rec| rec.fields.get("function")),
-            Some(&FieldValue::Other)
-        );
+        for (field, expected) in [
+            ("kind", FieldValue::String("perform".to_owned())),
+            ("function", FieldValue::Other),
+        ] {
+            assert_eq!(
+                found.first().and_then(|rec| rec.fields.get(field)),
+                Some(&expected)
+            );
+        }
         assert_eq!(command_records(&program), Some(found));
     }
 }

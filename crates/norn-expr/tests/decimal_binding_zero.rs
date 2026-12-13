@@ -32,7 +32,7 @@ fn decimal_rescale_and_interface_decimal_binding_reads() -> TestResult {
     let interfaces = [i0, i1];
     let defs = EntityDefinitions { property_types: &[], interfaces: &interfaces, object_types: &[], extensions: &[] };
     let base = ZenTypeEnv::from_artifact_set_for_checking(&defs, &BTreeSet::new(), EnvOptions::default()).map_err(|errors| format!("{errors:?}"))?;
-    let (conv_env, child_env) = (base.bind_interface_self(&InterfaceName("core.Conversion".into()))?, base.bind_interface_self(&InterfaceName("toy.ChildConversion".into()))?);
+    let (conv_env, child_env) = (base.clone().bind_interface_self(&InterfaceName("core.Conversion".into()))?, base.bind_interface_self(&InterfaceName("toy.ChildConversion".into()))?);
     let dec = CoreType::Decimal(Box::new(DecimalTy { scale: 6, lo: DecimalLiteral("-999999999999.999999".into()), hi: DecimalLiteral("999999999999.999999".into()), rounding: Some(Rounding::Refuse) }));
     let rd = |id: u32, p: &str| Let { id: ValueId::from_raw(id), ty: dec.clone(), op: Op::Read { path: ReadPath { alias: "self".into(), hops: Vec::new(), property: PropertyId(p.into()) } } };
     let lets = vec![rd(0, "input"), rd(1, "output"), rd(2, "loss"), Let { id: ValueId::from_raw(3), ty: dec, op: Op::Bin { fun: BinOp::Add, lhs: ValueId::from_raw(1), rhs: ValueId::from_raw(2) } }, Let { id: ValueId::from_raw(4), ty: CoreType::Bool, op: Op::Bin { fun: BinOp::Eq, lhs: ValueId::from_raw(0), rhs: ValueId::from_raw(3) } }];

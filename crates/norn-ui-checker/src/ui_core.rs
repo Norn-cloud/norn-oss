@@ -227,6 +227,7 @@ pub(crate) fn program_matches_schema(
 }
 
 /// Check that a typed Core result conforms to an `ActionIR` closed JSON [`Schema`].
+#[cfg(test)]
 pub(crate) fn core_type_matches_schema(
     actual: &CoreType,
     literal: Option<&Literal>,
@@ -333,7 +334,9 @@ fn match_schema_node(
             if let (Some((bindings, _)), Some(Op::List { items })) = (node, binding.map(|b| &b.op))
             {
                 for item_id in items {
-                    let item_ty = bindings.get(item_id).map_or(elem.as_ref(), |item| &item.ty);
+                    let item_ty = bindings
+                        .get(item_id)
+                        .map_or_else(|| elem.as_ref(), |item| &item.ty);
                     match_schema_node(
                         item_ty,
                         Some((bindings, *item_id)),
