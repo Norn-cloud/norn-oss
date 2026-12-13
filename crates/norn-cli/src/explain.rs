@@ -328,7 +328,7 @@ mod tests {
         let write = |name: &str, body: &str| { let p = dir.path().join(name); std::fs::write(&p, body).unwrap(); p };
         let (all_p, base_p, defs_p, ctx_p) = (write("all.json", &serde_json::to_string(&pool).unwrap()), write("b.json", ent), write("d.json", law), dir.path().join("c.json"));
         let (all, b, d, c) = (all_p.to_str().unwrap(), base_p.to_str().unwrap(), defs_p.to_str().unwrap(), ctx_p.to_str().unwrap());
-        let parse = |extra: &[&str]| match crate::Cli::try_parse_from([&["norn", "explain", "law", "erpnext.no_unpaid_ship"][..], extra].concat()).unwrap().command { crate::Command::Explain(args) => args, _ => panic!("wrong command") };
+        let parse = |extra: &[&str]| { let crate::Command::Explain(args) = crate::Cli::try_parse_from([&["norn", "explain", "law", "erpnext.no_unpaid_ship"][..], extra].concat()).unwrap().command else { panic!("wrong command") }; args };
         for fmt in ["json", "text"] {
             let (text, admitted) = execute(&parse(&["--defs", all, "--format", fmt])).unwrap();
             assert!(admitted);

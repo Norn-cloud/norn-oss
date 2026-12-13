@@ -867,11 +867,12 @@ fn dataset_requests_preserve_first_receipts_through_edits_and_reloads() {
         LoadStep::Load("u1", None),
         LoadStep::Load("u2", Some("load-1")),
     );
-    assert_load_seq(&[k1, k1, LoadStep::Edit, k1, conf, un, un]);
     let k2 = LoadStep::Load("u2", Some("load-2"));
     let steps = proptest::sample::select(vec![k1, conf, k2, un, LoadStep::Edit]);
     proptest::proptest!(proptest::test_runner::Config::with_cases(12), |(prog in proptest::collection::vec(steps, 1..=8))| {
-        assert_load_seq(&prog);
+        let mut steps = prog;
+        steps.extend([k1, k1, LoadStep::Edit, k1, conf, un, un]);
+        assert_load_seq(&steps);
     });
 }
 

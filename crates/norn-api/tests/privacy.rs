@@ -349,12 +349,6 @@ fn reveal_sequences_bind_the_first_allowed_request() {
     use RevealAttempt::{First, Other, Unmarked, Viewer};
     use hegel::generators as gs;
 
-    for prog in [
-        [First, First, Other, Viewer, Unmarked],
-        [Viewer, Unmarked, Other, First, Other],
-    ] {
-        assert_reveal_sequence(&prog);
-    }
     let attempts = [First, Other, Viewer, Unmarked];
     let cfg = hegel::Settings::new()
         .test_cases(24)
@@ -362,7 +356,10 @@ fn reveal_sequences_bind_the_first_allowed_request() {
         .suppress_health_check([hegel::HealthCheck::TooSlow]);
     hegel::Hegel::new(|c: hegel::TestCase| {
         let g = gs::vecs(gs::sampled_from(attempts.to_vec()));
-        assert_reveal_sequence(&c.draw(g.min_size(1).max_size(12)));
+        let mut sequence = c.draw(g.min_size(1).max_size(12));
+        sequence.extend(attempts);
+        sequence.extend([First, Other]);
+        assert_reveal_sequence(&sequence);
     })
     .settings(cfg)
     .run();

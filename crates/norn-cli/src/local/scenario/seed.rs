@@ -86,7 +86,22 @@ pub(crate) fn collect_seed_targets(steps: &[ScenarioStep]) -> Vec<SeedTargetKey>
         .iter()
         .filter_map(|step| match step {
             ScenarioStep::Seed(seed) => Some(seed.target_key()),
-            _ => None,
+            ScenarioStep::AdvanceClock { .. }
+            | ScenarioStep::Question(_)
+            | ScenarioStep::Fork { .. }
+            | ScenarioStep::Defs(_)
+            | ScenarioStep::Plan(_)
+            | ScenarioStep::Apply(_)
+            | ScenarioStep::Action(_)
+            | ScenarioStep::GetObject(_)
+            | ScenarioStep::Reveal(_)
+            | ScenarioStep::ListObjects(_)
+            | ScenarioStep::RetainFunctionReceipt(_)
+            | ScenarioStep::ConnectorFault(_)
+            | ScenarioStep::Upload(_)
+            | ScenarioStep::Observation { .. }
+            | ScenarioStep::AssertQuarantine(_)
+            | ScenarioStep::AssertInvariant { .. } => None,
         })
         .collect::<BTreeSet<_>>()
         .into_iter()
