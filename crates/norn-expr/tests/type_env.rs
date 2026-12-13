@@ -17,16 +17,12 @@
     clippy::needless_pass_by_value,
     clippy::large_futures
 )]
-
 //! The `norn.expr.env/1` type environment derived from an `EntityIR` v2
 //! artifact set, its golden snapshot and content hash, and
 //! the closed actor operand.
-
-use std::collections::BTreeMap;
-
 use super::support::Model;
 use norn_expr::{EnvError, EnvOptions, FieldSource, TYPE_ENV_VERSION, Type, ZenTypeEnv};
-
+use std::collections::BTreeMap;
 #[test]
 fn derivation_is_deterministic_and_order_independent() {
     let model = Model::retail();
@@ -40,7 +36,6 @@ fn derivation_is_deterministic_and_order_independent() {
         );
     });
 }
-
 fn field(env: &ZenTypeEnv, record: &str, member: &str) -> (Type, FieldSource) {
     let field = env
         .record(record)
@@ -50,22 +45,18 @@ fn field(env: &ZenTypeEnv, record: &str, member: &str) -> (Type, FieldSource) {
         .unwrap_or_else(|| panic!("no member {record}.{member}"));
     (field.ty.clone(), field.source.clone())
 }
-
 fn record(name: &str) -> Type {
     Type::Record(name.to_owned())
 }
-
 fn derive(model: &Model) -> Vec<EnvError> {
     ZenTypeEnv::from_artifact_set(&model.definitions(), EnvOptions::default())
         .expect_err("derivation must fail closed")
 }
-
 fn inherited_owner_model(object_types: &serde_json::Value) -> Model {
     let mut v: serde_json::Value = serde_json::from_str(r#"{"propertyTypes":[],"extensions":[],"interfaces":[{"name":"test.TargetA","properties":[{"id":"alpha","type":{"kind":"text"}}]},{"name":"test.TargetB","properties":[{"id":"beta","type":{"kind":"integer"}}]},{"name":"test.Left","links":[{"id":"owner","target":"test.TargetA","cardinality":{"to":"one","from":"many","required":true}}]},{"name":"test.Right","links":[{"id":"owner","target":"test.TargetB","cardinality":{"to":"one","from":"many","required":true}}]},{"name":"test.Both","extends":["test.Left","test.Right"]}]}"#).expect("parse");
     v["objectTypes"] = object_types.clone();
     serde_json::from_value(v).expect("inherited owner model")
 }
-
 #[test]
 fn inherited_interface_link_intersections_keep_fields_and_inverses() {
     crate::check_property([false, true], |want_sources| {
@@ -97,7 +88,6 @@ fn inherited_interface_link_intersections_keep_fields_and_inverses() {
         }
     });
 }
-
 #[test]
 fn val_env_v2_binds_currency_sources_and_preserves_v1_projection() {
     use norn_expr::env::TypeEnvVersion::{V1, V2};

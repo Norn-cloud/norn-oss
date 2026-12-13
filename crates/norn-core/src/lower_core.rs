@@ -521,6 +521,31 @@ impl Lower<'_> {
                     },
                 )
             }
+            (
+                CoreCall::DaysBetween
+                | CoreCall::AddDays
+                | CoreCall::AddSeconds
+                | CoreCall::ResolveLocalTimestamp,
+                args,
+            ) => self.core_temporal(call, args),
+            (
+                CoreCall::DivRound { .. }
+                | CoreCall::DateAddMonths { .. }
+                | CoreCall::IntervalsOverlap
+                | CoreCall::Trim
+                | CoreCall::StartsWith
+                | CoreCall::Take { .. }
+                | CoreCall::Declassify { .. },
+                _,
+            ) => Err(unsupported(
+                "call-arity",
+                format!("{call:?} of {} arguments", args.len()),
+            )),
+        }
+    }
+
+    fn core_temporal(&mut self, call: &CoreCall, args: &[Lowered]) -> Result<Lowered, Unsupported> {
+        match (call, args) {
             (CoreCall::DaysBetween, [(from, CoreType::Date), (to, CoreType::Date)]) => self.bind(
                 WIDE_INT,
                 Op::DaysBetween {

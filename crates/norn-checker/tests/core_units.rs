@@ -1,6 +1,11 @@
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    missing_docs,
+    reason = "registry correspondence tests"
+)]
 #[path = "../../../registry/core/src/units.rs"]
 mod units;
-
 use norn_checker::{ArtifactValidation, entity_instance::EffectiveProperty};
 use norn_ir::Property;
 use norn_ir::{
@@ -8,9 +13,7 @@ use norn_ir::{
     PropertyTypeName, RuntimeValue,
 };
 use norn_testkit::hegel::generators as gs;
-
 const MISMATCH: &str = "core.values.unit_mismatch";
-
 pub(crate) fn admitted_catalog(pack: norn_ir::ArtifactEnvelope) -> Vec<PropertyTypeDef> {
     pack.validate().expect("ordinary entity admission");
     let ArtifactPayload::Entity(payload) = pack.payload else {
@@ -51,11 +54,9 @@ pub(crate) fn catalog_ref_property(
 fn catalog() -> Vec<PropertyTypeDef> {
     admitted_catalog(units::pack().expect("typed unit pack"))
 }
-
 fn property(name: &str) -> EffectiveProperty {
     catalog_ref_property("unit", format!("core.units.{name}"), &catalog())
 }
-
 #[test]
 fn val_unit_factor_and_dimension_cannot_be_substituted() {
     crate::checker_fixture::hegel(256, |tc| {
@@ -116,7 +117,6 @@ fn val_unit_admission_preserves_case_and_system() {
         }
     });
 }
-
 fn unit_code() -> impl gs::PrintableGenerator<String> {
     let real: Vec<String> = units::UNITS.iter().map(|unit| unit.0.to_owned()).collect();
     let flipped: Vec<String> = real
@@ -140,11 +140,9 @@ fn unit_code() -> impl gs::PrintableGenerator<String> {
         gs::from_regex("[A-Za-z]{1,5}"),
     ]
 }
-
 fn unit_type(code: &str, system: norn_ir::UnitSystem) -> PropertyType {
     PropertyType::Decimal {
         additivity: norn_ir::PropertyAdditivity::Undeclared {},
-
         scale: norn_ir::WholeNumber(2),
         unit: Some(norn_ir::UnitRef {
             system,
@@ -156,7 +154,6 @@ fn unit_type(code: &str, system: norn_ir::UnitSystem) -> PropertyType {
         unit_source: Vec::new(),
     }
 }
-
 fn declaration(ty: PropertyType) -> norn_ir::ArtifactEnvelope {
     let mut artifact = units::pack().expect("pack");
     "demo.units".clone_into(&mut artifact.artifact_id);
@@ -180,7 +177,6 @@ fn declaration(ty: PropertyType) -> norn_ir::ArtifactEnvelope {
     );
     artifact
 }
-
 fn unit_findings(
     artifact: &norn_ir::ArtifactEnvelope,
     base: &[norn_ir::ArtifactEnvelope],

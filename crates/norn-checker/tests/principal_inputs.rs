@@ -1,15 +1,11 @@
 use crate::ir_fixture as ir;
-use std::collections::BTreeSet;
-
 use norn_ir::ArtifactEnvelope;
 use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
-
+use std::collections::BTreeSet;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
 const UNDECLARED: &str = "rule.validation.principal_input_undeclared";
 const UNKNOWN: &str = "artifact_set.decision.principal_input_unknown";
-
 fn envelope(kind: &str, artifact_id: &str, payload: &Value) -> TestResult<ArtifactEnvelope> {
     Ok(serde_json::from_value(
         ir::Envelope::draft(artifact_id, kind, "expense", artifact_id, "1.0.0")
@@ -18,7 +14,6 @@ fn envelope(kind: &str, artifact_id: &str, payload: &Value) -> TestResult<Artifa
             .payload(payload.clone()),
     )?)
 }
-
 fn entity() -> TestResult<ArtifactEnvelope> {
     envelope(
         "entity",
@@ -32,7 +27,6 @@ fn entity() -> TestResult<ArtifactEnvelope> {
         )),
     )
 }
-
 fn catalog_entries() -> Value {
     json!([
         {"name": "approver", "type": "bool", "source": {"kind": "role"}},
@@ -42,7 +36,6 @@ fn catalog_entries() -> Value {
         {"name": "level", "type": "long", "source": {"kind": "attribute"}}
     ])
 }
-
 fn policy(artifact_id: &str, entries: &Value) -> TestResult<ArtifactEnvelope> {
     envelope(
         "policy",
@@ -55,11 +48,9 @@ fn policy(artifact_id: &str, entries: &Value) -> TestResult<ArtifactEnvelope> {
         }),
     )
 }
-
 fn empty_list() -> Value {
     json!({"type": "array", "items": ir::empty_schema()})
 }
-
 fn rule_payload() -> Value {
     json!({
         "ruleVersion": "2.0",
@@ -94,9 +85,7 @@ fn rule_payload() -> Value {
         "graph": ir::decision_table_graph("principal check", &facts("principal.isApprover"))
     })
 }
-
 const FACTS_CELL: &str = "/graph/nodes/1/content/rules/0/out_facts";
-
 fn rule_with(changes: &[(&str, Value)]) -> TestResult<Value> {
     let mut payload = rule_payload();
     for (pointer, value) in changes {
@@ -106,7 +95,6 @@ fn rule_with(changes: &[(&str, Value)]) -> TestResult<Value> {
     }
     Ok(payload)
 }
-
 fn codes(rule: &Value, policies: &[ArtifactEnvelope]) -> TestResult<BTreeSet<String>> {
     let mut artifacts = vec![entity()?];
     artifacts.extend_from_slice(policies);
@@ -117,17 +105,14 @@ fn codes(rule: &Value, policies: &[ArtifactEnvelope]) -> TestResult<BTreeSet<Str
         .map(|finding| finding.code.as_str().to_owned())
         .collect())
 }
-
 fn catalog() -> TestResult<Vec<ArtifactEnvelope>> {
     Ok(vec![policy("expense.access.policy", &catalog_entries())?])
 }
-
 fn facts(value: &str) -> Value {
     json!(format!(
         "[{{op: 'set', objectType: 'expense.Expense', key: event.expense_id, property: 'approver_confirmed', value: {value}}}]"
     ))
 }
-
 #[test]
 fn principal_reads_require_declaration_and_matching_catalog() {
     crate::checker_fixture::hegel(256, |tc| {

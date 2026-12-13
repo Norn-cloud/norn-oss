@@ -1,8 +1,14 @@
+#![allow(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    missing_docs,
+    reason = "integration-test assertions"
+)]
 use norn_checker::{DefinitionDiff, decode_artifact_json, diff_definition_sets};
 use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
 use std::slice::from_ref;
-
 fn decode(value: &Value) -> norn_ir::ArtifactEnvelope {
     decode_artifact_json(value).expect("fixture is a decodable artifact")
 }
@@ -68,7 +74,6 @@ fn endorsement_changes_preserve_authority_boundaries() {
             }
             set.iter().map(decode).collect::<Vec<_>>()
         };
-
         let before = set(&[]);
         let rule = if change_rule {
             format!("signature/{suffix}")

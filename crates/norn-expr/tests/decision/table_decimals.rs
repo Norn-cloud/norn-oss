@@ -7,9 +7,7 @@ use norn_expr::{
 use norn_ir::{RuleRoot, RuntimeValue};
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
-
 const RULE_JSON: &str = include_str!("../fixtures/decision/decimal_table_rule.json");
-
 #[test]
 fn decision_table_exact_decimals_duplicate_cells_and_refusals()
 -> Result<(), Box<dyn std::error::Error>> {

@@ -5,9 +5,7 @@
     clippy::panic,
     reason = "bounded regression fixtures"
 )]
-
 use super::*;
-
 fn oracle(parents: &[Option<usize>]) -> BTreeSet<usize> {
     let parent = |node: usize| parents.get(node).copied().flatten();
     (0..parents.len())
@@ -18,7 +16,6 @@ fn oracle(parents: &[Option<usize>]) -> BTreeSet<usize> {
         })
         .collect()
 }
-
 fn evaluate(
     parents: &[Option<usize>],
     budget: Budget,
@@ -43,7 +40,6 @@ fn evaluate(
         classification.usage,
     ))
 }
-
 #[test]
 fn every_small_single_parent_graph_matches_the_old_oracle() {
     norn_testkit::finite::check_property(0_usize..=4, |size| {
@@ -64,10 +60,8 @@ fn every_small_single_parent_graph_matches_the_old_oracle() {
         }
     });
 }
-
 fn executor_cycles(parents: &[Option<usize>]) -> BTreeSet<usize> {
     use norn_datalog::{ExecBudget, Facts, Value, overlap};
-
     let scope = Value::Scope(norn_ir::ScopeRef::default());
     let name = |index: usize| Value::Text(format!("test.N{index:04}"));
     let facts = Facts::from([(

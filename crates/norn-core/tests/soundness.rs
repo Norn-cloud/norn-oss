@@ -80,7 +80,7 @@ fn check_budget(seed: u64, core: &AdmittedCore, inputs: &ValidatedInputs, report
     assert!(got.reads.is_subset(&base.reads) && got.exists.is_subset(&base.exists));
 }
 
-fn check(seed: u64) -> (BTreeSet<TrapKind>, bool) {
+fn assert_sound(seed: u64) -> (BTreeSet<TrapKind>, bool) {
     let (mut generator, prog, core) = admitted(seed);
     let decoded: CoreProgram =
         serde_json::from_str(&serde_json::to_string(&prog).unwrap()).unwrap();
@@ -123,7 +123,7 @@ fn check(seed: u64) -> (BTreeSet<TrapKind>, bool) {
 #[test]
 fn admitted_programs_are_sound() {
     Hegel::new(|tc| {
-        check(tc.draw(gs::integers::<u64>()));
+        assert_sound(tc.draw(gs::integers::<u64>()));
     })
     .settings(
         Settings::new()
@@ -141,7 +141,7 @@ fn generator_reaches_every_trap_kind_and_total_programs() {
     };
     let (mut kinds, mut totals) = (BTreeSet::new(), 0_usize);
     crate::check_property(0_u64..3000, |seed| {
-        let (seen, total) = check(seed);
+        let (seen, total) = assert_sound(seed);
         kinds.extend(seen);
         totals = totals.saturating_add(usize::from(total));
     });

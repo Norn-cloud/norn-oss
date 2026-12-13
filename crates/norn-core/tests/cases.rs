@@ -1,8 +1,6 @@
 //! Edge cases over the shared typed vectors; each case's keys (`admitError`,
 //! `exactTraps`, `exit`, `exactFuel`, `costBound`, ..) name the checks `conformance` runs.
-
-use std::collections::{BTreeMap, BTreeSet};
-
+use crate::programs::{env, list_of, number, program, root, rows, text, v};
 use norn_core::persisted::parse_instant_nanos;
 use norn_core::{
     AdmittedCore, ContractError, Date, Dec, ErrorCode, EvalExit, SettingVersion, Settings,
@@ -14,26 +12,21 @@ use norn_ir::v2::core::{
 use norn_ir::v2::idx::{Idx, IdxVec, ParamId};
 use norn_ir::v2::ty::CoreType;
 use serde_json::{Value as Json, from_value, json};
-
-use crate::programs::{env, list_of, number, program, root, rows, text, v};
-
+use std::collections::{BTreeMap, BTreeSet};
 fn named(name: &str, budget: u64) -> AdmittedCore {
     let prog = program(&Json::from(format!("@{name}")), &Json::Null);
     admit_core(prog, &env(budget)).unwrap()
 }
-
 fn run_args(core: &AdmittedCore, params: Vec<Value>) -> EvalExit {
     let inputs = ValidatedInputs::new(core, params, BTreeMap::new()).unwrap();
     eval(core, &inputs).unwrap().exit
 }
-
 fn instant(raw: &Json) -> i128 {
     match raw.as_str() {
         Some(stamp) if stamp.contains('T') => parse_instant_nanos(stamp).unwrap(),
         _ => number(raw),
     }
 }
-
 fn value(raw: &Json) -> Value {
     if raw.as_str() == Some("none") {
         return Value::None;
@@ -57,7 +50,6 @@ fn value(raw: &Json) -> Value {
         other => panic!("unknown value tag: {other}"),
     }
 }
-
 fn assert_admission(core: &AdmittedCore, case: &Json, label: &str) {
     let seen: BTreeSet<TrapKind> = core.report().traps.iter().map(|site| site.kind).collect();
     let listed = |key: &str| case.get(key).map(|raw| from_value(raw.clone()).unwrap());
@@ -87,7 +79,6 @@ fn assert_admission(core: &AdmittedCore, case: &Json, label: &str) {
         assert!(ok, "{label}: {key} {seen:?}");
     }
 }
-
 fn assert_exit(got: &EvalExit, want: &Json, label: &str) {
     if let Some(len) = want.get("listLen") {
         let EvalExit::Value(Value::List(items)) = got else {
@@ -106,7 +97,6 @@ fn assert_exit(got: &EvalExit, want: &Json, label: &str) {
     };
     assert_eq!(*got, want, "{label}");
 }
-
 fn case_inputs(core: &AdmittedCore, case: &Json) -> Result<ValidatedInputs, ContractError> {
     let all = |key: &str| case.get(key).map_or(&[][..], rows);
     let params = all("params").iter().map(value).collect();
@@ -130,8 +120,7 @@ fn case_inputs(core: &AdmittedCore, case: &Json) -> Result<ValidatedInputs, Cont
     };
     base.with_settings(core, settings)
 }
-
-fn conformance(name: &str) {
+fn assert_conformance(name: &str) {
     for case in rows(&root()["cases"][name]) {
         let label = text(&case["label"]);
         let budget = case.get("budget").map_or(1000, number::<u64>);
@@ -172,7 +161,6 @@ fn conformance(name: &str) {
         }
     }
 }
-
 fn single(param: Option<CoreType>, ty: CoreType, op: Op) -> CoreProgram {
     let mut params = IdxVec::new();
     if let Some(ty) = param {
@@ -187,7 +175,6 @@ fn single(param: Option<CoreType>, ty: CoreType, op: Op) -> CoreProgram {
         body,
     }
 }
-
 #[test]
 fn month_arithmetic_clamps_or_rejects_month_ends() {
     for entry in rows(&root()["monthEnds"]) {
@@ -202,7 +189,6 @@ fn month_arithmetic_clamps_or_rejects_month_ends() {
     }
     crate::check_property(["monthProgram"], conformance);
 }
-
 #[test]
 fn intervals_overlap_matches_1296_point_oracle_and_is_conservatively_fallible() {
     let core = named("intervals_overlap", 100);
@@ -225,35 +211,31 @@ fn intervals_overlap_matches_1296_point_oracle_and_is_conservatively_fallible() 
     });
     assert_eq!(counts, [1071, 155, 70]);
 }
-
 #[test]
 fn checked_arithmetic_traps_where_the_analysis_says() {
-    crate::check_property(["checkedArith"], conformance);
+    crate::check_property(["checkedArith"], |name| assert_conformance(name));
 }
-
 #[test]
 fn division_rounds_explicitly_and_traps_on_min_over_minus_one_and_zero() {
-    crate::check_property(["division"], conformance);
+    crate::check_property(["division"], |name| assert_conformance(name));
 }
-
 #[test]
 fn branch_conditions_narrow_divisors() {
-    crate::check_property(["branchNarrowing"], conformance);
+    crate::check_property(["branchNarrowing"], |name| assert_conformance(name));
 }
-
 #[test]
 fn is_some_guards_narrow_options() {
-    crate::check_property(["optionNarrowing"], conformance);
+    crate::check_property(["optionNarrowing"], |name| assert_conformance(name));
 }
-
 #[test]
 fn fold_fuel_is_bounded_by_list_length_and_budget() {
-    crate::check_property(["foldFuel"], conformance);
+    crate::check_property(["foldFuel"], |name| assert_conformance(name));
 }
-
 #[test]
 fn admission_refuses_ill_formed_programs() {
-    crate::check_property(["illFormed", "admissionTables"], conformance);
+    crate::check_property(["illFormed", "admissionTables"], |name| {
+        assert_conformance(name);
+    });
     for wire in rows(&root()["wires"]) {
         let parsed = serde_json::from_str::<CoreProgram>(text(&wire[0]));
         assert_eq!(parsed.is_ok(), wire[1] == true, "{wire}");

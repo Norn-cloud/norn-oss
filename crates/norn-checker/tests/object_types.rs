@@ -1,4 +1,11 @@
-#![allow(clippy::pedantic, reason = "integration-test crate")]
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::pedantic,
+    missing_docs,
+    reason = "integration-test crate"
+)]
 #![deny(
     clippy::match_wildcard_for_single_variants,
     clippy::format_collect,
@@ -8,7 +15,6 @@
     clippy::needless_pass_by_value,
     clippy::large_futures
 )]
-
 use norn_checker::{check_object_type_defs, object_types::codes};
 use norn_ir::ObjectTypeDef;
 use norn_testkit::hegel::generators as gs;

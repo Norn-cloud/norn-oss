@@ -1,3 +1,9 @@
+#![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    missing_docs,
+    reason = "integration scenarios"
+)]
 use crate::checker_fixture::check_set as findings;
 use crate::checker_fixture::ints;
 use crate::ir_fixture as ir;
@@ -6,14 +12,11 @@ use norn_ir::{ArtifactEnvelope, ResourceLimitProfile};
 use norn_testkit::hegel::generators as gs;
 use serde_json::json;
 use std::collections::BTreeSet;
-
 const CORE_PROGRAMS: &str = include_str!("../../../fixtures/ir/defined-concept-test-programs.json");
-
 fn core_program(name: &str) -> serde_json::Value {
     serde_json::from_str::<serde_json::Value>(CORE_PROGRAMS).expect("fixtures")["programs"][name]
         .clone()
 }
-
 fn declaration(id: &str, version: &str, dependencies: &[(&str, &str)]) -> ArtifactEnvelope {
     serde_json::from_value(ir::Envelope::draft(id, "defined_concept", "test", "Class", version).depending_on(json!(dependencies.iter().map(|(id, version)| json!({
             "artifactId":id, "version":version, "kind":"defined_concept", "required":true
@@ -31,7 +34,6 @@ fn cycles(candidates: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<Str
         .filter_map(|finding| finding.artifact_id)
         .collect()
 }
-
 #[test]
 fn classification_cycle_matches_transitive_closure() {
     crate::checker_fixture::hegel(256, |tc| {
@@ -60,7 +62,6 @@ fn classification_cycle_matches_transitive_closure() {
         assert_eq!(cycles(&declarations, &[]).is_empty(), acyclic);
     });
 }
-
 fn item() -> ArtifactEnvelope {
     serde_json::from_value(
         ir::Envelope::draft("test.Item.entity", "entity", "test", "Item", "1.0.0").payload(
@@ -78,7 +79,6 @@ fn qualified() -> ArtifactEnvelope {
     wire["payload"]["predicate"] = core_program("amount-gt-100");
     serde_json::from_value(wire).expect("qualified declaration")
 }
-
 #[test]
 fn excessive_resource_bounds_never_admit() {
     const PATHS: &str = "decide/cpu_p99_micros decide/fuel_envelope_micros decide/fuel_units \
@@ -108,7 +108,6 @@ fn excessive_resource_bounds_never_admit() {
         assert!(findings(&[class], &[item()]).iter().any(refused));
     });
 }
-
 fn classifier(wire: serde_json::Value) -> norn_checker::classification::Classifier {
     norn_checker::classification::Classifier::prepare(
         &serde_json::from_value(wire).expect("class"),
@@ -126,7 +125,6 @@ fn row(id: &str, amount: i64) -> (String, norn_ir::RuntimeValue) {
         norn_ir::RuntimeValue::from_json_text(format!("{{\"amount\":{amount}}}")).expect("row"),
     )
 }
-
 #[test]
 fn graph_classify_matches_recompute_over_original_ids() {
     crate::checker_fixture::hegel(256, |tc| {

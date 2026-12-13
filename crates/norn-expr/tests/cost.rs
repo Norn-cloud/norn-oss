@@ -17,7 +17,6 @@
     clippy::needless_pass_by_value,
     clippy::large_futures
 )]
-
 //! Structural and static cost bounds of `norn-expr/4` and the metered evaluation budget.
 use super::support::env_for;
 use norn_expr::check::codes;
@@ -27,7 +26,6 @@ use norn_expr::{
 };
 use norn_ir::ResourceLimitProfile;
 use std::collections::BTreeMap;
-
 const SKU: &str = "retail.Sku";
 fn limits() -> ResourceLimitProfile {
     ResourceLimitProfile::norn_limits_v1()
@@ -44,14 +42,12 @@ fn metered_at_bound(expression: &Expression, context: &Value, bound: u64) -> nor
     );
     ev
 }
-
 fn compile_rejects(source: &str, code: &str) {
     match Expression::compile(source) {
         Err(ExprError::Compile { message }) => assert!(message.contains(code), "{message}"),
         other => panic!("expected a compile error with {code}, got {other:?}"),
     }
 }
-
 #[test]
 fn temporal_timestamp_copy_estimate_bounds_canonical_widths() {
     let ctx = Value::object::<String>([]);
@@ -78,7 +74,6 @@ fn temporal_timestamp_copy_estimate_bounds_canonical_widths() {
         );
     }
 }
-
 fn canonical_bytes(value: &Value) -> usize {
     use norn_ir::canonical::{JsonValue, serialize};
     fn json(value: &Value) -> JsonValue {
@@ -122,7 +117,6 @@ fn bound_and_use(source: &str, context: &Value) -> (u64, u64) {
     let (ev, b) = evaluate_at_estimate(source, context);
     (ev.units_used(), b)
 }
-
 #[test]
 fn evaluator_inputs_are_nfc_normalized_so_canonical_bytes_bound_them() {
     crate::check_property(100_000..=100_002, |count| {
@@ -147,7 +141,6 @@ fn evaluator_inputs_are_nfc_normalized_so_canonical_bytes_bound_them() {
         );
     });
 }
-
 #[test]
 fn result_copies_charge_every_value() {
     crate::check_property(1000..=1002, |count| {
@@ -166,7 +159,6 @@ fn result_copies_charge_every_value() {
         );
     });
 }
-
 #[test]
 fn wide_shallow_multi_bracket_expression_admits_while_deep_nesting_fails() {
     let env = ZenTypeEnv::input_only(

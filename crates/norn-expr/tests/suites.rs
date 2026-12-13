@@ -11,19 +11,10 @@
     unreachable_pub,
     reason = "each suite keeps the visibility it had as its own test binary"
 )]
-
-#[allow(
-    clippy::arithmetic_side_effects,
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    clippy::expect_used,
-    clippy::panic,
-    reason = "shared expression fixture helpers use test-only panics and bounded size casts"
-)]
-mod support;
-
 #[path = "check.rs"]
 mod check;
+#[path = "corpus.rs"]
+mod corpus;
 #[path = "cost.rs"]
 mod cost;
 #[path = "decimal_binding_zero.rs"]
@@ -56,11 +47,19 @@ mod decision_support;
 mod decision_table_decimals;
 #[path = "profile_conformance.rs"]
 mod profile_conformance;
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "shared expression fixture helpers use test-only panics and bounded size casts"
+)]
+mod support;
 #[path = "temporal_intervals.rs"]
 mod temporal_intervals;
 #[path = "type_env.rs"]
 mod type_env;
-
 fn check_property<T>(domain: impl IntoIterator<Item = T>, law: impl FnMut(T)) {
     let mut cases = domain.into_iter().peekable();
     assert!(cases.peek().is_some(), "empty property domain");

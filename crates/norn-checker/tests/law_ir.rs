@@ -1,5 +1,10 @@
-#![allow(clippy::pedantic, reason = "law contract assertions")]
-
+#![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::pedantic,
+    missing_docs,
+    reason = "law contract assertions"
+)]
 use crate::{
     checker_fixture::{assert_code, check_set},
     ir_fixture as ir,
@@ -17,51 +22,38 @@ use norn_testkit::hegel::generators as gs;
 use norn_testkit::hegel::{Hegel, generators};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-
 const ORDER: &str = "commerce.SalesOrder.entity";
-
 const CONTRACT: &str = "core.Order.interface";
-
 const RECORDS: &str = include_str!("../../../fixtures/law-ir/entities.json");
-
 const LAWS: &str = include_str!("../../../fixtures/law-ir/laws.json");
-
 const RETAINED_BUDGET: Budget = Budget {
     max_nodes: 128,
     max_edges: 1024,
     max_steps: 4096,
 };
-
 fn decode<T: serde::de::DeserializeOwned>(value: Value) -> T {
     serde_json::from_value(value).expect("fixture decodes")
 }
-
 fn laws() -> Vec<Value> {
     serde_json::from_str(LAWS).expect("law fixtures")
 }
-
 fn entities() -> Vec<ArtifactEnvelope> {
     serde_json::from_str(RECORDS).expect("entity fixtures")
 }
-
 fn root<T: serde::de::DeserializeOwned>(artifact: &ArtifactEnvelope) -> T {
     decode(json!(artifact.payload.to_json_value()))
 }
-
 fn payload(kind: &ArtifactKind, root: &impl serde::Serialize) -> ArtifactPayload {
     ArtifactPayload::from_kind_json(kind, decode(json!(root))).expect("payload")
 }
-
 fn find<'a>(base: &'a mut [ArtifactEnvelope], id: &str) -> &'a mut ArtifactEnvelope {
     base.iter_mut()
         .find(|artifact| artifact.artifact_id == id)
         .expect("fixture artifact")
 }
-
 fn diagnostics(values: Vec<Value>, base: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
     check_set(&values.into_iter().map(decode).collect::<Vec<_>>(), base)
 }
-
 fn project(
     law: &ArtifactEnvelope,
     base: &[ArtifactEnvelope],
@@ -77,14 +69,12 @@ fn project(
         budget,
     )
 }
-
 fn projected(
     law: &ArtifactEnvelope,
     base: &[ArtifactEnvelope],
 ) -> Vec<norn_ir::verification::EffectiveLawInstance> {
     project(law, base, RETAINED_BUDGET).expect("complete projection")
 }
-
 fn pack_ref(id: &str, pack: &ArtifactEnvelope) -> PackInstanceRef {
     PackInstanceRef {
         instance_id: id.into(),
@@ -95,7 +85,6 @@ fn pack_ref(id: &str, pack: &ArtifactEnvelope) -> PackInstanceRef {
         },
     }
 }
-
 fn membership_case() -> (ArtifactEnvelope, Vec<ArtifactEnvelope>) {
     let mut base: Vec<ArtifactEnvelope> = [
         include_str!("fixtures/mapping/model/core.order.interface.json"),
@@ -164,27 +153,23 @@ fn membership_case() -> (ArtifactEnvelope, Vec<ArtifactEnvelope>) {
     assert_eq!(check_set(&base, &[]), [], "retained fixture admission");
     (law, base)
 }
-
 fn membership(
     law: &ArtifactEnvelope,
     base: &[ArtifactEnvelope],
 ) -> Result<RetainedLawMembership, Vec<Diagnostic>> {
     retained_law_membership(law, base, RETAINED_BUDGET)
 }
-
 fn update_instances(owner: &mut ArtifactEnvelope, edit: impl FnOnce(&mut Vec<PackInstance>)) {
     let mut definition: CompositionPackRoot = root(owner);
     edit(definition.instances.as_mut().expect("pack instances"));
     owner.payload = payload(&ArtifactKind::BusinessPack, &definition);
 }
-
 fn instance_ref(node: &PackInstance) -> PackInstanceRef {
     PackInstanceRef {
         instance_id: node.instance_id.clone(),
         pack: node.pack.clone(),
     }
 }
-
 #[test]
 fn law_contained_every_ordering_preserves_effective_instances() {
     let (law, base) = membership_case();
@@ -197,7 +182,6 @@ fn law_contained_every_ordering_preserves_effective_instances() {
     })
     .run();
 }
-
 #[test]
 fn law_types_and_absent_bindings_fail_closed() {
     crate::checker_fixture::hegel(256, |tc| {

@@ -18,17 +18,14 @@
     clippy::needless_pass_by_value,
     clippy::large_futures
 )]
-
 //! Conformance with the published profile `norn-zen/7` (`PROFILE.md`,
 //! ): positive and negative fixtures per rule section, the
 //! zen adoption review's mandatory counterexamples, and the pin that ties
 //! `PROFILE.md`'s content to the profile id.
-
 use super::support::{Model, eval, fields, verdict};
 use norn_expr::check::CHECKER_PROFILE;
 use norn_expr::{Type, Value, ZenTypeEnv};
 use norn_ir::TimezonePolicy;
-
 fn probe_env() -> ZenTypeEnv {
     let mut model = Model::retail();
     let mut properties: Vec<serde_json::Value> = (0..40)
@@ -69,20 +66,17 @@ fn probe_env() -> ZenTypeEnv {
         ]))
         .expect("input")
 }
-
 #[track_caller]
 fn admitted(source: &str, expected: &Type) {
     if let Err(codes) = verdict(&probe_env(), source, expected) {
         panic!("`{source}` is in {CHECKER_PROFILE} but was rejected: {codes:?}");
     }
 }
-
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn year_zero_wire_values_evaluate_as_temporals() {
     use norn_expr::temporal::{canonical_timestamp, validate_date};
     use norn_testkit::hegel::{self, generators::integers};
-
     hegel::Hegel::new(|tc| {
         let day = tc.draw(integers::<u8>().min_value(1).max_value(29));
         let nanos = tc.draw(integers::<u32>().max_value(999_999_999));

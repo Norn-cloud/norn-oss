@@ -23,7 +23,7 @@ pub(super) fn interface_lineage<'a>(
             active.remove(&current.name);
             complete.insert(&current.name);
             lineage.push(current);
-        } else if !complete.contains(&current.name) {
+        } else if complete.get(&current.name).is_none() {
             if !active.insert(&current.name) {
                 return Err(current.name.clone());
             }

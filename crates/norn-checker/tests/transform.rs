@@ -1,13 +1,14 @@
 #![allow(
     clippy::arithmetic_side_effects,
+    clippy::expect_used,
+    clippy::indexing_slicing,
     clippy::needless_pass_by_value,
+    clippy::panic,
     clippy::string_slice,
     clippy::too_many_lines,
+    missing_docs,
     reason = "integration-test crate"
 )]
-
-use std::collections::{BTreeMap, BTreeSet};
-
 use crate::checker_fixture::ints;
 use crate::ir_fixture as ir;
 use norn_checker::Diagnostic;
@@ -17,18 +18,16 @@ use norn_ir::metric::TimeGrain;
 use norn_ir::{ArtifactEnvelope, Decimal, RuntimeValue};
 use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
-
+use std::collections::{BTreeMap, BTreeSet};
 const TYPES: [(&str, &str); 4] = [
     ("customer", "shop.Customer"),
     ("tag", "shop.Tag"),
     ("order", "shop.Order"),
     ("lead", "shop.Lead"),
 ];
-
 fn j(raw: &str) -> Value {
     serde_json::from_str(raw).expect(raw)
 }
-
 fn artifact(id: &str, kind: &str, dependencies: Value, payload: Value) -> Value {
     ir::Envelope::draft(id, kind, "shop", id, "0.1.0")
         .scoped(ir::demo_scope())
@@ -36,12 +35,10 @@ fn artifact(id: &str, kind: &str, dependencies: Value, payload: Value) -> Value 
         .depending_on(dependencies)
         .payload(payload)
 }
-
 fn entity(name: &str, mut object_type: Value) -> Value {
     object_type["name"] = json!(name);
     artifact(name, "entity", json!([]), ir::entity(object_type))
 }
-
 fn ontology() -> Vec<Value> {
     vec![
         entity(
@@ -68,7 +65,6 @@ fn ontology() -> Vec<Value> {
         ),
     ]
 }
-
 fn view(nodes: Value, output: &str) -> Value {
     let deps: Vec<_> = TYPES
         .iter()
@@ -85,37 +81,30 @@ fn view(nodes: Value, output: &str) -> Value {
         json!({"viewVersion":"0.1","viewId":"shop.view","inputs":inputs,"calc":{"kind":"relational","nodes":nodes,"output":output},"outputSchema":{},"maintenance":"recompute_on_read"}),
     )
 }
-
 fn envelopes(docs: Vec<Value>) -> Vec<ArtifactEnvelope> {
     docs.into_iter()
         .map(|v| serde_json::from_value(v).expect("artifact"))
         .collect()
 }
-
 fn findings_of(pool: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
     crate::checker_fixture::check_set(pool, &[])
 }
-
 fn admit_pool(pool: &[ArtifactEnvelope]) -> TransformPlan {
     let found = findings_of(pool);
     assert_eq!(found, [], "{found:#?}");
     admit(pool.last().expect("view"), pool, &BTreeSet::new()).expect("admitted")
 }
-
 fn admitted(nodes: Value, output: &str) -> TransformPlan {
     let mut docs = ontology();
     docs.push(view(nodes, output));
     admit_pool(&envelopes(docs))
 }
-
 pub(super) fn num(text: &str) -> RuntimeValue {
     RuntimeValue::Number(Decimal::parse(text).expect("decimal"))
 }
-
 pub(super) fn s(text: &str) -> RuntimeValue {
     RuntimeValue::String(text.to_owned())
 }
-
 pub(super) fn row(id: &str, values: &[(&str, RuntimeValue)]) -> InputRow {
     InputRow {
         id: id.to_owned(),
@@ -126,7 +115,6 @@ pub(super) fn row(id: &str, values: &[(&str, RuntimeValue)]) -> InputRow {
             .collect(),
     }
 }
-
 fn order(id: &str, placed_at: &str, currency: &str, amount: &str) -> InputRow {
     row(
         id,
@@ -140,7 +128,6 @@ fn order(id: &str, placed_at: &str, currency: &str, amount: &str) -> InputRow {
         ],
     )
 }
-
 fn with(extra: Value) -> Value {
     let mut nodes = extra.as_object().expect("nodes").clone();
     let mut read = BTreeSet::new();
@@ -161,7 +148,6 @@ fn with(extra: Value) -> Value {
     }
     Value::Object(nodes)
 }
-
 fn pipeline() -> TransformPlan {
     admitted(
         with(j(
@@ -170,9 +156,7 @@ fn pipeline() -> TransformPlan {
         "w",
     )
 }
-
 type Order = (String, String, String, String);
-
 fn orders(tc: &norn_testkit::hegel::TestCase) -> Vec<Order> {
     let (day, cents, cust) = (ints(0_u32, 39), ints(0_i64, 4_999), ints(0_usize, 3));
     let rows = tc.draw(gs::vecs(norn_testkit::hegel::tuples!(day, cents, cust)).max_size(29));
@@ -183,7 +167,6 @@ fn orders(tc: &norn_testkit::hegel::TestCase) -> Vec<Order> {
     };
     rows.into_iter().enumerate().map(order).collect()
 }
-
 fn bucket(date: &str, grain: TimeGrain) -> String {
     let bucketed = norn_checker::transform::eval::bucket(
         &norn_expr::Value::String(date.to_owned()),
@@ -196,7 +179,6 @@ fn bucket(date: &str, grain: TimeGrain) -> String {
     };
     text
 }
-
 #[test]
 fn evaluation_is_deterministic_under_input_order() {
     crate::checker_fixture::hegel(256, |tc| {
@@ -254,7 +236,6 @@ fn evaluation_is_deterministic_under_input_order() {
         assert_eq!(forward.rows.iter().map(members).sum::<usize>(), positive);
     });
 }
-
 #[test]
 fn calendar_buckets_follow_iso_utc() {
     crate::checker_fixture::hegel(256, |tc| {
@@ -274,13 +255,10 @@ fn calendar_buckets_follow_iso_utc() {
         assert_eq!(bucket(&date, TimeGrain::Day), date);
     });
 }
-
 const MONTH_DAYS: [u32; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-
 fn leap(year: u32) -> bool {
     year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400))
 }
-
 fn add_days(start: &str, days: u32) -> String {
     let (mut y, mut m, mut d): (u32, u32, u32) = (
         start[..4].parse().expect("y"),
@@ -301,11 +279,9 @@ fn add_days(start: &str, days: u32) -> String {
     }
     format!("{y:04}-{m:02}-{d:02}")
 }
-
 fn weekday(date: &str) -> u32 {
     days_between("2019-12-30", date) % 7
 }
-
 fn days_between(from: &str, to: &str) -> u32 {
     let (mut n, mut cur) = (0, from.to_owned());
     while cur != to {

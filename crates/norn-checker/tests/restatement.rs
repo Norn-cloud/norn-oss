@@ -1,8 +1,14 @@
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    missing_docs,
+    reason = "integration-test crate"
+)]
 use norn_checker::metric::restate::{restate_question, restatement_sha256};
 use norn_ir::{MetricDefinition, QuestionIR};
 use norn_testkit::hegel::generators as gs;
 use serde_json::Value;
-
 fn fixtures() -> (Value, Vec<MetricDefinition>) {
     use crate::core_preservation_fixtures::{read_json, repo_root};
     let root = repo_root();
@@ -13,12 +19,10 @@ fn fixtures() -> (Value, Vec<MetricDefinition>) {
         serde_json::from_value(metrics).expect("metric declarations"),
     )
 }
-
 mod semantic {
     use norn_testkit::hegel::TestCase;
     use norn_testkit::hegel::generators as gs;
     use serde_json::{Value, json};
-
     pub(super) const FIELDS: [&str; 9] = [
         "name",
         "objectSet",
@@ -30,7 +34,6 @@ mod semantic {
         "freshness",
         "compare",
     ];
-
     const TIMESTAMPS: [&str; 6] = [
         "2025-12-29T00:00:00Z",
         "2026-07-06T00:00:00Z",
@@ -39,26 +42,21 @@ mod semantic {
         "2026-07-06T09:30:15.5Z",
         "2026-10-26T00:00:00Z",
     ];
-
     fn pick<T: Clone + std::fmt::Debug + Send + Sync>(tc: &TestCase, values: Vec<T>) -> T {
         tc.draw(gs::sampled_from(values))
     }
-
     fn many<T>(tc: &TestCase, min: usize, max: usize, mut item: impl FnMut() -> T) -> Vec<T> {
         let len = tc.draw(crate::checker_fixture::ints::<usize>(min, max));
         (0..len).map(|_| item()).collect()
     }
-
     fn maybe<T>(tc: &TestCase, item: impl FnOnce() -> T) -> Option<T> {
         tc.draw(gs::booleans()).then(item)
     }
-
     fn path(tc: &TestCase) -> Value {
         let links = many(tc, 0, 2, || pick(tc, vec!["lot", "supplier"]));
         let property = pick(tc, vec!["occurred_at", "metal", "input"]);
         json!({ "links": links, "property": property })
     }
-
     fn selection(tc: &TestCase) -> Value {
         let metric = pick(tc, vec!["demo.yield", "demo.input", "demo.recovered"]);
         match maybe(tc, || {
@@ -71,7 +69,6 @@ mod semantic {
             Some(rollup) => json!({ "metric": metric, "reaggregate": rollup }),
         }
     }
-
     fn filter(tc: &TestCase) -> Value {
         let values = vec![
             json!(null),
@@ -91,7 +88,6 @@ mod semantic {
         let value = pick(tc, values);
         json!({ "path": path, "operator": operator, "value": value })
     }
-
     fn freshness(tc: &TestCase) -> Value {
         match tc.draw(gs::integers::<u8>().max_value(2)) {
             0 => json!({ "kind": "live", "maxAgeMs": pick(tc, vec![1000_u64, 1500, 5000, 60000]) }),
@@ -99,7 +95,6 @@ mod semantic {
             _ => json!({ "kind": "as_of", "at": pick(tc, TIMESTAMPS.to_vec()) }),
         }
     }
-
     fn comparison(tc: &TestCase) -> Option<Value> {
         maybe(tc, || {
             pick(
@@ -115,7 +110,6 @@ mod semantic {
             )
         })
     }
-
     pub(super) fn question(tc: &TestCase) -> Value {
         let name = pick(tc, vec!["demo.a", "demo.b"]);
         let object_set = pick(tc, vec!["demo.Conversion", "demo.Lot", "plant.Conversion"]);
@@ -152,13 +146,11 @@ mod semantic {
         question
     }
 }
-
 fn meaning(question: &QuestionIR) -> QuestionIR {
     let mut meaning = question.clone();
     meaning.name = String::new();
     meaning
 }
-
 #[test]
 fn a_change_in_meaning_changes_the_words_and_the_hash() {
     crate::checker_fixture::hegel(1024, |tc| {

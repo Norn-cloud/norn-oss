@@ -5,14 +5,12 @@ use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
 use norn_ir::v2::ty::CoreType;
 use norn_testkit::hegel::generators::{self as gs, Generator as _};
 use norn_testkit::hegel::{TestCase, one_of, tuples};
-
 const D2_LO: &str = "-792281625142643375935439503.35";
 const D2_HI: &str = "792281625142643375935439503.35";
 const STORED_LO: &str = "-1000000000000.00";
 const STORED_HI: &str = "1000000000000.00";
 const D6_LO: &str = "-79228162514264337593543.950335";
 const D6_HI: &str = "79228162514264337593543.950335";
-
 fn dec(scale: u8, lo: &str, hi: &str) -> CoreType {
     serde_json::from_value(json!({"kind":"decimal","scale":scale,"lo":lo,"hi":hi})).expect("dec")
 }
@@ -89,12 +87,10 @@ fn run(artifacts: &[Value]) -> Vec<ValueCheck> {
 fn codes(check: &ValueCheck) -> Vec<&'static str> {
     check.findings.iter().map(|finding| finding.code).collect()
 }
-
 fn scaled(scale: u64) -> &'static PropertyType {
     let desc = json!({"kind":"decimal","scale":scale});
     Box::leak(Box::new(serde_json::from_value(desc).expect("decimal")))
 }
-
 fn emit_atom(ops: &mut Vec<(CoreType, Op)>, (term, op, val): (u8, BinOp, i64)) -> ValueId {
     let (d2, sum) = (
         dec(2, STORED_LO, STORED_HI),
@@ -122,7 +118,6 @@ fn emit_atom(ops: &mut Vec<(CoreType, Op)>, (term, op, val): (u8, BinOp, i64)) -
     };
     push(CoreType::Bool, bin(op, lhs, rhs))
 }
-
 fn evaluator(program: &CoreProgram, a: i128, b: i128) -> Option<bool> {
     use norn_core::{CoreEnv, EvalExit, ValidatedInputs, Value as CoreValue, admit_core, eval};
     let aliases = BTreeMap::from([("self".to_owned(), ReadSource::Snapshot)]);
@@ -143,11 +138,9 @@ fn evaluator(program: &CoreProgram, a: i128, b: i128) -> Option<bool> {
     };
     Some(flag)
 }
-
 fn point() -> impl gs::PrintableGenerator<(i128, i128)> {
     tuples!(crate::ints(-400_i128, 399), crate::ints(-400_i128, 399))
 }
-
 fn programs(tc: &TestCase) -> CoreProgram {
     use BinOp::{And, Eq, Ge, Gt, Le, Lt, Ne, Or};
     let cmps = || gs::sampled_from(vec![Eq, Ne, Lt, Le, Gt, Ge]);
@@ -165,7 +158,6 @@ fn programs(tc: &TestCase) -> CoreProgram {
     }
     core(ops)
 }
-
 #[test]
 fn verdicts_agree_with_the_real_evaluator() {
     crate::hegel(256, |tc| {
@@ -191,7 +183,6 @@ fn verdicts_agree_with_the_real_evaluator() {
         }
     });
 }
-
 fn renamed(program: &CoreProgram) -> CoreProgram {
     let text = serde_json::to_string(program).expect("program");
     let text = text
@@ -205,7 +196,6 @@ fn member_codes(checks: &[ValueCheck], member: &str) -> Vec<&'static str> {
         .find(|check| check.member == member)
         .map_or_else(Vec::new, codes)
 }
-
 #[test]
 fn pipeline_findings_agree_with_the_evaluator() {
     crate::hegel(64, |tc| {
@@ -216,7 +206,8 @@ fn pipeline_findings_agree_with_the_evaluator() {
         let mut subject = law("test.generated", None, &stored);
         if excused {
             let cond = serde_json::to_value(cmp("paid", BinOp::Gt, "0")).expect("cond");
-            subject["payload"]["exceptions"] = json!([{"id":"waiver","overrides":"test.generated","condition":cond,"rationale":"Waived","source":{"artifactId":"test.generated.law","pointer":"/payload/exceptions/0"}}]);
+            let law_id = subject["artifactId"].clone();
+            subject["payload"]["exceptions"] = json!([{"id":"waiver","overrides":"test.generated","condition":cond,"rationale":"Waived","source":{"artifactId":law_id,"pointer":"/payload/exceptions/0"}}]);
         }
         let guard = serde_json::to_value(&stored).expect("guard");
         let floor = law("test.floor", None, &cmp("amount", BinOp::Gt, "10"));
@@ -245,7 +236,6 @@ fn pipeline_findings_agree_with_the_evaluator() {
         }
     });
 }
-
 #[test]
 fn witness_replay_requires_storage_and_the_evaluator() {
     crate::hegel(64, |tc| {
@@ -273,7 +263,6 @@ fn witness_replay_requires_storage_and_the_evaluator() {
         assert!(replay(decimal(amount, 2), &mut 0).is_err());
     });
 }
-
 #[test]
 fn exhausted_work_is_reported_as_an_unknown_budget_check() {
     crate::hegel(64, |tc| {
@@ -292,7 +281,6 @@ fn exhausted_work_is_reported_as_an_unknown_budget_check() {
         assert!(cut.len() < full.len());
     });
 }
-
 #[test]
 fn sums_past_the_native_range_at_the_working_scale_stay_unknown() {
     crate::hegel(64, |tc| {
@@ -312,19 +300,15 @@ fn sums_past_the_native_range_at_the_working_scale_stay_unknown() {
         assert!(matches!(&verdict, Err(reason) if reason.contains("native decimal range")));
     });
 }
-
 type Atom = (BinOp, i128, bool);
 type Shape = (Atom, BinOp, Atom, bool);
-
 fn property(desc: Value) -> PropertyType {
     serde_json::from_value(desc).expect("property type")
 }
-
 fn bounded(int: bool, value: i128) -> i128 {
     let (lo, hi) = (i128::from(i64::MIN), i128::from(i64::MAX));
     if int { value.clamp(lo, hi) } else { value }
 }
-
 fn compares(fun: BinOp, lhs: i128, rhs: i128) -> bool {
     match fun {
         BinOp::Eq => lhs == rhs,
@@ -336,7 +320,6 @@ fn compares(fun: BinOp, lhs: i128, rhs: i128) -> bool {
         other => panic!("not a comparison: {other:?}"),
     }
 }
-
 fn expected(int: bool, (left, joint, right, negate): &Shape, n: i128) -> bool {
     let atom = |&(fun, bound, read_left): &Atom| {
         let bound = bounded(int, bound);
@@ -353,7 +336,6 @@ fn expected(int: bool, (left, joint, right, negate): &Shape, n: i128) -> bool {
     };
     body != *negate
 }
-
 fn int_or_wide(int: bool, (left, joint, right, negate): &Shape) -> CoreProgram {
     let ty: CoreType = if int {
         let range = json!({"kind":"int","lo":i64::MIN.to_string(),"hi":i64::MAX.to_string()});
@@ -389,7 +371,6 @@ fn int_or_wide(int: bool, (left, joint, right, negate): &Shape) -> CoreProgram {
     }
     core(ops)
 }
-
 fn near_i64() -> impl gs::PrintableGenerator<i128> {
     let (lo, hi) = (i128::from(i64::MIN), i128::from(i64::MAX));
     let mid = 1_099_511_627_776_i128;
@@ -400,7 +381,6 @@ fn near_i64() -> impl gs::PrintableGenerator<i128> {
     let wide = crate::ints::<i128>(-100_000_000_000_000_000_000, 100_000_000_000_000_000_000);
     one_of![edge(), edge(), edge(), wide]
 }
-
 fn int_shapes(tc: &TestCase) -> Shape {
     use BinOp::{And, Eq, Ge, Gt, Le, Lt, Ne, Or};
     let atom = || {
@@ -415,7 +395,6 @@ fn int_shapes(tc: &TestCase) -> Shape {
     let right = tc.draw(atom());
     (left, joint, right, tc.draw(gs::booleans()))
 }
-
 #[test]
 fn an_integer_read_needs_an_integer_property_and_a_wide_decimal_fits_both() {
     crate::hegel(128, |tc| {
@@ -480,7 +459,6 @@ fn an_integer_read_needs_an_integer_property_and_a_wide_decimal_fits_both() {
         }
     });
 }
-
 #[test]
 fn an_integer_property_is_signed_64_bit_under_any_tighter_storage_bound() {
     crate::hegel(128, |tc| {

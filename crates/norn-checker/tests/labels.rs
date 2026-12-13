@@ -1,3 +1,9 @@
+#![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    missing_docs,
+    reason = "integration scenarios"
+)]
 use crate::checker_fixture::{codes, envelope, one, set_codes};
 use crate::ir_fixture as ir;
 use norn_checker::check_artifact;
@@ -5,7 +11,6 @@ use norn_ir::ArtifactEnvelope;
 use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-
 fn invoice() -> ArtifactEnvelope {
     let props = json!([
         ir::primitive_property("number", "text"),
@@ -17,7 +22,6 @@ fn invoice() -> ArtifactEnvelope {
         &ir::entity(ir::object_type("sales.Invoice", props)),
     )
 }
-
 fn labels(id: &str, entries: &Value) -> ArtifactEnvelope {
     envelope(
         id,
@@ -25,7 +29,6 @@ fn labels(id: &str, entries: &Value) -> ArtifactEnvelope {
         &json!({ "labelsVersion": "0.1", "entries": entries }),
     )
 }
-
 #[test]
 fn bidi_controls_in_label_text_refuse() {
     crate::checker_fixture::hegel(256, |tc| {
@@ -43,7 +46,6 @@ fn bidi_controls_in_label_text_refuse() {
         );
     });
 }
-
 #[test]
 fn text_is_admitted_exactly_when_it_is_nfc() {
     crate::checker_fixture::hegel(256, |tc| {
@@ -65,7 +67,6 @@ fn text_is_admitted_exactly_when_it_is_nfc() {
         assert_eq!(found, expected);
     });
 }
-
 #[test]
 fn plain_text_in_well_formed_locales_is_admitted() {
     crate::checker_fixture::hegel(256, |tc| {
@@ -80,7 +81,6 @@ fn plain_text_in_well_formed_locales_is_admitted() {
         assert_eq!(set_codes(&[invoice(), catalog], &[]), BTreeSet::new());
     });
 }
-
 fn invoice_targets() -> Vec<Value> {
     vec![
         json!({ "kind": "objectType", "objectType": "sales.Invoice" }),
@@ -90,13 +90,11 @@ fn invoice_targets() -> Vec<Value> {
         json!({ "kind": "enumValue", "objectType": "sales.Invoice", "property": "status", "value": "posted" }),
     ]
 }
-
 fn target_key(target: &Value) -> String {
     serde_json::from_value::<norn_ir::LabelTarget>(target.clone())
         .expect("label target")
         .key()
 }
-
 fn missing_label_findings(
     candidates: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
@@ -106,7 +104,6 @@ fn missing_label_findings(
         .filter(|finding| finding.code.as_str() == "labels.lint.missing_label")
         .collect()
 }
-
 #[test]
 fn the_missing_list_is_exactly_the_unlabelled_complement() {
     crate::checker_fixture::hegel(256, |tc| {

@@ -123,7 +123,6 @@ fn unscaled(original: &Model) -> Option<Model> {
     }
     (mutant.shape != original.shape).then_some(mutant)
 }
-
 const MUTATED: [&str; 4] = [
     "self.amount < 1000",
     "self.amount > 10.5",
@@ -286,13 +285,11 @@ fn the_expression_corpora_agree_with_the_evaluator() {
     let total_m = numeric.saturating_add(predicate);
     assert_eq!([numeric, predicate, total_m], [32, 64, 96]);
 }
-
 fn pinned_z3() -> Option<String> {
     std::env::var("NORN_Z3")
         .ok()
         .filter(|path| !path.is_empty())
 }
-
 #[allow(
     clippy::disallowed_methods,
     reason = "the pinned solver runs as a child process"

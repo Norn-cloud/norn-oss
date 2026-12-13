@@ -1,16 +1,16 @@
 use norn_checker::deontic::{
     LawLoweringRefusal as Llr, LoweredDeonticLaw, lower_deontic_law, lower_theorem_candidate,
 };
-
 use norn_ir::deontic::{DeonticModality as Dm, DeonticRule, RuleByteRange};
-
 use norn_ir::v2::core::CoreProgram;
 use norn_ir::{LawException, LawModality as Lm, LawTiming};
 use norn_testkit::hegel::generators as gs;
 use serde_json::json;
-
 const BASE_NORM: &str = r#"{"law":{"lawVersion":"0.1","id":"sales.approve","owner":"policy-board","severity":"error","rationale":"Manager approval within 48 hours over 10000","provenance":{"source":"authoring_sdk"},"scope":{"root":{"kind":"app","id":"sales"},"objectTypes":["commerce.SalesOrder"]},"subject":"commerce.SalesOrder","condition":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"read","path":{"alias":"self","property":"total"}}},{"id":1,"ty":{"kind":"int","lo":10000,"hi":10000},"op":{"kind":"const","value":{"kind":"int","value":10000}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}}],"result":2}},"modality":{"kind":"eventually"},"timing":{"kind":"within","millis":"172800000"},"response":{"kind":"predicate","expression":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"read","path":{"alias":"self","property":"managerApproved"}}}],"result":0}}}},"modality":"obligation","authorityId":"sales-board","authorityVersion":"1","source":{"artifactId":"sales.rules","pointer":"/rules/0","bytes":{"start":0,"end":48}}}"#;
-
+#[allow(
+    clippy::expect_used,
+    reason = "fixed deontic fixtures must parse and lower"
+)]
 fn core_prog(v: serde_json::Value) -> CoreProgram {
     serde_json::from_value(v).expect("core")
 }
@@ -24,15 +24,25 @@ fn core_int_cmp(prop: &str, fun: &str, bound: i64) -> CoreProgram {
         json!({"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"read","path":{"alias":"self","property":prop}}},{"id":1,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"const","value":{"kind":"int","value":bound}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":fun,"lhs":0,"rhs":1}}],"result":2}}),
     )
 }
+#[allow(
+    clippy::expect_used,
+    reason = "fixed deontic fixtures must parse and lower"
+)]
 fn obligation() -> DeonticRule {
     serde_json::from_str(BASE_NORM).expect("fix")
 }
-
+#[allow(
+    clippy::expect_used,
+    reason = "fixed deontic fixtures must parse and lower"
+)]
 fn law_exc(id: &str, ov: &str, c: &CoreProgram) -> LawException {
     serde_json::from_value(json!({"id":id,"overrides":ov,"condition":c,"rationale":format!("{id} is exempt"),"source":{"artifactId":"sales.rules","pointer":"/rules/0/law/exceptions"}})).expect("exc")
 }
-
 #[test]
+#[allow(
+    clippy::expect_used,
+    reason = "fixed deontic fixtures must parse and lower"
+)]
 fn lowering_fragment_defeat_source_and_property() {
     let fix = obligation();
     let (always, never, eventually, until) = (
@@ -125,7 +135,6 @@ fn lowering_fragment_defeat_source_and_property() {
     let mut w = serde_json::to_value(&fix).expect("w");
     w["implicitOverride"] = json!(true);
     assert!(serde_json::from_value::<DeonticRule>(w).is_err());
-
     crate::checker_fixture::hegel(64, |tc| {
         let segs = tc.draw(gs::vecs(gs::from_regex("[a-z~/]{0,12}")).max_size(7));
         let thr = tc.draw(gs::integers::<u32>().max_value(99_999));

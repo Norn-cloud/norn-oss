@@ -18,7 +18,6 @@
     clippy::needless_pass_by_value,
     clippy::large_futures
 )]
-
 //! `norn-zen/7` temporal interval, DST resolution, Allen-relation, and tzdb bundle tests.
 use super::support::{Model, eval, fields, refused, roomy_limits};
 use norn_expr::check::codes;
@@ -26,7 +25,6 @@ use norn_expr::{
     EvaluationBudget, ExprError, Expression, Number, Type, Value, ZenTypeEnv, check_expression_with,
 };
 use norn_ir::TimezonePolicy;
-
 const OUTSIDE: &[&str] = &[codes::UNSUPPORTED_CONSTRUCT, codes::SYNTAX];
 fn probe_env() -> ZenTypeEnv {
     Model::retail()
@@ -42,7 +40,6 @@ fn probe_env() -> ZenTypeEnv {
 fn num(text: &str) -> Value {
     Value::Number(text.parse::<Number>().unwrap())
 }
-
 #[test]
 fn zen7_temporal_intervals_dst_resolution_and_no_epoch_builtins() {
     let (env, limits, empty) = (
@@ -101,13 +98,11 @@ fn zen7_temporal_intervals_dst_resolution_and_no_epoch_builtins() {
         refused(&env, forbidden, &Type::Json, OUTSIDE);
     }
 }
-
 fn grid_intervals() -> Vec<(u8, u8)> {
     (0..6_u8)
         .flat_map(|s| (s + 1..6).map(move |e| (s, e)))
         .collect()
 }
-
 #[test]
 fn allen_relations_partition_the_grid_and_agree_with_the_interval_builtins() {
     use norn_expr::temporal::{AllenRelation, AllenRelation::*, allen_relation};
@@ -214,7 +209,6 @@ fn allen_relations_partition_the_grid_and_agree_with_the_interval_builtins() {
         );
     }
 }
-
 #[test]
 fn versioned_tzdb_2025b_and_2026c_edmonton_regression_and_isolation()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -356,7 +350,6 @@ fn versioned_tzdb_2025b_and_2026c_edmonton_regression_and_isolation()
     assert!(check_expression_with_in(&utc_expr, &env, &ts_utc, &limits, &utc_bundle).is_ok());
     Ok(())
 }
-
 fn encode_tzdb_raw(
     release: &str,
     entries: &[(&str, usize, usize)],
@@ -399,7 +392,6 @@ fn encode_tzdb_synthetic(
     }
     encode_tzdb_raw(release, &indexed, &payload)
 }
-
 #[test]
 fn tzdb_decoder_rejects_malformed_overlapping_trailing_and_oversized_bundles()
 -> Result<(), Box<dyn std::error::Error>> {

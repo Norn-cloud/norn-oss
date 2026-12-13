@@ -1,6 +1,11 @@
 #![allow(
     clippy::arithmetic_side_effects,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
     clippy::pedantic,
+    clippy::unwrap_used,
+    missing_docs,
     reason = "focused contract and property tests use assertion-oriented exact arithmetic"
 )]
 #![deny(
@@ -12,13 +17,11 @@
     clippy::needless_pass_by_value,
     clippy::large_futures
 )]
-
 use norn_checker::quantity_ledger::lower_ledger_amount_expression;
 use norn_ir::quantity_ledger::{
     LEDGER_AMOUNT_EXPRESSION_VERSION, LedgerAmountExpressionIr, LedgerAmountExpressionNode,
     LedgerParameterIr, LinearAmountIr,
 };
-
 fn parameter(parameter_id: &str, scale: u8) -> LedgerParameterIr {
     LedgerParameterIr {
         parameter_id: parameter_id.to_string(),
@@ -27,20 +30,17 @@ fn parameter(parameter_id: &str, scale: u8) -> LedgerParameterIr {
         max_unscaled: "1000000".to_string(),
     }
 }
-
 fn literal(unscaled: &impl ToString, scale: u8) -> LedgerAmountExpressionNode {
     LedgerAmountExpressionNode::Literal {
         unscaled: unscaled.to_string(),
         scale,
     }
 }
-
 fn parameter_node(parameter_id: &str) -> LedgerAmountExpressionNode {
     LedgerAmountExpressionNode::Parameter {
         parameter_id: parameter_id.to_string(),
     }
 }
-
 fn source(result_scale: u8, expression: LedgerAmountExpressionNode) -> LedgerAmountExpressionIr {
     LedgerAmountExpressionIr {
         expression_version: LEDGER_AMOUNT_EXPRESSION_VERSION.to_string(),
@@ -48,7 +48,6 @@ fn source(result_scale: u8, expression: LedgerAmountExpressionNode) -> LedgerAmo
         expression,
     }
 }
-
 fn evaluate_scale_zero(amount: &LinearAmountIr, x: i128, y: i128) -> i128 {
     let mut result = amount
         .constant_unscaled
@@ -68,7 +67,6 @@ fn evaluate_scale_zero(amount: &LinearAmountIr, x: i128, y: i128) -> i128 {
     }
     result
 }
-
 #[test]
 fn small_affine_programs_lower_to_the_same_exact_value() {
     crate::checker_fixture::hegel(96, |tc| {
@@ -95,7 +93,6 @@ fn small_affine_programs_lower_to_the_same_exact_value() {
             &[parameter("y", 0), parameter("x", 0)],
         )
         .expect("property fixture");
-
         let expected = i128::from(coefficient_x) * i128::from(x)
             + i128::from(coefficient_y) * i128::from(y)
             + i128::from(constant);

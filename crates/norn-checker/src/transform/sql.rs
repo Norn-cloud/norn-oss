@@ -2070,7 +2070,7 @@ mod properties {
         )
     }
 
-    fn registered(found: &[Diagnostic]) {
+    fn assert_registered(found: &[Diagnostic]) {
         assert!(!found.is_empty(), "a refusal names at least one code");
         for diagnostic in found {
             assert!(
@@ -2310,7 +2310,7 @@ mod properties {
                         Some("relational")
                     );
                 }
-                Err(found) => registered(&found),
+                Err(found) => assert_registered(&found),
             }
         });
     }
@@ -2330,7 +2330,7 @@ mod properties {
                 many(&tc, 0, 29, || tc.draw(gs::sampled_from(&SOUP[..]))).join(" ")
             };
             if let Err(found) = compile(&text) {
-                registered(&found);
+                assert_registered(&found);
             }
         });
     }

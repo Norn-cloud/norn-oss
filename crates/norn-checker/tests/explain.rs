@@ -1,8 +1,14 @@
-#![allow(clippy::pedantic, reason = "read-only explanation conformance tests")]
+#![allow(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::pedantic,
+    missing_docs,
+    reason = "read-only explanation conformance tests"
+)]
 use norn_checker::{EntityArtifactSetContext, explain::explain};
 use norn_ir::{ArtifactEnvelope, explain::ExplainKind};
 use std::collections::BTreeSet;
-
 fn pool() -> Vec<ArtifactEnvelope> {
     let mut pool: Vec<_> =
         serde_json::from_str(include_str!("../../../fixtures/law-ir/entities.json")).unwrap();
@@ -27,7 +33,6 @@ fn run(pool: &[ArtifactEnvelope], kind: ExplainKind, id: &str) -> norn_ir::expla
     )
     .expect("admitted explanation")
 }
-
 #[test]
 fn explanation_is_invariant_under_input_permutation() {
     crate::checker_fixture::hegel(256, |tc| {

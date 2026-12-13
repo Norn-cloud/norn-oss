@@ -12,17 +12,12 @@
     clippy::duplicate_mod,
     reason = "each suite keeps the visibility and the shared helpers it had as its own test binary"
 )]
-#![allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    clippy::panic,
-    clippy::unwrap_used,
-    missing_docs,
-    reason = "integration fixtures fail loudly"
-)]
-
 mod artifact_set;
 mod check_receipt;
+#[path = "support/checker_fixture.rs"]
+mod checker_fixture;
+#[path = "support/core_preservation_fixtures.rs"]
+mod core_preservation_fixtures;
 #[path = "core_units.rs"]
 mod core_units;
 mod defined_concepts;
@@ -39,6 +34,8 @@ mod extension_scope;
 mod function_admission;
 #[path = "incremental.rs"]
 mod incremental;
+#[path = "support/ir_fixture.rs"]
+mod ir_fixture;
 mod labels;
 mod law_ir;
 mod lifecycle;
@@ -56,11 +53,5 @@ mod quantity_ledger_expression;
 mod quantity_ledger_properties;
 mod restatement;
 mod transform;
+mod transform_sql;
 mod v2_extension;
-
-#[path = "support/checker_fixture.rs"]
-mod checker_fixture;
-#[path = "support/core_preservation_fixtures.rs"]
-mod core_preservation_fixtures;
-#[path = "support/ir_fixture.rs"]
-mod ir_fixture;

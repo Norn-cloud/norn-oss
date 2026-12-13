@@ -8,12 +8,10 @@ use norn_expr::{
 use norn_ir::{FactChange, RuntimeValue};
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
-
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const BASE_RULE: &str = include_str!("../fixtures/decision/principal_input_rule.json");
 const ID: &str = "document.review.decide";
 const REVIEWER: Option<&str> = Some("isReviewer");
-
 #[expect(clippy::indexing_slicing, reason = "fixed fixture paths")]
 fn fixture(id: &str, declaration: Option<&str>, column: Option<&str>) -> Json {
     let mut rule: Json = serde_json::from_str(BASE_RULE).unwrap_or_default();
@@ -50,7 +48,6 @@ fn typed(decision: &AdmittedDecision) -> TestResult<(ValidatedSlice, TypedEvent)
         decision.type_event(Value::object([("document", Value::from("DOC-1"))]))?,
     ))
 }
-
 #[test]
 #[allow(clippy::unwrap_in_result, reason = "assertion-only refusal fixtures")]
 fn declared_principal_columns_require_a_typed_binding() -> TestResult {

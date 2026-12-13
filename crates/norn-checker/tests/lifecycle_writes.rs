@@ -1,35 +1,34 @@
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    missing_docs,
+    reason = "integration-test crate"
+)]
 use crate::{checker_fixture::check_set, ir_fixture as ir};
-
 use norn_checker::Diagnostic;
 use norn_checker::lifecycle_writes::codes;
 use norn_ir::ArtifactEnvelope;
 use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
-
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures");
 const ITEMS: &str = "/payload/outputSchema/properties/facts/items";
-
 fn read_json(path: &str) -> Value {
     crate::core_preservation_fixtures::read_json(&std::path::Path::new(FIXTURES).join(path))
 }
-
 fn approval_rule() -> Value {
     read_json("rule-ir-v2/valid/purchase-order-approval.rule.json")
 }
-
 fn purchase_order_entity() -> Value {
     read_json("ir/entity-v2/artifact-set/commerce-purchase-order.entity.json")
 }
-
 fn envelope(value: Value) -> ArtifactEnvelope {
     serde_json::from_value(value).expect("envelope decodes")
 }
-
 fn set_diagnostics(artifacts: Vec<Value>) -> Vec<Diagnostic> {
     let artifacts: Vec<ArtifactEnvelope> = artifacts.into_iter().map(envelope).collect();
     check_set(&artifacts, &[])
 }
-
 fn entity_with_mode() -> Value {
     let mut entity = purchase_order_entity();
     entity["payload"]["objectType"]["properties"]
@@ -38,7 +37,6 @@ fn entity_with_mode() -> Value {
         .push(ir::property("mode", ir::enum_type(&["open", "closed"])));
     entity
 }
-
 fn write_rule(properties: &Value, required: &[&str], expression: &str) -> Value {
     let mut rule = approval_rule();
     *rule.pointer_mut(ITEMS).expect("fact schema") =
@@ -46,7 +44,6 @@ fn write_rule(properties: &Value, required: &[&str], expression: &str) -> Value 
     rule["payload"]["graph"]["nodes"][1]["content"]["expressions"][0]["value"] = json!(expression);
     rule
 }
-
 fn stored_write_rule(op: &str, property: &str, value_schema: Value, expression: &str) -> Value {
     let write_member = if op == "patch" { "patch" } else { "value" };
     let write_schema = if op == "patch" {
@@ -70,7 +67,6 @@ fn stored_write_rule(op: &str, property: &str, value_schema: Value, expression: 
     };
     write_rule(&properties, required, expression)
 }
-
 fn renamed_entity(kind: &str, namespace: &str) -> Value {
     let mut entity = entity_with_mode();
     entity["artifactId"] = json!(format!("{kind}.entity"));
@@ -78,7 +74,6 @@ fn renamed_entity(kind: &str, namespace: &str) -> Value {
     entity["payload"]["objectType"]["name"] = json!(kind);
     entity
 }
-
 #[test]
 fn generated_literal_patch_sets_keep_errors_on_their_own_target() {
     crate::checker_fixture::hegel(64, |tc| {

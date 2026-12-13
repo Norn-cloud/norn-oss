@@ -225,7 +225,7 @@ mod cases {
             .fold(0, |acc, (at, domain)| acc * domain.len() + at)
     }
 
-    fn check_table(raw: &[RawArm], policy: HitPolicyV3) {
+    fn assert_table(raw: &[RawArm], policy: HitPolicyV3) {
         let table = table(policy, columns(), raw.iter().map(raw_arm).collect());
         let domains = domains();
         let points = positions(&domains);
@@ -329,7 +329,7 @@ mod cases {
         let settings = Settings::new().test_cases(64).derandomize(true);
         Hegel::new(|tc| {
             let raw: Vec<RawArm> = tc.draw(gs::vecs(&arm).max_size(6));
-            check_table(
+            assert_table(
                 &raw,
                 tc.draw(gs::sampled_from(vec![First, Unique, Collect])),
             );

@@ -1,4 +1,11 @@
-#![allow(clippy::pedantic, reason = "integration-test crate")]
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::pedantic,
+    missing_docs,
+    reason = "integration-test crate"
+)]
 #![deny(
     clippy::match_wildcard_for_single_variants,
     clippy::format_collect,
@@ -9,7 +16,6 @@
     clippy::large_futures
 )]
 use norn_testkit::hegel::generators as gs;
-
 #[test]
 fn val_round_adapter_matches_signed_integer_reference() {
     use norn_ir::Rounding::{Floor, HalfAwayFromZero, HalfEven, Refuse, TowardZero};

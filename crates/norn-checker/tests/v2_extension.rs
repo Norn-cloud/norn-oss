@@ -1,6 +1,5 @@
 use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
-
 #[test]
 fn marked_treasury_writes_require_a_reveal_grant() {
     crate::checker_fixture::hegel(256, |tc| {

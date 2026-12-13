@@ -1,17 +1,19 @@
-use std::collections::BTreeSet;
-
+#![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    missing_docs,
+    reason = "differential admission fixtures"
+)]
 use norn_checker::{Admission, AdmissionCache};
 use norn_checker::{EntityArtifactSetContext, check_artifact_set, diagnostics_to_json};
 use norn_ir::ArtifactEnvelope;
 use norn_testkit::hegel::generators as gs;
-
+use std::collections::BTreeSet;
 #[path = "../../../registry/core/src/units.rs"]
 mod units;
-
 fn registry() -> BTreeSet<norn_ir::PropertyTypeName> {
     BTreeSet::new()
 }
-
 fn fixture() -> Vec<ArtifactEnvelope> {
     let mut pool = vec![units::pack().expect("units")];
     for text in [
@@ -30,7 +32,6 @@ fn fixture() -> Vec<ArtifactEnvelope> {
     );
     pool
 }
-
 fn compare(
     cache: &mut AdmissionCache,
     pool: &[ArtifactEnvelope],
@@ -57,7 +58,6 @@ fn compare(
     );
     incremental
 }
-
 #[test]
 fn generated_edits_equal_full_admission() {
     crate::checker_fixture::hegel(64, |tc| {

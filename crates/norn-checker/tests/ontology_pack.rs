@@ -1,5 +1,8 @@
 #![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
     clippy::pedantic,
+    missing_docs,
     reason = "focused contract tests use fixture-oriented helpers"
 )]
 #![deny(
@@ -11,18 +14,15 @@
     clippy::needless_pass_by_value,
     clippy::large_futures
 )]
-
 use norn_checker::ArtifactValidation;
 use norn_ir::ArtifactEnvelope;
 use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
-
 const PACK_FIXTURE: &str =
     include_str!("../../../verification/ontology/packs/company-commerce-v0/pack.json");
 fn fixture_json() -> Value {
     serde_json::from_str(PACK_FIXTURE).expect("ontology fixture is valid JSON")
 }
-
 #[expect(
     clippy::unwrap_in_result,
     reason = "This test fixture must panic on failed prerequisites rather than simulate a recoverable domain refusal"
@@ -32,7 +32,6 @@ fn validate_fixture(value: Value) -> Result<(), Vec<norn_ir::Diagnostic>> {
         .expect("test mutation must remain valid envelope JSON")
         .validate()
 }
-
 fn source_index(candidate: &Value, source_id: &str) -> usize {
     candidate["payload"]["sources"]
         .as_array()
@@ -41,7 +40,6 @@ fn source_index(candidate: &Value, source_id: &str) -> usize {
         .position(|source| source["sourceId"] == source_id)
         .expect("source must exist")
 }
-
 fn assert_pack_diagnostic(candidate: Value, path: &str, message: &str) {
     let diagnostics = validate_fixture(candidate).expect_err("invalid fixture must be rejected");
     assert!(
@@ -51,7 +49,6 @@ fn assert_pack_diagnostic(candidate: Value, path: &str, message: &str) {
         "expected '{message}' at {path}: {diagnostics:#?}"
     );
 }
-
 #[test]
 fn ontology_pack_rejects_floating_external_releases() {
     crate::checker_fixture::hegel(256, |tc| {

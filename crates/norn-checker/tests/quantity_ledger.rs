@@ -1,5 +1,8 @@
 #![allow(
+    clippy::expect_used,
     clippy::pedantic,
+    clippy::unwrap_used,
+    missing_docs,
     reason = "fixture-oriented contract tests use explicit panic-on-broken-fixture assertions"
 )]
 #![deny(
@@ -11,15 +14,12 @@
     clippy::needless_pass_by_value,
     clippy::large_futures
 )]
-
-use std::collections::{BTreeMap, BTreeSet};
-
 use norn_checker::quantity_ledger::validate_ledger_pack;
 use norn_ir::quantity_ledger::{
     LEDGER_PACK_IR_VERSION, LedgerAccountIr, LedgerLayerIr, LedgerLegIr, LedgerOntologyArtifactPin,
     LedgerPackIr, LedgerParameterIr, LedgerTemplateIr, LedgerUnitIr, LinearAmountIr, LinearTermIr,
 };
-
+use std::collections::{BTreeMap, BTreeSet};
 pub(super) fn ontology_pin() -> LedgerOntologyArtifactPin {
     LedgerOntologyArtifactPin {
         artifact_id: "norn.ontology-pack.quantity-units".to_string(),
@@ -28,7 +28,6 @@ pub(super) fn ontology_pin() -> LedgerOntologyArtifactPin {
             .to_string(),
     }
 }
-
 fn ledger_unit(unit_id: String, precision: u8) -> LedgerUnitIr {
     let mass = unit_id == "kg" || unit_id == "litre";
     let kind = if mass { "mass" } else { "count" };
@@ -39,18 +38,13 @@ fn ledger_unit(unit_id: String, precision: u8) -> LedgerUnitIr {
         precision,
     }
 }
-
 use serde::Deserialize;
-
 const SHARED_FIXTURES: &str = include_str!("fixtures/quantity-ledger.json");
-
 #[derive(Debug, Deserialize)]
 struct FixtureCase {
     id: String,
-
     legs: Vec<FixtureLeg>,
 }
-
 #[derive(Debug, Deserialize)]
 struct FixtureLeg {
     account: String,
@@ -58,7 +52,6 @@ struct FixtureLeg {
     layer: String,
     amount: i128,
 }
-
 fn account(id: &str, units: impl IntoIterator<Item = String>) -> LedgerAccountIr {
     LedgerAccountIr {
         funding: norn_ir::quantity_ledger::LedgerFundingPolicy::Gross,
@@ -66,12 +59,10 @@ fn account(id: &str, units: impl IntoIterator<Item = String>) -> LedgerAccountIr
         allowed_unit_ids: units.into_iter().collect(),
     }
 }
-
 fn layer(id: &str) -> LedgerLayerIr {
     let layer_id = id.into();
     LedgerLayerIr { layer_id }
 }
-
 fn fixture_pack(case: &FixtureCase) -> LedgerPackIr {
     let mut account_units = BTreeMap::<&str, BTreeSet<String>>::new();
     let (mut units, mut layers, mut legs) = (BTreeSet::new(), BTreeSet::new(), Vec::new());
@@ -103,7 +94,6 @@ fn fixture_pack(case: &FixtureCase) -> LedgerPackIr {
         }],
     }
 }
-
 fn parameter(id: &str, scale: u8, min: &str, max: &str) -> LedgerParameterIr {
     LedgerParameterIr {
         parameter_id: id.into(),
@@ -112,7 +102,6 @@ fn parameter(id: &str, scale: u8, min: &str, max: &str) -> LedgerParameterIr {
         max_unscaled: max.into(),
     }
 }
-
 fn amount(result_scale: u8, constant_unscaled: String, terms: Vec<LinearTermIr>) -> LinearAmountIr {
     LinearAmountIr {
         result_scale,
@@ -121,7 +110,6 @@ fn amount(result_scale: u8, constant_unscaled: String, terms: Vec<LinearTermIr>)
         terms,
     }
 }
-
 fn term(parameter: &str, coefficient: &str) -> LinearTermIr {
     LinearTermIr {
         parameter_id: parameter.into(),
@@ -129,7 +117,6 @@ fn term(parameter: &str, coefficient: &str) -> LinearTermIr {
         coefficient_scale: 0,
     }
 }
-
 pub(super) fn two_leg_pack(
     pack_id: &str,
     template_id: &str,
@@ -165,7 +152,6 @@ pub(super) fn two_leg_pack(
         }],
     }
 }
-
 #[test]
 fn shared_fixture_cases_enforce_unit_and_layer_partitioning() {
     let corpus: serde_json::Value = serde_json::from_str(SHARED_FIXTURES).expect("corpus");
@@ -183,7 +169,6 @@ fn shared_fixture_cases_enforce_unit_and_layer_partitioning() {
     });
 }
 type LegTerms<'a> = (&'a str, &'a [(&'a str, i128)]);
-
 pub(super) fn fixed_pack(parameters: &[&str], legs: &[LegTerms<'_>]) -> LedgerPackIr {
     let legs = legs
         .iter()

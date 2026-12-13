@@ -1,7 +1,6 @@
 #![allow(
     clippy::expect_used,
     clippy::indexing_slicing,
-    clippy::unnecessary_literal_unwrap,
     reason = "bounded test fixtures"
 )]
 use super::explicit::expr::{self as explicit_expr, Type as ExprType, Val as ExprVal};
@@ -88,7 +87,6 @@ fn lowered_int(source: &str, values: &[(&str, i128)]) -> i128 {
     };
     value
 }
-
 #[test]
 fn exact_decimal_lowering_agrees_with_native_arithmetic() {
     crate::hegel(32, |tc| {
@@ -120,7 +118,6 @@ fn exact_decimal_lowering_agrees_with_native_arithmetic() {
         }
     });
 }
-
 #[test]
 fn affine_projection_agrees_with_native_expression() {
     crate::hegel(32, |tc| {

@@ -1,17 +1,21 @@
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    missing_docs,
+    reason = "integration-test crate"
+)]
 use crate::core_preservation_fixtures::read_json;
-use std::collections::BTreeSet;
-use std::fs;
-use std::path::{Path, PathBuf};
-
 use norn_checker::{EntityArtifactSetContext, TenantLayer, check_artifact_set};
 use norn_ir::{ArtifactEnvelope, ExtensionNamespace, PropertyTypeName};
 use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
-
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures")
 }
-
 fn artifact(entry: &Value) -> ArtifactEnvelope {
     let path = entry.as_str().or_else(|| entry["fixture"].as_str());
     let mut value = read_json(&fixtures().join(path.expect("fixture path")));
@@ -22,22 +26,18 @@ fn artifact(entry: &Value) -> ArtifactEnvelope {
     }
     serde_json::from_value(value).expect("envelope should decode")
 }
-
 fn artifacts(case: &Value, key: &str) -> Vec<ArtifactEnvelope> {
     let entries = case[key].as_array();
     entries.map_or_default(|xs| xs.iter().map(artifact).collect())
 }
-
 fn located(f: norn_checker::Diagnostic) -> Vec<String> {
     let id = f.artifact_id.unwrap_or_default();
     let code = f.code.as_str().to_owned();
     vec![id, code, f.span.map_or_default(|span| span.pointer)]
 }
-
 fn run(case: &Value) -> Vec<Vec<String>> {
     diagnostics(case).into_iter().map(located).collect()
 }
-
 fn diagnostics(case: &Value) -> Vec<norn_checker::Diagnostic> {
     let (base, candidates) = (artifacts(case, "base"), artifacts(case, "artifacts"));
     let registry: BTreeSet<PropertyTypeName> = case
@@ -57,7 +57,6 @@ fn diagnostics(case: &Value) -> Vec<norn_checker::Diagnostic> {
     };
     check_artifact_set(&candidates, &context)
 }
-
 #[test]
 fn every_case_reports_exactly_its_expected_findings() {
     let paths: BTreeSet<_> = fs::read_dir(fixtures().join("ir/artifact-set"))
@@ -73,7 +72,6 @@ fn every_case_reports_exactly_its_expected_findings() {
         assert_eq!(run(&case), expected, "{path:?}");
     });
 }
-
 fn instance_case(cycle: bool, suffix: &str) -> Value {
     let mut case = read_json(&fixtures().join("ir/artifact-set/valid-retail-set.case.json"));
     let original = read_json(&fixtures().join("ir/retail-core.business_pack.json"));
@@ -96,7 +94,6 @@ fn instance_case(cycle: bool, suffix: &str) -> Value {
     entries.push(entry);
     case
 }
-
 #[test]
 fn pack_pin_1_generated_graph_cycles_refuse() {
     crate::checker_fixture::hegel(256, |tc| {
@@ -164,7 +161,6 @@ fn pack_pin_1_generated_graph_cycles_refuse() {
         }
     });
 }
-
 #[test]
 fn param_exact_generated_active_set_is_unique() {
     crate::checker_fixture::hegel(256, |tc| {

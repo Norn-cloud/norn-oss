@@ -1,12 +1,9 @@
-use std::collections::BTreeSet;
-
-use norn_ir::ArtifactEnvelope;
-use serde_json::{Value, json};
-
 use super::{DECLASSIFICATION_SLOT, check};
 use crate::entity_scopes::ScopedViews;
+use norn_ir::ArtifactEnvelope;
 use norn_testkit::hegel::generators as gs;
-
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
 const DOSSIER: &str = include_str!(
     "../../../../fixtures/packs/compartmented-ifc/artifacts/intel.Dossier.entity.json"
 );
@@ -19,7 +16,6 @@ const MARKINGS: &str = include_str!(
 const ACTION: &str = include_str!(
     "../../../../fixtures/packs/compartmented-ifc/artifacts/intel.dispatch.create_alpha_influenced.action.json"
 );
-
 fn findings(raw: Value, base: impl IntoIterator<Item = Value>) -> Vec<String> {
     let candidate = [serde_json::from_value::<ArtifactEnvelope>(raw).expect("candidate")];
     let base: Vec<ArtifactEnvelope> = base
@@ -32,24 +28,20 @@ fn findings(raw: Value, base: impl IntoIterator<Item = Value>) -> Vec<String> {
         .map(|finding| finding.span.expect("location").pointer)
         .collect()
 }
-
 fn run_with(raw: Value, policies: &[Value]) -> Vec<String> {
     let base =
         [DOSSIER, DISPATCH, MARKINGS].map(|json| serde_json::from_str(json).expect("fixture"));
     findings(raw, base.into_iter().chain(policies.iter().cloned()))
 }
-
 fn run(raw: Value) -> Vec<String> {
     run_with(raw, &[])
 }
-
 fn object<'a>(value: &'a mut Value, pointer: &str) -> &'a mut serde_json::Map<String, Value> {
     value
         .pointer_mut(pointer)
         .and_then(Value::as_object_mut)
         .expect("object")
 }
-
 enum ClearedSinkVariant {
     UpsertOnly,
     DeriveLeak,
@@ -57,7 +49,6 @@ enum ClearedSinkVariant {
     UpdateLink,
     QuantityEffect,
 }
-
 fn build_cleared_action(
     call_policy_id: &str,
     alpha_expr: &str,
@@ -113,7 +104,6 @@ fn build_cleared_action(
     }
     action
 }
-
 #[test]
 fn caller_clearance_cannot_waive_data_flows() {
     crate::hegel(256, |tc| {

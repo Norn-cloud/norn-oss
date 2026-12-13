@@ -1,4 +1,11 @@
-#![allow(clippy::pedantic, reason = "integration-test crate")]
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::pedantic,
+    missing_docs,
+    reason = "integration-test crate"
+)]
 #![deny(
     clippy::match_wildcard_for_single_variants,
     clippy::format_collect,
@@ -8,34 +15,27 @@
     clippy::needless_pass_by_value,
     clippy::large_futures
 )]
-
 use crate::checker_fixture::code_pointers;
 use crate::ir_fixture as ir;
-use serde_json::json;
-use std::collections::BTreeSet;
-
 use norn_checker::{EntityContext, EntityModel, check_entity_model, lifecycles::codes};
 use norn_ir::{ExtensionNamespace, ObjectTypeDef, PropertyTypeName};
 use norn_testkit::hegel::generators as gs;
-
+use serde_json::json;
+use std::collections::BTreeSet;
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/ir/entity-v2");
-
 fn read(path: &str) -> String {
     std::fs::read_to_string(format!("{FIXTURES}/{path}"))
         .unwrap_or_else(|error| panic!("{path} should be readable: {error}"))
 }
-
 fn purchase_order() -> ObjectTypeDef {
     serde_json::from_str(&read("object-types/purchase-order.object-type.json"))
         .expect("purchase order JSON")
 }
-
 fn typed_guard(name: &str) -> serde_json::Value {
     serde_json::from_str::<serde_json::Value>(include_str!("fixtures/lifecycle-typed-guards.json"))
         .expect("typed lifecycle guard fixtures")["guards"][name]
         .clone()
 }
-
 fn run(
     object_types: &[ObjectTypeDef],
     base: &[ObjectTypeDef],
@@ -58,7 +58,6 @@ fn run(
     };
     code_pointers(check_entity_model(&model, &context))
 }
-
 fn submit_guards(guards: &serde_json::Value) -> Vec<(String, String)> {
     let subtype: ObjectTypeDef = serde_json::from_value(serde_json::json!({
         "name": "test.CheckedOrder",

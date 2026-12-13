@@ -1,3 +1,9 @@
+#![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    missing_docs,
+    reason = "evidence identity scenarios"
+)]
 use norn_checker::obligations::evidence::{
     EvidenceError, EvidenceIdentity, EvidencePins, EvidenceTool,
 };
@@ -5,7 +11,6 @@ use norn_checker::obligations::{ApprovedContract, Challenge, DefinitionSource};
 use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-
 fn pool() -> Vec<Value> {
     let mut artifacts: Vec<Value> =
         serde_json::from_str(include_str!("../../../fixtures/law-ir/entities.json"))
@@ -48,7 +53,6 @@ fn pool() -> Vec<Value> {
     );
     artifacts
 }
-
 fn challenge(artifacts: &[Value]) -> Challenge {
     let typed: Vec<norn_ir::ArtifactEnvelope> = artifacts
         .iter()
@@ -85,7 +89,6 @@ fn pins(challenge: &Challenge, seed: u64) -> EvidencePins {
         .evidence_pins(0, tool(), r#"{"steps":8,"fairness":[]}"#, seed)
         .expect("generated goal identity")
 }
-
 fn mapping_pool() -> Vec<Value> {
     let mut pool = pool();
     let mut source: Value = serde_json::from_str(include_str!(
@@ -136,7 +139,6 @@ fn mapping_pool() -> Vec<Value> {
     pool.extend([identified, row, mapping, source]);
     pool
 }
-
 #[test]
 fn any_pin_or_result_edit_is_unknown() {
     crate::checker_fixture::hegel(16, |tc| {
@@ -179,7 +181,6 @@ fn any_pin_or_result_edit_is_unknown() {
         }
     });
 }
-
 #[test]
 fn writer_unit_and_mapping_edits_stale_both_result_kinds() {
     crate::checker_fixture::hegel(16, |tc| {

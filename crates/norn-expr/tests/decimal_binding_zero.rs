@@ -1,9 +1,6 @@
-use std::collections::BTreeMap;
-
 use norn_expr::{EnvOptions, EvaluationBudget, Expression, Type, Value, ZenTypeEnv};
-
+use std::collections::BTreeMap;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
 #[test]
 fn decimal_ledger_amounts_keep_scale_and_sign() -> TestResult {
     let decimal = Type::Decimal {
@@ -49,7 +46,6 @@ fn decimal_ledger_amounts_keep_scale_and_sign() -> TestResult {
     })?;
     Ok(())
 }
-
 fn compile(source: &str) -> TestResult<Expression> {
     Expression::compile(source).map_err(|err| format!("compile `{source}`: {err:?}").into())
 }

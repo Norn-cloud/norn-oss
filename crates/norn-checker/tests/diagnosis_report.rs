@@ -2,7 +2,6 @@ use norn_checker::consistency::report::{Attempt, diagnose_attempt};
 use norn_expr::schema::Schema;
 use norn_testkit::hegel::generators as gs;
 use std::collections::BTreeSet;
-
 #[test]
 fn attempted_bytes_reproduce_and_a_changed_byte_changes_pins() {
     crate::checker_fixture::hegel(256, |tc| {

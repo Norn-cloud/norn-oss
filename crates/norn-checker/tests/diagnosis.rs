@@ -3,7 +3,6 @@ use norn_checker::consistency::{
     Atom, ChaseBudget, Dependency, Egd, Fact, RuleOrigin, Term, Theory, Value,
 };
 use std::collections::BTreeSet;
-
 fn declaration(index: usize) -> Declaration {
     let origin = RuleOrigin {
         artifact_id: Some("fixture".into()),
@@ -34,7 +33,6 @@ fn declaration(index: usize) -> Declaration {
     }
     declaration
 }
-
 struct Finite(Vec<BTreeSet<usize>>);
 impl Oracle for Finite {
     type Unknown = ();
@@ -46,7 +44,6 @@ impl Oracle for Finite {
         }
     }
 }
-
 fn exhaustive(
     oracle: &mut impl Oracle,
     count: usize,
@@ -80,7 +77,6 @@ fn exhaustive(
     }
     (cores, repairs)
 }
-
 #[test]
 fn chase_matches_exhaustive_diagnosis() {
     let declarations: Vec<_> = (0..6).map(declaration).collect();
@@ -108,7 +104,6 @@ fn chase_matches_exhaustive_diagnosis() {
         );
     });
 }
-
 #[test]
 fn every_conflict_antichain_matches_exhaustive() {
     let members =
