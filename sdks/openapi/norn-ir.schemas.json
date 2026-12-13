@@ -5645,7 +5645,7 @@
           "type": "string"
         },
         "ruleVersion": {
-          "type": "string"
+          "$ref": "#/$defs/DecisionVersion"
         },
         "inputSchema": {
           "type": "object",
@@ -5704,15 +5704,6 @@
             "$ref": "#/$defs/JsonValue"
           }
         },
-        "appliesTo": {
-          "type": "string"
-        },
-        "expression": {
-          "type": "string"
-        },
-        "severity": {
-          "type": "string"
-        },
         "sideEffects": {
           "$ref": "#/$defs/JsonFalse"
         },
@@ -5730,7 +5721,26 @@
       },
       "additionalProperties": false,
       "required": [
-        "ruleId"
+        "ruleId",
+        "ruleVersion",
+        "inputSchema",
+        "outputSchema",
+        "scopeRequired"
+      ]
+    },
+    "DecisionVersion": {
+      "description": "Version discriminator for decision envelopes. Typed Core programs use\ntheir own payload and version contract.",
+      "oneOf": [
+        {
+          "description": "Closed decisions and tables.",
+          "type": "string",
+          "const": "0.1"
+        },
+        {
+          "description": "Decision graphs.",
+          "type": "string",
+          "const": "2.0"
+        }
       ]
     },
     "RuleDecisionV1": {
