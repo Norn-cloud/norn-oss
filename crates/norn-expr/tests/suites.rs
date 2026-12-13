@@ -83,3 +83,36 @@ mod profile_conformance;
 mod temporal_intervals;
 #[path = "type_env.rs"]
 mod type_env;
+
+#[test]
+fn mixed_decision_graphs_are_refused() -> Result<(), &'static str> {
+    use decision_support::{binding, read_json, repo_root, rule};
+    use norn_expr::decision::{AdmissionError, AdmittedDecision};
+    use std::collections::BTreeMap;
+
+    let fixture = read_json(
+        &repo_root().join("crates/norn-expr/tests/fixtures/decision/corpus/reorder_decision.json"),
+    );
+    let key = "retail.reorder_priority.rule";
+    let admit = |root: &norn_ir::RuleRoot, sub| {
+        AdmittedDecision::admit(root, &BTreeMap::from([(key.to_owned(), sub)]), binding())
+    };
+    let helper = fixture
+        .get("subDecisions")
+        .and_then(|subs| subs.get(key))
+        .ok_or("missing priority decision")?;
+    assert!(admit(&rule(&fixture), rule(helper)).is_ok());
+    for at_root in [true, false] {
+        let mut root = rule(&fixture);
+        let mut child = rule(helper);
+        let target = if at_root { &mut root } else { &mut child };
+        target.decision = Some(norn_ir::RuleDecisionV1::Literal {
+            value: BTreeMap::new(),
+        });
+        let expected = target.rule_id.clone();
+        assert!(
+            matches!(admit(&root, child), Err(AdmissionError::NotDecisionGraph {rule_id,..}) if rule_id == expected)
+        );
+    }
+    Ok(())
+}

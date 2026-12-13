@@ -367,7 +367,7 @@ fn decision_graph(rule: &RuleRoot, contract: RuleContractV2) -> Result<&JdmGraph
     let graph = rule
         .graph
         .as_ref()
-        .filter(|_| rule.rule_version == RULE_IR_V2_VERSION)
+        .filter(|_| rule.rule_version == RULE_IR_V2_VERSION && rule.decision.is_none())
         .ok_or_else(|| AdmissionError::NotDecisionGraph {
             rule_id: rule.rule_id.clone(),
             rule_version: rule.rule_version.clone(),
