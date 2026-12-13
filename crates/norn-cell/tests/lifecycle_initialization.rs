@@ -138,15 +138,17 @@ fn initialization_requires_authority_and_a_single_winning_first_write() {
         &norn_testkit::Settings::new(file!()).cases(5),
         &(1u64..10_000),
         |pages| {
-            a_legal_create_and_transition_in_one_commit_is_admitted(pages);
-            a_sealed_observation_exempts_only_its_own_writes(pages);
-            concurrent_first_writes_admit_one_legal_creation_and_leave_no_partial_effects(pages);
+            assert_a_legal_create_and_transition_in_one_commit_is_admitted(pages);
+            assert_a_sealed_observation_exempts_only_its_own_writes(pages);
+            assert_concurrent_first_writes_admit_one_legal_creation_and_leave_no_partial_effects(
+                pages,
+            );
             Ok(())
         },
     );
 }
 
-fn a_legal_create_and_transition_in_one_commit_is_admitted(pages: u64) {
+fn assert_a_legal_create_and_transition_in_one_commit_is_admitted(pages: u64) {
     let mut cell = cell();
     let model = cell.owner().model().clone();
     let catalog = model.type_catalog();
@@ -197,7 +199,7 @@ fn observe_document(
     .into_parts()
 }
 
-fn a_sealed_observation_exempts_only_its_own_writes(pages: u64) {
+fn assert_a_sealed_observation_exempts_only_its_own_writes(pages: u64) {
     let mut cell: ObservedCell = open();
     let observed = document();
     let forged = FactKey::new("test.Document", "D-2");
@@ -225,7 +227,9 @@ fn a_sealed_observation_exempts_only_its_own_writes(pages: u64) {
     assert!(cell.load(&observed).expect("loads").values.is_some());
 }
 
-fn concurrent_first_writes_admit_one_legal_creation_and_leave_no_partial_effects(pages: u64) {
+fn assert_concurrent_first_writes_admit_one_legal_creation_and_leave_no_partial_effects(
+    pages: u64,
+) {
     let mut cell = cell();
     let key = document();
     let before = snapshot(&cell, &key);

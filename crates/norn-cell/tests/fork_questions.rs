@@ -284,11 +284,15 @@ fn question_results_and_simulated_commands_are_scoped_to_the_pinned_world() {
         &("decision-[a-z0-9]{1,30}"),
         |decision| {
             let run = || -> TestResult {
-                fork_question_evaluates_under_world_pin_isolates_pins_and_enforces_pdp(&decision)?;
-                host_compare_composition_returns_frontiers_pins_and_exact_deltas(&decision)?;
-                host_compare_rejects_incompatible_questions_scopes_and_forged_fork_pins(&decision)?;
-                main_only_compute_boundaries_refuse_forked_stores(&decision)?;
-                nonempty_simulated_outbox_fork_isolation_and_noninterference(&decision)?;
+                assert_fork_question_evaluates_under_world_pin_isolates_pins_and_enforces_pdp(
+                    &decision,
+                )?;
+                assert_host_compare_composition_returns_frontiers_pins_and_exact_deltas(&decision)?;
+                assert_host_compare_rejects_incompatible_questions_scopes_and_forged_fork_pins(
+                    &decision,
+                )?;
+                assert_main_only_compute_boundaries_refuse_forked_stores(&decision)?;
+                assert_nonempty_simulated_outbox_fork_isolation_and_noninterference(&decision)?;
                 Ok(())
             };
             run().map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
@@ -296,7 +300,7 @@ fn question_results_and_simulated_commands_are_scoped_to_the_pinned_world() {
     );
 }
 
-fn fork_question_evaluates_under_world_pin_isolates_pins_and_enforces_pdp(
+fn assert_fork_question_evaluates_under_world_pin_isolates_pins_and_enforces_pdp(
     decision: &str,
 ) -> TestResult {
     let (model, plan) = sum_plan_and_model()?;
@@ -405,7 +409,9 @@ fn assert_fork_pdp_and_withholding(
     Ok(())
 }
 
-fn host_compare_composition_returns_frontiers_pins_and_exact_deltas(decision: &str) -> TestResult {
+fn assert_host_compare_composition_returns_frontiers_pins_and_exact_deltas(
+    decision: &str,
+) -> TestResult {
     let (model, plan) = sum_plan_and_model()?;
     let main_cell = seeded(
         HostStore::open_in_memory(model)?,
@@ -480,7 +486,7 @@ fn host_compare_composition_returns_frontiers_pins_and_exact_deltas(decision: &s
     Ok(())
 }
 
-fn host_compare_rejects_incompatible_questions_scopes_and_forged_fork_pins(
+fn assert_host_compare_rejects_incompatible_questions_scopes_and_forged_fork_pins(
     decision: &str,
 ) -> TestResult {
     let (model, recovered_plan) = sum_plan_and_model()?;
@@ -551,7 +557,7 @@ fn host_compare_rejects_incompatible_questions_scopes_and_forged_fork_pins(
     Ok(())
 }
 
-fn main_only_compute_boundaries_refuse_forked_stores(decision: &str) -> TestResult {
+fn assert_main_only_compute_boundaries_refuse_forked_stores(decision: &str) -> TestResult {
     let (model, plan) = sum_plan_and_model()?;
     let main_cell = seeded(
         HostStore::open_in_memory(model)?,
@@ -602,7 +608,9 @@ fn main_only_compute_boundaries_refuse_forked_stores(decision: &str) -> TestResu
     Ok(())
 }
 
-fn nonempty_simulated_outbox_fork_isolation_and_noninterference(decision: &str) -> TestResult {
+fn assert_nonempty_simulated_outbox_fork_isolation_and_noninterference(
+    decision: &str,
+) -> TestResult {
     let (model, plan) = sum_plan_and_model()?;
     let main_store = HostStore::open_in_memory(model)?;
     let main_dispatches = Arc::new(AtomicU64::new(0));

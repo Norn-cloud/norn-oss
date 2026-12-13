@@ -302,11 +302,15 @@ fn scenario_replay_and_nested_isolation_hold_across_fork_ids() {
         &("decision-[a-z0-9]{1,30}"),
         |decision| {
             let run = || -> TestResult {
-                main_cell_refuses_fork_scenario_and_guards_clocks_scopes_and_fixtures(&decision)?;
-                deterministic_scenario_replay_produces_identical_entropy_images_and_metrics(
+                assert_main_cell_refuses_fork_scenario_and_guards_clocks_scopes_and_fixtures(
                     &decision,
                 )?;
-                nested_scenario_s1_isolates_virtual_clock_and_fixtures_from_d1_and_main(&decision)?;
+                assert_deterministic_scenario_replay_produces_identical_entropy_images_and_metrics(
+                    &decision,
+                )?;
+                assert_nested_scenario_s1_isolates_virtual_clock_and_fixtures_from_d1_and_main(
+                    &decision,
+                )?;
                 Ok(())
             };
             run().map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
@@ -314,7 +318,7 @@ fn scenario_replay_and_nested_isolation_hold_across_fork_ids() {
     );
 }
 
-fn main_cell_refuses_fork_scenario_and_guards_clocks_scopes_and_fixtures(
+fn assert_main_cell_refuses_fork_scenario_and_guards_clocks_scopes_and_fixtures(
     decision: &str,
 ) -> TestResult {
     let (model, plan) = sum_plan_and_model()?;
@@ -400,7 +404,7 @@ fn main_cell_refuses_fork_scenario_and_guards_clocks_scopes_and_fixtures(
     Ok(())
 }
 
-fn deterministic_scenario_replay_produces_identical_entropy_images_and_metrics(
+fn assert_deterministic_scenario_replay_produces_identical_entropy_images_and_metrics(
     decision: &str,
 ) -> TestResult {
     let (model, plan) = sum_plan_and_model()?;
@@ -629,7 +633,7 @@ fn qualify_nested_stress_scenario(
     Ok(())
 }
 
-fn nested_scenario_s1_isolates_virtual_clock_and_fixtures_from_d1_and_main(
+fn assert_nested_scenario_s1_isolates_virtual_clock_and_fixtures_from_d1_and_main(
     decision: &str,
 ) -> TestResult {
     let (model, plan) = sum_plan_and_model()?;

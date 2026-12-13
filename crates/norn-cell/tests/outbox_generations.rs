@@ -169,15 +169,19 @@ fn outbox_payload_and_proof_integrity_across_generations() {
         &(-100_000i64..100_000),
         |amount| {
             let run = || -> TestResult {
-                same_generation_payload_divergence_fails_closed_across_active_prior_and_consumed(
+                assert_same_generation_payload_divergence_fails_closed_across_active_prior_and_consumed(
                     amount,
                 )?;
-                ambiguous_dispatch_requires_durable_reconciliation_or_idempotent_contract(amount)?;
-                late_outcome_attaches_via_dispatch_proof_without_settling_active_head(amount)?;
-                fork_cannot_reconcile_compensate_or_record_late_outcome(amount)?;
-                v10_store_upgrades_to_v11_with_validated_outbox_ledgers(amount)?;
-                v10_upgrade_preserves_prior_dispatch_proofs_and_masks_fenced_result(amount)?;
-                conflicting_complete_perform_on_settled_head_fails_closed(amount)?;
+                assert_ambiguous_dispatch_requires_durable_reconciliation_or_idempotent_contract(
+                    amount,
+                )?;
+                assert_late_outcome_attaches_via_dispatch_proof_without_settling_active_head(
+                    amount,
+                )?;
+                assert_fork_cannot_reconcile_compensate_or_record_late_outcome(amount)?;
+                assert_v10_store_upgrades_to_v11_with_validated_outbox_ledgers(amount)?;
+                assert_v10_upgrade_preserves_prior_dispatch_proofs_and_masks_fenced_result(amount)?;
+                assert_conflicting_complete_perform_on_settled_head_fails_closed(amount)?;
                 Ok(())
             };
             run().map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
@@ -185,7 +189,7 @@ fn outbox_payload_and_proof_integrity_across_generations() {
     );
 }
 
-fn same_generation_payload_divergence_fails_closed_across_active_prior_and_consumed(
+fn assert_same_generation_payload_divergence_fails_closed_across_active_prior_and_consumed(
     amount: i64,
 ) -> TestResult {
     let dir = tempfile::tempdir()?;
@@ -230,7 +234,7 @@ fn same_generation_payload_divergence_fails_closed_across_active_prior_and_consu
     Ok(())
 }
 
-fn ambiguous_dispatch_requires_durable_reconciliation_or_idempotent_contract(
+fn assert_ambiguous_dispatch_requires_durable_reconciliation_or_idempotent_contract(
     amount: i64,
 ) -> TestResult {
     let dir = tempfile::tempdir()?;
@@ -289,7 +293,7 @@ fn ambiguous_dispatch_requires_durable_reconciliation_or_idempotent_contract(
     Ok(())
 }
 
-fn late_outcome_attaches_via_dispatch_proof_without_settling_active_head(
+fn assert_late_outcome_attaches_via_dispatch_proof_without_settling_active_head(
     amount: i64,
 ) -> TestResult {
     let dir = tempfile::tempdir()?;
@@ -343,7 +347,7 @@ fn late_outcome_attaches_via_dispatch_proof_without_settling_active_head(
     Ok(())
 }
 
-fn fork_cannot_reconcile_compensate_or_record_late_outcome(amount: i64) -> TestResult {
+fn assert_fork_cannot_reconcile_compensate_or_record_late_outcome(amount: i64) -> TestResult {
     let dir = tempfile::tempdir()?;
     let mut cell = open_cell(&dir.path().join("cell.sqlite"))?;
     let cmd = make_command("fork-cmd", 0, amount.saturating_add(10), None)?;
@@ -370,7 +374,7 @@ fn fork_cannot_reconcile_compensate_or_record_late_outcome(amount: i64) -> TestR
     Ok(())
 }
 
-fn v10_store_upgrades_to_v11_with_validated_outbox_ledgers(amount: i64) -> TestResult {
+fn assert_v10_store_upgrades_to_v11_with_validated_outbox_ledgers(amount: i64) -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("upgrade-v10.sqlite");
     let mut cell = open_cell(&path)?;
@@ -412,7 +416,9 @@ fn v10_store_upgrades_to_v11_with_validated_outbox_ledgers(amount: i64) -> TestR
     Ok(())
 }
 
-fn v10_upgrade_preserves_prior_dispatch_proofs_and_masks_fenced_result(amount: i64) -> TestResult {
+fn assert_v10_upgrade_preserves_prior_dispatch_proofs_and_masks_fenced_result(
+    amount: i64,
+) -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("upgrade-prior.sqlite");
     let mut cell = open_cell(&path)?;
@@ -470,7 +476,7 @@ fn v10_upgrade_preserves_prior_dispatch_proofs_and_masks_fenced_result(amount: i
     Ok(())
 }
 
-fn conflicting_complete_perform_on_settled_head_fails_closed(amount: i64) -> TestResult {
+fn assert_conflicting_complete_perform_on_settled_head_fails_closed(amount: i64) -> TestResult {
     let dir = tempfile::tempdir()?;
     let mut cell = open_cell(&dir.path().join("cell.sqlite"))?;
     let cmd = make_command("op-conflict", 0, amount.saturating_add(10), None)?;

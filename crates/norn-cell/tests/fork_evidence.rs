@@ -178,21 +178,23 @@ fn seed_card_scenario(decision: &str) -> TestResult<CardScenario> {
 }
 
 #[test]
-fn fork_evidence_binds_generated_world_and_ancestry() {
+fn simulated_decision_card_evidence_persists_on_main_and_outlives_discarded_fork() {
     norn_testkit::check_property(
         &norn_testkit::Settings::new(file!()).cases(5),
         &("decision-[a-z0-9]{1,30}"),
         |decision| {
             let run = || -> TestResult {
-                pin_bound_fork_writes_tag_receipts_rows_and_entries_across_nesting_depths(
+                assert_pin_bound_fork_writes_tag_receipts_rows_and_entries_across_nesting_depths(
                     &decision,
                 )?;
-                lemma_l6_refuses_fork_evidence_as_main_at_depths_one_and_two(&decision)?;
-                same_world_id_sibling_commit_cannot_pose_as_inherited_ancestry(&decision)?;
-                simulated_decision_card_evidence_persists_on_main_and_outlives_discarded_fork(
+                assert_lemma_l6_refuses_fork_evidence_as_main_at_depths_one_and_two(&decision)?;
+                assert_same_world_id_sibling_commit_cannot_pose_as_inherited_ancestry(&decision)?;
+                assert_simulated_decision_card_evidence_persists_on_main_and_outlives_discarded_fork(
                     &decision,
                 )?;
-                simulated_decision_card_evidence_refuses_tampering_and_missing_tip(&decision)?;
+                assert_simulated_decision_card_evidence_refuses_tampering_and_missing_tip(
+                    &decision,
+                )?;
                 Ok(())
             };
             run().map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
@@ -200,7 +202,7 @@ fn fork_evidence_binds_generated_world_and_ancestry() {
     );
 }
 
-fn pin_bound_fork_writes_tag_receipts_rows_and_entries_across_nesting_depths(
+fn assert_pin_bound_fork_writes_tag_receipts_rows_and_entries_across_nesting_depths(
     decision: &str,
 ) -> TestResult {
     let seeded = seed_nested_forks(decision)?;
@@ -242,7 +244,9 @@ fn pin_bound_fork_writes_tag_receipts_rows_and_entries_across_nesting_depths(
     Ok(())
 }
 
-fn lemma_l6_refuses_fork_evidence_as_main_at_depths_one_and_two(decision: &str) -> TestResult {
+fn assert_lemma_l6_refuses_fork_evidence_as_main_at_depths_one_and_two(
+    decision: &str,
+) -> TestResult {
     let seeded = seed_nested_forks(decision)?;
     assert!(matches!(
         seeded.main.owner().export_fork_commit_evidence(1),
@@ -292,7 +296,9 @@ fn lemma_l6_refuses_fork_evidence_as_main_at_depths_one_and_two(decision: &str) 
     Ok(())
 }
 
-fn same_world_id_sibling_commit_cannot_pose_as_inherited_ancestry(decision: &str) -> TestResult {
+fn assert_same_world_id_sibling_commit_cannot_pose_as_inherited_ancestry(
+    decision: &str,
+) -> TestResult {
     let seeded = seed_nested_forks(decision)?;
     let mut forged = fork_ev(&seeded.s1, 2)?;
     let mut alt_d1 = child(&seeded.main, decision)?;
@@ -307,7 +313,7 @@ fn same_world_id_sibling_commit_cannot_pose_as_inherited_ancestry(decision: &str
     Ok(())
 }
 
-fn simulated_decision_card_evidence_persists_on_main_and_outlives_discarded_fork(
+fn assert_simulated_decision_card_evidence_persists_on_main_and_outlives_discarded_fork(
     decision: &str,
 ) -> TestResult {
     let mut sc = seed_card_scenario(decision)?;
@@ -366,7 +372,7 @@ fn simulated_decision_card_evidence_persists_on_main_and_outlives_discarded_fork
     Ok(())
 }
 
-fn simulated_decision_card_evidence_refuses_tampering_and_missing_tip(
+fn assert_simulated_decision_card_evidence_refuses_tampering_and_missing_tip(
     decision: &str,
 ) -> TestResult {
     let sc = seed_card_scenario(decision)?;

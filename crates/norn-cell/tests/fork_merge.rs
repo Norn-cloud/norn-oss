@@ -226,16 +226,26 @@ fn promotion_rechecks_authority_and_pins_for_each_decision_world() {
         &("D_[a-z0-9]{1,28}"),
         |decision| {
             let run = || -> TestResult {
-                promote_cloud_org_create_replays_into_main_and_closes_decision_fork(&decision)?;
-                nested_exploratory_subfork_refuses_promotion_and_never_enters_main(&decision)?;
-                promote_refuses_when_read_version_moved_and_material_outcome_changed(&decision)?;
-                promote_succeeds_after_unrelated_main_commits_when_outcome_matches(&decision)?;
-                promote_refuses_revoked_principal_fail_closed_with_zero_main_writes(&decision)?;
-                promote_refuses_tampered_authorization_scope(&decision)?;
-                promote_refuses_stale_installed_definitions_and_retired_actions(&decision)?;
-                promote_refuses_empty_or_non_action_fork_history(&decision)?;
-                discarded_fork_refuses_read_commit_fork_and_scenario_open(&decision)?;
-                expired_fork_refuses_read_and_simulate(&decision)?;
+                assert_promote_cloud_org_create_replays_into_main_and_closes_decision_fork(
+                    &decision,
+                )?;
+                assert_nested_exploratory_subfork_refuses_promotion_and_never_enters_main(
+                    &decision,
+                )?;
+                assert_promote_refuses_when_read_version_moved_and_material_outcome_changed(
+                    &decision,
+                )?;
+                assert_promote_succeeds_after_unrelated_main_commits_when_outcome_matches(
+                    &decision,
+                )?;
+                assert_promote_refuses_revoked_principal_fail_closed_with_zero_main_writes(
+                    &decision,
+                )?;
+                assert_promote_refuses_tampered_authorization_scope(&decision)?;
+                assert_promote_refuses_stale_installed_definitions_and_retired_actions(&decision)?;
+                assert_promote_refuses_empty_or_non_action_fork_history(&decision)?;
+                assert_discarded_fork_refuses_read_commit_fork_and_scenario_open(&decision)?;
+                assert_expired_fork_refuses_read_and_simulate(&decision)?;
                 Ok(())
             };
             run().map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
@@ -243,7 +253,7 @@ fn promotion_rechecks_authority_and_pins_for_each_decision_world() {
     );
 }
 
-fn promote_cloud_org_create_replays_into_main_and_closes_decision_fork(
+fn assert_promote_cloud_org_create_replays_into_main_and_closes_decision_fork(
     decision: &str,
 ) -> TestResult {
     let defs = load_cloud_definitions()?;
@@ -298,7 +308,7 @@ fn promote_cloud_org_create_replays_into_main_and_closes_decision_fork(
     Ok(())
 }
 
-fn nested_exploratory_subfork_refuses_promotion_and_never_enters_main(
+fn assert_nested_exploratory_subfork_refuses_promotion_and_never_enters_main(
     decision: &str,
 ) -> TestResult {
     let defs = load_cloud_definitions()?;
@@ -326,7 +336,7 @@ fn nested_exploratory_subfork_refuses_promotion_and_never_enters_main(
     Ok(())
 }
 
-fn promote_refuses_when_read_version_moved_and_material_outcome_changed(
+fn assert_promote_refuses_when_read_version_moved_and_material_outcome_changed(
     decision: &str,
 ) -> TestResult {
     let defs = load_cloud_definitions()?;
@@ -368,7 +378,7 @@ fn promote_refuses_when_read_version_moved_and_material_outcome_changed(
     Ok(())
 }
 
-fn promote_succeeds_after_unrelated_main_commits_when_outcome_matches(
+fn assert_promote_succeeds_after_unrelated_main_commits_when_outcome_matches(
     decision: &str,
 ) -> TestResult {
     let defs = load_cloud_definitions()?;
@@ -397,7 +407,7 @@ fn promote_succeeds_after_unrelated_main_commits_when_outcome_matches(
     Ok(())
 }
 
-fn promote_refuses_revoked_principal_fail_closed_with_zero_main_writes(
+fn assert_promote_refuses_revoked_principal_fail_closed_with_zero_main_writes(
     decision: &str,
 ) -> TestResult {
     let defs = load_cloud_definitions()?;
@@ -461,7 +471,7 @@ fn open_installed_cloud_main(
     Ok(main)
 }
 
-fn promote_refuses_tampered_authorization_scope(decision: &str) -> TestResult {
+fn assert_promote_refuses_tampered_authorization_scope(decision: &str) -> TestResult {
     let defs = load_cloud_definitions()?;
     let mut main = open_seeded_main(&defs)?;
     let mut fork = fork_cell(&main, decision)?;
@@ -477,7 +487,9 @@ fn promote_refuses_tampered_authorization_scope(decision: &str) -> TestResult {
     Ok(())
 }
 
-fn promote_refuses_stale_installed_definitions_and_retired_actions(decision: &str) -> TestResult {
+fn assert_promote_refuses_stale_installed_definitions_and_retired_actions(
+    decision: &str,
+) -> TestResult {
     let all = load_cloud_envelopes()?;
     let full_defs = AdmittedDefinitions::from_envelopes(&all)?;
     let without: Vec<ArtifactEnvelope> = all
@@ -524,7 +536,7 @@ fn promote_refuses_stale_installed_definitions_and_retired_actions(decision: &st
     Ok(())
 }
 
-fn promote_refuses_empty_or_non_action_fork_history(decision: &str) -> TestResult {
+fn assert_promote_refuses_empty_or_non_action_fork_history(decision: &str) -> TestResult {
     let defs = load_cloud_definitions()?;
     let mut main = open_seeded_main(&defs)?;
     let mut empty = fork_cell(&main, decision)?;
@@ -546,7 +558,7 @@ fn promote_refuses_empty_or_non_action_fork_history(decision: &str) -> TestResul
     Ok(())
 }
 
-fn discarded_fork_refuses_read_commit_fork_and_scenario_open(decision: &str) -> TestResult {
+fn assert_discarded_fork_refuses_read_commit_fork_and_scenario_open(decision: &str) -> TestResult {
     let defs = load_cloud_definitions()?;
     let mut main = open_seeded_main(&defs)?;
     assert!(matches!(
@@ -588,7 +600,7 @@ fn discarded_fork_refuses_read_commit_fork_and_scenario_open(decision: &str) -> 
     Ok(())
 }
 
-fn expired_fork_refuses_read_and_simulate(decision: &str) -> TestResult {
+fn assert_expired_fork_refuses_read_and_simulate(decision: &str) -> TestResult {
     let defs = load_cloud_definitions()?;
     let main = open_seeded_main(&defs)?;
     let mut expired = fork_cell(&main, decision)?;
