@@ -43,7 +43,10 @@ fn compile_records(value: serde_json::Value) -> norn_projections::OptimizationPr
 #[test]
 fn optimization_compiler_enforces_lexicographic_tiers_and_detects_conflicts() {
     crate::check_property(["c.hi", "c.limit", "c.max"], |cap_id| {
-        let input = GoalProgramInput::from_lowered_json(&wire(lowered_goals())).expect("lowers");
+        let mut goals = lowered_goals();
+        goals["constraints"][1]["id"] = json!(cap_id);
+        goals["constraints"][1]["sourceArtifactId"] = json!(cap_id);
+        let input = GoalProgramInput::from_lowered_json(&wire(goals)).expect("lowers");
         let record_spec = compile_records(
             json!([["goals.Constraint", {"id":cap_id,"name":"Cap","goal_id":"g.dept","metric_expr":"staff.ratio","predicate_expr":"staff.ratio <= 5","priority_tier":"legal_normative","non_compensatory":true,"upper_bound":5,"unit_code":"1","source_artifact_id":cap_id,"rationale":"cap"}], ["goals.Goal", {"id":"g.safe","name":"Safety","priority_tier":"safety_harm_floor","scope_owner":"org","status":"active"}], ["goals.Goal", {"id":"g.dept","name":"Ops","priority_tier":"operational_target","scope_owner":"dept","status":"active"}], ["goals.Objective", {"id":"o.care","name":"Care","goal":"g.safe","scope_owner":"org","metric_expr":"budget.spend","direction":"maximize","priority_tier":"safety_harm_floor","unit_code":"EUR","target_value":2,"epsilon_tolerance":0,"upper_bound":null,"weight":null}], ["goals.Objective", {"id":"o.cost","name":"Cost","goal":"g.dept","scope_owner":"dept","metric_expr":"budget.spend","direction":"minimize","priority_tier":"operational_target","unit_code":"USD"}], ["goals.Constraint", {"id":"c.lo","name":"Floor","goal":"g.safe","scope_owner":null,"metric_expr":null,"predicate_expr":"staff.ratio >= 10","priority_tier":"safety_harm_floor","non_compensatory":true,"lower_bound":null,"upper_bound":null,"unit_code":"1","source_artifact_id":null,"rationale":"c.lo"}], ["goals.Contribution", {"id":"k.1","source_goal":"g.dept","target_goal":"g.safe","effect":"hurts","rationale":null}]]),
         );

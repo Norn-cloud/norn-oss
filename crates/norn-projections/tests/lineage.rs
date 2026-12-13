@@ -74,7 +74,7 @@ fn lineage_refuses_unknown_and_ambiguous_input() {
         assert_eq!(explain(&inp, &unk_f), exp_f);
         let ty = ObjectTypeName("commerce.SalesOrder".into());
         let exp_o = Err(LineageError::UnknownObject {
-            object: "object:commerce.SalesOrder/9999".into(),
+            object: format!("object:commerce.SalesOrder/{unknown}"),
         });
         assert_eq!(explain_latest(&inp, &ty, unknown), exp_o);
         let mut dup_w = inp.clone();

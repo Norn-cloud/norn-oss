@@ -108,7 +108,7 @@ fn coordinates_decode_to_the_nearest_binary64() -> Result<(), String> {
         );
         for spelling in [
             format!("{x}0000000000000001"),
-            format!("{lat}3615593e-7"),
+            format!("{}e-7", x.replace('.', "").trim_start_matches('0')),
             x,
         ] {
             assert_eq!(cell(&spelling)?, expected);
