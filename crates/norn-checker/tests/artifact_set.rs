@@ -117,11 +117,9 @@ fn a_narrower_scope_sees_a_broader_one_but_not_the_reverse() {
         environment_id: Some("dev".to_owned()),
         ..ScopeRef::default()
     };
-    let mut tenant = registry.clone();
+    let [mut tenant, mut other_tenant, mut other_org] = [(); 3].map(|()| registry.clone());
     tenant.tenant_id = Some("tenant_acme".into());
-    let mut other_tenant = registry.clone();
     other_tenant.tenant_id = Some("tenant_beta".into());
-    let mut other_org = registry.clone();
     other_org.org_id = Some("org_other".into());
     let mismatch = Some(("tenantId", "tenant_acme", Some("tenant_beta")));
     let org_mismatch = Some(("orgId", "org_other", Some("org_demo")));
@@ -162,17 +160,23 @@ fn instance_case(cycle: bool, suffix: &str) -> Value {
 
 proptest::proptest! {
     #[test]
-    fn pack_pin_1_generated_graph_cycles_refuse(cycle in proptest::bool::ANY, suffix in "[a-z0-9]{1,12}") {
+    fn pack_pin_1_generated_graph_cycles_refuse(cycle in proptest::bool::ANY, bad_list in proptest::bool::ANY, suffix in "[a-z0-9]{1,12}") {
         let mut case = instance_case(cycle, &suffix);
         let findings = run(&case);
         proptest::prop_assert_eq!(findings.iter().any(|finding| finding[1] == "core.composition.instance_cycle"), cycle);
         if !cycle {
             proptest::prop_assert!(findings.is_empty());
             let set = artifacts(&case, "artifacts");
-            let sealed = norn_checker::artifact_set::protected_closure(&set, &["retail.pack.core".to_owned()].into()).expect("resolved");
+            let roots = ["retail.pack.core".to_owned()].into();
+            let sealed = norn_checker::artifact_set::protected_closure(&set, &roots).expect("resolved");
             proptest::prop_assert!(sealed.iter().any(|a| a.artifact_id == "retail.pack.leaf"));
             case["artifacts"][0]["patch"]["payload"]["instances"][0]["instanceId"] = json!(format!("b:e\u{301}:{suffix}"));
             proptest::prop_assert!(run(&case).iter().any(|f| f[1] == "core.composition.duplicate_instance"));
+            case["artifacts"][0]["patch"]["payload"]["instances"] = if bad_list { json!({}) } else { json!([{"instanceId":suffix}]) };
+            let invalid = artifacts(&case, "artifacts");
+            let errors = norn_checker::artifact_set::protected_closure(&invalid, &roots).expect_err("missing pin");
+            let review = norn_checker::artifact_set::review_pack_bindings(&invalid, &[]);
+            proptest::prop_assert_eq!(errors, review.findings);
         }
     }
 

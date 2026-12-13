@@ -12,23 +12,33 @@ use norn_ir::business_pack::BindingObligation;
 
 fn collect_pack_instance_declarations<'a>(
     pool: &[&'a ArtifactEnvelope],
+    findings: &mut Vec<Diagnostic>,
 ) -> Vec<(&'a ArtifactEnvelope, String, PackInstance)> {
     let mut declarations = Vec::new();
     for owner in pool {
-        if let ArtifactPayload::BusinessPack(payload) = &owner.payload {
-            for (index, value) in payload
-                .instances
-                .as_value()
-                .and_then(norn_ir::JsonValue::as_array)
-                .into_iter()
-                .flatten()
-                .enumerate()
-            {
-                if let Ok(raw) = serde_json::to_value(value)
-                    && let Ok(instance) = serde_json::from_value(raw)
-                {
-                    declarations.push((*owner, format!("/payload/instances/{index}"), instance));
-                }
+        let ArtifactPayload::BusinessPack(payload) = &owner.payload else {
+            continue;
+        };
+        let Some(raw) = payload.instances.as_value() else {
+            continue;
+        };
+        let invalid = |pointer: &str| {
+            finding(
+                "core.composition.unresolved_pin",
+                "expected scoped pack instances with exact release pins".into(),
+                owner,
+                pointer,
+            )
+        };
+        let Some(items) = raw.as_array() else {
+            findings.push(invalid("/payload/instances"));
+            continue;
+        };
+        for (index, value) in items.iter().enumerate() {
+            let pointer = format!("/payload/instances/{index}");
+            match serde_json::to_value(value).and_then(serde_json::from_value) {
+                Ok(instance) => declarations.push((*owner, pointer, instance)),
+                Err(_) => findings.push(invalid(&pointer)),
             }
         }
     }
@@ -38,8 +48,15 @@ fn collect_pack_instance_declarations<'a>(
 /// An installed instance pins a release even when absent from payload.artifacts.
 /// A referenced instance's declaration also determines its downstream imports.
 /// Instance edges need not follow dependency order, so visit each reachable ID once.
-pub(super) fn sealed_ids(pool: &[&ArtifactEnvelope], roots: &BTreeSet<String>) -> BTreeSet<String> {
-    let declarations = collect_pack_instance_declarations(pool);
+pub(super) fn sealed_ids(
+    pool: &[&ArtifactEnvelope],
+    roots: &BTreeSet<String>,
+) -> Result<BTreeSet<String>, Vec<Diagnostic>> {
+    let mut findings = Vec::new();
+    let declarations = collect_pack_instance_declarations(pool, &mut findings);
+    if !findings.is_empty() {
+        return Err(findings);
+    }
     let mut owners = BTreeMap::new();
     for (owner, _, instance) in &declarations {
         let key = (
@@ -83,7 +100,7 @@ pub(super) fn sealed_ids(pool: &[&ArtifactEnvelope], roots: &BTreeSet<String>) -
             protected.insert(id);
         }
     }
-    protected
+    Ok(protected)
 }
 
 /// PACK-PIN-1: unique scoped IDs, exact endpoints and an acyclic instance graph.
@@ -119,8 +136,8 @@ pub fn review_pack_bindings(
     base: &[ArtifactEnvelope],
 ) -> BindingReview {
     let pool: Vec<_> = base.iter().chain(artifacts).collect();
-    let declarations = collect_pack_instance_declarations(&pool);
     let mut findings = Vec::new();
+    let declarations = collect_pack_instance_declarations(&pool, &mut findings);
     let mut valid = BTreeSet::new();
     let mut dangling = BTreeSet::new();
     let mut edges = BTreeMap::new();

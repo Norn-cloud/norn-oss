@@ -304,13 +304,13 @@ pub fn resolve_artifact_set<'a>(
 /// dependencies are included, even when newly introduced by an upgrade.
 ///
 /// # Errors
-/// Returns resolution findings for ambiguous or inconsistent installed sets.
+/// Returns findings for ambiguous or inconsistent sets and malformed instance declarations.
 pub fn protected_closure<'a>(
     artifacts: &'a [ArtifactEnvelope],
     roots: &BTreeSet<String>,
 ) -> Result<Vec<&'a ArtifactEnvelope>, Vec<Diagnostic>> {
     let resolved = resolve_artifact_set(artifacts, &[])?;
-    let mut protected = pack_instances::sealed_ids(&resolved.artifacts, roots);
+    let mut protected = pack_instances::sealed_ids(&resolved.artifacts, roots)?;
     Ok(resolved
         .artifacts
         .into_iter()
