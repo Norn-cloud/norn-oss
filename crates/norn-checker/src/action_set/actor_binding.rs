@@ -903,7 +903,6 @@ mod tests {
             let spoof = tc.draw(gs::optional(gs::from_regex("[a-z]{1,14}")));
             let update = tc.draw(gs::booleans());
             let writer = tc.draw(gs::booleans());
-
             let artifacts = artifacts();
             let view = scoped(&artifacts);
             let (artifact, mut submit) = root(&artifacts, "ledger.invoice.submit.action");

@@ -8,7 +8,6 @@ use std::collections::BTreeSet;
 fn attempted_bytes_reproduce_and_a_changed_byte_changes_pins() {
     crate::checker_fixture::hegel(256, |tc| {
         let bytes = tc.draw(gs::vecs(gs::integers::<u8>()).max_size(255));
-
         let schema = Schema::Boolean;
         let none = BTreeSet::new();
         let mut attempt = Attempt {

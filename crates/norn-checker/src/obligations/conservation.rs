@@ -998,7 +998,6 @@ fn first_unbalanced(
 mod tests {
     use super::*;
     use norn_ir::UnitSystem;
-    use norn_testkit::hegel::generators as gs;
 
     fn q(n: i64) -> Rational {
         Rational::new(n, 1).unwrap()
@@ -1046,36 +1045,30 @@ mod tests {
     }
 
     #[test]
-    #[allow(
-        clippy::many_single_char_names,
-        reason = "rational components use their conventional names"
-    )]
+    #[allow(clippy::many_single_char_names, reason = "conventional rational names")]
     fn cons_linear_fractional_balance() {
         crate::hegel(256, |tc| {
-            let n = tc.draw(gs::integers::<i64>().min_value(-10000_i64).max_value(9999));
-            let d = tc.draw(gs::integers::<i64>().min_value(1_i64).max_value(9999));
-            let amount = tc.draw(gs::integers::<i64>().min_value(-10000_i64).max_value(9999));
-
+            let (n, d) = (
+                tc.draw(crate::ints(-10_000_i64, 9999)),
+                tc.draw(crate::ints(1_i64, 9999)),
+            );
+            let amount = tc.draw(crate::ints(-10_000_i64, 9999));
             let r = Rational::new(n, d).unwrap();
             let neg = Rational::new(n.checked_neg().unwrap(), d).unwrap();
             assert_eq!(r.add(neg), Some(q(0)));
-            assert_eq!(
-                r.mul(q(amount)).unwrap().add(neg.mul(q(amount)).unwrap()),
-                Some(q(0))
-            );
+            let scaled = r.mul(q(amount)).unwrap().add(neg.mul(q(amount)).unwrap());
+            assert_eq!(scaled, Some(q(0)));
             let (mut c, mut w) = system();
+            let unit = Rational::new(1, d).unwrap();
             for coordinate in &mut c {
-                coordinate.weight = Rational::new(1, d).unwrap();
+                coordinate.weight = unit;
             }
-            assert_eq!(check(&c, &w, &[Rational::new(1, d).unwrap(); 3]), Ok(()));
+            assert_eq!(check(&c, &w, &[unit; 3]), Ok(()));
             let Delta::Affine(rows) = &mut w[0].delta else {
                 unreachable!()
             };
             rows[2][2] = q(amount);
-            assert_eq!(
-                check(&c, &w, &[Rational::new(1, d).unwrap(); 3]).is_ok(),
-                amount == 0
-            );
+            assert_eq!(check(&c, &w, &[unit; 3]).is_ok(), amount == 0);
         });
     }
 }

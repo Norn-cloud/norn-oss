@@ -1982,32 +1982,21 @@ impl<'s> Owners<'s> {
 #[cfg(test)]
 mod declared_rounding_tests {
     use super::*;
-    use norn_testkit::hegel::generators as gs;
     #[test]
     fn val_round_materialization_is_idempotent_and_bounds_use_stored_value() {
         crate::hegel(256, |tc| {
-            let coefficient = tc.draw(norn_testkit::hegel::one_of![
-                gs::integers::<i32>().min_value(-10000).max_value(9999),
-                gs::integers::<i32>().min_value(-10000).max_value(9999),
-                gs::integers::<i32>().min_value(990).max_value(1019),
-                gs::integers::<i32>().min_value(-1020).max_value(-991)
-            ]);
-
+            let (wide, ints) = (|| crate::ints(-10_000_i32, 9999), crate::ints::<i32>);
+            let near = norn_testkit::hegel::one_of![ints(990, 1019), ints(-1020, -991)];
+            let coefficient = tc.draw(norn_testkit::hegel::one_of![wide(), wide(), near]);
             let property: norn_ir::Property = serde_json::from_str(r#"{"id":"amount","type":{"kind":"decimal","scale":2,"rounding":"half_away_from_zero"},"constraints":{"max":"1.005"}}"#).expect("property");
             let effective = EffectiveProperty::from_declared_property(&property, &[]);
-            let number = format!(
-                "{}{}.{:03}",
-                if coefficient < 0 { "-" } else { "" },
-                coefficient.abs() / 1000,
-                coefficient.abs() % 1000
-            );
+            let (sign, abs) = (if coefficient < 0 { "-" } else { "" }, coefficient.abs());
+            let number = format!("{sign}{}.{:03}", abs / 1000, abs % 1000);
             let original = RuntimeValue::from_json_text(&number).expect("number");
             let stored = effective.canonical_runtime_value(&original);
             assert_eq!(&effective.canonical_runtime_value(&stored), &stored);
-            assert_eq!(
-                effective.check_runtime_value(&original),
-                effective.check_runtime_value(&stored)
-            );
+            let check = |value| effective.check_runtime_value(value);
+            assert_eq!(check(&original), check(&stored));
         });
     }
 }

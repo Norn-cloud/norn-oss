@@ -1690,24 +1690,19 @@ mod tests {
     #[test]
     fn canonical_decimal_is_exact_and_idempotent() {
         crate::hegel(256, |tc| {
-            let unscaled = tc.draw(gs::integers::<i128>());
-            let scale = tc.draw(gs::integers::<u8>());
-
+            let (unscaled, scale) = (
+                tc.draw(gs::integers::<i128>()),
+                tc.draw(gs::integers::<u8>()),
+            );
             let (coefficient, normalized_scale) = canonical_parts(unscaled, scale);
             assert!(normalized_scale <= scale);
-            assert_eq!(
-                canonical_parts(coefficient, normalized_scale),
-                (coefficient, normalized_scale)
-            );
+            let parts = (coefficient, normalized_scale);
+            assert_eq!(canonical_parts(coefficient, normalized_scale), parts);
             if unscaled != 0 {
-                let gap = scale
-                    .checked_sub(normalized_scale)
-                    .expect("normalization increased scale");
+                let gap = scale.checked_sub(normalized_scale).expect("scale grew");
                 let factor = checked_pow10(gap);
-                assert_eq!(
-                    factor.and_then(|factor| coefficient.checked_mul(factor)),
-                    Some(unscaled)
-                );
+                let rescaled = factor.and_then(|factor| coefficient.checked_mul(factor));
+                assert_eq!(rescaled, Some(unscaled));
                 assert!(normalized_scale == 0 || coefficient % 10 != 0);
             } else {
                 assert_eq!((coefficient, normalized_scale), (0, 0));

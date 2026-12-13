@@ -40,7 +40,6 @@ fn packs() -> Vec<JsonValue> {
 fn registry_pack_ids_are_unique() {
     crate::checker_fixture::hegel(256, |tc| {
         let indices = tc.draw(gs::vecs(gs::integers::<usize>().max_value(1)).max_size(5));
-
         let available = packs();
         let selected: Vec<_> = indices.iter().map(|&i| available[i].clone()).collect();
         let unique = indices.iter().collect::<std::collections::BTreeSet<_>>();

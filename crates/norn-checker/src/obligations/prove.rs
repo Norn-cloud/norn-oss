@@ -652,7 +652,7 @@ mod cert_tests {
         let model = |value: i64| SolverReply::Refuted(vec![Value::Int(value)]);
         let query = OracleQuery { goal: &goal, script: "(check-sat)", law: &core, budget: &budget };
         crate::hegel(64, |tc| {
-            let candidate = tc.draw(gs::integers::<i64>().min_value(0).max_value(10));
+            let candidate = tc.draw(crate::ints::<i64>(0, 10));
             let answer = decide(&query, &mut Fixed(model(candidate)), &mut Fixed(model(candidate)));
             assert_eq!(matches!(answer, OracleAnswer::Refuted(_)), candidate > 5);
             assert_eq!(matches!(answer, OracleAnswer::Unknown(UnknownCause::SpuriousModel)), candidate <= 5);

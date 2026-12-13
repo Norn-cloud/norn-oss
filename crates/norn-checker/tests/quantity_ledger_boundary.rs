@@ -147,11 +147,7 @@ fn authority_observation_accepts_only_all_absent_or_complete_matching_state() {
 fn idempotency_replay_returns_stable_result_and_changed_input_conflicts() {
     use norn_testkit::hegel::{Hegel, generators};
     Hegel::new(|tc| {
-        let amount = tc.draw(
-            generators::integers::<u32>()
-                .min_value(1)
-                .max_value(999_999),
-        );
+        let amount = tc.draw(crate::checker_fixture::ints::<u32>(1, 999_999));
         let suffix = format!("other{}", tc.draw(generators::integers::<u32>()));
         let stale = tc.draw(generators::booleans());
         let seal = sealed();

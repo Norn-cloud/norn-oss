@@ -139,15 +139,14 @@ fn evaluator(program: &CoreProgram, a: i128, b: i128) -> Option<bool> {
     Some(flag)
 }
 
+fn point() -> impl gs::PrintableGenerator<(i128, i128)> {
+    tuples!(crate::ints(-400_i128, 399), crate::ints(-400_i128, 399))
+}
+
 fn programs(tc: &TestCase) -> CoreProgram {
     use BinOp::{And, Eq, Ge, Gt, Le, Lt, Ne, Or};
-    let atom = || {
-        tuples!(
-            gs::integers::<u8>().max_value(3),
-            gs::sampled_from(vec![Eq, Ne, Lt, Le, Gt, Ge]),
-            gs::integers::<i64>().min_value(-300).max_value(299)
-        )
-    };
+    let cmps = || gs::sampled_from(vec![Eq, Ne, Lt, Le, Gt, Ge]);
+    let atom = || tuples!(crate::ints(0_u8, 3), cmps(), crate::ints(-300_i64, 299));
     let left = tc.draw(atom());
     let joint = tc.draw(gs::sampled_from(vec![And, Or]));
     let right = tc.draw(atom());
@@ -166,15 +165,7 @@ fn programs(tc: &TestCase) -> CoreProgram {
 fn verdicts_agree_with_the_real_evaluator() {
     crate::hegel(256, |tc| {
         let program = programs(&tc);
-        let points = tc.draw(
-            gs::vecs(tuples!(
-                gs::integers::<i128>().min_value(-400_i128).max_value(399),
-                gs::integers::<i128>().min_value(-400_i128).max_value(399)
-            ))
-            .min_size(1)
-            .max_size(23),
-        );
-
+        let points = tc.draw(gs::vecs(point()).min_size(1).max_size(23));
         let dec2 = scaled(2);
         let fields = table([("a", dec2, None), ("b", dec2, None)].into_iter());
         let normal = normalize(&program, "self", &fields).expect("linear fragment");
@@ -214,16 +205,8 @@ fn member_codes(checks: &[ValueCheck], member: &str) -> Vec<&'static str> {
 fn pipeline_findings_agree_with_the_evaluator() {
     crate::hegel(64, |tc| {
         let program = programs(&tc);
-        let points = tc.draw(
-            gs::vecs(tuples!(
-                gs::integers::<i128>().min_value(-400_i128).max_value(399),
-                gs::integers::<i128>().min_value(-400_i128).max_value(399)
-            ))
-            .min_size(1)
-            .max_size(15),
-        );
+        let points = tc.draw(gs::vecs(point()).min_size(1).max_size(15));
         let excused = tc.draw(gs::booleans());
-
         let stored = renamed(&program);
         let mut subject = law("test.generated", None, &stored);
         if excused {
@@ -242,10 +225,7 @@ fn pipeline_findings_agree_with_the_evaluator() {
             );
             assert!(checks.iter().all(|check| check.kind != "law_pair"));
         }
-        let findings = [
-            member_codes(&checks, "test.generated"),
-            member_codes(&checks, "status.close guard 0"),
-        ];
+        let findings = ["test.generated", "status.close guard 0"].map(|m| member_codes(&checks, m));
         for (a, b) in points {
             let real = evaluator(&program, a, b);
             for found in &findings {
@@ -263,63 +243,35 @@ fn pipeline_findings_agree_with_the_evaluator() {
 #[test]
 fn witness_replay_requires_storage_and_the_evaluator() {
     crate::hegel(64, |tc| {
-        let amount = tc.draw(
-            gs::integers::<i128>()
-                .min_value(-100_000_i128)
-                .max_value(99999),
-        );
-        let paid = tc.draw(
-            gs::integers::<i128>()
-                .min_value(-100_000_i128)
-                .max_value(99999),
-        );
+        let amount = tc.draw(crate::ints::<i128>(-100_000_i128, 99999));
+        let paid = tc.draw(crate::ints::<i128>(-100_000_i128, 99999));
         let expected = tc.draw(gs::booleans());
-
         let dec2 = scaled(2);
         let fields = table([("amount", dec2, None), ("paid", dec2, None)].into_iter());
         let normal = normalize(&cmp("amount", BinOp::Gt, "5"), "self", &fields).expect("linear");
-        let row = |stored: String| {
+        let row = |stored| {
             BTreeMap::from([
                 ("amount".to_owned(), stored),
                 ("paid".to_owned(), decimal(paid, 2)),
             ])
         };
+        let replay = |stored: String, work: &mut u64| {
+            revalidates(&row(stored), &normal, &fields, expected, work)
+        };
         let mut work = u64::MAX;
-        let replayed = revalidates(
-            &row(decimal(amount, 2)),
-            &normal,
-            &fields,
-            expected,
-            &mut work,
+        assert_eq!(
+            replay(decimal(amount, 2), &mut work),
+            Ok((amount > 500) == expected)
         );
-        assert_eq!(replayed, Ok((amount > 500) == expected));
-        let unstored = revalidates(
-            &row("six".to_owned()),
-            &normal,
-            &fields,
-            expected,
-            &mut work,
-        );
-        assert_eq!(unstored, Ok(false));
-        let mut scarce = 0;
-        assert!(
-            revalidates(
-                &row(decimal(amount, 2)),
-                &normal,
-                &fields,
-                expected,
-                &mut scarce
-            )
-            .is_err()
-        );
+        assert_eq!(replay("six".to_owned(), &mut work), Ok(false));
+        assert!(replay(decimal(amount, 2), &mut 0).is_err());
     });
 }
 
 #[test]
 fn exhausted_work_is_reported_as_an_unknown_budget_check() {
     crate::hegel(64, |tc| {
-        let units = tc.draw(gs::integers::<u64>().max_value(5_000));
-
+        let units = tc.draw(crate::ints(0_u64, 5_000));
         let gt = |i: u8| cmp("amount", BinOp::Gt, &i.to_string());
         let mut artifacts: Vec<Value> = (0..24)
             .map(|i| law(&format!("test.law{i:02}"), None, &gt(i)))
@@ -329,9 +281,7 @@ fn exhausted_work_is_reported_as_an_unknown_budget_check() {
         let full = check_values_within(&pool, &BTreeSet::new(), ValueWork::new(VALUE_WORK));
         assert!(full.iter().all(|check| check.kind != "budget"));
         let cut = check_values_within(&pool, &BTreeSet::new(), ValueWork::new(units));
-        let last = cut
-            .last()
-            .map(|last| (last.kind, last.grade, last.reason.as_str()));
+        let last = cut.last().map(|c| (c.kind, c.grade, c.reason.as_str()));
         assert_eq!(last, Some(("budget", Grade::Unknown, EXHAUSTED)));
         assert!(cut.len() < full.len());
     });
@@ -340,8 +290,7 @@ fn exhausted_work_is_reported_as_an_unknown_budget_check() {
 #[test]
 fn sums_past_the_native_range_at_the_working_scale_stay_unknown() {
     crate::hegel(64, |tc| {
-        let micros = tc.draw(gs::integers::<i128>().min_value(1_i128).max_value(999_999));
-
+        let micros = tc.draw(crate::ints::<i128>(1_i128, 999_999));
         let mut fields = table([("x", scaled(6), None)].into_iter());
         fields.get_mut("x").expect("x").max = Some(0);
         let d6 = dec(6, D6_LO, D6_HI);
@@ -438,16 +387,11 @@ fn int_or_wide(int: bool, (left, joint, right, negate): &Shape) -> CoreProgram {
 fn near_i64() -> impl gs::PrintableGenerator<i128> {
     let (lo, hi) = (i128::from(i64::MIN), i128::from(i64::MAX));
     let mid = 1_099_511_627_776_i128;
+    let anchors = || gs::sampled_from(vec![lo, mid.saturating_neg(), -1, 0, mid, hi]);
     let edge = || {
-        tuples!(
-            gs::sampled_from(vec![lo, mid.saturating_neg(), -1, 0, mid, hi]),
-            gs::integers::<i128>().min_value(-3).max_value(3)
-        )
-        .map(|(anchor, step)| anchor.saturating_add(step))
+        tuples!(anchors(), crate::ints(-3, 3)).map(|(a, step): (i128, i128)| a.saturating_add(step))
     };
-    let wide = gs::integers::<i128>()
-        .min_value(-100_000_000_000_000_000_000)
-        .max_value(100_000_000_000_000_000_000);
+    let wide = crate::ints::<i128>(-100_000_000_000_000_000_000, 100_000_000_000_000_000_000);
     one_of![edge(), edge(), edge(), wide]
 }
 
@@ -471,7 +415,6 @@ fn an_integer_read_needs_an_integer_property_and_a_wide_decimal_fits_both() {
     crate::hegel(128, |tc| {
         let shape = int_shapes(&tc);
         let points = tc.draw(gs::vecs(near_i64()).min_size(1).max_size(11));
-
         let int_ty = property(json!({"kind":"integer"}));
         let dec0 = property(json!({"kind":"decimal","scale":0}));
         for (kind, int, fits) in [
@@ -530,8 +473,7 @@ fn an_integer_read_needs_an_integer_property_and_a_wide_decimal_fits_both() {
 #[test]
 fn an_integer_property_is_signed_64_bit_under_any_tighter_storage_bound() {
     crate::hegel(128, |tc| {
-        let max = tc.draw(gs::integers().min_value(i64::MIN).max_value(i64::MAX));
-
+        let max = tc.draw(crate::ints(i64::MIN, i64::MAX));
         let huge = "100000000000000000000000";
         let (lo, hi, ten) = (i128::from(i64::MIN), i128::from(i64::MAX), 10_i128.pow(23));
         let wide = json!({"min": format!("-{huge}"), "max": huge});

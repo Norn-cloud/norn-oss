@@ -15,9 +15,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::checker_fixture::ints;
 use crate::ir_fixture as ir;
 use norn_checker::Diagnostic;
-use norn_checker::transform::eval::{InputRow, TransformInput, evaluate};
+use norn_checker::transform::eval::{InputRow, OutputRow, TransformInput, evaluate};
 use norn_checker::transform::{TransformPlan, admit};
 use norn_ir::metric::TimeGrain;
 use norn_ir::{ArtifactEnvelope, Decimal, RuntimeValue};
@@ -177,26 +178,17 @@ fn pipeline() -> TransformPlan {
     )
 }
 
-fn orders(tc: &norn_testkit::hegel::TestCase) -> Vec<(String, String, String, String)> {
-    let rows = tc.draw(
-        gs::vecs(norn_testkit::hegel::tuples!(
-            gs::integers::<u32>().max_value(39),
-            gs::integers::<i64>().min_value(0).max_value(4_999),
-            gs::integers::<usize>().max_value(3)
-        ))
-        .max_size(29),
-    );
-    rows.into_iter()
-        .enumerate()
-        .map(|(i, (day, cents, cust))| {
-            (
-                format!("o{i}"),
-                format!("{}T12:00:00Z", add_days("2026-10-01", day)),
-                format!("{}.{:02}", cents / 100, cents % 100),
-                format!("c{cust}"),
-            )
-        })
-        .collect()
+type Order = (String, String, String, String);
+
+fn orders(tc: &norn_testkit::hegel::TestCase) -> Vec<Order> {
+    let (day, cents, cust) = (ints(0_u32, 39), ints(0_i64, 4_999), ints(0_usize, 3));
+    let rows = tc.draw(gs::vecs(norn_testkit::hegel::tuples!(day, cents, cust)).max_size(29));
+    let at = |day| format!("{}T12:00:00Z", add_days("2026-10-01", day));
+    let amount = |cents: i64| format!("{}.{:02}", cents / 100, cents % 100);
+    let order = |(i, (day, cents, cust)): (usize, (u32, i64, usize))| {
+        (format!("o{i}"), at(day), amount(cents), format!("c{cust}"))
+    };
+    rows.into_iter().enumerate().map(order).collect()
 }
 
 fn bucket(date: &str, grain: TimeGrain) -> String {
@@ -217,50 +209,37 @@ fn evaluation_is_deterministic_under_input_order() {
     crate::checker_fixture::hegel(256, |tc| {
         let rows = orders(&tc);
         let seed = tc.draw(gs::integers::<u64>());
-
         let plan = pipeline();
-        let customers = vec![
+        let customer = |(id, email, region): (&str, &str, &str)| {
             row(
-                "c0",
+                id,
                 &[
-                    ("email", s("a@x")),
-                    ("region", s("north")),
+                    ("email", s(email)),
+                    ("region", s(region)),
                     ("credit", num("0")),
                 ],
-            ),
-            row(
-                "c1",
-                &[
-                    ("email", s("b@x")),
-                    ("region", s("south")),
-                    ("credit", num("0")),
-                ],
-            ),
-            row(
-                "c2",
-                &[
-                    ("email", s("c@x")),
-                    ("region", s("north")),
-                    ("credit", num("0")),
-                ],
-            ),
+            )
+        };
+        let customers = [
+            ("c0", "a@x", "north"),
+            ("c1", "b@x", "south"),
+            ("c2", "c@x", "north"),
         ];
-        let build = |rows: &[(String, String, String, String)]| TransformInput {
-            rows: BTreeMap::from([
-                (
-                    "order".to_owned(),
-                    rows.iter()
-                        .map(|(id, at, amt, _)| order(id, at, "EGP", amt))
-                        .collect(),
-                ),
-                ("customer".to_owned(), customers.clone()),
-            ]),
-            links: BTreeMap::from([(
-                ("order".to_owned(), "customer".to_owned()),
-                rows.iter()
-                    .map(|(id, _, _, c)| (id.clone(), vec![c.clone()]))
-                    .collect(),
-            )]),
+        let customers: Vec<_> = customers.into_iter().map(customer).collect();
+        let build = |rows: &[Order]| {
+            let orders = rows
+                .iter()
+                .map(|(id, at, amt, _)| order(id, at, "EGP", amt));
+            let links = rows
+                .iter()
+                .map(|(id, _, _, c)| (id.clone(), vec![c.clone()]));
+            let rows = [("order", orders.collect()), ("customer", customers.clone())];
+            let rows = rows.map(|(name, rows)| (name.to_owned(), rows));
+            let link = ("order".to_owned(), "customer".to_owned());
+            TransformInput {
+                rows: BTreeMap::from(rows),
+                links: BTreeMap::from([(link, links.collect())]),
+            }
         };
         let forward = evaluate(&plan, &build(&rows)).expect("forward");
         let mut shuffled = rows.clone();
@@ -270,35 +249,23 @@ fn evaluation_is_deterministic_under_input_order() {
         shuffled.reverse();
         let backward = evaluate(&plan, &build(&shuffled)).expect("backward");
         assert_eq!(&forward, &backward);
-        let positive = rows
-            .iter()
-            .filter(|(_, _, amt, _)| Decimal::parse(amt).expect("d") > Decimal::ZERO)
-            .count();
-        let counted: i64 = forward
-            .rows
-            .iter()
-            .map(|r| {
-                let RuntimeValue::Number(n) = &r.values["orders"] else {
-                    panic!("a count")
-                };
-                n.to_i64().expect("count")
-            })
-            .sum();
+        let positive = |(_, _, amt, _): &&Order| Decimal::parse(amt).expect("d") > Decimal::ZERO;
+        let positive = rows.iter().filter(positive).count();
+        let count = |r: &OutputRow| match &r.values["orders"] {
+            RuntimeValue::Number(n) => n.to_i64().expect("count"),
+            other => panic!("a count: {other:?}"),
+        };
+        let counted: i64 = forward.rows.iter().map(count).sum();
         assert_eq!(usize::try_from(counted).expect("count"), positive);
-        let members: usize = forward
-            .rows
-            .iter()
-            .map(|r| r.members.iter().filter(|m| m.alias == "order").count())
-            .sum();
-        assert_eq!(members, positive);
+        let members = |r: &OutputRow| r.members.iter().filter(|m| m.alias == "order").count();
+        assert_eq!(forward.rows.iter().map(members).sum::<usize>(), positive);
     });
 }
 
 #[test]
 fn calendar_buckets_follow_iso_utc() {
     crate::checker_fixture::hegel(256, |tc| {
-        let day = tc.draw(gs::integers::<u32>().max_value(2999));
-
+        let day = tc.draw(ints(0_u32, 2999));
         let date = add_days("2019-12-30", day);
         let week = bucket(&date, TimeGrain::Week);
         assert_eq!(weekday(&week), 0);
@@ -306,10 +273,7 @@ fn calendar_buckets_follow_iso_utc() {
         let month = bucket(&date, TimeGrain::Month);
         assert!(month.ends_with("-01") && date.starts_with(&month[..8]));
         let quarter = bucket(&date, TimeGrain::Quarter);
-        assert!(matches!(
-            &quarter[5..],
-            "01-01" | "04-01" | "07-01" | "10-01"
-        ));
+        assert!(["01-01", "04-01", "07-01", "10-01"].contains(&&quarter[5..]));
         assert_eq!(
             bucket(&date, TimeGrain::Year),
             format!("{}-01-01", &date[..4])

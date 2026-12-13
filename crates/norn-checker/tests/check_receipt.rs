@@ -139,11 +139,10 @@ fn verify_admission_receipt(
 #[test]
 fn stored_receipts_refuse_tampering_unknown_profiles_and_definition_drift() {
     crate::checker_fixture::hegel(256, |tc| {
-        let historical = tc.draw(gs::integers::<u16>().min_value(3u16).max_value(5));
-        let profile = tc.draw(gs::integers::<u16>().min_value(100u16).max_value(999));
+        let historical = tc.draw(crate::checker_fixture::ints::<u16>(3u16, 5));
+        let profile = tc.draw(crate::checker_fixture::ints::<u16>(100u16, 999));
         let description = tc.draw(gs::from_regex("[a-z]{1,32}"));
         let turn = tc.draw(gs::integers::<usize>().max_value(3));
-
         let artifacts = registry_layer();
         let stored_envelopes = envelopes(&artifacts);
         let limits = ResourceLimitProfile::norn_limits_v1();

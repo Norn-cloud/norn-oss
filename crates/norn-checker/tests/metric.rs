@@ -105,7 +105,7 @@ fn query_freshness_shape_never_admits_a_zero_age() {
         let age = if tc.draw(generators::booleans()) {
             0
         } else {
-            tc.draw(generators::integers::<u64>().min_value(1).max_value(10_000))
+            tc.draw(crate::checker_fixture::ints::<u64>(1, 10_000))
         };
         let delayed = tc.draw(generators::booleans());
         let (definitions, mut question, catalog) = keyed_compute_fixture();

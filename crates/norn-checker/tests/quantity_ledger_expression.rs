@@ -23,7 +23,6 @@ use norn_ir::quantity_ledger::{
     LEDGER_AMOUNT_EXPRESSION_VERSION, LedgerAmountExpressionIr, LedgerAmountExpressionNode,
     LedgerParameterIr, LinearAmountIr,
 };
-use norn_testkit::hegel::generators as gs;
 
 fn parameter(parameter_id: &str, scale: u8) -> LedgerParameterIr {
     LedgerParameterIr {
@@ -78,12 +77,11 @@ fn evaluate_scale_zero(amount: &LinearAmountIr, x: i128, y: i128) -> i128 {
 #[test]
 fn small_affine_programs_lower_to_the_same_exact_value() {
     crate::checker_fixture::hegel(96, |tc| {
-        let coefficient_x = tc.draw(gs::integers::<i16>().min_value(-100_i16).max_value(100));
-        let coefficient_y = tc.draw(gs::integers::<i16>().min_value(-100_i16).max_value(100));
-        let constant = tc.draw(gs::integers::<i16>().min_value(-100_i16).max_value(100));
-        let x = tc.draw(gs::integers::<i16>().min_value(-100_i16).max_value(100));
-        let y = tc.draw(gs::integers::<i16>().min_value(-100_i16).max_value(100));
-
+        let coefficient_x = tc.draw(crate::checker_fixture::ints::<i16>(-100_i16, 100));
+        let coefficient_y = tc.draw(crate::checker_fixture::ints::<i16>(-100_i16, 100));
+        let constant = tc.draw(crate::checker_fixture::ints::<i16>(-100_i16, 100));
+        let x = tc.draw(crate::checker_fixture::ints::<i16>(-100_i16, 100));
+        let y = tc.draw(crate::checker_fixture::ints::<i16>(-100_i16, 100));
         let expression = LedgerAmountExpressionNode::Add {
             left: Box::new(LedgerAmountExpressionNode::Add {
                 left: Box::new(LedgerAmountExpressionNode::Multiply {

@@ -3267,60 +3267,30 @@ mod nested_budget_tests {
             serde_json::from_str(r#"{"type":"number","nornType":{"kind":"decimal","scale":18}}"#)
                 .expect("schema json");
         let action = norn_expr::schema::Schema::parse_action(&wire, "amount").expect("schema");
-        let samples = [
-            "0",
-            "-0",
-            "5",
-            "-5",
-            "+5",
-            "05",
-            "-05",
-            "00",
-            "0.5",
-            ".5",
-            "5.",
-            "-0.0",
-            "1e3",
-            "1E3",
-            "1.5e-2",
-            " 5",
-            "5 ",
-            "\t5",
-            "1,234",
-            "1_000",
-            "",
-            "-",
-            "1234.5000",
-            "0.000000000000000001",
-            "9999999999.5",
-            "79228162514264337593543950336",
-            "-79228162514264337593543950336",
-            "NaN",
-            "Infinity",
-            "0x10",
-        ];
+        let samples = "0|-0|5|-5|+5|05|-05|00|0.5|.5|5.|-0.0|1e3|1E3|1.5e-2| 5|5 |\t5|1,234|1_000||-|\
+            1234.5000|0.000000000000000001|9999999999.5|79228162514264337593543950336|\
+            -79228162514264337593543950336|NaN|Infinity|0x10";
+        let samples: Vec<String> = samples.split('|').map(str::to_owned).collect();
         crate::hegel(512, |tc| {
+            use norn_testkit::hegel::generators::{from_regex, sampled_from};
             let text = tc.draw(norn_testkit::hegel::one_of![
-                norn_testkit::hegel::generators::sampled_from(samples.map(str::to_owned).to_vec()),
-                norn_testkit::hegel::generators::from_regex("[-+]?[0-9]{0,10}(\\.[0-9]{0,18})?"),
-                norn_testkit::hegel::generators::from_regex("[-+]?[0-9]{1,3}[eE]-?[0-7]"),
-                norn_testkit::hegel::generators::from_regex("[-+ \t.eE_,xNaInfity]{0,6}[0-9]{0,4}"),
+                sampled_from(samples.clone()),
+                from_regex("[-+]?[0-9]{0,10}(\\.[0-9]{0,18})?"),
+                from_regex("[-+]?[0-9]{1,3}[eE]-?[0-7]"),
+                from_regex("[-+ \t.eE_,xNaInfity]{0,6}[0-9]{0,4}"),
             ]);
-            {
-                let text = text.as_str();
-                let raw = norn_canonical::JsonValue::String(text.to_owned());
-                let mapped = conform(Some(&raw), &Type::Number, Derivation::V2);
-                let decoded = super::conform_runtime(Some(&raw), &Type::Number, Derivation::V2);
-                let wired = action
-                    .decode_action_input(norn_ir::RuntimeValue::String(text.to_owned()), "amount");
-                assert_eq!(decoded.as_ref().ok(), wired.as_ref().ok(), "{text:?}");
-                match (&mapped, &wired) {
-                    (Ok(Value::Number(mapped)), Ok(norn_ir::RuntimeValue::Number(wired))) => {
-                        assert_eq!(mapped.as_str(), wired.canonical(), "{text:?}");
-                    }
-                    (Err(_), Err(_)) => {}
-                    _ => panic!("{text:?}: mapping {mapped:?}, action {wired:?}"),
+            let raw = norn_canonical::JsonValue::String(text.clone());
+            let mapped = conform(Some(&raw), &Type::Number, Derivation::V2);
+            let decoded = super::conform_runtime(Some(&raw), &Type::Number, Derivation::V2);
+            let wired =
+                action.decode_action_input(norn_ir::RuntimeValue::String(text.clone()), "amount");
+            assert_eq!(decoded.as_ref().ok(), wired.as_ref().ok(), "{text:?}");
+            match (&mapped, &wired) {
+                (Ok(Value::Number(mapped)), Ok(norn_ir::RuntimeValue::Number(wired))) => {
+                    assert_eq!(mapped.as_str(), wired.canonical(), "{text:?}");
                 }
+                (Err(_), Err(_)) => {}
+                _ => panic!("{text:?}: mapping {mapped:?}, action {wired:?}"),
             }
         });
     }

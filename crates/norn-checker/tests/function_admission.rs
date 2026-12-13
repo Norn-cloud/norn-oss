@@ -61,15 +61,12 @@ fn pinned_host() -> FunctionManifest {
 fn authored_host_refusal_does_not_depend_on_caller_supplied_pins() {
     crate::checker_fixture::hegel(32, |tc| {
         let name = tc.draw(gs::from_regex("host_[a-z]{1,10}"));
-        let version = tc.draw(gs::integers::<u16>().max_value(499));
-
+        let version = tc.draw(crate::checker_fixture::ints(0_u16, 499));
         let mut host = pinned_host();
         host.runtime.id = name.clone();
         host.runtime.version = format!("1.{version}.0");
-        host.implementation.locator = Some(format!(
-            "{}/{}@{}",
-            name, host.runtime.version, host.implementation.digest
-        ));
+        let (version, digest) = (&host.runtime.version, &host.implementation.digest);
+        host.implementation.locator = Some(format!("{name}/{version}@{digest}"));
         let encoded = serde_json::to_string(&host).expect("encode");
         assert_eq!(
             decode_function_manifest(&encoded).expect("decode"),

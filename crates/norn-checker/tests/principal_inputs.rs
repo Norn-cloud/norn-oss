@@ -140,7 +140,6 @@ fn principal_reads_require_declaration_and_matching_catalog() {
         let suffix = tc.draw(gs::from_regex("[a-z]{1,10}"));
         let declared = tc.draw(gs::booleans());
         let known = tc.draw(gs::booleans());
-
         let read = if declared {
             "principal.isApprover".to_owned()
         } else {

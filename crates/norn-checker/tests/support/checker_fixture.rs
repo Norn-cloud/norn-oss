@@ -71,12 +71,16 @@ pub(crate) fn set_codes(
 
 pub fn hegel(cases: u64, test: impl FnMut(norn_testkit::hegel::TestCase)) {
     use norn_testkit::hegel::{Hegel, Settings};
-    Hegel::new(test)
-        .settings(
-            Settings::new()
-                .test_cases(cases)
-                .derandomize(true)
-                .database(None),
-        )
-        .run();
+    let settings = Settings::new().test_cases(cases).derandomize(true);
+    let settings = settings.database(None);
+    Hegel::new(test).settings(settings).run();
+}
+
+pub fn ints<T: norn_testkit::hegel::generators::Integer>(
+    lo: T,
+    hi: T,
+) -> norn_testkit::hegel::generators::IntegerGenerator<T> {
+    norn_testkit::hegel::generators::integers()
+        .min_value(lo)
+        .max_value(hi)
 }

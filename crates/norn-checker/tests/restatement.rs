@@ -57,7 +57,7 @@ mod semantic {
     }
 
     fn many<T>(tc: &TestCase, min: usize, max: usize, mut item: impl FnMut() -> T) -> Vec<T> {
-        let len = tc.draw(gs::integers::<usize>().min_value(min).max_value(max));
+        let len = tc.draw(crate::checker_fixture::ints::<usize>(min, max));
         (0..len).map(|_| item()).collect()
     }
 
@@ -182,7 +182,6 @@ fn a_change_in_meaning_changes_the_words_and_the_hash() {
         let base = semantic::question(&tc);
         let other = semantic::question(&tc);
         let field = tc.draw(gs::sampled_from(semantic::FIELDS.to_vec()));
-
         let (_, metrics) = fixtures();
         let mut changed = base.clone();
         match other.get(field) {

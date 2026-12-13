@@ -42,10 +42,9 @@ fn inherited_identity_definitions() -> Vec<ObjectTypeDef> {
 #[test]
 fn inherited_key_names_are_reserved() {
     crate::checker_fixture::hegel(256, |tc| {
-        let child = tc.draw(gs::integers::<usize>().min_value(1usize).max_value(2));
+        let child = tc.draw(crate::checker_fixture::ints::<usize>(1usize, 2));
         let redeclare = tc.draw(gs::booleans());
         let suffix = tc.draw(gs::from_regex("[a-z]{1,14}"));
-
         let mut defs = inherited_identity_definitions();
         defs[child].name = norn_ir::ObjectTypeName(format!("identity.Child{suffix}"));
         if redeclare {

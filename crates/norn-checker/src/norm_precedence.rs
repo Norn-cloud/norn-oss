@@ -744,18 +744,18 @@ mod admission_tests {
     );
 
     fn grounding(tc: &TestCase) -> Grounding {
-        let n = tc.draw(gs::integers::<usize>().min_value(1).max_value(5));
-        let contexts = tc.draw(gs::integers::<usize>().min_value(1).max_value(3));
+        let n = tc.draw(crate::ints::<usize>(1, 5));
+        let contexts = tc.draw(crate::ints::<usize>(1, 3));
         let index = || gs::integers::<usize>().max_value(n.saturating_sub(1));
         let mut norms = Vec::new();
         let mut layers = Vec::new();
         for position in 0..n {
-            let grade = tc.draw(gs::integers::<usize>().max_value(2));
-            let layer = tc.draw(gs::integers::<usize>().max_value(2));
-            let applicable = tc.draw(gs::integers::<u8>().max_value(7));
-            let excepted = tc.draw(gs::integers::<u8>().max_value(7));
-            let bits = |mask: u8| -> BTreeSet<usize> {
-                (0..contexts).filter(|c| mask >> c & 1 == 1).collect()
+            let [grade, layer] = [(); 2].map(|()| tc.draw(crate::ints(0_usize, 2)));
+            let [applicable, excepted] = [(); 2].map(|()| tc.draw(crate::ints(0_u8, 7)));
+            let bits = |mask: u8| {
+                (0..contexts)
+                    .filter(|c| mask >> c & 1 == 1)
+                    .collect::<BTreeSet<_>>()
             };
             let applicable = bits(applicable);
             let excepted = bits(excepted).intersection(&applicable).copied().collect();
@@ -770,10 +770,8 @@ mod admission_tests {
             });
             layers.push(LAYERS[layer]);
         }
-        let edges = tc.draw(
-            gs::btree_sets(norn_testkit::hegel::tuples!(index(), index()))
-                .max_size(n.saturating_mul(2)),
-        );
+        let edge = norn_testkit::hegel::tuples!(index(), index());
+        let edges = tc.draw(gs::btree_sets(edge).max_size(n.saturating_mul(2)));
         let protected = tc.draw(gs::btree_sets(index()).max_size(n));
         (
             norms,
@@ -934,19 +932,11 @@ mod admission_tests {
             assert_eq!(admitted, oracle_admits(&g, false));
             let audit = crate::deontic::installed_protection(protected, edges);
             let (candidate, _) = decision_inputs(norms, layers, edges, &audit, *contexts);
-            assert_eq!(
-                decision::admits(&candidate, edges, &reach, *contexts),
-                oracle_admits(&g, true)
-            );
-            let checked = check_norm_precedence(
-                norms,
-                &origins(norms),
-                layers,
-                edges,
-                protected,
-                *contexts,
-                4096,
-            );
+            let admits = decision::admits(&candidate, edges, &reach, *contexts);
+            assert_eq!(admits, oracle_admits(&g, true));
+            let origins = origins(norms);
+            let checked =
+                check_norm_precedence(norms, &origins, layers, edges, protected, *contexts, 4096);
             if admitted {
                 assert!(checked.is_ok());
             } else {
@@ -963,8 +953,7 @@ mod admission_tests {
             let g = grounding(&tc);
             let (norms, layers, edges, protected, contexts) = &g;
             let last = norms.len().saturating_sub(1);
-            let high = tc.draw(gs::integers::<usize>().max_value(last));
-            let low = tc.draw(gs::integers::<usize>().max_value(last));
+            let [high, low] = [(); 2].map(|()| tc.draw(crate::ints(0, last)));
             let (core, mut reach) = decision_inputs(norms, layers, edges, protected, *contexts);
             let entry = &mut reach[high][low];
             *entry = !*entry;

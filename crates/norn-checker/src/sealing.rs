@@ -662,7 +662,6 @@ mod tests {
             let read = tc.draw(gs::booleans());
             let extend = tc.draw(gs::booleans());
             let name = tc.draw(gs::from_regex("[a-z]{1,12}"));
-
             let seal = if exposed { exposed_base() } else { base() };
             let mut point = extension_point(object_contract());
             if !owner {

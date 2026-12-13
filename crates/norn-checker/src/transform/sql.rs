@@ -1740,7 +1740,7 @@ mod properties {
 
     fn choose(tc: &TestCase, weights: &[usize]) -> usize {
         let total = weights.iter().sum::<usize>();
-        let mut roll = tc.draw(gs::integers::<usize>().max_value(total.saturating_sub(1)));
+        let mut roll = tc.draw(crate::ints(0, total.saturating_sub(1)));
         for (index, weight) in weights.iter().enumerate() {
             if roll < *weight {
                 return index;
@@ -1751,7 +1751,7 @@ mod properties {
     }
 
     fn many<T>(tc: &TestCase, min: usize, max: usize, mut item: impl FnMut() -> T) -> Vec<T> {
-        let len = tc.draw(gs::integers::<usize>().min_value(min).max_value(max));
+        let len = tc.draw(crate::ints::<usize>(min, max));
         (0..len).map(|_| item()).collect()
     }
 
@@ -1760,10 +1760,8 @@ mod properties {
     }
 
     fn word(tc: &TestCase) -> String {
-        tc.draw(
-            gs::from_regex("[a-z_][a-z0-9_]{0,5}")
-                .filter(|word: &String| !RESERVED.contains(&word.as_str())),
-        )
+        let name = |word: &String| !RESERVED.contains(&word.as_str());
+        tc.draw(gs::from_regex("[a-z_][a-z0-9_]{0,5}").filter(name))
     }
 
     fn call(name: &str, args: Vec<Ex>, distinct: bool, over: Option<Over>) -> Ex {
@@ -1780,10 +1778,8 @@ mod properties {
     type Leaf<'a> = &'a dyn Fn(&TestCase) -> Ex;
 
     fn key(tc: &TestCase, ex: &dyn Fn(&TestCase) -> Ex, columns: Leaf<'_>) -> Ex {
-        (0..8)
-            .map(|_| ex(tc))
-            .find(|drawn| !constant(drawn))
-            .unwrap_or_else(|| columns(tc))
+        let drawn = (0..8).map(|_| ex(tc)).find(|drawn| !constant(drawn));
+        drawn.unwrap_or_else(|| columns(tc))
     }
 
     fn over(tc: &TestCase, ex: &dyn Fn(&TestCase) -> Ex, columns: Leaf<'_>) -> Over {
@@ -1812,9 +1808,9 @@ mod properties {
             5 => Ex::Coalesce(many(tc, 2, 3, || inner(tc))),
             _ => {
                 let columns = calls.expect("calls are drawn only over columns");
-                let name = tc.draw(gs::sampled_from(&FUNCTIONS[..]));
+                let name = tc.draw(gs::sampled_from(&FUNCTIONS[..])).to_owned();
                 let args = many(tc, 0, 2, || inner(tc));
-                let raw = tc.draw(gs::integers::<u8>().max_value(2));
+                let raw = tc.draw(crate::ints(0_u8, 2));
                 let over = maybe(tc, || over(tc, inner, columns));
                 let qualifier = match (raw, args.is_empty()) {
                     (1, true) => CallQualifier::Star,
@@ -1822,7 +1818,7 @@ mod properties {
                     _ => CallQualifier::Plain,
                 };
                 Ex::Call(Call {
-                    name: name.to_owned(),
+                    name,
                     args,
                     qualifier,
                     over,
@@ -1854,22 +1850,20 @@ mod properties {
     fn any_select(tc: &TestCase) -> Select {
         let column = |tc: &TestCase| Ex::Column(maybe(tc, || word(tc)), word(tc));
         let ex = |tc: &TestCase| expression(tc, &column, 3);
-        let item = || {
-            if choose(tc, &[1, 6]) == 0 {
-                Item {
-                    ex: Ex::Null,
-                    alias: None,
-                    star: true,
-                    at: 0,
-                }
-            } else {
-                Item {
-                    ex: ex(tc),
-                    alias: maybe(tc, || word(tc)),
-                    star: false,
-                    at: 0,
-                }
-            }
+        let star = Item {
+            ex: Ex::Null,
+            alias: None,
+            star: true,
+            at: 0,
+        };
+        let item = || match choose(tc, &[1, 6]) {
+            0 => star.clone(),
+            _ => Item {
+                ex: ex(tc),
+                alias: maybe(tc, || word(tc)),
+                star: false,
+                at: 0,
+            },
         };
         let source = || Source {
             name: tc.draw(gs::from_regex("[A-Za-z][A-Za-z0-9_.]{0,8}")),
@@ -1877,20 +1871,22 @@ mod properties {
         };
         let items = many(tc, 1, 3, item);
         let from = source();
-        let joins = many(tc, 0, 2, || JoinClause {
+        let join = || JoinClause {
             source: source(),
             left: tc.draw(gs::booleans()),
             on: ex(tc),
             at: 0,
-        });
+        };
+        let joins = many(tc, 0, 2, join);
         let filter = maybe(tc, || ex(tc));
         let keys = many(tc, 0, 2, || key(tc, &ex, &column));
+        let group_by = keys.into_iter().map(|key| (key, 0)).collect();
         Select {
             items,
             from,
             joins,
             filter,
-            group_by: keys.into_iter().map(|key| (key, 0)).collect(),
+            group_by,
         }
     }
 
@@ -1910,45 +1906,34 @@ mod properties {
     /// In-dialect queries over the shop catalog: a projection, a grouped
     /// query or a window, with up to two declared joins and an optional filter.
     fn shop_query(tc: &TestCase) -> Vec<Select> {
-        let joins = tc.draw(gs::integers::<usize>().max_value(2));
+        let joins = tc.draw(crate::ints(0_usize, 2));
         let left = tc.draw(gs::booleans());
-        let mut names = vec![
-            ("o", "id"),
-            ("o", "amount"),
-            ("o", "rate"),
-            ("o", "note"),
-            ("o", "placed_at"),
-        ];
+        let mut names: Vec<_> = ["id", "amount", "rate", "note", "placed_at"]
+            .map(|n| ("o", n))
+            .into();
+        let source = |name: &str, alias: &str| Source {
+            name: name.to_owned(),
+            alias: alias.to_owned(),
+        };
+        let eq = |l, r| Ex::Binary("==", Box::new(l), Box::new(r));
         let mut clauses = Vec::new();
         if joins >= 1 {
             names.extend([("c", "id"), ("c", "email"), ("c", "region")]);
+            let on = eq(column("o", "customer"), column("c", "id"));
             clauses.push(JoinClause {
-                source: Source {
-                    name: "shop.Customer".to_owned(),
-                    alias: "c".to_owned(),
-                },
+                source: source("shop.Customer", "c"),
                 left,
-                on: Ex::Binary(
-                    "==",
-                    Box::new(column("o", "customer")),
-                    Box::new(column("c", "id")),
-                ),
+                on,
                 at: 0,
             });
         }
         if joins >= 2 {
             names.extend([("l", "id"), ("l", "email"), ("l", "source")]);
+            let on = eq(column("l", "email"), column("c", "email"));
             clauses.push(JoinClause {
-                source: Source {
-                    name: "shop.Lead".to_owned(),
-                    alias: "l".to_owned(),
-                },
+                source: source("shop.Lead", "l"),
                 left: false,
-                on: Ex::Binary(
-                    "==",
-                    Box::new(column("l", "email")),
-                    Box::new(column("c", "email")),
-                ),
+                on,
                 at: 0,
             });
         }
@@ -1957,21 +1942,16 @@ mod properties {
             column(alias, name)
         };
         let ex = |tc: &TestCase| expression(tc, &columns, 3);
-        let week = call(
-            "date_trunc",
-            vec![Ex::Text("week".to_owned()), column("o", "placed_at")],
-            false,
-            None,
-        );
+        let week_args = vec![Ex::Text("week".to_owned()), column("o", "placed_at")];
+        let week = call("date_trunc", week_args, false, None);
+        let aliases = |exs: Vec<Ex>| -> Vec<Item> {
+            exs.into_iter()
+                .enumerate()
+                .map(|(i, ex)| aliased(i, ex))
+                .collect()
+        };
         let (items, keys): (Vec<Item>, Vec<Ex>) = match choose(tc, &[1, 1, 1]) {
-            0 => (
-                many(tc, 1, 3, || ex(tc))
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, ex)| aliased(i, ex))
-                    .collect(),
-                Vec::new(),
-            ),
+            0 => (aliases(many(tc, 1, 3, || ex(tc))), Vec::new()),
             1 => {
                 let keys = many(tc, 1, 2, || {
                     if choose(tc, &[3, 1]) == 0 {
@@ -1987,18 +1967,11 @@ mod properties {
                         tc.draw(gs::booleans()),
                     )
                 });
-                let mut items: Vec<Item> = keys
-                    .iter()
-                    .cloned()
-                    .enumerate()
-                    .map(|(i, key)| aliased(i, key))
-                    .collect();
+                let mut items = aliases(keys.clone());
                 for (function, measured, distinct) in measures {
                     let distinct = distinct && function == "count";
-                    items.push(aliased(
-                        items.len(),
-                        call(function, vec![measured], distinct, None),
-                    ));
+                    let measure = call(function, vec![measured], distinct, None);
+                    items.push(aliased(items.len(), measure));
                 }
                 (items, keys)
             }
@@ -2007,20 +1980,15 @@ mod properties {
                 let function = tc.draw(gs::sampled_from(&["row_number", "rank", "lag", "sum"][..]));
                 let partition = columns(tc);
                 let value = columns(tc);
-                let args = if matches!(function, "lag" | "sum") {
-                    vec![value]
-                } else {
-                    Vec::new()
-                };
+                let args = [value]
+                    .into_iter()
+                    .filter(|_| matches!(function, "lag" | "sum"))
+                    .collect();
                 let over = Over {
                     partition: vec![partition],
                     order: vec![(column("o", "id"), false)],
                 };
-                let mut items: Vec<Item> = plain
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, ex)| aliased(i, ex))
-                    .collect();
+                let mut items = aliases(plain);
                 items.push(aliased(
                     items.len(),
                     call(function, args, false, Some(over)),
@@ -2031,10 +1999,7 @@ mod properties {
         let filter = maybe(tc, || ex(tc));
         vec![Select {
             items,
-            from: Source {
-                name: "shop.Order".to_owned(),
-                alias: "o".to_owned(),
-            },
+            from: source("shop.Order", "o"),
             joins: clauses,
             filter,
             group_by: keys.into_iter().map(|key| (key, 0)).collect(),

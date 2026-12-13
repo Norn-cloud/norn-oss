@@ -13,10 +13,9 @@ use serde_json::{Value, json};
 #[test]
 fn record_constraints_follow_persisted_nfc() {
     crate::checker_fixture::hegel(256, |tc| {
-        let count = tc.draw(gs::integers::<usize>().min_value(1usize).max_value(15));
-        let min = tc.draw(gs::integers::<usize>().min_value(1usize).max_value(15));
+        let count = tc.draw(crate::checker_fixture::ints::<usize>(1usize, 15));
+        let min = tc.draw(crate::checker_fixture::ints::<usize>(1usize, 15));
         let nested = tc.draw(gs::booleans());
-
         let record = |member: Value| json!({"kind":"record","members":[member]});
         let leaf =
             json!({"id":"name","type":ir::primitive("text"),"constraints":{"minLength":min}});

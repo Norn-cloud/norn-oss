@@ -28,7 +28,6 @@ fn endorsement_changes_preserve_authority_boundaries() {
         let change_operand = tc.draw(gs::booleans());
         let add_role = tc.draw(gs::booleans());
         let remove_marking = tc.draw(gs::booleans());
-
         const TREASURY: &str = include_str!("fixtures/v2/treasury.json");
         const BODY: &str =
             "/payload/extensions/norn.v2~11.0.0/action/preconditions/0/rule/program/body";

@@ -91,7 +91,6 @@ fn subtype_guards_are_monotone() {
         let retain = tc.draw(gs::booleans());
         let extra = tc.draw(gs::booleans());
         let reverse = tc.draw(gs::booleans());
-
         let mut guards = Vec::new();
         if retain {
             guards.push(typed_guard("po-number-nonempty"));

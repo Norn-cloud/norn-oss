@@ -257,7 +257,6 @@ fn scope_visibility_matches_dimension_inclusion() {
         let owner = tc.draw(gs::from_regex("[a-z]{1,10}"));
         let other = tc.draw(gs::optional(gs::from_regex("[a-z]{1,10}")));
         let same = tc.draw(gs::booleans());
-
         let reader = if same {
             Some(owner.as_str())
         } else {

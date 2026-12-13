@@ -12,7 +12,6 @@ use norn_core::{
 use norn_ir::v2::core::{BinOp, CoreProgram, Let, Literal, Op, ReadSource, UnOp};
 use norn_ir::v2::idx::{Idx, ValueId};
 use norn_ir::v2::ty::{CoreType, IntRange};
-use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 const WIDE2: &str = "792281625142643375935439503.35";
@@ -94,15 +93,13 @@ fn lowered_int(source: &str, values: &[(&str, i128)]) -> i128 {
 #[test]
 fn exact_decimal_lowering_agrees_with_native_arithmetic() {
     crate::hegel(32, |tc| {
-        let a = tc.draw(gs::integers::<i64>().min_value(0).max_value(99i64));
-        let b = tc.draw(gs::integers::<i64>().min_value(0).max_value(99i64));
-
-        let fields = BTreeMap::from([
-            ("amount".into(), "a".into()),
-            ("remaining".into(), "b".into()),
-        ]);
-        let amount = CoreValue::Dec(Dec::parse(&format!("0.{a:02}")).expect("decimal"));
-        let remaining = CoreValue::Dec(Dec::parse(&format!("0.{b:02}")).expect("decimal"));
+        let (a, b) = (
+            tc.draw(crate::ints(0_i64, 99)),
+            tc.draw(crate::ints(0_i64, 99)),
+        );
+        let fields = [("amount", "a"), ("remaining", "b")].map(|(k, v)| (k.into(), v.into()));
+        let dec = |n: i64| CoreValue::Dec(Dec::parse(&format!("0.{n:02}")).expect("decimal"));
+        let reads = [("amount", dec(a)), ("remaining", dec(b))];
         for (alias, kind) in [("input", ReadSource::Input), ("self", ReadSource::Snapshot)] {
             let program = core_prog(|cb| {
                 let (amt, rem) = cb.amount_remaining(alias, &d2(false));
@@ -110,14 +107,13 @@ fn exact_decimal_lowering_agrees_with_native_arithmetic() {
                 let offset = cb.dec("0.250", d2(false));
                 cb.bin(BinOp::Add, diff, offset, d2(true))
             });
-            let lowered = super::finite::expression(&program, &fields, 2, alias).expect("lower");
-            let admitted = admit_program(&program, alias, kind);
-            let native = eval_admitted(
-                &admitted,
-                alias,
-                &[("amount", amount.clone()), ("remaining", remaining.clone())],
+            let lowered =
+                super::finite::expression(&program, &BTreeMap::from(fields.clone()), 2, alias);
+            let native = eval_admitted(&admit_program(&program, alias, kind), alias, &reads);
+            let scaled = lowered_int(
+                &lowered.expect("lower"),
+                &[("a", a.into()), ("b", b.into())],
             );
-            let scaled = lowered_int(&lowered, &[("a", i128::from(a)), ("b", i128::from(b))]);
             assert_eq!(
                 native,
                 CoreValue::Dec(Dec::new(scaled, 2).expect("scaled dec"))
@@ -129,57 +125,45 @@ fn exact_decimal_lowering_agrees_with_native_arithmetic() {
 #[test]
 fn affine_projection_agrees_with_native_expression() {
     crate::hegel(32, |tc| {
-        let x = tc.draw(gs::integers::<i64>().min_value(-1000).max_value(999i64));
-        let y = tc.draw(gs::integers::<i64>().min_value(-1000).max_value(999i64));
-        let c = tc.draw(gs::integers::<i64>().min_value(0).max_value(999i64));
-
+        let (x, y) = (
+            tc.draw(crate::ints(-1000_i64, 999)),
+            tc.draw(crate::ints(-1000_i64, 999)),
+        );
+        let c = tc.draw(crate::ints(0_i64, 999));
         let source = format!("-(x - y) + x - (y + {c}) + x");
-        let affine = super::transition::affine(&source, &BTreeSet::from(["x".into(), "y".into()]))
-            .expect("affine");
+        let symbols = BTreeSet::from(["x".into(), "y".into()]);
+        let affine = super::transition::affine(&source, &symbols).expect("affine");
+        let coefficient = |symbol: &str| affine.coefficients.get(symbol).copied().unwrap_or(0);
+        let term = |(symbol, value): (&str, i64)| coefficient(symbol).checked_mul(value.into());
+        let fold = |sum: i128, read| sum.checked_add(term(read)?);
         let result = [("x", x), ("y", y)]
             .into_iter()
-            .try_fold(affine.constant, |sum, (symbol, value)| {
-                sum.checked_add(
-                    affine
-                        .coefficients
-                        .get(symbol)
-                        .copied()
-                        .unwrap_or(0)
-                        .checked_mul(i128::from(value))?,
-                )
-            })
-            .expect("bounded evaluation");
-        let int_read = CoreType::Int(IntRange {
-            lo: -10_000,
-            hi: 10_000,
-        });
-        let int_wide = CoreType::Int(IntRange {
-            lo: -100_000,
-            hi: 100_000,
-        });
+            .try_fold(affine.constant, fold);
+        let int = |lo, hi| CoreType::Int(IntRange { lo, hi });
+        let (int_read, wide) = (int(-10_000, 10_000), int(-100_000, 100_000));
         let program = core_prog(|cb| {
             let (vx, vy) = (
                 cb.read("self", "x", int_read.clone()),
                 cb.read("self", "y", int_read),
             );
             let vc = cb.bind(
-                CoreType::Int(IntRange { lo: c, hi: c }),
+                int(c, c),
                 Op::Const {
                     value: Literal::Int(c),
                 },
             );
-            let diff_xy = cb.bin(BinOp::Sub, vx, vy, int_wide.clone());
+            let diff_xy = cb.bin(BinOp::Sub, vx, vy, wide.clone());
             let neg_diff = cb.bind(
-                int_wide.clone(),
+                wide.clone(),
                 Op::Un {
                     fun: UnOp::Neg,
                     arg: diff_xy,
                 },
             );
-            let plus_x1 = cb.bin(BinOp::Add, neg_diff, vx, int_wide.clone());
-            let y_plus_c = cb.bin(BinOp::Add, vy, vc, int_wide.clone());
-            let minus_yc = cb.bin(BinOp::Sub, plus_x1, y_plus_c, int_wide.clone());
-            cb.bin(BinOp::Add, minus_yc, vx, int_wide)
+            let plus_x1 = cb.bin(BinOp::Add, neg_diff, vx, wide.clone());
+            let y_plus_c = cb.bin(BinOp::Add, vy, vc, wide.clone());
+            let minus_yc = cb.bin(BinOp::Sub, plus_x1, y_plus_c, wide.clone());
+            cb.bin(BinOp::Add, minus_yc, vx, wide)
         });
         let admitted = admit_program(&program, "self", ReadSource::Snapshot);
         let native = eval_admitted(
@@ -187,9 +171,7 @@ fn affine_projection_agrees_with_native_expression() {
             "self",
             &[("x", CoreValue::Int(x)), ("y", CoreValue::Int(y))],
         );
-        assert_eq!(
-            native,
-            CoreValue::Int(i64::try_from(result).expect("bounded i64"))
-        );
+        let result = i64::try_from(result.expect("bounded evaluation")).expect("bounded i64");
+        assert_eq!(native, CoreValue::Int(result));
     });
 }

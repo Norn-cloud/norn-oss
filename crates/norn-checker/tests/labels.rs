@@ -42,19 +42,13 @@ fn labels(id: &str, entries: &Value) -> ArtifactEnvelope {
 fn bidi_controls_in_label_text_refuse() {
     crate::checker_fixture::hegel(256, |tc| {
         let prefix = tc.draw(gs::from_regex("[a-z\u{0621}-\u{064A}]{0,6}"));
-        let control = tc.draw(gs::sampled_from(vec![
-            '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}', '\u{202e}', '\u{2066}', '\u{2067}',
-            '\u{2068}', '\u{2069}',
-        ]));
+        let controls = "\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2066}\u{2067}\u{2068}\u{2069}";
+        let control = tc.draw(gs::sampled_from(controls.chars().collect::<Vec<_>>()));
         let suffix = tc.draw(gs::from_regex("[a-z0-9\u{0621}-\u{064A}]{1,6}"));
         let in_description = tc.draw(gs::booleans());
-
         let mut entry = json!({ "target": { "kind": "objectType", "objectType": "sales.Invoice" }, "label": { "ar": "فاتورة" } });
-        entry[if in_description {
-            "description"
-        } else {
-            "label"
-        }] = json!({ "ar": format!("{prefix}{control}{suffix}") });
+        entry[["label", "description"][usize::from(in_description)]] =
+            json!({ "ar": format!("{prefix}{control}{suffix}") });
         assert_eq!(
             codes(&check_artifact(&labels("sales.labels", &json!([entry])))),
             one("labels.validation.bidi_control")
@@ -68,34 +62,17 @@ fn bidi_controls_in_label_text_refuse() {
 #[test]
 fn text_is_admitted_exactly_when_it_is_nfc() {
     crate::checker_fixture::hegel(256, |tc| {
-        let pieces = tc.draw(
-            gs::vecs(gs::sampled_from(vec![
-                "a",
-                "e\u{301}",
-                "\u{e9}",
-                "\u{627}\u{654}",
-                "\u{623}",
-                "\u{62f}\u{651}\u{64e}",
-                "\u{62f}\u{64e}\u{651}",
-                "\u{645}",
-                " ",
-                "1",
-            ]))
-            .min_size(1)
-            .max_size(5),
-        );
+        let pieces = "a|e\u{301}|\u{e9}|\u{627}\u{654}|\u{623}|\u{62f}\u{651}\u{64e}|\u{62f}\u{64e}\u{651}|\u{645}| |1";
+        let piece = gs::sampled_from(pieces.split('|').collect::<Vec<_>>());
+        let pieces = tc.draw(gs::vecs(piece).min_size(1).max_size(5));
         let in_description = tc.draw(gs::booleans());
-
         let text: String = pieces.concat();
         tc.assume(!text.trim().is_empty());
         let mut entry = json!({ "target": { "kind": "objectType", "objectType": "sales.Invoice" }, "label": { "ar": "فاتورة" } });
-        entry[if in_description {
-            "description"
-        } else {
-            "label"
-        }] = json!({ "ar": text });
+        entry[["label", "description"][usize::from(in_description)]] = json!({ "ar": text });
         let found = codes(&check_artifact(&labels("sales.labels", &json!([entry]))));
-        let expected = if norn_canonical::nfc(&text) == text {
+        let nfc = norn_canonical::nfc(&text) == text;
+        let expected = if nfc {
             BTreeSet::new()
         } else {
             one("labels.validation.not_nfc")
@@ -109,17 +86,9 @@ fn text_is_admitted_exactly_when_it_is_nfc() {
 #[test]
 fn plain_text_in_well_formed_locales_is_admitted() {
     crate::checker_fixture::hegel(256, |tc| {
-        let tag = tc.draw(gs::sampled_from(vec![
-            "en",
-            "ar",
-            "ar-EG",
-            "AR-eg",
-            "fr-CA",
-            "zh-Hant-TW",
-            "x-pseudo",
-        ]));
+        let tags = "en ar ar-EG AR-eg fr-CA zh-Hant-TW x-pseudo".split(' ');
+        let tag = tc.draw(gs::sampled_from(tags.collect::<Vec<_>>()));
         let text = tc.draw(gs::from_regex("[A-Za-z\u{0621}-\u{064A}0-9][A-Za-z\u{0621}-\u{064A}\u{0660}-\u{0669}0-9 \u{200e}\u{200f}\u{061c}]{0,20}"));
-
         let catalog = labels(
             "sales.labels",
             &json!([{ "target": { "kind": "property", "objectType": "sales.Invoice", "property": "number" }, "label": Value::Object([(tag.to_owned(), Value::String(text))].into_iter().collect()) }]),
@@ -163,7 +132,6 @@ fn the_missing_list_is_exactly_the_unlabelled_complement() {
         let upstream = tc.draw(gs::vecs(gs::booleans()).min_size(5).max_size(5));
         let overlay = tc.draw(gs::vecs(gs::booleans()).min_size(5).max_size(5));
         let overlay_tag = tc.draw(gs::sampled_from(vec!["ar", "AR", "ar-EG"]));
-
         let entries = |chosen: &[bool], tag: &str| -> Vec<Value> {
             invoice_targets().into_iter().zip(chosen).filter(|(_, keep)| **keep)
                 .map(|(target, _)| json!({
@@ -171,23 +139,20 @@ fn the_missing_list_is_exactly_the_unlabelled_complement() {
                     "label": Value::Object([(tag.to_owned(), json!("تسمية"))].into_iter().collect()),
                 })).collect()
         };
-        let installed = envelope(
-            "core.labels",
-            "labels",
-            &json!({ "labelsVersion": "0.1", "entries": entries(&upstream, "ar") }),
-        );
-        let candidate = envelope(
-            "tenant.labels",
-            "labels",
-            &json!({ "labelsVersion": "0.1", "requiredLocales": ["ar"], "entries": entries(&overlay, overlay_tag) }),
-        );
+        let installed = json!({ "labelsVersion": "0.1", "entries": entries(&upstream, "ar") });
+        let installed = envelope("core.labels", "labels", &installed);
+        let candidate = json!({ "labelsVersion": "0.1", "requiredLocales": ["ar"], "entries": entries(&overlay, overlay_tag) });
+        let candidate = envelope("tenant.labels", "labels", &candidate);
         let covers = overlay_tag.eq_ignore_ascii_case("ar");
         let findings = missing_label_findings(&[invoice(), candidate], &[installed]);
+        let pairs = upstream.iter().zip(&overlay);
+        let missing = |(target, (up, over)): (&Value, (&bool, &bool))| {
+            (!(*up || (covers && *over))).then(|| target_key(target))
+        };
         let expected: Vec<String> = invoice_targets()
             .iter()
-            .zip(upstream.iter().zip(&overlay))
-            .filter(|(_, (up, over))| !(**up || (covers && **over)))
-            .map(|(target, _)| target_key(target))
+            .zip(pairs)
+            .filter_map(missing)
             .collect();
         let mut expected_sorted = expected.clone();
         expected_sorted.sort();

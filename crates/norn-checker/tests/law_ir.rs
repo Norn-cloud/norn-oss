@@ -210,7 +210,6 @@ fn law_types_and_absent_bindings_fail_closed() {
         let bound = tc.draw(gs::booleans());
         let unknown = tc.draw(gs::booleans());
         let suffix = tc.draw(gs::from_regex("[a-z]{1,14}"));
-
         let mut definitions = laws();
         if !bound {
             definitions[0]["dependencies"] = json!([]);
@@ -233,7 +232,6 @@ fn retained_law_membership_requires_complete_pins() {
         let stale = tc.draw(gs::booleans());
         let cycle = tc.draw(gs::booleans());
         let budget = tc.draw(gs::booleans());
-
         let (law, mut base) = membership_case();
         update_instances(find(&mut base, "toy.instances"), |nodes| {
             if stale {

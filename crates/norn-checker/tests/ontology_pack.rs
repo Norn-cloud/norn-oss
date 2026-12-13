@@ -58,10 +58,9 @@ fn assert_pack_diagnostic(candidate: Value, path: &str, message: &str) {
 #[test]
 fn ontology_pack_rejects_floating_external_releases() {
     crate::checker_fixture::hegel(256, |tc| {
-        let major = tc.draw(gs::integers::<u16>().min_value(1u16).max_value(999));
+        let major = tc.draw(crate::checker_fixture::ints::<u16>(1u16, 999));
         let digest = tc.draw(gs::from_regex("[0-9a-f]{64}"));
         let pinned = tc.draw(gs::booleans());
-
         let mut candidate = fixture_json();
         let index = source_index(&candidate, "source.norn-synthetic-taxonomy");
         let release = if pinned {
@@ -88,7 +87,6 @@ fn mappings_require_content_and_cannot_grant_authority() {
         let has_files = tc.draw(gs::booleans());
         let has_digest = tc.draw(gs::booleans());
         let role = tc.draw(gs::from_regex("[a-z]{1,16}"));
-
         let mut doc = fixture_json();
         let index = source_index(&doc, "source.schema-org");
         let source = &mut doc["payload"]["sources"][index];

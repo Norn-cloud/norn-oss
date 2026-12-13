@@ -629,9 +629,7 @@ mod tests {
         crate::hegel(1024, |tc| {
             let seconds = tc.draw(norn_testkit::hegel::one_of![
                 gs::sampled_from(samples.to_vec()),
-                gs::integers::<i64>()
-                    .min_value(-62_167_219_201)
-                    .max_value(253_402_300_800),
+                crate::ints::<i64>(-62_167_219_201, 253_402_300_800),
                 gs::integers::<i64>(),
             ]);
             let grain = tc.draw(gs::sampled_from(grains.to_vec()));

@@ -148,13 +148,16 @@ fn mapping_pool() -> Vec<Value> {
 fn any_pin_or_result_edit_is_unknown() {
     crate::checker_fixture::hegel(16, |tc| {
         let seed = tc.draw(gs::integers::<u64>());
-
         let challenge = challenge(&pool());
         let current = pins(&challenge, seed);
+        let joint = || {
+            challenge
+                .record_evidence(&current, "null")
+                .expect("joint edit")
+        };
         for field in 0u8..11 {
-            let mut record = challenge
-                .record_evidence(&current, r#"{"status":"bounded-pass"}"#)
-                .expect("identity");
+            let record = challenge.record_evidence(&current, r#"{"status":"bounded-pass"}"#);
+            let mut record = record.expect("identity");
             let digest = record.result_sha256.clone();
             match field {
                 0 => record.pins.seed ^= 1,
@@ -171,23 +174,15 @@ fn any_pin_or_result_edit_is_unknown() {
                 7 => record.pins.challenge_sha256.push('0'),
                 8 => record.challenge_json.push(' '),
                 9 => record.result_sha256.push('0'),
-                _ => {
-                    record = challenge
-                        .record_evidence(&current, "null")
-                        .expect("joint payload/hash edit");
-                }
+                _ => record = joint(),
             }
-            assert_eq!(
-                challenge.evidence_identity(&current, &digest, &record),
-                EvidenceIdentity::Unknown,
+            let identity = challenge.evidence_identity(&current, &digest, &record);
+            assert_eq!(identity, EvidenceIdentity::Unknown, "field {field}");
+            let reused = challenge.record_evidence(&record.pins, "null");
+            assert!(
+                !(5..=7).contains(&field) || reused.is_err(),
                 "field {field}"
             );
-            if (5..=7).contains(&field) {
-                assert!(
-                    challenge.record_evidence(&record.pins, "null").is_err(),
-                    "field {field}"
-                );
-            }
         }
     });
 }
@@ -195,23 +190,18 @@ fn any_pin_or_result_edit_is_unknown() {
 #[test]
 fn writer_unit_and_mapping_edits_stale_both_result_kinds() {
     crate::checker_fixture::hegel(16, |tc| {
-        let kind = tc.draw(gs::integers::<u8>().max_value(2));
+        let kind = tc.draw(crate::checker_fixture::ints(0_u8, 2));
         let seed = tc.draw(gs::integers::<u64>());
         let counterexample = tc.draw(gs::booleans());
-
         let mut pool = mapping_pool();
         let old = challenge(&pool);
         let old_pins = pins(&old, seed);
-        let record = old
-            .record_evidence(
-                &old_pins,
-                if counterexample {
-                    r#"{"status":"counterexample"}"#
-                } else {
-                    r#"{"status":"bounded-pass"}"#
-                },
-            )
-            .expect("result identity");
+        let results = [
+            r#"{"status":"bounded-pass"}"#,
+            r#"{"status":"counterexample"}"#,
+        ];
+        let record = old.record_evidence(&old_pins, results[usize::from(counterexample)]);
+        let record = record.expect("result identity");
         match kind {
             0 => {
                 pool[0]["payload"]["objectType"]["lifecycles"][0]["transitions"][0]["guards"] =
@@ -231,10 +221,8 @@ fn writer_unit_and_mapping_edits_stale_both_result_kinds() {
         let new = challenge(&pool);
         let current = pins(&new, seed);
         assert_ne!(old.sha256(), new.sha256());
-        assert_eq!(
-            new.evidence_identity(&current, &record.result_sha256, &record),
-            EvidenceIdentity::Unknown
-        );
+        let identity = new.evidence_identity(&current, &record.result_sha256, &record);
+        assert_eq!(identity, EvidenceIdentity::Unknown);
         assert_eq!(
             new.record_evidence(&old_pins, "null"),
             Err(EvidenceError::Stale)

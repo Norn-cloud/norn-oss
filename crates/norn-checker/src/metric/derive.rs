@@ -1081,7 +1081,6 @@ mod ontology_derived_measures {
             let b = tc.draw(gs::from_regex("[a-z]{1,12}"));
             let c = tc.draw(gs::from_regex("[a-z]{1,12}"));
             let wrappers = tc.draw(gs::integers::<usize>().max_value(7));
-
             tc.assume(a != b && a != c && b != c);
             let expression = format!(
                 "{}self.{a} == (self.{b} + self.{c}){}",

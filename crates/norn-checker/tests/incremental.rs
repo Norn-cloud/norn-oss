@@ -75,7 +75,6 @@ fn generated_edits_equal_full_admission() {
             .min_size(1)
             .max_size(31),
         );
-
         let registry = registry();
         let mut cache = AdmissionCache::new(&[7; 32], "structural", "no solver");
         let original = fixture();

@@ -5,7 +5,6 @@ use serde_json::{Value, json};
 fn marked_treasury_writes_require_a_reveal_grant() {
     crate::checker_fixture::hegel(256, |tc| {
         let roles = tc.draw(gs::vecs(gs::from_regex("[a-z]{1,10}")).max_size(4));
-
         let mut doc: Value = serde_json::from_str(include_str!("fixtures/v2/treasury.json"))
             .expect("property fixture");
         let cleared = !roles.is_empty();

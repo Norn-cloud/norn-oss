@@ -108,16 +108,8 @@ fn a_declared_link_join_grouped_by_week_lowers_admits_and_evaluates() {
     );
     assert_eq!(plan.output_schema().grain, ["region", "week"]);
     norn_testkit::hegel::Hegel::new(|tc| {
-        let a = tc.draw(
-            norn_testkit::hegel::generators::integers::<u32>()
-                .min_value(1)
-                .max_value(9999),
-        );
-        let b = tc.draw(
-            norn_testkit::hegel::generators::integers::<u32>()
-                .min_value(1)
-                .max_value(9999),
-        );
+        let a = tc.draw(crate::checker_fixture::ints::<u32>(1, 9999));
+        let b = tc.draw(crate::checker_fixture::ints::<u32>(1, 9999));
         let input = TransformInput {
             rows: BTreeMap::from([
                 (

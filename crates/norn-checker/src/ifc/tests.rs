@@ -120,7 +120,6 @@ fn caller_clearance_cannot_waive_data_flows() {
         let role = tc.draw(gs::from_regex("[a-z]{1,12}"));
         let grant = tc.draw(gs::booleans());
         let access = tc.draw(gs::booleans());
-
         let policy = |id: &str, rules: Value| {
             json!({
                 "artifactId": id, "version": "1.0.0", "irVersion": "0.1", "scope": {},
@@ -182,7 +181,6 @@ fn explicit_declassification_requires_audit_scope_and_never_waives_pc() {
         let audited = tc.draw(gs::booleans());
         let residual = tc.draw(gs::booleans());
         let reason = tc.draw(gs::from_regex("[a-z]{1,18}"));
-
         let mut action: Value = serde_json::from_str(ACTION).expect("fixture");
         let payload = object(&mut action, "/payload");
         payload.insert("preconditions".into(), json!(["slice.dossier.code != ''"]));

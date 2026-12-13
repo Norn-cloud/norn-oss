@@ -66,53 +66,33 @@ fn property(name: &str) -> EffectiveProperty {
 #[test]
 fn val_unit_factor_and_dimension_cannot_be_substituted() {
     crate::checker_fixture::hegel(256, |tc| {
-        let index = tc.draw(
-            gs::integers()
-                .min_value(0)
-                .max_value(units::UNITS.len().saturating_sub(1)),
-        );
+        let last = units::UNITS.len().saturating_sub(1);
+        let index = tc.draw(crate::checker_fixture::ints(0, last));
         let candidate = tc.draw(gs::integers::<i64>());
-
         let (code, name, dimension, numerator, denominator) =
             units::UNITS.get(index).copied().expect("bounded index");
         let constraint = property(name);
-        let mut record = norn_ir::runtime_object! { "code" => code, "dimension" => dimension, "numerator" => numerator, "denominator" => denominator };
+        let record = norn_ir::runtime_object! { "code" => code, "dimension" => dimension, "numerator" => numerator, "denominator" => denominator };
+        let admits = |field: &str, value: RuntimeValue| {
+            let mut edited = record.clone();
+            edited
+                .as_object_mut()
+                .expect("record")
+                .insert(field.to_owned(), value);
+            constraint.check_runtime_value(&edited).is_ok()
+        };
         assert!(constraint.check_runtime_value(&record).is_ok());
-        record
-            .as_object_mut()
-            .expect("record")
-            .insert("numerator".to_owned(), candidate.into());
         assert_eq!(
-            constraint.check_runtime_value(&record).is_ok(),
+            admits("numerator", candidate.into()),
             candidate == numerator
         );
-        record
-            .as_object_mut()
-            .expect("record")
-            .insert("numerator".to_owned(), numerator.into());
-        record
-            .as_object_mut()
-            .expect("record")
-            .insert("denominator".to_owned(), candidate.into());
         assert_eq!(
-            constraint.check_runtime_value(&record).is_ok(),
+            admits("denominator", candidate.into()),
             candidate == denominator
         );
-        record
-            .as_object_mut()
-            .expect("record")
-            .insert("denominator".to_owned(), denominator.into());
-        record
-            .as_object_mut()
-            .expect("record")
-            .insert("dimension".to_owned(), RuntimeValue::from("currency"));
-        assert!(constraint.check_runtime_value(&record).is_err());
+        assert!(!admits("dimension", RuntimeValue::from("currency")));
         let other_dimension = if dimension == "time" { "mass" } else { "time" };
-        record
-            .as_object_mut()
-            .expect("record")
-            .insert("dimension".to_owned(), other_dimension.into());
-        assert!(constraint.check_runtime_value(&record).is_err());
+        assert!(!admits("dimension", other_dimension.into()));
     });
 }
 #[test]
@@ -120,28 +100,26 @@ fn val_unit_admission_preserves_case_and_system() {
     crate::checker_fixture::hegel(256, |tc| {
         let code = tc.draw(unit_code());
         let ucum = tc.draw(gs::booleans());
-
-        let system = if ucum {
-            norn_ir::UnitSystem::Ucum
-        } else {
-            norn_ir::UnitSystem::Qudt
-        };
+        let system = [norn_ir::UnitSystem::Qudt, norn_ir::UnitSystem::Ucum][usize::from(ucum)];
         let member = norn_ir::RecordMember {
             id: PropertyId("amount".to_owned()),
             property_type: unit_type(&code, system),
             constraints: PropertyConstraints::default(),
         };
-        let artifact = declaration(PropertyType::Record {
-            members: vec![member],
-        });
+        let members = vec![member];
+        let artifact = declaration(PropertyType::Record { members });
         let findings = unit_findings(&artifact, &[units::pack().expect("pack")]);
         let expected = ucum && units::UNITS.iter().any(|unit| unit.0 == code);
         assert_eq!(findings.is_empty(), expected);
         if !expected {
-            assert!(findings.iter().any(|d| d.code == MISMATCH
-                && d.span.as_ref().is_some_and(
-                    |s| s.pointer == "/payload/propertyTypes/0/type/members/0/type/unit"
-                )));
+            let at = |s: &norn_checker::Span| {
+                s.pointer == "/payload/propertyTypes/0/type/members/0/type/unit"
+            };
+            assert!(
+                findings
+                    .iter()
+                    .any(|d| d.code == MISMATCH && d.span.as_ref().is_some_and(at))
+            );
         }
     });
 }

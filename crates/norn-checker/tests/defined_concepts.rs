@@ -5,6 +5,7 @@
     reason = "integration scenarios"
 )]
 use crate::checker_fixture::check_set as findings;
+use crate::checker_fixture::ints;
 use crate::ir_fixture as ir;
 use norn_checker::EntityArtifactSetContext;
 use norn_ir::{ArtifactEnvelope, ResourceLimitProfile};
@@ -46,44 +47,23 @@ fn classification_cycle_matches_transitive_closure() {
                 .max_size(144),
         );
         let dag = tc.draw(gs::booleans());
-
         let names: Vec<_> = (0..12).map(|i| format!("test.c{i}")).collect();
-        let mut reach: Vec<Vec<bool>> = bits
-            .chunks(12)
-            .enumerate()
-            .map(|(i, row)| {
-                row.iter()
-                    .enumerate()
-                    .map(|(j, edge)| *edge && j != i && (!dag || j < i))
-                    .collect()
-            })
+        let edge = |i: usize, j: usize| bits[i * 12 + j] && j != i && (!dag || j < i);
+        let mut reach: Vec<Vec<bool>> = (0..12)
+            .map(|i| (0..12).map(|j| edge(i, j)).collect())
             .collect();
-        let declarations: Vec<_> = reach
-            .iter()
-            .enumerate()
-            .map(|(i, row)| {
-                declaration(
-                    &names[i],
-                    "1.0.0",
-                    &row.iter()
-                        .enumerate()
-                        .filter(|(_, edge)| **edge)
-                        .map(|(j, _)| (names[j].as_str(), "1.0.0"))
-                        .collect::<Vec<_>>(),
-                )
-            })
-            .collect();
-        for k in 0..12 {
-            for i in 0..12 {
-                for j in 0..12 {
-                    reach[i][j] |= reach[i][k] && reach[k][j];
-                }
-            }
+        let declare = |(i, row): (usize, &Vec<bool>)| {
+            let deps = (0..12)
+                .filter(|j| row[*j])
+                .map(|j| (names[j].as_str(), "1.0.0"));
+            declaration(&names[i], "1.0.0", &deps.collect::<Vec<_>>())
+        };
+        let declarations: Vec<_> = reach.iter().enumerate().map(declare).collect();
+        for (k, i, j) in (0..1728).map(|n| (n / 144, n / 12 % 12, n % 12)) {
+            reach[i][j] |= reach[i][k] && reach[k][j];
         }
-        assert_eq!(
-            cycles(&declarations, &[]).is_empty(),
-            !(0..12).any(|i| reach[i][i])
-        );
+        let acyclic = !(0..12).any(|i| reach[i][i]);
+        assert_eq!(cycles(&declarations, &[]).is_empty(), acyclic);
     });
 }
 
@@ -107,42 +87,31 @@ fn qualified() -> ArtifactEnvelope {
 
 #[test]
 fn excessive_resource_bounds_never_admit() {
+    const PATHS: &str = "decide/cpu_p99_micros decide/fuel_envelope_micros decide/fuel_units \
+        turn/cpu_p99_micros turn/fuel_units slice/max_canonical_bytes slice/max_records \
+        slice/max_relation_depth slice/qualification_ceiling_bytes memory/max_turn_working_bytes \
+        memory/live_footprint_target_bytes envelope/max_output_bytes envelope/max_events \
+        envelope/max_commands envelope/max_timers helper/cpu_p99_micros \
+        helper/aggregate_micros_per_decision helper/max_guest_memory_bytes";
+    let paths: Vec<_> = PATHS
+        .split_whitespace()
+        .map(|path| format!("/{path}"))
+        .collect();
+    assert_eq!(paths.len(), 18);
     crate::checker_fixture::hegel(256, |tc| {
-        let extra = tc.draw(gs::integers::<u64>().min_value(1_u64).max_value(999_999));
-        let slot = tc.draw(gs::integers::<usize>().max_value(17));
-
-        let paths = [
-            "/decide/cpu_p99_micros",
-            "/decide/fuel_envelope_micros",
-            "/decide/fuel_units",
-            "/turn/cpu_p99_micros",
-            "/turn/fuel_units",
-            "/slice/max_canonical_bytes",
-            "/slice/max_records",
-            "/slice/max_relation_depth",
-            "/slice/qualification_ceiling_bytes",
-            "/memory/max_turn_working_bytes",
-            "/memory/live_footprint_target_bytes",
-            "/envelope/max_output_bytes",
-            "/envelope/max_events",
-            "/envelope/max_commands",
-            "/envelope/max_timers",
-            "/helper/cpu_p99_micros",
-            "/helper/aggregate_micros_per_decision",
-            "/helper/max_guest_memory_bytes",
-        ];
+        let extra = tc.draw(ints(1_u64, 999_999));
+        let path = tc.draw(gs::sampled_from(paths.clone()));
         let mut wire = serde_json::to_value(qualified()).expect("wire");
         let mut bounds =
             serde_json::to_value(ResourceLimitProfile::norn_limits_v1()).expect("limits");
-        let field = bounds.pointer_mut(paths[slot]).expect("profile field");
+        let field = bounds.pointer_mut(&path).expect("profile field");
         *field = json!(field.as_u64().expect("integer cap").saturating_add(extra));
         wire["payload"]["bounds"] = bounds;
         let class = serde_json::from_value(wire).expect("wire remains typed");
-        assert!(
-            findings(&[class], &[item()])
-                .iter()
-                .any(|d| d.code.as_str() == "core.graph.incomplete_classification")
-        );
+        let refused = |d: &norn_checker::Diagnostic| {
+            d.code.as_str() == "core.graph.incomplete_classification"
+        };
+        assert!(findings(&[class], &[item()]).iter().any(refused));
     });
 }
 
@@ -167,21 +136,15 @@ fn row(id: &str, amount: i64) -> (String, norn_ir::RuntimeValue) {
 #[test]
 fn graph_classify_matches_recompute_over_original_ids() {
     crate::checker_fixture::hegel(256, |tc| {
-        let amounts = tc
-            .draw(gs::vecs(gs::integers::<i64>().min_value(-1000_i64).max_value(999)).max_size(39));
-
+        let amounts = tc.draw(gs::vecs(ints(-1000_i64, 999)).max_size(39));
         let class = classifier(serde_json::to_value(qualified()).expect("wire"));
         let rows: Vec<_> = amounts
             .iter()
             .enumerate()
-            .map(|(i, amount)| row(&i.to_string(), *amount))
+            .map(|(i, a)| row(&i.to_string(), *a))
             .collect();
-        let expected: BTreeSet<_> = amounts
-            .iter()
-            .enumerate()
-            .filter(|(_, amount)| **amount > 100)
-            .map(|(i, _)| i.to_string())
-            .collect();
+        let over = amounts.iter().enumerate().filter(|(_, a)| **a > 100);
+        let expected: BTreeSet<_> = over.map(|(i, _)| i.to_string()).collect();
         assert_eq!(class.classify(&rows, true).expect("complete"), expected);
         assert!(class.classify(&rows, false).is_err());
     });

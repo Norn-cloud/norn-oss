@@ -27,7 +27,7 @@ mod cases {
         compile_match, eval_match, eval_match_all, step_match,
     };
     use norn_testkit::hegel::generators as gs;
-    use norn_testkit::hegel::{Hegel, Settings, TestCase};
+    use norn_testkit::hegel::{Hegel, Settings, tuples};
 
     const ENUM: [&str; 3] = ["a", "b", "c"];
 
@@ -318,45 +318,25 @@ mod cases {
         }
     }
 
-    fn raw_arms(tc: &TestCase) -> Vec<RawArm> {
-        let count = tc.draw(gs::integers::<usize>().min_value(0).max_value(6));
-        (0..count)
-            .map(|_| {
-                let interval = tc.draw(gs::booleans()).then(|| {
-                    let bound = || gs::integers::<i128>().min_value(0).max_value(169);
-                    (tc.draw(bound()), tc.draw(bound()))
-                });
-                (
-                    tc.draw(gs::booleans()),
-                    tc.draw(gs::integers::<i64>().min_value(0).max_value(7)),
-                    tc.draw(gs::integers::<i64>().min_value(0).max_value(7)),
-                    tc.draw(gs::integers::<u8>().min_value(0).max_value(8)),
-                    tc.draw(gs::integers::<u8>().min_value(0).max_value(4)),
-                    interval,
-                    tc.draw(gs::booleans()),
-                )
-            })
-            .collect()
-    }
-
     #[test]
     fn dag_and_report_agree_with_first_match() {
-        let policies = [
-            HitPolicyV3::First,
-            HitPolicyV3::Unique,
-            HitPolicyV3::Collect,
-        ];
+        use HitPolicyV3::{Collect, First, Unique};
+        let (b, n) = (gs::booleans, |hi: i64| {
+            gs::integers().min_value(0).max_value(hi)
+        });
+        let u = |hi: u8| gs::integers().min_value(0).max_value(hi);
+        let span = || gs::integers::<i128>().min_value(0).max_value(169);
+        let iv = || gs::optional(tuples!(span(), span()));
+        let arm = tuples!(b(), n(7), n(7), u(8), u(4), iv(), b());
+        let settings = Settings::new().test_cases(64).derandomize(true);
         Hegel::new(|tc| {
-            let raw = raw_arms(&tc);
-            let policy = tc.draw(gs::sampled_from(policies.to_vec()));
-            check_table(&raw, policy);
+            let raw: Vec<RawArm> = tc.draw(gs::vecs(&arm).max_size(6));
+            check_table(
+                &raw,
+                tc.draw(gs::sampled_from(vec![First, Unique, Collect])),
+            );
         })
-        .settings(
-            Settings::new()
-                .test_cases(64)
-                .derandomize(true)
-                .database(None),
-        )
+        .settings(settings.database(None))
         .run();
     }
 

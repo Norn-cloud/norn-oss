@@ -135,25 +135,19 @@ impl Rational {
 #[allow(
     clippy::unwrap_used,
     clippy::arithmetic_side_effects,
-    reason = "exact rational test fixtures"
+    reason = "test oracle"
 )]
+#[allow(clippy::many_single_char_names, reason = "conventional rational names")]
 mod tests {
     use super::Rational;
     use norn_testkit::hegel::{TestCase, generators as gs, one_of};
 
     fn component(tc: &TestCase) -> i64 {
+        let edges = vec![i64::MIN, i64::MIN + 1, i64::MAX, i64::MAX - 1, -1, 0, 1];
         tc.draw(one_of![
-            gs::integers::<i64>().min_value(-10_000).max_value(10_000),
-            gs::sampled_from(vec![
-                i64::MIN,
-                i64::MIN + 1,
-                i64::MAX,
-                i64::MAX - 1,
-                -1,
-                0,
-                1
-            ]),
-            gs::integers::<i64>(),
+            crate::ints(-10_000, 10_000),
+            gs::sampled_from(edges),
+            gs::integers()
         ])
     }
 
@@ -166,7 +160,7 @@ mod tests {
 
     #[allow(
         clippy::option_option,
-        reason = "outer None is a wide overflow, inner None an unrepresentable result"
+        reason = "outer None: wide overflow; inner: unrepresentable"
     )]
     fn reduce(n: Option<i128>, d: Option<i128>) -> Option<Option<(i64, i64)>> {
         let (n, d) = (n?, d?);
@@ -176,58 +170,39 @@ mod tests {
         let negative = (n < 0) != (d < 0) && n != 0;
         let g = gcd(n.unsigned_abs(), d.unsigned_abs());
         let (n, d) = (n.unsigned_abs() / g, d.unsigned_abs() / g);
-        let n = if negative {
-            i64::try_from(-i128::try_from(n).ok()?).ok()
-        } else {
-            i64::try_from(n).ok()
-        };
-        Some(n.zip(i64::try_from(d).ok()))
+        let n = i128::try_from(n)
+            .ok()
+            .map(|n| if negative { -n } else { n });
+        Some(
+            n.and_then(|n| i64::try_from(n).ok())
+                .zip(i64::try_from(d).ok()),
+        )
     }
 
     #[test]
-    #[allow(
-        clippy::many_single_char_names,
-        reason = "rational components use their conventional names"
-    )]
     fn exact_rational_matches_the_wide_integer_oracle() {
         crate::hegel(256, |tc| {
-            let (n, d, m, e) = (
-                component(&tc),
-                component(&tc),
-                component(&tc),
-                component(&tc),
-            );
+            let [n, d, m, e] = [(); 4].map(|()| component(&tc));
             tc.assume(d != 0 && e != 0);
             let (a, b) = (Rational::new(n, d), Rational::new(m, e));
-            assert_eq!(
-                a.map(|x| (x.numerator, x.denominator)),
-                reduce(Some(n.into()), Some(d.into())).unwrap()
-            );
-            let (Some(a), Some(b)) = (a, b) else { return };
-            let wide = |x: i64| i128::from(x);
-            let (an, ad, bn, bd) = (
-                wide(a.numerator),
-                wide(a.denominator),
-                wide(b.numerator),
-                wide(b.denominator),
-            );
             let parts = |r: Option<Rational>| r.map(|x| (x.numerator, x.denominator));
+            assert_eq!(parts(a), reduce(Some(n.into()), Some(d.into())).unwrap());
+            let (Some(a), Some(b)) = (a, b) else { return };
+            let [an, ad, bn, bd] =
+                [a.numerator, a.denominator, b.numerator, b.denominator].map(i128::from);
+            let cross = an.checked_mul(bd).zip(bn.checked_mul(ad));
             let cases = [
                 (
                     a.checked_add(b),
                     reduce(
-                        an.checked_mul(bd)
-                            .zip(bn.checked_mul(ad))
-                            .and_then(|(x, y)| x.checked_add(y)),
+                        cross.and_then(|(x, y)| x.checked_add(y)),
                         ad.checked_mul(bd),
                     ),
                 ),
                 (
                     a.checked_sub(b),
                     reduce(
-                        an.checked_mul(bd)
-                            .zip(bn.checked_mul(ad))
-                            .and_then(|(x, y)| x.checked_sub(y)),
+                        cross.and_then(|(x, y)| x.checked_sub(y)),
                         ad.checked_mul(bd),
                     ),
                 ),

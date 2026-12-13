@@ -48,7 +48,7 @@ fn balanced_seed(tc: &norn_testkit::hegel::TestCase) -> BalancedSeed {
     let coefficient_scales = [tc.draw(scale(1)), tc.draw(scale(1))];
     let precision_gap = tc.draw(scale(2));
     let values = tc.draw(
-        gs::arrays::<_, i16, 9>(gs::integers::<i16>().min_value(-4).max_value(4))
+        gs::arrays::<_, i16, 9>(crate::checker_fixture::ints::<i16>(-4, 4))
             .filter(|values: &[i16; 9]| values[0] != 0),
     );
     BalancedSeed {
@@ -423,8 +423,8 @@ fn unsafe_parameter_bounds_that_overflow_the_oracle_are_refused() {
 #[test]
 fn cross_leg_prefix_overflow_is_rejected_by_production_and_independent_oracle() {
     crate::checker_fixture::hegel(64, |tc| {
-        let slack = tc.draw(gs::integers::<i128>().min_value(0).max_value(1_000));
-        let past = tc.draw(gs::integers::<i128>().min_value(1).max_value(1_000_000));
+        let slack = tc.draw(crate::checker_fixture::ints::<i128>(0, 1_000));
+        let past = tc.draw(crate::checker_fixture::ints::<i128>(1, 1_000_000));
         let big = i128::MAX - slack;
         let step = slack + past;
         let pack = fixed_pack(

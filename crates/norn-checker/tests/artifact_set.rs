@@ -122,7 +122,6 @@ fn pack_pin_1_generated_graph_cycles_refuse() {
     crate::checker_fixture::hegel(256, |tc| {
         let cycle = tc.draw(gs::booleans());
         let suffix = tc.draw(gs::from_regex("[a-z0-9]{1,12}"));
-
         let mut case = instance_case(cycle, &suffix);
         let findings = run(&case);
         assert_eq!(
@@ -191,15 +190,14 @@ fn param_exact_generated_active_set_is_unique() {
     crate::checker_fixture::hegel(256, |tc| {
         let rows = tc.draw(
             gs::vecs(norn_testkit::hegel::tuples!(
-                gs::integers::<i64>().min_value(0i64).max_value(99),
-                gs::optional(gs::integers::<i64>().min_value(0i64).max_value(99)),
+                crate::checker_fixture::ints::<i64>(0i64, 99),
+                gs::optional(crate::checker_fixture::ints::<i64>(0i64, 99)),
                 gs::integers::<u64>().max_value(9)
             ))
             .max_size(7),
         );
-        let at = tc.draw(gs::integers::<i64>().min_value(0i64).max_value(99));
+        let at = tc.draw(crate::checker_fixture::ints::<i64>(0i64, 99));
         let snapshot = tc.draw(gs::integers::<u64>().max_value(9));
-
         use norn_checker::parameter::{ParameterError, ParameterWindow, unique_active};
         let windows: Vec<_> = rows
             .iter()
