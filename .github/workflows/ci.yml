@@ -749,8 +749,10 @@ jobs:
     needs: [plan, core, test, verus]
     if: >-
       ${{
-        (needs.plan.result == 'success' && needs.core.result == 'success' && needs.test.result == 'success' && needs.verus.result == 'success' && needs.plan.outputs.is_writer == 'true') ||
-        (needs.plan.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.plan.outputs.promoted_run_id != '')
+        !cancelled() && (
+          (needs.plan.result == 'success' && needs.core.result == 'success' && needs.test.result == 'success' && needs.verus.result == 'success' && needs.plan.outputs.is_writer == 'true') ||
+          (needs.plan.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.plan.outputs.promoted_run_id != '')
+        )
       }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
