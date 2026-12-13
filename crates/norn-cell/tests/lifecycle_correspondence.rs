@@ -164,7 +164,13 @@ fn admitted(source: &DefinitionSource, bounds: &Bounds, expr: &str) -> Graph {
     .expect("qualified graph")
 }
 
-fn assert_cases(joint: bool, disabled: bool, input: u8, root: &str, expected_edges: Option<usize>) {
+fn assert_native_oracle(
+    joint: bool,
+    disabled: bool,
+    input: u8,
+    root: &str,
+    expected_edges: Option<usize>,
+) {
     let mut decls: Value = serde_json::from_str(include_str!(
         "../../norn-checker/tests/fixtures/jewelry_demo.json"
     ))
@@ -232,7 +238,10 @@ fn assert_cases(joint: bool, disabled: bool, input: u8, root: &str, expected_edg
     assert_eq!(graph.inputs.nodes.len(), 10);
     let distinct = graph.initial.iter().collect::<BTreeSet<_>>();
     assert_eq!(distinct.len(), initial_count);
-    assert_eq!(verify_graph("demo.Melt", &model, &catalog, &graph), 50);
+    assert_eq!(
+        assert_graph_oracle("demo.Melt", &model, &catalog, &graph),
+        50
+    );
     if expected_edges.is_some() && !joint && !disabled {
         let mut pool = artifacts.clone();
         pool.push(serde_json::from_value(base).expect("units"));
@@ -240,7 +249,7 @@ fn assert_cases(joint: bool, disabled: bool, input: u8, root: &str, expected_edg
     }
 }
 
-fn verify_graph(
+fn assert_graph_oracle(
     object_type: &str,
     model: &Model,
     catalog: &TypeCatalog<'_>,
@@ -337,7 +346,7 @@ fn every_bounded_initialization_and_transition_matches_native_commit() {
         (false, false, "measured", 7),
         (false, false, "approved", 7),
     ] {
-        assert_cases(joint, disabled, 2, root, Some(edges));
+        assert_native_oracle(joint, disabled, 2, root, Some(edges));
     }
 }
 
@@ -349,7 +358,7 @@ proptest::proptest! {
         joint in proptest::prelude::any::<bool>(),
         disabled in proptest::prelude::any::<bool>(),
     ) {
-        assert_cases(joint, disabled, input, "draft", None);
+        assert_native_oracle(joint, disabled, input, "draft", None);
     }
 }
 
@@ -382,6 +391,6 @@ fn invariants_nullables_and_exact_decimal_match_native_commit() {
         assert_eq!(graph.inputs.invariants.len(), 4);
         let counts = (graph.initial.len(), graph.edges.len());
         assert_eq!(counts, (exp_init, exp_edges));
-        verify_graph("test.ExactOrder", &model, &catalog, &graph);
+        assert_graph_oracle("test.ExactOrder", &model, &catalog, &graph);
     }
 }
