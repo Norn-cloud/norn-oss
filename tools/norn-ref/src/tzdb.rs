@@ -559,6 +559,10 @@ fn parse_policy(text: &str) -> Result<DstPolicy> {
     }
 }
 
+pub(crate) fn is_valid_policy(text: &str) -> bool {
+    parse_policy(text).is_ok()
+}
+
 pub(crate) fn resolve_local_timestamp(local: &str, zone_name: &str, policy: &str) -> Result<i128> {
     let wall = calendar::parse_local_timestamp(local)?;
     let bundle = pinned_2025b()?;

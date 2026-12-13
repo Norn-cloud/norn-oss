@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value as Json;
 
-use crate::ir::{Block, DateMode, MAX_TAKE_SCALARS, Op, Path, Policy, Program, Setting, Table};
+use crate::ir::{
+    Block, DateMode, Literal, MAX_TAKE_SCALARS, Op, Path, Policy, Program, Setting, Table,
+};
 use crate::value::{
     MAX_TEXT_BYTES, Ty, Value, charge_list_item, list_canonical_budget, text_weight,
 };
@@ -14,14 +16,17 @@ const TZ_RESOLVE_COST: u64 = 16;
 struct Slot {
     value: Value,
     ty: Ty,
+    dst_policy_text_const: bool,
 }
 
 type Registers = BTreeMap<u32, Slot>;
 type Reader<'a> = dyn Fn(&Path) -> Result<Option<Json>> + 'a;
+type PeekReader<'a> = dyn Fn(&Path) -> Option<Json> + 'a;
 
 pub(crate) struct Context<'a> {
     pub input: &'a Json,
     pub read: &'a Reader<'a>,
+    pub peek_read: &'a PeekReader<'a>,
     pub settings: &'a [Setting],
     pub today: Option<i32>,
 }
@@ -105,6 +110,7 @@ pub(crate) fn rule(raw: &Json, ctx: &Context<'_>, fuel: &mut u64) -> Result<Valu
             p.ty.read(ctx.input.get(&p.name).ok_or(Fault::Code("missing-param"))?)
         })
         .collect::<Result<_>>()?;
+    validate_persisted_enums(&program, ctx)?;
     let machine = Machine {
         params,
         tables: &program.tables,
@@ -118,36 +124,264 @@ pub(crate) fn rule(raw: &Json, ctx: &Context<'_>, fuel: &mut u64) -> Result<Valu
     }
 }
 
-fn validate_block(block: &Block, depth: u8) -> Result<()> {
+#[derive(Clone)]
+struct BindingInfo {
+    ty: Ty,
+    dst_policy_text_const: bool,
+}
+
+fn is_dst_policy_text_const(op: &Op) -> bool {
+    let Op::Const { value } = op else {
+        return false;
+    };
+    matches!(value, Literal::Text(text) if tzdb::is_valid_policy(text))
+}
+
+fn valid_dst_policy_enum(values: &[String]) -> bool {
+    !values.is_empty() && values.iter().all(|member| tzdb::is_valid_policy(member))
+}
+
+fn validate_dst_policy_binding(info: &BindingInfo) -> Result<()> {
+    match &info.ty {
+        Ty::Text { .. } if info.dst_policy_text_const => Ok(()),
+        Ty::Enum { values } if valid_dst_policy_enum(values) => Ok(()),
+        _ => Err(Fault::Code("type")),
+    }
+}
+
+fn validate_resolve_ops(env: &BTreeMap<u32, BindingInfo>, ids: [u32; 3]) -> Result<()> {
+    let [local, zone, policy] = ids;
+    if let Some(info) = env.get(&local)
+        && !matches!(info.ty, Ty::Text { .. })
+    {
+        return Err(Fault::Code("type"));
+    }
+    if let Some(info) = env.get(&zone)
+        && !matches!(info.ty, Ty::Text { .. })
+    {
+        return Err(Fault::Code("type"));
+    }
+    if let Some(info) = env.get(&policy) {
+        validate_dst_policy_binding(info)?;
+    }
+    Ok(())
+}
+
+struct Validator<'a> {
+    program: &'a Program,
+    visited_tables: BTreeSet<usize>,
+}
+
+impl Validator<'_> {
+    fn block(
+        &mut self,
+        block: &Block,
+        outer_env: &BTreeMap<u32, BindingInfo>,
+        depth: u8,
+    ) -> Result<()> {
+        if depth >= 64 {
+            return Err(Fault::Code("nesting"));
+        }
+        let mut env = outer_env.clone();
+        for binding in &block.lets {
+            match &binding.op {
+                Op::Const { value } => {
+                    if let Literal::Enum(member) = value {
+                        match &binding.ty {
+                            Ty::Enum { values } if values.contains(member) => {}
+                            _ => return Err(Fault::Code("type")),
+                        }
+                    }
+                }
+                Op::Take { count, .. } if *count > MAX_TAKE_SCALARS => {
+                    return Err(Fault::Code("type"));
+                }
+                Op::ResolveLocalTimestamp {
+                    local,
+                    zone,
+                    policy,
+                } => validate_resolve_ops(&env, [*local, *zone, *policy])?,
+                Op::If {
+                    then, otherwise, ..
+                } => {
+                    self.block(then, &env, depth + 1)?;
+                    self.block(otherwise, &env, depth + 1)?;
+                }
+                Op::Match { table, .. } => {
+                    let program = self.program;
+                    if let Some(table_def) = program.tables.get(*table) {
+                        self.visited_tables.insert(*table);
+                        for arm in &table_def.arms {
+                            if let Some(guard) = &arm.guard {
+                                self.block(guard, &env, depth + 1)?;
+                            }
+                            self.block(&arm.body, &env, depth + 1)?;
+                        }
+                    }
+                }
+                Op::Fold {
+                    list,
+                    init: _,
+                    acc,
+                    elem,
+                    step,
+                } => {
+                    let mut step_env = env.clone();
+                    step_env.insert(
+                        *acc,
+                        BindingInfo {
+                            ty: binding.ty.clone(),
+                            dst_policy_text_const: false,
+                        },
+                    );
+                    if let Some(info) = env.get(list)
+                        && let Ty::List { elem: elem_ty, .. } = &info.ty
+                    {
+                        step_env.insert(
+                            *elem,
+                            BindingInfo {
+                                ty: elem_ty.as_ref().clone(),
+                                dst_policy_text_const: false,
+                            },
+                        );
+                    }
+                    self.block(step, &step_env, depth + 1)?;
+                }
+                _ => {}
+            }
+            env.insert(
+                binding.id,
+                BindingInfo {
+                    ty: binding.ty.clone(),
+                    dst_policy_text_const: is_dst_policy_text_const(&binding.op),
+                },
+            );
+        }
+        Ok(())
+    }
+}
+
+fn validate_program(program: &Program) -> Result<()> {
+    let empty = BTreeMap::new();
+    let mut validator = Validator {
+        program,
+        visited_tables: BTreeSet::new(),
+    };
+    validator.block(&program.body, &empty, 0)?;
+    for (index, table) in program.tables.iter().enumerate() {
+        if validator.visited_tables.contains(&index) {
+            continue;
+        }
+        for arm in &table.arms {
+            if let Some(guard) = &arm.guard {
+                validator.block(guard, &empty, 0)?;
+            }
+            validator.block(&arm.body, &empty, 0)?;
+        }
+    }
+    Ok(())
+}
+
+fn ty_contains_enum(ty: &Ty) -> bool {
+    match ty {
+        Ty::Enum { .. } => true,
+        Ty::Option { inner } | Ty::List { elem: inner, .. } => ty_contains_enum(inner),
+        Ty::Record { members } => members.values().any(ty_contains_enum),
+        Ty::Bool
+        | Ty::Int { .. }
+        | Ty::Decimal(_)
+        | Ty::Quantity { .. }
+        | Ty::Currency
+        | Ty::Text { .. }
+        | Ty::Instant
+        | Ty::Duration
+        | Ty::Date
+        | Ty::JsonExt => false,
+    }
+}
+
+fn validate_persisted_enum(ty: &Ty, raw: &Json) -> Result<()> {
+    match ty {
+        Ty::Enum { .. } => {
+            ty.read(raw)?;
+            Ok(())
+        }
+        Ty::Option { inner } => {
+            if !raw.is_null() {
+                validate_persisted_enum(inner, raw)?;
+            }
+            Ok(())
+        }
+        Ty::List { elem, .. } => {
+            if let Some(items) = raw.as_array() {
+                for item in items {
+                    validate_persisted_enum(elem, item)?;
+                }
+            }
+            Ok(())
+        }
+        Ty::Record { members } => {
+            if let Some(fields) = raw.as_object() {
+                for (name, member_ty) in members {
+                    if ty_contains_enum(member_ty)
+                        && let Some(field_raw) = fields.get(name)
+                    {
+                        validate_persisted_enum(member_ty, field_raw)?;
+                    }
+                }
+            }
+            Ok(())
+        }
+        Ty::Bool
+        | Ty::Int { .. }
+        | Ty::Decimal(_)
+        | Ty::Quantity { .. }
+        | Ty::Currency
+        | Ty::Text { .. }
+        | Ty::Instant
+        | Ty::Duration
+        | Ty::Date
+        | Ty::JsonExt => Ok(()),
+    }
+}
+
+fn validate_block_enums(block: &Block, ctx: &Context<'_>, depth: u8) -> Result<()> {
     if depth >= 64 {
         return Err(Fault::Code("nesting"));
     }
     for binding in &block.lets {
         match &binding.op {
-            Op::Take { count, .. } if *count > MAX_TAKE_SCALARS => {
-                return Err(Fault::Code("type"));
+            Op::Read { path } if ty_contains_enum(&binding.ty) => {
+                if let Some(raw) = (ctx.peek_read)(path) {
+                    validate_persisted_enum(&binding.ty, &raw)?;
+                }
+            }
+            Op::ReadSetting { key, .. } if ty_contains_enum(&binding.ty) => {
+                for entry in ctx.settings.iter().filter(|s| s.key == *key) {
+                    validate_persisted_enum(&binding.ty, &entry.value)?;
+                }
             }
             Op::If {
                 then, otherwise, ..
             } => {
-                validate_block(then, depth + 1)?;
-                validate_block(otherwise, depth + 1)?;
+                validate_block_enums(then, ctx, depth + 1)?;
+                validate_block_enums(otherwise, ctx, depth + 1)?;
             }
-            Op::Fold { step, .. } => validate_block(step, depth + 1)?,
+            Op::Fold { step, .. } => validate_block_enums(step, ctx, depth + 1)?,
             _ => {}
         }
     }
     Ok(())
 }
 
-fn validate_program(program: &Program) -> Result<()> {
-    validate_block(&program.body, 0)?;
+fn validate_persisted_enums(program: &Program, ctx: &Context<'_>) -> Result<()> {
+    validate_block_enums(&program.body, ctx, 0)?;
     for table in &program.tables {
         for arm in &table.arms {
             if let Some(guard) = &arm.guard {
-                validate_block(guard, 0)?;
+                validate_block_enums(guard, ctx, 0)?;
             }
-            validate_block(&arm.body, 0)?;
+            validate_block_enums(&arm.body, ctx, 0)?;
         }
     }
     Ok(())
@@ -160,6 +394,18 @@ fn charge_units(fuel: &mut u64, units: u64) -> Result<()> {
 
 fn charge(fuel: &mut u64) -> Result<()> {
     charge_units(fuel, 1)
+}
+
+fn dst_policy_slot(slot: &Slot) -> Result<(&str, u64)> {
+    match (&slot.ty, &slot.value) {
+        (Ty::Text { .. }, Value::Text(text)) if slot.dst_policy_text_const => {
+            Ok((text.as_str(), 1))
+        }
+        (Ty::Enum { values }, Value::Enum(member)) if valid_dst_policy_enum(values) => {
+            Ok((member.as_str(), 1))
+        }
+        _ => Err(Fault::Code("type")),
+    }
 }
 
 fn text_max_bytes(ty: &Ty) -> Result<usize> {
@@ -271,6 +517,7 @@ impl Machine<'_> {
                     Slot {
                         value: v,
                         ty: slot_ty,
+                        dst_policy_text_const: is_dst_policy_text_const(&binding.op),
                     },
                 )
                 .is_some()
@@ -382,20 +629,14 @@ impl Machine<'_> {
                 policy,
             } => {
                 let (local, zone, policy) = (get_slot(local)?, get_slot(zone)?, get_slot(policy)?);
-                let (local_cap, zone_cap, policy_cap) = (
-                    text_max_bytes(&local.ty)?,
-                    text_max_bytes(&zone.ty)?,
-                    text_max_bytes(&policy.ty)?,
-                );
-                let (local, zone, policy) = (
-                    local.value.text()?,
-                    zone.value.text()?,
-                    policy.value.text()?,
-                );
+                let local_cap = text_max_bytes(&local.ty)?;
+                let zone_cap = text_max_bytes(&zone.ty)?;
+                let (policy, policy_weight) = dst_policy_slot(policy)?;
+                let (local, zone) = (local.value.text()?, zone.value.text()?);
                 let extra = TZ_RESOLVE_COST
                     .saturating_add(text_weight(local_cap))
                     .saturating_add(text_weight(zone_cap))
-                    .saturating_add(text_weight(policy_cap));
+                    .saturating_add(policy_weight);
                 charge_units(fuel, extra)?;
                 Ok(Value::Instant(tzdb::resolve_local_timestamp(
                     local, zone, policy,
@@ -470,6 +711,7 @@ impl Machine<'_> {
                         Slot {
                             value: result,
                             ty: ty.clone(),
+                            dst_policy_text_const: false,
                         },
                     );
                     scope.insert(
@@ -477,6 +719,7 @@ impl Machine<'_> {
                         Slot {
                             value: item.clone(),
                             ty: elem_ty.as_ref().clone(),
+                            dst_policy_text_const: false,
                         },
                     );
                     result = ty.conform(self.block(step, scope, fuel, depth)?)?;

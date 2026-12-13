@@ -169,9 +169,11 @@ impl Query<'_> {
 
     fn rule(&self, key: &Key, raw: &Json, fuel: &mut u64) -> Result<Value> {
         let read = |p: &Path| self.read(key, p);
+        let peek = |p: &Path| self.read(key, p).ok().flatten();
         let ctx = Context {
             input: &Json::Null,
             read: &read,
+            peek_read: &peek,
             settings: &self.clearance.catalog.settings,
             today: self.today,
         };

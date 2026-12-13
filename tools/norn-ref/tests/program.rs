@@ -878,11 +878,12 @@ fn typed_temporal_ops_and_pinned_2025b_dst_resolution() {
 
     // ResolveLocalTimestamp: pinned 2025b DST gaps/folds, future POSIX rules,
     // invalid inputs, UTC 0001..=9999 shift bounds, and exact fuel weight.
+    let dst_enum = json!({"kind":"enum","values":["reject","earlier","later"]});
     let mut resolve = program(
         &[
             bind(0, &text64, json!({"kind":"param","param":0})),
             bind(1, &text64, json!({"kind":"param","param":1})),
-            bind(2, &text16, json!({"kind":"param","param":2})),
+            bind(2, &dst_enum, json!({"kind":"param","param":2})),
             bind(
                 3,
                 &instant,
@@ -894,7 +895,7 @@ fn typed_temporal_ops_and_pinned_2025b_dst_resolution() {
     resolve["params"] = json!([
         {"name":"local","ty":text64},
         {"name":"zone","ty":text64},
-        {"name":"policy","ty":text16}
+        {"name":"policy","ty":dst_enum}
     ]);
     for (local, zone, policy, expected) in [
         // Unambiguous + fractional seconds + pinned 2025b Edmonton check.
@@ -1114,18 +1115,8 @@ fn typed_temporal_ops_and_pinned_2025b_dst_resolution() {
             "reject",
             Err("invalid-timezone"),
         ),
-        (
-            "2025-01-15T09:00:00",
-            "UTC",
-            "shift",
-            Err("invalid-local-timestamp"),
-        ),
-        (
-            "2025-01-15T09:00:00",
-            "UTC",
-            "",
-            Err("invalid-local-timestamp"),
-        ),
+        ("2025-01-15T09:00:00", "UTC", "shift", Err("out-of-range")),
+        ("2025-01-15T09:00:00", "UTC", "", Err("out-of-range")),
     ] {
         let req = json!({
             "program": resolve,
@@ -1214,4 +1205,319 @@ fn typed_temporal_ops_and_pinned_2025b_dst_resolution() {
             "type"
         );
     }
+}
+
+#[test]
+fn resolve_local_timestamp_validates_enum_dst_policies_including_dormant_branches() {
+    let boolean = json!({"kind":"bool"});
+    let instant = json!({"kind":"instant"});
+    let text16 = json!({"kind":"text","maxBytes":16});
+    let text64 = json!({"kind":"text","maxBytes":64});
+    let enum_ty = |values: &[&str]| json!({"kind":"enum","values":values});
+    let dst_enum = enum_ty(&["reject", "earlier", "later"]);
+    let subset_enum = enum_ty(&["earlier", "later"]);
+    let bad_enum = enum_ty(&["reject", "shift"]);
+    let opt_dst = json!({"kind":"option","inner":dst_enum});
+    let ny = "America/New_York";
+    let base = "2025-01-15T09:00:00";
+    let resolve_op = |l: u32, z: u32, p: u32| {
+        json!({"kind":"resolve-local-timestamp","local":l,"zone":z,"policy":p})
+    };
+
+    // Valid constant text literals (even with wider maxBytes) keep policy weight 1.
+    for (lit, expected) in [
+        ("reject", Err("ambiguous-local-time")),
+        ("earlier", Ok("1762061400000000000")),
+        ("later", Ok("1762065000000000000")),
+    ] {
+        let prog = program(
+            &[
+                constant(0, &text64, "text", json!("2025-11-02T01:30:00")),
+                constant(1, &text64, "text", json!(ny)),
+                constant(2, &text64, "text", json!(lit)),
+                bind(3, &instant, resolve_op(0, 1, 2)),
+            ],
+            3,
+        );
+        let got = execute("eval-program", &json!({"program":prog,"fuel":25}));
+        match expected {
+            Ok(want) => assert_eq!(got.unwrap(), json!({"value":want,"fuelUsed":25})),
+            Err(code) => assert_eq!(got.unwrap_err().code(), code),
+        }
+    }
+
+    // Valid non-empty Enum subset literal resolves folds cleanly.
+    let subset_prog = program(
+        &[
+            constant(0, &text64, "text", json!("2025-11-02T01:30:00")),
+            constant(1, &text64, "text", json!(ny)),
+            constant(2, &subset_enum, "enum", json!("later")),
+            bind(3, &instant, resolve_op(0, 1, 2)),
+        ],
+        3,
+    );
+    assert_eq!(
+        eval(&json!({"program":subset_prog})),
+        json!("1762065000000000000")
+    );
+
+    // Dynamic Text params/reads and invalid text literals are rejected on active and dormant paths.
+    let mut dynamic_text_param = program(
+        &[
+            constant(0, &text64, "text", json!(base)),
+            constant(1, &text64, "text", json!("UTC")),
+            bind(2, &text16, json!({"kind":"param","param":0})),
+            bind(3, &instant, resolve_op(0, 1, 2)),
+        ],
+        3,
+    );
+    dynamic_text_param["params"] = json!([{"name":"policy","ty":text16}]);
+    let req = json!({"program":dynamic_text_param,"input":{"policy":"reject"}});
+    assert_eq!(execute("eval-program", &req).unwrap_err().code(), "type");
+
+    let read_policy = json!({"kind":"read","path":{"alias":"row","property":"dst_policy"}});
+    let mut bad_policy_lets: Vec<Value> = vec![bind(5, &text16, read_policy.clone())];
+    for bad_lit in ["shift", "REJECT", ""] {
+        bad_policy_lets.push(constant(5, &text16, "text", json!(bad_lit)));
+    }
+    for members in [
+        &["reject", "shift"][..],
+        &["open", "closed"],
+        &[],
+        &["REJECT"],
+        &[""],
+    ] {
+        bad_policy_lets.push(bind(5, &enum_ty(members), read_policy.clone()));
+    }
+    for bad_let in bad_policy_lets {
+        let active = program(
+            &[
+                constant(0, &text64, "text", json!(base)),
+                constant(1, &text64, "text", json!("UTC")),
+                bad_let.clone(),
+                bind(6, &instant, resolve_op(0, 1, 5)),
+            ],
+            6,
+        );
+        let dormant = program(
+            &[
+                constant(0, &boolean, "bool", json!(false)),
+                constant(1, &text64, "text", json!(base)),
+                constant(2, &text64, "text", json!("UTC")),
+                constant(3, &text16, "text", json!("reject")),
+                bind(
+                    4,
+                    &instant,
+                    json!({
+                        "kind":"if",
+                        "cond":0,
+                        "then":{"lets":[bad_let,bind(6,&instant,resolve_op(1,2,5))],"result":6},
+                        "otherwise":{"lets":[bind(7,&instant,resolve_op(1,2,3))],"result":7}
+                    }),
+                ),
+            ],
+            4,
+        );
+        for prog in [active, dormant] {
+            let req = json!({"program":prog,"reads":{"row":{"dst_policy":"reject"}}});
+            assert_eq!(execute("eval-program", &req).unwrap_err().code(), "type");
+        }
+    }
+
+    // Bad persisted Enum literal, unmatched Match arm, and empty-list Fold step are rejected.
+    let dormant_bad_const = program(
+        &[
+            constant(0, &boolean, "bool", json!(false)),
+            constant(1, &text64, "text", json!(base)),
+            constant(2, &text64, "text", json!("UTC")),
+            constant(3, &text16, "text", json!("reject")),
+            bind(
+                4,
+                &instant,
+                json!({
+                    "kind":"if",
+                    "cond":0,
+                    "then":{
+                        "lets":[
+                            constant(5, &dst_enum, "enum", json!("shift")),
+                            bind(6, &instant, resolve_op(1, 2, 5))
+                        ],
+                        "result":6
+                    },
+                    "otherwise":{"lets":[bind(7,&instant,resolve_op(1,2,3))],"result":7}
+                }),
+            ),
+        ],
+        4,
+    );
+    let mut dormant_match = program(
+        &[
+            constant(0, &boolean, "bool", json!(true)),
+            constant(1, &text64, "text", json!(base)),
+            constant(2, &text64, "text", json!("UTC")),
+            constant(3, &text16, "text", json!("reject")),
+            constant(4, &bad_enum, "enum", json!("reject")),
+            bind(
+                5,
+                &instant,
+                json!({"kind":"match","table":0,"scrutinees":[0]}),
+            ),
+        ],
+        5,
+    );
+    dormant_match["tables"] = json!([{
+        "hitPolicy":"first",
+        "columns":[boolean],
+        "arms":[
+            {
+                "pats":[{"kind":"bool","value":true}],
+                "guard":null,
+                "body":{"lets":[bind(6,&instant,resolve_op(1,2,3))],"result":6}
+            },
+            {
+                "pats":[{"kind":"wild"}],
+                "guard":null,
+                "body":{"lets":[bind(7,&instant,resolve_op(1,2,4))],"result":7}
+            }
+        ]
+    }]);
+    let bad_list = json!({"kind":"list","elem":bad_enum,"maxLen":4});
+    let dormant_fold = program(
+        &[
+            constant(0, &text64, "text", json!(base)),
+            constant(1, &text64, "text", json!("UTC")),
+            constant(2, &text16, "text", json!("reject")),
+            bind(3, &instant, resolve_op(0, 1, 2)),
+            bind(4, &bad_list, json!({"kind":"list","items":[]})),
+            bind(
+                5,
+                &instant,
+                json!({
+                    "kind":"fold",
+                    "list":4,
+                    "init":3,
+                    "acc":6,
+                    "elem":7,
+                    "step":{"lets":[bind(8,&instant,resolve_op(0,1,7))],"result":8}
+                }),
+            ),
+        ],
+        5,
+    );
+    for prog in [dormant_bad_const, dormant_match, dormant_fold] {
+        assert_eq!(
+            execute("eval-program", &json!({"program":prog}))
+                .unwrap_err()
+                .code(),
+            "type"
+        );
+    }
+
+    // Present persisted invalid Enum on a dormant branch fails closed without extra runtime reads.
+    let read_local = json!({"kind":"read","path":{"alias":"row","property":"local_at"}});
+    let dormant_read_prog = |policy_ty: &Value, resolve_branch: bool| {
+        let mut then_lets = vec![
+            bind(2, &text64, read_local.clone()),
+            constant(3, &text64, "text", json!(ny)),
+            bind(4, policy_ty, read_policy.clone()),
+        ];
+        if resolve_branch {
+            then_lets.push(bind(5, &instant, resolve_op(2, 3, 4)));
+        }
+        then_lets.push(constant(6, &boolean, "bool", json!(false)));
+        program(
+            &[
+                bind(
+                    0,
+                    &boolean,
+                    json!({"kind":"read","path":{"alias":"row","property":"active"}}),
+                ),
+                bind(
+                    1,
+                    &boolean,
+                    json!({
+                        "kind":"if",
+                        "cond":0,
+                        "then":{"lets":then_lets,"result":6},
+                        "otherwise":{"lets":[constant(7,&boolean,"bool",json!(true))],"result":7}
+                    }),
+                ),
+            ],
+            1,
+        )
+    };
+    let dormant_req = dormant_read_prog(&dst_enum, true);
+    for (reads, expected) in [
+        (
+            json!({"row":{"active":false,"dst_policy":"reject"}}),
+            Ok(json!({"value":true,"fuelUsed":3})),
+        ),
+        (
+            json!({"row":{"active":false}}),
+            Ok(json!({"value":true,"fuelUsed":3})),
+        ),
+        (
+            json!({"row":{"active":false,"dst_policy":"shift"}}),
+            Err("out-of-range"),
+        ),
+    ] {
+        let req = json!({"program":dormant_req,"reads":reads});
+        let got = execute("eval-program", &req);
+        match expected {
+            Ok(want) => assert_eq!(got.unwrap(), want),
+            Err(code) => assert_eq!(got.unwrap_err().code(), code),
+        }
+    }
+    let dormant_opt = dormant_read_prog(&opt_dst, false);
+    let reads_null = json!({"row":{"active":false,"dst_policy":null}});
+    assert_eq!(
+        eval(&json!({"program":dormant_opt,"reads":reads_null})),
+        json!(true)
+    );
+    let reads_bad = json!({"row":{"active":false,"dst_policy":"shift"}});
+    let bad_opt = json!({"program":dormant_opt,"reads":reads_bad});
+    assert_eq!(
+        execute("eval-program", &bad_opt).unwrap_err().code(),
+        "out-of-range"
+    );
+
+    // Bad persisted Enum setting on a dormant branch is also rejected.
+    let read_setting = json!({"kind":"read-setting","key":"dst","asOf":null});
+    let dormant_setting = program(
+        &[
+            constant(0, &boolean, "bool", json!(false)),
+            bind(
+                1,
+                &boolean,
+                json!({
+                    "kind":"if",
+                    "cond":0,
+                    "then":{
+                        "lets":[
+                            bind(2, &dst_enum, read_setting),
+                            constant(3, &boolean, "bool", json!(false))
+                        ],
+                        "result":3
+                    },
+                    "otherwise":{"lets":[constant(4,&boolean,"bool",json!(true))],"result":4}
+                }),
+            ),
+        ],
+        1,
+    );
+    let bad_settings = json!([{
+        "key":"dst",
+        "effectiveFrom":"2025-01-01",
+        "type":dst_enum,
+        "value":"shift"
+    }]);
+    let setting_req = json!({
+        "program":dormant_setting,
+        "settings":bad_settings,
+        "today":"2025-06-01"
+    });
+    assert_eq!(
+        execute("eval-program", &setting_req).unwrap_err().code(),
+        "out-of-range"
+    );
 }
