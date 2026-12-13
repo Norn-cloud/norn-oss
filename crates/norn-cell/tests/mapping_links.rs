@@ -438,14 +438,31 @@ fn deliver(single: &mut Cell, by_page: &mut Cell, many: bool, batches: &[Vec<Ste
     }
 }
 
-#[tokio::test]
-async fn obs_page_commits_export_and_restore_with_their_members() {
+#[test]
+fn mapping_page_restore_preserves_generated_events() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(4),
+        &("[1-9][0-9]{0,5}"),
+        |event| {
+            runtime.block_on(obs_page_commits_export_and_restore_with_their_members(
+                &event,
+            ));
+            Ok(())
+        },
+    );
+}
+
+async fn obs_page_commits_export_and_restore_with_their_members(event: &str) {
     let dir = tempfile::tempdir().expect("dir");
     let mut cell = setup(&dir.path().join("paged.sqlite"));
     let rows = snapshot_rows();
     let mut pages: Vec<(MappingInput, Vec<Observed<RuntimeValue>>)> = Vec::new();
     for r in rows.iter().rev() {
-        let (raw, inp) = raw_of(r, "1");
+        let (raw, inp) = raw_of(r, event);
         match pages.last_mut() {
             Some((cur, ms)) if cur.dataset == inp.dataset => ms.push(raw),
             _ => pages.push((inp, vec![raw])),
@@ -491,52 +508,55 @@ async fn obs_page_commits_export_and_restore_with_their_members() {
     );
 }
 
-#[test]
-fn obs_page_members_trace_under_the_default_budget() {
-    let dir = tempfile::tempdir().expect("dir");
-    let mut cell = setup(&dir.path().join("traced.sqlite"));
-    let rows = snapshot_rows();
-    let order = dataset_row(&rows, "Sales Order Item").clone();
-    for r in rows.iter().filter(|r| r["dataset"] != "Sales Order Item") {
-        let (raw, inp) = raw_of(r, "1");
-        for (id, _) in cell.inject_mapping_page(&[raw], &inp).expect("c").pages {
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn obs_page_members_trace_under_the_default_budget(selected in 1u32..=500) {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut cell = setup(&dir.path().join("traced.sqlite"));
+        let rows = snapshot_rows();
+        let order = dataset_row(&rows, "Sales Order Item").clone();
+        for r in rows.iter().filter(|r| r["dataset"] != "Sales Order Item") {
+            let (raw, inp) = raw_of(r, "1");
+            for (id, _) in cell.inject_mapping_page(&[raw], &inp).expect("c").pages {
+                cell.process_mapping_page(&id).expect("p");
+            }
+        }
+        let (mut lines, mut inp) = (Vec::new(), None);
+        for n in 1..=500 {
+            let mut l = order.clone();
+            l["record"]["name"] = json!(format!("SYN-ERPNEXT-order-{n:05}"));
+            l["record"]["custom_norn_ref"] = json!(format!("demo/order/{n:05}/line/1"));
+            let (raw, pi) = raw_of(&l, "1");
+            lines.push(raw);
+            inp = Some(pi);
+        }
+        for (id, _) in cell
+            .inject_mapping_page(&lines, &inp.expect("i"))
+            .expect("c")
+            .pages
+        {
             cell.process_mapping_page(&id).expect("p");
         }
+        let rd = cell.owner().read();
+        let obj = rd
+            .object(MAIN_WORLD, "canon.OrderLine", &format!("demo/order/{selected:05}/line/1"))
+            .expect("r")
+            .expect("l");
+        let mut bud = DecodeBudget::new(&ReactiveLimits::from_profile(
+            &ResourceLimitProfile::norn_limits_v1(),
+        ));
+        let traced = rd
+            .instance_source_provenance(
+                MAIN_WORLD,
+                &FactRef::new("canon.OrderLine", &obj.id, obj.version),
+                &mut bud,
+                |_| Ok(true),
+            )
+            .expect("t")
+            .expect("s");
+        assert!(format!("{traced:?}").contains(&format!("SYN-ERPNEXT-order-{selected:05}")));
     }
-    let (mut lines, mut inp) = (Vec::new(), None);
-    for n in 1..=500 {
-        let mut l = order.clone();
-        l["record"]["name"] = json!(format!("SYN-ERPNEXT-order-{n:05}"));
-        l["record"]["custom_norn_ref"] = json!(format!("demo/order/{n:05}/line/1"));
-        let (raw, pi) = raw_of(&l, "1");
-        lines.push(raw);
-        inp = Some(pi);
-    }
-    for (id, _) in cell
-        .inject_mapping_page(&lines, &inp.expect("i"))
-        .expect("c")
-        .pages
-    {
-        cell.process_mapping_page(&id).expect("p");
-    }
-    let rd = cell.owner().read();
-    let obj = rd
-        .object(MAIN_WORLD, "canon.OrderLine", "demo/order/00042/line/1")
-        .expect("r")
-        .expect("l");
-    let mut bud = DecodeBudget::new(&ReactiveLimits::from_profile(
-        &ResourceLimitProfile::norn_limits_v1(),
-    ));
-    let traced = rd
-        .instance_source_provenance(
-            MAIN_WORLD,
-            &FactRef::new("canon.OrderLine", &obj.id, obj.version),
-            &mut bud,
-            |_| Ok(true),
-        )
-        .expect("t")
-        .expect("s");
-    assert!(format!("{traced:?}").contains("SYN-ERPNEXT-order-00042"));
 }
 
 proptest::proptest! {
@@ -587,14 +607,17 @@ fn check_link_plans(many: bool, steps: &[Step]) -> Vec<&'static str> {
     outcomes
 }
 
-#[test]
-fn obs_link_dispute_does_not_end_plan_checks() {
-    for (many, row) in [(false, 6), (true, 4)] {
-        let steps = [(row, 1, 3), (row, 2, 3), (0, 0, 4)];
-        assert_eq!(
-            check_link_plans(many, &steps),
-            ["compared", "quarantined", "compared"]
-        );
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn obs_link_dispute_does_not_end_plan_checks(event in 1u8..200) {
+        for (many, row) in [(false, 6), (true, 4)] {
+            let steps = [(row, 1, event), (row, 2, event), (0, 0, event.saturating_add(1))];
+            assert_eq!(
+                check_link_plans(many, &steps),
+                ["compared", "quarantined", "compared"]
+            );
+        }
     }
 }
 
