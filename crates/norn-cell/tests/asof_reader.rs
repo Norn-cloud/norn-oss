@@ -574,79 +574,82 @@ mod tests {
             }
     }
 
-    #[test]
-    fn linked_time_question_refuses_cutoff_in_evaluate_and_source_disagreements() {
-        let types: [ObjectTypeDef; 2] = [
-            serde_json::from_value(json!({"name": "demo.Event", "properties": [
-                {"id": "occurred_at", "type": {"kind": "timestamp", "timezone": "utc"}}
-            ]}))
-            .expect("event"),
-            serde_json::from_value(json!({"name": "demo.Entry", "properties": [
-                {"id": "amount", "type": {"kind": "decimal", "scale": 2, "additivity": {"kind": "additive"}}}
-            ], "links": [{"id": "event", "target": "demo.Event", "cardinality": {"to": "one", "from": "many"}}]}))
-            .expect("entry"),
-        ];
-        let artifacts: Vec<ArtifactEnvelope> = types
-            .iter()
-            .map(|ot| {
-                envelope(
-                    &format!("{}.entity", ot.name.as_str()),
-                    "entity",
-                    "demo",
-                    json!({"entityVersion": "2.0", "objectType": ot}),
-                    json!([]),
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+        #[test]
+            fn linked_time_question_refuses_cutoff_in_evaluate_and_source_disagreements(age in 1u32..60_000) {
+                let types: [ObjectTypeDef; 2] = [
+                    serde_json::from_value(json!({"name": "demo.Event", "properties": [
+                        {"id": "occurred_at", "type": {"kind": "timestamp", "timezone": "utc"}}
+                    ]}))
+                    .expect("event"),
+                    serde_json::from_value(json!({"name": "demo.Entry", "properties": [
+                        {"id": "amount", "type": {"kind": "decimal", "scale": 2, "additivity": {"kind": "additive"}}}
+                    ], "links": [{"id": "event", "target": "demo.Event", "cardinality": {"to": "one", "from": "many"}}]}))
+                    .expect("entry"),
+                ];
+                let artifacts: Vec<ArtifactEnvelope> = types
+                    .iter()
+                    .map(|ot| {
+                        envelope(
+                            &format!("{}.entity", ot.name.as_str()),
+                            "entity",
+                            "demo",
+                            json!({"entityVersion": "2.0", "objectType": ot}),
+                            json!([]),
+                        )
+                    })
+                    .collect();
+                let space = derive_metric_space(
+                    &ScopedView::uniform(&artifacts, &BTreeSet::new()),
+                    &LawRoot::Entity("demo.Entry".to_owned()),
                 )
-            })
-            .collect();
-        let space = derive_metric_space(
-            &ScopedView::uniform(&artifacts, &BTreeSet::new()),
-            &LawRoot::Entity("demo.Entry".to_owned()),
-        )
-        .expect("space");
-        let metric = space
-            .candidates()
-            .iter()
-            .find(|c| {
-                c.definition
-                    .norn
-                    .time_dimension
-                    .as_ref()
-                    .is_some_and(|t| t.links.len() == 1)
-            })
-            .expect("linked-time sum");
-        let question: QuestionIR = serde_json::from_value(json!({
-            "irVersion": "0.1", "name": "demo.entry_week", "objectSet": "demo.Entry",
-            "aggregate": [{"metric": metric.definition.name}],
-            "groupBy": [{"path": {"links": ["event"], "property": "occurred_at"}, "grain": "week"}],
-            "window": {"start": "2026-07-06T00:00:00Z", "end": "2026-08-10T00:00:00Z"},
-            "freshness": {"kind": "live", "maxAgeMs": 5000},
-        }))
-        .expect("question");
-        let plan = space.admit(&question, 100).expect("plan");
-        let model = Model::from_definitions(&types, &[]).expect("model");
-        let store = HostStore::open_in_memory(model).expect("store");
-        let cutoff = KnowledgeCutoff {
-            recorded_at: LogicalTime::from_millis(CLOCK),
-            frontier: 0,
-        };
-        let eval_err = store
-            .evaluate_question_known_at(&plan, query_context(CLOCK), cutoff, |_| Ok(true))
-            .expect_err("linked-time evaluate_question_known_at must fail closed");
-        assert!(matches!(
-            eval_err,
-            CellError::ComputeRefused("core.compute.unsupported_engine")
-        ));
-        let disagree_err = store
-            .answer_source_disagreements(
-                &plan,
-                &query_context(CLOCK),
-                (0, Some(cutoff)),
-                &mut |_| Ok(true),
-            )
-            .expect_err("linked-time answer_source_disagreements at cutoff must fail closed");
-        assert!(matches!(
-            disagree_err,
-            CellError::ComputeRefused("core.compute.unsupported_engine")
-        ));
+                .expect("space");
+                let metric = space
+                    .candidates()
+                    .iter()
+                    .find(|c| {
+                        c.definition
+                            .norn
+                            .time_dimension
+                            .as_ref()
+                            .is_some_and(|t| t.links.len() == 1)
+                    })
+                    .expect("linked-time sum");
+                let question: QuestionIR = serde_json::from_value(json!({
+                    "irVersion": "0.1", "name": "demo.entry_week", "objectSet": "demo.Entry",
+                    "aggregate": [{"metric": metric.definition.name}],
+                    "groupBy": [{"path": {"links": ["event"], "property": "occurred_at"}, "grain": "week"}],
+                    "window": {"start": "2026-07-06T00:00:00Z", "end": "2026-08-10T00:00:00Z"},
+                    "freshness": {"kind": "live", "maxAgeMs": age},
+                }))
+                .expect("question");
+                let plan = space.admit(&question, 100).expect("plan");
+                let model = Model::from_definitions(&types, &[]).expect("model");
+                let store = HostStore::open_in_memory(model).expect("store");
+                let cutoff = KnowledgeCutoff {
+                    recorded_at: LogicalTime::from_millis(CLOCK),
+                    frontier: 0,
+                };
+                let eval_err = store
+                    .evaluate_question_known_at(&plan, query_context(CLOCK), cutoff, |_| Ok(true))
+                    .expect_err("linked-time evaluate_question_known_at must fail closed");
+                assert!(matches!(
+                    eval_err,
+                    CellError::ComputeRefused("core.compute.unsupported_engine")
+                ));
+                let disagree_err = store
+                    .answer_source_disagreements(
+                        &plan,
+                        &query_context(CLOCK),
+                        (0, Some(cutoff)),
+                        &mut |_| Ok(true),
+                    )
+                    .expect_err("linked-time answer_source_disagreements at cutoff must fail closed");
+                assert!(matches!(
+                    disagree_err,
+                    CellError::ComputeRefused("core.compute.unsupported_engine")
+                ));
+            }
     }
 }
