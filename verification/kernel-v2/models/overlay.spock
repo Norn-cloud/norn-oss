@@ -1,0 +1,82 @@
+const LEAK: Bool;
+type Edit = | Keep | Put | Stale | Delete
+type Event = | Idle | Began | Staged | Read | Abort | Conflict | Commit
+struct Row { value: Int, version: Int }
+struct Base { a: Row, b: Row, edge: Row }
+struct State { base: Base, left: Edit, right: Edit, link: Edit, event: Event, view: Base }
+fn select(r: Row, op: Edit) -> Row {
+    if op == Keep { r } else {
+        Row { value: if op == Delete { -1 } else if op == Stale { 2 } else { 1 }, version: r.version + 1 }
+    }
+}
+fn agrees(r: Row, op: Edit, result: Row) -> Bool {
+    if op == Keep { result == r } else {
+        result.version == r.version + 1 &&
+        (if op == Delete { result.value == -1 } else if op == Put { result.value == 1 } else { result.value == 2 })
+    }
+}
+fn invalid(r: Row, op: Edit) -> Bool { op == Stale || (r.value == -1 && op == Put) }
+impl State {
+    action init() -> State {
+        let r = Row { value: 0, version: 0 };
+        let base = Base { a: r, b: r, edge: r };
+        State { base, left: Keep, right: Keep, link: Keep, event: Idle, view: base }
+    }
+    fn active(self) -> Bool { self.event == Began || self.event == Staged || self.event == Read }
+    fn merged(self) -> Base {
+        Base { a: select(self.base.a, self.left), b: select(self.base.b, self.right),
+            edge: select(self.base.edge, self.link) }
+    }
+    action begin(self) -> State {
+        require !self.active();
+        Self { ..self, left: Keep, right: Keep, link: Keep, event: Began, view: self.base }
+    }
+    action stage(self, i: 0..3, op: Edit) -> State {
+        let r = if i == 0 { self.base.a } else if i == 1 { self.base.b } else { self.base.edge };
+        let old = if i == 0 { self.left } else if i == 1 { self.right } else { self.link };
+        require self.active() && old == Keep && op != Keep && r.version < 3;
+        require op != Delete || r.value > 0;
+        Self { ..self, event: Staged, left: if i == 0 { op } else { self.left },
+            right: if i == 1 { op } else { self.right }, link: if i == 2 { op } else { self.link } }
+    }
+    action read(self) -> State {
+        require self.event == Staged;
+        Self { ..self, view: self.merged(), event: Read }
+    }
+    action finish(self, abort: Bool) -> State {
+        require self.event == Read || self.event == Staged;
+        let post = self.merged();
+        let bad = invalid(self.base.a, self.left) || invalid(self.base.b, self.right) || self.link == Stale
+            || (post.edge.value > 0 && (post.a.value <= 0 || post.b.value <= 0));
+        let event = if abort { Abort } else if bad { Conflict } else { Commit };
+        let base = if event == Commit || (abort && LEAK && self.left == Put) { post } else { self.base };
+        State { base, event, left: Keep, right: Keep, link: Keep, view: base }
+    }
+    action next(self) -> State {
+        any { self.begin(), any i: 0..3 { any op: Edit { self.stage(i, op) } }, self.read(),
+            any abort: Bool { self.finish(abort) } }
+    }
+    fn matches_view(self, v: Base) -> Bool {
+        agrees(self.base.a, self.left, v.a) && agrees(self.base.b, self.right, v.b)
+            && agrees(self.base.edge, self.link, v.edge)
+    }
+    fn own_writes(self, n: State) -> Bool { n.event == Read ==> self.matches_view(n.view) }
+    fn isolated(self, n: State) -> Bool { n.event != Commit ==> n.base == self.base }
+    fn selectors(self, n: State) -> Bool {
+        n.event == Commit ==> (self.matches_view(n.base) &&
+            (n.base.edge.value <= 0 || (n.base.a.value > 0 && n.base.b.value > 0)))
+    }
+    fn linked() -> Temporal { possibly(fn(s: State) { s.event == Commit && s.base.edge.value > 0 }) }
+    fn deleted() -> Temporal { possibly(fn(s: State) { s.event == Read && s.left == Delete && s.view.a.value == -1 }) }
+    fn refused() -> Temporal { possibly(fn(s: State) { s.event == Conflict }) }
+    fn aborted() -> Temporal { possibly(fn(s: State) { s.event == Abort }) }
+}
+model overlay {
+    const LEAK = false;
+    init = State::init;
+    next = State::next;
+    step_properties = [State::own_writes, State::isolated, State::selectors];
+    deadlock = false;
+}
+model overlay_paths { ..overlay; properties = [State::linked, State::deleted, State::refused, State::aborted]; }
+model abort_leak { ..overlay; const LEAK = true; expect = step_property(State::isolated); }

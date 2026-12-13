@@ -39,5 +39,4 @@ for (const { file, states } of histories) {
   replay(spec, "quantity", steps);
   steps[1].state.data.commits++;
   replay(spec, "quantity", steps.slice(0, 2), true);
-
 }

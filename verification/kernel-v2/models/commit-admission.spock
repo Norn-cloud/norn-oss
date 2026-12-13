@@ -70,6 +70,27 @@ impl State {
     fn refusal_transparent(self, next: State) -> Bool {
         !accepted(next.outcome) ==> self.data == next.data
     }
+    fn verdict(self, n: State) -> Bool {
+        let q = n.request;
+        let old = receipt(self.data, q.key);
+        let same = old.input == q.input && old.owner == q.owner && old.expected == q.expected;
+        let fresh = old.input == 0;
+        let current = q.expected == row(self.data, q.owner).version;
+        let ready = fresh && current;
+        ((n.outcome == Replay) == (!fresh && same)) &&
+        ((n.outcome == Conflict) == (!fresh && !same)) &&
+        ((n.outcome == Stale) == (fresh && !current)) &&
+        ((n.outcome == Rollback) == (ready && q.seam >= 1 && q.seam <= 5)) &&
+        ((n.outcome == LostAck) == (ready && q.seam == 6)) &&
+        ((n.outcome == Commit) == (ready && q.seam == 0))
+    }
+    fn installed(self, n: State) -> Bool {
+        let q = n.request;
+        let stored = receipt(n.data, q.key);
+        let updated = row(n.data, q.owner);
+        accepted(n.outcome) ==> (stored.input == q.input && stored.owner == q.owner &&
+            stored.expected == q.expected && updated.version == q.expected + 1 && updated.value == q.input)
+    }
     fn cas_safe(self, next: State) -> Bool {
         accepted(next.outcome) ==> next.request.expected == row(self.data, next.request.owner).version
     }
@@ -79,6 +100,6 @@ model admission {
     next = State::next;
     invariants = [State::atomicity, State::receipts_once];
     inductive = [State::atomicity, State::receipts_once];
-    step_properties = [State::refusal_transparent, State::cas_safe];
+    step_properties = [State::refusal_transparent, State::cas_safe, State::verdict, State::installed];
     deadlock = false;
 }

@@ -18,7 +18,9 @@
         "atomicity",
         "receipts_once",
         "refusal_transparent",
-        "cas_safe"
+        "cas_safe",
+        "verdict",
+        "installed"
       ],
       "bounds": {
         "owners": 2,
@@ -98,10 +100,10 @@
     }
   ],
   "modelReplayCorrespondence": {
-    "scope": "Review pins for Spock models, historical trace inputs, SQLite replay and scoped pack reconciliation. Matching hashes establish source identity only. Nightly model checks and sampled host replays remain separate evidence and do not establish general Rust refinement.",
+    "scope": "Review pins for Spock models, historical trace inputs, SQLite replay and scoped pack reconciliation. Matching hashes establish source identity only. Nightly model checks and sampled host replays remain separate evidence and do not establish general Rust refinement. Approval, visibility, timers, overlay and outbox have model checks only. They lack production trace adapters.",
     "sha256": {
-      "verification/kernel-v2/admission.mjs": "cd3fc31be532be7f109b3041f187fc4c6257e7c02cb388d537bacdb2746a4e7f",
-      "verification/kernel-v2/models/commit-admission.spock": "8f3e7c76149bc263173ae5e92ea68f5f1b9a9a04c2849f5f0adde546eaac588f",
+      "verification/kernel-v2/admission.mjs": "82e9c3712fbc779b01fc61a8788121091d99886edc2fb5889f88bd6c48395e1a",
+      "verification/kernel-v2/models/commit-admission.spock": "7d5db90c2af7acaf8d1ab17621acc80c69c609323f4eb45e18ef7f738cb9b8a6",
       "verification/kernel-v2/projection.mjs": "1b44e06e0fc9ed12ea97f55ae89b840e56f665ff1afa205c0c217e2af1989288",
       "verification/kernel-v2/models/projection-trust.spock": "979b0ea03350ae4631369b28a82dc93f40d595dff1738def49f67dc14b4a9b5c",
       "verification/kernel-v2/traces/index.json": "280b2f8f0e28d84900ff54fbe7f6f2bf33447780bb068ee82cb1409852dba9d3",
@@ -116,8 +118,13 @@
       "crates/norn-checker/src/artifact_set/pack_instances.rs": "2461a86e3ebb72fa253ea5c7ba10d5aa389b9871346827856dbed76d2e25732b",
       "crates/norn-checker/tests/artifact_set.rs": "04048172dcfd3b6f749218b45d5c2ef6f7a602cd421656037090cef6de3fbbb9",
       "verification/kernel-v2/models/quantity-ledger.spock": "df426cdce5dbb2c7ba145174c5840a93f93603c835f04f785319974ab620430a",
-      "verification/kernel-v2/quantity.mjs": "25050476e77175179b6251f54e5b520a673b3d891f4ca1d2dd9b7d509e9c2a38",
-      "verification/kernel-v2/replay.mjs": "f4e4a5eefba6e5f0406dbc6a73d6e71c32a3f0f48913e236b62e58c988b6126a"
+      "verification/kernel-v2/quantity.mjs": "8b9ebe9f5e655d1e26e4590c43e0fc74c0c6aed9f6f6223479fcf8eec85851a9",
+      "verification/kernel-v2/replay.mjs": "92d016435b6ddbe35481741b761cb47434889a4fa0ab6d59a4e61ac21f5f7e9a",
+      "verification/kernel-v2/models/outbox.spock": "6151aee6959e7da41fb6facd083eabdf97ff9587a1635dd327a226013545a74b",
+      "verification/kernel-v2/models/visibility.spock": "587d1d3ab84ab91edb6f176cf5f3bda4a94680a78935133a3335d91026f1e822",
+      "verification/kernel-v2/models/approval.spock": "6373db897acc296de062137b768c4f4cdcad56095fb4830acb2ce3667a262d24",
+      "verification/kernel-v2/models/overlay.spock": "26efdaece3bc47424541ac4e504ab467047b2ba030c12190c802afed9a8482a1",
+      "verification/kernel-v2/models/timers.spock": "bdc105f2978407a887f3c0898003a7adefd58dc4be780226a18729de5647859e"
     }
   },
   "commitAdmissionCorrespondence": {
@@ -140,7 +147,7 @@
       "crates/norn-kernel/src/commit/pre.rs": "49e6532b408910e6da686018802e069d8b7457f373aef0ec27d152a34ab3d58c",
       "crates/norn-kernel/src/action_commit/mod.rs": "40fccca86d549a1a8398e9b412765a45b9cf30279b15284fbff86104e574eef2",
       "crates/norn-kernel/tests/stateright_admission.rs": "512fd7bd888fbc389161abd028264c00be63e28be539c9307c5a49368c8b9240",
-      "verification/kernel-v2/models/commit-admission.spock": "8f3e7c76149bc263173ae5e92ea68f5f1b9a9a04c2849f5f0adde546eaac588f"
+      "verification/kernel-v2/models/commit-admission.spock": "7d5db90c2af7acaf8d1ab17621acc80c69c609323f4eb45e18ef7f738cb9b8a6"
     }
   },
   "approvalFencingCorrespondence": {
