@@ -35,12 +35,29 @@ test.each(["commerce", "commerce-windowed", "operations", "publication"])("%s re
       const result = cli(input)
       expect(result).toEqual(JSON.parse(compareClients(input)))
       expect(result.clients.map((c: { verdict: string }) => c.verdict)).toEqual(expected)
+      return result.reference
     }
     const compare = (outcomes: Record<string, unknown>) => JSON.stringify({ probe, policy,
       exercises: Object.entries(outcomes).map(([surface, outcome]) => ({ surface, expectedAccess: "allowed", outcome })),
     })
     const paired = compare({ cli: { projection: local.reference }, web: { projection: web.reference } })
     assertParity(paired, ["match", "unknown", "match", "unknown"])
+    if (journey === "commerce-windowed") {
+      const partial = structuredClone(probe.evidence)
+      const settlement = partial.find((b: { window?: { coverage: { assertionId: string }[] } }) =>
+        b.window?.coverage.some(c => c.assertionId === "settlement"))
+      const incomplete = structuredClone(settlement)
+      incomplete.window.gapFree = false
+      partial.push(incomplete)
+      const input = JSON.stringify({ probe: { ...probe, evidence: partial }, policy, exercises: [
+        { surface: "cli", expectedAccess: "allowed", outcome: { evidence: partial.toReversed() } },
+        { surface: "web", expectedAccess: "allowed", outcome: { evidence: probe.evidence } },
+      ] })
+      const report = assertParity(input, ["match", "unknown", "mismatch", "unknown"])
+      expect(report.findings).toContainEqual(expect.objectContaining({
+        assertionId: "settlement", triggerRef: "instance-5", verdict: "missing_evidence", reason: "incomplete_window",
+      }))
+    }
     // Replay independently supplied batches. Extra business facts change the
     // history even if no reviewed assertion uses the extra field.
     const [replay, drift, foreign, wider] = Array.from({ length: 4 }, () => structuredClone(probe.evidence))
