@@ -485,31 +485,6 @@ impl Lower<'_> {
         args: &[Lowered],
     ) -> Result<Lowered, Unsupported> {
         match (call, args) {
-            (CoreCall::Trim | CoreCall::StartsWith | CoreCall::Take { .. }, _) => {
-                self.core_text(call, args)
-            }
-            (
-                CoreCall::DaysBetween
-                | CoreCall::AddDays
-                | CoreCall::AddSeconds
-                | CoreCall::ResolveLocalTimestamp,
-                _,
-            ) => self.core_temporal(call, args),
-            (
-                CoreCall::DivRound { .. }
-                | CoreCall::DateAddMonths { .. }
-                | CoreCall::IntervalsOverlap
-                | CoreCall::Declassify { .. },
-                _,
-            ) => Err(unsupported(
-                "call-arity",
-                format!("{call:?} of {} arguments", args.len()),
-            )),
-        }
-    }
-
-    fn core_text(&mut self, call: &CoreCall, args: &[Lowered]) -> Result<Lowered, Unsupported> {
-        match (call, args) {
             (CoreCall::Trim, [(arg, ty @ CoreType::Text { .. })]) => self.bind(
                 ty.clone(),
                 Op::Un {
@@ -547,16 +522,19 @@ impl Lower<'_> {
                 )
             }
             (
+                CoreCall::DaysBetween
+                | CoreCall::AddDays
+                | CoreCall::AddSeconds
+                | CoreCall::ResolveLocalTimestamp,
+                args,
+            ) => self.core_temporal(call, args),
+            (
                 CoreCall::DivRound { .. }
                 | CoreCall::DateAddMonths { .. }
                 | CoreCall::IntervalsOverlap
                 | CoreCall::Trim
                 | CoreCall::StartsWith
                 | CoreCall::Take { .. }
-                | CoreCall::DaysBetween
-                | CoreCall::AddDays
-                | CoreCall::AddSeconds
-                | CoreCall::ResolveLocalTimestamp
                 | CoreCall::Declassify { .. },
                 _,
             ) => Err(unsupported(

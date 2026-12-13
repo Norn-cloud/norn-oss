@@ -228,9 +228,16 @@ impl Deps<'_> {
                 None,
             ),
             Op::List { items } => (self.all(items), None),
-            Op::Bin { lhs, rhs, .. }
-            | Op::ListConcat { lhs, rhs }
-            | Op::ScaledBinary { lhs, rhs, .. } => (self.all(&[*lhs, *rhs]), None),
+            Op::Bin { .. }
+            | Op::ListConcat { .. }
+            | Op::ScaledBinary { .. }
+            | Op::Div { .. }
+            | Op::DateAddMonths { .. }
+            | Op::StartsWith { .. }
+            | Op::DaysBetween { .. }
+            | Op::SecondsBetween { .. }
+            | Op::AddDays { .. }
+            | Op::AddSeconds { .. } => (self.binary_op(op), None),
             Op::Tally {
                 list,
                 filter,
@@ -246,20 +253,12 @@ impl Deps<'_> {
                 .collect();
                 (self.all(&operands), None)
             }
-            Op::Div { num, den, .. } => (self.all(&[*num, *den]), None),
-            Op::DateAddMonths { date, months, .. } => (self.all(&[*date, *months]), None),
             Op::IntervalsOverlap {
                 a_start,
                 a_end,
                 b_start,
                 b_end,
             } => (self.all(&[*a_start, *a_end, *b_start, *b_end]), None),
-            Op::StartsWith { text, prefix } => (self.all(&[*text, *prefix]), None),
-            Op::DaysBetween { from, to } | Op::SecondsBetween { from, to } => {
-                (self.all(&[*from, *to]), None)
-            }
-            Op::AddDays { date, days } => (self.all(&[*date, *days]), None),
-            Op::AddSeconds { instant, seconds } => (self.all(&[*instant, *seconds]), None),
             Op::ResolveLocalTimestamp {
                 local,
                 zone,
@@ -269,26 +268,68 @@ impl Deps<'_> {
                 cond,
                 then,
                 otherwise,
-            } => {
-                let cond_fp = self.get(*cond);
-                let (then_fp, then_traps) = self.block(then);
-                let (else_fp, else_traps) = self.block(otherwise);
-                let both = union(&then_fp, &else_fp);
-                let traps = opt_union(then_traps, else_traps).map(|fp| union(&cond_fp, &fp));
-                (union(&cond_fp, &both), traps)
-            }
-            Op::Match { table, scrutinees } => self.matching(*table, scrutinees),
+            } => self.if_op(*cond, then, otherwise),
+            Op::Match { table, scrutinees } => self.match_op(*table, scrutinees),
             Op::Fold {
                 list,
                 init,
                 acc,
                 elem,
                 step,
-            } => self.fold((*list, *init), (*acc, *elem), step),
+            } => self.fold_op((*list, *init), (*acc, *elem), step),
         }
     }
 
-    fn matching(
+    fn binary_op(&self, op: &Op) -> Footprint {
+        let pair = match op {
+            Op::Bin { lhs, rhs, .. }
+            | Op::ListConcat { lhs, rhs }
+            | Op::ScaledBinary { lhs, rhs, .. } => [*lhs, *rhs],
+            Op::Div { num, den, .. } => [*num, *den],
+            Op::DateAddMonths { date, months, .. } => [*date, *months],
+            Op::StartsWith { text, prefix } => [*text, *prefix],
+            Op::DaysBetween { from, to } | Op::SecondsBetween { from, to } => [*from, *to],
+            Op::AddDays { date, days } => [*date, *days],
+            Op::AddSeconds { instant, seconds } => [*instant, *seconds],
+            Op::Const { .. }
+            | Op::Param { .. }
+            | Op::Read { .. }
+            | Op::Exists { .. }
+            | Op::Un { .. }
+            | Op::Take { .. }
+            | Op::Tokens { .. }
+            | Op::Unwrap { .. }
+            | Op::Field { .. }
+            | Op::Declassify { .. }
+            | Op::Endorse { .. }
+            | Op::ReadSetting { .. }
+            | Op::Record { .. }
+            | Op::List { .. }
+            | Op::Tally { .. }
+            | Op::IntervalsOverlap { .. }
+            | Op::ResolveLocalTimestamp { .. }
+            | Op::If { .. }
+            | Op::Match { .. }
+            | Op::Fold { .. } => return Footprint::default(),
+        };
+        self.all(&pair)
+    }
+
+    fn if_op(
+        &mut self,
+        cond: ValueId,
+        then: &Block,
+        otherwise: &Block,
+    ) -> (Footprint, Option<Footprint>) {
+        let cond_fp = self.get(cond);
+        let (then_fp, then_traps) = self.block(then);
+        let (else_fp, else_traps) = self.block(otherwise);
+        let both = union(&then_fp, &else_fp);
+        let traps = opt_union(then_traps, else_traps).map(|fp| union(&cond_fp, &fp));
+        (union(&cond_fp, &both), traps)
+    }
+
+    fn match_op(
         &mut self,
         table: TableId,
         scrutinees: &[ValueId],
@@ -314,7 +355,7 @@ impl Deps<'_> {
         (out, traps.map(|fp| union(&scrut, &fp)))
     }
 
-    fn fold(
+    fn fold_op(
         &mut self,
         (list, init): (ValueId, ValueId),
         (acc, elem): (ValueId, ValueId),

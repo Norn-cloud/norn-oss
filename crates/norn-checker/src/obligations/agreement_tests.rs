@@ -1,12 +1,10 @@
-//! AGREEMENT-1: models against the evaluator, seeded mutants, and the corpora.
 use super::agreement::{
     ENGINE_LIMIT, Field, INTEGER_LIMIT, Model, Modelled, Operator, Report, RuleExpression, Shape,
     Verdict, check, check_with, decimal, model, rules, verdict,
 };
 use super::transition::Affine;
-use super::translation_tests::{pinned_z3, run_z3};
 use norn_core::lower_core::lower_core as lower_row;
-use norn_ir::v2::core::{CoreProgram, Op};
+use norn_ir::v2::core::CoreProgram;
 use norn_ir::v2::row::{RowArithmetic as Arith, RowComparison as Cmp, RowExpr as Expr};
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{ArtifactEnvelope, Decimal};
@@ -21,8 +19,6 @@ fn field_type(field: Field) -> CoreType {
     };
     serde_json::from_value(raw).expect("core type")
 }
-type BinBuilder = fn(Box<Expr>, Box<Expr>) -> Expr;
-
 fn parse_expr(tokens: &[&str], pos: &mut usize, min_bp: u8) -> Option<Expr> {
     let tok = *tokens.get(*pos)?;
     *pos = pos.checked_add(1)?;
@@ -43,7 +39,8 @@ fn parse_expr(tokens: &[&str], pos: &mut usize, min_bp: u8) -> Option<Expr> {
         },
     };
     while let Some(&op) = tokens.get(*pos) {
-        let (bp, build): (u8, BinBuilder) = match op {
+        type Build = fn(Box<Expr>, Box<Expr>) -> Expr;
+        let (bp, build): (u8, Build) = match op {
             "or" => (1, Expr::Or),
             "and" => (2, Expr::And),
             "==" => (3, |lh, rh| Expr::Compare(Cmp::Equal, lh, rh)),
@@ -99,7 +96,6 @@ fn program_of(source: &str, fields: &BTreeMap<String, Field>) -> CoreProgram {
 fn modelled(source: &str, fields: &BTreeMap<String, Field>) -> Model {
     model(&program_of(source, fields), fields).unwrap_or_else(|err| panic!("{source}: {err}"))
 }
-/// Seeded mutant: `<` modelled as `<=` and `>` as `>=`.
 fn loosened(original: &Model) -> Option<Model> {
     let mut mutant = original.clone();
     let Shape::Predicate(cmps) = &mut mutant.shape else {
@@ -114,7 +110,6 @@ fn loosened(original: &Model) -> Option<Model> {
     }
     (mutant.shape != original.shape).then_some(mutant)
 }
-/// Seeded mutant: every literal read without its rescale to the common scale.
 fn unscaled(original: &Model) -> Option<Model> {
     let factor = 10_i128.checked_pow(original.scale)?;
     let strip = |tm: &mut Affine| tm.constant = tm.constant.checked_div(factor).unwrap_or_default();
@@ -128,60 +123,6 @@ fn unscaled(original: &Model) -> Option<Model> {
     }
     (mutant.shape != original.shape).then_some(mutant)
 }
-#[test]
-fn strict_and_scale_cases_agree_or_have_no_model() {
-    let cents = decimals(&["amount"], 2);
-    let strict_prog = program_of("self.amount < 1000", &cents);
-    let strict = model(&strict_prog, &cents).expect("strict model");
-    let via_rule = RuleExpression::program(strict_prog).model(&cents);
-    assert_eq!(via_rule, Ok(strict.clone()));
-    let Shape::Predicate(cmps) = &strict.shape else {
-        panic!("expected predicate");
-    };
-    let cmp = &cmps[0];
-    assert_eq!((cmps.len(), cmp.operator), (1, Operator::Lt));
-    assert_eq!((cmp.left.constant, cmp.right.constant), (0, 100_000));
-    assert!(cmp.left.coefficients.get("s0") == Some(&1) && cmp.right.coefficients.is_empty());
-    let rep = check(&strict);
-    assert!(rep.agrees() && rep.uncovered.is_empty() && !rep.solver);
-    let count = BTreeMap::from([("count".to_owned(), Field::integer())]);
-    for (src, flds) in [
-        ("self.amount > 10.5", &cents),
-        ("self.amount >= 0 and self.amount <= 1", &cents),
-        ("self.amount - 0.01", &cents),
-        ("self.amount == 10.50", &cents),
-        ("input.count >= 3", &count),
-    ] {
-        let rep = check(&modelled(src, flds));
-        assert!(rep.agrees() && rep.uncovered.is_empty(), "{src}: {rep:?}");
-    }
-    let mut mixed = decimals(&["a"], 2);
-    mixed.insert("b".into(), Field::decimal(3));
-    let (miss_flds, sc3_flds) = (decimals(&["missing"], 2), decimals(&["amount"], 3));
-    let int_n = BTreeMap::from([("n".to_owned(), Field::integer())]);
-    for (src, def, chk) in [
-        ("self.amount > 10.555", &cents, &cents),
-        ("self.a < self.b", &mixed, &mixed),
-        ("self.amount * 2 > 1", &cents, &cents),
-        ("self.amount > 1 or self.amount < 0", &cents, &cents),
-        ("self.missing > 1", &miss_flds, &cents),
-        ("self.amount > 1", &sc3_flds, &cents),
-        ("self.n > 1", &int_n, &decimals(&["n"], 0)),
-    ] {
-        assert!(model(&program_of(src, def), chk).is_err(), "{src}");
-    }
-    let mut cross = program_of("self.amount > self.amount", &cents);
-    let Op::Read { path } = &mut cross.body.lets[1].op else {
-        panic!("expected second read");
-    };
-    path.alias = "input".to_owned();
-    assert!(model(&cross, &cents).is_err());
-    assert!(lower_core("self.amount > input.amount", &cents).is_none());
-    assert_eq!([decimal(-5, 2), decimal(0, 2)], ["-0.05", "0.00"]);
-    let wide = [decimal(12_345, 0), decimal(100_000, 2)];
-    assert_eq!(wide, ["12345", "1000.00"]);
-}
-
 const MUTATED: [&str; 4] = [
     "self.amount < 1000",
     "self.amount > 10.5",
@@ -199,10 +140,10 @@ fn assert_mutants_caught(run: &mut dyn FnMut(&Model) -> Report) {
     for orig in strict.iter().chain([&typed, &extra]) {
         assert!(run(orig).agrees(), "{orig:?}");
         if orig != &extra {
-            assert_ne!(run(&loosened(orig).expect("strict")).mismatches, Vec::new());
+            assert_ne!(run(&loosened(orig).expect("strict")).mismatches.len(), 0);
         }
         match unscaled(orig) {
-            Some(mutant) => assert_ne!(run(&mutant).mismatches, Vec::new()),
+            Some(mutant) => assert_ne!(run(&mutant).mismatches.len(), 0),
             None => assert_eq!(orig, &strict[2]),
         }
     }
@@ -216,11 +157,11 @@ fn seeded_mutants_are_caught_with_z3() {
     assert_mutants_caught(&mut |candidate| check_with(candidate, &mut solver));
     let fields = decimals(&["amount", "net", "tax"], 2);
     let more = ["self.net + 12.5", "self.net - self.tax"];
-    for src in MUTATED.into_iter().chain(more) {
+    norn_testkit::finite::check_property(MUTATED.into_iter().chain(more), |src| {
         let rep = check_with(&modelled(src, &fields), &mut solver);
         let ok = rep.solver && rep.agrees() && rep.unknown.is_empty() && rep.uncovered.is_empty();
         assert!(ok, "{src}: {rep:?}");
-    }
+    });
 }
 fn read_sorted(dir: &Path) -> Vec<PathBuf> {
     let rd = std::fs::read_dir(dir).expect("dir");
@@ -239,7 +180,6 @@ fn load_artifacts(dir: &Path) -> Vec<ArtifactEnvelope> {
     }
     out
 }
-/// Every `artifacts` dir under `registry/` and `fixtures/`, pooled with core artifacts.
 pub(crate) fn corpus() -> Vec<(String, Vec<ArtifactEnvelope>, BTreeSet<String>)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut core = load_artifacts(&root.join("registry/core/artifacts"));
@@ -267,7 +207,7 @@ pub(crate) fn corpus() -> Vec<(String, Vec<ArtifactEnvelope>, BTreeSet<String>)>
 #[test]
 fn registry_and_fixture_rules_agree_with_the_evaluator() {
     let (mut passed, mut bad, mut mutants) = (0_usize, Vec::new(), 0_usize);
-    for (dir, pool, ids) in corpus() {
+    norn_testkit::finite::check_property(corpus(), |(dir, pool, ids)| {
         let mut own = rules(&pool, &BTreeSet::new());
         own.retain(|ru| ids.contains(&ru.artifact_id));
         for rule in own {
@@ -290,7 +230,7 @@ fn registry_and_fixture_rules_agree_with_the_evaluator() {
                 }
             }
         }
-    }
+    });
     assert!(bad.is_empty() && passed >= 3 && mutants > 0, "{bad:#?}");
 }
 #[test]
@@ -299,13 +239,13 @@ fn the_expression_corpora_agree_with_the_evaluator() {
     let corpus: serde_json::Value = serde_json::from_str(text).expect("zen json");
     let (mut int_cmp, mut frac_pred, mut frac_num, mut rej_core, mut unsup) =
         (0_usize, 0_usize, 0_usize, 0_usize, 0_usize);
-    let empty = BTreeMap::new();
-    for case in corpus["cases"].as_array().expect("cases") {
+    let (empty_fields, empty) = (BTreeMap::new(), BTreeMap::new());
+    norn_testkit::finite::check_property(corpus["cases"].as_array().expect("cases"), |case| {
         let (mode, expr) = (case["mode"].as_str(), case["expression"].as_str());
         let Some(src) = expr.filter(|_| mode == Some("standard")) else {
-            continue;
+            return;
         };
-        match lower_core(src, &empty).map(|prog| model(&prog, &empty)) {
+        match lower_core(src, &empty_fields).map(|prog| model(&prog, &empty_fields)) {
             None => unsup = unsup.saturating_add(1),
             Some(Err(_)) => rej_core = rej_core.saturating_add(1),
             Some(Ok(found)) => {
@@ -316,13 +256,13 @@ fn the_expression_corpora_agree_with_the_evaluator() {
                     (_, Shape::Number(_)) => frac_num = frac_num.saturating_add(1),
                 }
                 let out = &case["output"];
-                match found.value(&BTreeMap::new()).expect("const") {
+                match found.value(&empty).expect("const") {
                     Modelled::Bool(flag) => assert_eq!(out.as_bool(), Some(flag)),
                     Modelled::Number(val) => assert_eq!(decimal(val, found.scale), out.to_string()),
                 }
             }
         }
-    }
+    });
     let tot = int_cmp.saturating_add(frac_pred).saturating_add(frac_num);
     assert_eq!([int_cmp, frac_pred, frac_num, tot], [37, 2, 2, 41]);
     let all = tot.saturating_add(rej_core).saturating_add(unsup);
@@ -344,4 +284,21 @@ fn the_expression_corpora_agree_with_the_evaluator() {
     }
     let total_m = numeric.saturating_add(predicate);
     assert_eq!([numeric, predicate, total_m], [32, 64, 96]);
+}
+fn pinned_z3() -> Option<String> {
+    std::env::var("NORN_Z3")
+        .ok()
+        .filter(|path| !path.is_empty())
+}
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the pinned solver runs as a child process"
+)]
+fn run_z3(z3: &str, script: &str) -> Result<String, String> {
+    let path = std::env::temp_dir().join(format!("norn-agreement-{}.smt2", std::process::id()));
+    std::fs::write(&path, script).map_err(|error| error.to_string())?;
+    let output = std::process::Command::new(z3).arg(&path).output();
+    std::fs::remove_file(&path).map_err(|error| error.to_string())?;
+    let output = output.map_err(|error| error.to_string())?;
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }

@@ -17,7 +17,6 @@
     clippy::needless_pass_by_value,
     clippy::large_futures
 )]
-
 use norn_expr::{Evaluation, EvaluationBudget, Expression, Value};
 fn num(s: &str) -> Value {
     Value::Number(s.parse().expect("num"))
@@ -65,7 +64,6 @@ fn exact_arithmetic_rates_temporal_ternary_and_guards() {
         let e = ZenTypeEnv::input_only(m, EnvOptions::default()).expect("e");
         (e, d(2, None, csrc(), None))
     };
-
     crate::check_property(["USD", "EUR", "EGP"], |currency| {
         for denominator in ["g", "mg", "kg"] {
             let (env, amount) = mk_rate(currency, denominator);
@@ -156,7 +154,6 @@ fn exact_arithmetic_rates_temporal_ternary_and_guards() {
         }
     });
 }
-
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn signed_division_matches_the_reference_program() {

@@ -409,27 +409,9 @@ fn cancel_read_covers(ty: &norn_ir::v2::ty::CoreType, input: &norn_expr::Type) -
     }
 }
 
-fn check_input_reads(
-    program: &norn_ir::v2::core::CoreProgram,
-    env: &norn_expr::ZenTypeEnv,
-) -> Result<(), RequirementRefusal> {
-    let admitted = crate::lifecycle_guard::admit(program)
-        .map_err(|_error| RequirementRefusal::PredicateType)?;
-    let input = env.record(norn_expr::env::INPUT_RECORD);
-    for (path, ty) in admitted.read_types() {
-        if !input
-            .and_then(|record| record.fields.get(path.property.as_str()))
-            .is_some_and(|field| cancel_read_covers(ty, &field.ty))
-        {
-            return Err(RequirementRefusal::PredicateType);
-        }
-    }
-    Ok(())
-}
-
-fn check_within_activation(
-    rule: &DeonticRule,
+fn check_within_rules(
     within: &norn_ir::deontic::WithinTiming,
+    rule: &DeonticRule,
     cancellation_proved: bool,
 ) -> Result<(), RequirementRefusal> {
     use RequirementRefusal as R;
@@ -454,6 +436,24 @@ fn check_within_activation(
     Ok(())
 }
 
+fn check_input_core_program(
+    program: &norn_ir::v2::core::CoreProgram,
+    env: &norn_expr::ZenTypeEnv,
+) -> Result<(), RequirementRefusal> {
+    let admitted = crate::lifecycle_guard::admit(program)
+        .map_err(|_error| RequirementRefusal::PredicateType)?;
+    let input = env.record(norn_expr::env::INPUT_RECORD);
+    for (path, ty) in admitted.read_types() {
+        if !input
+            .and_then(|record| record.fields.get(path.property.as_str()))
+            .is_some_and(|field| cancel_read_covers(ty, &field.ty))
+        {
+            return Err(RequirementRefusal::PredicateType);
+        }
+    }
+    Ok(())
+}
+
 fn check(
     requirement: &norn_ir::deontic::StructuredRequirement,
     env: &norn_expr::ZenTypeEnv,
@@ -472,7 +472,7 @@ fn check(
         TimingShapeError::InvalidDuration => R::InvalidDuration,
     })?;
     if let Some((within, _millis)) = within {
-        check_within_activation(rule, within, cancellation_proved)?;
+        check_within_rules(within, rule, cancellation_proved)?;
     }
     let declared = exception_home(rule).ok_or(R::ExceptionHome)?;
     let mut exceptions = std::collections::BTreeSet::new();
@@ -519,22 +519,8 @@ fn check(
     if !declared.is_empty() && matches!(law.response, LawResponse::Invariant { .. }) {
         return Err(R::ExceptionResponse);
     }
-    let check_core_predicate = |program: &norn_ir::v2::core::CoreProgram| -> Result<(), R> {
-        if env.record(law.subject.as_str()).is_some() {
-            crate::law_core::admit_law_program(
-                program,
-                env,
-                law.subject.as_str(),
-                &law.settings,
-                false,
-            )
-            .map_err(|_error| R::PredicateType)?;
-            return Ok(());
-        }
-        check_input_reads(program, env)
-    };
     if let Some(cancel) = within.and_then(|(w, _millis)| w.cancel.as_ref()) {
-        check_input_reads(cancel, env)?;
+        check_input_core_program(cancel, env)?;
     }
     for predicate in law
         .condition
@@ -542,7 +528,18 @@ fn check(
         .chain(response)
         .chain(declared.iter().map(|e| &e.condition))
     {
-        check_core_predicate(predicate)?;
+        if env.record(law.subject.as_str()).is_some() {
+            crate::law_core::admit_law_program(
+                predicate,
+                env,
+                law.subject.as_str(),
+                &law.settings,
+                false,
+            )
+            .map_err(|_error| R::PredicateType)?;
+        } else {
+            check_input_core_program(predicate, env)?;
+        }
     }
     Ok(())
 }
@@ -635,9 +632,9 @@ pub fn lower_declared_order(
         })
         .collect();
     let admitted_response = crate::lifecycle_guard::admit(response).map_err(Unknown::Expression)?;
-    let admitted_rules = admit_declared_rules(rules)?;
+    let admitted_rules = admit_order_predicates(rules)?;
     for (context, input) in domain.values.into_iter().enumerate() {
-        eval_declared_context(
+        ground_order_context(
             context,
             input,
             &admitted_response,
@@ -654,15 +651,15 @@ pub fn lower_declared_order(
     })
 }
 
-type AdmittedRule<'a> = (
+type AdmittedRulePredicates<'a> = (
     Option<norn_core::AdmittedCore>,
     &'a [norn_ir::LawException],
     Vec<norn_core::AdmittedCore>,
 );
 
-fn admit_declared_rules(
+fn admit_order_predicates(
     rules: &[DeonticRule],
-) -> Result<Vec<AdmittedRule<'_>>, crate::table_analysis::Unknown> {
+) -> Result<Vec<AdmittedRulePredicates<'_>>, crate::table_analysis::Unknown> {
     use crate::table_analysis::Unknown;
     let invalid = || Unknown::Expression("invalid normative source or binding".into());
     let mut admitted_rules = Vec::with_capacity(rules.len());
@@ -685,12 +682,12 @@ fn admit_declared_rules(
     Ok(admitted_rules)
 }
 
-fn eval_declared_context(
+fn ground_order_context(
     context: usize,
     input: serde_json::Value,
     admitted_response: &norn_core::AdmittedCore,
     rules: &[DeonticRule],
-    admitted_rules: &[AdmittedRule<'_>],
+    admitted_rules: &[AdmittedRulePredicates<'_>],
     norms: &mut [crate::norm_precedence::GroundedNorm],
 ) -> Result<(), crate::table_analysis::Unknown> {
     use crate::table_analysis::Unknown;
@@ -707,9 +704,7 @@ fn eval_declared_context(
         ));
     };
     normative_boolean(admitted_response, self_row)?;
-    for ((rule, norm), (cond, declared, excs)) in
-        rules.iter().zip(norms.iter_mut()).zip(admitted_rules)
-    {
+    for ((rule, norm), (cond, declared, excs)) in rules.iter().zip(norms).zip(admitted_rules) {
         let applicable = cond
             .as_ref()
             .map_or(Ok(true), |condition| normative_boolean(condition, self_row))?;

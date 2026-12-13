@@ -164,8 +164,9 @@ fn rehearse(input: &str, mut stdout: impl std::io::Write) -> DemoResult<()> {
         "{}",
         serde_json::to_string_pretty(challenge.body())?
     )?;
-    #[rustfmt::skip]
-    let always_true: norn_ir::v2::core::CoreProgram = serde_json::from_value(json!({"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":true}}}],"result":0}}))?;
+    let always_true: norn_ir::v2::core::CoreProgram = serde_json::from_value(
+        json!({"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":true}}}],"result":0}}),
+    )?;
     let edited = source(&refusal_probe(&artifacts, always_true)?)?;
     if authority.challenge(&edited, &registry).err() != Some(ChallengeError::LawChanged) {
         return Err("protected-law edit did not refuse".into());
@@ -174,8 +175,9 @@ fn rehearse(input: &str, mut stdout: impl std::io::Write) -> DemoResult<()> {
         stdout,
         "CURRENT: protected-law edit refused: LawChanged (challenge boundary only)"
     )?;
-    #[rustfmt::skip]
-    let missing_prop: norn_ir::v2::core::CoreProgram = serde_json::from_value(json!({"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"read","path":{"alias":"self","property":"missing"}}},{"id":1,"ty":{"kind":"int","lo":1,"hi":1},"op":{"kind":"const","value":{"kind":"int","value":1}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":1}}],"result":2}}))?;
+    let missing_prop: norn_ir::v2::core::CoreProgram = serde_json::from_value(
+        json!({"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"read","path":{"alias":"self","property":"missing"}}},{"id":1,"ty":{"kind":"int","lo":1,"hi":1},"op":{"kind":"const","value":{"kind":"int","value":1}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":1}}],"result":2}}),
+    )?;
     let refused = check_artifact_set(&refusal_probe(&artifacts, missing_prop)?, &context);
     if !refused.iter().any(norn_checker::Diagnostic::is_error) {
         return Err("invalid property binding was admitted".into());

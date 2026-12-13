@@ -420,7 +420,12 @@ fn is_valid_ascii_token(text: &str) -> bool {
             .all(|byte| byte.is_ascii_graphic() && !byte.is_ascii_whitespace())
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "pinned test vectors fail loudly"
+)]
 mod tests {
     use std::collections::BTreeMap;
 
@@ -507,7 +512,7 @@ mod tests {
         let empty = PinnedTzdb::fail_closed_empty();
         let utc_only = CustomTzdb(BTreeMap::from([("UTC", utc_tz)]), "utc");
         let sneaky = CustomTzdb(BTreeMap::from([("Factory", utc_tz)]), "fac");
-        for (mode, at) in [(0, 10_u32), (1, 12), (2, 18)] {
+        norn_testkit::finite::check_property([(0, 10_u32), (1, 12), (2, 18)], |(mode, at)| {
             let (i25, i26) = (mk(&core, mode, ed, w25), mk(&core, mode, ed, w26));
             let (at, kind) = (ValueId::from_raw(at), TrapKind::InvalidTimezone);
             let inv = EvalExit::Trap(TrapSite { at, kind });
@@ -517,7 +522,7 @@ mod tests {
             assert_eq!(run(&core, &i25, u64::MAX, &utc_only), inv);
             let fac = mk(&core, mode, "Factory", w25);
             assert_eq!(run(&core, &fac, u64::MAX, &sneaky), inv);
-        }
+        });
         let guard_fallback = w26.checked_add(1_000_000_000).unwrap();
         let m1_miss = mk(&core, 1, ed, w26);
         assert_eq!(run(&core, &m1_miss, u64::MAX, r25), inst(guard_fallback));

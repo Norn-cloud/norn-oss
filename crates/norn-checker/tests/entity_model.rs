@@ -8,9 +8,6 @@
     clippy::needless_pass_by_value,
     clippy::large_futures
 )]
-
-use std::collections::BTreeSet;
-
 use crate::checker_fixture::code_pointers;
 use norn_checker::{EntityContext, EntityModel, check_entity_model, effective_object_types};
 use norn_ir::{
@@ -20,7 +17,7 @@ use norn_ir::{
 use norn_testkit::hegel;
 use serde::Deserialize;
 use serde_json::{Value, json};
-
+use std::collections::BTreeSet;
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Layer {
@@ -28,7 +25,6 @@ struct Layer {
     object_types: Vec<ObjectTypeDef>,
     extensions: Vec<ObjectTypeExtension>,
 }
-
 impl Layer {
     fn model(&self) -> EntityModel<'_> {
         EntityModel {
@@ -38,11 +34,9 @@ impl Layer {
         }
     }
 }
-
 fn layer(json: Value) -> Layer {
     serde_json::from_value(json).expect("layer decodes")
 }
-
 macro_rules! fixtures {
     ($directory:literal; $($name:literal),+ $(,)?) => {
         vec![$(serde_json::from_str(include_str!(concat!(
@@ -50,7 +44,6 @@ macro_rules! fixtures {
         ))).expect("fixture decodes")),+]
     };
 }
-
 fn base() -> Layer {
     Layer {
         interfaces: fixtures!("interfaces"; "party.interface", "order.interface"),
@@ -60,15 +53,12 @@ fn base() -> Layer {
         ..Layer::default()
     }
 }
-
 fn registry() -> BTreeSet<PropertyTypeName> {
     BTreeSet::from([PropertyTypeName("iso4217.currency_code".to_owned())])
 }
-
 fn catalog() -> Vec<PropertyTypeDef> {
     fixtures!("property-types"; "text.property-type", "boolean.property-type", "ref.property-type", "decimal.property-type")
 }
-
 fn run(candidate: &Layer, base: &Layer, tenant: Option<&str>) -> Vec<(String, String)> {
     let tenant = tenant.map(|name| ExtensionNamespace(name.to_owned()));
     code_pointers(check_entity_model(
@@ -81,11 +71,9 @@ fn run(candidate: &Layer, base: &Layer, tenant: Option<&str>) -> Vec<(String, St
         },
     ))
 }
-
 #[test]
 fn inheritance_models() {
     use hegel::generators::integers;
-
     hegel::Hegel::new(|tc| {
         let size = usize::from(tc.draw(integers::<u8>().min_value(1).max_value(10)));
         let flags = (0..size).map(|_| tc.draw(integers::<u8>().min_value(0).max_value(1)) == 1).collect::<Vec<_>>();
@@ -108,7 +96,6 @@ fn inheritance_models() {
             let (view, _) = effective.get(&index).expect("type view");
             assert_eq!(view.property("system").expect("property").protected(), protected);
         }
-
         let mut expected = Vec::new();
         let mut interfaces = Vec::new();
         for index in 0..size {

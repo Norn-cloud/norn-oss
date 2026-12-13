@@ -241,7 +241,7 @@ impl LabelCatalog {
 #[cfg(test)]
 mod tests {
     use norn_ir::{MarkingId, MarkingIr, MarkingSeverity, MaskPolicy};
-    use proptest::prelude::*;
+    use norn_testkit::hegel::generators as gs;
 
     use super::LabelCatalog;
     use crate::ifc::ClassificationLabel;
@@ -264,27 +264,30 @@ mod tests {
             .collect()
     }
 
-    proptest! {
-        #[test]
-        fn lattice_agrees_with_the_v1_label_order_and_joins_least_upper_bounds(
-            left in proptest::collection::btree_set(0_usize..69, 0..5),
-            right in proptest::collection::btree_set(0_usize..69, 0..5),
-        ) {
+    #[test]
+    fn lattice_agrees_with_the_v1_label_order_and_joins_least_upper_bounds() {
+        crate::hegel(256, |tc| {
+            let marks = || gs::btree_sets(crate::ints(0_usize, 68)).max_size(4);
+            let (left, right) = (tc.draw(marks()), tc.draw(marks()));
             let markings = catalog();
             let compiled = LabelCatalog::new(&markings);
             let pick = |set: &std::collections::BTreeSet<usize>| {
                 let chosen: Vec<&MarkingIr> = set.iter().map(|i| &markings[*i]).collect();
-                let v1 = chosen.iter().fold(ClassificationLabel::default(), |acc, m| {
+                let join = |acc: ClassificationLabel, m: &&MarkingIr| {
                     acc.join(&ClassificationLabel::from_marking(m))
-                });
-                (v1, compiled.label(chosen.iter().map(|m| &m.id)).expect("declared"))
+                };
+                let v1 = chosen.iter().fold(ClassificationLabel::default(), join);
+                let compiled = compiled.label(chosen.iter().map(|m| &m.id));
+                (v1, compiled.expect("declared"))
             };
             let ((v1_left, left), (v1_right, right)) = (pick(&left), pick(&right));
-            prop_assert_eq!(compiled.flows_to(&left, &right), v1_left.flows_to(&v1_right));
+            let flows = compiled.flows_to(&left, &right);
+            assert_eq!(flows, v1_left.flows_to(&v1_right));
             let joined = compiled.join(&left, &right);
-            prop_assert!(compiled.flows_to(&left, &joined) && compiled.flows_to(&right, &joined));
-            prop_assert_eq!(&joined, &compiled.join(&right, &left));
-            prop_assert_eq!(compiled.flows_to(&joined, &left), v1_left.join(&v1_right).flows_to(&v1_left));
-        }
+            assert!(compiled.flows_to(&left, &joined) && compiled.flows_to(&right, &joined));
+            assert_eq!(&joined, &compiled.join(&right, &left));
+            let back = compiled.flows_to(&joined, &left);
+            assert_eq!(back, v1_left.join(&v1_right).flows_to(&v1_left));
+        });
     }
 }

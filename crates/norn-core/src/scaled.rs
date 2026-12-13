@@ -2,7 +2,7 @@
 //! over [`Dec`] for declared numeric profiles.
 //!
 //! Ported from `vendor/zen/core/expression/src/scaled.rs` (part of the
-//! vendored `GoRules` ZEN profile, MIT-licensed, Copyright 2023 GoRules.io;
+//! vendored `GoRules` ZEN profile, MIT-licensed, Copyright 2023 `GoRules.io`;
 //! see `vendor/zen/LICENSE` and `NOTICE`), preserving the exact ten
 //! scaled-arithmetic claims over Ring-0 [`Dec`] values without altering
 //! ordinary Core arithmetic, delegating rounding-site and exact result-scale

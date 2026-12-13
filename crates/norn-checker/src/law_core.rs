@@ -202,31 +202,28 @@ fn admit_program_with_mode(
             ));
         }
     }
-
     let Some(record) = env.record(subject_name) else {
         return Err(format!("unknown law subject record {subject_name:?}"));
     };
     check_law_ops(program, record, &setting_by_alias, mode)?;
-    for (key, ty) in core.settings() {
-        if mode == LawProgramMode::StrictUntil {
-            return Err(format!(
-                "until stop program cannot read setting {key:?}; only `self` reads are allowed"
-            ));
-        }
-        let Some(binding) = setting_by_alias.get(key.as_str()) else {
-            return Err(format!(
-                "setting read {key:?} does not match any declared law setting binding alias"
-            ));
-        };
-        if !setting_type_matches(ty, binding.value_type) {
-            return Err(format!(
-                "setting read {key:?} has Core type {ty:?}, incompatible with {:?}",
-                binding.value_type
-            ));
-        }
-    }
+    check_law_settings(&core, &setting_by_alias, mode)?;
     for (path, ty) in core.read_types() {
-        check_law_read(path, ty, record, env, subject_name, inherited)?;
+        if path.alias != "self" {
+            return Err(format!(
+                "law program read alias {:?} is unsupported; only `self` is bound",
+                path.alias
+            ));
+        }
+        if path.hops.is_empty() {
+            check_direct_read(path, ty, record, subject_name, env, inherited)?;
+        } else if let [link] = path.hops.as_slice() {
+            check_single_hop_read(link, &path.property, ty, record, env, inherited)?;
+        } else {
+            return Err(format!(
+                "LAW-LINK-1: multi-hop read `{}` is forbidden; a law reads at most one to-one link",
+                path_segments(path).join(".")
+            ));
+        }
     }
     Ok(core)
 }
@@ -251,15 +248,11 @@ fn check_law_ops(
                     op_error = Some(format!(
                         "until stop program cannot read setting {key:?}; only `self` reads are allowed"
                     ));
-                    return;
-                }
-                if as_of.is_some() {
+                } else if as_of.is_some() {
                     op_error = Some(format!(
                         "setting read {key:?} must omit as_of; host resolves effective_at from binding"
                     ));
-                    return;
-                }
-                if !setting_by_alias.contains_key(key.as_str()) {
+                } else if !setting_by_alias.contains_key(key.as_str()) {
                     op_error = Some(format!(
                         "setting read {key:?} does not match any declared law setting binding alias"
                     ));
@@ -321,60 +314,44 @@ fn check_law_ops(
             | Op::Field { .. } => {}
         }
     });
-    if let Some(error) = op_error {
-        return Err(error);
+    op_error.map_or(Ok(()), Err)
+}
+
+fn check_law_settings(
+    core: &AdmittedCore,
+    setting_by_alias: &BTreeMap<&str, &LawSettingBinding>,
+    mode: LawProgramMode,
+) -> Result<(), String> {
+    for (key, ty) in core.settings() {
+        if mode == LawProgramMode::StrictUntil {
+            return Err(format!(
+                "until stop program cannot read setting {key:?}; only `self` reads are allowed"
+            ));
+        }
+        let Some(binding) = setting_by_alias.get(key.as_str()) else {
+            return Err(format!(
+                "setting read {key:?} does not match any declared law setting binding alias"
+            ));
+        };
+        if !setting_type_matches(ty, binding.value_type) {
+            return Err(format!(
+                "setting read {key:?} has Core type {ty:?}, incompatible with {:?}",
+                binding.value_type
+            ));
+        }
     }
     Ok(())
 }
 
-fn check_law_read(
+fn check_direct_read(
     path: &ReadPath,
     ty: &CoreType,
     record: &norn_expr::RecordType,
-    env: &ZenTypeEnv,
     subject_name: &str,
+    env: &ZenTypeEnv,
     inherited: bool,
 ) -> Result<(), String> {
-    if path.alias != "self" {
-        return Err(format!(
-            "law program read alias {:?} is unsupported; only `self` is bound",
-            path.alias
-        ));
-    }
-    if path.hops.is_empty() {
-        return check_direct_law_read(
-            path.property.as_str(),
-            ty,
-            record,
-            env,
-            subject_name,
-            inherited,
-        );
-    }
-    if let [link] = path.hops.as_slice() {
-        return check_link_law_read(
-            link.as_str(),
-            path.property.as_str(),
-            ty,
-            record,
-            env,
-            inherited,
-        );
-    }
-    Err(format!(
-        "LAW-LINK-1: multi-hop read `{}` is forbidden; a law reads at most one to-one link",
-        path_segments(path).join(".")
-    ))
-}
-
-fn check_direct_law_read(
-    name: &str,
-    ty: &CoreType,
-    record: &norn_expr::RecordType,
-    env: &ZenTypeEnv,
-    subject_name: &str,
-    inherited: bool,
-) -> Result<(), String> {
+    let name = path.property.as_str();
     let Some(field) = record.fields.get(name) else {
         return Err(format!(
             "law program reads unknown member `self.{name}` on {subject_name:?}"
@@ -430,14 +407,16 @@ fn check_direct_law_read(
     Ok(())
 }
 
-fn check_link_law_read(
-    link_name: &str,
-    prop_name: &str,
+fn check_single_hop_read(
+    link: &norn_ir::LinkId,
+    property: &PropertyId,
     ty: &CoreType,
     record: &norn_expr::RecordType,
     env: &ZenTypeEnv,
     inherited: bool,
 ) -> Result<(), String> {
+    let link_name = link.as_str();
+    let prop_name = property.as_str();
     let Some(link_field) = record.fields.get(link_name) else {
         return Err(format!(
             "law program reads unknown link `self.{link_name}.{prop_name}`"

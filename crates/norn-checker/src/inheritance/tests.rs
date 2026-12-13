@@ -1,4 +1,3 @@
-//! Old algorithm is a test oracle only, never a production fallback.
 #![allow(
     clippy::expect_used,
     clippy::arithmetic_side_effects,
@@ -6,9 +5,7 @@
     clippy::panic,
     reason = "bounded regression fixtures"
 )]
-
 use super::*;
-
 fn oracle(parents: &[Option<usize>]) -> BTreeSet<usize> {
     let parent = |node: usize| parents.get(node).copied().flatten();
     (0..parents.len())
@@ -19,7 +16,6 @@ fn oracle(parents: &[Option<usize>]) -> BTreeSet<usize> {
         })
         .collect()
 }
-
 fn evaluate(
     parents: &[Option<usize>],
     budget: Budget,
@@ -44,10 +40,9 @@ fn evaluate(
         classification.usage,
     ))
 }
-
 #[test]
 fn every_small_single_parent_graph_matches_the_old_oracle() {
-    for size in 0_usize..=4 {
+    norn_testkit::finite::check_property(0_usize..=4, |size| {
         let radix = size + 2;
         for mut encoding in 0..radix.pow(u32::try_from(size).expect("small graph")) {
             let parents: Vec<_> = (0..size)
@@ -63,15 +58,10 @@ fn every_small_single_parent_graph_matches_the_old_oracle() {
             assert_eq!(stepped, oracle(&parents), "{parents:?}");
             assert_eq!(stepped, executor_cycles(&parents), "{parents:?}");
         }
-    }
+    });
 }
-
-/// The recursive `ancestor` pack, run whole by the same executor. It shares no
-/// rule with the one-step program the checker iterates, so agreement here
-/// checks two independent rule packs against each other and the Rust oracle.
 fn executor_cycles(parents: &[Option<usize>]) -> BTreeSet<usize> {
     use norn_datalog::{ExecBudget, Facts, Value, overlap};
-
     let scope = Value::Scope(norn_ir::ScopeRef::default());
     let name = |index: usize| Value::Text(format!("test.N{index:04}"));
     let facts = Facts::from([(

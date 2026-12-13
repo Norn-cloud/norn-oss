@@ -496,23 +496,23 @@ impl<'a> Machine<'a> {
                 scale,
                 rounding,
             } => self.scaled_binary(at, *fun, (*lhs, *rhs), (*scale, *rounding)),
+            Op::StartsWith { text, prefix } => {
+                ops::eval_starts_with((self.get(*text)?, self.get(*prefix)?)).map_err(lift)
+            }
+            Op::Take { text, count } => ops::eval_take(self.get(*text)?, *count).map_err(lift),
             Op::DateAddMonths { .. }
             | Op::IntervalsOverlap { .. }
             | Op::DaysBetween { .. }
             | Op::SecondsBetween { .. }
             | Op::AddDays { .. }
             | Op::AddSeconds { .. }
-            | Op::ResolveLocalTimestamp { .. } => self.temporal(binding),
-            Op::StartsWith { text, prefix } => {
-                ops::eval_starts_with((self.get(*text)?, self.get(*prefix)?)).map_err(lift)
-            }
-            Op::Take { text, count } => ops::eval_take(self.get(*text)?, *count).map_err(lift),
-            Op::Tokens {
-                text,
-                max_count,
-                max_bytes,
-            } => tokens::evaluate(self.get(*text)?, (*max_count, *max_bytes), &binding.ty)
-                .map_err(lift),
+            | Op::ResolveLocalTimestamp { .. } => self.temporal_op(binding),
+            Op::Record { .. }
+            | Op::List { .. }
+            | Op::ListConcat { .. }
+            | Op::Tokens { .. }
+            | Op::Tally { .. }
+            | Op::Field { .. } => self.aggregate_op(binding),
             Op::If {
                 cond,
                 then,
@@ -530,17 +530,13 @@ impl<'a> Machine<'a> {
                 step,
             } => self.fold(binding, (*list, *init), (*acc, *elem), step),
             Op::Unwrap { value } => self.unwrap_value(at, *value),
-            Op::Record { .. } | Op::Tally { .. } | Op::Field { .. } => self.structure(binding),
-            Op::List { items } => self.list(binding, items),
-            Op::ListConcat { lhs, rhs } => self.list_concat(binding, *lhs, *rhs),
             Op::Declassify { value, .. } | Op::Endorse { value, .. } => self.get(*value).cloned(),
             Op::ReadSetting { key, as_of } => self.setting(binding, key, *as_of),
         }
     }
 
-    fn temporal(&self, binding: &Let) -> Result<Value, Stop> {
-        let at = binding.id;
-        let lift = |error: Fault| fault(at, error);
+    fn temporal_op(&self, binding: &Let) -> Result<Value, Stop> {
+        let lift = |error: Fault| fault(binding.id, error);
         match &binding.op {
             Op::DateAddMonths { date, months, mode } => {
                 let (Value::Date(date), Value::Int(months)) =
@@ -611,10 +607,15 @@ impl<'a> Machine<'a> {
         }
     }
 
-    fn structure(&self, binding: &Let) -> Result<Value, Stop> {
-        let at = binding.id;
-        let lift = |error: Fault| fault(at, error);
+    fn aggregate_op(&self, binding: &Let) -> Result<Value, Stop> {
+        let lift = |error: Fault| fault(binding.id, error);
         match &binding.op {
+            Op::Tokens {
+                text,
+                max_count,
+                max_bytes,
+            } => tokens::evaluate(self.get(*text)?, (*max_count, *max_bytes), &binding.ty)
+                .map_err(lift),
             Op::Record { fields } => {
                 let mut out = BTreeMap::new();
                 for (name, id) in fields {
@@ -622,6 +623,8 @@ impl<'a> Machine<'a> {
                 }
                 Ok(Value::Record(out))
             }
+            Op::List { items } => self.list(binding, items),
+            Op::ListConcat { lhs, rhs } => self.list_concat(binding, *lhs, *rhs),
             Op::Tally {
                 list,
                 filter,
@@ -654,7 +657,6 @@ impl<'a> Machine<'a> {
             | Op::IntervalsOverlap { .. }
             | Op::StartsWith { .. }
             | Op::Take { .. }
-            | Op::Tokens { .. }
             | Op::DaysBetween { .. }
             | Op::SecondsBetween { .. }
             | Op::AddDays { .. }
@@ -664,11 +666,9 @@ impl<'a> Machine<'a> {
             | Op::Match { .. }
             | Op::Fold { .. }
             | Op::Unwrap { .. }
-            | Op::List { .. }
-            | Op::ListConcat { .. }
             | Op::Declassify { .. }
             | Op::Endorse { .. }
-            | Op::ReadSetting { .. } => Err(Stop::Internal("structural op")),
+            | Op::ReadSetting { .. } => Err(Stop::Internal("aggregate op")),
         }
     }
 

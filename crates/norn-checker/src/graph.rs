@@ -117,7 +117,7 @@ mod tests {
 
     #[test]
     fn topological_order_matches_reachability_on_all_sixteen_two_vertex_graphs() {
-        for mask in 0_u8..16 {
+        norn_testkit::finite::check_property(0_u8..16, |mask| {
             let bits = [
                 [mask & 1 != 0, mask & 2 != 0],
                 [mask & 4 != 0, mask & 8 != 0],
@@ -169,6 +169,6 @@ mod tests {
                     }
                 }
             }
-        }
+        });
     }
 }

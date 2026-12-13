@@ -6,22 +6,14 @@
     missing_docs,
     reason = "integration-test crate"
 )]
-
-//! VIEW-SQL-1: SQL is an authoring surface. It lowers to the closed operator
-//! plan, the checker types that plan like any other, and anything without a
-//! typed operator is refused rather than run.
-
+use super::transform::{num, row, s};
 use crate::ir_fixture as ir;
-use std::collections::{BTreeMap, BTreeSet};
-
+use norn_checker::transform::admit;
 use norn_checker::transform::eval::{TransformInput, evaluate};
 use norn_checker::transform::sql::{SqlMeta, sql_artifact};
-use norn_checker::transform::{TransformPlan, admit};
 use norn_ir::ArtifactEnvelope;
 use serde_json::{Value, json};
-
-use super::transform::{num, row, s};
-
+use std::collections::{BTreeMap, BTreeSet};
 fn entity(name: &str, mut object_type: Value) -> ArtifactEnvelope {
     object_type["name"] = json!(name);
     serde_json::from_value(
@@ -32,75 +24,31 @@ fn entity(name: &str, mut object_type: Value) -> ArtifactEnvelope {
     )
     .expect("entity")
 }
-
-fn pool() -> Vec<ArtifactEnvelope> {
-    vec![
+#[test]
+fn a_declared_link_join_grouped_by_week_lowers_admits_and_evaluates() {
+    let mut pool = vec![
         entity(
             "shop.Customer",
-            json!({
-                "properties": [
-                    ir::primitive_property("email", "text"),
-                    ir::primitive_property("region", "text")
-                ],
-                "identity": [ir::object_type("email", json!(["email"]))]
-            }),
+            json!({"properties": [ir::primitive_property("email", "text"), ir::primitive_property("region", "text")], "identity": [ir::object_type("email", json!(["email"]))]}),
         ),
         entity(
             "shop.Order",
-            json!({
-                "properties": [
-                    {"id": "placed_at", "type": {"kind": "timestamp", "timezone": "utc"}},
-                    {"id": "amount", "type": {"kind": "decimal", "scale": 2, "additivity": {"kind": "additive"}}},
-                    {"id": "rate", "type": {"kind": "decimal", "scale": 4}},
-                    {"id": "note", "constraints": {"nullable": true}, "type": {"kind": "text"}}
-                ],
-                "links": [ir::link("customer", "shop.Customer", "one", "many")]
-            }),
+            json!({"properties": [{"id": "placed_at", "type": {"kind": "timestamp", "timezone": "utc"}}, {"id": "amount", "type": {"kind": "decimal", "scale": 2, "additivity": {"kind": "additive"}}}, {"id": "rate", "type": {"kind": "decimal", "scale": 4}}, {"id": "note", "constraints": {"nullable": true}, "type": {"kind": "text"}}], "links": [ir::link("customer", "shop.Customer", "one", "many")]}),
         ),
-        entity(
-            "shop.Lead",
-            json!({
-                "properties": [
-                    ir::primitive_property("email", "text"),
-                    ir::primitive_property("source", "text")
-                ]
-            }),
-        ),
-    ]
-}
-
-fn compile(sql: &str) -> Result<(Value, TransformPlan), Vec<norn_checker::Diagnostic>> {
-    let pool = pool();
-    let artifact = sql_artifact(
-        sql,
-        &SqlMeta {
-            id: "shop.sql_view",
-            title: "SQL view",
-            version: "0.1.0",
-            scope: ir::demo_scope(),
-        },
-        &pool,
-        &BTreeSet::new(),
-    )?;
+    ];
+    let sql = "SELECT c.region AS region, DATE_TRUNC('week', o.placed_at) AS week, SUM(o.amount) AS revenue, COUNT(*) AS orders FROM \"shop.Order\" o LEFT JOIN \"shop.Customer\" c ON o.customer = c.id WHERE o.amount > 0 GROUP BY c.region, DATE_TRUNC('week', o.placed_at)";
+    let meta = SqlMeta {
+        id: "shop.sql_view",
+        title: "SQL view",
+        version: "0.1.0",
+        scope: ir::demo_scope(),
+    };
+    let artifact = sql_artifact(sql, &meta, &pool, &BTreeSet::new()).expect("lowered");
     let envelope: ArtifactEnvelope = serde_json::from_value(artifact.clone()).expect("envelope");
-    let mut all = pool;
-    all.push(envelope.clone());
-    let plan = admit(&envelope, &all, &BTreeSet::new())?;
-    Ok((artifact, plan))
-}
-
-#[test]
-fn a_declared_link_join_grouped_by_week_lowers_admits_and_evaluates() {
-    let (artifact, plan) = compile(
-        "SELECT c.region AS region, DATE_TRUNC('week', o.placed_at) AS week, SUM(o.amount) AS revenue, COUNT(*) AS orders
-         FROM \"shop.Order\" o LEFT JOIN \"shop.Customer\" c ON o.customer = c.id
-         WHERE o.amount > 0
-         GROUP BY c.region, DATE_TRUNC('week', o.placed_at)",
-    )
-    .expect("admitted");
-    let nodes = &artifact["payload"]["calc"]["nodes"];
+    pool.push(envelope.clone());
+    let plan = admit(&envelope, &pool, &BTreeSet::new()).expect("admitted");
     assert!(
-        nodes
+        artifact["payload"]["calc"]["nodes"]
             .as_object()
             .expect("nodes")
             .values()
@@ -108,16 +56,8 @@ fn a_declared_link_join_grouped_by_week_lowers_admits_and_evaluates() {
     );
     assert_eq!(plan.output_schema().grain, ["region", "week"]);
     norn_testkit::hegel::Hegel::new(|tc| {
-        let a = tc.draw(
-            norn_testkit::hegel::generators::integers::<u32>()
-                .min_value(1)
-                .max_value(9999),
-        );
-        let b = tc.draw(
-            norn_testkit::hegel::generators::integers::<u32>()
-                .min_value(1)
-                .max_value(9999),
-        );
+        let a = tc.draw(crate::checker_fixture::ints::<u32>(1, 9999));
+        let b = tc.draw(crate::checker_fixture::ints::<u32>(1, 9999));
         let input = TransformInput {
             rows: BTreeMap::from([
                 (

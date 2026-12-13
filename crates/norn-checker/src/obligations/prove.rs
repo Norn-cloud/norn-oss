@@ -619,84 +619,132 @@ fn discharge_conservation_proofs(
     }
 }
 
-#[rustfmt::skip]
 #[cfg(test)]
-#[allow(clippy::expect_used, clippy::indexing_slicing, reason = "compact certificate tests")]
+#[allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    reason = "compact certificate tests"
+)]
 mod cert_tests {
-    use norn_core::{CoreEnv,Value,admit_core};
+    use super::farkas::{GoalContext, certify_infeasible};
+    use super::oracle::{
+        OracleAnswer, OracleQuery, SmtOracle, SolverReply, UnavailableOracle, UnknownCause, decide,
+    };
+    use crate::residual_slicer::{
+        BoundCertificate, CertBudget, Certificate, LinearInequality as Row, Obligation,
+    };
+    use crate::{LawCertificate, LawSite, residual_runtime_checks, slice_residual_plan};
+    use norn_core::{CoreEnv, Value, admit_core};
     use norn_ir::v2::core::CoreProgram;
-    use serde_json::{from_value,json,Value as Json};
-    use super::farkas::{GoalContext,certify_infeasible};
-    use super::oracle::{OracleAnswer,OracleQuery,SmtOracle,SolverReply,UnavailableOracle,UnknownCause,decide};
-    use crate::residual_slicer::{BoundCertificate,CertBudget,Certificate,LinearInequality as Row,Obligation};
-    use crate::{LawCertificate,LawSite,residual_runtime_checks,slice_residual_plan};
+    use norn_testkit::hegel::generators as gs;
+    use serde_json::from_str;
 
-    fn row(coefficients: &[i64], constant: i64) -> Row { Row { coefficients: coefficients.to_vec(), constant } }
-    fn site(law: &str, program: u8, writers: u8) -> LawSite { LawSite { law_id: law.into(), program_digest: [program; 32], writer_set_digest: [writers; 32], semantics_version: 1, arithmetic_scale: 0, expected_goals: std::collections::BTreeSet::new() } }
-    fn program(param: &Json, lets: &Json, result: u32) -> CoreProgram { from_value(json!({ "params": [{ "name": "x", "ty": param }], "body": { "lets": lets, "result": result } })).expect("program") }
-    fn infeasible() -> Vec<Row> { vec![row(&[1], -1), row(&[-1], 0)] }
-    fn ctx(site: &LawSite) -> GoalContext { GoalContext::for_site(site, 1, 0) }
+    const AT_MOST_FIVE: &str = r#"{"params":[{"name":"x","ty":{"kind":"int","lo":0,"hi":10}}],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":0,"hi":10},"op":{"kind":"param","param":0}},{"id":1,"ty":{"kind":"int","lo":5,"hi":5},"op":{"kind":"const","value":{"kind":"int","value":5}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"le","lhs":0,"rhs":1}}],"result":2}}"#;
+
+    fn row(coefficients: &[i64], constant: i64) -> Row {
+        Row {
+            coefficients: coefficients.to_vec(),
+            constant,
+        }
+    }
+    fn site(law: &str, program: u8, writers: u8) -> LawSite {
+        LawSite {
+            law_id: law.into(),
+            program_digest: [program; 32],
+            writer_set_digest: [writers; 32],
+            semantics_version: 1,
+            arithmetic_scale: 0,
+            expected_goals: std::collections::BTreeSet::new(),
+        }
+    }
+    fn infeasible() -> Vec<Row> {
+        vec![row(&[1], -1), row(&[-1], 0)]
+    }
+    fn ctx(site: &LawSite) -> GoalContext {
+        GoalContext::for_site(site, 1, 0)
+    }
     struct Fixed(SolverReply);
-    impl SmtOracle for Fixed { fn solve(&mut self, _script: &str) -> SolverReply { self.0.clone() } }
+    impl SmtOracle for Fixed {
+        fn solve(&mut self, _script: &str) -> SolverReply {
+            self.0.clone()
+        }
+    }
 
     #[test]
     fn differential_oracle_admits_only_checked_certificates_and_replayed_violations() {
-        let int = json!({ "kind": "int", "lo": 0, "hi": 10 });
-        let lets = json!([{ "id": 0, "ty": int, "op": { "kind": "param", "param": 0 } }, { "id": 1, "ty": { "kind": "int", "lo": 5, "hi": 5 }, "op": { "kind": "const", "value": { "kind": "int", "value": 5 } } },
-            { "id": 2, "ty": { "kind": "bool" }, "op": { "kind": "bin", "fun": "le", "lhs": 0, "rhs": 1 } }]);
-        let core = admit_core(program(&int, &lets, 2), &CoreEnv { budget: 1_000, ..CoreEnv::default() }).expect("admits");
+        let program: CoreProgram = from_str(AT_MOST_FIVE).expect("program");
+        let env = CoreEnv {
+            budget: 1_000,
+            ..CoreEnv::default()
+        };
+        let core = admit_core(program, &env).expect("admits");
         let (law, budget) = (site("at_most_five", 5, 6), CertBudget::default());
-        let goal = ctx(&law).goal(Obligation::LinearInfeasible { variables: 1, inequalities: infeasible() });
-        let proof = |multipliers: [&str; 2]| SolverReply::Proved(BoundCertificate { binding: goal.binding(), certificate: Certificate::FarkasLra { multipliers: multipliers.map(str::to_owned).to_vec() } });
+        let goal = ctx(&law).goal(Obligation::LinearInfeasible {
+            variables: 1,
+            inequalities: infeasible(),
+        });
+        let proof = |multipliers: [&str; 2]| {
+            SolverReply::Proved(BoundCertificate {
+                binding: goal.binding(),
+                certificate: Certificate::FarkasLra {
+                    multipliers: multipliers.map(str::to_owned).to_vec(),
+                },
+            })
+        };
         let model = |value: i64| SolverReply::Refuted(vec![Value::Int(value)]);
-        let query = OracleQuery { goal: &goal, script: "(check-sat)", law: &core, budget: &budget };
-        for candidate in 0..=10 {
-            let answer=decide(&query,&mut Fixed(model(candidate)),&mut Fixed(model(candidate)));
-            assert_eq!(matches!(answer,OracleAnswer::Refuted(_)),candidate>5);
-            assert_eq!(matches!(answer,OracleAnswer::Unknown(UnknownCause::SpuriousModel)),candidate<=5);
-            let mismatch=decide(&query,&mut Fixed(model(candidate)),&mut Fixed(proof(["1","1"])));
-            assert_eq!(mismatch,OracleAnswer::Unknown(UnknownCause::Disagreement));
-        }
-        for left in ["0","1"] {
-            let answer=decide(&query,&mut Fixed(proof([left,"1"])),&mut Fixed(proof(["1","1"])));
-            assert_eq!(matches!(answer,OracleAnswer::Proved{..}),left=="1");
-        }
-        assert_eq!(decide(&query, &mut UnavailableOracle, &mut Fixed(proof(["1", "1"]))), OracleAnswer::Unknown(UnknownCause::Unavailable));
+        let query = OracleQuery {
+            goal: &goal,
+            script: "(check-sat)",
+            law: &core,
+            budget: &budget,
+        };
+        crate::hegel(64, |tc| {
+            let candidate = tc.draw(crate::ints::<i64>(0, 10));
+            let answer = decide(
+                &query,
+                &mut Fixed(model(candidate)),
+                &mut Fixed(model(candidate)),
+            );
+            assert_eq!(matches!(answer, OracleAnswer::Refuted(_)), candidate > 5);
+            assert_eq!(
+                matches!(answer, OracleAnswer::Unknown(UnknownCause::SpuriousModel)),
+                candidate <= 5
+            );
+            let mismatch = decide(
+                &query,
+                &mut Fixed(model(candidate)),
+                &mut Fixed(proof(["1", "1"])),
+            );
+            assert_eq!(mismatch, OracleAnswer::Unknown(UnknownCause::Disagreement));
+            let left = tc.draw(gs::sampled_from(vec!["0", "1"]));
+            let answer = decide(
+                &query,
+                &mut Fixed(proof([left, "1"])),
+                &mut Fixed(proof(["1", "1"])),
+            );
+            assert_eq!(matches!(answer, OracleAnswer::Proved { .. }), left == "1");
+            assert_eq!(
+                decide(
+                    &query,
+                    &mut UnavailableOracle,
+                    &mut Fixed(proof(["1", "1"]))
+                ),
+                OracleAnswer::Unknown(UnknownCause::Unavailable)
+            );
+        });
     }
 
     #[test]
-    fn derivation_bounds_prove_or_refute_by_replay_else_stay_unknown_and_elision_matches_checked_runs() {
-        use crate::derivation_bounds::{BoundVerdict as V, check_bound, replay}; use norn_ir::v2::core::DerivationBound::{Bounded, NonNegative};
-        let int = |lo, hi| json!(norn_ir::v2::ty::CoreType::Int(norn_ir::v2::ty::IntRange { lo, hi })); let x = |ty: &Json| json!({ "id": 0, "ty": ty, "op": { "kind": "param", "param": 0 } });
-        let (small, wide, k) = (int(-50, 50), int(-1_000_000_000, 1_000_000_000), |id: u32, v: i64| json!({ "id": id, "ty": int(v, v), "op": { "kind": "const", "value": norn_ir::v2::core::Literal::Int(v) } }));
-        let bin = |id: u32, ty: Json, fun: &str, lhs: u32, rhs: u32| json!({ "id": id, "ty": ty, "op": { "kind": "bin", "fun": fun, "lhs": lhs, "rhs": rhs } });
-        let cases = [(&small, json!([x(&small), k(1, 0), bin(2, int(0, 50), "max", 0, 1)]), 2, NonNegative, "Interval 0..=50"),
-            (&small, json!([x(&small), k(1, 1), bin(2, int(-51, 49), "sub", 0, 1), bin(3, int(-200, 200), "sub", 0, 2)]), 3, Bounded { lo: 1, hi: 1 }, "Octagon 1..=1"),
-            (&small, json!([x(&small), k(1, 10), bin(2, int(-60, 40), "sub", 0, 1)]), 2, NonNegative, "refuted [Int(-50)] -60"),
-            (&small, json!([x(&small), bin(1, int(-2500, 2500), "mul", 0, 0)]), 1, NonNegative, "ExhaustiveFinite { cases: 101 } 0..=2500"),
-            (&wide, json!([x(&wide), bin(1, int(-1_000_000_000_000_000_000, 1_000_000_000_000_000_000), "mul", 0, 0)]), 1, NonNegative, "unknown")];
-        for (param, lets, result, bound, expected) in cases {
-            let core = admit_core(program(param, &lets, result), &CoreEnv { budget: 1_000, ..CoreEnv::default() }).expect("admits");
-            let shown = match check_bound(&core, bound) { V::Proved { lo, hi, method, certificate } => { assert_eq!(certificate, core.elision_certificate()); format!("{method:?} {lo}..={hi}") }
-                V::Refuted { params, reads, result } => { assert_eq!(replay(&core, &params, &reads), Some(Value::Int(result))); format!("refuted {params:?} {result}") } V::Unknown { .. } => "unknown".to_owned() };
-            assert_eq!(shown, expected);
-            for value in -50..=50 { let inputs = norn_core::ValidatedInputs::new(&core, vec![Value::Int(value)], std::collections::BTreeMap::new()).expect("in domain");
-                assert_eq!(norn_core::eval_elided(&core, &inputs, &core.elision_certificate()), norn_core::eval(&core, &inputs), "{expected}: {value}"); }
-        }
-    }
-
-proptest::proptest! {
-
-        #[test]
-        fn elision_requires_exact_program_and_writer_identity(
-            program in 0u8..=255,
-            writers in 0u8..=255,
-            change_program in proptest::bool::ANY,
-            change_writers in proptest::bool::ANY,
-        ) {
+    fn elision_requires_exact_program_and_writer_identity() {
+        crate::hegel(256, |tc| {
+            let program = tc.draw(gs::integers::<u8>());
+            let writers = tc.draw(gs::integers::<u8>());
+            let change_program = tc.draw(gs::booleans());
+            let change_writers = tc.draw(gs::booleans());
             let original = site("a", program, writers);
-            let proof = certify_infeasible(&ctx(&original), 1, &infeasible(), &CertBudget::default())
-                .expect("proved");
+            let proof =
+                certify_infeasible(&ctx(&original), 1, &infeasible(), &CertBudget::default())
+                    .expect("proved");
             let sealed = LawCertificate::seal(original.clone(), vec![proof]).expect("sealed");
             let plan = slice_residual_plan(&[original], &[sealed]);
             assert_eq!(plan.sliced.len(), 1);
@@ -709,6 +757,6 @@ proptest::proptest! {
                 residual_runtime_checks(&plan, &[current]).is_ok(),
                 !change_program && !change_writers
             );
-        }
+        });
     }
 }

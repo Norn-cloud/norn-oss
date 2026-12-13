@@ -1,8 +1,6 @@
-use std::collections::BTreeSet;
-
 use norn_checker::{Diagnostic, EntityArtifactSetContext, check_artifact_set};
 use norn_ir::ArtifactEnvelope;
-
+use std::collections::BTreeSet;
 pub(crate) fn check_set(pool: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
     check_artifact_set(
         pool,
@@ -13,14 +11,12 @@ pub(crate) fn check_set(pool: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) ->
         },
     )
 }
-
 pub(crate) fn codes_of(diagnostics: &[Diagnostic]) -> Vec<&str> {
     diagnostics
         .iter()
         .map(|finding| finding.code.as_str())
         .collect()
 }
-
 pub(crate) fn code_pointers(diagnostics: Vec<Diagnostic>) -> Vec<(String, String)> {
     diagnostics
         .into_iter()
@@ -32,7 +28,6 @@ pub(crate) fn code_pointers(diagnostics: Vec<Diagnostic>) -> Vec<(String, String
         })
         .collect()
 }
-
 #[track_caller]
 pub(crate) fn assert_code(findings: &[Diagnostic], code: &str) {
     assert!(
@@ -40,7 +35,6 @@ pub(crate) fn assert_code(findings: &[Diagnostic], code: &str) {
         "expected {code}, found {findings:#?}"
     );
 }
-
 #[allow(clippy::expect_used, reason = "typed fixture envelope")]
 pub(crate) fn envelope(id: &str, kind: &str, payload: &serde_json::Value) -> ArtifactEnvelope {
     let (ns, name) = id.split_once('.').expect("qualified id");
@@ -49,7 +43,6 @@ pub(crate) fn envelope(id: &str, kind: &str, payload: &serde_json::Value) -> Art
     )
     .expect("envelope")
 }
-
 pub(crate) fn codes(findings: &[Diagnostic]) -> BTreeSet<String> {
     findings
         .iter()
@@ -57,14 +50,26 @@ pub(crate) fn codes(findings: &[Diagnostic]) -> BTreeSet<String> {
         .map(|f| f.code.as_str().to_owned())
         .collect()
 }
-
 pub(crate) fn one(code: &str) -> BTreeSet<String> {
     BTreeSet::from([code.to_owned()])
 }
-
 pub(crate) fn set_codes(
     candidates: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
 ) -> BTreeSet<String> {
     codes(&check_set(candidates, base))
+}
+pub fn hegel(cases: u64, test: impl FnMut(norn_testkit::hegel::TestCase)) {
+    use norn_testkit::hegel::{Hegel, Settings};
+    let settings = Settings::new().test_cases(cases).derandomize(true);
+    let settings = settings.database(None);
+    Hegel::new(test).settings(settings).run();
+}
+pub fn ints<T: norn_testkit::hegel::generators::Integer>(
+    lo: T,
+    hi: T,
+) -> norn_testkit::hegel::generators::IntegerGenerator<T> {
+    norn_testkit::hegel::generators::integers()
+        .min_value(lo)
+        .max_value(hi)
 }

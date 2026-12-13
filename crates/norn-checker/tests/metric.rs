@@ -4,19 +4,14 @@
     missing_docs,
     reason = "integration-test assertions and fixture mutation"
 )]
-
-use std::collections::BTreeSet;
-
+use norn_checker::EffectiveCatalog;
+use norn_checker::entity_scopes::ScopedView;
 use norn_ir::WholeNumber;
 use norn_ir::metric::FreshnessPolicy;
-use norn_testkit::hegel::{Hegel, generators};
-
-use norn_checker::entity_scopes::ScopedView;
-
-use norn_checker::EffectiveCatalog;
 use norn_ir::{ArtifactEnvelope, MetricDefinition, PropertyTypeName, QuestionIR};
+use norn_testkit::hegel::{Hegel, generators};
 use serde_json::{Value, json};
-
+use std::collections::BTreeSet;
 fn decode<T: serde::de::DeserializeOwned>(value: &Value) -> T {
     let mut value = value.clone();
     if value.get("type").is_some_and(|t| t == "simple")
@@ -29,18 +24,13 @@ fn decode<T: serde::de::DeserializeOwned>(value: &Value) -> T {
     }
     serde_json::from_str(&value.to_string()).expect("typed fixture decodes")
 }
-
 const ONTOLOGY: &str = include_str!("../../../fixtures/ir/metrics/ontology.json");
-
 const SALES: &str = include_str!("../../../fixtures/ir/metrics/net-sales.definition.json");
-
 const SALES_QUESTION: &str =
     include_str!("../../../fixtures/ir/metrics/sales-by-store-day.question.json");
-
 fn wire(source: &str) -> Value {
     serde_json::from_str(source).expect("fixture JSON")
 }
-
 fn catalog(source: &str) -> EffectiveCatalog {
     let artifacts: Vec<ArtifactEnvelope> = serde_json::from_str(source).expect("ontology");
     ScopedView::uniform(
@@ -49,11 +39,9 @@ fn catalog(source: &str) -> EffectiveCatalog {
     )
     .into_catalog()
 }
-
 fn sales() -> (Value, Value) {
     (wire(SALES), wire(SALES_QUESTION))
 }
-
 fn remove(value: &mut Value, pointer: &str) {
     let (parent, key) = pointer.rsplit_once('/').expect("field pointer");
     value
@@ -62,7 +50,6 @@ fn remove(value: &mut Value, pointer: &str) {
         .expect("object")
         .remove(key);
 }
-
 fn property<'a>(ontology: &'a mut Value, object: &str, field: &str) -> &'a mut Value {
     ontology
         .as_array_mut()
@@ -76,7 +63,6 @@ fn property<'a>(ontology: &'a mut Value, object: &str, field: &str) -> &'a mut V
         .find(|property| property["id"] == field)
         .expect("property")
 }
-
 fn keyed_compute_fixture() -> (Vec<MetricDefinition>, QuestionIR, EffectiveCatalog) {
     let (mut measure, mut question) = sales();
     measure["type_params"]["expr"] = json!("weight");
@@ -98,14 +84,13 @@ fn keyed_compute_fixture() -> (Vec<MetricDefinition>, QuestionIR, EffectiveCatal
         catalog(&ontology.to_string()),
     )
 }
-
 #[test]
 fn query_freshness_shape_never_admits_a_zero_age() {
     Hegel::new(|tc| {
         let age = if tc.draw(generators::booleans()) {
             0
         } else {
-            tc.draw(generators::integers::<u64>().min_value(1).max_value(10_000))
+            tc.draw(crate::checker_fixture::ints::<u64>(1, 10_000))
         };
         let delayed = tc.draw(generators::booleans());
         let (definitions, mut question, catalog) = keyed_compute_fixture();

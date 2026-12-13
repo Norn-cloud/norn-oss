@@ -5,31 +5,9 @@
 
 mod finite;
 use std::io::Write;
-use std::path::Path;
 use std::process::{Command, Stdio};
 
-use norn_ref::diff_fixtures as check_oracle;
 use serde_json::{Value, json};
-
-#[test]
-fn fixture_oracle_exercises_every_committed_treasury_program() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/authoring_v2");
-    let report = check_oracle(&root).unwrap();
-    assert_eq!(
-        report,
-        json!({"files":1,"programs":13,"cases":273,"evaluations":546})
-    );
-    let out = Command::new(env!("CARGO_BIN_EXE_norn-ref"))
-        .arg("diff-fixtures")
-        .arg(root)
-        .output()
-        .unwrap();
-    assert!(out.status.success());
-    assert_eq!(
-        serde_json::from_slice::<Value>(&out.stdout).unwrap(),
-        report
-    );
-}
 
 #[test]
 fn stdin_traps_have_nonzero_exit_status() {

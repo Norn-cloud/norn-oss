@@ -2954,7 +2954,6 @@ mod tests {
         serde_json::from_str(source).expect("fixture should parse")
     }
 
-    /// `(code, path)` of every diagnostic for an envelope JSON value.
     fn findings(envelope: Value) -> Vec<(String, String)> {
         let envelope: ArtifactEnvelope =
             serde_json::from_value(envelope).expect("envelope should decode leniently");
@@ -2990,17 +2989,20 @@ mod tests {
         )
     }
 
-    proptest::proptest! {
-        #[test]
-        fn action_actor_reserved_schema_names_refuse_under_generated_containers(
-            field in proptest::sample::select(vec!["actor", "approved", "subjectId", "recorded_by"]),
-            arrays in proptest::collection::vec(proptest::bool::ANY, 0..12),
-        ) {
+    #[test]
+    fn action_actor_reserved_schema_names_refuse_under_generated_containers() {
+        crate::hegel(256, |tc| {
+            use norn_testkit::hegel::generators::{booleans, sampled_from, vecs};
+            let fields = "actor approved subjectId recorded_by".split(' ');
+            let field = tc.draw(sampled_from(fields.collect::<Vec<_>>()));
+            let arrays = tc.draw(vecs(booleans()).max_size(11));
             let (action, path) = action_with_nested_input_field(field, &arrays);
             let expected = if matches!(field, "actor" | "approved") {
                 vec![("action.validation.invalid_schema".to_owned(), path)]
-            } else { vec![] };
-            proptest::prop_assert_eq!(findings(action), expected);
-        }
+            } else {
+                vec![]
+            };
+            assert_eq!(findings(action), expected);
+        });
     }
 }

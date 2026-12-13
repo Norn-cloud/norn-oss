@@ -1,5 +1,3 @@
-//! Scope isolation for entity dependencies and extension fields read or written by actions.
-
 use crate::checker_fixture::check_set;
 use crate::ir_fixture as ir;
 use norn_checker::{
@@ -7,9 +5,9 @@ use norn_checker::{
     check_artifact_set_entity_model,
 };
 use norn_ir::ArtifactEnvelope;
+use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-
 const DIMENSIONS: [&str; 5] = [
     "orgId",
     "tenantId",
@@ -17,9 +15,7 @@ const DIMENSIONS: [&str; 5] = [
     "environmentId",
     "businessUnitId",
 ];
-
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
 fn envelope(
     id: &str,
     kind: &str,
@@ -34,7 +30,6 @@ fn envelope(
             .payload(payload),
     )?)
 }
-
 fn sku() -> Value {
     ir::entity(json!({
         "name": "retail.Sku",
@@ -42,7 +37,6 @@ fn sku() -> Value {
         "identity": [ir::object_type("primary", json!(["sku_code"]))]
     }))
 }
-
 fn extension() -> Value {
     ir::entity_extension(json!({
         "namespace": "acme", "target": "retail.Sku", "properties": [
@@ -52,7 +46,6 @@ fn extension() -> Value {
         "links": [ir::link("acme__secret_partner", "retail.Partner", "one", "many")]
     }))
 }
-
 fn partner() -> Value {
     ir::entity(json!({
         "name": "retail.Partner",
@@ -60,7 +53,6 @@ fn partner() -> Value {
         "identity": [ir::object_type("primary", json!(["code"]))]
     }))
 }
-
 fn findings_for(findings: &[Diagnostic], artifact_id: &str) -> Vec<String> {
     findings
         .iter()
@@ -68,7 +60,6 @@ fn findings_for(findings: &[Diagnostic], artifact_id: &str) -> Vec<String> {
         .map(|d| d.code.as_str().to_owned())
         .collect()
 }
-
 #[allow(
     clippy::indexing_slicing,
     reason = "the action fixture and its effect program are JSON objects"
@@ -126,7 +117,6 @@ fn action(
     }
     envelope(id, "action", scope, payload)
 }
-
 fn entity_dependencies_follow_scope_in_both_candidate_and_installed_layers(
     provider_scope: &str,
     consumer_scope: Option<&str>,
@@ -250,22 +240,20 @@ fn actions_can_only_use_extension_members_in_their_scope(
     }
     Ok(())
 }
-proptest::proptest! {
-
-    #[test]
-    fn scope_visibility_matches_dimension_inclusion(
-        owner in "[a-z]{1,10}",
-        other in proptest::option::of("[a-z]{1,10}"),
-        same in proptest::bool::ANY,
-    ) {
+#[test]
+fn scope_visibility_matches_dimension_inclusion() {
+    crate::checker_fixture::hegel(256, |tc| {
+        let owner = tc.draw(gs::from_regex("[a-z]{1,10}"));
+        let other = tc.draw(gs::optional(gs::from_regex("[a-z]{1,10}")));
+        let same = tc.draw(gs::booleans());
         let reader = if same {
             Some(owner.as_str())
         } else {
             other.as_deref()
         };
         entity_dependencies_follow_scope_in_both_candidate_and_installed_layers(&owner, reader)
-            .map_err(|e| proptest::test_runner::TestCaseError::fail(e.to_string()))?;
+            .expect("property fixture");
         actions_can_only_use_extension_members_in_their_scope(&owner, reader)
-            .map_err(|e| proptest::test_runner::TestCaseError::fail(e.to_string()))?;
-    }
+            .expect("property fixture");
+    });
 }

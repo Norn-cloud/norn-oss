@@ -1,19 +1,16 @@
 //! Soundness of admission against evaluation on generated programs
 //! (`sampled`): totality, trap sites, fuel, ranges, footprints, determinism
 //! and canonical JSON round-trip.
-
-use std::collections::{BTreeMap, BTreeSet};
-
+use crate::programs::{Gen, env, value_of};
 use norn_core::{
     AdmittedCore, EvalExit, EvalReport, ReadSet, Totality, ValidatedInputs, Value, admit_core,
     eval, eval_elided, eval_with_budget,
 };
 use norn_ir::v2::core::{CoreProgram, ElisionCertificate, Footprint, ReadPath, TrapKind};
 use norn_ir::v2::ty::CoreType;
-use norn_testkit::proptest::prelude::*;
-
-use crate::programs::{Gen, env, value_of};
-
+use norn_testkit::hegel::generators as gs;
+use norn_testkit::hegel::{Hegel, Settings};
+use std::collections::{BTreeMap, BTreeSet};
 fn admitted(seed: u64) -> (Gen, CoreProgram, AdmittedCore) {
     let mut generator = Gen::new(seed);
     let prog = generator.program();
@@ -22,7 +19,6 @@ fn admitted(seed: u64) -> (Gen, CoreProgram, AdmittedCore) {
         .unwrap_or_else(|err| panic!("seed {seed}: {err}\n{prog:#?}"));
     (generator, prog, core)
 }
-
 fn inputs(generator: &mut Gen, prog: &CoreProgram) -> (Vec<Value>, BTreeMap<ReadPath, Value>) {
     let params = prog
         .params
@@ -44,7 +40,6 @@ fn inputs(generator: &mut Gen, prog: &CoreProgram) -> (Vec<Value>, BTreeMap<Read
     }
     (params, reads)
 }
-
 fn within(inner: &ReadSet, outer: &ReadSet) -> bool {
     let mut all = Footprint::default();
     for fp in inner.by_source.values() {
@@ -53,7 +48,6 @@ fn within(inner: &ReadSet, outer: &ReadSet) -> bool {
     }
     outer.covers(&all) && inner.whole_aliases.is_subset(&outer.whole_aliases)
 }
-
 fn check_budget(seed: u64, core: &AdmittedCore, inputs: &ValidatedInputs, report: &EvalReport) {
     let cap = if report.exit == EvalExit::OutOfFuel {
         core.budget()
@@ -78,8 +72,7 @@ fn check_budget(seed: u64, core: &AdmittedCore, inputs: &ValidatedInputs, report
     let (got, base) = (&tight.executed_reads, &report.executed_reads);
     assert!(got.reads.is_subset(&base.reads) && got.exists.is_subset(&base.exists));
 }
-
-fn check(seed: u64) -> (BTreeSet<TrapKind>, bool) {
+fn assert_sound(seed: u64) -> (BTreeSet<TrapKind>, bool) {
     let (mut generator, prog, core) = admitted(seed);
     let decoded: CoreProgram =
         serde_json::from_str(&serde_json::to_string(&prog).unwrap()).unwrap();
@@ -118,29 +111,30 @@ fn check(seed: u64) -> (BTreeSet<TrapKind>, bool) {
     }
     (bound.traps.iter().map(|site| site.kind).collect(), total)
 }
-
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(3000))]
-
-    #[test]
-    fn admitted_programs_are_sound(seed in any::<u64>()) {
-        check(seed);
-    }
+#[test]
+fn admitted_programs_are_sound() {
+    Hegel::new(|tc| {
+        assert_sound(tc.draw(gs::integers::<u64>()));
+    })
+    .settings(
+        Settings::new()
+            .test_cases(3000)
+            .derandomize(true)
+            .database(None),
+    )
+    .run();
 }
-
 #[test]
 fn generator_reaches_every_trap_kind_and_total_programs() {
     use TrapKind::{
         DateOverflow, DivByZero, ListTooLong, OutOfRange, Overflow, RoundingRequired, UnwrapNone,
     };
     let (mut kinds, mut totals) = (BTreeSet::new(), 0_usize);
-    for start in [0_u64, 1000, 2000] {
-        for offset in 0..1000 {
-            let (seen, total) = check(start + offset);
-            kinds.extend(seen);
-            totals = totals.saturating_add(usize::from(total));
-        }
-    }
+    crate::check_property(0_u64..3000, |seed| {
+        let (seen, total) = assert_sound(seed);
+        kinds.extend(seen);
+        totals = totals.saturating_add(usize::from(total));
+    });
     let expected = BTreeSet::from([
         Overflow,
         DivByZero,

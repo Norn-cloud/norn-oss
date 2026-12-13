@@ -3,13 +3,14 @@ use norn_ir::DecimalLiteral;
 use norn_ir::v2::core::{BinOp, Block, Let, Literal, Op, ReadSource, UnOp};
 use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
 use norn_ir::v2::ty::CoreType;
-use proptest::prelude::*;
-
+use norn_testkit::hegel::generators::{self as gs, Generator as _};
+use norn_testkit::hegel::{TestCase, one_of, tuples};
 const D2_LO: &str = "-792281625142643375935439503.35";
 const D2_HI: &str = "792281625142643375935439503.35";
+const STORED_LO: &str = "-1000000000000.00";
+const STORED_HI: &str = "1000000000000.00";
 const D6_LO: &str = "-79228162514264337593543.950335";
 const D6_HI: &str = "79228162514264337593543.950335";
-
 fn dec(scale: u8, lo: &str, hi: &str) -> CoreType {
     serde_json::from_value(json!({"kind":"decimal","scale":scale,"lo":lo,"hi":hi})).expect("dec")
 }
@@ -86,14 +87,15 @@ fn run(artifacts: &[Value]) -> Vec<ValueCheck> {
 fn codes(check: &ValueCheck) -> Vec<&'static str> {
     check.findings.iter().map(|finding| finding.code).collect()
 }
-
 fn scaled(scale: u64) -> &'static PropertyType {
     let desc = json!({"kind":"decimal","scale":scale});
     Box::leak(Box::new(serde_json::from_value(desc).expect("decimal")))
 }
-
 fn emit_atom(ops: &mut Vec<(CoreType, Op)>, (term, op, val): (u8, BinOp, i64)) -> ValueId {
-    let d2 = dec(2, D2_LO, D2_HI);
+    let (d2, sum) = (
+        dec(2, STORED_LO, STORED_HI),
+        dec(2, "-2000000000000.00", "2000000000000.00"),
+    );
     let mut push = |ty, item| {
         let id = vid(u32::try_from(ops.len()).expect("id"));
         ops.push((ty, item));
@@ -105,7 +107,7 @@ fn emit_atom(ops: &mut Vec<(CoreType, Op)>, (term, op, val): (u8, BinOp, i64)) -
         _ => {
             let (first, second) = (push(d2.clone(), rd("a")), push(d2.clone(), rd("b")));
             let fun = if term == 2 { BinOp::Add } else { BinOp::Sub };
-            push(d2.clone(), bin(fun, first, second))
+            push(sum, bin(fun, first, second))
         }
     };
     let rhs = if val < 0 && val.unsigned_abs().is_multiple_of(2) {
@@ -116,7 +118,6 @@ fn emit_atom(ops: &mut Vec<(CoreType, Op)>, (term, op, val): (u8, BinOp, i64)) -
     };
     push(CoreType::Bool, bin(op, lhs, rhs))
 }
-
 fn evaluator(program: &CoreProgram, a: i128, b: i128) -> Option<bool> {
     use norn_core::{CoreEnv, EvalExit, ValidatedInputs, Value as CoreValue, admit_core, eval};
     let aliases = BTreeMap::from([("self".to_owned(), ReadSource::Snapshot)]);
@@ -137,32 +138,31 @@ fn evaluator(program: &CoreProgram, a: i128, b: i128) -> Option<bool> {
     };
     Some(flag)
 }
-
-fn programs() -> impl Strategy<Value = CoreProgram> {
-    use BinOp::{And, Eq, Ge, Gt, Le, Lt, Ne, Or};
-    let cmps = prop::sample::select(vec![Eq, Ne, Lt, Le, Gt, Ge]);
-    let atom = (0_u8..4, cmps, -300_i64..300);
-    let joints = prop::sample::select(vec![And, Or]);
-    (atom.clone(), joints, atom, any::<bool>()).prop_map(|(left, joint, right, negate)| {
-        let mut ops = Vec::new();
-        let (lhs, rhs) = (emit_atom(&mut ops, left), emit_atom(&mut ops, right));
-        let body = vid(u32::try_from(ops.len()).expect("id"));
-        ops.push((CoreType::Bool, bin(joint, lhs, rhs)));
-        if negate {
-            ops.push((CoreType::Bool, un(UnOp::Not, body)));
-        }
-        core(ops)
-    })
+fn point() -> impl gs::PrintableGenerator<(i128, i128)> {
+    tuples!(crate::ints(-400_i128, 399), crate::ints(-400_i128, 399))
 }
-
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
-
-    #[test]
-    fn verdicts_agree_with_the_real_evaluator(
-        program in programs(),
-        points in prop::collection::vec((-400_i128..400, -400_i128..400), 1..24),
-    ) {
+fn programs(tc: &TestCase) -> CoreProgram {
+    use BinOp::{And, Eq, Ge, Gt, Le, Lt, Ne, Or};
+    let cmps = || gs::sampled_from(vec![Eq, Ne, Lt, Le, Gt, Ge]);
+    let atom = || tuples!(crate::ints(0_u8, 3), cmps(), crate::ints(-300_i64, 299));
+    let left = tc.draw(atom());
+    let joint = tc.draw(gs::sampled_from(vec![And, Or]));
+    let right = tc.draw(atom());
+    let negate = tc.draw(gs::booleans());
+    let mut ops = Vec::new();
+    let (lhs, rhs) = (emit_atom(&mut ops, left), emit_atom(&mut ops, right));
+    let body = vid(u32::try_from(ops.len()).expect("id"));
+    ops.push((CoreType::Bool, bin(joint, lhs, rhs)));
+    if negate {
+        ops.push((CoreType::Bool, un(UnOp::Not, body)));
+    }
+    core(ops)
+}
+#[test]
+fn verdicts_agree_with_the_real_evaluator() {
+    crate::hegel(256, |tc| {
+        let program = programs(&tc);
+        let points = tc.draw(gs::vecs(point()).min_size(1).max_size(23));
         let dec2 = scaled(2);
         let fields = table([("a", dec2, None), ("b", dec2, None)].into_iter());
         let normal = normalize(&program, "self", &fields).expect("linear fragment");
@@ -170,20 +170,19 @@ proptest! {
         let verdict = decide(&normal.node, &fields, &BTreeSet::from([0, 1]), &mut work);
         for (a, b) in points {
             let (model, real) = (holds(&program, &fields, &[a, b]), evaluator(&program, a, b));
-            prop_assert_eq!(model, real, "{:?} at a={}, b={}", program, a, b);
+            assert_eq!(model, real, "{program:?} at a={a}, b={b}");
             match &verdict {
-                Ok(Decision::Never) => prop_assert_eq!(real, Some(false)),
-                Ok(Decision::Always) => prop_assert_eq!(real, Some(true)),
+                Ok(Decision::Never) => assert_eq!(real, Some(false)),
+                Ok(Decision::Always) => assert_eq!(real, Some(true)),
                 Ok(Decision::Contingent(..)) | Err(_) => {}
             }
         }
         if let Ok(Decision::Contingent(yes, no)) = &verdict {
-            prop_assert_eq!(evaluator(&program, yes[0], yes[1]), Some(true));
-            prop_assert_eq!(evaluator(&program, no[0], no[1]), Some(false));
+            assert_eq!(evaluator(&program, yes[0], yes[1]), Some(true));
+            assert_eq!(evaluator(&program, no[0], no[1]), Some(false));
         }
-    }
+    });
 }
-
 fn renamed(program: &CoreProgram) -> CoreProgram {
     let text = serde_json::to_string(program).expect("program");
     let text = text
@@ -197,84 +196,95 @@ fn member_codes(checks: &[ValueCheck], member: &str) -> Vec<&'static str> {
         .find(|check| check.member == member)
         .map_or_else(Vec::new, codes)
 }
-
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(64))]
-
-    #[test]
-    fn pipeline_findings_agree_with_the_evaluator(
-        program in programs(),
-        points in prop::collection::vec((-400_i128..400, -400_i128..400), 1..16),
-        excused in any::<bool>(),
-    ) {
+#[test]
+fn pipeline_findings_agree_with_the_evaluator() {
+    crate::hegel(64, |tc| {
+        let program = programs(&tc);
+        let points = tc.draw(gs::vecs(point()).min_size(1).max_size(15));
+        let excused = tc.draw(gs::booleans());
         let stored = renamed(&program);
         let mut subject = law("test.generated", None, &stored);
         if excused {
             let cond = serde_json::to_value(cmp("paid", BinOp::Gt, "0")).expect("cond");
-            subject["payload"]["exceptions"] = json!([{"id":"waiver","overrides":"test.generated","condition":cond,"rationale":"Waived","source":{"artifactId":"test.generated.law","pointer":"/payload/exceptions/0"}}]);
+            let law_id = subject["artifactId"].clone();
+            subject["payload"]["exceptions"] = json!([{"id":"waiver","overrides":"test.generated","condition":cond,"rationale":"Waived","source":{"artifactId":law_id,"pointer":"/payload/exceptions/0"}}]);
         }
         let guard = serde_json::to_value(&stored).expect("guard");
         let floor = law("test.floor", None, &cmp("amount", BinOp::Gt, "10"));
-        let artifacts = [entity(&[guard]), subject, floor];
+        let stored = json!({"min": STORED_LO, "max": STORED_HI});
+        let artifacts = [bounded_entity(&[guard], &stored, &stored), subject, floor];
         let checks = run(&artifacts);
-        prop_assert_eq!(&checks, &run(&artifacts));
+        assert_eq!(&checks, &run(&artifacts));
         if excused {
             let excused_check = checks.iter().find(|check| check.member == "test.generated");
-            prop_assert!(excused_check.is_some_and(|c| c.grade == Grade::Unknown && c.findings.is_empty()));
-            prop_assert!(checks.iter().all(|check| check.kind != "law_pair"));
+            assert!(
+                excused_check.is_some_and(|c| c.grade == Grade::Unknown && c.findings.is_empty())
+            );
+            assert!(checks.iter().all(|check| check.kind != "law_pair"));
         }
-        let findings = [member_codes(&checks, "test.generated"), member_codes(&checks, "status.close guard 0")];
+        let findings = ["test.generated", "status.close guard 0"].map(|m| member_codes(&checks, m));
         for (a, b) in points {
             let real = evaluator(&program, a, b);
             for found in &findings {
                 if found.contains(&NEVER_TRUE) {
-                    prop_assert_eq!(real, Some(false), "{:?} at a={}, b={}", program, a, b);
+                    assert_eq!(real, Some(false), "{program:?} at a={a}, b={b}");
                 }
                 if found.contains(&ALWAYS_TRUE) {
-                    prop_assert_eq!(real, Some(true), "{:?} at a={}, b={}", program, a, b);
+                    assert_eq!(real, Some(true), "{program:?} at a={a}, b={b}");
                 }
             }
         }
-    }
-
-    #[test]
-    fn witness_replay_requires_storage_and_the_evaluator(
-        amount in -100_000_i128..100_000,
-        paid in -100_000_i128..100_000,
-        expected in any::<bool>(),
-    ) {
+    });
+}
+#[test]
+fn witness_replay_requires_storage_and_the_evaluator() {
+    crate::hegel(64, |tc| {
+        let amount = tc.draw(crate::ints::<i128>(-100_000_i128, 99999));
+        let paid = tc.draw(crate::ints::<i128>(-100_000_i128, 99999));
+        let expected = tc.draw(gs::booleans());
         let dec2 = scaled(2);
         let fields = table([("amount", dec2, None), ("paid", dec2, None)].into_iter());
         let normal = normalize(&cmp("amount", BinOp::Gt, "5"), "self", &fields).expect("linear");
-        let row = |stored: String| {
-            BTreeMap::from([("amount".to_owned(), stored), ("paid".to_owned(), decimal(paid, 2))])
+        let row = |stored| {
+            BTreeMap::from([
+                ("amount".to_owned(), stored),
+                ("paid".to_owned(), decimal(paid, 2)),
+            ])
+        };
+        let replay = |stored: String, work: &mut u64| {
+            revalidates(&row(stored), &normal, &fields, expected, work)
         };
         let mut work = u64::MAX;
-        let replayed = revalidates(&row(decimal(amount, 2)), &normal, &fields, expected, &mut work);
-        prop_assert_eq!(replayed, Ok((amount > 500) == expected));
-        let unstored = revalidates(&row("six".to_owned()), &normal, &fields, expected, &mut work);
-        prop_assert_eq!(unstored, Ok(false));
-        let mut scarce = 0;
-        prop_assert!(revalidates(&row(decimal(amount, 2)), &normal, &fields, expected, &mut scarce).is_err());
-    }
-
-    #[test]
-    fn exhausted_work_is_reported_as_an_unknown_budget_check(units in 0_u64..=5_000) {
+        assert_eq!(
+            replay(decimal(amount, 2), &mut work),
+            Ok((amount > 500) == expected)
+        );
+        assert_eq!(replay("six".to_owned(), &mut work), Ok(false));
+        assert!(replay(decimal(amount, 2), &mut 0).is_err());
+    });
+}
+#[test]
+fn exhausted_work_is_reported_as_an_unknown_budget_check() {
+    crate::hegel(64, |tc| {
+        let units = tc.draw(crate::ints(0_u64, 5_000));
         let gt = |i: u8| cmp("amount", BinOp::Gt, &i.to_string());
-        let mut artifacts: Vec<Value> =
-            (0..24).map(|i| law(&format!("test.law{i:02}"), None, &gt(i))).collect();
+        let mut artifacts: Vec<Value> = (0..24)
+            .map(|i| law(&format!("test.law{i:02}"), None, &gt(i)))
+            .collect();
         artifacts.push(entity(&[]));
         let pool = pool(&artifacts);
         let full = check_values_within(&pool, &BTreeSet::new(), ValueWork::new(VALUE_WORK));
-        prop_assert!(full.iter().all(|check| check.kind != "budget"));
+        assert!(full.iter().all(|check| check.kind != "budget"));
         let cut = check_values_within(&pool, &BTreeSet::new(), ValueWork::new(units));
-        let last = cut.last().map(|last| (last.kind, last.grade, last.reason.as_str()));
-        prop_assert_eq!(last, Some(("budget", Grade::Unknown, EXHAUSTED)));
-        prop_assert!(cut.len() < full.len());
-    }
-
-    #[test]
-    fn sums_past_the_native_range_at_the_working_scale_stay_unknown(micros in 1_i128..1_000_000) {
+        let last = cut.last().map(|c| (c.kind, c.grade, c.reason.as_str()));
+        assert_eq!(last, Some(("budget", Grade::Unknown, EXHAUSTED)));
+        assert!(cut.len() < full.len());
+    });
+}
+#[test]
+fn sums_past_the_native_range_at_the_working_scale_stay_unknown() {
+    crate::hegel(64, |tc| {
+        let micros = tc.draw(crate::ints::<i128>(1_i128, 999_999));
         let mut fields = table([("x", scaled(6), None)].into_iter());
         fields.get_mut("x").expect("x").max = Some(0);
         let d6 = dec(6, D6_LO, D6_HI);
@@ -287,22 +297,18 @@ proptest! {
         let normal = normalize(&prog, "self", &fields).expect("linear");
         let mut work = u64::MAX;
         let verdict = decide(&normal.node, &fields, &BTreeSet::from([0]), &mut work);
-        prop_assert!(matches!(&verdict, Err(reason) if reason.contains("native decimal range")));
-    }
+        assert!(matches!(&verdict, Err(reason) if reason.contains("native decimal range")));
+    });
 }
-
 type Atom = (BinOp, i128, bool);
 type Shape = (Atom, BinOp, Atom, bool);
-
 fn property(desc: Value) -> PropertyType {
     serde_json::from_value(desc).expect("property type")
 }
-
 fn bounded(int: bool, value: i128) -> i128 {
     let (lo, hi) = (i128::from(i64::MIN), i128::from(i64::MAX));
     if int { value.clamp(lo, hi) } else { value }
 }
-
 fn compares(fun: BinOp, lhs: i128, rhs: i128) -> bool {
     match fun {
         BinOp::Eq => lhs == rhs,
@@ -314,7 +320,6 @@ fn compares(fun: BinOp, lhs: i128, rhs: i128) -> bool {
         other => panic!("not a comparison: {other:?}"),
     }
 }
-
 fn expected(int: bool, (left, joint, right, negate): &Shape, n: i128) -> bool {
     let atom = |&(fun, bound, read_left): &Atom| {
         let bound = bounded(int, bound);
@@ -331,7 +336,6 @@ fn expected(int: bool, (left, joint, right, negate): &Shape, n: i128) -> bool {
     };
     body != *negate
 }
-
 fn int_or_wide(int: bool, (left, joint, right, negate): &Shape) -> CoreProgram {
     let ty: CoreType = if int {
         let range = json!({"kind":"int","lo":i64::MIN.to_string(),"hi":i64::MAX.to_string()});
@@ -367,37 +371,35 @@ fn int_or_wide(int: bool, (left, joint, right, negate): &Shape) -> CoreProgram {
     }
     core(ops)
 }
-
-fn near_i64() -> impl Strategy<Value = i128> {
+fn near_i64() -> impl gs::PrintableGenerator<i128> {
     let (lo, hi) = (i128::from(i64::MIN), i128::from(i64::MAX));
     let mid = 1_099_511_627_776_i128;
-    let anchors = prop::sample::select(vec![lo, -1_099_511_627_776_i128, -1, 0, mid, hi]);
-    let edge = (anchors, -3_i128..=3).prop_map(|(anchor, step)| anchor.saturating_add(step));
-    let wide = -100_000_000_000_000_000_000_i128..=100_000_000_000_000_000_000;
-    prop_oneof![3 => edge, 1 => wide]
+    let anchors = || gs::sampled_from(vec![lo, mid.saturating_neg(), -1, 0, mid, hi]);
+    let edge = || {
+        tuples!(anchors(), crate::ints(-3, 3)).map(|(a, step): (i128, i128)| a.saturating_add(step))
+    };
+    let wide = crate::ints::<i128>(-100_000_000_000_000_000_000, 100_000_000_000_000_000_000);
+    one_of![edge(), edge(), edge(), wide]
 }
-
-fn int_shapes() -> impl Strategy<Value = Shape> {
+fn int_shapes(tc: &TestCase) -> Shape {
     use BinOp::{And, Eq, Ge, Gt, Le, Lt, Ne, Or};
     let atom = || {
-        (
-            prop::sample::select(vec![Eq, Ne, Lt, Le, Gt, Ge]),
+        tuples!(
+            gs::sampled_from(vec![Eq, Ne, Lt, Le, Gt, Ge]),
             near_i64(),
-            any::<bool>(),
+            gs::booleans()
         )
     };
-    let joints = prop::sample::select(vec![And, Or]);
-    (atom(), joints, atom(), any::<bool>())
+    let left = tc.draw(atom());
+    let joint = tc.draw(gs::sampled_from(vec![And, Or]));
+    let right = tc.draw(atom());
+    (left, joint, right, tc.draw(gs::booleans()))
 }
-
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(128))]
-
-    #[test]
-    fn an_integer_read_needs_an_integer_property_and_a_wide_decimal_fits_both(
-        shape in int_shapes(),
-        points in prop::collection::vec(near_i64(), 1..12),
-    ) {
+#[test]
+fn an_integer_read_needs_an_integer_property_and_a_wide_decimal_fits_both() {
+    crate::hegel(128, |tc| {
+        let shape = int_shapes(&tc);
+        let points = tc.draw(gs::vecs(near_i64()).min_size(1).max_size(11));
         let int_ty = property(json!({"kind":"integer"}));
         let dec0 = property(json!({"kind":"decimal","scale":0}));
         for (kind, int, fits) in [
@@ -415,84 +417,108 @@ proptest! {
             ] {
                 let normal = match normal {
                     Ok(normal) => normal,
+                    Err(reason) if reason == "decimal exceeds bounded arithmetic range" => {
+                        let wide = |(_, b, _): &Atom| bounded(int, *b).unsigned_abs() > 1_000_000;
+                        assert!(fits && (wide(&shape.0) || wide(&shape.2)), "{reason}");
+                        continue;
+                    }
                     Err(reason) => {
-                        prop_assert!(!fits && reason.contains("numeric contract"), "{}", reason);
+                        assert!(!fits && reason.contains("numeric contract"), "{reason}");
                         continue;
                     }
                 };
-                prop_assert!(fits, "int read accepted on a decimal property: {:?}", program);
+                assert!(fits, "int read accepted on a decimal property: {program:?}");
                 let truth = |n: i128| expr::truth(&normal.node, &[n]);
                 for n in points.iter().map(|n| bounded(domain, *n)) {
-                    prop_assert_eq!(truth(n), Ok(expected(int, &shape, n)), "n={}", n);
+                    assert_eq!(truth(n), Ok(expected(int, &shape, n)), "n={n}");
                 }
                 let mut work = u64::MAX;
                 match decide(&normal.node, &fields, &BTreeSet::from([0]), &mut work) {
                     Ok(Decision::Always) => {
                         for n in points.iter().map(|n| bounded(domain, *n)) {
-                            prop_assert!(expected(int, &shape, n), "always, but n={}", n);
+                            assert!(expected(int, &shape, n), "always, but n={n}");
                         }
                     }
                     Ok(Decision::Never) => {
                         for n in points.iter().map(|n| bounded(domain, *n)) {
-                            prop_assert!(!expected(int, &shape, n), "never, but n={}", n);
+                            assert!(!expected(int, &shape, n), "never, but n={n}");
                         }
                     }
                     Ok(Decision::Contingent(yes, no)) => {
                         let inside = |n: &i128| bounded(domain, *n) == *n;
                         let all_inside = yes.iter().chain(no.iter()).all(inside);
-                        prop_assert!(all_inside, "outside: {:?} {:?}", yes, no);
-                        prop_assert!(expected(int, &shape, yes[0]), "yes={:?}", yes);
-                        prop_assert!(!expected(int, &shape, no[0]), "no={:?}", no);
+                        assert!(all_inside, "outside: {yes:?} {no:?}");
+                        assert!(expected(int, &shape, yes[0]), "yes={yes:?}");
+                        assert!(!expected(int, &shape, no[0]), "no={no:?}");
                     }
                     Err(reason) => {
-                        let undecided = format!("{shape:?} undecided: {reason}");
-                        return Err(TestCaseError::fail(undecided));
+                        panic!("{shape:?} undecided: {reason}");
                     }
                 }
             }
         }
-    }
-
-    #[test]
-    fn an_integer_property_is_signed_64_bit_under_any_tighter_storage_bound(
-        max in i64::MIN..=i64::MAX,
-    ) {
+    });
+}
+#[test]
+fn an_integer_property_is_signed_64_bit_under_any_tighter_storage_bound() {
+    crate::hegel(128, |tc| {
+        let max = tc.draw(crate::ints(i64::MIN, i64::MAX));
         let huge = "100000000000000000000000";
         let (lo, hi, ten) = (i128::from(i64::MIN), i128::from(i64::MAX), 10_i128.pow(23));
         let wide = json!({"min": format!("-{huge}"), "max": huge});
         let int = json!({"kind":"integer"});
         let dec0 = json!({"kind":"decimal","scale":0});
-        let neg_ten = ten.checked_neg().expect("neg ten");
         for (kind, amount, expected) in [
-            (&int, json!({"max": max.to_string()}), (Some(lo), Some(i128::from(max)))),
-            (&int, wide.clone(), (Some(lo), Some(hi))),
-            (&dec0, wide, (Some(neg_ten), Some(ten))),
+            (
+                &int,
+                json!({"max": max.to_string()}),
+                Some((Some(lo), Some(i128::from(max)))),
+            ),
+            (&int, wide.clone(), None),
+            (&dec0, wide, Some((Some(-ten), Some(ten)))),
         ] {
             let mut e = bounded_entity(&[], &amount, &json!({}));
             e["payload"]["objectType"]["properties"][1]["type"] = kind.clone();
             let catalog =
                 EffectiveCatalog::from_artifacts_with_registry(&pool(&[e]), &BTreeSet::new());
-            let object = catalog.by_artifact.values().find_map(|o| o.as_ref().ok());
-            let fields = object_table(object.expect("object"));
+            let object = catalog.by_artifact.values().next().expect("entity");
+            let Some(expected) = expected else {
+                let refusal = object.as_ref().err().map(|d| d.code.as_str());
+                assert_eq!(
+                    refusal,
+                    Some(crate::property_types::codes::BOUND_NOT_INTEGER)
+                );
+                continue;
+            };
+            let fields = object_table(object.as_ref().expect("object"));
             let field = fields.get("amount").expect("amount");
-            prop_assert_eq!((field.min, field.max), expected, "{} {}", kind, amount);
+            assert_eq!((field.min, field.max), expected, "{kind} {amount}");
             let paid = fields.get("paid").map(|paid| (paid.min, paid.max));
-            prop_assert_eq!(paid, Some((None, None)));
+            assert_eq!(paid, Some((None, None)));
         }
         let past = (BinOp::Gt, hi, true);
         let program = int_or_wide(false, &(past, BinOp::And, past, false));
         let (int_ty, dec0_ty) = (property(int), property(dec0));
         for (kind, never) in [(&int_ty, true), (&dec0_ty, false)] {
             let fields = table([("n", kind, None)].into_iter());
-            let normal = normalize(&program, "self", &fields).expect("decimal read fits");
+            let refused = normalize(&program, "self", &fields).err();
+            assert_eq!(
+                refused.as_deref(),
+                Some("decimal exceeds bounded arithmetic range")
+            );
+            let normal = typed_guard_normal(&program, &fields).expect("decimal read fits");
             let mut work = u64::MAX;
             let verdict = decide(&normal.node, &fields, &BTreeSet::from([0]), &mut work);
             let outside = matches!(
                 &verdict,
                 Ok(Decision::Contingent(yes, _)) if matches!(yes.as_slice(), [first, ..] if *first > hi)
             );
-            let correct = if never { matches!(verdict, Ok(Decision::Never)) } else { outside };
-            prop_assert!(correct);
+            let correct = if never {
+                matches!(verdict, Ok(Decision::Never))
+            } else {
+                outside
+            };
+            assert!(correct);
         }
-    }
+    });
 }
