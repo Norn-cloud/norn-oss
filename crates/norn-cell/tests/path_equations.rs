@@ -113,103 +113,109 @@ fn model() -> Model {
         .expect("retain equations")
 }
 
-#[test]
-#[allow(
-    clippy::expect_used,
-    reason = "a failed test step reports its fixture or commit context"
-)]
-fn same_display_name_different_identity_refuses_without_partial_commit() {
-    type Cell = SqliteCell<FactEvent, JsonObject, JsonObject>;
-    let initial = model();
-    let restored = Model::from_snapshot(&initial.definitions_snapshot()).expect("restore");
-    assert_eq!(initial.model_hash(), restored.model_hash());
-    let mut cell = Cell::new(
-        HostStore::open_in_memory(restored).expect("store"),
-        "org_demo/dev",
-        |c| c.payload.clone(),
-    )
-    .expect("cell");
-    let mut seed = CellCommit::empty();
-    seed.writes = vec![
-        put("test.Party", "a"),
-        put("test.Party", "b"),
-        put("test.Settlement", "s"),
-        put("test.SpecialInvoice", "i"),
-    ];
-    seed.links = vec![buys("a", false), settled(), pays("a", false)];
-    cell.commit(seed)
-        .expect("valid same-transaction graph and inherited equation");
-    let before = cell.owner().read().receipts().expect("receipts").len();
-    let mut bad = CellCommit::empty();
-    bad.writes = vec![put("test.Party", "partial")];
-    bad.links = vec![pays("a", true), pays("b", false)];
-    let error = cell
-        .commit(bad)
-        .expect_err("indirect target mutation must refuse");
-    assert_eq!(error.code(), "core.graph.invalid_link");
-    assert_eq!(
-        cell.owner().read().receipts().expect("receipts").len(),
-        before
-    );
-    assert!(
-        cell.owner()
-            .read()
-            .object(norn_cell::MAIN_WORLD, "test.Party", "partial")
-            .expect("read")
-            .is_none()
-    );
-    let mut valid = CellCommit::empty();
-    valid.links = vec![
-        pays("a", true),
-        pays("b", false),
-        buys("a", true),
-        buys("b", false),
-    ];
-    cell.commit(valid)
-        .expect("atomic replacement satisfies the post-state equation");
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    #[allow(
+        clippy::expect_used,
+        reason = "a failed test step reports its fixture or commit context"
+    )]
+    fn same_display_name_different_identity_refuses_without_partial_commit(buyer in "buyer-[a-z]{1,16}") {
+        type Cell = SqliteCell<FactEvent, JsonObject, JsonObject>;
+        let initial = model();
+        let restored = Model::from_snapshot(&initial.definitions_snapshot()).expect("restore");
+        assert_eq!(initial.model_hash(), restored.model_hash());
+        let mut cell = Cell::new(
+            HostStore::open_in_memory(restored).expect("store"),
+            "org_demo/dev",
+            |c| c.payload.clone(),
+        )
+        .expect("cell");
+        let mut seed = CellCommit::empty();
+        seed.writes = vec![
+            put("test.Party", buyer.as_str()),
+            put("test.Party", "b"),
+            put("test.Settlement", "s"),
+            put("test.SpecialInvoice", "i"),
+        ];
+        seed.links = vec![buys(buyer.as_str(), false), settled(), pays(buyer.as_str(), false)];
+        cell.commit(seed)
+            .expect("valid same-transaction graph and inherited equation");
+        let before = cell.owner().read().receipts().expect("receipts").len();
+        let mut bad = CellCommit::empty();
+        bad.writes = vec![put("test.Party", "partial")];
+        bad.links = vec![pays(buyer.as_str(), true), pays("b", false)];
+        let error = cell
+            .commit(bad)
+            .expect_err("indirect target mutation must refuse");
+        assert_eq!(error.code(), "core.graph.invalid_link");
+        assert_eq!(
+            cell.owner().read().receipts().expect("receipts").len(),
+            before
+        );
+        assert!(
+            cell.owner()
+                .read()
+                .object(norn_cell::MAIN_WORLD, "test.Party", "partial")
+                .expect("read")
+                .is_none()
+        );
+        let mut valid = CellCommit::empty();
+        valid.links = vec![
+            pays(buyer.as_str(), true),
+            pays("b", false),
+            buys(buyer.as_str(), true),
+            buys("b", false),
+        ];
+        cell.commit(valid)
+            .expect("atomic replacement satisfies the post-state equation");
+    }
 }
 
-#[test]
-#[allow(
-    clippy::expect_used,
-    reason = "a failed test step reports its fixture or commit context"
-)]
-fn new_mismatched_graph_refuses_and_optional_missing_path_is_valid() {
-    type Cell = SqliteCell<FactEvent, JsonObject, JsonObject>;
-    let mut cell = Cell::new(
-        HostStore::open_in_memory(model()).expect("store"),
-        "org_demo/dev",
-        |c| c.payload.clone(),
-    )
-    .expect("cell");
-    let mut seed = CellCommit::empty();
-    seed.writes = vec![
-        put("test.Party", "a"),
-        put("test.Party", "b"),
-        put("test.Settlement", "s"),
-    ];
-    seed.links = vec![pays("b", false)];
-    cell.commit(seed).expect("settlement");
-    let mut bad = CellCommit::empty();
-    bad.writes = vec![put("test.Invoice", "i")];
-    bad.links = vec![buys("a", false), settled()];
-    assert_eq!(
-        cell.commit(bad).expect_err("new mismatched paths").code(),
-        "core.graph.invalid_link"
-    );
-    let mut optional = CellCommit::empty();
-    optional.writes = vec![put("test.Invoice", "i")];
-    optional.links = vec![buys("a", false)];
-    cell.commit(optional)
-        .expect("optional path does not assert existence");
-    let mut attach = CellCommit::empty();
-    attach.links = vec![settled()];
-    assert_eq!(
-        cell.commit(attach)
-            .expect_err("existing subject with link-only write")
-            .code(),
-        "core.graph.invalid_link"
-    );
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    #[allow(
+        clippy::expect_used,
+        reason = "a failed test step reports its fixture or commit context"
+    )]
+    fn new_mismatched_graph_refuses_and_optional_missing_path_is_valid(buyer in "buyer-[a-z]{1,16}") {
+        type Cell = SqliteCell<FactEvent, JsonObject, JsonObject>;
+        let mut cell = Cell::new(
+            HostStore::open_in_memory(model()).expect("store"),
+            "org_demo/dev",
+            |c| c.payload.clone(),
+        )
+        .expect("cell");
+        let mut seed = CellCommit::empty();
+        seed.writes = vec![
+            put("test.Party", buyer.as_str()),
+            put("test.Party", "b"),
+            put("test.Settlement", "s"),
+        ];
+        seed.links = vec![pays("b", false)];
+        cell.commit(seed).expect("settlement");
+        let mut bad = CellCommit::empty();
+        bad.writes = vec![put("test.Invoice", "i")];
+        bad.links = vec![buys(buyer.as_str(), false), settled()];
+        assert_eq!(
+            cell.commit(bad).expect_err("new mismatched paths").code(),
+            "core.graph.invalid_link"
+        );
+        let mut optional = CellCommit::empty();
+        optional.writes = vec![put("test.Invoice", "i")];
+        optional.links = vec![buys(buyer.as_str(), false)];
+        cell.commit(optional)
+            .expect("optional path does not assert existence");
+        let mut attach = CellCommit::empty();
+        attach.links = vec![settled()];
+        assert_eq!(
+            cell.commit(attach)
+                .expect_err("existing subject with link-only write")
+                .code(),
+            "core.graph.invalid_link"
+        );
+    }
 }
 
 type Cell = SqliteCell<FactEvent, JsonObject, JsonObject>;
@@ -275,7 +281,7 @@ fn install(plain: &Model, equation: bool, at: u64) -> (Model, InstalledDefinitio
 fn invoice_graph(buyer: &str, payer: &str) -> CellCommit<FactEvent, JsonObject, JsonObject> {
     let mut seed = CellCommit::empty();
     seed.writes = vec![
-        put("test.Party", "a"),
+        put("test.Party", buyer),
         put("test.Party", "b"),
         put("test.Settlement", "s"),
         put("test.SpecialInvoice", "i"),
@@ -295,7 +301,7 @@ fn repay(from: &str, to: &str) -> CellCommit<FactEvent, JsonObject, JsonObject> 
     clippy::expect_used,
     reason = "a failed test step reports its fixture context"
 )]
-fn violating_graph() -> (Cell, Model, InstalledDefinitionInput) {
+fn violating_graph(buyer: &str) -> (Cell, Model, InstalledDefinitionInput) {
     let plain = Model::from_definitions(&types(), &[]).expect("model");
     let (v1, input) = install(&plain, false, 1);
     let mut cell = Cell::new(
@@ -305,59 +311,62 @@ fn violating_graph() -> (Cell, Model, InstalledDefinitionInput) {
     )
     .expect("cell");
     cell.install_definitions(v1, input, Some(0)).expect("v1");
-    cell.commit(invoice_graph("a", "b"))
+    cell.commit(invoice_graph(buyer, "b"))
         .expect("no equation governs v1");
     let (v2, input) = install(&plain, true, 2);
     (cell, v2, input)
 }
 
-#[test]
-#[allow(
-    clippy::expect_used,
-    clippy::panic,
-    reason = "a failed test step reports its fixture or commit context"
-)]
-fn install_refuses_an_equation_the_live_graph_already_violates() {
-    let (mut cell, v2, input) = violating_graph();
-    let error = cell
-        .install_definitions(v2.clone(), input.clone(), Some(1))
-        .expect_err("buyer = settlement.payer is already violated");
-    let CellError::DefinitionLawRefused { findings, .. } = error else {
-        panic!("expected a path-equation install refusal, got {error:?}");
-    };
-    let finding = findings.first().expect("one finding");
-    assert_eq!(findings.len(), 1, "{findings:?}");
-    assert_eq!(finding.object_type, "test.SpecialInvoice");
-    assert_eq!(finding.id, "i");
-    assert_eq!(finding.law.as_deref(), Some("test.Invoice.payer_is_buyer"));
-    assert!(!finding.unchecked, "{finding:?}");
-    assert!(finding.message.contains("core.graph.invalid_link"));
-    assert_eq!(
-        cell.owner()
-            .read()
-            .active_definitions_version()
-            .expect("version"),
-        Some(1),
-        "a refused install leaves v1 active"
-    );
-    cell.commit(repay("b", "a")).expect("repair under v1");
-    cell.install_definitions(v2, input, Some(1))
-        .expect("a satisfied equation installs");
-    let mut breaking = repay("a", "c");
-    breaking.writes = vec![put("test.Party", "c")];
-    assert_eq!(
-        cell.commit(breaking)
-            .expect_err("v2 enforces the equation")
-            .code(),
-        "core.graph.invalid_link"
-    );
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    #[allow(
+        clippy::expect_used,
+        clippy::panic,
+        reason = "a failed test step reports its fixture or commit context"
+    )]
+    fn install_refuses_an_equation_the_live_graph_already_violates(buyer in "buyer-[a-z]{1,16}") {
+        let (mut cell, v2, input) = violating_graph(&buyer);
+        let error = cell
+            .install_definitions(v2.clone(), input.clone(), Some(1))
+            .expect_err("buyer = settlement.payer is already violated");
+        let CellError::DefinitionLawRefused { findings, .. } = error else {
+            panic!("expected a path-equation install refusal, got {error:?}");
+        };
+        let finding = findings.first().expect("one finding");
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(finding.object_type, "test.SpecialInvoice");
+        assert_eq!(finding.id, "i");
+        assert_eq!(finding.law.as_deref(), Some("test.Invoice.payer_is_buyer"));
+        assert!(!finding.unchecked, "{finding:?}");
+        assert!(finding.message.contains("core.graph.invalid_link"));
+        assert_eq!(
+            cell.owner()
+                .read()
+                .active_definitions_version()
+                .expect("version"),
+            Some(1),
+            "a refused install leaves v1 active"
+        );
+        cell.commit(repay("b", buyer.as_str())).expect("repair under v1");
+        cell.install_definitions(v2, input, Some(1))
+            .expect("a satisfied equation installs");
+        let mut breaking = repay(buyer.as_str(), "c");
+        breaking.writes = vec![put("test.Party", "c")];
+        assert_eq!(
+            cell.commit(breaking)
+                .expect_err("v2 enforces the equation")
+                .code(),
+            "core.graph.invalid_link"
+        );
+    }
 }
 
 #[allow(
     clippy::expect_used,
     reason = "a failed test step reports its fixture context"
 )]
-fn stale_graph_handles() -> (tempfile::TempDir, Model, Cell, Cell) {
+fn stale_graph_handles(buyer: &str) -> (tempfile::TempDir, Model, Cell, Cell) {
     let dir = tempfile::tempdir().expect("temporary cell");
     let path = dir.path().join("cell.sqlite");
     let plain = Model::from_definitions(&types(), &[]).expect("model");
@@ -370,7 +379,7 @@ fn stale_graph_handles() -> (tempfile::TempDir, Model, Cell, Cell) {
         .install_definitions(v1.clone(), input, Some(0))
         .expect("v1");
     first
-        .commit(invoice_graph("a", "a"))
+        .commit(invoice_graph(buyer, buyer))
         .expect("consistent graph");
     let stale = Cell::open(&path, v1, StoreOptions::default(), SCOPE, |c| {
         c.payload.clone()
@@ -383,39 +392,42 @@ fn stale_graph_handles() -> (tempfile::TempDir, Model, Cell, Cell) {
     (dir, plain, first, stale)
 }
 
-#[test]
-#[allow(
-    clippy::expect_used,
-    reason = "a failed test step reports its fixture or commit context"
-)]
-fn sibling_handle_with_a_stale_model_cannot_commit_under_new_definitions() {
-    let (_directory, _plain, mut first, mut stale) = stale_graph_handles();
-    let receipts = first.owner().read().receipts().expect("receipts").len();
-    stale.advance_to(LogicalTime::from_millis(10));
-    let error = stale
-        .commit(repay("a", "b"))
-        .expect_err("v1 guards cannot admit a commit the v2 receipt would name");
-    assert!(
-        format!("{error:?}").contains("DefinitionVersionConflict"),
-        "{error:?}"
-    );
-    assert!(
-        format!("{error:?}").contains("expected: Some(1), actual: Some(2)"),
-        "{error:?}"
-    );
-    assert_eq!(
-        stale.owner().read().receipts().expect("receipts").len(),
-        receipts,
-        "the stale handle committed nothing"
-    );
-    first.advance_to(LogicalTime::from_millis(10));
-    assert_eq!(
-        first
-            .commit(repay("a", "b"))
-            .expect_err("v2 enforces the equation")
-            .code(),
-        "core.graph.invalid_link"
-    );
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    #[allow(
+        clippy::expect_used,
+        reason = "a failed test step reports its fixture or commit context"
+    )]
+    fn sibling_handle_with_a_stale_model_cannot_commit_under_new_definitions(buyer in "buyer-[a-z]{1,16}") {
+        let (_directory, _plain, mut first, mut stale) = stale_graph_handles(&buyer);
+        let receipts = first.owner().read().receipts().expect("receipts").len();
+        stale.advance_to(LogicalTime::from_millis(10));
+        let error = stale
+            .commit(repay(buyer.as_str(), "b"))
+            .expect_err("v1 guards cannot admit a commit the v2 receipt would name");
+        assert!(
+            format!("{error:?}").contains("DefinitionVersionConflict"),
+            "{error:?}"
+        );
+        assert!(
+            format!("{error:?}").contains("expected: Some(1), actual: Some(2)"),
+            "{error:?}"
+        );
+        assert_eq!(
+            stale.owner().read().receipts().expect("receipts").len(),
+            receipts,
+            "the stale handle committed nothing"
+        );
+        first.advance_to(LogicalTime::from_millis(10));
+        assert_eq!(
+            first
+                .commit(repay(buyer.as_str(), "b"))
+                .expect_err("v2 enforces the equation")
+                .code(),
+            "core.graph.invalid_link"
+        );
+    }
 }
 /// These backfills carry no calls, so nothing is ever authorized.
 struct NoCalls;
@@ -429,64 +441,70 @@ impl norn_kernel::ActionAuthorizer for NoCalls {
     }
 }
 
-#[test]
-#[allow(
-    clippy::expect_used,
-    clippy::panic,
-    reason = "a failed test step reports its fixture or commit context"
-)]
-fn backfill_install_refuses_an_equation_a_remaining_row_violates() {
-    let (mut cell, v2, input) = violating_graph();
-    let error = cell
-        .install_definitions_with_backfill(v2, &input, Some(1), &[], &NoCalls)
-        .expect_err("the backfill leaves buyer != settlement.payer");
-    let CellError::DefinitionLawRefused { findings, .. } = error else {
-        panic!("expected a path-equation install refusal, got {error:?}");
-    };
-    assert_eq!(findings.len(), 1, "{findings:?}");
-    let finding = findings.first().expect("one finding");
-    assert_eq!(
-        (finding.object_type.as_str(), finding.id.as_str()),
-        ("test.SpecialInvoice", "i")
-    );
-    assert_eq!(finding.law.as_deref(), Some("test.Invoice.payer_is_buyer"));
-    assert_eq!(
-        cell.owner()
-            .read()
-            .active_definitions_version()
-            .expect("version"),
-        Some(1),
-        "the refused backfill install rolled back"
-    );
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    #[allow(
+        clippy::expect_used,
+        clippy::panic,
+        reason = "a failed test step reports its fixture or commit context"
+    )]
+    fn backfill_install_refuses_an_equation_a_remaining_row_violates(buyer in "buyer-[a-z]{1,16}") {
+        let (mut cell, v2, input) = violating_graph(&buyer);
+        let error = cell
+            .install_definitions_with_backfill(v2, &input, Some(1), &[], &NoCalls)
+            .expect_err("the backfill leaves buyer != settlement.payer");
+        let CellError::DefinitionLawRefused { findings, .. } = error else {
+            panic!("expected a path-equation install refusal, got {error:?}");
+        };
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        let finding = findings.first().expect("one finding");
+        assert_eq!(
+            (finding.object_type.as_str(), finding.id.as_str()),
+            ("test.SpecialInvoice", "i")
+        );
+        assert_eq!(finding.law.as_deref(), Some("test.Invoice.payer_is_buyer"));
+        assert_eq!(
+            cell.owner()
+                .read()
+                .active_definitions_version()
+                .expect("version"),
+            Some(1),
+            "the refused backfill install rolled back"
+        );
+    }
 }
 
-#[test]
-#[allow(
-    clippy::expect_used,
-    reason = "a failed test step reports its fixture or commit context"
-)]
-fn stale_handle_backfill_install_is_refused_inside_its_transaction() {
-    let (_directory, plain, first, mut stale) = stale_graph_handles();
-    let (v3, input) = install(&plain, true, 3);
-    let error = stale
-        .install_definitions_with_backfill(v3, &input, None, &[], &NoCalls)
-        .expect_err("a v1 handle cannot migrate from v2");
-    assert!(
-        matches!(
-            error,
-            CellError::DefinitionVersionConflict {
-                expected: Some(1),
-                actual: Some(2)
-            }
-        ),
-        "{error:?}"
-    );
-    assert_eq!(
-        first
-            .owner()
-            .read()
-            .active_definitions_version()
-            .expect("version"),
-        Some(2)
-    );
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    #[allow(
+        clippy::expect_used,
+        reason = "a failed test step reports its fixture or commit context"
+    )]
+    fn stale_handle_backfill_install_is_refused_inside_its_transaction(buyer in "buyer-[a-z]{1,16}") {
+        let (_directory, plain, first, mut stale) = stale_graph_handles(&buyer);
+        let (v3, input) = install(&plain, true, 3);
+        let error = stale
+            .install_definitions_with_backfill(v3, &input, None, &[], &NoCalls)
+            .expect_err("a v1 handle cannot migrate from v2");
+        assert!(
+            matches!(
+                error,
+                CellError::DefinitionVersionConflict {
+                    expected: Some(1),
+                    actual: Some(2)
+                }
+            ),
+            "{error:?}"
+        );
+        assert_eq!(
+            first
+                .owner()
+                .read()
+                .active_definitions_version()
+                .expect("version"),
+            Some(2)
+        );
+    }
 }
