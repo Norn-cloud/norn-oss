@@ -180,7 +180,7 @@
           {
             "artifactId": "data.Activity.interface",
             "version": "0.1.0",
-            "digest": "7819d90242424fc9c74e2b39e52a8a9c13ed3c7211fccbff79e4b4a9b694e375"
+            "digest": "664b39781cbd7563c15ef38a3710962b4959b1bc13503953091e4d5bc3e54932"
           },
           {
             "artifactId": "data.CatalogDataset.entity",
@@ -190,12 +190,12 @@
           {
             "artifactId": "data.Dataset.interface",
             "version": "0.1.0",
-            "digest": "f3ac59650904c7fae2180a3e10548d713c763d75dbdfdc175870d2cf8affee95"
+            "digest": "fe98082357bb36cb32662ef445da3a7503b18522f33d3f32c075f63d69296c16"
           },
           {
             "artifactId": "data.DatasetSnapshot.interface",
             "version": "0.1.0",
-            "digest": "5bd087d65a92fb6020a126fe4155c11327c1adde727143ab5555709a1f09889a"
+            "digest": "a5339042657298aa7229778a0fcd1376c20366588f996d5a76b4017cbbecd5fe"
           },
           {
             "artifactId": "data.Derivation.distinct_snapshots.law",
@@ -230,7 +230,7 @@
           {
             "artifactId": "data.Observation.interface",
             "version": "0.1.0",
-            "digest": "78356f68c6919e5de0df37430a5953f302c0e533f9de13eda94f536e89ae46d2"
+            "digest": "e616e19244ca7f7b3f630505c0aecdf35248a0aad8b1e40ec33f80dd9ecf864d"
           },
           {
             "artifactId": "data.PipelineRun.entity",
@@ -315,7 +315,7 @@
           "data.Derivation.output_known_after_activity_start",
           "data.QualityFinding.non_empty_offending_path"
         ],
-        "digest": "5c1a3e9e8dcf712a1b8f40f63033511d41e0ebb62f080a96cbd91a886c612916"
+        "digest": "17f8cc07c737640c86ea6714bb75ba888604bbd6773ee8cf7cdb1e7f8e6684dd"
       }
     }
   }

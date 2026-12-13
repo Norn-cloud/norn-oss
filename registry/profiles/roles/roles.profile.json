@@ -60,7 +60,7 @@
           {
             "artifactId": "norn.ontology-pack.workforce",
             "version": "0.2.0",
-            "digest": "ca2ff87afe2eb2e148239aa0b3b7fc30d54e8d1862ed07ecc1926e8878f90ba8"
+            "digest": "cc6832717250eeed687a3909fadbe2a9ea9ccba6a51bc9dbfa0b00e74fddd363"
           },
           {
             "artifactId": "org.Membership.entity",
@@ -85,14 +85,14 @@
           {
             "artifactId": "org.Post.entity",
             "version": "0.1.0",
-            "digest": "f82a31fa4ac902a469482d0a70f52d1739652c5173ad0adfa7480a2fbe5b0be3"
+            "digest": "e0f31fbf9f040d0cd77c0e8be1176aa68d6fb7d9d62fe2e3f0af7d659b317aa7"
           }
         ],
         "laws": [
           "org.Membership.valid_date_range",
           "org.OrgUnit.kind_is_organization"
         ],
-        "digest": "a20c3986886ee0782406a9cf5123c6a7652aedf2ac09f208561b001f542fd09e"
+        "digest": "f3a8532e77af8fb1c3328dc632e1e68cd4ee1e98fd5e18c494ccf63b3b407bd2"
       }
     }
   }

@@ -220,17 +220,17 @@
           {
             "artifactId": "core.TimeInterval.interface",
             "version": "0.1.0",
-            "digest": "d846dcf72448a05baaa4e59c3de2786b2136829bcc9becac7843a51098031207"
+            "digest": "4080ce2eda30e80f482efee19e2882285271278b4b837dc66c6b44d11c835c7b"
           },
           {
             "artifactId": "core.analytics.Restatement.entity",
             "version": "0.1.0",
-            "digest": "40726288e75848d02150014166afbe91af2bc88ee45f5378dd86e3edacb256ad"
+            "digest": "e8baef790fda3664a7aa3371b226649cd02ff61adaa412e9845f2c9f1475da99"
           },
           {
             "artifactId": "core.analytics.RestatementEvidence.interface",
             "version": "0.1.0",
-            "digest": "fdf38db554bf2afb4c45d10a177eeb182dad65d80eaab68efeb1b1de85627ea3"
+            "digest": "5eedb25fb3f2eb90927c343f2d0d8fa576d29062dfee942ff653b4a51072e3e4"
           },
           {
             "artifactId": "core.analytics.restatement.access.policy",
@@ -255,7 +255,7 @@
           {
             "artifactId": "core.time",
             "version": "1.0.0",
-            "digest": "2f7d19798903483dc2ca97fb3de07a245933202955b845fbdef1c30a170ebd13"
+            "digest": "0ef309503ce4c70fc39be41ff6322ea2a05b1fa87cd9b3003e96760c04851f32"
           },
           {
             "artifactId": "core.units",
@@ -265,7 +265,7 @@
           {
             "artifactId": "core.value_types.entity",
             "version": "0.2.0",
-            "digest": "734704502a4d40eb53e84c30f82d0b831f7ce6f6a295104ce36c23586649280d"
+            "digest": "3645561dd464e3cd7f6938462913026e65ddae76273e2834a2dce81a68524986"
           },
           {
             "artifactId": "identity.BusinessUnit.entity",
@@ -290,7 +290,7 @@
           {
             "artifactId": "norn.SourceEvidence.interface",
             "version": "0.1.0",
-            "digest": "b5217a54f79714640ffdb8a7fd73a2f0da62d2f369ffc1af960a13c16d068c3f"
+            "digest": "baa2dfe175ef4e2705d78bbd29dd6618559b772ec8fb9d26c990c3dc5e477bd2"
           },
           {
             "artifactId": "party.Brand.entity",
@@ -305,13 +305,13 @@
           {
             "artifactId": "std.value_types.entity",
             "version": "0.2.0",
-            "digest": "14c5fbfb0584de07de6e5958fa93d543eda48f717de09c890a58acaef6572a19"
+            "digest": "ffc0c12a813e5d3962473f561335aff8eb84cad0180e885a279ef6303c7f6eb1"
           }
         ],
         "laws": [
           "core.analytics.restatement_policy"
         ],
-        "digest": "673313995ec519559fce36567b782ffed0b40ed4b4fb0820712f39c1c4e28253"
+        "digest": "faa88ae7ca59f0a3695b18f80b60854e1ba68dcb9cb1230b4a02433124c1e509"
       }
     }
   }

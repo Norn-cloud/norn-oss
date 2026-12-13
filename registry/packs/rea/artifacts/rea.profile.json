@@ -206,12 +206,12 @@
           {
             "artifactId": "core.Claim.interface",
             "version": "0.2.0",
-            "digest": "8124f89cebb285d53d079586b3a001196792677d676a6da3db6bdb7fed47ccdf"
+            "digest": "55cb32fa8c860cfca8ea024de249c7cd76b2a1f5c76ea900a735970edf7ca38a"
           },
           {
             "artifactId": "core.Commitment.interface",
             "version": "0.2.0",
-            "digest": "deb2fe1804977324b7b175222ee7356ba4d0b96d3448cdf85d2ef586695bf54f"
+            "digest": "69b7c90c2dfb666486070e37fdc131340c76235fe19402489495af7f5f464308"
           },
           {
             "artifactId": "core.Conversion.interface",
@@ -236,7 +236,7 @@
           {
             "artifactId": "core.EconomicEvent.interface",
             "version": "0.2.0",
-            "digest": "d7f731febb6166f24918f30d5cdb12d0bb3b728c916083c363bad8ae06784313"
+            "digest": "35442dd75d4257799691cac7bdd32e5689467076fab75d23b4f10d469c2b395d"
           },
           {
             "artifactId": "core.EconomicEvent.reversal_matches_original.law",
@@ -251,7 +251,7 @@
           {
             "artifactId": "core.Hold.interface",
             "version": "0.2.0",
-            "digest": "2adbd813289ca270e6ab8ad17b1f70d55e3aefb7c650db083b5d1b4d2bb78906"
+            "digest": "a7ddff2c12412699b093b4821d79dab6fbcdef4e72d7b0157c1898b9830b92b5"
           },
           {
             "artifactId": "core.Hold.measure_matches_resource.law",
@@ -271,7 +271,7 @@
           {
             "artifactId": "core.LedgerEffect.interface",
             "version": "0.2.0",
-            "digest": "6d1d2903d9906cb6a59a6f7c8e264ed812c73f59eb3af36cf2b8d0f3cc1da2ea"
+            "digest": "d33a46a17c48b4dea1578f059612653195c35a98404a7c1074fd24395f30fe53"
           },
           {
             "artifactId": "core.Process.interface",
@@ -281,7 +281,7 @@
           {
             "artifactId": "core.Resource.interface",
             "version": "0.2.0",
-            "digest": "c35854d4110ae15d733da1f840e4c31c4202b5798a292f10580df31ae6324d1c"
+            "digest": "5959ba2e50f8f9909e899dfa8e6ba8bbd347b0a10a703b800501572a1324a941"
           },
           {
             "artifactId": "core.ReversibleEvent.interface",
@@ -331,7 +331,7 @@
           "core.ValuedEvent.effects_balance",
           "core.ValuedLedgerEffect.currency_matches_event"
         ],
-        "digest": "e85312bc2fba7deeb1f70183ac495e3a4fbbb503c72fe331578346dd418aa8be"
+        "digest": "f7c00c9200d8833d5dffd7b118812efba42a1edda5663bb9baf03d3fbe03b60a"
       }
     }
   }
