@@ -700,33 +700,32 @@ mod cases {
         }
         let mut table = jdm_table(JdmHitPolicy::First, &["r.flag"], &[&["true"], &["false"]]);
         let mut fee = output.clone();
-        fee.id = "fee".into();
-        fee.field = "amount".into();
+        (fee.id, fee.field) = ("fee".into(), "amount".into());
         table.outputs = vec![output, fee];
-        for row in &mut table.rules {
+        let amounts = ["2.50", "0.75"];
+        for (row, amount) in table.rules.iter_mut().zip(amounts) {
             row.cells.insert("out".into(), ZenExpression("true".into()));
-            row.cells.insert("fee".into(), ZenExpression("2.50".into()));
+            row.cells.insert("fee".into(), ZenExpression(amount.into()));
         }
         let lowered = lower_decision_table(&table, &ty).unwrap();
         assert_eq!(lowered.rows, ["r0", "r1"]);
         for (i, arm) in lowered.table.arms.iter().enumerate() {
             let slot = |offset: usize| ValueId::from_raw(u32::try_from(i * 3 + offset).unwrap());
             let fields = [("result".into(), slot(0)), ("amount".into(), slot(1))].into();
-            let bindings = &arm.body.lets;
-            let members = [
-                ("result".into(), bindings[0].ty.clone()),
-                ("amount".into(), bindings[1].ty.clone()),
-            ]
-            .into();
-            assert_eq!(bindings[2].ty, CoreType::Record { members });
+            let amount = amounts[i];
+            let qty = decimal_column(2, amount, amount);
+            let members = [("result".into(), CoreType::Bool), ("amount".into(), qty)].into();
+            let value = Literal::Decimal(dec(amount));
+            assert_eq!(arm.body.lets[1].op, Op::Const { value });
+            assert_eq!(arm.body.lets[2].ty, CoreType::Record { members });
             assert_eq!(arm.body.result, slot(2));
             assert_eq!(arm.body.lets[2].op, Op::Record { fields });
         }
         let bad_fields = ["result", " result ", "a.b", "fee[]", ""].map(|field| ("fee", field));
         let bad_ids = [("out", "amount"), ("r.flag", "amount")];
         for (key, field) in bad_fields.into_iter().chain(bad_ids) {
-            table.outputs[1].field = field.into();
-            table.outputs[1].id = key.into();
+            let bad = &mut table.outputs[1];
+            (bad.id, bad.field) = (key.into(), field.into());
             let err = lower_decision_table(&table, &ty).unwrap_err();
             assert!(matches!(err, LowerError::InvalidOutput { .. }));
         }
