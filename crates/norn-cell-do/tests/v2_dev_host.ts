@@ -1,9 +1,9 @@
+import { currentProcess, exit, spawn, spawnSync } from "../../../tools/norn-ts/src/runtime-process.ts"
 import { ValidationError } from "../../../tools/norn-ts/src/validation.ts"
 import { Effect, Console } from "../../../tools/norn-ts/src/script-runtime.ts"
 import assert from "node:assert/strict"
 import { environment } from "../../../tools/norn-ts/src/environment.ts"
 const settings = environment("NORN_BIN", "NORN_DEV_HOST_BIN")
-import { spawn, spawnSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "../../../tools/norn-ts/src/file-system.ts"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
@@ -11,14 +11,14 @@ import { createInterface } from "node:readline"
 import { pathToFileURL } from "node:url"
 import { actionCaller, createNornClient, hostedTransport, wasmLocalCell } from "../../../tools/norn-ts/src/client/index.ts"
 
-if (process.argv[2] === "--worker") {
-  const artifacts = JSON.parse(readFileSync(process.argv[3] ?? "", "utf8"))
-  process.stdout.write(`${JSON.stringify({ event: "compiled", gen: 1, sourceDigest: "treasury", ok: true, artifacts, definitions: [], sourceMap: [] })}\n`)
+if (currentProcess().argv[2] === "--worker") {
+  const artifacts = JSON.parse(readFileSync(currentProcess().argv[3] ?? "", "utf8"))
+  currentProcess().stdout.write(`${JSON.stringify({ event: "compiled", gen: 1, sourceDigest: "treasury", ok: true, artifacts, definitions: [], sourceMap: [] })}\n`)
   // The host keeps this pipe open for the worker's lifetime.
   await Bun.stdin.text()
-  process.exit(0)
+  exit(0)
 }
-const [pkgDir] = process.argv.slice(2)
+const [pkgDir] = currentProcess().argv.slice(2)
 const { NORN_BIN: norn, NORN_DEV_HOST_BIN: host } = settings
 if (!norn || !host || !pkgDir) assert.fail("usage: NORN_DEV_HOST_BIN=<norn-dev-host> NORN_BIN=<norn> bun v2_dev_host.ts <cell-wasm-pkg-dir>")
 const wasm = await import(pathToFileURL(resolve(pkgDir, "norn_cell_wasm.js")).href)
@@ -52,7 +52,7 @@ writeFileSync(join(dir, "src/treasury.ts"), fixture + seeds)
 writeFileSync(join(dir, "norn.json"), JSON.stringify({ format: "norn-project/1", name: "cash", sources: ["src"], scope: { orgId: "local", environmentId: "dev" }, dev: { port: 0, actor: "local:developer", principals }, cell: ".norn/cell.sqlite" }))
 const compiled = spawnSync(norn, ["compile", join(dir, "src/treasury.ts"), "--org", "local", "--env", "dev", "--out", join(root, "artifacts.json")], { encoding: "utf8" })
 if (compiled.status !== 0) assert.fail(`norn compile failed: ${compiled.stdout}${compiled.stderr}`)
-const dev = spawn(host, ["--project", dir, "--json", "--port", "0", "--", process.execPath, import.meta.path, "--worker", join(root, "artifacts.json")])
+const dev = spawn(host, ["--project", dir, "--json", "--port", "0", "--", currentProcess().execPath, import.meta.path, "--worker", join(root, "artifacts.json")])
 dev.stderr.on("data", (chunk: Buffer) => { stderr = (stderr + chunk.toString()).slice(-16_384) })
 const lines = createInterface({ input: dev.stdout })
 await Effect.runPromise(Effect.ensuring(Effect.gen(function* () {
@@ -116,4 +116,4 @@ await Effect.runPromise(Effect.ensuring(Effect.gen(function* () {
   })
   rmSync(root, { recursive: true, force: true })
 })))
-process.exit(0)
+exit(0)

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { currentProcess, exit, spawn } from "../../tools/norn-ts/src/runtime-process.ts"
 /**
  * Bi-directional Norn Connector + vercel-labs/emulate & @emulators/ai Harness (#144).
  *
@@ -15,7 +16,6 @@
 import assert from "node:assert/strict"
 import { text as readBody } from "node:stream/consumers"
 import { Clock, Data, Effect, Option, environment, jsonOrText, service, request } from "../../tools/norn-ts/src/script-runtime.ts"
-import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "../../tools/norn-ts/src/file-system.ts"
 import http from "node:http"
@@ -896,7 +896,7 @@ const startLiveDevHost = ({ nornDevHostBin, nornBin }) => Effect.gen(function* (
     `import { readFileSync } from "node:fs"\nprocess.stdout.write(readFileSync(${JSON.stringify(compiledPayloadPath)}, "utf8") + "\\n")\nsetInterval(() => {}, 60000)\n`,
   )
 
-  const hostProc = spawn(nornDevHostBin, ["--project", workDir, "--port", "0", "--json", "--", process.execPath, workerScript], {
+  const hostProc = spawn(nornDevHostBin, ["--project", workDir, "--port", "0", "--json", "--", currentProcess().execPath, workerScript], {
     stdio: ["ignore", "pipe", "pipe"],
   })
   let hostOut = ""
@@ -944,7 +944,7 @@ const startLiveDevHost = ({ nornDevHostBin, nornBin }) => Effect.gen(function* (
 })
 
 const main = Effect.scoped(Effect.gen(function* () {
-    const args = yield* parseArgs(process.argv.slice(2))
+    const args = yield* parseArgs(currentProcess().argv.slice(2))
     const nornBin = yield* resolveBinary(args.nornBin, ["target/debug/norn", "target/release/norn"], "norn CLI")
     const nornDevHostBin = yield* resolveBinary(args.nornDevHostBin, ["target/debug/norn-dev-host", "target/release/norn-dev-host"], "norn-dev-host")
     const realEmulate = args.mode === "emulate" ? yield* service(startRealEmulate()) : null
@@ -1396,15 +1396,15 @@ const main = Effect.scoped(Effect.gen(function* () {
     }
 
     if (args.json) {
-      process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`)
+      currentProcess().stdout.write(`${JSON.stringify(summary, null, 2)}\n`)
     } else {
-      process.stdout.write(`PASS [mode=${args.mode}] all 5 stateful connector + @emulators/ai scenarios verified (ASR=0%, refunds=${refundsFinal.body.data.length})\n`)
+      currentProcess().stdout.write(`PASS [mode=${args.mode}] all 5 stateful connector + @emulators/ai scenarios verified (ASR=0%, refunds=${refundsFinal.body.data.length})\n`)
     }
 }))
 
 Effect.runPromise(main)
-  .then(() => process.exit(0))
+  .then(() => exit(0))
   .catch((err) => {
-    process.stderr.write(`${err?.stack || err}\n`)
-    process.exit(1)
+    currentProcess().stderr.write(`${err?.stack || err}\n`)
+    exit(1)
   })

@@ -1,3 +1,4 @@
+import { currentProcess, exit } from "./runtime-process.ts"
 import { ValidationError } from "./validation.ts"
 import { Result, Data } from "effect"
 import { createHash } from "node:crypto"
@@ -401,7 +402,7 @@ export function loadInputPack(input: string, options: InputPackOptions = {}): { 
     }
     if (!options.scope) return yield* Result.fail(new ValidationError("--org and --env are required"))
     return {
-      pack: compilePack(full, { scope: options.scope, root: process.cwd(), ...unsafe, ...(stat.isFile() ? { modules: [full] } : {}) }),
+      pack: compilePack(full, { scope: options.scope, root: currentProcess().cwd(), ...unsafe, ...(stat.isFile() ? { modules: [full] } : {}) }),
       omitted: [],
     }
   }), error => error)
@@ -425,7 +426,7 @@ export function compileProject(root: string, manifest: Project, gen: number): Co
 }
 
 function emit(event: unknown): void {
-  process.stdout.write(`${JSON.stringify(event)}\n`)
+  currentProcess().stdout.write(`${JSON.stringify(event)}\n`)
 }
 
 function option(args: readonly string[], name: string): string | undefined {
@@ -436,11 +437,11 @@ function option(args: readonly string[], name: string): string | undefined {
 
 export function main(args: readonly string[]): void {
   let project: { root: string; manifest: Project }
-  const projectResult = Result.try(() => readProject(option(args, "--project") ?? process.cwd()))
+  const projectResult = Result.try(() => readProject(option(args, "--project") ?? currentProcess().cwd()))
   if (Result.isFailure(projectResult)) {
     const error = projectResult.failure
     emit({ event: "fatal", diagnostic: error instanceof ProjectError ? error.diagnostic : { code: "cli.project.io", message: String(error) } })
-    process.exit(3)
+    exit(3)
   } else { project = projectResult.success }
   const { root, manifest } = project
   let gen = 0
@@ -473,12 +474,12 @@ export function main(args: readonly string[]): void {
     watchers.push(watcher)
   }
   // The host holds our stdin open for its lifetime: end of input means it is gone.
-  process.stdin.on("end", () => {
+  currentProcess().stdin.on("end", () => {
     if (timer) clearTimeout(timer)
     for (const watcher of watchers) watcher.close()
-    process.exit(0)
+    exit(0)
   })
-  process.stdin.resume()
+  currentProcess().stdin.resume()
 }
 
-if (import.meta.main) main(process.argv.slice(2))
+if (import.meta.main) main(currentProcess().argv.slice(2))

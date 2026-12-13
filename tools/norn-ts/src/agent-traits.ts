@@ -1,3 +1,4 @@
+import { Array } from "effect"
 /** One single-rule instruction a coding agent loads from `.agents/traits/`. */
 interface AgentTrait {
   readonly id: string
@@ -90,16 +91,16 @@ const AGENT_TRAITS: ReadonlyArray<AgentTrait> = [
 ]
 
 const FENCE = "```"
-const bullets = (items: ReadonlyArray<string>) => items.map((item) => `- ${item}`).join("\n")
+const bullets = (items: ReadonlyArray<string>) => Array.map(items, (item) => `- ${item}`).join("\n")
 
 const renderTrait = (trait: AgentTrait): string =>
   `# ${trait.id}\n\n${trait.summary}\n\n**Rule:** ${trait.rule}\n\n## Do\n\n${bullets(trait.do)}\n\n## Avoid\n\n${bullets(trait.avoid)}\n\n## Verify\n\n${FENCE}bash\n${trait.verify.join("\n")}\n${FENCE}\n${trait.enforcement === undefined ? "" : `\n${trait.enforcement}\n`}`
 
 /** The `.agents/traits/` starter pack `norn-ts init` writes: one Markdown file per trait and an `index.json` manifest. */
 export function traitFiles(): Record<string, string> {
-  const index = { format: "norn-agent-traits/1", traits: AGENT_TRAITS.map(({ id, summary }) => ({ id, summary, file: `${id}.md` })) }
+  const index = { format: "norn-agent-traits/1", traits: Array.map(AGENT_TRAITS, ({ id, summary }) => ({ id, summary, file: `${id}.md` })) }
   return {
     ".agents/traits/index.json": `${JSON.stringify(index, null, 2)}\n`,
-    ...Object.fromEntries(AGENT_TRAITS.map((trait) => [`.agents/traits/${trait.id}.md`, renderTrait(trait)])),
+    ...Object.fromEntries(Array.map(AGENT_TRAITS, (trait) => [`.agents/traits/${trait.id}.md`, renderTrait(trait)])),
   }
 }

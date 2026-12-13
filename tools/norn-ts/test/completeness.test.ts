@@ -1,9 +1,9 @@
+import { spawnSync } from "../src/runtime-process.ts"
 import { Effect } from "effect"
 import { environment } from "../src/environment.ts"
 const settings = environment("CI", "NORN_BIN", "NORN_CHECKER_WASM_PKG")
 import { test } from "bun:test"
 import assert from "node:assert/strict"
-import { spawnSync } from "node:child_process"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "../src/file-system.ts"
 import { tmpdir } from "node:os"
 import { join } from "node:path"

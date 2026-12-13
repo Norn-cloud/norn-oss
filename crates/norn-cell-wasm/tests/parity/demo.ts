@@ -1,3 +1,4 @@
+import { currentProcess, exit } from "../../../../tools/norn-ts/src/runtime-process.ts"
 import { Effect, Console } from "../../../../tools/norn-ts/src/script-runtime.ts"
 import assert from "node:assert/strict"
 import { readFileSync } from "../../../../tools/norn-ts/src/file-system.ts"
@@ -6,7 +7,7 @@ import { createInterface } from "node:readline"
 import { pathToFileURL } from "node:url"
 import { actionCaller, createNornClient, hostedTransport, type NornTransport, type Send, wasmLocalCell } from "../../../../tools/norn-ts/src/client/index.ts"
 
-const [pkgDir, nativeDir] = process.argv.slice(2)
+const [pkgDir, nativeDir] = currentProcess().argv.slice(2)
 if (!pkgDir || !nativeDir) assert.fail("usage: bun demo.ts <cell-pkg-dir> <native-out-dir>, spawned by the local_cell test")
 const wasm = await import(pathToFileURL(resolve(pkgDir, "norn_cell_wasm.js")).href)
 wasm.initSync({ module: readFileSync(resolve(pkgDir, "norn_cell_wasm_bg.wasm")) })
@@ -16,9 +17,9 @@ function fail(message: string): never {
 }
 const snapshotOf = (name: string): string => (cases.find((c: { name: string }) => c.name === name) ?? fail(`no case ${name}`)).snapshot
 
-const replies = createInterface({ input: process.stdin })[Symbol.asyncIterator]()
+const replies = createInterface({ input: currentProcess().stdin })[Symbol.asyncIterator]()
 const viaHost: Send = (url, init) => Effect.runPromise(Effect.gen(function* () {
-    process.stdout.write(`POST ${new URL(url).pathname} ${String(init?.body)}\n`)
+    currentProcess().stdout.write(`POST ${new URL(url).pathname} ${String(init?.body)}\n`)
     const reply: string = ((yield* Effect.promise(() => replies.next()))).value ?? fail("the host closed")
     const space = reply.indexOf(" ")
     return new Response(reply.slice(space + 1), { status: Number(reply.slice(0, space)), headers: { "content-type": "application/json" } })
@@ -66,4 +67,4 @@ if (unknown.ok || unknown.refusal.code !== "norn.submit.unknown" || outcome?.sta
   fail(`expected an unknown outcome, got ${JSON.stringify(outcome)}`)
 }
 Effect.runSync(Console.log(`demo: offline ${unsigned.refusal.code}; hosted commit ${settled.receiptHash} == preview; refused locally (${blocked.refusal.code}: ${fix}); lost reply settles ${outcome.status}`))
-process.exit(0)
+exit(0)

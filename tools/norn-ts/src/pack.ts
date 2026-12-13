@@ -1,3 +1,4 @@
+import { currentProcess } from "./runtime-process.ts"
 import { Result } from "effect"
 import { ValidationError } from "./validation.ts"
 import { existsSync, readFileSync, readdirSync, statSync } from "./file-system.ts"
@@ -151,7 +152,7 @@ function commonDir(paths: ReadonlyArray<string>): string {
 export function compilePack(dir: string, options: PackOptions): PackResult {
   return Result.getOrThrowWith(Result.gen(function* () {
     const profile = loadProfile().profile
-    const root = resolve(options.root ?? process.cwd())
+    const root = resolve(options.root ?? currentProcess().cwd())
     const registryPath = options.registry === undefined ? undefined : resolve(root, options.registry)
     const registryPackagePath = registryPath ? posix(relative(root, registryPath)) : undefined
     if (options.registry !== undefined && (!registryPackagePath || registryPackagePath === "." || registryPackagePath.startsWith("../") || registryPackagePath === "..")) {

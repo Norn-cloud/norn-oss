@@ -1,3 +1,4 @@
+import { Option, Record as Dict } from "effect"
 import type { Json } from "./canonical.ts"
 import type { CheckerAbi, CheckerDiagnostic, LawVerdict } from "./checker-abi.ts"
 import type { SourceLocation } from "./builder/diagnostics.ts"
@@ -19,8 +20,8 @@ export interface CompiledExample {
 function resolvePointer(document: unknown, pointer: string): unknown {
   if (pointer === "") return document
   return pointer.slice(1).split("/").map((part) => part.replace(/~1/g, "/").replace(/~0/g, "~")).reduce<unknown>((node, key) => {
-    if (node === null || typeof node !== "object" || !Object.hasOwn(node, key)) return undefined
-    return (node as Record<string, unknown>)[key]
+    if (node === null || typeof node !== "object") return undefined
+    return Option.getOrUndefined(Dict.get(node as Record<string, unknown>, key))
   }, document)
 }
 

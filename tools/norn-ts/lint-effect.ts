@@ -1,3 +1,5 @@
+import { readFileSync } from "./src/file-system.ts"
+import { currentProcess } from "./src/runtime-process.ts"
 import { limitsFor } from "../../crates/norn-skeleton-guard/effect-exceptions.ts"
 import { Console, Effect, Data, Schema } from "effect"
 import { resolve, relative } from "node:path"
@@ -39,15 +41,15 @@ const inventory = (paths: readonly string[]) => Effect.gen(function* () {
         return yield* new LintFailure({ message: `${file} is missing from lint:effect` })
       }
       rows.push(`excluded\t${file}`)
-    } else if (process.argv.includes("--inventory")) {
-      const source = yield* Effect.promise(() => Bun.file(resolve(root, file)).text())
+    } else if (currentProcess().argv.includes("--inventory")) {
+      const source = yield* Effect.try(() => readFileSync(resolve(root, file), "utf8"))
       const imports = ts.preProcessFile(source, true, true).importedFiles
       const usesEffect = imports.some(({ fileName }) => /^effect(?:\/|$)/.test(fileName) || fileName.endsWith("/script-runtime.ts"))
       const status = limitsFor(file) || !usesEffect ? "needs-effect" : "effect"
       rows.push(`${status}\t${file}`)
     }
   }
-  if (process.argv.includes("--inventory")) yield* Console.log(rows.join("\n"))
+  if (currentProcess().argv.includes("--inventory")) yield* Console.log(rows.join("\n"))
 })
 
 const lint = Effect.gen(function* () {

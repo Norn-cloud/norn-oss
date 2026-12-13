@@ -1,7 +1,8 @@
+import { readFileSync } from "./src/file-system.ts"
+import { currentProcess, execFileSync } from "./src/runtime-process.ts"
 import { Data, Effect } from "effect"
 import { environment } from "./src/environment.ts"
 /** Compare test declarations without loading or running either revision's code. */
-import { execFileSync } from "node:child_process"
 import { resolve } from "node:path"
 import { API } from "tsrs/async"
 import * as ts from "tsrs/ast"
@@ -126,14 +127,14 @@ const main = Effect.gen(function* () {
   yield* checkDetector
   const env = environment("CI", "NORN_CI_BASE")
   if (env.CI && !env.NORN_CI_BASE) return yield* new AuditError("CI requires NORN_CI_BASE")
-  const base = git("rev-parse", "--verify", "--end-of-options", (process.argv[2] ?? env.NORN_CI_BASE ?? "oss/main") + "^{commit}").trim()
+  const base = git("rev-parse", "--verify", "--end-of-options", (currentProcess().argv[2] ?? env.NORN_CI_BASE ?? "oss/main") + "^{commit}").trim()
   if (env.CI && base === git("rev-parse", "HEAD").trim()) return yield* new AuditError("Cannot compare CI against itself")
   const tracked = new Set(scripts(git("ls-tree", "-rz", "--name-only", base, "--", ...paths)))
   const changed = new Set(scripts(git("diff", "--no-renames", "--diff-filter=AMT", "--name-only", "-z", base, "--", ...paths) +
     git("ls-files", "-oz", "--exclude-standard", "--", ...paths)))
   const errors: string[] = []
   for (const file of changed) {
-    const text = yield* Effect.promise(() => Bun.file(file).text())
+    const text = yield* Effect.try(() => readFileSync(file, "utf8"))
     if (!/\b(?:test|it|spec|e2e|tests|__tests__)\b/.test(file) && !text.includes("bun:test")) continue
     const { plain, forbidden } = yield* audit(file, text)
     const previous = tracked.has(file) ? (yield* audit(file, git("show", base + ":" + file))).plain : []

@@ -1,3 +1,4 @@
+import { currentProcess } from "./runtime-process.ts"
 import { Effect, Result } from "effect"
 import { lstatSync, readFileSync, readdirSync, writeFileSync } from "./file-system.ts"
 import { extname, join, relative, resolve } from "node:path"
@@ -38,10 +39,10 @@ export function fmt(args: readonly string[]): number {
           const before = readFileSync(file, "utf8")
           const after = formatSource(file, before)
           if (after === before) continue
-          changed.push(relative(process.cwd(), file))
+          changed.push(relative(currentProcess().cwd(), file))
           if (!args.includes("--check")) writeFileSync(file, after)
         }
-        process.stdout.write(args.includes("--json") ? `${JSON.stringify({ changed, check: args.includes("--check") })}\n` : changed.map(path => `${path}\n`).join(""))
+        currentProcess().stdout.write(args.includes("--json") ? `${JSON.stringify({ changed, check: args.includes("--check") })}\n` : changed.map(path => `${path}\n`).join(""))
         return args.includes("--check") && changed.length ? 1 : 0
       }), error => error),
     catch: error => error instanceof ProjectError ? error :

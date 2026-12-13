@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { currentProcess, exit } from "./runtime-process.ts"
 /** Compile typed definitions and run the authoritative Rust checker ABI. */
 import { Cause, Effect, Result } from "effect"
 import { ProjectError } from "./project.ts"
@@ -12,7 +13,7 @@ function projectCommand(run: () => number | Promise<number | void>) {
   return Effect.runPromise(Effect.catchCause(Effect.promise(() => Promise.resolve(run())), cause => {
     const error = Cause.squash(cause)
     if (!(error instanceof ProjectError)) return Effect.die(error)
-    process.stdout.write(`${JSON.stringify(error.diagnostic)}\n`)
+    currentProcess().stdout.write(`${JSON.stringify(error.diagnostic)}\n`)
     return Effect.succeed(error.exitCode)
   }))
 }
@@ -27,60 +28,61 @@ const commandFlags: Readonly<Record<string, readonly string[]>> = {
   fmt: ["--check", "--json"], seed: ["--json", "--artifacts", "--manifest", "--state", "--strict-drift", "--actor"], explain: ["--wording", "--locale", "--json"],
   plan: ["--url", "--org", "--env", "--email", "--password-env", "--token-env", "--expected-version", "--json"],
 }
-const subcommand = process.argv[2] ?? ""
+const { argv } = currentProcess()
+const subcommand = argv[2] ?? ""
 const allowed = Object.hasOwn(commandFlags, subcommand) ? commandFlags[subcommand] : subcommand === "apply" ? commandFlags.plan : undefined
 if (allowed) {
-  const unknown = process.argv.slice(3).find((arg) => /^--?[a-z]/i.test(arg) && !allowed.includes(arg))
+  const unknown = argv.slice(3).find((arg) => /^--?[a-z]/i.test(arg) && !allowed.includes(arg))
   if (unknown) {
     const { closestFlag } = await import("./cli-flags.ts")
     const suggestion = closestFlag(unknown, allowed)
     const message = `Unknown flag ${unknown} for ${subcommand}.${suggestion ? ` Did you mean ${suggestion}?` : ""}`
-    if (process.argv.includes("--json")) {
-      process.stdout.write(`${JSON.stringify({ code: "cli.project.usage", message })}\n`)
-    } else process.stderr.write(`${message}\n`)
-    process.exit(2)
+    if (argv.includes("--json")) {
+      currentProcess().stdout.write(`${JSON.stringify({ code: "cli.project.usage", message })}\n`)
+    } else currentProcess().stderr.write(`${message}\n`)
+    exit(2)
   }
 }
 
-if (process.argv[2] === "--version" || process.argv[2] === "-V") {
+if (subcommand === "--version" || subcommand === "-V") {
   const { versionLine } = await import("./build-info.ts")
-  process.stdout.write(`${versionLine()}\n`)
-  process.exit(0)
+  currentProcess().stdout.write(`${versionLine()}\n`)
+  exit(0)
 }
-if (process.argv[2] === "fmt") {
+if (subcommand === "fmt") {
   const { fmt } = await import("./fmt.ts")
-  process.exit((await projectCommand(() => fmt(process.argv.slice(3)))) ?? 0)
+  exit((await projectCommand(() => fmt(argv.slice(3)))) ?? 0)
 }
-if (process.argv[2] === "explain") {
+if (subcommand === "explain") {
   const { explain } = await import("./explain.ts")
-  process.exit(await explain(process.argv.slice(3)))
+  exit(await explain(argv.slice(3)))
 }
-if (process.argv[2] === "codegen") {
+if (subcommand === "codegen") {
   const { codegenCli } = await import("./codegen.ts")
-  process.exit(await codegenCli(process.argv.slice(3)))
+  exit(await codegenCli(argv.slice(3)))
 }
-if (process.argv[2] === "dev") {
+if (subcommand === "dev") {
   const { dev } = await import("./dev.ts")
-  process.exit((await projectCommand(() => dev(process.argv.slice(3)))) ?? 0)
+  exit((await projectCommand(() => dev(argv.slice(3)))) ?? 0)
 }
-if (process.argv[2] === "seed") {
+if (subcommand === "seed") {
   const { seedCli } = await import("./seed.ts")
-  process.exit((await projectCommand(() => seedCli(process.argv.slice(3)))) ?? 0)
+  exit((await projectCommand(() => seedCli(argv.slice(3)))) ?? 0)
 }
-if (process.argv[2] === "plan" || process.argv[2] === "apply") {
+if (subcommand === "plan" || subcommand === "apply") {
   const { main } = await import("./apply.ts")
-  process.exit(await main(process.argv[2], process.argv.slice(3)))
+  exit(await main(subcommand, argv.slice(3)))
 }
-if (process.argv[2] === "setup") {
+if (subcommand === "setup") {
   const { setupCli } = await import("./setup.ts")
-  process.exit(await setupCli(process.argv.slice(3)))
+  exit(await setupCli(argv.slice(3)))
 }
-if (process.argv[2] === "init") {
+if (subcommand === "init") {
   const { init } = await import("./init.ts")
-  process.exit((await projectCommand(() => init(process.argv.slice(3)))) ?? 0)
+  exit((await projectCommand(() => init(argv.slice(3)))) ?? 0)
 }
 
-const [command, input, ...flags] = process.argv.slice(2)
+const [command, input, ...flags] = argv.slice(2)
 function option(name: string): string | undefined {
   const index = flags.indexOf(name)
   const value = index < 0 ? undefined : flags[index + 1]
@@ -88,28 +90,28 @@ function option(name: string): string | undefined {
 }
 const hasFlag = (name: string): boolean => flags.includes(name)
 if (!input || (command !== "check" && command !== "compile" && command !== "profile" && command !== "question" && command !== "dashboard")) {
-  process.stderr.write("usage: norn-ts <check|compile|profile> <pack-dir|file.ts> --org ID --env ID [--forbid-unsafe-zen] [--out FILE]\n       norn-ts question <file.ts> [--out FILE]\n       norn-ts dashboard <file.ts> [--out FILE]\n       norn-ts codegen --ts <artifacts.json|dir|pack-dir> [--base SET]... [--out FILE.d.ts] [--check]\n       norn-ts setup [--version TAG] [--base-url URL]\n       norn-ts init <dir> | norn-ts dev [--port N] [--json] | norn-ts seed [--json] | norn-ts fmt\n       norn-ts plan|apply <pack-dir|file.ts> --url URL --org ID --env ID (--email EMAIL --password-env VAR | --token-env VAR)\n")
-  process.exit(2)
+  currentProcess().stderr.write("usage: norn-ts <check|compile|profile> <pack-dir|file.ts> --org ID --env ID [--forbid-unsafe-zen] [--out FILE]\n       norn-ts question <file.ts> [--out FILE]\n       norn-ts dashboard <file.ts> [--out FILE]\n       norn-ts codegen --ts <artifacts.json|dir|pack-dir> [--base SET]... [--out FILE.d.ts] [--check]\n       norn-ts setup [--version TAG] [--base-url URL]\n       norn-ts init <dir> | norn-ts dev [--port N] [--json] | norn-ts seed [--json] | norn-ts fmt\n       norn-ts plan|apply <pack-dir|file.ts> --url URL --org ID --env ID (--email EMAIL --password-env VAR | --token-env VAR)\n")
+  exit(2)
 }
 if (!existsSync(input)) {
-  process.stderr.write(`${command}: ${input} does not exist\n`)
-  process.exit(2)
+  currentProcess().stderr.write(`${command}: ${input} does not exist\n`)
+  exit(2)
 }
 if (command === "profile") {
-  if (!statSync(input).isFile()) process.exit(1)
+  if (!statSync(input).isFile()) exit(1)
   const reports = new ProfileChecker().check([resolve(input)])
-  process.stdout.write(`${JSON.stringify(reports)}\n`)
-  process.exit(reports.every((report) => report.diagnostics.length === 0) ? 0 : 1)
+  currentProcess().stdout.write(`${JSON.stringify(reports)}\n`)
+  exit(reports.every((report) => report.diagnostics.length === 0) ? 0 : 1)
 }
 if (command === "question" || command === "dashboard") {
-  if (!statSync(input).isFile()) { process.stderr.write(`${command} expects one TypeScript module\n`); process.exit(2) }
+  if (!statSync(input).isFile()) { currentProcess().stderr.write(`${command} expects one TypeScript module\n`); exit(2) }
   const result = command === "question" ? compileQuestions(resolve(input)) : compileDashboards(resolve(input))
-  if (!result.ok) { process.stdout.write(`${JSON.stringify(result)}\n`); process.exit(1) }
+  if (!result.ok) { currentProcess().stdout.write(`${JSON.stringify(result)}\n`); exit(1) }
   const document = `${JSON.stringify("questions" in result ? result.questions : result.dashboards)}\n`
   const output = option("--out")
   if (output) writeFileSync(output, document)
-  else process.stdout.write(document)
-  process.exit(0)
+  else currentProcess().stdout.write(document)
+  exit(0)
 }
 // A project directory (one holding norn.json) is read exactly as `norn dev`
 // and `norn explain` read it: its manifest's sources and scope, its JSON
@@ -118,8 +120,8 @@ const project = statSync(input).isDirectory() && existsSync(join(input, "norn.js
 const orgId = option("--org")
 const environmentId = option("--env")
 if (!project && (!orgId || !environmentId)) {
-  process.stderr.write("--org and --env are required\n")
-  process.exit(2)
+  currentProcess().stderr.write("--org and --env are required\n")
+  exit(2)
 }
 if (command === "check") {
   // Before compiling: a project whose sources do not compile is told too.
@@ -133,18 +135,18 @@ const { pack, omitted } = loadInputPack(input, {
   ...(forbidUnsafeZen !== undefined ? { forbidUnsafeZen } : {}),
 })
 if (!pack.ok) {
-  process.stdout.write(`${JSON.stringify(pack)}\n`)
-  process.exit(1)
+  currentProcess().stdout.write(`${JSON.stringify(pack)}\n`)
+  exit(1)
 }
 if (command === "compile") {
   const output = option("--out")
   const document = `${JSON.stringify(pack.artifacts)}\n`
   if (output) writeFileSync(output, document)
-  else process.stdout.write(document)
+  else currentProcess().stdout.write(document)
 } else {
   const loaded = await Effect.runPromise(Effect.result(Effect.tryPromise(() => {
     const stale = staleCheckerWarning()
-    if (stale) process.stderr.write(`${stale}\n`)
+    if (stale) currentProcess().stderr.write(`${stale}\n`)
     return loadChecker()
   })))
   const checker = Result.getOrUndefined(loaded)
@@ -161,8 +163,8 @@ if (command === "compile") {
     const base = registeredCodes().get("cli.setup.checker_unavailable")?.message ?? ""
     const message = base ? (detail ? `${base} (${detail})` : base) : detail
     const refusal = new ProjectError("cli.setup.checker_unavailable", message, 2)
-    process.stderr.write(`${formatCliDiagnostic(cliDiagnostic(refusal))}\n`)
-    process.exit(refusal.exitCode)
+    currentProcess().stderr.write(`${formatCliDiagnostic(cliDiagnostic(refusal))}\n`)
+    exit(refusal.exitCode)
   }
   const { report } = admit(checker, pack)
   const { runExamples } = await import("./examples.ts")
@@ -170,7 +172,7 @@ if (command === "compile") {
   const diagnostics = [...pack.warnings, ...sourceMappedDiagnostics(report.diagnostics.diagnostics, pack.sourceMap), ...failedExamples]
   const admitted = report.admitted && failedExamples.length === 0
   const { omittedLines } = await import("./worker.ts")
-  for (const line of omittedLines(omitted)) process.stderr.write(`${line}\n`)
-  process.stdout.write(`${JSON.stringify({ ...report, admitted, diagnostics, ...(omitted.length > 0 ? { omittedDefinitions: omitted } : {}) })}\n`)
-  process.exit(admitted ? 0 : 1)
+  for (const line of omittedLines(omitted)) currentProcess().stderr.write(`${line}\n`)
+  currentProcess().stdout.write(`${JSON.stringify({ ...report, admitted, diagnostics, ...(omitted.length > 0 ? { omittedDefinitions: omitted } : {}) })}\n`)
+  exit(admitted ? 0 : 1)
 }

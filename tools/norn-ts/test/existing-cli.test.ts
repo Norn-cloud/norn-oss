@@ -1,3 +1,4 @@
+import { currentProcess } from "../src/runtime-process.ts"
 import { Effect } from "effect"
 import { test } from "bun:test"
 import assert from "node:assert/strict"
@@ -8,7 +9,7 @@ import pins from "./existing-cli-pins.json"
 
 test("existing_cli_output_unchanged", () => Effect.runPromise(Effect.gen(function* () {
     for (const pin of pins) {
-      const child = Bun.spawn([process.execPath, "tools/norn-ts/src/cli.ts", pin.command, pin.input, "--org", "org_demo", "--env", "dev"], {
+      const child = Bun.spawn([currentProcess().execPath, "tools/norn-ts/src/cli.ts", pin.command, pin.input, "--org", "org_demo", "--env", "dev"], {
         cwd: resolve(TOOL_ROOT, "../.."), stdout: "pipe", stderr: "pipe",
       })
       const [stdout, stderr, status] = (yield* Effect.promise(() => Promise.all([new Response(child.stdout).arrayBuffer(), new Response(child.stderr).text(), child.exited])))

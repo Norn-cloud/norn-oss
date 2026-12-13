@@ -1,3 +1,4 @@
+import { Array as Arr } from "effect"
 function distance(left: string, right: string): number {
   let previous = Array.from({ length: right.length + 1 }, (_, index) => index)
   for (let i = 0; i < left.length; i++) {
@@ -12,14 +13,8 @@ function distance(left: string, right: string): number {
 
 export function closestFlag(unknown: string, allowed: readonly string[]): string | undefined {
   const name = unknown.split("=", 1)[0]!
-  let best: string | undefined
-  let limit = 3
-  for (const flag of allowed) {
+  return Arr.reduce(allowed, { flag: undefined as string | undefined, score: 4 }, (best, flag) => {
     const score = distance(name, flag)
-    if (score <= limit && (best === undefined || score < limit)) {
-      limit = score
-      best = flag
-    }
-  }
-  return best
+    return score < best.score ? { flag, score } : best
+  }).flag
 }

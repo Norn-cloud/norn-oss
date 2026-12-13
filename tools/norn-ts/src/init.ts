@@ -1,3 +1,4 @@
+import { currentProcess } from "./runtime-process.ts"
 import { ValidationError } from "./validation.ts"
 import { Cause, Effect, Result } from "effect"
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "./file-system.ts"
@@ -218,11 +219,11 @@ const initProject = Effect.fnUntraced(function* (args: readonly string[]) {
     for (const relPath of written) rmSync(join(target, relPath))
   })))
   if (!flags.includes("--no-install")) {
-    const install = Bun.spawn([process.execPath, "install"], { cwd: target, stdout: flags.includes("--json") ? "ignore" : "inherit", stderr: "inherit" })
+    const install = Bun.spawn([currentProcess().execPath, "install"], { cwd: target, stdout: flags.includes("--json") ? "ignore" : "inherit", stderr: "inherit" })
     if ((yield* Effect.promise(() => install.exited)) !== 0) return yield* new ProjectError("cli.project.install", "Dependency installation failed; retry bun install in the project directory.", 3)
   }
   const load = packs ? packs.data.map((path) => ` --load ${path}`).join("") : ""
   const seed = packs?.seeded ? " (then, while it serves: bunx norn-ts seed)" : ""
   const result = { created: directory, manifest, files: validatedFiles.map(([relPath]) => relPath), next: `cd ${directory} && bunx norn-ts dev${load}${seed}` }
-  process.stdout.write(flags.includes("--json") ? json(result) : `created ${directory}/ (norn-project/1, scope org=${manifest.scope.orgId} env=${manifest.scope.environmentId})\n${template === "starter" ? `  src/product.ts   ${namespace}.Product, ${namespace}.product.add\n` : ""}${packs ? `  definitions/     the packs (${packs.sources.length} sources)\n${packs.data.length > 0 ? "  data/            their synthetic exports, snapshot and incremental rows\n" : ""}${packs.seeded ? "  seed/            the calls norn seed replays\n" : ""}` : ""}next: ${result.next}\n`)
+  currentProcess().stdout.write(flags.includes("--json") ? json(result) : `created ${directory}/ (norn-project/1, scope org=${manifest.scope.orgId} env=${manifest.scope.environmentId})\n${template === "starter" ? `  src/product.ts   ${namespace}.Product, ${namespace}.product.add\n` : ""}${packs ? `  definitions/     the packs (${packs.sources.length} sources)\n${packs.data.length > 0 ? "  data/            their synthetic exports, snapshot and incremental rows\n" : ""}${packs.seeded ? "  seed/            the calls norn seed replays\n" : ""}` : ""}next: ${result.next}\n`)
 })

@@ -1,3 +1,4 @@
+import { currentProcess, exit } from "../runtime-process.ts"
 import { Result } from "effect"
 import { ValidationError } from "../validation.ts"
 /**
@@ -420,10 +421,10 @@ export function readClientSchema(json: unknown): ClientSchema {
 }
 
 if (import.meta.main) {
-  const [input, output] = process.argv.slice(2)
+  const [input, output] = currentProcess().argv.slice(2)
   if (input === undefined || output === undefined) {
-    process.stderr.write("usage: bun src/codegen/v2.ts <compiled-output-or-client-schema.json> <generated/norn.ts>\n")
-    process.exit(2)
+    currentProcess().stderr.write("usage: bun src/codegen/v2.ts <compiled-output-or-client-schema.json> <generated/norn.ts>\n")
+    exit(2)
   }
   const json: unknown = JSON.parse(readFileSync(input, "utf8"))
   const module = record(json)["module"]

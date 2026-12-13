@@ -1,3 +1,4 @@
+import { currentProcess } from "./runtime-process.ts"
 import { Result } from "effect"
 import { ValidationError } from "./validation.ts"
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "./file-system.ts"
@@ -18,7 +19,7 @@ type Expansion<T extends Input> =
   | { readonly ok: true; readonly input: T; readonly positions: ReadonlyMap<string, ExpandedSource>; close(): void }
   | { readonly ok: false; readonly file: string; readonly diagnostic: Diagnostic }
 
-const pathKey = (root: string | undefined, file: string) => relative(root ?? process.cwd(), file).split(sep).join("/")
+const pathKey = (root: string | undefined, file: string) => relative(root ?? currentProcess().cwd(), file).split(sep).join("/")
 const maxBytes = 32 * 1024 * 1024
 const maxFileBytes = 4 * 1024 * 1024
 const maxFiles = 1024
@@ -89,7 +90,7 @@ export function prepareAuthoringInput<T extends Input>(input: T): Expansion<T> {
         input: {
           ...input,
           target: mirror(target),
-          root: mirror(input.root ?? process.cwd()),
+          root: mirror(input.root ?? currentProcess().cwd()),
           ...(input.modules && { modules: input.modules.map((mod, index) => ({ ...mod, path: mirror(roots[index]!) })) }),
         },
         positions,

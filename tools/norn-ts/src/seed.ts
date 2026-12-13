@@ -1,3 +1,4 @@
+import { currentProcess } from "./runtime-process.ts"
 import { Result, Cause, Effect, Option, Schema } from "effect"
 import { parseArtifactJson } from "./canonical.ts"
 import { existsSync, readFileSync, realpathSync, statSync } from "./file-system.ts"
@@ -198,12 +199,12 @@ export function seedCli(args: readonly string[]): Promise<number> {
         new ProjectError("cli.project.io", `Cannot run native norn apply: ${String(error)}`, 3))
     }) : readSeed(root)
     const result = yield* Effect.promise(() => seed(session, calls))
-    if (args.includes("--json")) process.stdout.write(`${JSON.stringify(result)}\n`)
+    if (args.includes("--json")) currentProcess().stdout.write(`${JSON.stringify(result)}\n`)
     else if (result.ok) {
-      process.stdout.write(`seeded ${result.calls} call(s)${result.parked.length > 0 ? `, ${result.parked.length} parked for a decision` : ""}\n`)
-      for (const call of result.parked) process.stdout.write(`  parked: ${call.step}, waiting on decision ${JSON.stringify(isRecord(call.decision) ? call.decision["id"] ?? null : null)}\n`)
+      currentProcess().stdout.write(`seeded ${result.calls} call(s)${result.parked.length > 0 ? `, ${result.parked.length} parked for a decision` : ""}\n`)
+      for (const call of result.parked) currentProcess().stdout.write(`  parked: ${call.step}, waiting on decision ${JSON.stringify(isRecord(call.decision) ? call.decision["id"] ?? null : null)}\n`)
     }
-    else process.stdout.write(`refused at ${result.step} (${result.status}): ${JSON.stringify(result.refusal)}\n`)
+    else currentProcess().stdout.write(`refused at ${result.step} (${result.status}): ${JSON.stringify(result.refusal)}\n`)
     return result.ok ? 0 : 1
   }))
 }

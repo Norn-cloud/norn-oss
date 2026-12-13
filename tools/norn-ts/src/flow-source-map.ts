@@ -1,3 +1,4 @@
+import { Array } from "effect"
 /** Read-only projection of authoring flow syntax onto admitted artifacts. */
 import type { Step } from "./builder/flow.ts"
 
@@ -160,12 +161,12 @@ export function flowSourceMapGraph(steps: ReadonlyArray<Step>): FlowSourceMapGra
           break
         }
         case "Route": {
-          const branches = step.branches.map((route, index) => routeBranch(
+          const branches = Array.map(step.branches, (route, index) => routeBranch(
             route.then,
             step.sourceMap?.branchLabels?.[index] ?? `branch-${index + 1}`,
           ))
           branches.push(routeBranch(step.otherwise, step.sourceMap?.otherwiseLabel ?? "otherwise"))
-          stepTails = branches.flatMap((shape) => shape.first ? shape.tails : id ? [id] : [])
+          stepTails = Array.flatMap(branches, (shape) => shape.first ? shape.tails : id ? [id] : [])
           break
         }
         case "CatchTag":

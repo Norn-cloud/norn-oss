@@ -1,3 +1,4 @@
+import { Record as Dict } from "effect"
 /**
  * Typed v2 authoring builders. Every call returns inert data with no callback, so the native
  * compiler (`crates/norn-authoring/src/compiler/v2`) lowers the same source to `RulePayloadV3`
@@ -180,7 +181,7 @@ export interface AffineAction<Id extends QualifiedId, C extends Bindings, Pr ext
 }
 
 const handles = <B extends Bindings, M extends BindingMode>(bindings: B | undefined, mode: M): Handles<B, M> =>
-  mint<Handles<B, M>>(Object.fromEntries(Object.entries(bindings ?? {}).map(([name, objectType]) => [name, { name, mode, objectType }])))
+  mint<Handles<B, M>>(Object.fromEntries(Dict.toEntries(bindings ?? {}).map(([name, objectType]) => [name, { name, mode, objectType }])))
 
 /** `Norn.law(spec)`: a boolean `RuleIR` v3 rule; `Norn.law(domain, spec)`: a universal law over every row of one object. */
 function law<const Id extends QualifiedId, const P extends Params>(spec: Omit<LawDefinition<Id, P>, "kind">): LawDefinition<Id, P>

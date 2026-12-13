@@ -1,7 +1,7 @@
+import { spawnSync } from "../src/runtime-process.ts"
 import { test } from "bun:test"
 import assert from "node:assert/strict"
 import { Data, Effect } from "effect"
-import { spawnSync } from "node:child_process"
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "../src/file-system.ts"
 import { tmpdir } from "node:os"
 import { join } from "node:path"

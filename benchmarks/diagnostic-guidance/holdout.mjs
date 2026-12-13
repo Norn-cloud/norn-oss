@@ -1,3 +1,4 @@
+import { currentProcess } from "../../tools/norn-ts/src/runtime-process.ts"
 import { ValidationError } from "../../tools/norn-ts/src/validation.ts"
 import { Effect, printLine, decodeJson } from "../../tools/norn-ts/src/script-runtime.ts"
 // Family split from the original pilot. Never supply this file to reviewers.
@@ -53,7 +54,7 @@ function compare(pair) {
     netCorrectByFamily: Object.fromEntries(byFamily) };
 }
 
-const [, , mode, arm] = process.argv;
+const [, , mode, arm] = currentProcess().argv;
 if (mode === "export" && arms.includes(arm)) {
   for (const id of ids) printLine(JSON.stringify({
     id, ...cases.get(id).input, rule: arm === "with" ? rule : "",

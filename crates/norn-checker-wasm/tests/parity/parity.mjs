@@ -1,13 +1,14 @@
+import { currentProcess, exit } from "../../../../tools/norn-ts/src/runtime-process.ts"
 import { Result, Effect, Console } from "../../../../tools/norn-ts/src/script-runtime.ts"
 import assert from "node:assert/strict";
 import { readFileSync } from "../../../../tools/norn-ts/src/file-system.ts";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const [pkgDir, nativeDir] = process.argv.slice(2);
+const [pkgDir, nativeDir] = currentProcess().argv.slice(2);
 if (!pkgDir || !nativeDir) {
   Effect.runSync(Console.error("usage: node parity.mjs <pkg-dir> <native-out-dir>"));
-  process.exit(2);
+  exit(2);
 }
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -394,4 +395,4 @@ if (Result.isFailure(operationResult)) {
   Effect.runSync(Console.error(`FAIL completeness client parity controls\n  ${error}`));
 }
 Effect.runSync(Console.log(`${failures === 0 ? "PASS" : "FAIL"} client parity boundary`));
-process.exit(failures === 0 ? 0 : 1);
+exit(failures === 0 ? 0 : 1);

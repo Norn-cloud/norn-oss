@@ -1,3 +1,4 @@
+import { currentProcess } from "../../tools/norn-ts/src/runtime-process.ts"
 import { ValidationError } from "../../tools/norn-ts/src/validation.ts"
 import { Effect, printLine, decodeJson, Result } from "../../tools/norn-ts/src/script-runtime.ts"
 // Synthetic diagnostic, valid repair, misleading repair. Export only blinded rows.
@@ -73,7 +74,7 @@ function baseline(predict) {
   return score(ids.map(id => ({ id, decision: predict(cases.get(id).input) })), 0);
 }
 
-const mode = process.argv[2];
+const mode = currentProcess().argv[2];
 if (mode === "--help") {
   printLine([
     "# Does the suggested repair address the diagnostic?",

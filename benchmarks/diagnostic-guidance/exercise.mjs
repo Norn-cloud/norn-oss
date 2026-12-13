@@ -1,10 +1,10 @@
+import { currentProcess, execFileSync } from "../../tools/norn-ts/src/runtime-process.ts"
 import { printLine } from "../../tools/norn-ts/src/script-runtime.ts"
 // Run from this directory. Keep evaluator inputs out of the reviewer process.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { evaluate } from "./metrics.mjs";
 
-const invoke = (args, input = "") => execFileSync(process.execPath, args, { input, encoding: "utf8" });
+const invoke = (args, input = "") => execFileSync(currentProcess().execPath, args, { input, encoding: "utf8" });
 const arms = ["without", "with"];
 const data = arms.map(arm => invoke(["holdout.mjs", "export", arm]));
 const rows = data.map(text => text.trim().split("\n").map(line => {

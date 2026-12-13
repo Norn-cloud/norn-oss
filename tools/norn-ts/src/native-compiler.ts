@@ -1,3 +1,4 @@
+import { currentProcess } from "./runtime-process.ts"
 import { Effect, Result } from "effect"
 import { ValidationError } from "./validation.ts"
 import { environment } from "./environment.ts"
@@ -190,7 +191,7 @@ export function resolveNornBin(): string {
 export function runNorn(args: ReadonlyArray<string>, cwd?: string): { readonly exitCode: number; readonly stdout: string; readonly stderr: string } {
   const bin = resolveNornBin()
   const result = Bun.spawnSync([bin, ...args], {
-    cwd: cwd ?? process.cwd(),
+    cwd: cwd ?? currentProcess().cwd(),
     stdout: "pipe",
     stderr: "pipe",
   })
@@ -202,7 +203,7 @@ export function runNorn(args: ReadonlyArray<string>, cwd?: string): { readonly e
 }
 
 function commonParentDir(paths: ReadonlyArray<string>): string {
-  if (paths.length === 0) return process.cwd()
+  if (paths.length === 0) return currentProcess().cwd()
   const dirs = paths.map((file) => resolve(dirname(file)).split(sep))
   let prefix = dirs[0]!
   for (const parts of dirs.slice(1)) {
@@ -427,7 +428,7 @@ function runSourceCommand(
       if (run.exitCode !== 0 && run.exitCode !== 1) {
         return yield* Result.fail(new ValidationError(`norn ${command} failed (exit ${run.exitCode}): ${run.stderr || run.stdout}`))
       }
-      const map = prepared.positions.get(posix(relative(process.cwd(), resolve(file))))
+      const map = prepared.positions.get(posix(relative(currentProcess().cwd(), resolve(file))))
       return {
         ok: true as const, ...run,
         diagnostics: (values: ReadonlyArray<Diagnostic>) => map

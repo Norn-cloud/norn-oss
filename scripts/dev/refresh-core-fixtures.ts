@@ -1,3 +1,4 @@
+import { currentProcess } from "../../tools/norn-ts/src/runtime-process.ts"
 // Run from the repository root with NORN_BIN pointing to the matching native CLI.
 import assert from "node:assert/strict"
 import { Data, Effect, environment } from "../../tools/norn-ts/src/script-runtime.ts"
@@ -91,7 +92,7 @@ if (import.meta.main) await Effect.runPromise(Effect.gen(function* () {
   const inventory = compilePack(source, { scope: { orgId: "org_demo", environmentId: "dev" }, root: TOOL_ROOT, modules: [source] })
   if (!inventory.ok) return yield* new RefreshError({ message: JSON.stringify(inventory.failures) })
   write("crates/norn-cell/tests/fixtures/rea-inventory.json", inventory.artifacts, 2)
-  const run = yield* Effect.promise(() => Bun.$`NORN_PACKS_UPDATE=1 ${process.execPath} test tools/norn-ts/test/registry-packs.test.ts`.cwd(root).nothrow())
+  const run = yield* Effect.promise(() => Bun.$`NORN_PACKS_UPDATE=1 ${currentProcess().execPath} test tools/norn-ts/test/registry-packs.test.ts`.cwd(root).nothrow())
   if (run.exitCode !== 0) return yield* new RefreshError({ message: "registry-packs failed" })
   yield* refreshStress
   refreshBundles()

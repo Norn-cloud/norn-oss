@@ -1,3 +1,4 @@
+import { currentProcess, spawnSync } from "./runtime-process.ts"
 import { ValidationError } from "./validation.ts"
 import { Result } from "effect"
 import { runtimeEnvironment } from "./environment.ts"
@@ -22,7 +23,6 @@ import { runtimeEnvironment } from "./environment.ts"
  * valid generation directory, discovery falls back to the direct layout under
  * `<cacheRoot>/runtime/{checker-wasm,bin,manifest.json}`.
  */
-import { spawnSync } from "node:child_process"
 import { lstatSync, readFileSync, statSync } from "./file-system.ts"
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -61,8 +61,8 @@ function isRegularFileNoFollow(path: string): boolean {
  * both install and discovery sides.
  */
 export function detectPlatform(
-  platform: string = process.platform,
-  arch: string = process.arch,
+  platform: string = currentProcess().platform,
+  arch: string = currentProcess().arch,
 ): string {
   return Result.getOrThrowWith(Result.gen(function* () {
     let os: string
@@ -76,7 +76,7 @@ export function detectPlatform(
     else return yield* Result.fail(new ValidationError(`unsupported CPU ${arch}: x64 and arm64 only`))
 
     // Match scripts/release/install.sh: a Rosetta shell on Apple Silicon reports x64.
-    if (os === "macos" && cpu === "x64" && platform === process.platform && arch === process.arch) {
+    if (os === "macos" && cpu === "x64" && platform === currentProcess().platform && arch === currentProcess().arch) {
       const check = spawnSync("sysctl", ["-n", "sysctl.proc_translated"], { encoding: "utf8" })
       if (check.status === 0 && check.stdout.trim() === "1") cpu = "arm64"
     }

@@ -1,3 +1,4 @@
+import { currentProcess, exit } from "../../../../tools/norn-ts/src/runtime-process.ts"
 import { Effect, Console } from "../../../../tools/norn-ts/src/script-runtime.ts"
 import assert from "node:assert/strict"
 import { readFileSync } from "../../../../tools/norn-ts/src/file-system.ts";
@@ -5,10 +6,10 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
-const [pkgDir, nativeDir, conformanceDir] = process.argv.slice(2);
+const [pkgDir, nativeDir, conformanceDir] = currentProcess().argv.slice(2);
 if (!pkgDir || !nativeDir || !conformanceDir) {
   Effect.runSync(Console.error("usage: node parity.mjs <cell-pkg-dir> <native-out-dir> <cell-conformance-pkg-dir>"));
-  process.exit(2);
+  exit(2);
 }
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 const load = (dir) => Effect.runPromise(Effect.gen(function* () {
@@ -20,7 +21,7 @@ const cell = await load(pkgDir);
 const tested = await load(conformanceDir);
 if ("conformance" in cell) {
   Effect.runSync(Console.error("cell parity: the shipped package exports conformance"));
-  process.exit(1);
+  exit(1);
 }
 const read = (path) => JSON.parse(readFileSync(path, "utf8"));
 
@@ -49,6 +50,6 @@ for (const { name, snapshot, msg, token, nowMs, preflight } of cases) {
 if (differ.length > 0 || rows === 0 || cases.length === 0) {
   Effect.runSync(Console.error(JSON.stringify(differ.slice(0, 5), null, 2)));
   Effect.runSync(Console.error(`cell parity: ${differ.length} differ (${rows} corpus rows, ${cases.length} preflights)`));
-  process.exit(1);
+  exit(1);
 }
 Effect.runSync(Console.log(`cell parity: ${rows} conformance rows and ${cases.length} preflights agree (native == wasm32)`));

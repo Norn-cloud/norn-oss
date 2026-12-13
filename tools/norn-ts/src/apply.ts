@@ -1,3 +1,4 @@
+import { currentProcess } from "./runtime-process.ts"
 import { ValidationError } from "./validation.ts"
 import { environment } from "./environment.ts"
 import { Clock, Data, Effect, Option, Result, Schema } from "effect"
@@ -508,20 +509,20 @@ export function main(command: "plan" | "apply", args: ReadonlyArray<string>): Pr
     const rawUrl = option(args, "--url")
     const org = option(args, "--org")
     const env = option(args, "--env")
-    if (!input || input.startsWith("--") || !rawUrl || !org || !env) { process.stderr.write(USAGE); return 2 }
+    if (!input || input.startsWith("--") || !rawUrl || !org || !env) { currentProcess().stderr.write(USAGE); return 2 }
     const normalized = Result.try(() => normalizeTargetUrl(rawUrl))
     if (Result.isFailure(normalized)) {
       const error = normalized.failure
-      process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
+      currentProcess().stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
       return 2
     }
     const url = normalized.success
-    if (!existsSync(input)) { process.stderr.write(`${command}: ${input} does not exist\n`); return 2 }
+    if (!existsSync(input)) { currentProcess().stderr.write(`${command}: ${input} does not exist\n`); return 2 }
     let expected: number | undefined
     if (args.includes("--expected-version")) {
       const raw = option(args, "--expected-version")
       if (raw === undefined || !/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
-        process.stderr.write("--expected-version requires a non-negative integer\n")
+        currentProcess().stderr.write("--expected-version requires a non-negative integer\n")
         return 2
       }
       expected = Number(raw)
@@ -529,32 +530,32 @@ export function main(command: "plan" | "apply", args: ReadonlyArray<string>): Pr
     const email = option(args, "--email")
     const passwordEnv = option(args, "--password-env")
     const tokenEnv = option(args, "--token-env")
-    if ((email || tokenEnv) && !credentialsAllowed(url)) { process.stderr.write("credentials are sent only over HTTPS (or HTTP to loopback)\n"); return 2 }
+    if ((email || tokenEnv) && !credentialsAllowed(url)) { currentProcess().stderr.write("credentials are sent only over HTTPS (or HTTP to loopback)\n"); return 2 }
     const { pack, omitted } = loadPack(input, { orgId: org, environmentId: env })
-    if (!pack.ok) { process.stdout.write(`${JSON.stringify(pack)}\n`); return 1 }
+    if (!pack.ok) { currentProcess().stdout.write(`${JSON.stringify(pack)}\n`); return 1 }
     // Printed before anything is sent, so a stop below still says what was left out.
-    if (args.includes("--json")) for (const line of omittedLines(omitted)) process.stderr.write(`${line}\n`)
+    if (args.includes("--json")) for (const line of omittedLines(omitted)) currentProcess().stderr.write(`${line}\n`)
     let artifacts = pack.artifacts
     if (pendingSourceSchemas(artifacts)) {
       const checker = Option.getOrUndefined(yield* Effect.option(Effect.tryPromise(() => loadChecker())))
-      if (!checker) { process.stderr.write("a mapping binds a source schema by reference; set NORN_CHECKER_WASM_PKG so the checker can pin its hash\n"); return 2 }
+      if (!checker) { currentProcess().stderr.write("a mapping binds a source schema by reference; set NORN_CHECKER_WASM_PKG so the checker can pin its hash\n"); return 2 }
       artifacts = bindSourceSchemas(artifacts, checkPack(checker, artifacts, pack.baseArtifacts).receipt)
     }
     const headers: Record<string, string> = {}
     if (tokenEnv) {
       const token = environment(tokenEnv)[tokenEnv]
-      if (!token) { process.stderr.write("token environment variable is unavailable\n"); return 2 }
+      if (!token) { currentProcess().stderr.write("token environment variable is unavailable\n"); return 2 }
       headers.authorization = `Bearer ${token}`
     } else if (email) {
       const password = passwordEnv ? environment(passwordEnv)[passwordEnv] : undefined
-      if (!password) { process.stderr.write("--password-env names no set variable\n"); return 2 }
+      if (!password) { currentProcess().stderr.write("--password-env names no set variable\n"); return 2 }
       const origin = new URL(url).origin
       // Studio accepts a state change only from its own origin.
       headers.cookie = yield* Effect.scoped(signIn(origin, email, password))
       headers.origin = origin
     }
     const { out, ok } = yield* Effect.promise(() => change({ url, org, env, headers }, command, artifacts, args.includes("--json"), expected, pack.retained, omitted))
-    process.stdout.write(`${out.join("\n")}\n`)
+    currentProcess().stdout.write(`${out.join("\n")}\n`)
     return ok ? 0 : 1
   }))
 }

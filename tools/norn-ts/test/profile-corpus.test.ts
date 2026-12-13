@@ -1,3 +1,4 @@
+import { currentProcess } from "../src/runtime-process.ts"
 import { Effect } from "effect"
 import { describe, test } from "bun:test"
 import assert from "node:assert/strict"
@@ -11,8 +12,8 @@ const profile = loadProfile()
 type HostPlatform = { platform: string; arch: string; libc?: string | undefined }
 
 function detectHostLibc(): string | undefined {
-  if (process.platform !== "linux") return undefined
-  const report = process.report?.getReport?.() as { header?: { glibcVersionRuntime?: string } } | undefined
+  if (currentProcess().platform !== "linux") return undefined
+  const report = currentProcess().report?.getReport?.() as { header?: { glibcVersionRuntime?: string } } | undefined
   return report?.header?.glibcVersionRuntime ? "glibc" : "musl"
 }
 
@@ -208,8 +209,8 @@ describe("pins", () => {
   test("every locked package carries an allowed license (MIT / Apache-2.0)", () => {
     const lock = readFileSync(join(TOOL_ROOT, "bun.lock"), "utf8")
     const { entries, excusableIfAbsent } = classifyLockPackages(Bun.JSONC.parse(lock), {
-      platform: process.platform,
-      arch: process.arch,
+      platform: currentProcess().platform,
+      arch: currentProcess().arch,
       libc: detectHostLibc(),
     })
     assert(entries.length > 0)

@@ -1,3 +1,4 @@
+import { currentProcess } from "./runtime-process.ts"
 import { Cause, Data, Effect, Result } from "effect"
 import { createHash } from "node:crypto"
 import { existsSync, readFileSync, statSync, writeFileSync } from "./file-system.ts"
@@ -538,33 +539,33 @@ export function codegenCli(args: readonly string[]): Promise<number> {
       else if (arg === "--check") check = true
       else if (arg === "--out" || arg === "--org" || arg === "--env" || arg === "--base") {
         const value = args[++i]
-        if (value === undefined) { process.stderr.write(USAGE); return 2 }
+        if (value === undefined) { currentProcess().stderr.write(USAGE); return 2 }
         if (arg === "--out") out = value
         else if (arg === "--org") orgId = value
         else if (arg === "--env") environmentId = value
         else bases.push(value)
-      } else if (arg.startsWith("-")) { process.stderr.write(USAGE); return 2 }
+      } else if (arg.startsWith("-")) { currentProcess().stderr.write(USAGE); return 2 }
       else positional.push(arg)
     }
     const input = positional[0]
-    if (!ts || input === undefined || positional.length > 1 || (check && out === undefined)) { process.stderr.write(USAGE); return 2 }
-    for (const path of [input, ...bases]) if (!existsSync(path)) { process.stderr.write(`codegen: ${path} does not exist\n`); return 2 }
+    if (!ts || input === undefined || positional.length > 1 || (check && out === undefined)) { currentProcess().stderr.write(USAGE); return 2 }
+    for (const path of [input, ...bases]) if (!existsSync(path)) { currentProcess().stderr.write(`codegen: ${path} does not exist\n`); return 2 }
     const base = bases.flatMap((path) => readArtifactSet(resolve(path)))
     const set = yield* loadSet(resolve(input), base, orgId, environmentId)
     const text = generateTypes(set.artifacts, { base: set.base })
-    if (out === undefined) { process.stdout.write(text); return 0 }
+    if (out === undefined) { currentProcess().stdout.write(text); return 0 }
     if (check) {
       const current = existsSync(out) ? readFileSync(out, "utf8") : null
       if (current === text) return 0
-      process.stderr.write(`codegen: ${out} ${current === null ? "is missing" : "is out of date"}; run norn codegen --ts ${input} --out ${out}\n`)
+      currentProcess().stderr.write(`codegen: ${out} ${current === null ? "is missing" : "is out of date"}; run norn codegen --ts ${input} --out ${out}\n`)
       return 1
     }
     writeFileSync(out, text)
     return 0
   }).pipe(Effect.catchCause(cause => {
     const error = Cause.squash(cause)
-    if (error instanceof AdmissionRefused) { process.stdout.write(`${JSON.stringify(error.report)}\n`); return Effect.succeed(error.exitCode) }
-    if (error instanceof CodegenError) { process.stderr.write(`codegen: ${error.message}\n`); return Effect.succeed(1) }
+    if (error instanceof AdmissionRefused) { currentProcess().stdout.write(`${JSON.stringify(error.report)}\n`); return Effect.succeed(error.exitCode) }
+    if (error instanceof CodegenError) { currentProcess().stderr.write(`codegen: ${error.message}\n`); return Effect.succeed(1) }
     return Effect.die(error)
   })))
 }

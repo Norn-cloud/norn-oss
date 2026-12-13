@@ -1,3 +1,4 @@
+import { currentProcess } from "./runtime-process.ts"
 import { Cause, Effect, Result, Schema } from "effect"
 import { existsSync, readFileSync, statSync } from "./file-system.ts"
 import { resolve } from "node:path"
@@ -20,8 +21,8 @@ export interface ExplainHost {
 }
 
 const HOST: ExplainHost = {
-  cwd: process.cwd(),
-  write: (text) => { process.stdout.write(text) },
+  cwd: currentProcess().cwd(),
+  write: (text) => { currentProcess().stdout.write(text) },
   load: () => loadChecker(),
   compile: compileProjectPack,
 }

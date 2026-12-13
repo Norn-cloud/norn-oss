@@ -1,3 +1,4 @@
+import { currentProcess } from "./runtime-process.ts"
 import { Effect, Option, Schema } from "effect"
 /**
  * The installed `@norn/authoring` against this CLI. The checker never reads
@@ -47,5 +48,5 @@ export function authoringVersionWarning(start: string, cli: string | undefined =
 
 export function warnAuthoringVersion(start: string): void {
   const warning = authoringVersionWarning(start)
-  if (warning) process.stderr.write(`warning[${warning.code}] ${warning.message}\n`)
+  if (warning) currentProcess().stderr.write(`warning[${warning.code}] ${warning.message}\n`)
 }

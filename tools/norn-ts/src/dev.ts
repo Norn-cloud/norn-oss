@@ -1,3 +1,4 @@
+import { currentProcess } from "./runtime-process.ts"
 import { Effect, Result } from "effect"
 import { runtimeEnvironment } from "./environment.ts"
 import { createHash, randomBytes } from "node:crypto"
@@ -42,7 +43,7 @@ export function download(url: string, limit: number, timeoutMs: number = DOWNLOA
 export function hostLookup(env: Readonly<Record<string, string | undefined>> = runtimeEnvironment()): HostLookup {
   return {
     env,
-    platform: `${process.platform}-${process.arch}`,
+    platform: `${currentProcess().platform}-${currentProcess().arch}`,
     build: buildInfo(),
     cacheDir: defaultCacheRoot(env),
     packageDir: installedPackage,
@@ -110,7 +111,7 @@ function validateCachedDevHost(
     if (!stat.isFile()) {
       return yield* Result.fail(unavailable(`cached dev host at ${binaryPath} is not a regular file.`, build))
     }
-    if (process.platform !== "win32") {
+    if (currentProcess().platform !== "win32") {
       if ((stat.mode & 0o111) === 0) {
         return yield* Result.fail(unavailable(`cached dev host at ${binaryPath} is not executable.`, build))
       }
@@ -220,7 +221,7 @@ export function hostBinary(lookup: HostLookup = hostLookup()): Promise<string> {
     if (!asset.url) return yield* unavailable(`${packageName} is not installed; reinstall @norn/cli for this platform.`, build)
     if (!isFetchableUrl(asset.url)) return yield* unavailable(`the release records ${asset.url}, which is not an https address.`, build)
     const url = asset.url
-    process.stderr.write(`norn dev: fetching the dev host for ${lookup.platform} (${(asset.size / 1_000_000).toFixed(0)} MB), once\n`)
+    currentProcess().stderr.write(`norn dev: fetching the dev host for ${lookup.platform} (${(asset.size / 1_000_000).toFixed(0)} MB), once\n`)
     const bytes = yield* Effect.tryPromise({
       try: () => lookup.download(url, asset.size),
       catch: error => unavailable(`fetching ${url} failed (${error instanceof Error ? error.message : String(error)}).`, build),
@@ -231,7 +232,7 @@ export function hostBinary(lookup: HostLookup = hostLookup()): Promise<string> {
       return yield* unavailable(`the file fetched from ${asset.url} has sha256 ${found}, not the ${asset.sha256} this release records; it was not kept.`, build)
     }
     mkdirSync(dirname(cached), { recursive: true })
-    const partial = `${cached}.${process.pid}.${randomBytes(4).toString("hex")}.partial`
+    const partial = `${cached}.${currentProcess().pid}.${randomBytes(4).toString("hex")}.partial`
     yield* Effect.try({
       try: () => {
         writeFileSync(partial, bytes, { mode: 0o755 })
@@ -249,14 +250,14 @@ export function dev(args: readonly string[]): Promise<number> {
     const { root } = readProject()
     warnAuthoringVersion(root)
     const host = yield* Effect.promise(() => hostBinary())
-    const child = Bun.spawn([host, "--project", root, ...args, "--", process.execPath, join(TOOL_ROOT, "src/worker.ts")],
+    const child = Bun.spawn([host, "--project", root, ...args, "--", currentProcess().execPath, join(TOOL_ROOT, "src/worker.ts")],
       { stdin: "inherit", stdout: "inherit", stderr: "inherit" })
     const stop = () => child.kill("SIGTERM")
-    process.on("SIGINT", stop)
-    process.on("SIGTERM", stop)
+    currentProcess().on("SIGINT", stop)
+    currentProcess().on("SIGTERM", stop)
     return yield* Effect.ensuring(Effect.promise(() => child.exited), Effect.sync(() => {
-      process.off("SIGINT", stop)
-      process.off("SIGTERM", stop)
+      currentProcess().off("SIGINT", stop)
+      currentProcess().off("SIGTERM", stop)
     }))
   }))
 }

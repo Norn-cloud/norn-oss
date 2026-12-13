@@ -1,3 +1,4 @@
+import { currentProcess } from "./runtime-process.ts"
 import { Data, Effect, Schema, Result } from "effect"
 import { existsSync, readFileSync } from "./file-system.ts"
 import { dirname, isAbsolute, resolve } from "node:path"
@@ -59,7 +60,7 @@ export function parseProject(value: unknown): Project {
   return Effect.runSync(decodeProject(value))
 }
 
-export function readProject(start = process.cwd()): { root: string; manifest: Project } {
+export function readProject(start = currentProcess().cwd()): { root: string; manifest: Project } {
   return Result.getOrThrowWith(Result.gen(function* () {
     let root = resolve(start)
     while (!existsSync(resolve(root, "norn.json"))) {

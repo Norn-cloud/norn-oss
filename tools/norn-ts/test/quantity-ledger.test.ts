@@ -1,3 +1,4 @@
+import { spawn, spawnSync } from "../src/runtime-process.ts"
 import { randomUUID } from "node:crypto"
 import { request } from "../src/script-runtime.ts"
 import { Effect } from "effect"
@@ -6,7 +7,6 @@ const settings = environment("CI", "NORN_BIN", "NORN_DEV_TOKEN", "HOME", "PATH",
 import { Database } from "bun:sqlite"
 import { test } from "bun:test"
 import assert from "node:assert/strict"
-import { spawn, spawnSync } from "node:child_process"
 import { once } from "node:events"
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "../src/file-system.ts"
 import { tmpdir } from "node:os"

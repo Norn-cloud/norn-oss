@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { currentProcess, exit, spawnSync } from "./runtime-process.ts"
 import { ValidationError } from "./validation.ts"
 import { Clock, Data, Effect, Result } from "effect"
 import { runtimeEnvironment } from "./environment.ts"
@@ -22,7 +23,6 @@ import { runtimeEnvironment } from "./environment.ts"
  *    re-reading `current` and preserving both recent and live generations so
  *    concurrent installers and readers are never stranded.
  */
-import { spawnSync } from "node:child_process"
 import { createHash, randomBytes } from "node:crypto"
 import {
   chmodSync,
@@ -775,10 +775,10 @@ let cachedFlockBinding: FlockBinding | undefined
 
 const loadFlockBinding = Effect.gen(function* () {
   if (cachedFlockBinding) return cachedFlockBinding
-  const isDarwin = process.platform === "darwin"
-  const isLinux = process.platform === "linux"
+  const isDarwin = currentProcess().platform === "darwin"
+  const isLinux = currentProcess().platform === "linux"
   if (!isLinux && !isDarwin) {
-    return yield* new PublishError({ message: `kernel flock(2) publish lock is unsupported on ${process.platform} (Linux and macOS only)` })
+    return yield* new PublishError({ message: `kernel flock(2) publish lock is unsupported on ${currentProcess().platform} (Linux and macOS only)` })
   }
   const { dlopen, FFIType, read } = yield* Effect.promise(() => import("bun:ffi"))
   const candidates = isDarwin
@@ -983,11 +983,11 @@ const installRuntime = Effect.fnUntraced(function* (options: SetupOptions) {
   const generationsDir = join(runtimeDir, "generations")
   mkdirSync(generationsDir, { recursive: true })
 
-  const generationId = `${yield* Clock.currentTimeMillis}-${process.pid}-${randomBytes(4).toString("hex")}`
+  const generationId = `${yield* Clock.currentTimeMillis}-${currentProcess().pid}-${randomBytes(4).toString("hex")}`
   const stagingDir = join(generationsDir, `.staging.${generationId}`)
   const generationDir = join(generationsDir, generationId)
   const pointerPath = join(runtimeDir, "current")
-  const pointerTmp = join(runtimeDir, `.current.${process.pid}.${randomBytes(4).toString("hex")}.tmp`)
+  const pointerTmp = join(runtimeDir, `.current.${currentProcess().pid}.${randomBytes(4).toString("hex")}.tmp`)
 
   let committed = false
   yield* Effect.gen(function* () {
@@ -1112,8 +1112,8 @@ export function setupCli(
     readonly stderr?: (text: string) => void
   } = {},
 ): Promise<number> {
-  const stdout = io.stdout ?? ((text: string) => { process.stdout.write(text) })
-  const stderr = io.stderr ?? ((text: string) => { process.stderr.write(text) })
+  const stdout = io.stdout ?? ((text: string) => { currentProcess().stdout.write(text) })
+  const stderr = io.stderr ?? ((text: string) => { currentProcess().stderr.write(text) })
   return Effect.runPromise(Effect.gen(function* () {
     const options = Result.try(() => parseSetupArgs(args))
     if (Result.isFailure(options)) {
@@ -1147,5 +1147,5 @@ export function setupCli(
 }
 
 if (import.meta.main) {
-  process.exit(await setupCli(process.argv.slice(2)))
+  exit(await setupCli(currentProcess().argv.slice(2)))
 }
