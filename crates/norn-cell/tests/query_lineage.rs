@@ -90,7 +90,7 @@ proptest::proptest! {
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
-    fn a_restricted_bucket_withholds_the_receipt_hash_of_a_single_write(yielded in 1..1_000) {
+    fn a_restricted_bucket_withholds_the_receipt_hash_of_a_single_write(yielded in 1i64..1_000) {
         let (mut store, plan, context) = fixture();
         store
             .commit(&CommitBatch {
@@ -133,7 +133,7 @@ proptest::proptest! {
     }
 
     #[test]
-    fn changed_generation_frontier_epoch_and_nonexact_inputs_refuse_without_revealing(yielded in 1..1_000) {
+    fn changed_generation_frontier_epoch_and_nonexact_inputs_refuse_without_revealing(yielded in 1i64..1_000) {
         let (mut store, plan, context) = fixture();
         load(&mut store);
         let result = store.evaluate_question(&plan, context.clone(), |_| Ok(true)).expect("result");

@@ -81,7 +81,7 @@ proptest::proptest! {
         clippy::too_many_lines,
         reason = "end-to-end legacy read boundary check"
     )]
-    fn legacy_rows_are_canonical_at_every_object_read_boundary(limit in 2..200) {
+    fn legacy_rows_are_canonical_at_every_object_read_boundary(limit in 2usize..200) {
         let (object_types, property_types) = definitions();
         let model = Model::from_definitions(&object_types, &property_types).expect("model");
         let dir = tempfile::tempdir().expect("tempdir");

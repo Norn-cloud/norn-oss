@@ -552,11 +552,12 @@ async fn wrong_model_scope_bindings_existing_target_and_self_consistent_false_re
         &original.bindings,
     );
     assert!(matches!(r1.await, Err(RestoreError::ModelMismatch)));
+    let foreign = format!("other-{number}/dev");
     let r2 = restore_with(
         &mut exporter,
         &target,
         model(),
-        &format!("other-{number}/dev"),
+        &foreign,
         &original.bindings,
     );
     assert!(matches!(r2.await, Err(RestoreError::IdentityMismatch)));

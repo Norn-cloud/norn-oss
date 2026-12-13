@@ -105,7 +105,7 @@ fn scrap_yield_answers_are_the_evaluators_exact_documents() {
             let recalled = store
                 .evaluate_question_known_at(&plan, context.clone(), cutoff, |_| Ok(true))
                 .expect("between revisions");
-            assert_eq!(live.rows, recalled.rows);
+            assert_eq!(live.rows, recalled.result.rows);
             Ok(())
         },
     );

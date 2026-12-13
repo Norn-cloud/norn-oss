@@ -192,40 +192,36 @@ fn out_of_band_ledger_and_receipt_edits_are_refused_on_reopen() {
 #[test]
 #[rustfmt::skip]
 fn the_ledger_verifies_incrementally_from_a_checkpoint() {
-norn_testkit::check_property(&norn_testkit::Settings::new(file!()).cases(6), &(1u64..10, 1u64..10, 1u64..10), |(prefix,middle,last)| {
-
-
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("cell.sqlite");
-    let mut store = HostStore::open(&path, model(), StoreOptions::default()).expect("opens");
-    assert_eq!(store.verified_head().expect("verifies"), LedgerHead::genesis());
-    store.commit(&batch(1, prefix)).expect("commits");
-    let checkpoint = store.read().verify_ledger().expect("checkpoint");
-    assert_eq!(store.verified_head().expect("head"), checkpoint);
-    for (round, size) in [(2, middle), (3, last)] { store.commit(&batch(round, size)).expect("commit"); }
-    let full = store.read().verify_ledger().expect("full ledger");
-    assert_eq!((full.seq, full.commits), (prefix + middle + last, 3));
-    for valid in [&checkpoint, &full, &LedgerHead::genesis()] { assert_eq!(store.read().verify_ledger_from(valid).expect("suffix"), full); }
-    assert_eq!(store.verified_head().expect("head"), full);
-    for forged in [LedgerHead { hash: "0".repeat(64), ..checkpoint.clone() }, LedgerHead { commits: 2, ..checkpoint.clone() },
-        LedgerHead { seq: full.seq + 1, ..full }, LedgerHead { seq: 0, commits: 1, ..LedgerHead::genesis() }] {
-        assert!(matches!(store.read().verify_ledger_from(&forged), Err(CellError::LedgerCorrupt { .. })));
-    }
-    let mut quiet = HostStore::open_in_memory(model()).expect("opens");
-    quiet.commit(&batch(1, 0)).expect("commits");
-    let empty = quiet.read().verify_ledger().expect("verifies");
-    assert_eq!((empty.seq, empty.commits), (0, 1));
-    quiet.commit(&batch(2, 2)).expect("commits");
-    assert_eq!(quiet.read().verify_ledger_from(&empty).expect("suffix"), quiet.read().verify_ledger().expect("full"));
-    let raw = rusqlite::Connection::open(&path).expect("raw open");
-    raw.execute("UPDATE _norn_ledger SET event = '{\"type\":\"forged\"}' WHERE seq = ?1", [prefix + middle]).expect("tamper");
-    assert!(matches!(store.read().verify_ledger_from(&checkpoint), Err(CellError::LedgerCorrupt { seq, .. } if seq == prefix + middle)));
-    raw.execute("UPDATE _norn_ledger SET hash = 'forged' WHERE seq = ?1", [full.seq]).expect("tamper anchor");
-    assert!(matches!(store.verified_head(), Err(CellError::LedgerCorrupt { .. })));
-
-Ok(())
-});
-
+    norn_testkit::check_property(&norn_testkit::Settings::new(file!()).cases(6), &(1u64..10, 1u64..10, 1u64..10), |(prefix,middle,last)| {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("cell.sqlite");
+        let mut store = HostStore::open(&path, model(), StoreOptions::default()).expect("opens");
+        assert_eq!(store.verified_head().expect("verifies"), LedgerHead::genesis());
+        store.commit(&batch(1, prefix)).expect("commits");
+        let checkpoint = store.read().verify_ledger().expect("checkpoint");
+        assert_eq!(store.verified_head().expect("head"), checkpoint);
+        for (round, size) in [(2, middle), (3, last)] { store.commit(&batch(round, size)).expect("commit"); }
+        let full = store.read().verify_ledger().expect("full ledger");
+        assert_eq!((full.seq, full.commits), (prefix + middle + last, 3));
+        for valid in [&checkpoint, &full, &LedgerHead::genesis()] { assert_eq!(store.read().verify_ledger_from(valid).expect("suffix"), full); }
+        assert_eq!(store.verified_head().expect("head"), full);
+        for forged in [LedgerHead { hash: "0".repeat(64), ..checkpoint.clone() }, LedgerHead { commits: 2, ..checkpoint.clone() },
+            LedgerHead { seq: full.seq + 1, ..full }, LedgerHead { seq: 0, commits: 1, ..LedgerHead::genesis() }] {
+            assert!(matches!(store.read().verify_ledger_from(&forged), Err(CellError::LedgerCorrupt { .. })));
+        }
+        let mut quiet = HostStore::open_in_memory(model()).expect("opens");
+        quiet.commit(&batch(1, 0)).expect("commits");
+        let empty = quiet.read().verify_ledger().expect("verifies");
+        assert_eq!((empty.seq, empty.commits), (0, 1));
+        quiet.commit(&batch(2, 2)).expect("commits");
+        assert_eq!(quiet.read().verify_ledger_from(&empty).expect("suffix"), quiet.read().verify_ledger().expect("full"));
+        let raw = rusqlite::Connection::open(&path).expect("raw open");
+        raw.execute("UPDATE _norn_ledger SET event = '{\"type\":\"forged\"}' WHERE seq = ?1", [i64::try_from(prefix + middle).expect("position")]).expect("tamper");
+        assert!(matches!(store.read().verify_ledger_from(&checkpoint), Err(CellError::LedgerCorrupt { seq, .. }) if seq == prefix + middle));
+        raw.execute("UPDATE _norn_ledger SET hash = 'forged' WHERE seq = ?1", [i64::try_from(full.seq).expect("tail")]).expect("tamper anchor");
+        assert!(matches!(store.verified_head(), Err(CellError::LedgerCorrupt { .. })));
+        Ok(())
+    });
 }
 
 /// A store with two committed rounds, in `dir`.
@@ -248,43 +244,39 @@ fn seeded(dir: &Path, options: StoreOptions, widths: [u64; 2]) -> HostStore {
 #[test]
 #[rustfmt::skip]
 fn a_crash_at_any_commit_point_recovers_to_a_committed_state() {
-norn_testkit::check_property(&norn_testkit::Settings::new(file!()).cases(3), &(proptest::array::uniform2(0u64..9), 200u64..251), |(widths,size)| {
-
-
-    for journal_mode in [JournalMode::Delete, JournalMode::Wal] {
-        let options = StoreOptions { journal_mode, cache_pages: Some(10), checkpoint_key: None };
-        let reference_dir = tempfile::tempdir().expect("tempdir");
-        let mut reference = seeded(reference_dir.path(), options,widths);
-        let (pre, crashing) = (reference.read().dump().expect("before"), batch(3, size));
-        let expected = reference.commit(&crashing).expect("reference commit");
-        let (post, post_head) = (reference.read().dump().expect("after"), reference.read().verify_ledger().expect("chain"));
-        assert_ne!(pre, post);
-        for point in CommitPoint::ALL {
-            let (dir, crash_path) = (tempfile::tempdir().expect("tempdir"), tempfile::tempdir().expect("crash image"));
-            let (mut store, path, image) = (seeded(dir.path(), options,widths), dir.path().join("cell.sqlite"), crash_path.path().join("cell.sqlite"));
-            let outcome = store.commit_probed(&crashing, &mut |at| {
-                if at == point { common::crash_image(&path, &image); return Err(CellError::InjectedCrash(at)); }
-                Ok(())
-            });
-            assert!(matches!(outcome, Err(CellError::InjectedCrash(at)) if at == point));
-            let committed = point == CommitPoint::Committed;
-            let state = if committed { &post } else { &pre };
-            assert_eq!(&store.read().dump().expect("live"), state, "{journal_mode:?} {point:?}");
-            drop(store);
-            let mut recovered = HostStore::open(&image, model(), options).expect("crash image reopens");
-            assert_eq!(&recovered.read().dump().expect("recovered"), state, "{journal_mode:?} {point:?}");
-            assert_eq!(recovered.read().verify_ledger().expect("recovered chain") == post_head, committed);
-            let retry = recovered.commit(&crashing).expect("retry");
-            assert_eq!(matches!(retry, CommitOutcome::Replayed(_)), committed);
-            assert_eq!(retry.receipt(), expected.receipt());
-            assert_eq!(recovered.read().dump().expect("after retry"), post);
-            assert_eq!(recovered.read().verify_ledger().expect("after retry"), post_head);
+    norn_testkit::check_property(&norn_testkit::Settings::new(file!()).cases(3), &(proptest::array::uniform2(0u64..9), 200u64..251), |(widths,size)| {
+        for journal_mode in [JournalMode::Delete, JournalMode::Wal] {
+            let options = StoreOptions { journal_mode, cache_pages: Some(10), checkpoint_key: None };
+            let reference_dir = tempfile::tempdir().expect("tempdir");
+            let mut reference = seeded(reference_dir.path(), options,widths);
+            let (pre, crashing) = (reference.read().dump().expect("before"), batch(3, size));
+            let expected = reference.commit(&crashing).expect("reference commit");
+            let (post, post_head) = (reference.read().dump().expect("after"), reference.read().verify_ledger().expect("chain"));
+            assert_ne!(pre, post);
+            for point in CommitPoint::ALL {
+                let (dir, crash_path) = (tempfile::tempdir().expect("tempdir"), tempfile::tempdir().expect("crash image"));
+                let (mut store, path, image) = (seeded(dir.path(), options,widths), dir.path().join("cell.sqlite"), crash_path.path().join("cell.sqlite"));
+                let outcome = store.commit_probed(&crashing, &mut |at| {
+                    if at == point { common::crash_image(&path, &image); return Err(CellError::InjectedCrash(at)); }
+                    Ok(())
+                });
+                assert!(matches!(outcome, Err(CellError::InjectedCrash(at)) if at == point));
+                let committed = point == CommitPoint::Committed;
+                let state = if committed { &post } else { &pre };
+                assert_eq!(&store.read().dump().expect("live"), state, "{journal_mode:?} {point:?}");
+                drop(store);
+                let mut recovered = HostStore::open(&image, model(), options).expect("crash image reopens");
+                assert_eq!(&recovered.read().dump().expect("recovered"), state, "{journal_mode:?} {point:?}");
+                assert_eq!(recovered.read().verify_ledger().expect("recovered chain") == post_head, committed);
+                let retry = recovered.commit(&crashing).expect("retry");
+                assert_eq!(matches!(retry, CommitOutcome::Replayed(_)), committed);
+                assert_eq!(retry.receipt(), expected.receipt());
+                assert_eq!(recovered.read().dump().expect("after retry"), post);
+                assert_eq!(recovered.read().verify_ledger().expect("after retry"), post_head);
+            }
         }
-    }
-
-Ok(())
-});
-
+        Ok(())
+    });
 }
 
 #[cfg(unix)]

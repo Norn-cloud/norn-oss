@@ -15,7 +15,7 @@ fn an_install_adding_a_v2_law_a_live_row_breaks_is_refused()
     norn_testkit::check_property(
         &norn_testkit::Settings::new(file!()).cases(6),
         &("bin-[a-z]{1,16}"),
-        |bin| {
+        |bin_id| {
             let run = || -> Result<(), Box<dyn std::error::Error>> {
                 let text = include_str!("../../norn-checker/tests/fixtures/v2/stock.json");
                 let mut entities: Vec<Value> = serde_json::from_str(text)?;
@@ -54,7 +54,7 @@ fn an_install_adding_a_v2_law_a_live_row_breaks_is_refused()
                     "example/dev",
                 )?;
                 for (at, on_hand, reserved, refused) in
-                    [(2, 1, 5, Some(bin.as_str())), (4, 5, 1, None)]
+                    [(2, 1, 5, Some(bin_id.as_str())), (4, 5, 1, None)]
                 {
                     let row = from_value(
                         json!({"on_hand": on_hand, "reserved": reserved, "blocked": false}),
@@ -62,7 +62,7 @@ fn an_install_adding_a_v2_law_a_live_row_breaks_is_refused()
                     store.commit(&writes_batch(
                         "example/dev",
                         at,
-                        vec![put_row("stock.Bin", bin.as_str(), row)],
+                        vec![put_row("stock.Bin", bin_id.as_str(), row)],
                     ))?;
                     let outcome = store.install_definitions(
                         model.clone(),

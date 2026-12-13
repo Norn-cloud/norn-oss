@@ -655,9 +655,9 @@ proptest::proptest! {
     #[test]
     fn normalized_composite_keys_keep_typed_tuple_boundaries(suffix in "c[a-z]{0,20}") {
         let mut defs = definitions();
-        let mut suffix = defs[0].properties[0].clone();
-        suffix.id = PropertyId("suffix".into());
-        defs[0].properties.push(suffix);
+        let mut field = defs[0].properties[0].clone();
+        field.id = PropertyId("suffix".into());
+        defs[0].properties.push(field);
         defs[0].identity[0].properties.push(PropertyId("suffix".into()));
         let mut store = HostStore::open_in_memory(
             Model::from_definitions(&defs, &[]).expect("composite model"),

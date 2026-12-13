@@ -318,7 +318,7 @@ fn mirror_histories_match_live_and_historical_envelopes() {
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
-    fn original_yield_tracks_correction_and_retraction(corrected in 68_000..75_000) {
+    fn original_yield_tracks_correction_and_retraction(corrected in 68_000i64..75_000) {
         let (_dir, engine) = engine();
         let (mut original, question, mut ctx) = fixture();
         ctx.world = WORLD.into();
@@ -468,7 +468,7 @@ fn bucket_matches(bucket: &analytics::BucketTotals, expected: &QueryResult) {
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
-    fn overflow_pages_reconstruct_member_digests(limit in 20..200) {
+    fn overflow_pages_reconstruct_member_digests(limit in 20u32..200) {
         let (_dir, engine) = engine();
         let (narrow, wide) = (metal_plan(3), metal_plan(limit));
         let mut store = cell(&[conversion([3, 3])]);
@@ -813,7 +813,7 @@ fn stored_object(file: &analytics::LandedFile) -> StoredObject {
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
-    fn landing_cache_and_replay_bind_the_original_attempt(page in 8..128) {
+    fn landing_cache_and_replay_bind_the_original_attempt(page in 8u32..128) {
         let (dir, engine) = engine();
         let plan = metal_plan(100);
         let bytes = format!("{HEADER}\n{GOOD}\n{SILVER}\n{BAD_TIME}\n{BAD_DECIMAL}\n");

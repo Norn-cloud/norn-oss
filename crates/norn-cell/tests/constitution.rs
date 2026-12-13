@@ -487,7 +487,7 @@ proptest::proptest! {
     }
 
     #[test]
-    fn c2_time_roles_stay_separate_and_allow_forecasts(end in 11i64..100) {
+    fn c2_time_roles_stay_separate_and_allow_forecasts(end in 11u64..100) {
         let at = LogicalTime::from_millis;
         let forecast =
             ObservationTimeRoles::new(PhenomenonTime::Instant(at(900)), at(100), at(200));
@@ -505,9 +505,9 @@ proptest::proptest! {
     }
 
     #[test]
-    fn c3_commit_attribution_requires_verified_delegation(principal in "agent:[a-z]{1,16}") {
+    fn c3_commit_attribution_requires_verified_delegation(actor in "agent:[a-z]{1,16}") {
         let principal = VerifiedPrincipal::new(
-            principal.as_str(),
+            actor.as_str(),
             ActorKind::Agent,
             Some("s-1".into()),
             Vec::new(),
@@ -517,7 +517,7 @@ proptest::proptest! {
         let attr = CommitAttribution::verified(&principal, direct, Some("alice")).expect("admits");
         assert_eq!(
             (attr.principal(), attr.actor_kind(), attr.delegation()),
-            (principal.as_str(), ActorKind::Agent, VerifiedDelegation::Direct)
+            (actor.as_str(), ActorKind::Agent, VerifiedDelegation::Direct)
         );
         assert_eq!(
             VerifiedDelegation::try_from(&Delegation::Biscuit("tok".into())),

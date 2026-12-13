@@ -1014,7 +1014,7 @@ proptest::proptest! {
     }
 
     #[test]
-    fn excepted_predicate_laws_match_per_row_evaluation_across_nested_overrides(wholesale in 10..500) {
+    fn excepted_predicate_laws_match_per_row_evaluation_across_nested_overrides(wholesale in 10i64..500) {
         let (mut artifacts, base) = support::artifacts(
             TYPE,
             &fields(),

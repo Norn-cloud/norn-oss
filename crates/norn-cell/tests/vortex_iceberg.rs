@@ -264,7 +264,7 @@ fn committed_vortex_sale_manifest(store: &mut HostStore) -> TestResult<SaleFixtu
 fn iceberg_v2_export_and_import_round_trip() -> TestResult {
     norn_testkit::check_property(
         &norn_testkit::Settings::new(file!()).cases(6),
-        &(1_770_000_000_000..1_770_000_100_000),
+        &(1_770_000_000_000i64..1_770_000_100_000),
         |at| {
             let run = || -> TestResult {
                 let mut store = open_sale_store()?;
@@ -328,7 +328,7 @@ fn iceberg_v2_export_and_import_round_trip() -> TestResult {
 fn iceberg_v2_import_fails_closed_on_drift_and_bad_inputs() -> TestResult {
     norn_testkit::check_property(
         &norn_testkit::Settings::new(file!()).cases(6),
-        &(1_770_000_000_000..1_770_000_100_000),
+        &(1_770_000_000_000i64..1_770_000_100_000),
         |at| {
             let run = || -> TestResult {
                 let mut store = open_sale_store()?;

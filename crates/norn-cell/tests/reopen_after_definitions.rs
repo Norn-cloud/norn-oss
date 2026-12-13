@@ -707,7 +707,7 @@ fn bounds(vals: Vec<usize>) -> Vec<Option<usize>> {
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
-    fn batched_quarantine_matches_point_reads_across_splits_and_receipt_fallbacks(limit in 16..128) {
+    fn batched_quarantine_matches_point_reads_across_splits_and_receipt_fallbacks(limit in 16usize..128) {
         let dir = tempfile::tempdir().expect("dir");
         let path = dir.path().join("cell.sqlite");
         let cell = quarantine_mix(&path);
@@ -749,7 +749,7 @@ proptest::proptest! {
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
-    fn batched_quarantine_refuses_a_missing_or_altered_emitting_receipt(limit in 16..128) {
+    fn batched_quarantine_refuses_a_missing_or_altered_emitting_receipt(limit in 16usize..128) {
         let skipped = BatchFallbacks { receipt_point_reads: 1, ..BatchFallbacks::default() };
         let lone = BatchFallbacks { budget_point_reads: 1, ..BatchFallbacks::default() };
         let unproven: fn(&CellError) -> bool =
