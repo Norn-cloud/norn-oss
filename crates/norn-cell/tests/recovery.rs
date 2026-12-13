@@ -192,16 +192,19 @@ fn out_of_band_ledger_and_receipt_edits_are_refused_on_reopen() {
 #[test]
 #[rustfmt::skip]
 fn the_ledger_verifies_incrementally_from_a_checkpoint() {
+norn_testkit::check_property(&norn_testkit::Settings::new(file!()).cases(6), &(1u64..10, 1u64..10, 1u64..10), |(prefix,middle,last)| {
+
+
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("cell.sqlite");
     let mut store = HostStore::open(&path, model(), StoreOptions::default()).expect("opens");
     assert_eq!(store.verified_head().expect("verifies"), LedgerHead::genesis());
-    store.commit(&batch(1, 3)).expect("commits");
+    store.commit(&batch(1, prefix)).expect("commits");
     let checkpoint = store.read().verify_ledger().expect("checkpoint");
     assert_eq!(store.verified_head().expect("head"), checkpoint);
-    for (round, size) in [(2, 2), (3, 1)] { store.commit(&batch(round, size)).expect("commit"); }
+    for (round, size) in [(2, middle), (3, last)] { store.commit(&batch(round, size)).expect("commit"); }
     let full = store.read().verify_ledger().expect("full ledger");
-    assert_eq!((full.seq, full.commits), (6, 3));
+    assert_eq!((full.seq, full.commits), (prefix + middle + last, 3));
     for valid in [&checkpoint, &full, &LedgerHead::genesis()] { assert_eq!(store.read().verify_ledger_from(valid).expect("suffix"), full); }
     assert_eq!(store.verified_head().expect("head"), full);
     for forged in [LedgerHead { hash: "0".repeat(64), ..checkpoint.clone() }, LedgerHead { commits: 2, ..checkpoint.clone() },
@@ -215,21 +218,25 @@ fn the_ledger_verifies_incrementally_from_a_checkpoint() {
     quiet.commit(&batch(2, 2)).expect("commits");
     assert_eq!(quiet.read().verify_ledger_from(&empty).expect("suffix"), quiet.read().verify_ledger().expect("full"));
     let raw = rusqlite::Connection::open(&path).expect("raw open");
-    raw.execute("UPDATE _norn_ledger SET event = '{\"type\":\"forged\"}' WHERE seq = 5", []).expect("tamper");
-    assert!(matches!(store.read().verify_ledger_from(&checkpoint), Err(CellError::LedgerCorrupt { seq: 5, .. })));
-    raw.execute("UPDATE _norn_ledger SET hash = 'forged' WHERE seq = 6", []).expect("tamper anchor");
+    raw.execute("UPDATE _norn_ledger SET event = '{\"type\":\"forged\"}' WHERE seq = ?1", [prefix + middle]).expect("tamper");
+    assert!(matches!(store.read().verify_ledger_from(&checkpoint), Err(CellError::LedgerCorrupt { seq, .. } if seq == prefix + middle)));
+    raw.execute("UPDATE _norn_ledger SET hash = 'forged' WHERE seq = ?1", [full.seq]).expect("tamper anchor");
     assert!(matches!(store.verified_head(), Err(CellError::LedgerCorrupt { .. })));
+
+Ok(())
+});
+
 }
 
 /// A store with two committed rounds, in `dir`.
-fn seeded(dir: &Path, options: StoreOptions) -> HostStore {
+fn seeded(dir: &Path, options: StoreOptions, widths: [u64; 2]) -> HostStore {
     let identity =
         norn_cell::cell_identity::CellId::try_from("00000000000000000000000000000001".to_owned())
             .expect("fixture identity");
     let mut store = HostStore::open_bound(&dir.join("cell.sqlite"), model(), options, &identity)
         .expect("opens");
-    store.commit(&batch(1, 5)).expect("commits");
-    store.commit(&batch(2, 5)).expect("commits");
+    store.commit(&batch(1, widths[0])).expect("commits");
+    store.commit(&batch(2, widths[1])).expect("commits");
     store
 }
 
@@ -241,17 +248,20 @@ fn seeded(dir: &Path, options: StoreOptions) -> HostStore {
 #[test]
 #[rustfmt::skip]
 fn a_crash_at_any_commit_point_recovers_to_a_committed_state() {
+norn_testkit::check_property(&norn_testkit::Settings::new(file!()).cases(3), &(proptest::array::uniform2(0u64..9), 200u64..251), |(widths,size)| {
+
+
     for journal_mode in [JournalMode::Delete, JournalMode::Wal] {
         let options = StoreOptions { journal_mode, cache_pages: Some(10), checkpoint_key: None };
         let reference_dir = tempfile::tempdir().expect("tempdir");
-        let mut reference = seeded(reference_dir.path(), options);
-        let (pre, crashing) = (reference.read().dump().expect("before"), batch(3, 200));
+        let mut reference = seeded(reference_dir.path(), options,widths);
+        let (pre, crashing) = (reference.read().dump().expect("before"), batch(3, size));
         let expected = reference.commit(&crashing).expect("reference commit");
         let (post, post_head) = (reference.read().dump().expect("after"), reference.read().verify_ledger().expect("chain"));
         assert_ne!(pre, post);
         for point in CommitPoint::ALL {
             let (dir, crash_path) = (tempfile::tempdir().expect("tempdir"), tempfile::tempdir().expect("crash image"));
-            let (mut store, path, image) = (seeded(dir.path(), options), dir.path().join("cell.sqlite"), crash_path.path().join("cell.sqlite"));
+            let (mut store, path, image) = (seeded(dir.path(), options,widths), dir.path().join("cell.sqlite"), crash_path.path().join("cell.sqlite"));
             let outcome = store.commit_probed(&crashing, &mut |at| {
                 if at == point { common::crash_image(&path, &image); return Err(CellError::InjectedCrash(at)); }
                 Ok(())
@@ -271,6 +281,10 @@ fn a_crash_at_any_commit_point_recovers_to_a_committed_state() {
             assert_eq!(recovered.read().verify_ledger().expect("after retry"), post_head);
         }
     }
+
+Ok(())
+});
+
 }
 
 #[cfg(unix)]
@@ -307,12 +321,12 @@ mod sigkill {
     fn writer() {
         use norn_cell::engine::SqlEngine as _;
         let line = std::io::stdin().lock().lines().next().expect("path").expect("read");
-        let mut store = open(Path::new(&line));
+        let (count,path)=line.split_once(' ').expect("batch width"); let width=count.parse::<u64>().expect("width"); let mut store = open(Path::new(path));
         let journal = store.conn.query_row("PRAGMA journal_mode", &[], |row| row.get::<String>(0)).expect("journal mode");
         let synchronous = store.conn.query_row("PRAGMA synchronous", &[], |row| row.get::<i64>(0)).expect("synchronous");
         for (pragma, actual, expected) in [("journal_mode", journal, "wal"), ("synchronous", synchronous.to_string(), "2")] { assert_eq!(actual, expected, "{pragma}"); }
         for n in 1..=ACKS {
-            let ack = serde_json::to_string(store.commit(&turn(n, 2).0).expect("commit").receipt()).expect("encode");
+            let ack = serde_json::to_string(store.commit(&turn(n, width).0).expect("commit").receipt()).expect("encode");
             writeln!(std::io::stdout().lock(), "ack {ack}").expect("ack");
         }
         assert_eq!(store.scrub_to_end(), norn_cell::ScrubStatus::Idle);
@@ -327,13 +341,16 @@ mod sigkill {
     fn sigkill_recovers_the_acknowledged_prefix() {
         use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
         if std::env::args_os().next().as_deref() == Some(std::ffi::OsStr::new(CHILD)) {return writer();}
-        let dir = tempfile::tempdir().expect("directory");
+        
+norn_testkit::check_property(&norn_testkit::Settings::new(file!()).cases(3), &(1u64..6), |width| {
+
+let dir = tempfile::tempdir().expect("directory");
         let path = dir.path().join("crash.sqlite");
         drop(open(&path));
         #[expect(clippy::disallowed_methods, reason = "the crash test must kill an isolated writer process")]
         let mut child = Command::new(std::env::current_exe().expect("test binary")).arg0(CHILD)
             .args(["--exact", "suites::recovery::sigkill::sigkill_recovers_the_acknowledged_prefix", "--nocapture"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("child process");
-        writeln!(child.stdin.take().expect("input"), "{}", path.display()).expect("path");
+        writeln!(child.stdin.take().expect("input"), "{width} {}", path.display()).expect("path");
         let ((send, lines), output) = (std::sync::mpsc::channel(), std::io::BufReader::new(child.stdout.take().expect("output")));
         std::thread::spawn(move || output.lines().try_for_each(|line| send.send(line)));
         let mut acks = Vec::new();
@@ -350,7 +367,7 @@ mod sigkill {
         assert_eq!(recovered.scrub_to_end(), norn_cell::ScrubStatus::Idle);
         let mut reference = open(&dir.path().join("reference.sqlite"));
         for (n, ack) in (1..=ACKS).zip(acks) {
-            let (batch, record) = turn(n, 2);
+            let (batch, record) = turn(n, width);
             let ack: norn_cell::Receipt = serde_json::from_str(&ack).expect("receipt");
             assert_eq!(reference.commit(&batch).expect("reference commit").receipt(), &ack);
             assert!(matches!(recovered.commit(&batch).expect("replay"), CommitOutcome::Replayed(receipt) if receipt == ack));
@@ -360,5 +377,9 @@ mod sigkill {
         let conserved = |name: &str| !name.starts_with("_norn_open_checkpoint") && !name.starts_with("_norn_merkle_") && name != "_norn_link_claim_checkpoint";
         let (head, state) = (|s: &HostStore| format!("{:?}", s.read().verify_ledger().expect("chain")), |s: &HostStore| format!("{:?}", s.read().dump_filtered(conserved).expect("conserved state")));
         for (view, after, expected) in [("ledger head", head(&recovered), head(&reference)), ("conserved state", state(&recovered), state(&reference))] { assert_eq!(after, expected, "{view}"); }
-    }
+    
+Ok(())
+});
+
+}
 }
