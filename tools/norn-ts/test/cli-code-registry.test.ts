@@ -1,17 +1,16 @@
 import { environment } from "../src/environment.ts"
 import { test } from "bun:test"
 import assert from "node:assert/strict"
-import { readFileSync, readdirSync, writeFileSync } from "../src/file-system.ts"
+import { readFileSync, writeFileSync } from "../src/file-system.ts"
 import { resolve } from "node:path"
-import { toolEmissions } from "../src/cli-code-registry.ts"
+import { readRustDiagnosticDeclarations, toolEmissions } from "../src/cli-code-registry.ts"
 import { registeredCodes } from "../src/cli-diagnostic.ts"
 import { TOOL_ROOT } from "../src/profile.ts"
 import { Effect, checkOracle, checkProperty } from "./property.ts"
 
 const settings = environment("NORN_BLESS")
 const conformance = resolve(TOOL_ROOT, "../../crates/norn-checker/conformance")
-const records = readdirSync(resolve(conformance, "diagnostic-codes")).sort()
-  .map(file => JSON.parse(readFileSync(resolve(conformance, "diagnostic-codes", file), "utf8")) as { code: string; tier: string; severity: string; message: string })
+const records = readRustDiagnosticDeclarations(resolve(TOOL_ROOT, "../../crates/norn-checker/src/codes/declarations"))
 const guidance = new Map((JSON.parse(readFileSync(resolve(conformance, "diagnostic-guidance.json"), "utf8")) as Array<{ code: string; fix?: string; no_fix?: string }>)
   .map(entry => [entry.code, entry] as const))
 const expected = records.map(record => ({ code: record.code, tier: record.tier, severity: record.severity, message: record.message,

@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 use crate::{Violation, violation};
 
 const GUARD: &str = "diagnostic-registry";
-const CODES: &str = "crates/norn-checker/conformance/diagnostic-codes";
+const CODES: &str = "crates/norn-checker/src/codes/declarations";
+const CODES_MOD: &str = "crates/norn-checker/src/codes/declarations/mod.rs";
 const GUIDANCE: &str = "crates/norn-checker/conformance/diagnostic-guidance.json";
 const ENGLISH: &str = "crates/norn-checker/conformance/messages/en.json";
 const ARABIC: &str = "crates/norn-checker/conformance/messages/ar.json";
@@ -55,15 +56,12 @@ fn source_codes(
     files.sort();
     let mut emitted = BTreeMap::<String, BTreeSet<String>>::new();
     for file in files {
-        if file.file_name().is_some_and(|name| name == "codes.rs") {
+        let rel_path = file.strip_prefix(root).map_err(|error| error.to_string())?;
+        if file.file_name().is_some_and(|name| name == "codes.rs") || rel_path.starts_with(CODES) {
             continue;
         }
         let source = fs::read_to_string(&file).map_err(|error| error.to_string())?;
-        let relative = file
-            .strip_prefix(root)
-            .map_err(|error| error.to_string())?
-            .display()
-            .to_string();
+        let relative = rel_path.display().to_string();
         for line in source.lines() {
             if line.starts_with("#[cfg(test)]") {
                 break;
@@ -86,80 +84,286 @@ fn source_codes(
     Ok(emitted)
 }
 
-fn read_codes(
+fn unwrap_ref(mut expr: &syn::Expr) -> &syn::Expr {
+    while let syn::Expr::Reference(reference) = expr {
+        expr = &reference.expr;
+    }
+    expr
+}
+
+fn path_pair(expr: &syn::Expr) -> Option<(String, String)> {
+    let syn::Expr::Path(path) = expr else {
+        return None;
+    };
+    if path.qself.is_some() || path.path.leading_colon.is_some() {
+        return None;
+    }
+    let mut segments = path.path.segments.iter();
+    let first = segments.next()?;
+    let second = segments.next()?;
+    if segments.next().is_some()
+        || !matches!(first.arguments, syn::PathArguments::None)
+        || !matches!(second.arguments, syn::PathArguments::None)
+    {
+        return None;
+    }
+    Some((first.ident.to_string(), second.ident.to_string()))
+}
+
+fn str_literal(expr: &syn::Expr) -> Option<String> {
+    let syn::Expr::Lit(syn::ExprLit {
+        lit: syn::Lit::Str(text),
+        ..
+    }) = expr
+    else {
+        return None;
+    };
+    Some(text.value())
+}
+
+fn parse_mod_index(
     root: &Path,
     findings: &mut Vec<Violation>,
-) -> Result<BTreeMap<String, Value>, String> {
-    let directory = root.join(CODES);
-    let mut paths: Vec<_> = fs::read_dir(&directory)
-        .map_err(|error| format!("{}: {error}", directory.display()))?
-        .map(|entry| {
-            entry
-                .map(|entry| entry.path())
-                .map_err(|error| error.to_string())
-        })
-        .collect::<Result<_, _>>()?;
-    paths.sort();
-    let mut codes = BTreeMap::new();
-    for path in paths {
-        if path.extension().is_none_or(|extension| extension != "json") {
-            continue;
+) -> Result<(BTreeSet<String>, Vec<String>), String> {
+    let text = fs::read_to_string(root.join(CODES_MOD))
+        .map_err(|error| format!("{CODES_MOD}: {error}"))?;
+    let syntax = syn::parse_file(&text).map_err(|error| format!("{CODES_MOD}: {error}"))?;
+    let mut mods = BTreeSet::new();
+    let mut groups = Vec::new();
+    let mut seen_groups = BTreeSet::new();
+    let mut found_groups = false;
+    for item in &syntax.items {
+        if let syn::Item::Mod(decl) = item
+            && decl.content.is_none()
+        {
+            mods.insert(decl.ident.to_string());
+        } else if let syn::Item::Const(decl) = item
+            && decl.ident == "GROUPS"
+        {
+            found_groups = true;
+            let syn::Expr::Array(array) = unwrap_ref(&decl.expr) else {
+                message(
+                    findings,
+                    CODES_MOD,
+                    "GROUPS must be a slice of module CODES",
+                );
+                continue;
+            };
+            for elem in &array.elems {
+                if let Some((module, constant)) = path_pair(elem)
+                    && constant == "CODES"
+                {
+                    if seen_groups.insert(module.clone()) {
+                        groups.push(module);
+                    } else {
+                        message(
+                            findings,
+                            CODES_MOD,
+                            format!("duplicate group {module}::CODES in GROUPS"),
+                        );
+                    }
+                } else {
+                    message(
+                        findings,
+                        CODES_MOD,
+                        "GROUPS entries must reference `<module>::CODES`",
+                    );
+                }
+            }
         }
+    }
+    if !found_groups {
+        message(findings, CODES_MOD, "missing GROUPS constant");
+    }
+    Ok((mods, groups))
+}
+
+fn declared_modules(root: &Path, findings: &mut Vec<Violation>) -> Result<Vec<String>, String> {
+    let (mods, groups) = parse_mod_index(root, findings)?;
+    let group_set: BTreeSet<&str> = groups.iter().map(String::as_str).collect();
+    let directory = root.join(CODES);
+    let mut disk = BTreeSet::new();
+    for entry in
+        fs::read_dir(&directory).map_err(|error| format!("{}: {error}", directory.display()))?
+    {
+        let path = entry.map_err(|error| error.to_string())?.path();
         let relative = path
             .strip_prefix(root)
             .map_err(|error| error.to_string())?
             .display()
             .to_string();
-        let value: Value = serde_json::from_str(
-            &fs::read_to_string(&path).map_err(|error| format!("{relative}: {error}"))?,
-        )
-        .map_err(|error| format!("{relative}: {error}"))?;
-        let Some(code) = string(&value, "code") else {
-            message(findings, &relative, "missing string code");
+        if !path.is_file() || path.extension().is_none_or(|ext| ext != "rs") {
+            message(
+                findings,
+                &relative,
+                "unexpected non-Rust entry in diagnostic declarations",
+            );
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|value| value.to_str()) else {
+            message(findings, &relative, "invalid diagnostic module filename");
             continue;
         };
-        let valid_code = code.split('.').count() == 3
-            && code.split('.').all(|segment| {
-                !segment.is_empty()
-                    && segment.bytes().all(|byte| {
-                        byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'
-                    })
-            });
-        let valid_tier = string(&value, "tier").is_some_and(|tier| {
-            matches!(tier, "T0" | "T1" | "T2" | "T3" | "T4" | "T5" | "T6" | "T7")
+        if stem != "mod" {
+            disk.insert(stem.to_owned());
+        }
+    }
+    for name in &disk {
+        if !mods.contains(name) || !group_set.contains(name.as_str()) {
+            message(
+                findings,
+                CODES_MOD,
+                format!("declaration module {name}.rs must be declared and listed in GROUPS"),
+            );
+        }
+    }
+    for name in &mods {
+        if !group_set.contains(name.as_str()) {
+            message(
+                findings,
+                CODES_MOD,
+                format!("declared module {name} is missing from GROUPS"),
+            );
+        }
+    }
+    for name in &groups {
+        if !mods.contains(name) {
+            message(
+                findings,
+                CODES_MOD,
+                format!("GROUPS entry {name}::CODES has no mod {name}; declaration"),
+            );
+        }
+    }
+    Ok(groups)
+}
+
+fn parse_decl(expr: &syn::Expr, relative: &str, findings: &mut Vec<Violation>) -> Option<Value> {
+    let syn::Expr::Struct(record) = expr else {
+        message(findings, relative, "expected CodeDecl struct literal");
+        return None;
+    };
+    if record.qself.is_some() || record.rest.is_some() || !record.path.is_ident("CodeDecl") {
+        message(findings, relative, "expected plain CodeDecl struct literal");
+        return None;
+    }
+    let mut code = None;
+    let mut tier = None;
+    let mut severity = None;
+    let mut text = None;
+    let mut since = None;
+    let mut valid = true;
+    for field in &record.fields {
+        let syn::Member::Named(ident) = &field.member else {
+            valid = false;
+            continue;
+        };
+        match ident.to_string().as_str() {
+            "code" if code.is_none() => code = str_literal(&field.expr),
+            "tier" if tier.is_none() => {
+                tier = path_pair(&field.expr)
+                    .filter(|(owner, _)| owner == "Tier")
+                    .map(|(_, variant)| variant);
+            }
+            "severity" if severity.is_none() => {
+                severity = path_pair(&field.expr)
+                    .filter(|(owner, _)| owner == "Severity")
+                    .and_then(|(_, variant)| match variant.as_str() {
+                        "Error" => Some("error"),
+                        "Warning" => Some("warning"),
+                        "Info" => Some("info"),
+                        _ => None,
+                    });
+            }
+            "message" if text.is_none() => text = str_literal(&field.expr),
+            "since" if since.is_none() => since = str_literal(&field.expr),
+            _ => valid = false,
+        }
+    }
+    let (Some(code), Some(tier), Some(severity), Some(text), Some(since)) =
+        (code, tier, severity, text, since)
+    else {
+        message(findings, relative, "incomplete or invalid CodeDecl fields");
+        return None;
+    };
+    let valid_code = code.split('.').count() == 3
+        && code.split('.').all(|segment| {
+            !segment.is_empty()
+                && segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
         });
-        let valid_severity = string(&value, "severity")
-            .is_some_and(|severity| matches!(severity, "error" | "warning" | "info"));
-        if path.file_stem().and_then(|stem| stem.to_str()) != Some(code) {
-            message(
-                findings,
-                &relative,
-                "filename must match the stable diagnostic code",
-            );
-        }
-        if !valid_code
-            || !valid_tier
-            || !valid_severity
-            || string(&value, "message").is_none_or(str::is_empty)
-            || string(&value, "since").is_none_or(str::is_empty)
-        {
-            message(
-                findings,
-                &relative,
-                "invalid code identity or diagnostic metadata",
-            );
-        }
-        match codes.entry(code.to_owned()) {
-            Entry::Vacant(slot) => {
-                slot.insert(value);
+    let valid_tier = matches!(
+        tier.as_str(),
+        "T0" | "T1" | "T2" | "T3" | "T4" | "T5" | "T6" | "T7"
+    );
+    if !valid || !valid_code || !valid_tier || text.trim().is_empty() || since.trim().is_empty() {
+        message(
+            findings,
+            relative,
+            format!("{code}: invalid code identity or diagnostic metadata"),
+        );
+    }
+    Some(json!({
+        "code": code,
+        "tier": tier,
+        "severity": severity,
+        "message": text,
+        "since": since,
+    }))
+}
+
+fn read_codes(
+    root: &Path,
+    findings: &mut Vec<Violation>,
+) -> Result<BTreeMap<String, Value>, String> {
+    let modules = declared_modules(root, findings)?;
+    let mut codes = BTreeMap::new();
+    for module in modules {
+        let relative = format!("{CODES}/{module}.rs");
+        let text = fs::read_to_string(root.join(&relative))
+            .map_err(|error| format!("{relative}: {error}"))?;
+        let syntax = syn::parse_file(&text).map_err(|error| format!("{relative}: {error}"))?;
+        let mut found_codes = false;
+        for item in &syntax.items {
+            let syn::Item::Const(decl) = item else {
+                continue;
+            };
+            if decl.ident != "CODES" {
+                continue;
             }
-            Entry::Occupied(slot) => {
-                message(
-                    findings,
-                    &relative,
-                    format!("duplicate code {}", slot.key()),
-                );
+            if found_codes {
+                message(findings, &relative, "duplicate CODES constant");
+                continue;
             }
+            found_codes = true;
+            let syn::Expr::Array(array) = unwrap_ref(&decl.expr) else {
+                message(findings, &relative, "CODES must be a slice of CodeDecl");
+                continue;
+            };
+            for elem in &array.elems {
+                let Some(value) = parse_decl(elem, &relative, findings) else {
+                    continue;
+                };
+                let Some(code) = string(&value, "code").map(str::to_owned) else {
+                    continue;
+                };
+                match codes.entry(code) {
+                    Entry::Vacant(slot) => {
+                        slot.insert(value);
+                    }
+                    Entry::Occupied(slot) => {
+                        message(
+                            findings,
+                            &relative,
+                            format!("duplicate code {}", slot.key()),
+                        );
+                    }
+                }
+            }
+        }
+        if !found_codes {
+            message(findings, &relative, "missing CODES constant");
         }
     }
     if codes.is_empty() {

@@ -1,7 +1,0 @@
-{
-  "code": "widget.layer.notification_intrusive",
-  "message": "a notification surface holds the page: {detail}",
-  "severity": "error",
-  "since": "0.2.0",
-  "tier": "T2"
-}

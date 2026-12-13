@@ -5,7 +5,8 @@ import { ValidationError } from "./validation.ts"
  * the checker makes of its findings (`Diagnostic::to_json_v2`). The registry
  * is the authority for a code's tier, severity and guidance.
  * `generated/diagnostics.json` is the registry as the CLI reads it, kept
- * identical to `crates/norn-checker/conformance` by
+ * identical to `crates/norn-checker/src/codes/declarations` and
+ * `crates/norn-checker/conformance/diagnostic-guidance.json` by
  * `cli-code-registry.test.ts`, so the CLI can say what to do even when the
  * checker package cannot load.
  *

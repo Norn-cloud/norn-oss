@@ -158,7 +158,7 @@ binary, root = sys.argv[1], Path(sys.argv[2])
 root.mkdir()
 subprocess.run(["git", "init", "-q", str(root)], check=True)
 checker = Path("crates/norn-checker")
-registry = checker / "conformance/diagnostic-codes"
+registry = checker / "src/codes/declarations"
 for path in [registry, checker / "conformance/messages"]:
     shutil.copytree(path, root / path)
 for path in [checker / "conformance/diagnostic-guidance.json",
@@ -177,10 +177,26 @@ support.write_text('fn cell_scope() { crate::cell_fixture::physical_scope("org_d
 codes = ["core.composition." + name for name in (
     "invalid_contract", "missing_provider", "incompatible_binding", "review_binding", "ambiguous_provider")]
 source = root / checker / "src/bindings.rs"
-source.parent.mkdir()
+source.parent.mkdir(exist_ok=True)
 source.write_text("fn emit() {\n" + "".join(f'emit_code("{code}");\n' for code in codes) + "}")
-for code in codes:
-    (root / registry / (code + ".json")).unlink()
+import re
+removed = set()
+mutated_files = []
+for decl_file in sorted((root / registry).glob("*.rs")):
+    if decl_file.name == "mod.rs":
+        continue
+    original = decl_file.read_text()
+    updated = original
+    for code in codes:
+        pattern = re.compile(r"\s*CodeDecl\s*\{\s*code:\s*\"" + re.escape(code) + r"\"[\s\S]*?since:\s*\"[^\"]*\",\s*\},\n?")
+        updated, count = pattern.subn("", updated, count=1)
+        if count:
+            removed.add(code)
+    if updated != original:
+        decl_file.write_text(updated)
+        mutated_files.append(decl_file.name)
+if removed != set(codes):
+    raise SystemExit(f"failed to remove replay codes from declarations: {set(codes) - removed}")
 
 manifest = root / checker / "Cargo.toml"
 manifest.write_text('[package]\nname = "norn-checker"\n[dev-dependencies]\nserde = "1"\n'
@@ -226,8 +242,8 @@ for code in codes:
     if not any(f"emitted diagnostic {code} is unregistered" in v["message"]
                for v in broken["diagnostic-registry"]):
         raise SystemExit(f"missed unregistered diagnostic {code}")
-    path = registry / (code + ".json")
-    shutil.copyfile(path, root / path)
+for name in mutated_files:
+    shutil.copyfile(registry / name, root / registry / name)
 support.write_text('fn physical_scope(_: &str, _: &str) {} fn cell_scope() { physical_scope("org_demo", "dev"); }')
 # Cargo exposes the dependency alias, including target-specific declarations.
 for declaration in ["dev-dependencies", "dependencies"]:

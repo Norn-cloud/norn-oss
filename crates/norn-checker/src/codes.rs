@@ -103,8 +103,8 @@ pub const fn severity_str(severity: &DiagnosticSeverity) -> &'static str {
 }
 
 /// The conformance manifest: every registered code with its tier, severity,
-/// message template, and `since` version, in registry order. Checked in as
-/// `crates/norn-checker/conformance/diagnostic-codes/`.
+/// message template, and `since` version, in registry order. Declared in
+/// `crates/norn-checker/src/codes/declarations/`.
 ///
 /// The format stays `diagnostic-codes@1`: each code gains one optional member,
 /// `fix` or `no_fix`, which is an additive change to an open object.
