@@ -43,8 +43,12 @@ pub(crate) fn admit_snapshot(program: &CoreProgram) -> Result<AdmittedCore, Stri
     if !core.settings().is_empty() {
         return Err("snapshot program cannot read settings".to_owned());
     }
-    if !matches!(core.totality(), Totality::Total) {
-        return Err("snapshot program must be total within its declared fuel bound".to_owned());
+    if let Totality::Fallible { kinds, .. } = core.totality() {
+        return Err(format!(
+            "snapshot program must be total within its declared fuel bound (worst-case fuel {}, budget {}, possible traps {kinds:?})",
+            core.report().cost_bound,
+            core.budget()
+        ));
     }
     if !core.has_only_direct_snapshot_reads() {
         return Err("snapshot program may read only direct `self` snapshot fields".to_owned());
