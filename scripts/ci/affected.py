@@ -35,8 +35,10 @@ import argparse
 import json
 import os
 import re
+import stat
 import subprocess
 import tomllib
+import xml.etree.ElementTree as ET
 from functools import cached_property
 from pathlib import Path
 
@@ -489,15 +491,124 @@ def compiler_sessions(directory: Path) -> list[str]:
             "|---|" + "---:|" * 11, *rows, *incremental]
 
 
-def task_times(path: Path) -> str:
+STALE_PROOF_SUITE = "norn-checker"
+STALE_PROOF_TEST = "obligations::quint::driver::tests::recorded_guarantees_match_bound_results"
+STALE_PROOF_ARTIFACTS = frozenset({
+    "constitution.Melt.entity",
+    "constitution.fine_mass.law",
+    "constitution.melt.convert.action",
+    "core.units",
+    "core.Process.interface",
+    "core.Conversion.interface",
+})
+STALE_PROOF_README = "crates/norn-checker/README.md"
+STALE_PROOF_ANCHOR = "fresh-bounded-capture"
+STALE_PROOF_RE = re.compile(
+    r"\b(?:original|mutant) goal \d+: stale artifacts \{([^{}\r\n]{1,512})\}, "
+    r"rerun the bounded backend and bind fresh evidence\b"
+)
+MAX_JUNIT_BYTES = 16 * 1024 * 1024
+
+
+def _read_bounded_junit(path: Path) -> bytes | None:
+    if path.is_symlink():
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_JUNIT_BYTES:
+            return None
+        with os.fdopen(fd, "rb") as source:
+            fd = -1
+            raw = source.read(MAX_JUNIT_BYTES + 1)
+    except OSError:
+        return None
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    return raw if len(raw) <= MAX_JUNIT_BYTES else None
+
+
+def stale_proof_artifacts(junit_path: Path) -> list[str]:
+    """Extract allowlisted stale constitution artifact IDs from a failed nextest replay."""
+    raw = _read_bounded_junit(junit_path)
+    if raw is None or b"\x00" in raw or re.search(rb"<!(?:DOCTYPE|ENTITY)\b", raw, re.IGNORECASE):
+        return []
+    try:
+        root = ET.fromstring(raw.decode("utf-8", errors="replace"))
+    except (ET.ParseError, ValueError):
+        return []
+    if root.tag != "testsuites":
+        return []
+    found: set[str] = set()
+    for suite in root:
+        if suite.tag != "testsuite" or suite.attrib.get("name") != STALE_PROOF_SUITE:
+            continue
+        for case in suite:
+            if case.tag != "testcase" or case.attrib.get("name") != STALE_PROOF_TEST:
+                continue
+            outcomes = [child for child in case if child.tag in ("failure", "error")]
+            if not outcomes:
+                continue
+            chunks = [msg for child in outcomes if (msg := child.attrib.get("message"))]
+            chunks.extend(
+                text for child in case
+                if child.tag in ("failure", "error", "system-out", "system-err")
+                and (text := "".join(child.itertext()))
+            )
+            for match in STALE_PROOF_RE.finditer("\n".join(chunks)):
+                inner = match.group(1).strip()
+                if re.fullmatch(r'"[^"\r\n]+"(?:,\s*"[^"\r\n]+")*', inner):
+                    for token in re.findall(r'"([^"\r\n]+)"', inner):
+                        if token in STALE_PROOF_ARTIFACTS:
+                            found.add(token)
+    return sorted(found)
+
+
+def _ci_rest_1_junit(report_path: Path) -> Path:
+    root = (
+        report_path.parents[2]
+        if len(report_path.parents) >= 3 and report_path.parent.name == "cache" and report_path.parent.parent.name == ".moon"
+        else REPO
+    )
+    target = os.environ.get("CARGO_TARGET_DIR", "").strip()
+    base = Path(target) if target else root / "target"
+    if not base.is_absolute():
+        base = root / base
+    return base / "nextest/ci-rest-1/junit.xml"
+
+
+def _stale_proof_guide_link() -> str:
+    server = os.environ.get("GITHUB_SERVER_URL", "").rstrip("/")
+    repo = os.environ.get("GITHUB_REPOSITORY", "")
+    sha = os.environ.get("GITHUB_SHA", "")
+    if (re.fullmatch(r"https://[A-Za-z0-9.-]+(?::\d+)?", server)
+            and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)
+            and re.fullmatch(r"[0-9a-f]{40}", sha)):
+        url = f"{server}/{repo}/blob/{sha}/{STALE_PROOF_README}#{STALE_PROOF_ANCHOR}"
+    else:
+        url = f"{STALE_PROOF_README}#{STALE_PROOF_ANCHOR}"
+    return f"[`{STALE_PROOF_README}` (Fresh bounded capture)]({url})"
+
+
+def task_times(path: Path, *, junit: Path | None = None) -> str:
     """Report each pass separately because Moon overwrites its report on every run."""
     data = json.loads(path.read_bytes())
     rows = []
+    tests_1_failed = False
     for action in data["actions"]:
         node = action["node"]
-        if node["action"] != "run-task" or not action.get("duration"):
+        if node["action"] != "run-task":
             continue
         name, status = node["params"]["target"], action["status"]
+        if name == "rust:tests-1" and status in ("failed", "failed-and-abort"):
+            tests_1_failed = True
+        if not action.get("duration"):
+            continue
         if re.fullmatch(r"[\w.-]+:[\w.-]+", name) and re.fullmatch(r"[\w-]+", status):
             rows.append((action["duration"]["secs"], name, status))
     cached = sum(status.startswith("cached") for _, _, status in rows)
@@ -506,6 +617,15 @@ def task_times(path: Path) -> str:
     lines.extend(f"| `{name}` | {secs} | {status} |" for secs, name, status in sorted(rows, reverse=True)[:5])
     if directory := os.environ.get("NORN_CI_MBX_REPORTS"):
         lines.extend(compiler_sessions(Path(directory)))
+    if tests_1_failed:
+        stale = stale_proof_artifacts(junit if junit is not None else _ci_rest_1_junit(path))
+        if stale:
+            items = ", ".join(f"`{artifact}`" for artifact in stale)
+            lines.extend([
+                "",
+                f"Stale constitution proof artifacts (`{STALE_PROOF_TEST}`): {items}. "
+                f"See {_stale_proof_guide_link()}.",
+            ])
     return "\n".join(lines) + "\n"
 
 

@@ -408,6 +408,125 @@ class AffectedTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"NORN_CI_SCOPE": "affected", "NORN_CI_BASE": base}, clear=False):
             self.assertFalse(affected.docs_only(repo))
 
+    def test_task_times_surfaces_only_allowlisted_stale_proof_artifacts(self):
+        readme = (affected.REPO / affected.STALE_PROOF_README).read_text(encoding="utf-8")
+        self.assertIn("### Fresh bounded capture", readme)
+        driver = (affected.REPO / "crates/norn-checker/src/obligations/quint/driver.rs").read_text(encoding="utf-8")
+        self.assertIn("fn recorded_guarantees_match_bound_results()", driver)
+        self.assertIn("stale artifacts {changed:?}, rerun the bounded backend and bind fresh evidence", driver)
+        doc = json.loads((affected.REPO / "fixtures/demo/guarantees/constitution.original.guarantees.json").read_text())
+        closure = json.loads(next(g["evidence"]["challengeJson"] for g in doc["goals"] if g.get("evidence")))["closure"]
+        self.assertEqual(set(closure), affected.STALE_PROOF_ARTIFACTS)
+
+        suite, test = affected.STALE_PROOF_SUITE, affected.STALE_PROOF_TEST
+        stale_msg = (
+            'original goal 0: stale artifacts {"constitution.Melt.entity", "core.units"}, '
+            "rerun the bounded backend and bind fresh evidence"
+        )
+        stale_xml = (
+            f'<testsuites><testsuite name="{suite}"><testcase name="{test}">'
+            f'<failure message="{stale_msg.replace(chr(34), "&quot;")}"/>'
+            "</testcase></testsuite></testsuites>"
+        ).encode()
+        stderr_xml = (
+            f'<testsuites><testsuite name="{suite}"><testcase name="{test}">'
+            '<failure type="test failure"/>'
+            '<system-err>mutant goal 2: stale artifacts {"constitution.fine_mass.law"}, '
+            "rerun the bounded backend and bind fresh evidence</system-err>"
+            "</testcase></testsuite></testsuites>"
+        ).encode()
+        mixed_xml = (
+            f'<testsuites><testsuite name="{suite}"><testcase name="{test}">'
+            '<failure>original goal 1: stale artifacts {"core.units", "unknown.artifact", "../secret"}, '
+            "rerun the bounded backend and bind fresh evidence</failure>"
+            "</testcase></testsuite></testsuites>"
+        ).encode()
+
+        def wrap(body: str, *, s: str = suite, t: str = test) -> bytes:
+            return f'<testsuites><testsuite name="{s}"><testcase name="{t}">{body}</testcase></testsuite></testsuites>'.encode()
+
+        def write_report(target: str, status: str, *, duration: dict | None = None) -> Path:
+            report = self.root / ".moon/cache/runReport.json"
+            report.parent.mkdir(parents=True, exist_ok=True)
+            action = {"node": {"action": "run-task", "params": {"target": target}}, "status": status,
+                      **({"duration": duration} if duration is not None else {})}
+            report.write_text(json.dumps({"duration": {"secs": 12}, "actions": [action]}))
+            return report
+
+        cases = (
+            ("stale_message", "rust:tests-1", "failed", {"secs": 12}, stale_xml, ["constitution.Melt.entity", "core.units"]),
+            ("stale_stderr_abort", "rust:tests-1", "failed-and-abort", None, stderr_xml, ["constitution.fine_mass.law"]),
+            ("mixed_unknown_filtered", "rust:tests-1", "failed", {"secs": 12}, mixed_xml, ["core.units"]),
+            ("tests_1_passed", "rust:tests-1", "passed", {"secs": 12}, stale_xml, []),
+            ("tests_1_cached", "rust:tests-1", "cached", {"secs": 1}, stale_xml, []),
+            ("tests_2_failed", "rust:tests-2", "failed", {"secs": 12}, stale_xml, []),
+            ("testcase_passed", "rust:tests-1", "failed", {"secs": 12}, wrap(f"<system-out>{stale_msg}</system-out>"), []),
+            ("testcase_skipped", "rust:tests-1", "failed", {"secs": 12}, wrap(f'<skipped message="{stale_msg.replace(chr(34), "&quot;")}"/>'), []),
+            ("wrong_suite", "rust:tests-1", "failed", {"secs": 12}, wrap(f"<failure>{stale_msg}</failure>", s="norn-checker::suites"), []),
+            ("wrong_test", "rust:tests-1", "failed", {"secs": 12}, wrap(f"<failure>{stale_msg}</failure>", t="obligations::quint::driver::tests::other"), []),
+            ("unrelated_assert", "rust:tests-1", "failed", {"secs": 12}, wrap('<failure>assertion `left == right` failed\n left: String("a")\n right: "b"</failure>'), []),
+            ("exact_bytes_no_guess", "rust:tests-1", "failed", {"secs": 12}, wrap("<failure>original goal 0: exact challenge bytes changed</failure>"), []),
+            ("incomplete_msg", "rust:tests-1", "failed", {"secs": 12}, wrap('<failure>original goal 0: stale artifacts {"core.units"}</failure>'), []),
+            ("unknown_only", "rust:tests-1", "failed", {"secs": 12}, wrap('<failure>original goal 0: stale artifacts {"unknown.artifact"}, rerun the bounded backend and bind fresh evidence</failure>'), []),
+            ("malformed_xml", "rust:tests-1", "failed", {"secs": 12}, b"<testsuites><testsuite", []),
+            ("wrong_root", "rust:tests-1", "failed", {"secs": 12}, f'<testsuite name="{suite}"><testcase name="{test}"><failure>{stale_msg}</failure></testcase></testsuite>'.encode(), []),
+            ("namespaced_xml", "rust:tests-1", "failed", {"secs": 12}, f'<testsuites xmlns="urn:x"><testsuite name="{suite}"><testcase name="{test}"><failure>{stale_msg}</failure></testcase></testsuite></testsuites>'.encode(), []),
+            ("doctype_rejected", "rust:tests-1", "failed", {"secs": 12}, b"<!DOCTYPE testsuites>" + stale_xml, []),
+            ("nul_rejected", "rust:tests-1", "failed", {"secs": 12}, b"\x00" + stale_xml, []),
+            ("missing_junit", "rust:tests-1", "failed", {"secs": 12}, None, []),
+        )
+        clean_env = {k: v for k, v in os.environ.items() if k not in {
+            "CARGO_TARGET_DIR", "NORN_CI_MBX_REPORTS", "GITHUB_SERVER_URL", "GITHUB_REPOSITORY", "GITHUB_SHA",
+        }}
+        junit = self.root / "target/nextest/ci-rest-1/junit.xml"
+        junit.parent.mkdir(parents=True, exist_ok=True)
+        with mock.patch.dict(os.environ, clean_env, clear=True):
+            for label, target, status, duration, payload, expected in cases:
+                with self.subTest(case=label):
+                    report = write_report(target, status, duration=duration)
+                    if payload is None:
+                        junit.unlink(missing_ok=True)
+                    else:
+                        junit.write_bytes(payload)
+                    summary = affected.task_times(report)
+                    if expected:
+                        self.assertIn("Stale constitution proof artifacts", summary)
+                        self.assertIn(f"({affected.STALE_PROOF_README}#{affected.STALE_PROOF_ANCHOR})", summary)
+                        self.assertIn("Fresh bounded capture", summary)
+                        for artifact in expected:
+                            self.assertIn(f"`{artifact}`", summary)
+                        for forbidden in ("unknown.artifact", "../secret", "norn-proof-quint", "cargo build", "cargo test"):
+                            self.assertNotIn(forbidden, summary)
+                    else:
+                        self.assertNotIn("Stale constitution proof artifacts", summary)
+                        self.assertNotIn("Fresh bounded capture", summary)
+
+            junit.write_bytes(stale_xml)
+            report = write_report("rust:tests-1", "failed", duration={"secs": 12})
+            with mock.patch.object(affected, "MAX_JUNIT_BYTES", 64):
+                self.assertNotIn("Stale constitution proof artifacts", affected.task_times(report))
+            link = self.root / "symlink.xml"
+            link.symlink_to(junit)
+            self.assertEqual(affected.stale_proof_artifacts(link), [])
+
+        gh_env = {
+            **clean_env,
+            "CARGO_TARGET_DIR": "alt-target",
+            "GITHUB_SERVER_URL": "https://github.com",
+            "GITHUB_REPOSITORY": "norn-org/norn",
+            "GITHUB_SHA": "a" * 40,
+        }
+        alt_junit = self.root / "alt-target/nextest/ci-rest-1/junit.xml"
+        alt_junit.parent.mkdir(parents=True, exist_ok=True)
+        alt_junit.write_bytes(stderr_xml)
+        with mock.patch.dict(os.environ, gh_env, clear=True):
+            summary = affected.task_times(report)
+            self.assertIn("`constitution.fine_mass.law`", summary)
+            self.assertIn(f"https://github.com/norn-org/norn/blob/{'a' * 40}/{affected.STALE_PROOF_README}#{affected.STALE_PROOF_ANCHOR}", summary)
+            with mock.patch.object(affected, "REPO", self.root), mock.patch("sys.stdout", new=io.StringIO()) as out:
+                self.assertEqual(affected.main(["task-times"]), 0)
+            self.assertIn("`constitution.fine_mass.law`", out.getvalue())
+
 
 class WorkflowTests(unittest.TestCase):
     @classmethod
