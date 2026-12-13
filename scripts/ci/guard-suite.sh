@@ -158,7 +158,7 @@ binary, root = sys.argv[1], Path(sys.argv[2])
 root.mkdir()
 subprocess.run(["git", "init", "-q", str(root)], check=True)
 checker = Path("crates/norn-checker")
-registry = checker / "src/codes/declarations"
+registry = checker / "conformance/diagnostics"
 for path in [registry, checker / "conformance/messages"]:
     shutil.copytree(path, root / path)
 for path in [checker / "conformance/diagnostic-guidance.json",

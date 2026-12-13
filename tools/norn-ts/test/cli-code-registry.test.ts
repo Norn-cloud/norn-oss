@@ -1,30 +1,14 @@
-import { environment } from "../src/environment.ts"
 import { test } from "bun:test"
 import assert from "node:assert/strict"
-import { readFileSync, writeFileSync } from "../src/file-system.ts"
+import { readFileSync } from "../src/file-system.ts"
 import { resolve } from "node:path"
-import { readRustDiagnosticDeclarations, toolEmissions } from "../src/cli-code-registry.ts"
+import { toolEmissions } from "../src/cli-code-registry.ts"
 import { registeredCodes } from "../src/cli-diagnostic.ts"
 import { TOOL_ROOT } from "../src/profile.ts"
 import { Effect, checkOracle, checkProperty } from "./property.ts"
 
-const settings = environment("NORN_BLESS")
-const conformance = resolve(TOOL_ROOT, "../../crates/norn-checker/conformance")
-const records = readRustDiagnosticDeclarations(resolve(TOOL_ROOT, "../../crates/norn-checker/src/codes/declarations"))
-const guidance = new Map((JSON.parse(readFileSync(resolve(conformance, "diagnostic-guidance.json"), "utf8")) as Array<{ code: string; fix?: string; no_fix?: string }>)
-  .map(entry => [entry.code, entry] as const))
-const expected = records.map(record => ({ code: record.code, tier: record.tier, severity: record.severity, message: record.message,
-  fix: guidance.get(record.code)?.fix ?? null, no_fix: guidance.get(record.code)?.no_fix ?? null }))
-const sorted = (value: unknown): unknown => Array.isArray(value)
-  ? value.map(sorted)
-  : value !== null && typeof value === "object"
-    ? Object.fromEntries(Object.entries(value).sort(([left], [right]) => Buffer.compare(Buffer.from(left), Buffer.from(right))).map(([key, item]) => [key, sorted(item)]))
-    : value
-const snapshotPath = resolve(TOOL_ROOT, "generated/diagnostics.json")
-const rendered = `${JSON.stringify(sorted({ codes: expected }), null, 2)}\n`
-if (settings.NORN_BLESS === "1") writeFileSync(snapshotPath, rendered)
-const snapshotText = readFileSync(snapshotPath, "utf8")
-const snapshot = (JSON.parse(snapshotText) as { codes: unknown[] }).codes
+const snapshot = readFileSync(resolve(TOOL_ROOT, "generated/diagnostics.json"), "utf8")
+const records = (JSON.parse(snapshot) as { codes: { code: string }[] }).codes
 const registered = new Set(records.map(record => record.code))
 const emitted = toolEmissions()
 
@@ -34,12 +18,12 @@ test("the CLI emits exactly the cli codes the Rust conformance registry declares
   { oracle: code => Effect.succeed(registered.has(code)), subject: code => Effect.succeed(emitted.has(code)) },
 )))
 
-test("the diagnostics snapshot is the Rust registry joined with its guidance", () => Effect.runPromise(checkOracle(
-  "the diagnostics snapshot bytes and rows equal the sorted conformance registry",
-  Array.from({ length: Math.max(expected.length, snapshot.length) }, (_, index) => index),
+test("the CLI loader preserves the compiled registry in order", () => Effect.runPromise(checkOracle(
+  "every compiled diagnostic is exposed exactly once with its guidance",
+  [records],
   {
-    oracle: index => Effect.succeed({ bytes: rendered, row: expected[index] }),
-    subject: index => Effect.succeed({ bytes: snapshotText, row: snapshot[index] }),
+    oracle: rows => Effect.succeed(rows),
+    subject: () => Effect.succeed([...registeredCodes().values()]),
   },
 )))
 

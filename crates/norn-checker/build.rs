@@ -4,7 +4,11 @@
 
 use std::{collections::BTreeMap, fmt::Write as _, fs, path::Path};
 
-#[path = "src/codes/declarations/mod.rs"]
+#[path = "src/codes/tier.rs"]
+mod tier;
+pub use tier::Tier;
+
+#[path = "conformance/diagnostics/mod.rs"]
 mod declarations;
 
 /// Validate every declared entry and render the sorted static registry.
@@ -130,7 +134,8 @@ fn emit_cycle_rule_id(output: &Path) -> Result<(), String> {
 #[cfg(not(test))]
 fn main() -> Result<(), String> {
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=src/codes/declarations");
+    println!("cargo:rerun-if-changed=src/codes/tier.rs");
+    println!("cargo:rerun-if-changed=conformance/diagnostics");
     println!("cargo:rerun-if-changed=conformance/diagnostic-guidance.json");
     let generated = generate(
         declarations::GROUPS,

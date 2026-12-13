@@ -112,12 +112,12 @@ pub(crate) const GENERATORS: &[Generator] = &[
     },
     Generator {
         name: "norn-ts-diagnostics",
-        run: "NORN_BLESS=1 bun test tools/norn-ts/test/cli-code-registry.test.ts",
+        run: "NORN_CHECKER_UPDATE_GOLDENS=1 cargo test -p norn-checker cli_diagnostics_match_the_compiled_registry",
         owns: &[Exact("tools/norn-ts/generated/diagnostics.json")],
-        oracle: "tools/norn-ts/test/cli-code-registry.test.ts",
-        anchor: Anchor::Text("test(\"the diagnostics snapshot is the Rust registry joined with its guidance\""),
-        cited_in: "tools/norn-ts/test/cli-code-registry.test.ts",
-        cites: Cites::Text("\"generated/diagnostics.json\""),
+        oracle: "crates/norn-checker/tests/code_registry.rs",
+        anchor: Anchor::RustTest("cli_diagnostics_match_the_compiled_registry"),
+        cited_in: "crates/norn-checker/tests/code_registry.rs",
+        cites: Cites::Basename,
         exactness: Exactness::CanonicalBytes,
     },
     Generator {

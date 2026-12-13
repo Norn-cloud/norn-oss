@@ -1,6 +1,14 @@
 use norn_checker::{Diagnostic, EntityArtifactSetContext, check_artifact_set};
 use norn_ir::ArtifactEnvelope;
 use std::collections::BTreeSet;
+pub(crate) fn golden(file: &str, body: &str) -> std::io::Result<()> {
+    let expected = format!("{body}\n");
+    if std::env::var_os("NORN_CHECKER_UPDATE_GOLDENS").is_some() {
+        std::fs::write(file, &expected)?;
+    }
+    assert_eq!(std::fs::read_to_string(file)?, expected, "{file}");
+    Ok(())
+}
 pub(crate) fn check_set(pool: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
     check_artifact_set(
         pool,

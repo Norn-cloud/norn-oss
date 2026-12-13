@@ -63,7 +63,7 @@ impl Effect {
 /// Why a declared effect was refused, at a JSON Pointer into the binding payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EffectRefusal {
-    /// The stable code (registered in `src/codes/declarations/`).
+    /// The stable code (registered in `conformance/diagnostics/`).
     pub code: &'static str,
     /// Where in the binding payload, for example `/effect/providerKey`.
     pub pointer: String,

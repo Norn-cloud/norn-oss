@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 use crate::{Violation, violation};
 
 const GUARD: &str = "diagnostic-registry";
-const CODES: &str = "crates/norn-checker/src/codes/declarations";
-const CODES_MOD: &str = "crates/norn-checker/src/codes/declarations/mod.rs";
+const CODES: &str = "crates/norn-checker/conformance/diagnostics";
+const CODES_MOD: &str = "crates/norn-checker/conformance/diagnostics/mod.rs";
 const GUIDANCE: &str = "crates/norn-checker/conformance/diagnostic-guidance.json";
 const ENGLISH: &str = "crates/norn-checker/conformance/messages/en.json";
 const ARABIC: &str = "crates/norn-checker/conformance/messages/ar.json";
@@ -57,7 +57,7 @@ fn source_codes(
     let mut emitted = BTreeMap::<String, BTreeSet<String>>::new();
     for file in files {
         let rel_path = file.strip_prefix(root).map_err(|error| error.to_string())?;
-        if file.file_name().is_some_and(|name| name == "codes.rs") || rel_path.starts_with(CODES) {
+        if file.file_name().is_some_and(|name| name == "codes.rs") {
             continue;
         }
         let source = fs::read_to_string(&file).map_err(|error| error.to_string())?;

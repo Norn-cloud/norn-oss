@@ -17,7 +17,7 @@ tasks:
   fixture-inputs:
     command: "noop"
     inputs:
-      # tests/code_registry.rs runs src/cli-code-registry.ts over this tree.
+      - "/tools/norn-ts/generated/diagnostics.json"
       - "/tools/norn-ts/src/**/*.ts"
       - "/tools/norn-ts/tsconfig.json"
       - "group://authoring-dependencies"

@@ -53,30 +53,17 @@ fn property(name: &str) -> EffectiveProperty {
     catalog_ref_property("unit", format!("core.units.{name}"), &catalog())
 }
 #[test]
-fn core_units_is_the_exact_generated_admitted_catalog() {
-    let rendered = format!(
-        "{}\n",
-        serde_json::to_string_pretty(&units::pack().expect("pack")).expect("serializes")
-    );
-    let entries = [("core.units.json", rendered)];
-    norn_testkit::finite::check_oracle(entries, |(file, expected)| {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../registry/core/artifacts")
-            .join(file);
-        if std::env::var_os("NORN_CHECKER_UPDATE_GOLDENS").is_some() {
-            std::fs::write(&path, &expected).expect("regenerate");
-        }
-        assert_eq!(
-            std::fs::read_to_string(path).expect("generated catalog"),
-            expected
-        );
-        Ok::<_, std::convert::Infallible>(())
-    })
-    .expect("generated catalog oracle");
+fn core_units_is_the_exact_generated_admitted_catalog() -> std::io::Result<()> {
+    let path = "../../registry/core/artifacts/core.units.json";
+    let pack = units::pack().expect("pack");
+    norn_testkit::finite::check_oracle([path], |file| {
+        crate::checker_fixture::golden(file, &serde_json::to_string_pretty(&pack)?)
+    })?;
     assert_eq!(
         norn_checker::check_property_type_defs(&catalog(), &std::collections::BTreeSet::new()),
         []
     );
+    Ok(())
 }
 
 #[test]

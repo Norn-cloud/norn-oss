@@ -159,10 +159,7 @@ pub(crate) fn decision_table_graph(name: &str, facts: &Value) -> Value {
     })
 }
 #[track_caller]
-#[allow(
-    clippy::expect_used,
-    reason = "a fixture must contain the object being edited"
-)]
+#[allow(clippy::expect_used, reason = "required fixture object")]
 pub(crate) fn set_member(document: &mut Value, pointer: &str, value: Value) {
     if let Some(existing) = document.pointer_mut(pointer) {
         *existing = value;

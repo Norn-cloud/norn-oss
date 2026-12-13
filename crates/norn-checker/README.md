@@ -1,6 +1,6 @@
 # norn-checker
 
-Portable admission for typed IR, including artifact, ontology, policy and execution checks. See the [Rust API](src/lib.rs), [published diagnostic codes](src/codes/declarations/mod.rs) and [runnable status checks](../norn-skeleton-guard/src/release.rs).
+Portable admission for typed IR, including artifact, ontology, policy and execution checks. See the [Rust API](src/lib.rs), [published diagnostic codes](conformance/diagnostics/mod.rs) and [runnable status checks](../norn-skeleton-guard/src/release.rs).
 
 ## Replaying the constitution evidence
 
