@@ -107,7 +107,7 @@
       "verification/kernel-v2/projection.mjs": "1b44e06e0fc9ed12ea97f55ae89b840e56f665ff1afa205c0c217e2af1989288",
       "verification/kernel-v2/models/projection-trust.spock": "979b0ea03350ae4631369b28a82dc93f40d595dff1738def49f67dc14b4a9b5c",
       "verification/kernel-v2/traces/index.json": "280b2f8f0e28d84900ff54fbe7f6f2bf33447780bb068ee82cb1409852dba9d3",
-      "crates/norn-cell/tests/kernel_quint.rs": "950d280bb010eb5b5329439e857b575f8079575ef105c97118334aaeb0f98f11",
+      "crates/norn-cell/tests/kernel_quint.rs": "c1d27d1a3305fe7cd6ab6c573d3762bab3eb462b57efc499635661d1c5afb04f",
       "formal/spock/handoff.spock": "b3f54d3d5ef4111fb83622f0dc577c56879f9ddccb6f244a08fdd12f7bf20917",
       "formal/spock/reconciliation.mjs": "149d0fa3c0432c14ae0b77e0182dcdde2fc6b2158cb47858652cfcd8e6c40384",
       "crates/norn-checker-wasm/examples/pack_admission.rs": "a845398868a419b0a8c1a2145c885eee92d6827250d56b19dbe791820156c3c6",

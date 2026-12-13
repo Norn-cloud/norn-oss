@@ -70,7 +70,7 @@ fn eval_admitted(admitted: &AdmittedCore, alias: &str, values: &[(&str, CoreValu
     let inputs = ValidatedInputs::new(admitted, Vec::new(), reads).expect("validated inputs");
     let exit = eval(admitted, &inputs).expect("Core evaluation").exit;
     let EvalExit::Value(value) = exit else {
-        return Option::None.expect("Core exited without value");
+        panic!("Core exited without value");
     };
     value
 }
@@ -85,7 +85,7 @@ fn eval_lowered(source: &str, values: &[(&str, i128)], expected: ExprType) -> Ex
 }
 fn lowered_int(source: &str, values: &[(&str, i128)]) -> i128 {
     let ExprVal::Int(value) = eval_lowered(source, values, ExprType::Int) else {
-        return Option::None.expect("lowered Int");
+        panic!("lowered Int");
     };
     value
 }

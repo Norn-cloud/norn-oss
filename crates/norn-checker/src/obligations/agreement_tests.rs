@@ -21,6 +21,8 @@ fn field_type(field: Field) -> CoreType {
     };
     serde_json::from_value(raw).expect("core type")
 }
+type BinBuilder = fn(Box<Expr>, Box<Expr>) -> Expr;
+
 fn parse_expr(tokens: &[&str], pos: &mut usize, min_bp: u8) -> Option<Expr> {
     let tok = *tokens.get(*pos)?;
     *pos = pos.checked_add(1)?;
@@ -41,7 +43,7 @@ fn parse_expr(tokens: &[&str], pos: &mut usize, min_bp: u8) -> Option<Expr> {
         },
     };
     while let Some(&op) = tokens.get(*pos) {
-        let (bp, build): (u8, fn(Box<Expr>, Box<Expr>) -> Expr) = match op {
+        let (bp, build): (u8, BinBuilder) = match op {
             "or" => (1, Expr::Or),
             "and" => (2, Expr::And),
             "==" => (3, |lh, rh| Expr::Compare(Cmp::Equal, lh, rh)),
@@ -197,10 +199,10 @@ fn assert_mutants_caught(run: &mut dyn FnMut(&Model) -> Report) {
     for orig in strict.iter().chain([&typed, &extra]) {
         assert!(run(orig).agrees(), "{orig:?}");
         if orig != &extra {
-            assert!(!run(&loosened(orig).expect("strict")).mismatches.is_empty());
+            assert_ne!(run(&loosened(orig).expect("strict")).mismatches, Vec::new());
         }
         match unscaled(orig) {
-            Some(mutant) => assert!(!run(&mutant).mismatches.is_empty()),
+            Some(mutant) => assert_ne!(run(&mutant).mismatches, Vec::new()),
             None => assert_eq!(orig, &strict[2]),
         }
     }

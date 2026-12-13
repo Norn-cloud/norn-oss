@@ -174,8 +174,8 @@ impl Gen {
             op,
         }
     }
-    fn one(&mut self, ty: CoreType, op: Op) -> Option<Vec<Let>> {
-        Some(vec![self.make(ty, op)])
+    fn one(&mut self, ty: CoreType, op: Op) -> Vec<Let> {
+        vec![self.make(ty, op)]
     }
     fn int_ty(&mut self) -> CoreType {
         let (lo, hi) = self
@@ -307,7 +307,7 @@ impl Gen {
             _ if depth > 0 => return self.branch(scope, depth, Int),
             _ => return Some(vec![self.read(Int)]),
         };
-        self.one(ty, op)
+        Some(self.one(ty, op))
     }
     fn guarded_div(&mut self, num: ValueId, den: ValueId, ty: CoreType) -> Vec<Let> {
         let div = div_op(num, den, self.src.choose(&ROUNDINGS), 0);
@@ -362,7 +362,7 @@ impl Gen {
             let len = self.make(ty, un(UnOp::Len, list.id));
             return Some(vec![list, len]);
         }
-        self.one(ty, op)
+        Some(self.one(ty, op))
     }
     fn fold(&mut self, scope: &Scope, depth: u8, ty: CoreType) -> Option<Vec<Let>> {
         let (list, init) = (self.var(scope, List)?, self.var(scope, Int)?);
@@ -374,7 +374,7 @@ impl Gen {
         let sum = self.make(int(i64::MIN, i64::MAX), bin(fun, acc, elem));
         step.result = sum.id;
         step.lets.push(sum);
-        self.one(
+        Some(self.one(
             ty,
             Op::Fold {
                 list,
@@ -383,7 +383,7 @@ impl Gen {
                 elem,
                 step,
             },
-        )
+        ))
     }
     fn branch(&mut self, scope: &Scope, depth: u8, kind: Kind) -> Option<Vec<Let>> {
         let cond = self.var(scope, Bool)?;
@@ -392,7 +392,7 @@ impl Gen {
             self.block(scope, depth - 1, kind),
         );
         let ty = self.ty(kind);
-        self.one(ty, ite(cond, then, other))
+        Some(self.one(ty, ite(cond, then, other)))
     }
     fn bool_binding(&mut self, scope: &Scope, choice: usize) -> Option<Vec<Let>> {
         let op = match choice {
@@ -414,7 +414,7 @@ impl Gen {
             }
             _ => return None,
         };
-        self.one(CoreType::Bool, op)
+        Some(self.one(CoreType::Bool, op))
     }
     fn dec_binding(&mut self, scope: &Scope, choice: usize) -> Option<Vec<Let>> {
         let (ty, lhs) = (self.dec_ty(), self.var(scope, Dec)?);
@@ -429,7 +429,7 @@ impl Gen {
             5 => un(self.src.choose(&[UnOp::Neg, UnOp::Abs]), lhs),
             _ => return None,
         };
-        self.one(ty, op)
+        Some(self.one(ty, op))
     }
     fn date_binding(&mut self, scope: &Scope, choice: usize) -> Option<Vec<Let>> {
         let mode = self
@@ -447,7 +447,7 @@ impl Gen {
             }
             _ => return None,
         };
-        self.one(CoreType::Date, op)
+        Some(self.one(CoreType::Date, op))
     }
 }
 

@@ -195,8 +195,7 @@ fn member_codes(checks: &[ValueCheck], member: &str) -> Vec<&'static str> {
     checks
         .iter()
         .find(|check| check.member == member)
-        .map(codes)
-        .unwrap_or_default()
+        .map_or_else(Vec::new, codes)
 }
 
 proptest! {
@@ -372,7 +371,7 @@ fn int_or_wide(int: bool, (left, joint, right, negate): &Shape) -> CoreProgram {
 fn near_i64() -> impl Strategy<Value = i128> {
     let (lo, hi) = (i128::from(i64::MIN), i128::from(i64::MAX));
     let mid = 1_099_511_627_776_i128;
-    let anchors = prop::sample::select(vec![lo, -mid, -1, 0, mid, hi]);
+    let anchors = prop::sample::select(vec![lo, -1_099_511_627_776_i128, -1, 0, mid, hi]);
     let edge = (anchors, -3_i128..=3).prop_map(|(anchor, step)| anchor.saturating_add(step));
     let wide = -100_000_000_000_000_000_000_i128..=100_000_000_000_000_000_000;
     prop_oneof![3 => edge, 1 => wide]
@@ -463,10 +462,11 @@ proptest! {
         let wide = json!({"min": format!("-{huge}"), "max": huge});
         let int = json!({"kind":"integer"});
         let dec0 = json!({"kind":"decimal","scale":0});
+        let neg_ten = ten.checked_neg().expect("neg ten");
         for (kind, amount, expected) in [
             (&int, json!({"max": max.to_string()}), (Some(lo), Some(i128::from(max)))),
             (&int, wide.clone(), (Some(lo), Some(hi))),
-            (&dec0, wide, (Some(-ten), Some(ten))),
+            (&dec0, wide, (Some(neg_ten), Some(ten))),
         ] {
             let mut e = bounded_entity(&[], &amount, &json!({}));
             e["payload"]["objectType"]["properties"][1]["type"] = kind.clone();
