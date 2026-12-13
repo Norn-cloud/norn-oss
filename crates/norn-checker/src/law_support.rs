@@ -229,11 +229,16 @@ fn classify_row_lowering(
     }
     match &law.response {
         LawResponse::Predicate { expression } => {
-            let cond_ok = law
-                .condition
-                .as_ref()
-                .is_none_or(crate::law_core::is_row_lowerable_core);
-            let pred_ok = crate::law_core::is_row_lowerable_core(expression);
+            let cond_ok = law.condition.as_ref().is_none_or(|cond| {
+                norn_expr::row_expression(cond.as_str(), "self")
+                    .ok()
+                    .flatten()
+                    .is_some()
+            });
+            let pred_ok = norn_expr::row_expression(expression.as_str(), "self")
+                .ok()
+                .flatten()
+                .is_some();
             if cond_ok && pred_ok {
                 LawRowLoweringSupport::DirectRowTree
             } else {

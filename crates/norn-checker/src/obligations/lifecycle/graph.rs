@@ -1,7 +1,7 @@
 //! PROOF-LIFECYCLE-4: complete transition-only graphs with typed Core guards and invariants.
 use super::super::{ApprovedContract, Challenge, ChallengeError, DefinitionSource};
 use super::finite::{Bounds, Row, Snapshot};
-use norn_ir::{LawModality, LawResponse, PropertyTypeName, RuntimeObject, RuntimeValue};
+use norn_ir::{LawModality, LawResponse, PropertyTypeName, RuntimeObject};
 use std::collections::{BTreeMap, BTreeSet};
 
 const WORK: u64 = 2_000_000;

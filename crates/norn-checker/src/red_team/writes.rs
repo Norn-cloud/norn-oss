@@ -115,11 +115,15 @@ fn collect_governed_properties(set: &ExtractedSet) -> BTreeMap<String, BTreeSet<
             continue;
         }
         let entry = by_subject.entry(law.subject.clone()).or_default();
-        if let Some(cond) = &law.condition {
-            entry.extend(crate::law_core::direct_self_fields(cond));
+        if let Some(cond) = &law.condition
+            && let Ok(reads) = norn_expr::expression_reads(cond.as_str(), "self")
+        {
+            entry.extend(reads.fields);
         }
-        if let LawResponse::Predicate { expression } = &law.response {
-            entry.extend(crate::law_core::direct_self_fields(expression));
+        if let LawResponse::Predicate { expression } = &law.response
+            && let Ok(reads) = norn_expr::expression_reads(expression.as_str(), "self")
+        {
+            entry.extend(reads.fields);
         }
     }
     for (type_name, ext) in &set.entity_v2_extensions {

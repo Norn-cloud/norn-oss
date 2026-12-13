@@ -438,21 +438,24 @@ fn check_law_magic_constants(set: &LintSet<'_>, out: &mut Vec<Diagnostic>) {
         let Ok(law) = artifact.payload.to_json_value().decode::<norn_ir::LawIR>() else {
             continue;
         };
-        let mut programs: Vec<(String, &norn_ir::v2::core::CoreProgram)> = Vec::new();
+        let mut expressions: Vec<(String, &str)> = Vec::new();
         if let Some(cond) = &law.condition {
-            programs.push(("/payload/condition".to_owned(), cond));
+            expressions.push(("/payload/condition".to_owned(), cond.as_str()));
         }
         if let norn_ir::LawResponse::Predicate { expression } = &law.response {
-            programs.push(("/payload/response/expression".to_owned(), expression));
-        }
-        for (index, exc) in law.exceptions.iter().enumerate() {
-            programs.push((
-                format!("/payload/exceptions/{index}/condition"),
-                &exc.condition,
+            expressions.push((
+                "/payload/response/expression".to_owned(),
+                expression.as_str(),
             ));
         }
-        for (pointer, program) in programs {
-            for literal in crate::law_core::extract_magic_numeric_literals(program) {
+        for (index, exc) in law.exceptions.iter().enumerate() {
+            expressions.push((
+                format!("/payload/exceptions/{index}/condition"),
+                exc.condition.as_str(),
+            ));
+        }
+        for (pointer, expr) in expressions {
+            for literal in extract_magic_numeric_literals(expr) {
                 out.push(finding(
                     codes::LAW_MAGIC_CONSTANT,
                     format!(
@@ -467,7 +470,6 @@ fn check_law_magic_constants(set: &LintSet<'_>, out: &mut Vec<Diagnostic>) {
     }
 }
 
-#[cfg(test)]
 fn extract_magic_numeric_literals(expr: &str) -> Vec<String> {
     let bytes = expr.as_bytes();
     let mut index = 0_usize;

@@ -110,28 +110,37 @@ pub(super) fn rule_single_hop_fields(rule: &GoverningCoreRule) -> Option<BTreeSe
 
 fn collect_rule_fields(rule: &GoverningCoreRule) -> Option<BTreeSet<String>> {
     let mut fields = BTreeSet::new();
-    let collect = |program: &norn_ir::v2::core::CoreProgram, out: &mut BTreeSet<String>| {
-        for path in program.read_paths() {
-            if path.alias != "self" || !path.hops.is_empty() {
-                return false;
-            }
-            out.insert(path.property.0);
-        }
-        true
-    };
-    match &rule.body {
+    let rule = match &rule.body {
         RuleBody::Invariant(invariant) => {
-            if !collect(&invariant.program, &mut fields) {
+            for path in invariant.program.read_paths() {
+                if path.alias != "self" || !path.hops.is_empty() {
+                    return None;
+                }
+                fields.insert(path.property.0);
+            }
+            return Some(fields);
+        }
+        RuleBody::Law(law) => law,
+    };
+    let mut sources = vec![rule.expression.as_str()];
+    if let Some(cond) = &rule.condition {
+        sources.push(cond.as_str());
+    }
+    for source in sources {
+        let self_reads = norn_expr::expression_read_paths(source, "self").ok()?;
+        for path in self_reads {
+            if path.len() != 1 {
                 return None;
+            }
+            if let Some(head) = path.first() {
+                fields.insert(head.clone());
             }
         }
-        RuleBody::Law(law) => {
-            if let Some(cond) = &law.condition
-                && !collect(cond, &mut fields)
+        for root in ["input", "actor", "event", "slice", "aggregates", "clock"] {
+            if !norn_expr::expression_read_paths(source, root)
+                .ok()?
+                .is_empty()
             {
-                return None;
-            }
-            if !collect(&law.expression, &mut fields) {
                 return None;
             }
         }
@@ -152,36 +161,6 @@ impl SnapshotInvariant {
     }
 }
 
-impl PredicateLaw {
-    fn admit_slot<'slot>(
-        slot: &'slot std::cell::OnceCell<Option<Box<norn_core::AdmittedCore>>>,
-        program: &norn_ir::v2::core::CoreProgram,
-    ) -> Result<&'slot norn_core::AdmittedCore, EvalStop> {
-        slot.get_or_init(|| {
-            let env = norn_core::CoreEnv {
-                aliases: [("self".to_owned(), norn_ir::v2::core::ReadSource::Snapshot)].into(),
-                budget: crate::law_core::LAW_CORE_BUDGET,
-            };
-            norn_core::admit_core(program.clone(), &env)
-                .ok()
-                .map(Box::new)
-        })
-        .as_deref()
-        .ok_or(EvalStop::Other)
-    }
-
-    fn condition_core(&self) -> Result<Option<&norn_core::AdmittedCore>, EvalStop> {
-        self.condition
-            .as_ref()
-            .map(|cond| Self::admit_slot(&self.admitted_condition, cond))
-            .transpose()
-    }
-
-    fn response_core(&self) -> Result<&norn_core::AdmittedCore, EvalStop> {
-        Self::admit_slot(&self.admitted_response, &self.expression)
-    }
-}
-
 fn evaluate_invariant(
     core: &norn_core::AdmittedCore,
     row: &norn_ir::RuntimeObject,
@@ -196,43 +175,6 @@ fn evaluate_invariant(
     })
 }
 
-fn evaluate_admitted_law(
-    core: &norn_core::AdmittedCore,
-    row: &norn_ir::RuntimeObject,
-    work: &mut u64,
-) -> Result<bool, EvalStop> {
-    crate::law_core::evaluate_admitted_law_runtime(core, row, work).map_err(|error| {
-        if error.contains("budget exhausted") {
-            EvalStop::Budget
-        } else {
-            EvalStop::Other
-        }
-    })
-}
-
-fn project_expr_row(
-    paths: impl Iterator<Item = String>,
-    self_state: &BTreeMap<String, Value>,
-) -> Result<norn_ir::RuntimeObject, EvalStop> {
-    let mut row = norn_ir::RuntimeObject::new();
-    for key in paths {
-        let Some(raw) = self_state.get(&key) else {
-            continue;
-        };
-        let value = match raw {
-            Value::Null => RuntimeValue::Null,
-            Value::Bool(flag) => RuntimeValue::Bool(*flag),
-            Value::String(text) => RuntimeValue::String(text.clone()),
-            Value::Number(number) => RuntimeValue::from_json_text(number.as_str())
-                .ok()
-                .ok_or(EvalStop::Other)?,
-            Value::Object(_) | Value::Array(_) => return Err(EvalStop::Other),
-        };
-        row.insert(key, value);
-    }
-    Ok(row)
-}
-
 pub(super) fn evaluate_lifecycle_rule(
     rule: &GoverningCoreRule,
     row: &norn_ir::RuntimeObject,
@@ -240,11 +182,20 @@ pub(super) fn evaluate_lifecycle_rule(
 ) -> Result<bool, EvalStop> {
     match &rule.body {
         RuleBody::Invariant(invariant) => evaluate_invariant(invariant.core()?, row, work),
-        RuleBody::Law(law) => evaluate_law_runtime(law, row, work),
+        RuleBody::Law(law) => {
+            let state = row
+                .iter()
+                .map(|(key, value)| {
+                    let value = Value::try_from(value).ok().ok_or(EvalStop::Other)?;
+                    Ok((key.clone(), value))
+                })
+                .collect::<Result<_, EvalStop>>()?;
+            evaluate_law(law, Value::Object(state), work)
+        }
     }
 }
 
-/// Project only the scalar reads requested by a typed invariant or law. Unrelated
+/// Project only the scalar reads requested by a typed invariant. Unrelated
 /// compound values in a writer's post-state do not affect its verdict.
 pub(super) fn evaluate_core_rule(
     rule: &GoverningCoreRule,
@@ -252,48 +203,49 @@ pub(super) fn evaluate_core_rule(
     work: &mut u64,
 ) -> Result<bool, EvalStop> {
     match &rule.body {
-        RuleBody::Law(law) => {
-            let mut keys = BTreeSet::new();
-            if let Some(cond) = &law.condition {
-                for path in cond.read_paths() {
-                    if path.alias != "self" || !path.hops.is_empty() {
-                        return Err(EvalStop::Other);
-                    }
-                    keys.insert(path.property.0);
-                }
-            }
-            for path in law.expression.read_paths() {
-                if path.alias != "self" || !path.hops.is_empty() {
-                    return Err(EvalStop::Other);
-                }
-                keys.insert(path.property.0);
-            }
-            let row = project_expr_row(keys.into_iter(), self_state)?;
-            evaluate_law_runtime(law, &row, work)
-        }
+        RuleBody::Law(law) => evaluate_law(law, Value::Object(self_state.clone()), work),
         RuleBody::Invariant(invariant) => {
             let core = invariant.core()?;
-            let row = project_expr_row(
-                core.read_types().keys().map(|path| path.property.0.clone()),
-                self_state,
-            )?;
+            let mut row = norn_ir::RuntimeObject::new();
+            for path in core.read_types().keys() {
+                let key = path.property.as_str();
+                let Some(raw) = self_state.get(key) else {
+                    continue;
+                };
+                let value = match raw {
+                    Value::Null => RuntimeValue::Null,
+                    Value::Bool(flag) => RuntimeValue::Bool(*flag),
+                    Value::String(text) => RuntimeValue::String(text.clone()),
+                    Value::Number(number) => RuntimeValue::from_json_text(number.as_str())
+                        .ok()
+                        .ok_or(EvalStop::Other)?,
+                    Value::Object(_) | Value::Array(_) => return Err(EvalStop::Other),
+                };
+                row.insert(key.to_owned(), value);
+            }
             evaluate_invariant(core, &row, work)
         }
     }
 }
 
-fn evaluate_law_runtime(
-    rule: &PredicateLaw,
-    row: &norn_ir::RuntimeObject,
-    work: &mut u64,
-) -> Result<bool, EvalStop> {
-    if let Some(cond) = rule.condition_core()?
-        && !evaluate_admitted_law(cond, row, work)?
-    {
-        return Ok(true);
+fn evaluate_law(rule: &PredicateLaw, state: Value, work: &mut u64) -> Result<bool, EvalStop> {
+    let context = Value::object([("self", state)]);
+    if let Some(cond_src) = &rule.condition {
+        let cond = rule
+            .compiled_condition
+            .get_or_init(|| Expression::compile(cond_src).ok())
+            .as_ref()
+            .ok_or(EvalStop::Other)?;
+        if !eval_bool(cond, &context, work)? {
+            return Ok(true);
+        }
     }
-    let response = rule.response_core()?;
-    let actual = evaluate_admitted_law(response, row, work)?;
+    let response = rule
+        .compiled_response
+        .get_or_init(|| Expression::compile(&rule.expression).ok())
+        .as_ref()
+        .ok_or(EvalStop::Other)?;
+    let actual = eval_bool(response, &context, work)?;
     Ok(actual == rule.expected)
 }
 

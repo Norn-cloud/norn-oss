@@ -1028,28 +1028,22 @@ impl LawContext<'_> {
             artifact,
             inherited: false,
         };
-        if let Some(condition) = &law.condition {
-            check.law_program(
-                condition,
-                interface.name.as_str(),
-                &law.settings,
-                "/payload/condition",
-                out,
-            );
+        let cond = law.condition.as_ref().map(norn_ir::ZenExpression::as_str);
+        if let Some(condition) = cond {
+            check.pred(condition, "/payload/condition", out);
         }
         for (index, exception) in law.exceptions.iter().enumerate() {
-            check.law_program(
-                &exception.condition,
-                interface.name.as_str(),
-                &law.settings,
+            check.guarded(
+                exception.condition.as_str(),
+                cond,
                 &format!("/payload/exceptions/{index}/condition"),
                 out,
             );
         }
         if let LawModality::Until { predicate: stop } = &law.modality {
-            check.until_program(stop, interface.name.as_str(), STOP_POINTER, out);
+            check.pred(stop.as_str(), "/payload/modality/predicate", out);
         }
-        self.check_interface_response(law, interface.name.as_str(), &owners, &check, out);
+        self.check_interface_response(law, &owners, &check, out);
         link_reads(
             law,
             artifact,
@@ -1062,17 +1056,15 @@ impl LawContext<'_> {
     fn check_interface_response(
         &self,
         law: &LawIR,
-        subject_name: &str,
         owners: &[&norn_ir::InterfaceDef],
         check: &PredicateCheck<'_>,
         out: &mut Vec<Diagnostic>,
     ) {
         let artifact = check.artifact;
         match &law.response {
-            LawResponse::Predicate { expression } => check.law_program(
-                expression,
-                subject_name,
-                &law.settings,
+            LawResponse::Predicate { expression } => check.guarded(
+                expression.as_str(),
+                law.condition.as_ref().map(norn_ir::ZenExpression::as_str),
                 "/payload/response/expression",
                 out,
             ),
@@ -1151,26 +1143,20 @@ impl LawContext<'_> {
                 artifact,
                 inherited,
             };
-            if let Some(condition) = &law.condition {
-                check.law_program(
-                    condition,
-                    subject.name.as_str(),
-                    &law.settings,
-                    "/payload/condition",
-                    out,
-                );
+            let cond = law.condition.as_ref().map(norn_ir::ZenExpression::as_str);
+            if let Some(condition) = cond {
+                check.pred(condition, "/payload/condition", out);
             }
             for (index, exception) in law.exceptions.iter().enumerate() {
-                check.law_program(
-                    &exception.condition,
-                    subject.name.as_str(),
-                    &law.settings,
+                check.guarded(
+                    exception.condition.as_str(),
+                    cond,
                     &format!("/payload/exceptions/{index}/condition"),
                     out,
                 );
             }
             if let LawModality::Until { predicate: stop } = &law.modality {
-                check.until_program(stop, subject.name.as_str(), STOP_POINTER, out);
+                check.pred(stop.as_str(), "/payload/modality/predicate", out);
             }
             self.check_response(law, subject, &check, out);
             link_reads(
@@ -1215,10 +1201,9 @@ impl LawContext<'_> {
     ) {
         let artifact = check.artifact;
         match &law.response {
-            LawResponse::Predicate { expression } => check.law_program(
-                expression,
-                subject.name.as_str(),
-                &law.settings,
+            LawResponse::Predicate { expression } => check.guarded(
+                expression.as_str(),
+                law.condition.as_ref().map(norn_ir::ZenExpression::as_str),
                 "/payload/response/expression",
                 out,
             ),
@@ -1410,42 +1395,49 @@ fn link_reads(
         return;
     };
     let response = if let LawResponse::Predicate { expression } = &law.response {
-        Some((Cow::Borrowed("/payload/response/expression"), expression))
+        Some(("/payload/response/expression", expression.as_str()))
     } else {
         None
     };
-    let stop = if let LawModality::Until { predicate } = &law.modality {
-        Some((Cow::Borrowed(STOP_POINTER), predicate))
-    } else {
-        None
-    };
-    let programs = law
+    let sources = law
         .condition
         .iter()
-        .map(|c| (Cow::Borrowed("/payload/condition"), c))
+        .map(|c| (Cow::Borrowed("/payload/condition"), c.as_str()))
         .chain(law.exceptions.iter().enumerate().map(|(i, ex)| {
             (
                 Cow::Owned(format!("/payload/exceptions/{i}/condition")),
-                &ex.condition,
+                ex.condition.as_str(),
             )
         }))
-        .chain(response)
-        .chain(stop);
+        .chain(response.map(|(p, s)| (Cow::Borrowed(p), s)));
+    let stop = if let LawModality::Until { predicate } = &law.modality {
+        Some((STOP_POINTER, predicate.as_str()))
+    } else {
+        None
+    };
+    let sources = sources.chain(stop.map(|(p, s)| (Cow::Borrowed(p), s)));
     let mut deadlocks = BTreeSet::new();
-    for (pointer, program) in programs {
-        let (paths, elements) = crate::law_core::program_self_paths(program);
+    for (pointer, source) in sources {
+        let Ok(paths) = norn_expr::expression_read_paths(source, "self") else {
+            continue;
+        };
+        let elements = norn_expr::expression_element_paths(source, "self").unwrap_or_default();
         let mut said = BTreeSet::new();
+        let refused = pointer != STOP_POINTER;
         for message in paths
             .iter()
             .filter_map(|path| link_read_refusal(path, record, env))
-            .chain(elements.iter().filter_map(|(collection, read)| {
-                element_read_refusal(
-                    std::slice::from_ref(collection),
-                    std::slice::from_ref(read),
-                    record,
-                    env,
-                )
-            }))
+            .chain(
+                elements
+                    .iter()
+                    .flat_map(|(collection, reads)| {
+                        reads.iter().map(move |read| (collection, read))
+                    })
+                    .filter_map(|(collection, read)| {
+                        element_read_refusal(collection, read, record, env)
+                    }),
+            )
+            .filter(|_| refused)
         {
             if said.insert(message.clone()) {
                 out.push(finding(codes::UNKNOWN_BINDING, artifact, &pointer, message));
@@ -1473,7 +1465,7 @@ fn link_reads(
     }
 }
 
-/// JSON pointer to the `until` stop predicate.
+/// The `until` stop predicate: scanned for cross-entity deadlocks only.
 const STOP_POINTER: &str = "/payload/modality/predicate";
 
 /// Whether `self.{name}.{member}` reads, through a forward to-one link, a

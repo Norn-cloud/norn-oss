@@ -320,40 +320,6 @@ fn extract_scaled_range(
         | norn_core::Abs::Json => Err("unsupported Core type in exact affine lowering".into()),
     }
 }
-fn action_program(
-    source: &norn_ir::ZenExpression,
-    intervals: &BTreeMap<String, (i128, i128)>,
-    scale: u32,
-    unit: Option<&norn_ir::UnitRef>,
-) -> Result<norn_ir::v2::core::CoreProgram, String> {
-    let row = norn_expr::row_expression(source.as_str(), "input")
-        .ok()
-        .flatten()
-        .ok_or("unsupported action expression")?;
-    let mut columns = BTreeMap::new();
-    for (field, &(lo, hi)) in intervals {
-        let amount = json!({
-            "kind": "decimal",
-            "scale": scale,
-            "lo": format_scaled_i128(lo, scale)?,
-            "hi": format_scaled_i128(hi, scale)?,
-        });
-        let ty = match unit {
-            None => amount,
-            Some(unit) => json!({
-                "kind": "quantity",
-                "amount": amount,
-                "unit": serde_json::to_value(unit).map_err(|_error| "unit")?,
-            }),
-        };
-        let ty: norn_ir::v2::ty::CoreType =
-            serde_json::from_value(ty).map_err(|_error| "action field type")?;
-        columns.insert(field.clone(), ty);
-    }
-    norn_core::lower_core::lower_core(&row, "input", &columns)
-        .map(|lowered| lowered.program)
-        .map_err(|_error| "unsupported action expression".into())
-}
 pub(super) fn expression(
     program: &norn_ir::v2::core::CoreProgram,
     fields: &BTreeMap<String, String>,
@@ -553,14 +519,8 @@ fn lower(
             assignments.contains_key(&derivation.field),
             "unsupported derivation target",
         )?;
-        let program = action_program(
-            &derivation.expression,
-            &field_bounds,
-            scale,
-            expected_unit.as_ref(),
-        )?;
         let lowered = expr::expression_bounded(
-            &program,
+            &derivation.expression,
             &expr::BoundedBounds {
                 fields: &fields,
                 intervals: &field_bounds,
@@ -598,9 +558,8 @@ fn lower(
     }
     let mut guards = Vec::new();
     for guard in &action.preconditions {
-        let program = action_program(guard, &field_bounds, scale, expected_unit.as_ref())?;
         let lowered = expr::expression_bounded(
-            &program,
+            guard,
             &expr::BoundedBounds {
                 fields: &fields,
                 intervals: &field_bounds,

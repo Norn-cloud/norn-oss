@@ -358,15 +358,16 @@ fn adapt_law(
         law.exceptions.len()
     ));
     if let Some(cond) = &law.condition {
-        let norm = CanonicalNormalizer::program(cond);
+        let norm = CanonicalNormalizer::normalize(cond.as_str());
         let c_node = g.add_node(format!("cond:{}", norm.digest));
         g.add_edge(root, c_node, "condition");
     }
     if let LawResponse::Predicate { expression } = &law.response {
-        let norm = match &law.condition {
-            Some(cond) => CanonicalNormalizer::implies(cond, expression),
-            None => CanonicalNormalizer::program(expression),
+        let combined = match &law.condition {
+            Some(cond) => format!("(!({})) || ({})", cond.as_str(), expression.as_str()),
+            None => expression.as_str().to_owned(),
         };
+        let norm = CanonicalNormalizer::normalize(&combined);
         let r_node = g.add_node(format!("pred:{}", norm.digest));
         g.add_edge(root, r_node, "response");
         predicates.push(ExtractedPredicate {
