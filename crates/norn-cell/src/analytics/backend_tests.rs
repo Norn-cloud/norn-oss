@@ -63,7 +63,7 @@ fn prepared_answers_bind_authorization_and_temporal_capabilities() {
         &("population-[a-z]{1,14}"),
         |pin| {
             let run = || -> Result<(), Box<dyn std::error::Error>> {
-                an_answer_is_accepted_only_for_the_snapshot_prepared(&pin)?;
+                assert_an_answer_is_accepted_only_for_the_snapshot_prepared(&pin)?;
                 historical_reads_need_exact_bitemporal(&pin)?;
                 a_denied_population_is_answered_by_the_cell(&pin)?;
                 Ok(())
@@ -73,7 +73,7 @@ fn prepared_answers_bind_authorization_and_temporal_capabilities() {
     );
 }
 
-fn an_answer_is_accepted_only_for_the_snapshot_prepared(
+fn assert_an_answer_is_accepted_only_for_the_snapshot_prepared(
     pin: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (store, plan, tenant) = fixture()?;

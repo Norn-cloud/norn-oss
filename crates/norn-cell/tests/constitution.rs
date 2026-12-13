@@ -215,7 +215,7 @@ fn profile_admission_and_refusal_are_invariant_to_registry_order() {
         &norn_testkit::Settings::new(file!()).cases(5),
         &(0usize..1000),
         |offset| {
-            registry_core_admits_standalone_with_zero_errors(offset);
+            assert_registry_core_admits_standalone_with_zero_errors(offset);
             rea_profile_admits_over_core_and_exports_constitutional_laws(offset);
             rea_profile_enforces_duality_participation_and_conversion(offset);
             place_profile_admits_over_core_and_enforces_wgs84_bounds(offset);
@@ -228,7 +228,7 @@ fn profile_admission_and_refusal_are_invariant_to_registry_order() {
     );
 }
 
-fn registry_core_admits_standalone_with_zero_errors(offset: usize) {
+fn assert_registry_core_admits_standalone_with_zero_errors(offset: usize) {
     let errors = check(offset, privacy_base(), load_dir_values(&core_dir()));
     assert_eq!(
         errors,
