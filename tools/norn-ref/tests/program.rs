@@ -4,33 +4,254 @@ use norn_ref::execute;
 use serde_json::{Value, json};
 use support::{bind, constant, dec, int, program};
 
+type Want<'a> = Result<Value, &'a str>;
+
+const NY: &str = "America/New_York";
+const BYTE_BOUND: [(usize, usize, Result<usize, &str>); 3] = [
+    (349_521, 0, Ok(4)),
+    (349_521, 1, Err("list-too-long")),
+    (350_000, 350_001, Err("text-too-long")),
+];
+
+fn run(req: &Value) -> Result<Value, String> {
+    execute("eval-program", req).map_err(|e| e.code().to_owned())
+}
+
 fn eval(req: &Value) -> Value {
-    execute("eval-program", req).expect("reference value")["value"].clone()
+    run(req).expect("reference value")["value"].clone()
+}
+
+fn trap(req: &Value) -> String {
+    run(req).expect_err("reference trap")
+}
+
+fn check(req: &Value, want: Want<'_>) {
+    assert_eq!(
+        run(req).map(|r| r["value"].clone()),
+        want.map_err(str::to_owned)
+    );
+}
+
+fn check_len(req: &Value, want: Result<usize, &str>) {
+    let got = run(req).map(|r| r["value"].as_array().expect("list value").len());
+    assert_eq!(got, want.map_err(str::to_owned));
+}
+
+fn check_used(req: &Value, used: u64, want: Want<'_>) {
+    let want = want.map(|value| json!({"value":value,"fuelUsed":used}));
+    assert_eq!(run(req), want.map_err(str::to_owned));
+}
+
+fn check_fuel(req: &Value, fuel: u64, want: Want<'_>) {
+    let mut req = if req.get("program").is_some() {
+        req.clone()
+    } else {
+        json!({"program":req})
+    };
+    req["fuel"] = json!(fuel);
+    let ok = want.is_ok();
+    check_used(&req, fuel, want);
+    if ok {
+        req["fuel"] = json!(fuel - 1);
+        assert_eq!(trap(&req), "out-of-fuel");
+    }
+}
+
+fn gate<T>(accepted: bool, value: T, code: &str) -> Result<T, &str> {
+    if accepted { Ok(value) } else { Err(code) }
+}
+
+fn boolean() -> Value {
+    json!({"kind":"bool"})
+}
+
+fn text(max: usize) -> Value {
+    json!({"kind":"text","maxBytes":max})
+}
+
+fn list_of(max: usize, elem: &Value) -> Value {
+    json!({"kind":"list","maxLen":max,"elem":elem})
+}
+
+fn opt(inner: &Value) -> Value {
+    json!({"kind":"option","inner":inner})
+}
+
+fn enum_of(values: &[&str]) -> Value {
+    json!({"kind":"enum","values":values})
+}
+
+fn quantity(scale: u8, system: &str, code: &str) -> Value {
+    json!({
+        "kind":"quantity",
+        "amount":{"scale":scale,"lo":"-1000","hi":"1000"},
+        "unit":{"system":system,"code":code}
+    })
+}
+
+fn malformed_quantities() -> Vec<Value> {
+    let amount = json!({"scale":2,"lo":"-1000","hi":"1000"});
+    let units = [
+        json!("kg"),
+        Value::Null,
+        json!(1),
+        json!(true),
+        json!([]),
+        json!({}),
+        json!({"system":"ucum"}),
+        json!({"code":"kg"}),
+        json!({"system":"si","code":"kg"}),
+        json!({"system":"UCUM","code":"kg"}),
+        json!({"system":"QUDT","code":"unit:KiloGM"}),
+        json!({"system":"Ucum","code":"kg"}),
+        json!({"system":1,"code":"kg"}),
+        json!({"system":null,"code":"kg"}),
+        json!({"system":"ucum","code":1}),
+        json!({"system":"ucum","code":null}),
+        json!({"system":"ucum","code":["kg"]}),
+        json!({"system":"ucum","code":"kg","extra":true}),
+        json!({"system":"qudt","code":"unit:KiloGM","uri":"https://example.invalid"}),
+    ];
+    let mut out = vec![json!({"kind":"quantity","amount":amount})];
+    out.extend(units.map(|unit| json!({"kind":"quantity","amount":amount,"unit":unit})));
+    out
+}
+
+fn sized_record() -> Value {
+    json!({"kind":"record","members":{"d":dec(2),"n":int(),"pad":text(600_000)}})
+}
+
+fn record_pairs() -> [(Value, Value, Result<usize, &'static str>); 3] {
+    let (max, min) = (i64::MAX.to_string(), i64::MIN.to_string());
+    let row = |d: &str, n: &str, pad| json!({"d":d,"n":n,"pad":"x".repeat(pad)});
+    let first = row("1.00", &max, 524_247);
+    [
+        (first.clone(), row("1.00", &max, 524_246), Ok(2)),
+        (
+            first.clone(),
+            row("10.00", &max, 524_246),
+            Err("list-too-long"),
+        ),
+        (first, row("1.00", &min, 524_246), Err("list-too-long")),
+    ]
+}
+
+fn param(id: u32, ty: &Value, index: u32) -> Value {
+    bind(id, ty, json!({"kind":"param","param":index}))
+}
+
+fn param_program(params: &[(&str, &Value)], lets: &[Value], result: u32) -> Value {
+    let mut all: Vec<Value> = (0..)
+        .zip(params)
+        .map(|(i, (_, ty))| param(i, ty, i))
+        .collect();
+    all.extend_from_slice(lets);
+    let mut p = program(&all, result);
+    p["params"] = params
+        .iter()
+        .map(|(name, ty)| json!({"name":name,"ty":ty}))
+        .collect();
+    p
+}
+
+fn block(lets: &[Value], result: u32) -> Value {
+    json!({"lets":lets,"result":result})
+}
+
+fn if_op(cond: u32, then: Value, otherwise: Value) -> Value {
+    json!({"kind":"if","cond":cond,"then":then,"otherwise":otherwise})
+}
+
+fn match_op(scrutinee: u32) -> Value {
+    json!({"kind":"match","table":0,"scrutinees":[scrutinee]})
+}
+
+fn fold_op(list: u32, init: u32, acc: u32, elem: u32, step: Value) -> Value {
+    json!({"kind":"fold","list":list,"init":init,"acc":acc,"elem":elem,"step":step})
+}
+
+fn arm(pat: Value, body: Value) -> Value {
+    json!({"pats":[pat],"body":body})
+}
+
+fn wild() -> Value {
+    json!({"kind":"wild"})
+}
+
+fn is_true() -> Value {
+    json!({"kind":"bool","value":true})
+}
+
+fn table(policy: &str, arms: &[Value]) -> Value {
+    json!({"hitPolicy":policy,"columns":[boolean()],"arms":arms})
+}
+
+fn untaken(prelude: &[Value], id: u32, ty: &Value, then: &[Value], then_result: u32) -> Value {
+    let mut lets = vec![constant(0, &boolean(), "bool", json!(false))];
+    lets.extend_from_slice(prelude);
+    lets.push(bind(
+        id,
+        ty,
+        if_op(0, block(then, then_result), block(&[], 1)),
+    ));
+    program(&lets, id)
+}
+
+fn unmatched(prelude: &[Value], id: u32, ty: &Value, lets: &[Value], result: u32) -> Value {
+    let mut all = vec![constant(0, &boolean(), "bool", json!(true))];
+    all.extend_from_slice(prelude);
+    all.push(bind(id, ty, match_op(0)));
+    let mut p = program(&all, id);
+    let arms = [
+        arm(is_true(), block(&[], 1)),
+        arm(wild(), block(lets, result)),
+    ];
+    p["tables"] = json!([table("first", &arms)]);
+    p
+}
+
+fn concat(lhs: u32, rhs: u32) -> Value {
+    json!({"kind":"list-concat","lhs":lhs,"rhs":rhs})
+}
+
+fn concat_prog(left: &Value, right: &Value, out: &Value) -> Value {
+    param_program(
+        &[("a", left), ("b", right)],
+        &[bind(2, out, concat(0, 1))],
+        2,
+    )
+}
+
+fn ab(prog: &Value, a: Value, b: Value) -> Value {
+    json!({"program":prog,"input":{"a":a,"b":b}})
+}
+
+fn scaled(fun: &str, lhs: u32, rhs: u32, scale: u8, rounding: &str) -> Value {
+    json!({"kind":"scaled-binary","fun":fun,"lhs":lhs,"rhs":rhs,"scale":scale,"rounding":rounding})
+}
+
+fn binary(lhs: Value, rhs: Value, out: &Value, op: Value) -> Value {
+    program(&[lhs, rhs, bind(2, out, op)], 2)
+}
+
+fn resolve_op(local: u32, zone: u32, policy: u32) -> Value {
+    json!({"kind":"resolve-local-timestamp","local":local,"zone":zone,"policy":policy})
 }
 
 #[test]
 fn exact_integer_wire_has_one_encoding_per_value() {
-    let run = |value| {
-        execute(
-            "eval-program",
-            &program(&[constant(0, &int(), "int", value)], 0),
-        )
-    };
-    for raw in [
-        json!(9007199254740991_i64),
-        json!("-9007199254740992"),
-        json!(i64::MIN.to_string()),
-        json!(i64::MAX.to_string()),
+    for (raw, accepted) in [
+        (json!(9007199254740991_i64), true),
+        (json!("-9007199254740992"), true),
+        (json!(i64::MIN.to_string()), true),
+        (json!(i64::MAX.to_string()), true),
+        (json!("1"), false),
+        (json!(9007199254740992_i64), false),
+        (json!("-09007199254740992"), false),
+        (json!("9223372036854775808"), false),
     ] {
-        assert_eq!(run(raw.clone()).unwrap()["value"], raw);
-    }
-    for raw in [
-        json!("1"),
-        json!(9007199254740992_i64),
-        json!("-09007199254740992"),
-        json!("9223372036854775808"),
-    ] {
-        assert_eq!(run(raw).unwrap_err().code(), "invalid-ir");
+        let want = gate(accepted, raw.clone(), "invalid-ir");
+        check(&program(&[constant(0, &int(), "int", raw)], 0), want);
     }
 }
 
@@ -43,204 +264,113 @@ fn collection_constructors_and_inputs_obey_the_same_item_limits() {
         (20_000, 10_000, true),
         (20_000, 10_001, false),
     ] {
-        let list = json!({"kind":"list","maxLen":max,"elem":row});
-        let rows = vec![json!({"qty":7}); count];
+        let list = list_of(max, &row);
+        let rows = json!(vec![json!({"qty":7}); count]);
+        let want = gate(accepted, rows.clone(), "list-too-long");
         let constructed = program(
             &[
                 constant(0, &int(), "int", json!(7)),
                 bind(1, &row, json!({"kind":"record","fields":{"qty":0}})),
-                bind(2, &list, json!({"kind":"list","items":vec![1;count]})),
+                bind(2, &list, json!({"kind":"list","items":vec![1; count]})),
             ],
             2,
         );
-        let mut read = program(&[bind(0, &list, json!({"kind":"param","param":0}))], 0);
-        read["params"] = json!([{"name":"rows","ty":list}]);
-        for req in [
-            json!({"program":constructed,"input":{}}),
-            json!({"program":read,"input":{"rows":rows}}),
-        ] {
-            let got = execute("eval-program", &req);
-            if accepted {
-                assert_eq!(got.unwrap()["value"], json!(rows));
-            } else {
-                assert_eq!(got.unwrap_err().code(), "list-too-long");
-            }
-        }
+        check(&constructed, want.clone());
+        let read = param_program(&[("rows", &list)], &[], 0);
+        check(&json!({"program":read,"input":{"rows":rows}}), want);
     }
 
     // Aggregate 1 MiB canonical byte bound and later-element trap precedence
     // across Op::List, Ty::read (param), and Policy::Collect (Ty::conform).
-    let text = |max: usize| json!({"kind":"text","maxBytes":max});
-    let list_of = |max: usize, elem: &Value| json!({"kind":"list","maxLen":max,"elem":elem});
     let wide = text(400_000);
     let elem = text(350_000);
+    let pair = [("a", &wide), ("b", &wide)];
     let bounded = list_of(4, &elem);
-
-    let mut constructed = program(
+    let list_at = |ty: &Value, items: Value| bind(2, ty, json!({"kind":"list","items":items}));
+    let mut constructed = param_program(&pair, &[list_at(&bounded, json!([0, 0, 0, 1]))], 2);
+    let mut collected = param_program(
+        &pair,
         &[
-            bind(0, &wide, json!({"kind":"param","param":0})),
-            bind(1, &wide, json!({"kind":"param","param":1})),
-            bind(2, &bounded, json!({"kind":"list","items":[0,0,0,1]})),
-        ],
-        2,
-    );
-    constructed["params"] = json!([{"name":"a","ty":wide},{"name":"b","ty":wide}]);
-
-    let boolean = json!({"kind":"bool"});
-    let mut collected = program(
-        &[
-            bind(0, &wide, json!({"kind":"param","param":0})),
-            bind(1, &wide, json!({"kind":"param","param":1})),
-            constant(2, &boolean, "bool", json!(true)),
-            bind(
-                3,
-                &bounded,
-                json!({"kind":"match","table":0,"scrutinees":[2]}),
-            ),
+            constant(2, &boolean(), "bool", json!(true)),
+            bind(3, &bounded, match_op(2)),
         ],
         3,
     );
-    collected["params"] = json!([{"name":"a","ty":wide},{"name":"b","ty":wide}]);
-    let arm = |id: u32| json!({"pats":[{"kind":"wild"}],"body":{"lets":[],"result":id}});
-    collected["tables"] = json!([{"columns":[boolean],"hitPolicy":"collect","arms":[
-        arm(0), arm(0), arm(0), arm(1)
-    ]}]);
-
-    let mut read_list = program(&[bind(0, &bounded, json!({"kind":"param","param":0}))], 0);
-    read_list["params"] = json!([{"name":"items","ty":bounded}]);
-
-    for (len, tail, trap) in [
-        (349_521, 0, None),
-        (349_521, 1, Some("list-too-long")),
-        (350_000, 350_001, Some("text-too-long")),
-    ] {
-        let a = "x".repeat(len);
-        let b = "y".repeat(tail);
-        for req in [
-            json!({"program":constructed,"input":{"a":a,"b":b}}),
-            json!({"program":collected,"input":{"a":a,"b":b}}),
-            json!({"program":read_list,"input":{"items":[a,a,a,b]}}),
-        ] {
-            let got = execute("eval-program", &req);
-            match trap {
-                Some(code) => assert_eq!(got.unwrap_err().code(), code),
-                None => assert_eq!(got.unwrap()["value"].as_array().unwrap().len(), 4),
-            }
-        }
+    let pick = |id| arm(wild(), block(&[], id));
+    collected["tables"] = json!([table("collect", &[pick(0), pick(0), pick(0), pick(1)])]);
+    let read_list = param_program(&[("items", &bounded)], &[], 0);
+    for (len, tail, want) in BYTE_BOUND {
+        let (a, b) = ("x".repeat(len), "y".repeat(tail));
+        check_len(&json!({"program":constructed,"input":{"a":a,"b":b}}), want);
+        check_len(&json!({"program":collected,"input":{"a":a,"b":b}}), want);
+        check_len(
+            &json!({"program":read_list,"input":{"items":[a,a,a,b]}}),
+            want,
+        );
     }
 
-    // Item-count overflow traps list-too-long before inspecting elements.
-    let mut over_count = constructed.clone();
-    over_count["body"]["lets"][2]["ty"] = list_of(3, &elem);
-    let over_req = json!({
-        "program": over_count,
-        "input": {"a": "x".repeat(350_000), "b": "y".repeat(350_001)}
-    });
-    assert_eq!(
-        execute("eval-program", &over_req).unwrap_err().code(),
-        "list-too-long"
-    );
-
-    // Repeated overflowing operands skip redundant copies while still trapping a later bad item.
+    // Item-count overflow traps list-too-long before inspecting elements; repeated overflowing
+    // operands skip redundant copies while still trapping a later bad item.
+    constructed["body"]["lets"][2]["ty"] = list_of(3, &elem);
     let mut many = vec![0; 9_999];
     many.push(1);
-    let cap = list_of(10_000, &elem);
-    let mut repeated = program(
-        &[
-            bind(0, &wide, json!({"kind":"param","param":0})),
-            bind(1, &wide, json!({"kind":"param","param":1})),
-            bind(2, &cap, json!({"kind":"list","items":many})),
-        ],
-        2,
-    );
-    repeated["params"] = json!([{"name":"a","ty":wide},{"name":"b","ty":wide}]);
-    for (tail, code) in [(0, "list-too-long"), (350_001, "text-too-long")] {
-        let req = json!({
-            "program": repeated,
-            "input": {"a": "x".repeat(350_000), "b": "y".repeat(tail)}
-        });
-        assert_eq!(execute("eval-program", &req).unwrap_err().code(), code);
+    let repeated = param_program(&pair, &[list_at(&list_of(10_000, &elem), json!(many))], 2);
+    for (prog, tail, code) in [
+        (&constructed, 350_001, "list-too-long"),
+        (&repeated, 0, "list-too-long"),
+        (&repeated, 350_001, "text-too-long"),
+    ] {
+        let input = json!({"a":"x".repeat(350_000),"b":"y".repeat(tail)});
+        check(&json!({"program":prog,"input":input}), Err(code));
     }
 
     // Control-character escaping (2-byte and 6-byte) and precomposed NFC UTF-8 at exact 1 MiB.
     let full_text = text(1_048_576);
     let one = list_of(1, &full_text);
-    let mut one_construct = program(
-        &[
-            bind(0, &full_text, json!({"kind":"param","param":0})),
-            bind(1, &one, json!({"kind":"list","items":[0]})),
-        ],
+    let one_construct = param_program(
+        &[("s", &full_text)],
+        &[bind(1, &one, json!({"kind":"list","items":[0]}))],
         1,
     );
-    one_construct["params"] = json!([{"name":"s","ty":full_text}]);
-    let mut one_read = program(&[bind(0, &one, json!({"kind":"param","param":0}))], 0);
-    one_read["params"] = json!([{"name":"items","ty":one}]);
+    let one_read = param_program(&[("items", &one)], &[], 0);
     let mixed = "\"\\\u{08}\u{0c}\n\r\t\u{7f}\u{00}";
-    for (sample, accepted) in [
-        ("\u{001f}".repeat(174_762), true),
-        (format!("{}a", "\u{001f}".repeat(174_762)), false),
-        ("\n".repeat(524_286), true),
-        (format!("{}a", "\n".repeat(524_286)), false),
-        (format!("{mixed}{}", "x".repeat(1_048_551)), true),
-        (format!("{mixed}{}", "x".repeat(1_048_552)), false),
-        ("é".repeat(524_286), true),
-        (format!("{}a", "é".repeat(524_286)), false),
+    for (prefix, unit, count) in [
+        ("", "\u{001f}", 174_762),
+        ("", "\n", 524_286),
+        (mixed, "x", 1_048_551),
+        ("", "é", 524_286),
     ] {
-        for req in [
-            json!({"program":one_construct,"input":{"s":sample}}),
-            json!({"program":one_read,"input":{"items":[sample]}}),
-        ] {
-            let got = execute("eval-program", &req);
-            if accepted {
-                assert_eq!(got.unwrap()["value"], json!([sample]));
-            } else {
-                assert_eq!(got.unwrap_err().code(), "list-too-long");
-            }
+        let fit = format!("{prefix}{}", unit.repeat(count));
+        for (sample, accepted) in [(format!("{fit}a"), false), (fit, true)] {
+            let want = gate(accepted, json!([sample]), "list-too-long");
+            check(
+                &json!({"program":one_construct,"input":{"s":sample}}),
+                want.clone(),
+            );
+            check(
+                &json!({"program":one_read,"input":{"items":[sample]}}),
+                want,
+            );
         }
     }
 
     // Control-character expansion past 1 MiB still yields to a later element trap.
     let ctrl_wide = text(200_000);
-    let ctrl_list = list_of(2, &text(175_000));
-    let mut ctrl_prog = program(
-        &[
-            bind(0, &ctrl_wide, json!({"kind":"param","param":0})),
-            bind(1, &ctrl_wide, json!({"kind":"param","param":1})),
-            bind(2, &ctrl_list, json!({"kind":"list","items":[0,1]})),
-        ],
+    let ctrl = param_program(
+        &[("a", &ctrl_wide), ("b", &ctrl_wide)],
+        &[list_at(&list_of(2, &text(175_000)), json!([0, 1]))],
         2,
     );
-    ctrl_prog["params"] = json!([{"name":"a","ty":ctrl_wide},{"name":"b","ty":ctrl_wide}]);
-    let ctrl_req = json!({
-        "program": ctrl_prog,
-        "input": {"a": "\u{001f}".repeat(174_763), "b": "z".repeat(175_001)}
-    });
-    assert_eq!(
-        execute("eval-program", &ctrl_req).unwrap_err().code(),
-        "text-too-long"
-    );
+    let input = json!({"a":"\u{001f}".repeat(174_763),"b":"z".repeat(175_001)});
+    check(&json!({"program":ctrl,"input":input}), Err("text-too-long"));
 
     // Canonical record sizing uses normalized decimals ("1.00" -> 1 byte) and unquoted integers.
-    let rec_ty = json!({"kind":"record","members":{"d":dec(2),"n":int(),"pad":text(600_000)}});
-    let rec_list = list_of(2, &rec_ty);
-    let mut rec_read = program(&[bind(0, &rec_list, json!({"kind":"param","param":0}))], 0);
-    rec_read["params"] = json!([{"name":"rows","ty":rec_list}]);
-    let max_i64 = i64::MAX.to_string();
-    let min_i64 = i64::MIN.to_string();
-    let row0 = json!({"d":"1.00","n":max_i64,"pad":"x".repeat(524_247)});
-    for (d, n, accepted) in [
-        ("1.00", max_i64.as_str(), true),
-        ("10.00", max_i64.as_str(), false),
-        ("1.00", min_i64.as_str(), false),
-    ] {
-        let row1 = json!({"d":d,"n":n,"pad":"x".repeat(524_246)});
-        let req = json!({"program":rec_read,"input":{"rows":[row0,row1]}});
-        let got = execute("eval-program", &req);
-        if accepted {
-            assert_eq!(got.unwrap()["value"].as_array().unwrap().len(), 2);
-        } else {
-            assert_eq!(got.unwrap_err().code(), "list-too-long");
-        }
+    let rec_read = param_program(&[("rows", &list_of(2, &sized_record()))], &[], 0);
+    for (row0, row1, want) in record_pairs() {
+        check_len(
+            &json!({"program":rec_read,"input":{"rows":[row0,row1]}}),
+            want,
+        );
     }
 }
 
@@ -252,56 +382,42 @@ fn text_limits_count_utf8_bytes_even_when_declared_wider() {
         (2_000_000, 524_288, true),
         (2_000_000, 524_289, false),
     ] {
-        let ty = json!({"kind":"text","maxBytes":max});
-        let text = "é".repeat(repeats);
-        let p = program(&[constant(0, &ty, "text", json!(text))], 0);
-        let got = execute("eval-program", &json!({"program":p,"input":{}}));
-        if accepted {
-            assert_eq!(got.unwrap()["value"], text);
-        } else {
-            assert_eq!(got.unwrap_err().code(), "text-too-long");
-        }
+        let value = json!("é".repeat(repeats));
+        let p = program(&[constant(0, &text(max), "text", value.clone())], 0);
+        check(&p, gate(accepted, value, "text-too-long"));
     }
 }
 
 #[test]
 fn scoped_fold_unwrap_field_and_fuel() {
-    let optional = json!({"kind":"option","inner":int()});
+    let optional = opt(&int());
     let record = json!({"kind":"record","members":{"qty":optional}});
-    let list = json!({"kind":"list","maxLen":4,"elem":record});
-    let step = json!({"lets":[
-        bind(4,&optional,json!({"kind":"field","record":3,"field":"qty"})),
-        bind(5,&int(),json!({"kind":"unwrap","value":4})),
-        bind(6,&int(),json!({"kind":"bin","fun":"add","lhs":2,"rhs":5}))
-    ],"result":6});
-    let mut p = program(
+    let list = list_of(4, &record);
+    let step = block(
         &[
-            bind(0, &list, json!({"kind":"param","param":0})),
-            constant(1, &int(), "int", json!(0)),
             bind(
-                7,
-                &int(),
-                json!({"kind":"fold","list":0,"init":1,"acc":2,"elem":3,"step":step}),
+                4,
+                &optional,
+                json!({"kind":"field","record":3,"field":"qty"}),
             ),
+            bind(5, &int(), json!({"kind":"unwrap","value":4})),
+            bind(6, &int(), json!({"kind":"bin","fun":"add","lhs":2,"rhs":5})),
+        ],
+        6,
+    );
+    let p = param_program(
+        &[("lines", &list)],
+        &[
+            constant(1, &int(), "int", json!(0)),
+            bind(7, &int(), fold_op(0, 1, 2, 3, step)),
         ],
         7,
     );
-    p["params"] = json!([{"name":"lines","ty":list}]);
-    let mut req = json!({"program":p,"input":{"lines":[{"qty":2},{"qty":7}]},"fuel":11});
-    assert_eq!(
-        execute("eval-program", &req).unwrap(),
-        json!({"value":9,"fuelUsed":11})
-    );
+    let mut req = json!({"program":p,"input":{"lines":[{"qty":2},{"qty":7}]}});
+    check_fuel(&req, 11, Ok(json!(9)));
     req["fuel"] = json!(10);
-    assert_eq!(
-        execute("eval-program", &req).unwrap_err().code(),
-        "out-of-fuel"
-    );
     req["input"]["lines"][0]["qty"] = Value::Null;
-    assert_eq!(
-        execute("eval-program", &req).unwrap_err().code(),
-        "unwrap-none"
-    );
+    assert_eq!(trap(&req), "unwrap-none");
 }
 
 #[test]
@@ -318,27 +434,19 @@ fn effective_dates_are_half_open_and_missing_is_optional_only_when_declared() {
     let mut req = json!({"settings":settings,"program":p,"today":"2024-02-01"});
     assert_eq!(eval(&req), 2);
     req["today"] = json!("2023-12-31");
-    assert_eq!(
-        execute("eval-program", &req).unwrap_err().code(),
-        "setting-missing"
-    );
-    req["program"]["body"]["lets"][0]["ty"] = json!({"kind":"option","inner":int()});
+    assert_eq!(trap(&req), "setting-missing");
+    req["program"]["body"]["lets"][0]["ty"] = opt(&int());
     assert_eq!(eval(&req), Value::Null);
     req["settings"][0]["effectiveTo"] = json!("2024-02-02");
-    assert_eq!(
-        execute("eval-program", &req).unwrap_err().code(),
-        "setting-overlap"
-    );
+    assert_eq!(trap(&req), "setting-overlap");
 }
 
 #[test]
 fn only_the_selected_branch_runs_and_calendar_clamp_respects_leap_years() {
     let date = json!({"kind":"date"});
-    let boolean = json!({"kind":"bool"});
     let target = |mode: &str| {
-        json!({"lets":[bind(3,&date,json!({
-        "kind":"date-add-months","date":0,"months":1,"mode":mode
-    }))],"result":3})
+        let op = json!({"kind":"date-add-months","date":0,"months":1,"mode":mode});
+        block(&[bind(3, &date, op)], 3)
     };
     let p = program(
         &[
@@ -346,15 +454,10 @@ fn only_the_selected_branch_runs_and_calendar_clamp_respects_leap_years() {
             constant(1, &int(), "int", json!(1)),
             bind(
                 2,
-                &boolean,
+                &boolean(),
                 json!({"kind":"exists","path":{"alias":"r","property":"x"}}),
             ),
-            bind(
-                4,
-                &date,
-                json!({"kind":"if","cond":2,"then":target("clamp"),
-                            "otherwise":target("reject")}),
-            ),
+            bind(4, &date, if_op(2, target("clamp"), target("reject"))),
             bind(
                 5,
                 &date,
@@ -367,37 +470,19 @@ fn only_the_selected_branch_runs_and_calendar_clamp_respects_leap_years() {
         eval(&json!({"program":p,"reads":{"r":{"x":false}}})),
         "2024-02-29"
     );
-    assert_eq!(
-        execute("eval-program", &json!({"program":p}))
-            .unwrap_err()
-            .code(),
-        "date-overflow"
-    );
+    assert_eq!(trap(&p), "date-overflow");
 
     // Half-open Instant interval overlap: touching, overlap, disjoint, and
     // zero/reversed endpoints on either side without short-circuit bypass.
     let instant = json!({"kind":"instant"});
-    let mut overlap = program(
-        &[
-            bind(0, &instant, json!({"kind":"param","param":0})),
-            bind(1, &instant, json!({"kind":"param","param":1})),
-            bind(2, &instant, json!({"kind":"param","param":2})),
-            bind(3, &instant, json!({"kind":"param","param":3})),
-            bind(
-                4,
-                &boolean,
-                json!({"kind":"intervals-overlap","aStart":0,"aEnd":1,"bStart":2,"bEnd":3}),
-            ),
-        ],
+    let names = ["aStart", "aEnd", "bStart", "bEnd"];
+    let overlap_op = json!({"kind":"intervals-overlap","aStart":0,"aEnd":1,"bStart":2,"bEnd":3});
+    let overlap = param_program(
+        &names.map(|name| (name, &instant)),
+        &[bind(4, &boolean(), overlap_op)],
         4,
     );
-    overlap["params"] = json!([
-        {"name":"aStart","ty":instant},
-        {"name":"aEnd","ty":instant},
-        {"name":"bStart","ty":instant},
-        {"name":"bEnd","ty":instant}
-    ]);
-    for (a_start, a_end, b_start, b_end, expected) in [
+    for (a_start, a_end, b_start, b_end, want) in [
         ("10", "20", "20", "30", Ok(false)),
         ("20", "30", "10", "20", Ok(false)),
         (
@@ -437,15 +522,11 @@ fn only_the_selected_branch_runs_and_calendar_clamp_respects_leap_years() {
         ("20", "10", "40", "30", Err("invalid-interval")),
         ("-10", "-20", "-30", "-25", Err("invalid-interval")),
     ] {
-        let req = json!({
-            "program": overlap,
-            "input": {"aStart": a_start, "aEnd": a_end, "bStart": b_start, "bEnd": b_end}
-        });
-        let got = execute("eval-program", &req);
-        match expected {
-            Ok(flag) => assert_eq!(got.unwrap()["value"], json!(flag)),
-            Err(code) => assert_eq!(got.unwrap_err().code(), code),
-        }
+        let input = json!({"aStart": a_start, "aEnd": a_end, "bStart": b_start, "bEnd": b_end});
+        check(
+            &json!({"program":overlap,"input":input}),
+            want.map(Value::Bool),
+        );
     }
 
     // Non-Instant operands trap type.
@@ -455,18 +536,13 @@ fn only_the_selected_branch_runs_and_calendar_clamp_respects_leap_years() {
             constant(1, &date, "date", json!("2024-02-02")),
             bind(
                 2,
-                &boolean,
+                &boolean(),
                 json!({"kind":"intervals-overlap","aStart":0,"aEnd":1,"bStart":0,"bEnd":1}),
             ),
         ],
         2,
     );
-    assert_eq!(
-        execute("eval-program", &json!({"program":bad_ty}))
-            .unwrap_err()
-            .code(),
-        "type"
-    );
+    assert_eq!(trap(&bad_ty), "type");
 }
 
 #[test]
@@ -489,7 +565,7 @@ fn checked_arithmetic_and_signed_ties() {
             ],
             2,
         );
-        assert_eq!(eval(&json!({"program":p})), expected);
+        assert_eq!(eval(&p), expected);
     }
     let p = program(
         &[
@@ -498,37 +574,34 @@ fn checked_arithmetic_and_signed_ties() {
         ],
         1,
     );
-    assert_eq!(execute("eval-program", &p).unwrap_err().code(), "overflow");
+    assert_eq!(trap(&p), "overflow");
 }
 
 #[test]
 fn collect_checks_optional_patterns_guards_and_order() {
-    let boolean = json!({"kind":"bool"});
-    let opt = json!({"kind":"option","inner":int()});
-    let list = json!({"kind":"list","elem":int(),"maxLen":3});
-    let arm = |pat: Value, n| {
-        json!({"pats":[pat],
-        "body":{"lets":[constant(4,&int(),"int",json!(n))],"result":4}})
-    };
-    let mut never = arm(json!({"kind":"wild"}), 7);
-    never["guard"] = json!({"lets":[constant(3,&boolean,"bool",json!(false))],"result":3});
+    let optional = opt(&int());
+    let list = list_of(3, &int());
+    let pick = |pat: Value, n| arm(pat, block(&[constant(4, &int(), "int", json!(n))], 4));
+    let mut never = pick(wild(), 7);
+    never["guard"] = block(&[constant(3, &boolean(), "bool", json!(false))], 3);
     let mut p = program(
         &[
             bind(
                 0,
-                &opt,
+                &optional,
                 json!({"kind":"read","path":{"alias":"r","hops":["lot"],"property":"n"}}),
             ),
-            bind(1, &list, json!({"kind":"match","table":0,"scrutinees":[0]})),
+            bind(1, &list, match_op(0)),
         ],
         1,
     );
-    p["tables"] = json!([{"columns":[opt],"hitPolicy":"collect","arms":[
-        arm(json!({"kind":"none"}),0),never,
-        arm(json!({"kind":"some","inner":{"kind":"int-range","lo":1,"hi":2}}),1),
-        arm(json!({"kind":"wild"}),2)
+    p["tables"] = json!([{"columns":[optional],"hitPolicy":"collect","arms":[
+        pick(json!({"kind":"none"}), 0),
+        never,
+        pick(json!({"kind":"some","inner":{"kind":"int-range","lo":1,"hi":2}}), 1),
+        pick(wild(), 2)
     ]}]);
-    assert_eq!(eval(&json!({"program":p})), json!([0, 2]));
+    assert_eq!(eval(&p), json!([0, 2]));
     assert_eq!(
         eval(&json!({"program":p,"reads":{"r":{"lot":{"n":2}}}})),
         json!([1, 2])
@@ -537,68 +610,34 @@ fn collect_checks_optional_patterns_guards_and_order() {
 
 #[test]
 fn typed_text_ops_enforce_unicode_scalars_limits_types_and_costs() {
-    let text = |max: usize| json!({"kind":"text","maxBytes":max});
-    let boolean = json!({"kind":"bool"});
-    let currency = json!({"kind":"currency"});
     let wide = text(128);
-    let small = text(64);
+    let trim_op = |arg: u32| json!({"kind":"un","fun":"trim","arg":arg});
+    let take_op = |count: Value| json!({"kind":"take","text":0,"count":count});
 
     // UnOp::Trim: ASCII and Unicode whitespace, cost accounting, and narrow output bound.
-    let mut trim_prog = program(
-        &[
-            bind(0, &wide, json!({"kind":"param","param":0})),
-            bind(1, &wide, json!({"kind":"un","fun":"trim","arg":0})),
-        ],
-        1,
-    );
-    trim_prog["params"] = json!([{"name":"s","ty":wide}]);
+    let mut trim = param_program(&[("s", &wide)], &[bind(1, &wide, trim_op(0))], 1);
     for (input, expected) in [
         ("  hello  ", "hello"),
         ("\t\r\n\u{00a0}hi there\u{2003}\n", "hi there"),
         ("   \u{00a0}\t ", ""),
         ("", ""),
     ] {
-        let req = json!({"program":trim_prog,"input":{"s":input},"fuel":5});
-        assert_eq!(
-            execute("eval-program", &req).unwrap(),
-            json!({"value":expected,"fuelUsed":5})
-        );
+        let req = json!({"program":trim,"input":{"s":input}});
+        check_fuel(&req, 5, Ok(json!(expected)));
     }
-    assert_eq!(
-        execute(
-            "eval-program",
-            &json!({"program":trim_prog,"input":{"s":" hi "},"fuel":4})
-        )
-        .unwrap_err()
-        .code(),
-        "out-of-fuel"
-    );
-    let mut narrow_trim = trim_prog.clone();
-    narrow_trim["body"]["lets"][1]["ty"] = text(3);
-    assert_eq!(
-        execute(
-            "eval-program",
-            &json!({"program":narrow_trim,"input":{"s":"  abcd  "}})
-        )
-        .unwrap_err()
-        .code(),
-        "text-too-long"
+    trim["body"]["lets"][1]["ty"] = text(3);
+    check(
+        &json!({"program":trim,"input":{"s":"  abcd  "}}),
+        Err("text-too-long"),
     );
 
     // Op::StartsWith: exact UTF-8 prefix matching and weighted fuel cost.
-    let mut sw_prog = program(
-        &[
-            bind(0, &wide, json!({"kind":"param","param":0})),
-            bind(1, &small, json!({"kind":"param","param":1})),
-            bind(
-                2,
-                &boolean,
-                json!({"kind":"starts-with","text":0,"prefix":1}),
-            ),
-        ],
+    let starts_op = json!({"kind":"starts-with","text":0,"prefix":1});
+    let starts = param_program(
+        &[("s", &wide), ("p", &text(64))],
+        &[bind(2, &boolean(), starts_op)],
         2,
     );
-    sw_prog["params"] = json!([{"name":"s","ty":wide},{"name":"p","ty":small}]);
     for (s, p, expected) in [
         ("Hello, World!", "Hello", true),
         ("Hello, World!", "World", false),
@@ -608,168 +647,94 @@ fn typed_text_ops_enforce_unicode_scalars_limits_types_and_costs() {
         ("élan", "é", true),
         ("élan", "e", false),
     ] {
-        let req = json!({"program":sw_prog,"input":{"s":s,"p":p},"fuel":8});
-        assert_eq!(
-            execute("eval-program", &req).unwrap(),
-            json!({"value":expected,"fuelUsed":8})
-        );
+        let req = json!({"program":starts,"input":{"s":s,"p":p}});
+        check_fuel(&req, 8, Ok(json!(expected)));
     }
-    assert_eq!(
-        execute(
-            "eval-program",
-            &json!({"program":sw_prog,"input":{"s":"abc","p":"a"},"fuel":7})
-        )
-        .unwrap_err()
-        .code(),
-        "out-of-fuel"
-    );
 
-    // Op::Take: Unicode scalar prefix, static <= 16384 admission even in untaken branch,
-    // and narrowed text bound propagation into downstream trim cost.
-    let run_take = |s: &str, count: u32, out_max: usize| {
-        let mut p = program(
-            &[
-                bind(0, &wide, json!({"kind":"param","param":0})),
-                bind(
-                    1,
-                    &text(out_max),
-                    json!({"kind":"take","text":0,"count":count}),
-                ),
-            ],
-            1,
-        );
-        p["params"] = json!([{"name":"s","ty":wide}]);
-        execute("eval-program", &json!({"program":p,"input":{"s":s}}))
-    };
-    for (s, count, expected) in [
-        ("a😀éz", 0, ""),
-        ("a😀éz", 2, "a😀"),
-        ("a😀éz", 10, "a😀éz"),
-        ("e\u{0301}x", 1, "e"),
-        ("e\u{0301}x", 2, "e\u{0301}"),
-        ("ok", 16_384, "ok"),
+    // Op::Take: Unicode scalar prefix, static <= 16384 admission, and narrowed output bound.
+    for (s, count, out_max, want) in [
+        ("a😀éz", 0, 128, Ok("")),
+        ("a😀éz", 2, 128, Ok("a😀")),
+        ("a😀éz", 10, 128, Ok("a😀éz")),
+        ("e\u{0301}x", 1, 128, Ok("e")),
+        ("e\u{0301}x", 2, 128, Ok("e\u{0301}")),
+        ("ok", 16_384, 128, Ok("ok")),
+        ("😀😀", 2, 4, Err("text-too-long")),
+        ("x", 16_385, 128, Err("type")),
     ] {
-        assert_eq!(run_take(s, count, 128).unwrap()["value"], json!(expected));
-    }
-    assert_eq!(run_take("😀😀", 2, 4).unwrap_err().code(), "text-too-long");
-    assert_eq!(run_take("x", 16_385, 128).unwrap_err().code(), "type");
-
-    // Static admission rejects count > 16384 even inside an untaken branch.
-    let untaken_bad_take = program(
-        &[
-            constant(0, &boolean, "bool", json!(false)),
-            constant(1, &wide, "text", json!("ok")),
-            bind(
-                2,
-                &wide,
-                json!({
-                    "kind":"if",
-                    "cond":0,
-                    "then":{"lets":[bind(3,&wide,json!({"kind":"take","text":1,"count":16_385}))],"result":3},
-                    "otherwise":{"lets":[],"result":1}
-                }),
-            ),
-        ],
-        2,
-    );
-    assert_eq!(
-        execute("eval-program", &json!({"program":untaken_bad_take}))
-            .unwrap_err()
-            .code(),
-        "type"
-    );
-    for bad_count in [json!(-1), json!("5"), json!(1.5)] {
-        let malformed = program(
-            &[
-                constant(0, &wide, "text", json!("ok")),
-                bind(1, &wide, json!({"kind":"take","text":0,"count":bad_count})),
-            ],
+        let take = param_program(
+            &[("s", &wide)],
+            &[bind(1, &text(out_max), take_op(json!(count)))],
             1,
         );
+        check(
+            &json!({"program":take,"input":{"s":s}}),
+            want.map(Value::from),
+        );
+    }
+
+    // Static admission rejects count > 16384 even inside an untaken branch; malformed counts
+    // are invalid IR.
+    let ok = constant(1, &wide, "text", json!("ok"));
+    let over = json!({"kind":"take","text":1,"count":16_385});
+    let untaken_take = untaken(&[ok.clone()], 2, &wide, &[bind(3, &wide, over)], 3);
+    assert_eq!(trap(&untaken_take), "type");
+    for bad_count in [json!(-1), json!("5"), json!(1.5)] {
+        let op = json!({"kind":"take","text":1,"count":bad_count});
         assert_eq!(
-            execute("eval-program", &json!({"program":malformed}))
-                .unwrap_err()
-                .code(),
+            trap(&program(&[ok.clone(), bind(2, &wide, op)], 2)),
             "invalid-ir"
         );
     }
 
     // Chained take -> trim uses take's narrowed bound min(1024, 4*4) = 16 bytes (weight 1).
     let wide_1k = text(1024);
-    let mut chained = program(
+    let chained = param_program(
+        &[("s", &wide_1k)],
         &[
-            bind(0, &wide_1k, json!({"kind":"param","param":0})),
-            bind(1, &wide_1k, json!({"kind":"take","text":0,"count":4})),
-            bind(2, &wide_1k, json!({"kind":"un","fun":"trim","arg":1})),
+            bind(1, &wide_1k, take_op(json!(4))),
+            bind(2, &wide_1k, trim_op(1)),
         ],
         2,
     );
-    chained["params"] = json!([{"name":"s","ty":wide_1k}]);
-    assert_eq!(
-        execute(
-            "eval-program",
-            &json!({"program":chained,"input":{"s":" abcd"},"fuel":5})
-        )
-        .unwrap(),
-        json!({"value":"abc","fuelUsed":5})
-    );
-    assert_eq!(
-        execute(
-            "eval-program",
-            &json!({"program":chained,"input":{"s":" abcd"},"fuel":4})
-        )
-        .unwrap_err()
-        .code(),
-        "out-of-fuel"
-    );
+    let req = json!({"program":chained,"input":{"s":" abcd"}});
+    check_fuel(&req, 5, Ok(json!("abc")));
 
     // Non-Text operands (including Currency) trap type across trim, starts-with, and take.
+    let currency = json!({"kind":"currency"});
     for (op, out_ty) in [
-        (json!({"kind":"un","fun":"trim","arg":0}), wide.clone()),
-        (
-            json!({"kind":"starts-with","text":0,"prefix":0}),
-            boolean.clone(),
-        ),
-        (json!({"kind":"take","text":0,"count":2}), wide.clone()),
+        (trim_op(0), wide.clone()),
+        (json!({"kind":"starts-with","text":0,"prefix":0}), boolean()),
+        (take_op(json!(2)), wide),
     ] {
-        let mut bad_currency = program(
-            &[
-                bind(0, &currency, json!({"kind":"param","param":0})),
-                bind(1, &out_ty, op),
-            ],
-            1,
-        );
-        bad_currency["params"] = json!([{"name":"c","ty":currency}]);
-        assert_eq!(
-            execute(
-                "eval-program",
-                &json!({"program":bad_currency,"input":{"c":"USD"}})
-            )
-            .unwrap_err()
-            .code(),
-            "type"
-        );
+        let bad = param_program(&[("c", &currency)], &[bind(1, &out_ty, op)], 1);
+        check(&json!({"program":bad,"input":{"c":"USD"}}), Err("type"));
     }
 }
 
 #[test]
 fn typed_temporal_ops_and_pinned_2025b_dst_resolution() {
+    const GAP: &str = "nonexistent-local-time";
+    const FOLD: &str = "ambiguous-local-time";
+    const BAD_LOCAL: &str = "invalid-local-timestamp";
+    const BAD_ZONE: &str = "invalid-timezone";
+    const CAIRO: &str = "Africa/Cairo";
+    const LORD_HOWE: &str = "Australia/Lord_Howe";
     let date = json!({"kind":"date"});
     let instant = json!({"kind":"instant"});
-    let boolean = json!({"kind":"bool"});
-    let text64 = json!({"kind":"text","maxBytes":64});
-    let text16 = json!({"kind":"text","maxBytes":16});
+    let text64 = text(64);
+    let (max, min) = (i64::MAX.to_string(), i64::MIN.to_string());
 
     // DaysBetween: signed to - from across Gregorian leap boundaries and full 0001..9999 span.
-    let mut days_between = program(
-        &[
-            bind(0, &date, json!({"kind":"param","param":0})),
-            bind(1, &date, json!({"kind":"param","param":1})),
-            bind(2, &int(), json!({"kind":"days-between","from":0,"to":1})),
-        ],
+    let days_between = param_program(
+        &[("from", &date), ("to", &date)],
+        &[bind(
+            2,
+            &int(),
+            json!({"kind":"days-between","from":0,"to":1}),
+        )],
         2,
     );
-    days_between["params"] = json!([{"name":"from","ty":date},{"name":"to","ty":date}]);
     for (from, to, expected) in [
         ("1900-02-28", "1900-03-01", 1_i64),
         ("2000-02-28", "2000-03-01", 2),
@@ -784,16 +749,12 @@ fn typed_temporal_ops_and_pinned_2025b_dst_resolution() {
     }
 
     // AddDays: signed calendar shifts and DateOverflow outside 0001..=9999.
-    let mut add_days = program(
-        &[
-            bind(0, &date, json!({"kind":"param","param":0})),
-            bind(1, &int(), json!({"kind":"param","param":1})),
-            bind(2, &date, json!({"kind":"add-days","date":0,"days":1})),
-        ],
+    let add_days = param_program(
+        &[("d", &date), ("n", &int())],
+        &[bind(2, &date, json!({"kind":"add-days","date":0,"days":1}))],
         2,
     );
-    add_days["params"] = json!([{"name":"d","ty":date},{"name":"n","ty":int()}]);
-    for (d, n, expected) in [
+    for (d, n, want) in [
         ("2000-02-28", json!(1), Ok("2000-02-29")),
         ("1900-02-28", json!(1), Ok("1900-03-01")),
         ("2100-03-01", json!(-1), Ok("2100-02-28")),
@@ -801,40 +762,24 @@ fn typed_temporal_ops_and_pinned_2025b_dst_resolution() {
         ("9999-12-31", json!(-3_652_058), Ok("0001-01-01")),
         ("0001-01-01", json!(-1), Err("date-overflow")),
         ("9999-12-31", json!(1), Err("date-overflow")),
-        (
-            "2025-01-01",
-            json!(i64::MAX.to_string()),
-            Err("date-overflow"),
-        ),
-        (
-            "2025-01-01",
-            json!(i64::MIN.to_string()),
-            Err("date-overflow"),
-        ),
+        ("2025-01-01", json!(max), Err("date-overflow")),
+        ("2025-01-01", json!(min), Err("date-overflow")),
     ] {
         let req = json!({"program":add_days,"input":{"d":d,"n":n}});
-        let got = execute("eval-program", &req);
-        match expected {
-            Ok(want) => assert_eq!(got.unwrap()["value"], json!(want)),
-            Err(code) => assert_eq!(got.unwrap_err().code(), code),
-        }
+        check(&req, want.map(Value::from));
     }
 
     // AddSeconds: exact nanosecond preservation and UTC 0001..=9999 bounds.
-    let mut add_secs = program(
-        &[
-            bind(0, &instant, json!({"kind":"param","param":0})),
-            bind(1, &int(), json!({"kind":"param","param":1})),
-            bind(
-                2,
-                &instant,
-                json!({"kind":"add-seconds","instant":0,"seconds":1}),
-            ),
-        ],
+    let add_secs = param_program(
+        &[("t", &instant), ("s", &int())],
+        &[bind(
+            2,
+            &instant,
+            json!({"kind":"add-seconds","instant":0,"seconds":1}),
+        )],
         2,
     );
-    add_secs["params"] = json!([{"name":"t","ty":instant},{"name":"s","ty":int()}]);
-    for (t, s, expected) in [
+    for (t, s, want) in [
         (
             "2025-03-09T05:00:00Z",
             json!(86_400),
@@ -857,47 +802,22 @@ fn typed_temporal_ops_and_pinned_2025b_dst_resolution() {
             json!(1),
             Err("date-overflow"),
         ),
-        (
-            "2025-01-01T00:00:00Z",
-            json!(i64::MAX.to_string()),
-            Err("date-overflow"),
-        ),
-        (
-            "2025-01-01T00:00:00Z",
-            json!(i64::MIN.to_string()),
-            Err("date-overflow"),
-        ),
+        ("2025-01-01T00:00:00Z", json!(max), Err("date-overflow")),
+        ("2025-01-01T00:00:00Z", json!(min), Err("date-overflow")),
     ] {
         let req = json!({"program":add_secs,"input":{"t":t,"s":s}});
-        let got = execute("eval-program", &req);
-        match expected {
-            Ok(want) => assert_eq!(got.unwrap()["value"], json!(want)),
-            Err(code) => assert_eq!(got.unwrap_err().code(), code),
-        }
+        check(&req, want.map(Value::from));
     }
 
     // ResolveLocalTimestamp: pinned 2025b DST gaps/folds, future POSIX rules,
     // invalid inputs, UTC 0001..=9999 shift bounds, and exact fuel weight.
-    let dst_enum = json!({"kind":"enum","values":["reject","earlier","later"]});
-    let mut resolve = program(
-        &[
-            bind(0, &text64, json!({"kind":"param","param":0})),
-            bind(1, &text64, json!({"kind":"param","param":1})),
-            bind(2, &dst_enum, json!({"kind":"param","param":2})),
-            bind(
-                3,
-                &instant,
-                json!({"kind":"resolve-local-timestamp","local":0,"zone":1,"policy":2}),
-            ),
-        ],
+    let dst_enum = enum_of(&["reject", "earlier", "later"]);
+    let resolve = param_program(
+        &[("local", &text64), ("zone", &text64), ("policy", &dst_enum)],
+        &[bind(3, &instant, resolve_op(0, 1, 2))],
         3,
     );
-    resolve["params"] = json!([
-        {"name":"local","ty":text64},
-        {"name":"zone","ty":text64},
-        {"name":"policy","ty":dst_enum}
-    ]);
-    for (local, zone, policy, expected) in [
+    for (local, zone, policy, want) in [
         // Unambiguous + fractional seconds + pinned 2025b Edmonton check.
         (
             "2025-01-15T09:00:00.123456789",
@@ -914,96 +834,51 @@ fn typed_temporal_ops_and_pinned_2025b_dst_resolution() {
         // Cairo midnight spring gap and adjacent valid instants.
         (
             "2025-04-24T23:59:59.5",
-            "Africa/Cairo",
+            CAIRO,
             "reject",
             Ok("1745531999500000000"),
         ),
         (
             "2025-04-25T01:00:00",
-            "Africa/Cairo",
+            CAIRO,
             "reject",
             Ok("1745532000000000000"),
         ),
-        (
-            "2025-04-25T00:00:00",
-            "Africa/Cairo",
-            "reject",
-            Err("nonexistent-local-time"),
-        ),
-        (
-            "2025-04-25T00:59:59.999999999",
-            "Africa/Cairo",
-            "earlier",
-            Err("nonexistent-local-time"),
-        ),
-        (
-            "2025-04-25T00:30:00",
-            "Africa/Cairo",
-            "later",
-            Err("nonexistent-local-time"),
-        ),
+        ("2025-04-25T00:00:00", CAIRO, "reject", Err(GAP)),
+        ("2025-04-25T00:59:59.999999999", CAIRO, "earlier", Err(GAP)),
+        ("2025-04-25T00:30:00", CAIRO, "later", Err(GAP)),
         // New York spring gap always refused across all policies.
-        (
-            "2025-03-09T02:30:00",
-            "America/New_York",
-            "reject",
-            Err("nonexistent-local-time"),
-        ),
-        (
-            "2025-03-09T02:30:00",
-            "America/New_York",
-            "earlier",
-            Err("nonexistent-local-time"),
-        ),
-        (
-            "2025-03-09T02:30:00",
-            "America/New_York",
-            "later",
-            Err("nonexistent-local-time"),
-        ),
+        ("2025-03-09T02:30:00", NY, "reject", Err(GAP)),
+        ("2025-03-09T02:30:00", NY, "earlier", Err(GAP)),
+        ("2025-03-09T02:30:00", NY, "later", Err(GAP)),
         // New York fall-back fold (60 min) and Lord Howe fold (30 min).
+        ("2025-11-02T01:30:00", NY, "reject", Err(FOLD)),
         (
             "2025-11-02T01:30:00",
-            "America/New_York",
-            "reject",
-            Err("ambiguous-local-time"),
-        ),
-        (
-            "2025-11-02T01:30:00",
-            "America/New_York",
+            NY,
             "earlier",
             Ok("1762061400000000000"),
         ),
         (
             "2025-11-02T01:30:00",
-            "America/New_York",
+            NY,
             "later",
             Ok("1762065000000000000"),
         ),
+        ("2025-04-06T01:45:00", LORD_HOWE, "reject", Err(FOLD)),
         (
             "2025-04-06T01:45:00",
-            "Australia/Lord_Howe",
-            "reject",
-            Err("ambiguous-local-time"),
-        ),
-        (
-            "2025-04-06T01:45:00",
-            "Australia/Lord_Howe",
+            LORD_HOWE,
             "earlier",
             Ok("1743864300000000000"),
         ),
         (
             "2025-04-06T01:45:00",
-            "Australia/Lord_Howe",
+            LORD_HOWE,
             "later",
             Ok("1743866100000000000"),
         ),
-        (
-            "2025-10-05T02:15:00",
-            "Australia/Lord_Howe",
-            "later",
-            Err("nonexistent-local-time"),
-        ),
+        ("2025-10-05T02:15:00", LORD_HOWE, "later", Err(GAP)),
         // Future POSIX V3 footers (all-year DST, negative hour, >24h).
         (
             "2088-12-31T23:30:00",
@@ -1017,18 +892,8 @@ fn typed_temporal_ops_and_pinned_2025b_dst_resolution() {
             "reject",
             Ok("3794171400000000000"),
         ),
-        (
-            "2090-03-25T23:30:00",
-            "America/Godthab",
-            "reject",
-            Err("nonexistent-local-time"),
-        ),
-        (
-            "2090-03-25T02:30:00",
-            "Asia/Gaza",
-            "reject",
-            Err("nonexistent-local-time"),
-        ),
+        ("2090-03-25T23:30:00", "America/Godthab", "reject", Err(GAP)),
+        ("2090-03-25T02:30:00", "Asia/Gaza", "reject", Err(GAP)),
         // UTC 0001..=9999 shift bounds.
         (
             "0001-01-01T00:30:00",
@@ -1049,132 +914,64 @@ fn typed_temporal_ops_and_pinned_2025b_dst_resolution() {
             Ok("253402300799000000000"),
         ),
         // Malformed local timestamps, invalid zones, and invalid policy texts.
-        (
-            "2025-01-15T09:00:00Z",
-            "UTC",
-            "reject",
-            Err("invalid-local-timestamp"),
-        ),
-        (
-            "2025-01-15T09:00:00+00:00",
-            "UTC",
-            "reject",
-            Err("invalid-local-timestamp"),
-        ),
-        (
-            "2025-01-15t09:00:00",
-            "UTC",
-            "reject",
-            Err("invalid-local-timestamp"),
-        ),
-        (
-            "0000-01-01T00:00:00",
-            "UTC",
-            "reject",
-            Err("invalid-local-timestamp"),
-        ),
-        (
-            "2025-02-29T00:00:00",
-            "UTC",
-            "reject",
-            Err("invalid-local-timestamp"),
-        ),
-        (
-            "2025-01-15T23:59:60",
-            "UTC",
-            "reject",
-            Err("invalid-local-timestamp"),
-        ),
-        (
-            "2025-01-15T09:00:00.",
-            "UTC",
-            "reject",
-            Err("invalid-local-timestamp"),
-        ),
+        ("2025-01-15T09:00:00Z", "UTC", "reject", Err(BAD_LOCAL)),
+        ("2025-01-15T09:00:00+00:00", "UTC", "reject", Err(BAD_LOCAL)),
+        ("2025-01-15t09:00:00", "UTC", "reject", Err(BAD_LOCAL)),
+        ("0000-01-01T00:00:00", "UTC", "reject", Err(BAD_LOCAL)),
+        ("2025-02-29T00:00:00", "UTC", "reject", Err(BAD_LOCAL)),
+        ("2025-01-15T23:59:60", "UTC", "reject", Err(BAD_LOCAL)),
+        ("2025-01-15T09:00:00.", "UTC", "reject", Err(BAD_LOCAL)),
         (
             "2025-01-15T09:00:00.1234567890",
             "UTC",
             "reject",
-            Err("invalid-local-timestamp"),
+            Err(BAD_LOCAL),
         ),
         (
             "2025-01-15T09:00:00",
             "Mars/Olympus",
             "reject",
-            Err("invalid-timezone"),
+            Err(BAD_ZONE),
         ),
-        (
-            "2025-01-15T09:00:00",
-            "Factory",
-            "reject",
-            Err("invalid-timezone"),
-        ),
+        ("2025-01-15T09:00:00", "Factory", "reject", Err(BAD_ZONE)),
         (
             "2025-01-15T09:00:00",
             "america/new_york",
             "reject",
-            Err("invalid-timezone"),
+            Err(BAD_ZONE),
         ),
         ("2025-01-15T09:00:00", "UTC", "shift", Err("out-of-range")),
         ("2025-01-15T09:00:00", "UTC", "", Err("out-of-range")),
     ] {
-        let req = json!({
-            "program": resolve,
-            "input": {"local": local, "zone": zone, "policy": policy},
-            "fuel": 25
-        });
-        let got = execute("eval-program", &req);
-        match expected {
-            Ok(want) => assert_eq!(got.unwrap(), json!({"value":want,"fuelUsed":25})),
-            Err(code) => assert_eq!(got.unwrap_err().code(), code),
-        }
+        let input = json!({"local": local, "zone": zone, "policy": policy});
+        let req = json!({"program": resolve, "input": input});
+        check_fuel(&req, 25, want.map(Value::from));
     }
-    assert_eq!(
-        execute(
-            "eval-program",
-            &json!({
-                "program": resolve,
-                "input": {"local":"2025-01-15T09:00:00","zone":"UTC","policy":"reject"},
-                "fuel": 24
-            })
-        )
-        .unwrap_err()
-        .code(),
-        "out-of-fuel"
-    );
 
     // End-to-end composition: adding 86400 physical seconds across NY spring-forward lands at 01:00.
     let composed = program(
         &[
             constant(0, &text64, "text", json!("2025-03-09T00:00:00")),
             constant(1, &text64, "text", json!("2025-03-10T01:00:00")),
-            constant(2, &text64, "text", json!("America/New_York")),
-            constant(3, &text16, "text", json!("reject")),
+            constant(2, &text64, "text", json!(NY)),
+            constant(3, &text(16), "text", json!("reject")),
             constant(4, &int(), "int", json!(86_400)),
-            bind(
-                5,
-                &instant,
-                json!({"kind":"resolve-local-timestamp","local":0,"zone":2,"policy":3}),
-            ),
+            bind(5, &instant, resolve_op(0, 2, 3)),
             bind(
                 6,
                 &instant,
                 json!({"kind":"add-seconds","instant":5,"seconds":4}),
             ),
-            bind(
-                7,
-                &instant,
-                json!({"kind":"resolve-local-timestamp","local":1,"zone":2,"policy":3}),
-            ),
+            bind(7, &instant, resolve_op(1, 2, 3)),
             bind(
                 8,
-                &boolean,
+                &boolean(),
                 json!({"kind":"bin","fun":"eq","lhs":6,"rhs":7}),
             ),
         ],
         8,
     );
-    assert_eq!(eval(&json!({"program":composed})), json!(true));
+    assert_eq!(eval(&composed), json!(true));
 
     // Wrong-type operands trap type across days-between, add-days, add-seconds, and resolve.
     for (op, out_ty) in [
@@ -1184,10 +981,7 @@ fn typed_temporal_ops_and_pinned_2025b_dst_resolution() {
             json!({"kind":"add-seconds","instant":0,"seconds":2}),
             instant.clone(),
         ),
-        (
-            json!({"kind":"resolve-local-timestamp","local":0,"zone":1,"policy":2}),
-            instant,
-        ),
+        (resolve_op(0, 1, 2), instant),
     ] {
         let bad = program(
             &[
@@ -1198,85 +992,99 @@ fn typed_temporal_ops_and_pinned_2025b_dst_resolution() {
             ],
             3,
         );
-        assert_eq!(
-            execute("eval-program", &json!({"program":bad}))
-                .unwrap_err()
-                .code(),
-            "type"
-        );
+        assert_eq!(trap(&bad), "type");
     }
 }
 
 #[test]
 fn resolve_local_timestamp_validates_enum_dst_policies_including_dormant_branches() {
-    let boolean = json!({"kind":"bool"});
+    const BASE: &str = "2025-01-15T09:00:00";
     let instant = json!({"kind":"instant"});
-    let text16 = json!({"kind":"text","maxBytes":16});
-    let text64 = json!({"kind":"text","maxBytes":64});
-    let enum_ty = |values: &[&str]| json!({"kind":"enum","values":values});
-    let dst_enum = enum_ty(&["reject", "earlier", "later"]);
-    let subset_enum = enum_ty(&["earlier", "later"]);
-    let bad_enum = enum_ty(&["reject", "shift"]);
-    let opt_dst = json!({"kind":"option","inner":dst_enum});
-    let ny = "America/New_York";
-    let base = "2025-01-15T09:00:00";
-    let resolve_op = |l: u32, z: u32, p: u32| json!({"kind":"resolve-local-timestamp","local":l,"zone":z,"policy":p});
+    let (text16, text64) = (text(16), text(64));
+    let dst_enum = enum_of(&["reject", "earlier", "later"]);
+    let bad_enum = enum_of(&["reject", "shift"]);
+    let opt_dst = opt(&dst_enum);
+    let list_dst = list_of(4, &dst_enum);
+    let txt = |id, ty: &Value, s: &str| constant(id, ty, "text", json!(s));
+    let resolve = |id, local, zone, policy| bind(id, &instant, resolve_op(local, zone, policy));
+    let truth = |id, value: bool| constant(id, &boolean(), "bool", json!(value));
 
-    // Valid constant text literals (even with wider maxBytes) keep policy weight 1.
-    for (lit, expected) in [
-        ("reject", Err("ambiguous-local-time")),
-        ("earlier", Ok("1762061400000000000")),
-        ("later", Ok("1762065000000000000")),
+    // Valid constant text literals (even with wider maxBytes) and non-empty Enum subset
+    // literals keep policy weight 1.
+    for (policy, want) in [
+        (txt(2, &text64, "reject"), Err("ambiguous-local-time")),
+        (txt(2, &text64, "earlier"), Ok("1762061400000000000")),
+        (txt(2, &text64, "later"), Ok("1762065000000000000")),
+        (
+            constant(2, &enum_of(&["earlier", "later"]), "enum", json!("later")),
+            Ok("1762065000000000000"),
+        ),
     ] {
         let prog = program(
             &[
-                constant(0, &text64, "text", json!("2025-11-02T01:30:00")),
-                constant(1, &text64, "text", json!(ny)),
-                constant(2, &text64, "text", json!(lit)),
-                bind(3, &instant, resolve_op(0, 1, 2)),
+                txt(0, &text64, "2025-11-02T01:30:00"),
+                txt(1, &text64, NY),
+                policy,
+                resolve(3, 0, 1, 2),
             ],
             3,
         );
-        let got = execute("eval-program", &json!({"program":prog,"fuel":25}));
-        match expected {
-            Ok(want) => assert_eq!(got.unwrap(), json!({"value":want,"fuelUsed":25})),
-            Err(code) => assert_eq!(got.unwrap_err().code(), code),
-        }
+        check_fuel(&prog, 25, want.map(Value::from));
     }
 
-    // Valid non-empty Enum subset literal resolves folds cleanly.
-    let subset_prog = program(
-        &[
-            constant(0, &text64, "text", json!("2025-11-02T01:30:00")),
-            constant(1, &text64, "text", json!(ny)),
-            constant(2, &subset_enum, "enum", json!("later")),
-            bind(3, &instant, resolve_op(0, 1, 2)),
-        ],
-        3,
-    );
-    assert_eq!(
-        eval(&json!({"program":subset_prog})),
-        json!("1762065000000000000")
-    );
+    let prelude = [
+        txt(1, &text64, BASE),
+        txt(2, &text64, "UTC"),
+        txt(3, &text16, "reject"),
+    ];
+    let active = |lets: &[Value], result| {
+        let mut all = prelude.to_vec();
+        all.extend_from_slice(lets);
+        program(&all, result)
+    };
+    let dormant = |lets: &[Value], result| {
+        let mut all = vec![truth(0, false)];
+        all.extend_from_slice(&prelude);
+        let fallback = block(&[resolve(7, 1, 2, 3)], 7);
+        all.push(bind(4, &instant, if_op(0, block(lets, result), fallback)));
+        program(&all, 4)
+    };
+    let matched = |extra: &[Value], id, arms: &[Value]| {
+        let mut all = vec![truth(0, true)];
+        all.extend_from_slice(&prelude);
+        all.extend_from_slice(extra);
+        all.push(bind(id, &instant, match_op(0)));
+        let mut p = program(&all, id);
+        p["tables"] = json!([table("first", arms)]);
+        p
+    };
+    let folded = |list_ty: &Value, step: Value| {
+        let step = block(&[bind(9, &instant, step)], 9);
+        active(
+            &[
+                resolve(4, 1, 2, 3),
+                bind(5, list_ty, json!({"kind":"list","items":[]})),
+                bind(6, &instant, fold_op(5, 4, 7, 8, step)),
+            ],
+            6,
+        )
+    };
+    let resolves_first = |id| arm(is_true(), block(&[resolve(id, 1, 2, 3)], id));
 
-    // Dynamic Text params/reads and invalid text literals are rejected on active and dormant paths.
-    let mut dynamic_text_param = program(
-        &[
-            constant(0, &text64, "text", json!(base)),
-            constant(1, &text64, "text", json!("UTC")),
-            bind(2, &text16, json!({"kind":"param","param":0})),
-            bind(3, &instant, resolve_op(0, 1, 2)),
-        ],
-        3,
-    );
-    dynamic_text_param["params"] = json!([{"name":"policy","ty":text16}]);
-    let req = json!({"program":dynamic_text_param,"input":{"policy":"reject"}});
-    assert_eq!(execute("eval-program", &req).unwrap_err().code(), "type");
-
-    let read_policy = json!({"kind":"read","path":{"alias":"row","property":"dst_policy"}});
-    let mut bad_policy_lets: Vec<Value> = vec![bind(5, &text16, read_policy.clone())];
-    for bad_lit in ["shift", "REJECT", ""] {
-        bad_policy_lets.push(constant(5, &text16, "text", json!(bad_lit)));
+    // Dynamic Text params/reads, invalid text literals, invalid Enum members, and mistyped or
+    // undeclared params are rejected on active and dormant paths.
+    let read = |property: &str| json!({"kind":"read","path":{"alias":"row","property":property}});
+    let none = json!([]);
+    let declared = |ty: &Value| json!([{"name":"policy","ty":ty}]);
+    let mut policies = vec![
+        (bind(5, &text16, read("dst_policy")), none.clone(), "type"),
+        (param(5, &text16, 0), declared(&text16), "type"),
+        (param(5, &dst_enum, 0), declared(&text16), "type"),
+        (param(5, &dst_enum, 0), declared(&bad_enum), "type"),
+        (param(5, &dst_enum, 0), none.clone(), "param"),
+    ];
+    for lit in ["shift", "REJECT", ""] {
+        policies.push((txt(5, &text16, lit), none.clone(), "type"));
     }
     for members in [
         &["reject", "shift"][..],
@@ -1285,613 +1093,165 @@ fn resolve_local_timestamp_validates_enum_dst_policies_including_dormant_branche
         &["REJECT"],
         &[""],
     ] {
-        bad_policy_lets.push(bind(5, &enum_ty(members), read_policy.clone()));
+        let first = bind(5, &enum_of(members), read("dst_policy"));
+        policies.push((first, none.clone(), "type"));
     }
-    for bad_let in bad_policy_lets {
-        let active = program(
-            &[
-                constant(0, &text64, "text", json!(base)),
-                constant(1, &text64, "text", json!("UTC")),
-                bad_let.clone(),
-                bind(6, &instant, resolve_op(0, 1, 5)),
-            ],
-            6,
-        );
-        let dormant = program(
-            &[
-                constant(0, &boolean, "bool", json!(false)),
-                constant(1, &text64, "text", json!(base)),
-                constant(2, &text64, "text", json!("UTC")),
-                constant(3, &text16, "text", json!("reject")),
-                bind(
-                    4,
-                    &instant,
-                    json!({
-                        "kind":"if",
-                        "cond":0,
-                        "then":{"lets":[bad_let,bind(6,&instant,resolve_op(1,2,5))],"result":6},
-                        "otherwise":{"lets":[bind(7,&instant,resolve_op(1,2,3))],"result":7}
-                    }),
-                ),
-            ],
-            4,
-        );
-        for prog in [active, dormant] {
-            let req = json!({"program":prog,"reads":{"row":{"dst_policy":"reject"}}});
-            assert_eq!(execute("eval-program", &req).unwrap_err().code(), "type");
+    for (first, params, code) in policies {
+        let lets = [first, resolve(6, 1, 2, 5)];
+        for mut prog in [active(&lets, 6), dormant(&lets, 6)] {
+            prog["params"] = params.clone();
+            let reads = json!({"row":{"dst_policy":"reject"}});
+            let req = json!({"program":prog,"input":{"policy":"reject"},"reads":reads});
+            assert_eq!(trap(&req), code);
         }
     }
 
     // Bad persisted Enum literal, unmatched Match arm, and empty-list Fold step are rejected.
-    let dormant_bad_const = program(
-        &[
-            constant(0, &boolean, "bool", json!(false)),
-            constant(1, &text64, "text", json!(base)),
-            constant(2, &text64, "text", json!("UTC")),
-            constant(3, &text16, "text", json!("reject")),
-            bind(
-                4,
-                &instant,
-                json!({
-                    "kind":"if",
-                    "cond":0,
-                    "then":{
-                        "lets":[
-                            constant(5, &dst_enum, "enum", json!("shift")),
-                            bind(6, &instant, resolve_op(1, 2, 5))
-                        ],
-                        "result":6
-                    },
-                    "otherwise":{"lets":[bind(7,&instant,resolve_op(1,2,3))],"result":7}
-                }),
-            ),
-        ],
-        4,
-    );
-    let mut dormant_match = program(
-        &[
-            constant(0, &boolean, "bool", json!(true)),
-            constant(1, &text64, "text", json!(base)),
-            constant(2, &text64, "text", json!("UTC")),
-            constant(3, &text16, "text", json!("reject")),
-            constant(4, &bad_enum, "enum", json!("reject")),
-            bind(
-                5,
-                &instant,
-                json!({"kind":"match","table":0,"scrutinees":[0]}),
-            ),
-        ],
-        5,
-    );
-    dormant_match["tables"] = json!([{
-        "hitPolicy":"first",
-        "columns":[boolean],
-        "arms":[
-            {
-                "pats":[{"kind":"bool","value":true}],
-                "guard":null,
-                "body":{"lets":[bind(6,&instant,resolve_op(1,2,3))],"result":6}
-            },
-            {
-                "pats":[{"kind":"wild"}],
-                "guard":null,
-                "body":{"lets":[bind(7,&instant,resolve_op(1,2,4))],"result":7}
-            }
-        ]
-    }]);
-    let bad_list = json!({"kind":"list","elem":bad_enum,"maxLen":4});
-    let dormant_fold = program(
-        &[
-            constant(0, &text64, "text", json!(base)),
-            constant(1, &text64, "text", json!("UTC")),
-            constant(2, &text16, "text", json!("reject")),
-            bind(3, &instant, resolve_op(0, 1, 2)),
-            bind(4, &bad_list, json!({"kind":"list","items":[]})),
-            bind(
-                5,
-                &instant,
-                json!({
-                    "kind":"fold",
-                    "list":4,
-                    "init":3,
-                    "acc":6,
-                    "elem":7,
-                    "step":{"lets":[bind(8,&instant,resolve_op(0,1,7))],"result":8}
-                }),
-            ),
-        ],
-        5,
-    );
-    for prog in [dormant_bad_const, dormant_match, dormant_fold] {
-        assert_eq!(
-            execute("eval-program", &json!({"program":prog}))
-                .unwrap_err()
-                .code(),
-            "type"
-        );
-    }
-
-    // Present persisted invalid Enum on a dormant branch fails closed without extra runtime reads.
-    let read_local = json!({"kind":"read","path":{"alias":"row","property":"local_at"}});
-    let dormant_read_prog = |policy_ty: &Value, resolve_branch: bool| {
-        let mut then_lets = vec![
-            bind(2, &text64, read_local.clone()),
-            constant(3, &text64, "text", json!(ny)),
-            bind(4, policy_ty, read_policy.clone()),
-        ];
-        if resolve_branch {
-            then_lets.push(bind(5, &instant, resolve_op(2, 3, 4)));
-        }
-        then_lets.push(constant(6, &boolean, "bool", json!(false)));
-        program(
-            &[
-                bind(
-                    0,
-                    &boolean,
-                    json!({"kind":"read","path":{"alias":"row","property":"active"}}),
-                ),
-                bind(
-                    1,
-                    &boolean,
-                    json!({
-                        "kind":"if",
-                        "cond":0,
-                        "then":{"lets":then_lets,"result":6},
-                        "otherwise":{"lets":[constant(7,&boolean,"bool",json!(true))],"result":7}
-                    }),
-                ),
-            ],
-            1,
-        )
-    };
-    let dormant_req = dormant_read_prog(&dst_enum, true);
-    for (reads, expected) in [
-        (
-            json!({"row":{"active":false,"dst_policy":"reject"}}),
-            Ok(json!({"value":true,"fuelUsed":3})),
-        ),
-        (
-            json!({"row":{"active":false}}),
-            Ok(json!({"value":true,"fuelUsed":3})),
-        ),
-        (
-            json!({"row":{"active":false,"dst_policy":"shift"}}),
-            Err("out-of-range"),
-        ),
+    let shift = constant(5, &dst_enum, "enum", json!("shift"));
+    let bad_member = constant(4, &bad_enum, "enum", json!("reject"));
+    let bad_arm = arm(wild(), block(&[resolve(7, 1, 2, 4)], 7));
+    for prog in [
+        dormant(&[shift, resolve(6, 1, 2, 5)], 6),
+        matched(&[bad_member], 5, &[resolves_first(6), bad_arm]),
+        folded(&list_of(4, &bad_enum), resolve_op(1, 2, 8)),
     ] {
-        let req = json!({"program":dormant_req,"reads":reads});
-        let got = execute("eval-program", &req);
-        match expected {
-            Ok(want) => assert_eq!(got.unwrap(), want),
-            Err(code) => assert_eq!(got.unwrap_err().code(), code),
-        }
+        assert_eq!(trap(&prog), "type");
     }
-    let dormant_opt = dormant_read_prog(&opt_dst, false);
-    let reads_null = json!({"row":{"active":false,"dst_policy":null}});
-    assert_eq!(
-        eval(&json!({"program":dormant_opt,"reads":reads_null})),
-        json!(true)
-    );
-    let reads_bad = json!({"row":{"active":false,"dst_policy":"shift"}});
-    let bad_opt = json!({"program":dormant_opt,"reads":reads_bad});
-    assert_eq!(
-        execute("eval-program", &bad_opt).unwrap_err().code(),
-        "out-of-range"
-    );
-
-    // Bad persisted Enum setting on a dormant branch is also rejected.
-    let read_setting = json!({"kind":"read-setting","key":"dst","asOf":null});
-    let dormant_setting = program(
-        &[
-            constant(0, &boolean, "bool", json!(false)),
-            bind(
-                1,
-                &boolean,
-                json!({
-                    "kind":"if",
-                    "cond":0,
-                    "then":{
-                        "lets":[
-                            bind(2, &dst_enum, read_setting),
-                            constant(3, &boolean, "bool", json!(false))
-                        ],
-                        "result":3
-                    },
-                    "otherwise":{"lets":[constant(4,&boolean,"bool",json!(true))],"result":4}
-                }),
-            ),
-        ],
-        1,
-    );
-    let bad_settings = json!([{
-        "key":"dst",
-        "effectiveFrom":"2025-01-01",
-        "type":dst_enum,
-        "value":"shift"
-    }]);
-    let setting_req = json!({
-        "program":dormant_setting,
-        "settings":bad_settings,
-        "today":"2025-06-01"
-    });
-    assert_eq!(
-        execute("eval-program", &setting_req).unwrap_err().code(),
-        "out-of-range"
-    );
 
     // Absent env entries for local, zone, or policy trap unbound across active and dormant scopes.
-    let list_dst = json!({"kind":"list","elem":dst_enum,"maxLen":4});
-    for (local_id, zone_id, policy_id) in [(99_u32, 2_u32, 3_u32), (1, 99, 3), (1, 2, 99)] {
-        let bad_resolve = resolve_op(local_id, zone_id, policy_id);
-        let active = program(
-            &[
-                constant(1, &text64, "text", json!(base)),
-                constant(2, &text64, "text", json!("UTC")),
-                constant(3, &text16, "text", json!("reject")),
-                bind(4, &instant, bad_resolve.clone()),
-            ],
-            4,
-        );
-        let dormant_if = program(
-            &[
-                constant(0, &boolean, "bool", json!(false)),
-                constant(1, &text64, "text", json!(base)),
-                constant(2, &text64, "text", json!("UTC")),
-                constant(3, &text16, "text", json!("reject")),
-                bind(
-                    4,
-                    &instant,
-                    json!({
-                        "kind":"if",
-                        "cond":0,
-                        "then":{"lets":[bind(5,&instant,bad_resolve.clone())],"result":5},
-                        "otherwise":{"lets":[bind(6,&instant,resolve_op(1,2,3))],"result":6}
-                    }),
-                ),
-            ],
-            4,
-        );
-        let mut dormant_match_body = program(
-            &[
-                constant(0, &boolean, "bool", json!(true)),
-                constant(1, &text64, "text", json!(base)),
-                constant(2, &text64, "text", json!("UTC")),
-                constant(3, &text16, "text", json!("reject")),
-                bind(
-                    4,
-                    &instant,
-                    json!({"kind":"match","table":0,"scrutinees":[0]}),
-                ),
-            ],
-            4,
-        );
-        let mut dormant_match_guard = dormant_match_body.clone();
-        dormant_match_body["tables"] = json!([{
-            "hitPolicy":"first",
-            "columns":[boolean],
-            "arms":[
-                {
-                    "pats":[{"kind":"bool","value":true}],
-                    "guard":null,
-                    "body":{"lets":[bind(5,&instant,resolve_op(1,2,3))],"result":5}
-                },
-                {
-                    "pats":[{"kind":"wild"}],
-                    "guard":null,
-                    "body":{"lets":[bind(6,&instant,bad_resolve.clone())],"result":6}
-                }
-            ]
-        }]);
-        dormant_match_guard["tables"] = json!([{
-            "hitPolicy":"first",
-            "columns":[boolean],
-            "arms":[
-                {
-                    "pats":[{"kind":"bool","value":true}],
-                    "guard":null,
-                    "body":{"lets":[bind(5,&instant,resolve_op(1,2,3))],"result":5}
-                },
-                {
-                    "pats":[{"kind":"wild"}],
-                    "guard":{
-                        "lets":[
-                            bind(6,&instant,bad_resolve.clone()),
-                            constant(7,&boolean,"bool",json!(true))
-                        ],
-                        "result":7
-                    },
-                    "body":{"lets":[bind(8,&instant,resolve_op(1,2,3))],"result":8}
-                }
-            ]
-        }]);
-        let mut orphan_table_arm = program(
-            &[
-                constant(1, &text64, "text", json!(base)),
-                constant(2, &text64, "text", json!("UTC")),
-                constant(3, &text16, "text", json!("reject")),
-                bind(4, &instant, resolve_op(1, 2, 3)),
-            ],
-            4,
-        );
-        orphan_table_arm["tables"] = json!([{
-            "hitPolicy":"first",
-            "columns":[boolean],
-            "arms":[{
-                "pats":[{"kind":"wild"}],
-                "guard":null,
-                "body":{
-                    "lets":[
-                        constant(1,&text64,"text",json!(base)),
-                        constant(2,&text64,"text",json!("UTC")),
-                        constant(3,&text16,"text",json!("reject")),
-                        bind(5,&instant,bad_resolve.clone())
-                    ],
-                    "result":5
-                }
-            }]
-        }]);
-        let dormant_fold_step = program(
-            &[
-                constant(1, &text64, "text", json!(base)),
-                constant(2, &text64, "text", json!("UTC")),
-                constant(3, &text16, "text", json!("reject")),
-                bind(4, &instant, resolve_op(1, 2, 3)),
-                bind(5, &list_dst, json!({"kind":"list","items":[]})),
-                bind(
-                    6,
-                    &instant,
-                    json!({
-                        "kind":"fold",
-                        "list":5,
-                        "init":4,
-                        "acc":7,
-                        "elem":8,
-                        "step":{"lets":[bind(9,&instant,bad_resolve)],"result":9}
-                    }),
-                ),
-            ],
-            6,
-        );
+    for bad in [
+        resolve_op(99, 2, 3),
+        resolve_op(1, 99, 3),
+        resolve_op(1, 2, 99),
+    ] {
+        let bad_at = |id| bind(id, &instant, bad.clone());
+        let mut guarded = arm(wild(), block(&[resolve(8, 1, 2, 3)], 8));
+        guarded["guard"] = block(&[bad_at(6), truth(7, true)], 7);
+        let mut orphan = active(&[resolve(4, 1, 2, 3)], 4);
+        let mut orphan_lets = prelude.to_vec();
+        orphan_lets.push(bad_at(5));
+        orphan["tables"] = json!([table("first", &[arm(wild(), block(&orphan_lets, 5))])]);
+        let bad_body = arm(wild(), block(&[bad_at(6)], 6));
         for prog in [
-            active,
-            dormant_if,
-            dormant_match_body,
-            dormant_match_guard,
-            orphan_table_arm,
-            dormant_fold_step,
+            active(&[bad_at(4)], 4),
+            dormant(&[bad_at(5)], 5),
+            matched(&[], 4, &[resolves_first(5), bad_body]),
+            matched(&[], 4, &[resolves_first(5), guarded]),
+            orphan,
+            folded(&list_dst, bad.clone()),
         ] {
-            assert_eq!(
-                execute("eval-program", &json!({"program":prog}))
-                    .unwrap_err()
-                    .code(),
-                "unbound"
-            );
+            assert_eq!(trap(&prog), "unbound");
         }
     }
-    let sibling_branch = program(
+    let sibling = program(
         &[
-            constant(0, &boolean, "bool", json!(true)),
-            constant(1, &text64, "text", json!(base)),
-            constant(2, &text64, "text", json!("UTC")),
+            truth(0, true),
+            txt(1, &text64, BASE),
+            txt(2, &text64, "UTC"),
             bind(
                 4,
                 &instant,
-                json!({
-                    "kind":"if",
-                    "cond":0,
-                    "then":{
-                        "lets":[
-                            constant(5,&text16,"text",json!("reject")),
-                            bind(6,&instant,resolve_op(1,2,5))
-                        ],
-                        "result":6
-                    },
-                    "otherwise":{"lets":[bind(7,&instant,resolve_op(1,2,5))],"result":7}
-                }),
+                if_op(
+                    0,
+                    block(&[txt(5, &text16, "reject"), resolve(6, 1, 2, 5)], 6),
+                    block(&[resolve(7, 1, 2, 5)], 7),
+                ),
             ),
         ],
         4,
     );
-    assert_eq!(
-        execute("eval-program", &json!({"program":sibling_branch}))
-            .unwrap_err()
-            .code(),
-        "unbound"
-    );
+    assert_eq!(trap(&sibling), "unbound");
 
-    // Valid enclosing scopes and declared params pass; forged or undeclared params fail closed.
-    let declared_params = json!([
-        {"name":"local","ty":text64},
-        {"name":"zone","ty":text64},
-        {"name":"policy","ty":dst_enum},
-        {"name":"policies","ty":list_dst}
-    ]);
-    let mut enclosing_match = program(
-        &[
-            bind(0, &text64, json!({"kind":"param","param":0})),
-            bind(1, &text64, json!({"kind":"param","param":1})),
-            bind(2, &dst_enum, json!({"kind":"param","param":2})),
-            constant(3, &boolean, "bool", json!(true)),
-            bind(
-                4,
-                &instant,
-                json!({"kind":"match","table":0,"scrutinees":[3]}),
-            ),
-        ],
-        4,
+    // Valid enclosing scopes and declared params pass in guards, arm bodies, other tables, and
+    // fold steps.
+    let params = [
+        ("local", &text64),
+        ("zone", &text64),
+        ("policy", &dst_enum),
+        ("policies", &list_dst),
+    ];
+    let rebound = |id| {
+        let lets = [
+            param(id, &text64, 0),
+            param(id + 1, &text64, 1),
+            param(id + 2, &dst_enum, 2),
+            resolve(id + 3, id, id + 1, id + 2),
+        ];
+        block(&lets, id + 3)
+    };
+    let mut guarded = arm(is_true(), block(&[resolve(8, 0, 1, 2)], 8));
+    guarded["guard"] = block(&[resolve(6, 0, 1, 2), truth(7, true)], 7);
+    let mut enclosing_match = param_program(
+        &params,
+        &[truth(4, true), bind(5, &instant, match_op(4))],
+        5,
     );
-    enclosing_match["params"] = declared_params.clone();
     enclosing_match["tables"] = json!([
-        {
-            "hitPolicy":"first",
-            "columns":[boolean],
-            "arms":[
-                {
-                    "pats":[{"kind":"bool","value":true}],
-                    "guard":{
-                        "lets":[
-                            bind(5,&instant,resolve_op(0,1,2)),
-                            constant(6,&boolean,"bool",json!(true))
-                        ],
-                        "result":6
-                    },
-                    "body":{"lets":[bind(7,&instant,resolve_op(0,1,2))],"result":7}
-                },
-                {
-                    "pats":[{"kind":"wild"}],
-                    "guard":null,
-                    "body":{
-                        "lets":[
-                            bind(8,&text64,json!({"kind":"param","param":0})),
-                            bind(9,&text64,json!({"kind":"param","param":1})),
-                            bind(10,&dst_enum,json!({"kind":"param","param":2})),
-                            bind(11,&instant,resolve_op(8,9,10))
-                        ],
-                        "result":11
-                    }
-                }
-            ]
-        },
-        {
-            "hitPolicy":"first",
-            "columns":[boolean],
-            "arms":[{
-                "pats":[{"kind":"wild"}],
-                "guard":null,
-                "body":{
-                    "lets":[
-                        bind(12,&text64,json!({"kind":"param","param":0})),
-                        bind(13,&text64,json!({"kind":"param","param":1})),
-                        bind(14,&dst_enum,json!({"kind":"param","param":2})),
-                        bind(15,&instant,resolve_op(12,13,14))
-                    ],
-                    "result":15
-                }
-            }]
-        }
+        table("first", &[guarded, arm(wild(), rebound(9))]),
+        table("first", &[arm(wild(), rebound(13))])
     ]);
-    let mut enclosing_fold = program(
+    let step = block(&[resolve(8, 0, 1, 7)], 8);
+    let enclosing_fold = param_program(
+        &params,
         &[
-            bind(0, &text64, json!({"kind":"param","param":0})),
-            bind(1, &text64, json!({"kind":"param","param":1})),
-            bind(2, &dst_enum, json!({"kind":"param","param":2})),
-            bind(3, &list_dst, json!({"kind":"param","param":3})),
-            bind(4, &instant, resolve_op(0, 1, 2)),
-            bind(
-                5,
-                &instant,
-                json!({
-                    "kind":"fold",
-                    "list":3,
-                    "init":4,
-                    "acc":6,
-                    "elem":7,
-                    "step":{"lets":[bind(8,&instant,resolve_op(0,1,7))],"result":8}
-                }),
-            ),
+            resolve(4, 0, 1, 2),
+            bind(5, &instant, fold_op(3, 4, 6, 7, step)),
         ],
         5,
     );
-    enclosing_fold["params"] = declared_params;
-    let valid_input = json!({
-        "local":"2025-11-02T01:30:00",
-        "zone":ny,
-        "policy":"earlier",
-        "policies":["later"]
-    });
+    let input =
+        json!({"local":"2025-11-02T01:30:00","zone":NY,"policy":"earlier","policies":["later"]});
     for (prog, want) in [
         (enclosing_match, "1762061400000000000"),
         (enclosing_fold, "1762065000000000000"),
     ] {
-        assert_eq!(
-            eval(&json!({"program":prog,"input":valid_input})),
-            json!(want)
-        );
-    }
-    for (params, input, expected) in [
-        (
-            json!([{"name":"policy","ty":text16}]),
-            json!({"policy":"reject"}),
-            "type",
-        ),
-        (
-            json!([{"name":"policy","ty":bad_enum}]),
-            json!({"policy":"reject"}),
-            "type",
-        ),
-        (json!([]), json!({}), "param"),
-    ] {
-        let mut active = program(
-            &[
-                constant(0, &text64, "text", json!(base)),
-                constant(1, &text64, "text", json!("UTC")),
-                bind(2, &dst_enum, json!({"kind":"param","param":0})),
-                bind(3, &instant, resolve_op(0, 1, 2)),
-            ],
-            3,
-        );
-        let mut dormant = program(
-            &[
-                constant(0, &boolean, "bool", json!(false)),
-                constant(1, &text64, "text", json!(base)),
-                constant(2, &text64, "text", json!("UTC")),
-                constant(3, &text16, "text", json!("reject")),
-                bind(
-                    4,
-                    &instant,
-                    json!({
-                        "kind":"if",
-                        "cond":0,
-                        "then":{
-                            "lets":[
-                                bind(5,&dst_enum,json!({"kind":"param","param":0})),
-                                bind(6,&instant,resolve_op(1,2,5))
-                            ],
-                            "result":6
-                        },
-                        "otherwise":{"lets":[bind(7,&instant,resolve_op(1,2,3))],"result":7}
-                    }),
-                ),
-            ],
-            4,
-        );
-        active["params"] = params.clone();
-        dormant["params"] = params;
-        for prog in [active, dormant] {
-            assert_eq!(
-                execute("eval-program", &json!({"program":prog,"input":input}))
-                    .unwrap_err()
-                    .code(),
-                expected
-            );
-        }
+        assert_eq!(eval(&json!({"program":prog,"input":input})), want);
     }
 
-    // Persisted enum container shapes validate on dormant reads/settings without extra reads or branch eval.
-    let opt_list_dst = json!({"kind":"option","inner":list_dst});
-    let rec_dst = json!({"kind":"record","members":{"note":text16,"policy":dst_enum}});
-    let opt_rec_dst = json!({"kind":"option","inner":rec_dst});
-    let read_shape = json!({"kind":"read","path":{"alias":"row","property":"shape"}});
-    for (shape_ty, raw, expected) in [
+    // Persisted enum values and container shapes validate on dormant reads without extra reads
+    // or branch eval (3 fuel units: the read, the If, and the fallback constant).
+    let dormant_row = |then: &[Value]| {
+        let mut lets = vec![bind(2, &text64, read("local_at"))];
+        lets.extend_from_slice(then);
+        lets.push(truth(6, false));
+        let branch = if_op(0, block(&lets, 6), block(&[truth(7, true)], 7));
+        program(
+            &[
+                bind(0, &boolean(), read("active")),
+                bind(1, &boolean(), branch),
+            ],
+            1,
+        )
+    };
+    let ny = txt(3, &text64, NY);
+    let resolve_row = dormant_row(&[
+        ny.clone(),
+        bind(4, &dst_enum, read("dst_policy")),
+        resolve(5, 2, 3, 4),
+    ]);
+    let opt_row = dormant_row(&[ny, bind(4, &opt_dst, read("dst_policy"))]);
+    let mut rows = vec![
+        (&resolve_row, json!({"dst_policy":"reject"}), Ok(true)),
+        (&resolve_row, json!({}), Ok(true)),
         (
-            &list_dst,
-            json!(["reject", "earlier"]),
-            Ok(json!({"value":true,"fuelUsed":3})),
+            &resolve_row,
+            json!({"dst_policy":"shift"}),
+            Err("out-of-range"),
         ),
+        (&opt_row, json!({"dst_policy":null}), Ok(true)),
+        (&opt_row, json!({"dst_policy":"shift"}), Err("out-of-range")),
+    ];
+    let opt_list_dst = opt(&list_dst);
+    let rec_dst = json!({"kind":"record","members":{"note":text16,"policy":dst_enum}});
+    let opt_rec_dst = opt(&rec_dst);
+    let shapes = [
+        (&list_dst, json!(["reject", "earlier"]), Ok(true)),
         (&list_dst, json!(["reject", "shift"]), Err("out-of-range")),
         (&list_dst, json!("reject"), Err("type")),
         (&list_dst, json!(null), Err("type")),
-        (
-            &opt_list_dst,
-            json!(null),
-            Ok(json!({"value":true,"fuelUsed":3})),
-        ),
+        (&opt_list_dst, json!(null), Ok(true)),
         (&opt_list_dst, json!({}), Err("type")),
-        (
-            &rec_dst,
-            json!({"note":"ok","policy":"later"}),
-            Ok(json!({"value":true,"fuelUsed":3})),
-        ),
+        (&rec_dst, json!({"note":"ok","policy":"later"}), Ok(true)),
         (
             &rec_dst,
             json!({"note":"ok","policy":"shift"}),
@@ -1904,101 +1264,46 @@ fn resolve_local_timestamp_validates_enum_dst_policies_including_dormant_branche
             Err("type"),
         ),
         (&rec_dst, json!("not-a-record"), Err("type")),
-        (
-            &opt_rec_dst,
-            json!(null),
-            Ok(json!({"value":true,"fuelUsed":3})),
-        ),
+        (&opt_rec_dst, json!(null), Ok(true)),
         (&opt_rec_dst, json!([]), Err("type")),
-    ] {
-        let prog = program(
-            &[
-                bind(
-                    0,
-                    &boolean,
-                    json!({"kind":"read","path":{"alias":"row","property":"active"}}),
-                ),
-                bind(
-                    1,
-                    &boolean,
-                    json!({
-                        "kind":"if",
-                        "cond":0,
-                        "then":{
-                            "lets":[
-                                bind(2,&text64,read_local.clone()),
-                                bind(3,shape_ty,read_shape.clone()),
-                                bind(4,&opt_dst,json!({"kind":"const","value":{"kind":"none"}})),
-                                bind(5,&dst_enum,json!({"kind":"unwrap","value":4})),
-                                constant(6,&boolean,"bool",json!(false))
-                            ],
-                            "result":6
-                        },
-                        "otherwise":{"lets":[constant(7,&boolean,"bool",json!(true))],"result":7}
-                    }),
-                ),
-            ],
-            1,
-        );
-        let req = json!({"program":prog,"reads":{"row":{"active":false,"shape":raw}}});
-        let got = execute("eval-program", &req);
-        match expected {
-            Ok(want) => assert_eq!(got.unwrap(), want),
-            Err(code) => assert_eq!(got.unwrap_err().code(), code),
-        }
+    ];
+    let shape_progs: Vec<Value> = shapes
+        .iter()
+        .map(|(shape_ty, _, _)| {
+            dormant_row(&[
+                bind(3, shape_ty, read("shape")),
+                bind(4, &opt_dst, json!({"kind":"const","value":{"kind":"none"}})),
+                bind(5, &dst_enum, json!({"kind":"unwrap","value":4})),
+            ])
+        })
+        .collect();
+    for (prog, (_, raw, want)) in shape_progs.iter().zip(shapes) {
+        rows.push((prog, json!({"shape":raw}), want));
     }
-    for (shape_ty, raw) in [
-        (&list_dst, json!("not-a-list")),
-        (&rec_dst, json!({"note":"ok"})),
+    for (prog, mut row, want) in rows {
+        row["active"] = json!(false);
+        let req = json!({"program":prog,"reads":{"row":row}});
+        check_used(&req, 3, want.map(Value::Bool));
+    }
+
+    // Persisted settings validate enum values and shapes on dormant branches too.
+    let read_setting = json!({"kind":"read-setting","key":"dst","asOf":null});
+    for (ty, raw, code) in [
+        (&dst_enum, json!("shift"), "out-of-range"),
+        (&list_dst, json!("not-a-list"), "type"),
+        (&rec_dst, json!({"note":"ok"}), "type"),
     ] {
-        let prog = program(
-            &[
-                constant(0, &boolean, "bool", json!(false)),
-                bind(
-                    1,
-                    &boolean,
-                    json!({
-                        "kind":"if",
-                        "cond":0,
-                        "then":{
-                            "lets":[
-                                bind(2,shape_ty,json!({"kind":"read-setting","key":"dst","asOf":null})),
-                                constant(3,&boolean,"bool",json!(false))
-                            ],
-                            "result":3
-                        },
-                        "otherwise":{"lets":[constant(4,&boolean,"bool",json!(true))],"result":4}
-                    }),
-                ),
-            ],
-            1,
-        );
-        let req = json!({
-            "program":prog,
-            "settings":[{"key":"dst","effectiveFrom":"2025-01-01","type":shape_ty,"value":raw}],
-            "today":"2025-06-01"
-        });
-        assert_eq!(execute("eval-program", &req).unwrap_err().code(), "type");
+        let then = block(&[bind(2, ty, read_setting.clone()), truth(3, false)], 3);
+        let branch = if_op(0, then, block(&[truth(4, true)], 4));
+        let prog = program(&[truth(0, false), bind(1, &boolean(), branch)], 1);
+        let setting = json!({"key":"dst","effectiveFrom":"2025-01-01","type":ty,"value":raw});
+        let req = json!({"program":prog,"settings":[setting],"today":"2025-06-01"});
+        assert_eq!(trap(&req), code);
     }
 }
 
 #[test]
 fn list_concat_enforces_bounds_canonical_bytes_order_and_traps() {
-    let list_of = |max: usize, elem: &Value| json!({"kind":"list","maxLen":max,"elem":elem});
-    let text = |max: usize| json!({"kind":"text","maxBytes":max});
-    let concat_prog = |left_ty: &Value, right_ty: &Value, out_ty: &Value| {
-        let mut p = program(
-            &[
-                bind(0, left_ty, json!({"kind":"param","param":0})),
-                bind(1, right_ty, json!({"kind":"param","param":1})),
-                bind(2, out_ty, json!({"kind":"list-concat","lhs":0,"rhs":1})),
-            ],
-            2,
-        );
-        p["params"] = json!([{"name":"a","ty":left_ty},{"name":"b","ty":right_ty}]);
-        p
-    };
-
     // Order preservation, empty operands, duplicates, and static left.weight + right.weight fuel
     // on top of the reference 1-unit per-binding convention (3 + 5 + 5 = 13).
     let ints4 = list_of(4, &int());
@@ -2009,256 +1314,92 @@ fn list_concat_enforces_bounds_canonical_bytes_order_and_traps() {
         (json!([1, 2]), json!([]), json!([1, 2])),
         (json!([1, 2]), json!([3, 1]), json!([1, 2, 3, 1])),
     ] {
-        let got = execute(
-            "eval-program",
-            &json!({"program":basic,"input":{"a":a,"b":b},"fuel":13}),
-        )
-        .unwrap();
-        assert_eq!(got, json!({"value":want,"fuelUsed":13}));
+        check_fuel(&ab(&basic, a, b), 13, Ok(want));
     }
-    assert_eq!(
-        execute(
-            "eval-program",
-            &json!({"program":basic,"input":{"a":[],"b":[]},"fuel":12})
-        )
-        .unwrap_err()
-        .code(),
-        "out-of-fuel"
-    );
 
     // Self-concatenation (lhs == rhs) preserves order, duplicates, and charges 2 + 5 + 5 = 12.
-    let mut self_cat = program(
-        &[
-            bind(0, &ints4, json!({"kind":"param","param":0})),
-            bind(1, &ints4, json!({"kind":"list-concat","lhs":0,"rhs":0})),
-        ],
-        1,
-    );
-    self_cat["params"] = json!([{"name":"a","ty":ints4}]);
-    assert_eq!(
-        execute(
-            "eval-program",
-            &json!({"program":self_cat,"input":{"a":[1, 2]},"fuel":12})
-        )
-        .unwrap(),
-        json!({"value":[1, 2, 1, 2],"fuelUsed":12})
-    );
-    assert_eq!(
-        execute(
-            "eval-program",
-            &json!({"program":self_cat,"input":{"a":[1, 2]},"fuel":11})
-        )
-        .unwrap_err()
-        .code(),
-        "out-of-fuel"
-    );
+    let self_cat = param_program(&[("a", &ints4)], &[bind(1, &ints4, concat(0, 0))], 1);
+    let req = json!({"program":self_cat,"input":{"a":[1, 2]}});
+    check_fuel(&req, 12, Ok(json!([1, 2, 1, 2])));
 
     // Declared maxLen and hard 10_000 item ceiling enforced before copying.
-    for (max, left_n, right_n, accepted) in [
-        (0_usize, 0_usize, 0_usize, true),
+    let in_ty = list_of(10_000, &int());
+    for (max, left, right, accepted) in [
+        (0, 0, 0, true),
         (3, 2, 1, true),
         (3, 2, 2, false),
         (20_000, 5_000, 5_000, true),
         (20_000, 5_000, 5_001, false),
     ] {
-        let in_ty = list_of(10_000, &int());
-        let out_ty = list_of(max, &int());
-        let p = concat_prog(&in_ty, &in_ty, &out_ty);
-        let left = vec![json!(7); left_n];
-        let right = vec![json!(7); right_n];
-        let got = execute(
-            "eval-program",
-            &json!({"program":p,"input":{"a":left,"b":right}}),
-        );
-        if accepted {
-            assert_eq!(
-                got.unwrap()["value"].as_array().unwrap().len(),
-                left_n + right_n
-            );
-        } else {
-            assert_eq!(got.unwrap_err().code(), "list-too-long");
-        }
+        let p = concat_prog(&in_ty, &in_ty, &list_of(max, &int()));
+        let req = ab(&p, json!(vec![7; left]), json!(vec![7; right]));
+        check_len(&req, gate(accepted, left + right, "list-too-long"));
     }
 
     // Aggregate 1 MiB canonical byte bound and later-element trap precedence across lhs ++ rhs.
     let wide = text(400_000);
     let elem = text(350_000);
     let in_pair = list_of(2, &wide);
-    let out_four = list_of(4, &elem);
-    let bounded_cat = concat_prog(&in_pair, &in_pair, &out_four);
-    for (len, tail, trap) in [
-        (349_521_usize, 0_usize, None),
-        (349_521, 1, Some("list-too-long")),
-        (350_000, 350_001, Some("text-too-long")),
-    ] {
-        let a = "x".repeat(len);
-        let b = "y".repeat(tail);
-        let got = execute(
-            "eval-program",
-            &json!({"program":bounded_cat,"input":{"a":[a, a],"b":[a, b]}}),
-        );
-        match trap {
-            Some(code) => assert_eq!(got.unwrap_err().code(), code),
-            None => assert_eq!(got.unwrap()["value"].as_array().unwrap().len(), 4),
-        }
+    let bounded = concat_prog(&in_pair, &in_pair, &list_of(4, &elem));
+    for (len, tail, want) in BYTE_BOUND {
+        let (a, b) = ("x".repeat(len), "y".repeat(tail));
+        check_len(&ab(&bounded, json!([a, a]), json!([a, b])), want);
     }
 
     // Item-count overflow traps list-too-long before inspecting elements.
     let over_count = concat_prog(&list_of(1, &wide), &list_of(1, &wide), &list_of(1, &elem));
-    assert_eq!(
-        execute(
-            "eval-program",
-            &json!({
-                "program": over_count,
-                "input": {"a": ["x".repeat(350_000)], "b": ["y".repeat(350_001)]}
-            })
-        )
-        .unwrap_err()
-        .code(),
-        "list-too-long"
+    let req = ab(
+        &over_count,
+        json!(["x".repeat(350_000)]),
+        json!(["y".repeat(350_001)]),
     );
+    check(&req, Err("list-too-long"));
 
     // Control-character escaping (6-byte) at exact 1 MiB across lhs ++ rhs.
     let full_text = text(1_048_576);
     let one_text = list_of(1, &full_text);
-    let two_text = list_of(2, &full_text);
-    let esc_cat = concat_prog(&one_text, &one_text, &two_text);
+    let esc_cat = concat_prog(&one_text, &one_text, &list_of(2, &full_text));
     let s1 = "\u{001f}".repeat(87_380);
-    let s2_fit = format!("{}abc", "\u{001f}".repeat(87_381));
-    let s2_over = format!("{}abcd", "\u{001f}".repeat(87_381));
-    assert_eq!(
-        eval(&json!({"program":esc_cat,"input":{"a":[s1],"b":[s2_fit]}}))
-            .as_array()
-            .unwrap()
-            .len(),
-        2
-    );
-    assert_eq!(
-        execute(
-            "eval-program",
-            &json!({"program":esc_cat,"input":{"a":[s1],"b":[s2_over]}})
-        )
-        .unwrap_err()
-        .code(),
-        "list-too-long"
-    );
+    let s2 = "\u{001f}".repeat(87_381);
+    for (suffix, want) in [("abc", Ok(2)), ("abcd", Err("list-too-long"))] {
+        let req = ab(&esc_cat, json!([s1]), json!([format!("{s2}{suffix}")]));
+        check_len(&req, want);
+    }
 
     // Canonical record sizing with normalized decimals and unquoted integers across lhs ++ rhs.
-    let rec_ty = json!({"kind":"record","members":{"d":dec(2),"n":int(),"pad":text(600_000)}});
-    let rec_cat = concat_prog(
-        &list_of(1, &rec_ty),
-        &list_of(1, &rec_ty),
-        &list_of(2, &rec_ty),
-    );
-    let max_i64 = i64::MAX.to_string();
-    let min_i64 = i64::MIN.to_string();
-    let row0 = json!({"d":"1.00","n":max_i64,"pad":"x".repeat(524_247)});
-    for (d, n, accepted) in [
-        ("1.00", max_i64.as_str(), true),
-        ("10.00", max_i64.as_str(), false),
-        ("1.00", min_i64.as_str(), false),
-    ] {
-        let row1 = json!({"d":d,"n":n,"pad":"x".repeat(524_246)});
-        let got = execute(
-            "eval-program",
-            &json!({"program":rec_cat,"input":{"a":[row0],"b":[row1]}}),
-        );
-        if accepted {
-            assert_eq!(got.unwrap()["value"].as_array().unwrap().len(), 2);
-        } else {
-            assert_eq!(got.unwrap_err().code(), "list-too-long");
-        }
+    let rec = sized_record();
+    let rec_cat = concat_prog(&list_of(1, &rec), &list_of(1, &rec), &list_of(2, &rec));
+    for (row0, row1, want) in record_pairs() {
+        check_len(&ab(&rec_cat, json!([row0]), json!([row1])), want);
     }
 
     // Nested list canonical byte accounting across lhs ++ rhs.
-    let inner_list = list_of(1, &text(600_000));
+    let inner = list_of(1, &text(600_000));
     let nested_cat = concat_prog(
-        &list_of(1, &inner_list),
-        &list_of(1, &inner_list),
-        &list_of(2, &inner_list),
+        &list_of(1, &inner),
+        &list_of(1, &inner),
+        &list_of(2, &inner),
     );
-    assert_eq!(
-        eval(&json!({
-            "program": nested_cat,
-            "input": {"a": [["x".repeat(524_283)]], "b": [["y".repeat(524_282)]]}
-        }))
-        .as_array()
-        .unwrap()
-        .len(),
-        2
-    );
-    assert_eq!(
-        execute(
-            "eval-program",
-            &json!({
-                "program": nested_cat,
-                "input": {"a": [["x".repeat(524_283)]], "b": [["y".repeat(524_283)]]}
-            })
-        )
-        .unwrap_err()
-        .code(),
-        "list-too-long"
-    );
-
-    // Element narrowing conformance (integer range and decimal rescaling).
-    let narrow_int = json!({"kind":"int","lo":0,"hi":4});
-    let narrow_cat = concat_prog(&ints4, &ints4, &list_of(4, &narrow_int));
-    assert_eq!(
-        eval(&json!({"program":narrow_cat,"input":{"a":[1, 2],"b":[3, 4]}})),
-        json!([1, 2, 3, 4])
-    );
-    assert_eq!(
-        execute(
-            "eval-program",
-            &json!({"program":narrow_cat,"input":{"a":[1, 2],"b":[3, 5]}})
-        )
-        .unwrap_err()
-        .code(),
-        "out-of-range"
-    );
-    let dec3 = list_of(2, &dec(3));
-    let dec2_even =
-        json!({"kind":"decimal","scale":2,"lo":"-1000","hi":"1000","rounding":"half_even"});
-    let dec2_refuse =
-        json!({"kind":"decimal","scale":2,"lo":"-1000","hi":"1000","rounding":"refuse"});
-    assert_eq!(
-        eval(&json!({
-            "program": concat_prog(&dec3, &dec3, &list_of(4, &dec2_even)),
-            "input": {"a": ["1.004"], "b": ["2.006"]}
-        })),
-        json!(["1.00", "2.01"])
-    );
-    assert_eq!(
-        execute(
-            "eval-program",
-            &json!({
-                "program": concat_prog(&dec3, &dec3, &list_of(4, &dec2_refuse)),
-                "input": {"a": ["1.004"], "b": ["2.006"]}
-            })
-        )
-        .unwrap_err()
-        .code(),
-        "rounding-required"
-    );
+    for (tail, want) in [(524_282, Ok(2)), (524_283, Err("list-too-long"))] {
+        let req = ab(
+            &nested_cat,
+            json!([["x".repeat(524_283)]]),
+            json!([["y".repeat(tail)]]),
+        );
+        check_len(&req, want);
+    }
 
     // Wire validation, wrong types, and unbound operands.
+    let mut extra = concat(0, 0);
+    extra["extra"] = json!(true);
     let bad_wire = program(
         &[
             bind(0, &ints4, json!({"kind":"list","items":[]})),
-            bind(
-                1,
-                &ints4,
-                json!({"kind":"list-concat","lhs":0,"rhs":0,"extra":true}),
-            ),
+            bind(1, &ints4, extra),
         ],
         1,
     );
-    assert_eq!(
-        execute("eval-program", &json!({"program":bad_wire}))
-            .unwrap_err()
-            .code(),
-        "invalid-ir"
-    );
+    assert_eq!(trap(&bad_wire), "invalid-ir");
     for (out_ty, lhs, rhs, code) in [
         (int(), 0, 0, "type"),
         (ints4.clone(), 1, 0, "type"),
@@ -2270,495 +1411,253 @@ fn list_concat_enforces_bounds_canonical_bytes_order_and_traps() {
             &[
                 bind(0, &list_of(2, &int()), json!({"kind":"list","items":[]})),
                 constant(1, &int(), "int", json!(1)),
-                bind(
-                    2,
-                    &out_ty,
-                    json!({"kind":"list-concat","lhs":lhs,"rhs":rhs}),
-                ),
+                bind(2, &out_ty, concat(lhs, rhs)),
             ],
             2,
         );
-        assert_eq!(
-            execute("eval-program", &json!({"program":p}))
-                .unwrap_err()
-                .code(),
-            code
-        );
+        assert_eq!(trap(&p), code);
     }
 
-    // Incompatible list element types are rejected even when both operands are empty,
-    // while legitimate conforming outputs (int->decimal, option lifting, matching quantity rescaling) succeed.
-    let qty_of = |scale: u8, system: &str, code: &str, rounding: &str| {
-        json!({
-            "kind":"quantity",
-            "amount":{"scale":scale,"lo":"-1000","hi":"1000","rounding":rounding},
-            "unit":{"system":system,"code":code}
-        })
+    // Incompatible list element types are rejected even when both operands are empty, and
+    // malformed Quantity UnitRef payloads fail closed as invalid-ir.
+    let refusing = |scale, system, code, rounding| {
+        let mut q = quantity(scale, system, code);
+        q["amount"]["rounding"] = json!(rounding);
+        q
     };
-    let opt_of = |inner: &Value| json!({"kind":"option","inner":inner});
-    let enum_ab = json!({"kind":"enum","values":["a","b"]});
-    let kg2 = qty_of(2, "ucum", "kg", "refuse");
-    let kg3 = qty_of(3, "ucum", "kg", "refuse");
-    let kg2_even = qty_of(2, "ucum", "kg", "half_even");
-    let kg2_qudt = qty_of(2, "qudt", "unit:KiloGM", "refuse");
-    let g2 = qty_of(2, "ucum", "g", "refuse");
-    for (left_elem, right_elem, out_elem) in [
-        (int(), text(8), int()),
-        (int(), int(), text(8)),
-        (dec(2), dec(3), dec(2)),
-        (kg2.clone(), g2.clone(), kg2.clone()),
-        (kg2.clone(), kg2.clone(), g2.clone()),
-        (kg2.clone(), kg2_qudt.clone(), kg2.clone()),
-        (kg2.clone(), kg2.clone(), kg2_qudt.clone()),
-        (kg2.clone(), kg2.clone(), dec(2)),
-        (dec(2), dec(2), kg2.clone()),
-        (opt_of(&int()), int(), opt_of(&int())),
-        (text(8), text(8), enum_ab.clone()),
-        (enum_ab.clone(), enum_ab.clone(), text(8)),
+    let enum_ab = enum_of(&["a", "b"]);
+    let kg2 = refusing(2, "ucum", "kg", "refuse");
+    let kg2_qudt = refusing(2, "qudt", "unit:KiloGM", "refuse");
+    let g2 = refusing(2, "ucum", "g", "refuse");
+    let mut rejected = vec![
+        (int(), text(8), int(), "type"),
+        (int(), int(), text(8), "type"),
+        (dec(2), dec(3), dec(2), "type"),
+        (kg2.clone(), g2.clone(), kg2.clone(), "type"),
+        (kg2.clone(), kg2.clone(), g2, "type"),
+        (kg2.clone(), kg2_qudt.clone(), kg2.clone(), "type"),
+        (kg2.clone(), kg2.clone(), kg2_qudt.clone(), "type"),
+        (kg2.clone(), kg2.clone(), dec(2), "type"),
+        (dec(2), dec(2), kg2.clone(), "type"),
+        (opt(&int()), int(), opt(&int()), "type"),
+        (text(8), text(8), enum_ab.clone(), "type"),
+        (enum_ab.clone(), enum_ab.clone(), text(8), "type"),
         (
             json!({"kind":"record","members":{"a":int()}}),
             json!({"kind":"record","members":{"b":int()}}),
             json!({"kind":"record","members":{"a":int()}}),
+            "type",
         ),
-    ] {
-        let incompatible = concat_prog(
-            &list_of(2, &left_elem),
-            &list_of(2, &right_elem),
-            &list_of(4, &out_elem),
-        );
-        assert_eq!(
-            execute(
-                "eval-program",
-                &json!({"program":incompatible,"input":{"a":[],"b":[]}})
-            )
-            .unwrap_err()
-            .code(),
-            "type"
-        );
+    ];
+    for bad_qty in malformed_quantities() {
+        rejected.push((bad_qty, kg2.clone(), kg2.clone(), "invalid-ir"));
     }
-    for (left_elem, right_elem, out_elem, left_val, right_val, want) in [
+    for (left, right, out, code) in rejected {
+        let p = concat_prog(&list_of(2, &left), &list_of(2, &right), &list_of(4, &out));
+        check(&ab(&p, json!([]), json!([])), Err(code));
+    }
+
+    // Element conformance: integer range narrowing, decimal and quantity rescaling, int->decimal,
+    // and option lifting.
+    let narrow_int = json!({"kind":"int","lo":0,"hi":4});
+    let dec2 =
+        |rounding| json!({"kind":"decimal","scale":2,"lo":"-1000","hi":"1000","rounding":rounding});
+    let kg3 = refusing(3, "ucum", "kg", "refuse");
+    for (elem, out, a, b, want) in [
         (
             int(),
+            narrow_int.clone(),
+            json!([1, 2]),
+            json!([3, 4]),
+            Ok(json!([1, 2, 3, 4])),
+        ),
+        (
+            int(),
+            narrow_int,
+            json!([1, 2]),
+            json!([3, 5]),
+            Err("out-of-range"),
+        ),
+        (
+            dec(3),
+            dec2("half_even"),
+            json!(["1.004"]),
+            json!(["2.006"]),
+            Ok(json!(["1.00", "2.01"])),
+        ),
+        (
+            dec(3),
+            dec2("refuse"),
+            json!(["1.004"]),
+            json!(["2.006"]),
+            Err("rounding-required"),
+        ),
+        (
             int(),
             dec(2),
             json!([1]),
             json!([2]),
-            json!(["1.00", "2.00"]),
+            Ok(json!(["1.00", "2.00"])),
         ),
         (
             int(),
-            int(),
-            opt_of(&int()),
+            opt(&int()),
             json!([1]),
             json!([2]),
-            json!([1, 2]),
+            Ok(json!([1, 2])),
         ),
         (
-            kg3.clone(),
             kg3,
-            kg2_even,
+            refusing(2, "ucum", "kg", "half_even"),
             json!(["1.004"]),
             json!(["2.006"]),
-            json!(["1.00", "2.01"]),
+            Ok(json!(["1.00", "2.01"])),
         ),
         (
             kg2.clone(),
-            kg2.clone(),
-            opt_of(&kg2),
+            opt(&kg2),
             json!(["1.25"]),
             json!(["2.50"]),
-            json!(["1.25", "2.50"]),
+            Ok(json!(["1.25", "2.50"])),
         ),
         (
-            kg2_qudt.clone(),
             kg2_qudt.clone(),
             kg2_qudt,
             json!(["1.25"]),
             json!(["2.50"]),
-            json!(["1.25", "2.50"]),
+            Ok(json!(["1.25", "2.50"])),
         ),
     ] {
-        let conforming = concat_prog(
-            &list_of(2, &left_elem),
-            &list_of(2, &right_elem),
-            &list_of(4, &out_elem),
-        );
-        assert_eq!(
-            eval(&json!({"program":conforming,"input":{"a":left_val,"b":right_val}})),
-            want
-        );
-    }
-
-    // Malformed Quantity UnitRef payloads inside ListConcat element types fail closed as invalid-ir.
-    for bad_qty in [
-        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"}}),
-        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":"kg"}),
-        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":{"system":"si","code":"kg"}}),
-        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":{"system":"ucum","code":"kg","extra":true}}),
-    ] {
-        let bad_list = concat_prog(&list_of(2, &bad_qty), &list_of(2, &kg2), &list_of(4, &kg2));
-        assert_eq!(
-            execute(
-                "eval-program",
-                &json!({"program":bad_list,"input":{"a":[],"b":[]}})
-            )
-            .unwrap_err()
-            .code(),
-            "invalid-ir"
-        );
+        let p = concat_prog(&list_of(2, &elem), &list_of(2, &elem), &list_of(4, &out));
+        check(&ab(&p, a, b), want);
     }
 
     // Dormant branch validation: non-list operand, incompatible empty lists, absent operands,
     // and persisted enum lists are rejected statically / via peek_read.
-    let boolean = json!({"kind":"bool"});
-    for (dormant_lhs, dormant_rhs, code) in [
-        (1_u32, 2_u32, "type"),
+    let int2 = list_of(2, &int());
+    let int4 = list_of(4, &int());
+    let empty = json!({"kind":"list","items":[]});
+    let prelude = [
+        bind(1, &int2, empty.clone()),
+        constant(2, &int(), "int", json!(1)),
+        bind(3, &list_of(2, &text(8)), empty.clone()),
+    ];
+    for (lhs, rhs, code) in [
+        (1, 2, "type"),
         (1, 3, "type"),
         (99, 1, "unbound"),
         (1, 99, "unbound"),
     ] {
-        let dormant_bad_concat = program(
-            &[
-                constant(0, &boolean, "bool", json!(false)),
-                bind(1, &list_of(2, &int()), json!({"kind":"list","items":[]})),
-                constant(2, &int(), "int", json!(1)),
-                bind(3, &list_of(2, &text(8)), json!({"kind":"list","items":[]})),
-                bind(
-                    4,
-                    &list_of(4, &int()),
-                    json!({
-                        "kind":"if",
-                        "cond":0,
-                        "then":{
-                            "lets":[bind(5, &list_of(4, &int()), json!({"kind":"list-concat","lhs":dormant_lhs,"rhs":dormant_rhs}))],
-                            "result":5
-                        },
-                        "otherwise":{"lets":[],"result":1}
-                    }),
-                ),
-            ],
-            4,
-        );
-        assert_eq!(
-            execute("eval-program", &json!({"program":dormant_bad_concat}))
-                .unwrap_err()
-                .code(),
-            code
-        );
+        let prog = untaken(&prelude, 4, &int4, &[bind(5, &int4, concat(lhs, rhs))], 5);
+        assert_eq!(trap(&prog), code);
     }
-    let dormant_fold_concat = program(
+    let step = block(&[bind(4, &int4, concat(2, 99))], 4);
+    let fold_concat = program(
         &[
-            bind(0, &list_of(2, &int()), json!({"kind":"list","items":[]})),
-            bind(
-                1,
-                &list_of(4, &int()),
-                json!({
-                    "kind":"fold",
-                    "list":0,
-                    "init":0,
-                    "acc":2,
-                    "elem":3,
-                    "step":{
-                        "lets":[bind(4, &list_of(4, &int()), json!({"kind":"list-concat","lhs":2,"rhs":99}))],
-                        "result":4
-                    }
-                }),
-            ),
+            bind(0, &int2, empty.clone()),
+            bind(1, &int4, fold_op(0, 0, 2, 3, step)),
         ],
         1,
     );
-    assert_eq!(
-        execute("eval-program", &json!({"program":dormant_fold_concat}))
-            .unwrap_err()
-            .code(),
-        "unbound"
-    );
+    assert_eq!(trap(&fold_concat), "unbound");
     let enum_list = list_of(2, &enum_ab);
-    let dormant_enum_concat = program(
-        &[
-            constant(0, &boolean, "bool", json!(false)),
-            bind(1, &enum_list, json!({"kind":"list","items":[]})),
-            bind(
-                2,
-                &enum_list,
-                json!({
-                    "kind":"if",
-                    "cond":0,
-                    "then":{
-                        "lets":[
-                            bind(3, &enum_list, json!({"kind":"read","path":{"alias":"doc","property":"tags"}})),
-                            bind(4, &enum_list, json!({"kind":"list-concat","lhs":1,"rhs":3}))
-                        ],
-                        "result":4
-                    },
-                    "otherwise":{"lets":[],"result":1}
-                }),
-            ),
-        ],
+    let tags = json!({"kind":"read","path":{"alias":"doc","property":"tags"}});
+    let enum_concat = untaken(
+        &[bind(1, &enum_list, empty)],
         2,
+        &enum_list,
+        &[bind(3, &enum_list, tags), bind(4, &enum_list, concat(1, 3))],
+        4,
     );
-    assert_eq!(
-        execute(
-            "eval-program",
-            &json!({"program":dormant_enum_concat,"reads":{"doc":{"tags":["bogus"]}}})
-        )
-        .unwrap_err()
-        .code(),
-        "out-of-range"
-    );
+    let req = json!({"program":enum_concat,"reads":{"doc":{"tags":["bogus"]}}});
+    assert_eq!(trap(&req), "out-of-range");
 }
 
 #[test]
 fn list_concat_charges_static_weights_narrowed_bounds_and_skips_dormant() {
-    let list_of = |max: usize, elem: &Value| json!({"kind":"list","maxLen":max,"elem":elem});
-    let text = |max: usize| json!({"kind":"text","maxBytes":max});
-    let opt = |inner: &Value| json!({"kind":"option","inner":inner});
-    let boolean = json!({"kind":"bool"});
-    let concat_prog = |left_ty: &Value, right_ty: &Value, out_ty: &Value| {
-        let mut p = program(
-            &[
-                bind(0, left_ty, json!({"kind":"param","param":0})),
-                bind(1, right_ty, json!({"kind":"param","param":1})),
-                bind(2, out_ty, json!({"kind":"list-concat","lhs":0,"rhs":1})),
-            ],
-            2,
-        );
-        p["params"] = json!([{"name":"a","ty":left_ty},{"name":"b","ty":right_ty}]);
-        p
-    };
-
     // Static composite left.weight + right.weight (plus 3 binding units) under hard limit clamps.
     let rec = json!({"kind":"record","members":{"a":int(),"b":text(64)}});
     let inner_ints = list_of(3, &int());
-    for (left_ty, right_ty, out_ty, exact_fuel) in [
-        (
-            list_of(2, &int()),
-            list_of(5, &int()),
-            list_of(7, &int()),
-            12_u64,
-        ),
-        (
-            list_of(0, &text(1024)),
-            list_of(0, &text(1024)),
-            list_of(0, &text(1024)),
-            5,
-        ),
-        (
-            list_of(2, &text(128)),
-            list_of(1, &text(64)),
-            list_of(3, &text(128)),
-            13,
-        ),
-        (
-            list_of(2, &opt(&text(128))),
-            list_of(1, &opt(&text(64))),
-            list_of(3, &opt(&text(128))),
-            16,
-        ),
-        (list_of(2, &rec), list_of(1, &rec), list_of(3, &rec), 17),
-        (
-            list_of(2, &inner_ints),
-            list_of(1, &inner_ints),
-            list_of(3, &inner_ints),
-            17,
-        ),
-        (
-            list_of(20_000, &int()),
-            list_of(20_000, &int()),
-            list_of(20_000, &int()),
-            20_005,
-        ),
-        (
-            list_of(1, &text(2_000_000)),
-            list_of(1, &text(2_000_000)),
-            list_of(2, &text(2_000_000)),
-            32_775,
-        ),
+    for (left, right, [l, r, o], fuel) in [
+        (int(), int(), [2, 5, 7], 12),
+        (text(1024), text(1024), [0, 0, 0], 5),
+        (text(128), text(64), [2, 1, 3], 13),
+        (opt(&text(128)), opt(&text(64)), [2, 1, 3], 16),
+        (rec.clone(), rec, [2, 1, 3], 17),
+        (inner_ints.clone(), inner_ints, [2, 1, 3], 17),
+        (int(), int(), [20_000; 3], 20_005),
+        (text(2_000_000), text(2_000_000), [1, 1, 2], 32_775),
     ] {
-        let p = concat_prog(&left_ty, &right_ty, &out_ty);
-        assert_eq!(
-            execute(
-                "eval-program",
-                &json!({"program":p,"input":{"a":[],"b":[]},"fuel":exact_fuel})
-            )
-            .unwrap(),
-            json!({"value":[],"fuelUsed":exact_fuel})
-        );
-        assert_eq!(
-            execute(
-                "eval-program",
-                &json!({"program":p,"input":{"a":[],"b":[]},"fuel":exact_fuel - 1})
-            )
-            .unwrap_err()
-            .code(),
-            "out-of-fuel"
-        );
+        let p = concat_prog(&list_of(l, &left), &list_of(r, &right), &list_of(o, &left));
+        check_fuel(&ab(&p, json!([]), json!([])), fuel, Ok(json!([])));
     }
 
     // Narrow outputs cannot make wide copies cheap, and out-of-fuel fires before length/element traps.
     let ints4 = list_of(4, &int());
     let wide_to_narrow = concat_prog(&ints4, &ints4, &list_of(1, &int()));
-    assert_eq!(
-        execute(
-            "eval-program",
-            &json!({"program":wide_to_narrow,"input":{"a":[],"b":[]},"fuel":13})
-        )
-        .unwrap(),
-        json!({"value":[],"fuelUsed":13})
+    check_fuel(
+        &ab(&wide_to_narrow, json!([]), json!([])),
+        13,
+        Ok(json!([])),
     );
-    let wide_to_narrow_elem = concat_prog(
-        &ints4,
-        &ints4,
-        &list_of(8, &json!({"kind":"int","lo":0,"hi":4})),
-    );
-    for (p, a, b, trap_with_fuel) in [
-        (&wide_to_narrow, json!([1]), json!([2]), "list-too-long"),
-        (&wide_to_narrow_elem, json!([1]), json!([9]), "out-of-range"),
+    let narrow_elem = list_of(8, &json!({"kind":"int","lo":0,"hi":4}));
+    let wide_to_narrow_elem = concat_prog(&ints4, &ints4, &narrow_elem);
+    for (p, b, code) in [
+        (&wide_to_narrow, 2, "list-too-long"),
+        (&wide_to_narrow_elem, 9, "out-of-range"),
     ] {
-        assert_eq!(
-            execute(
-                "eval-program",
-                &json!({"program":p,"input":{"a":a,"b":b},"fuel":12})
-            )
-            .unwrap_err()
-            .code(),
-            "out-of-fuel"
-        );
-        assert_eq!(
-            execute(
-                "eval-program",
-                &json!({"program":p,"input":{"a":a,"b":b},"fuel":13})
-            )
-            .unwrap_err()
-            .code(),
-            trap_with_fuel
-        );
+        let mut req = ab(p, json!([1]), json!([b]));
+        req["fuel"] = json!(12);
+        assert_eq!(trap(&req), "out-of-fuel");
+        req["fuel"] = json!(13);
+        assert_eq!(trap(&req), code);
     }
 
     // Dormant branches (untaken If, empty Fold) do not charge ListConcat fuel; taken branch does.
     let big_list = list_of(10_000, &int());
-    let mut branch_prog = program(
-        &[
-            bind(0, &boolean, json!({"kind":"param","param":0})),
-            bind(1, &big_list, json!({"kind":"param","param":1})),
-            bind(
-                2,
-                &big_list,
-                json!({
-                    "kind":"if",
-                    "cond":0,
-                    "then":{
-                        "lets":[bind(3, &big_list, json!({"kind":"list-concat","lhs":1,"rhs":1}))],
-                        "result":3
-                    },
-                    "otherwise":{"lets":[],"result":1}
-                }),
-            ),
-        ],
+    let boolean = boolean();
+    let branch = if_op(
+        0,
+        block(&[bind(3, &big_list, concat(1, 1))], 3),
+        block(&[], 1),
+    );
+    let branch_prog = param_program(
+        &[("take", &boolean), ("big", &big_list)],
+        &[bind(2, &big_list, branch)],
         2,
     );
-    branch_prog["params"] = json!([{"name":"take","ty":boolean},{"name":"big","ty":big_list}]);
-    assert_eq!(
-        execute(
-            "eval-program",
-            &json!({"program":branch_prog,"input":{"take":false,"big":[1]},"fuel":3})
-        )
-        .unwrap(),
-        json!({"value":[1],"fuelUsed":3})
-    );
-    assert_eq!(
-        execute(
-            "eval-program",
-            &json!({"program":branch_prog,"input":{"take":true,"big":[1]},"fuel":20_006})
-        )
-        .unwrap(),
-        json!({"value":[1, 1],"fuelUsed":20_006})
-    );
-    assert_eq!(
-        execute(
-            "eval-program",
-            &json!({"program":branch_prog,"input":{"take":true,"big":[1]},"fuel":20_005})
-        )
-        .unwrap_err()
-        .code(),
-        "out-of-fuel"
-    );
-
+    for (take, fuel, want) in [(false, 3, json!([1])), (true, 20_006, json!([1, 1]))] {
+        let req = json!({"program":branch_prog,"input":{"take":take,"big":[1]}});
+        check_fuel(&req, fuel, Ok(want));
+    }
     let small_list = list_of(2, &int());
-    let mut empty_fold = program(
-        &[
-            bind(0, &small_list, json!({"kind":"param","param":0})),
-            bind(1, &big_list, json!({"kind":"param","param":1})),
-            bind(
-                2,
-                &big_list,
-                json!({
-                    "kind":"fold",
-                    "list":0,
-                    "init":1,
-                    "acc":3,
-                    "elem":4,
-                    "step":{
-                        "lets":[bind(5, &big_list, json!({"kind":"list-concat","lhs":3,"rhs":1}))],
-                        "result":5
-                    }
-                }),
-            ),
-        ],
+    let step = block(&[bind(5, &big_list, concat(3, 1))], 5);
+    let empty_fold = param_program(
+        &[("items", &small_list), ("big", &big_list)],
+        &[bind(2, &big_list, fold_op(0, 1, 3, 4, step))],
         2,
     );
-    empty_fold["params"] = json!([{"name":"items","ty":small_list},{"name":"big","ty":big_list}]);
-    assert_eq!(
-        execute(
-            "eval-program",
-            &json!({"program":empty_fold,"input":{"items":[],"big":[7]},"fuel":3})
-        )
-        .unwrap(),
-        json!({"value":[7],"fuelUsed":3})
-    );
+    let req = json!({"program":empty_fold,"input":{"items":[],"big":[7]}});
+    check_fuel(&req, 3, Ok(json!([7])));
 
     // Narrowed bounds from Take -> List -> ListConcat propagate (and empty wide-declared list
     // does not widen the element bound): 6 bindings + 1 (take) + (2 + 1) + (2 + 2) = 14.
     let wide_text = text(1024);
     let wide_text_list = list_of(10, &wide_text);
     let wider_text_list = list_of(20, &wide_text);
-    let mut take_chain = program(
+    let take_chain = param_program(
+        &[("s", &wide_text)],
         &[
-            bind(0, &wide_text, json!({"kind":"param","param":0})),
             bind(1, &wide_text, json!({"kind":"take","text":0,"count":4})),
             bind(2, &wide_text_list, json!({"kind":"list","items":[1]})),
             bind(3, &wide_text_list, json!({"kind":"list","items":[]})),
-            bind(
-                4,
-                &wider_text_list,
-                json!({"kind":"list-concat","lhs":2,"rhs":3}),
-            ),
-            bind(
-                5,
-                &wider_text_list,
-                json!({"kind":"list-concat","lhs":4,"rhs":2}),
-            ),
+            bind(4, &wider_text_list, concat(2, 3)),
+            bind(5, &wider_text_list, concat(4, 2)),
         ],
         5,
     );
-    take_chain["params"] = json!([{"name":"s","ty":wide_text}]);
-    assert_eq!(
-        execute(
-            "eval-program",
-            &json!({"program":take_chain,"input":{"s":"abcdef"},"fuel":14})
-        )
-        .unwrap(),
-        json!({"value":["abcd", "abcd"],"fuelUsed":14})
-    );
-    assert_eq!(
-        execute(
-            "eval-program",
-            &json!({"program":take_chain,"input":{"s":"abcdef"},"fuel":13})
-        )
-        .unwrap_err()
-        .code(),
-        "out-of-fuel"
-    );
+    let req = json!({"program":take_chain,"input":{"s":"abcdef"}});
+    check_fuel(&req, 14, Ok(json!(["abcd", "abcd"])));
 
     // Narrowed Param -> Declassify -> Record/Field -> narrow-output ListConcat -> ListConcat:
     // 6 bindings + (3 + 3) + (2 + 2) = 16.
@@ -2766,7 +1665,7 @@ fn list_concat_charges_static_weights_narrowed_bounds_and_skips_dormant() {
     let rec_list = json!({"kind":"record","members":{"xs":wide100}});
     let mut propagated = program(
         &[
-            bind(0, &wide100, json!({"kind":"param","param":0})),
+            param(0, &wide100, 0),
             bind(
                 1,
                 &wide100,
@@ -2774,356 +1673,29 @@ fn list_concat_charges_static_weights_narrowed_bounds_and_skips_dormant() {
             ),
             bind(2, &rec_list, json!({"kind":"record","fields":{"xs":1}})),
             bind(3, &wide100, json!({"kind":"field","record":2,"field":"xs"})),
-            bind(
-                4,
-                &list_of(1, &int()),
-                json!({"kind":"list-concat","lhs":3,"rhs":0}),
-            ),
-            bind(5, &wide100, json!({"kind":"list-concat","lhs":4,"rhs":4})),
+            bind(4, &list_of(1, &int()), concat(3, 0)),
+            bind(5, &wide100, concat(4, 4)),
         ],
         5,
     );
     propagated["params"] = json!([{"name":"a","ty":small_list}]);
-    assert_eq!(
-        execute(
-            "eval-program",
-            &json!({"program":propagated,"input":{"a":[]},"fuel":16})
-        )
-        .unwrap(),
-        json!({"value":[],"fuelUsed":16})
-    );
-    assert_eq!(
-        execute(
-            "eval-program",
-            &json!({"program":propagated,"input":{"a":[]},"fuel":15})
-        )
-        .unwrap_err()
-        .code(),
-        "out-of-fuel"
-    );
+    let req = json!({"program":propagated,"input":{"a":[]}});
+    check_fuel(&req, 16, Ok(json!([])));
 }
 
 #[test]
 fn scaled_binary_wire_semantics_rounding_bounds_and_traps() {
-    let wide_dec = |scale: u8| {
-        json!({
-            "kind":"decimal",
-            "scale":scale,
-            "lo":"-79228162514264337593543950335",
-            "hi":"79228162514264337593543950335"
-        })
-    };
-    let frac_scale = |s: &str| {
-        s.split_once('.')
-            .map_or(0_u8, |(_, frac)| u8::try_from(frac.len()).unwrap())
-    };
-    let run_scaled = |fun: &str, lhs: &str, rhs: &str, scale: u8, rounding: &str| {
-        let p = program(
-            &[
-                constant(0, &wide_dec(frac_scale(lhs)), "decimal", json!(lhs)),
-                constant(1, &wide_dec(frac_scale(rhs)), "decimal", json!(rhs)),
-                bind(
-                    2,
-                    &wide_dec(scale),
-                    json!({
-                        "kind":"scaled-binary",
-                        "fun":fun,
-                        "lhs":0,
-                        "rhs":1,
-                        "scale":scale,
-                        "rounding":rounding
-                    }),
-                ),
-            ],
-            2,
-        );
-        execute("eval-program", &json!({"program":p}))
-    };
-
-    // Wire decoding: reject non-kebab-case op names, missing/bad rounding, and unknown fields.
-    for bad_op in [
-        json!({"kind":"scaled-binary","fun":"Add","lhs":0,"rhs":1,"scale":2,"rounding":"refuse"}),
-        json!({"kind":"scaled-binary","fun":"sub","lhs":0,"rhs":1,"scale":2,"rounding":"refuse"}),
-        json!({"kind":"scaled-binary","fun":"mul","lhs":0,"rhs":1,"scale":2,"rounding":"refuse"}),
-        json!({"kind":"scaled-binary","fun":"div","lhs":0,"rhs":1,"scale":2,"rounding":"refuse"}),
-        json!({"kind":"scaled-binary","fun":"add","lhs":0,"rhs":1,"scale":2}),
-        json!({"kind":"scaled-binary","fun":"add","lhs":0,"rhs":1,"scale":2,"rounding":"half-even"}),
-        json!({"kind":"scaled-binary","fun":"add","lhs":0,"rhs":1,"scale":2,"rounding":"refuse","extra":1}),
-    ] {
-        let p = program(
-            &[
-                constant(0, &dec(2), "decimal", json!("1.00")),
-                constant(1, &dec(2), "decimal", json!("2.00")),
-                bind(2, &dec(2), bad_op),
-            ],
-            2,
-        );
-        assert_eq!(
-            execute("eval-program", &json!({"program":p}))
-                .unwrap_err()
-                .code(),
-            "invalid-ir"
-        );
-    }
-
-    // Static scale <= 18 admission applies even inside untaken branches and match tables.
-    let boolean = json!({"kind":"bool"});
-    for bad_scale in [19_u8, 28] {
-        let untaken_if = program(
-            &[
-                constant(0, &boolean, "bool", json!(false)),
-                constant(1, &dec(2), "decimal", json!("1.00")),
-                bind(
-                    2,
-                    &dec(2),
-                    json!({
-                        "kind":"if",
-                        "cond":0,
-                        "then":{
-                            "lets":[bind(3, &wide_dec(bad_scale), json!({
-                                "kind":"scaled-binary",
-                                "fun":"add",
-                                "lhs":1,
-                                "rhs":1,
-                                "scale":bad_scale,
-                                "rounding":"refuse"
-                            }))],
-                            "result":3
-                        },
-                        "otherwise":{"lets":[],"result":1}
-                    }),
-                ),
-            ],
-            2,
-        );
-        assert_eq!(
-            execute("eval-program", &json!({"program":untaken_if}))
-                .unwrap_err()
-                .code(),
-            "type"
-        );
-    }
-    let dormant_bad_operand = program(
-        &[
-            constant(0, &boolean, "bool", json!(false)),
-            constant(1, &dec(2), "decimal", json!("1.00")),
-            bind(
-                2,
-                &dec(2),
-                json!({
-                    "kind":"if",
-                    "cond":0,
-                    "then":{
-                        "lets":[bind(3, &dec(2), json!({
-                            "kind":"scaled-binary",
-                            "fun":"add",
-                            "lhs":1,
-                            "rhs":0,
-                            "scale":2,
-                            "rounding":"refuse"
-                        }))],
-                        "result":3
-                    },
-                    "otherwise":{"lets":[],"result":1}
-                }),
-            ),
-        ],
-        2,
-    );
-    assert_eq!(
-        execute("eval-program", &json!({"program":dormant_bad_operand}))
-            .unwrap_err()
-            .code(),
-        "type"
-    );
-    let mut table_bad_scale = program(
-        &[
-            constant(0, &boolean, "bool", json!(true)),
-            constant(1, &dec(2), "decimal", json!("1.00")),
-            bind(
-                2,
-                &dec(2),
-                json!({"kind":"match","table":0,"scrutinees":[0]}),
-            ),
-        ],
-        2,
-    );
-    table_bad_scale["tables"] = json!([{
-        "columns":[boolean],
-        "hitPolicy":"first",
-        "arms":[
-            {"pats":[{"kind":"bool","value":true}],"body":{"lets":[],"result":1}},
-            {"pats":[{"kind":"wild"}],"body":{
-                "lets":[bind(3, &wide_dec(19), json!({
-                    "kind":"scaled-binary",
-                    "fun":"add",
-                    "lhs":1,
-                    "rhs":1,
-                    "scale":19,
-                    "rounding":"refuse"
-                }))],
-                "result":3
-            }}
-        ]
-    }]);
-    assert_eq!(
-        execute("eval-program", &json!({"program":table_bad_scale}))
-            .unwrap_err()
-            .code(),
-        "type"
-    );
-
-    // All four kebab-case ops across all five rounding modes, ties, signs, trailing zeros,
-    // and scale == 18.
-    for (fun, lhs, rhs, scale, rounding, want) in [
-        ("add", "1.25", "2.75", 2_u8, "refuse", Ok("4.00")),
-        ("subtract", "1.25", "2.75", 2, "refuse", Ok("-1.50")),
-        (
-            "multiply",
-            "0.5",
-            "0.25",
-            2,
-            "refuse",
-            Err("rounding-required"),
-        ),
-        ("multiply", "0.5", "0.25", 2, "toward_zero", Ok("0.12")),
-        ("multiply", "0.5", "0.25", 2, "half_even", Ok("0.12")),
-        (
-            "multiply",
-            "0.5",
-            "0.25",
-            2,
-            "half_away_from_zero",
-            Ok("0.13"),
-        ),
-        ("multiply", "0.5", "0.25", 2, "floor", Ok("0.12")),
-        (
-            "multiply",
-            "-0.5",
-            "0.01",
-            2,
-            "refuse",
-            Err("rounding-required"),
-        ),
-        ("multiply", "-0.5", "0.01", 2, "toward_zero", Ok("0.00")),
-        ("multiply", "-0.5", "0.01", 2, "half_even", Ok("0.00")),
-        (
-            "multiply",
-            "-0.5",
-            "0.01",
-            2,
-            "half_away_from_zero",
-            Ok("-0.01"),
-        ),
-        ("multiply", "-0.5", "0.01", 2, "floor", Ok("-0.01")),
-        ("multiply", "-0.15", "0.1", 2, "half_even", Ok("-0.02")),
-        ("divide", "1", "4", 2, "refuse", Ok("0.25")),
-        ("divide", "1", "3", 2, "refuse", Err("rounding-required")),
-        ("divide", "1", "3", 2, "toward_zero", Ok("0.33")),
-        ("divide", "2", "3", 2, "half_even", Ok("0.67")),
-        ("divide", "-1", "3", 2, "toward_zero", Ok("-0.33")),
-        ("divide", "-1", "3", 2, "floor", Ok("-0.34")),
-        ("divide", "-1", "3", 2, "half_even", Ok("-0.33")),
-        ("divide", "1", "-2", 0, "floor", Ok("-1")),
-        ("divide", "1", "-2", 0, "half_even", Ok("0")),
-        ("divide", "1", "-2", 0, "half_away_from_zero", Ok("-1")),
-        (
-            "add",
-            "1.0100",
-            "0.0000000000000000000",
-            2,
-            "refuse",
-            Ok("1.01"),
-        ),
-        (
-            "add",
-            "0",
-            "0.000000000000000001",
-            18,
-            "refuse",
-            Ok("0.000000000000000001"),
-        ),
-    ] {
-        let got = run_scaled(fun, lhs, rhs, scale, rounding);
-        match want {
-            Ok(text) => assert_eq!(got.unwrap(), json!({"value":text,"fuelUsed":3})),
-            Err(code) => assert_eq!(got.unwrap_err().code(), code),
-        }
-    }
-
-    // Operands finer than declared scale always trap rounding-required, regardless of mode.
-    for rounding in [
-        "refuse",
-        "toward_zero",
-        "half_even",
-        "half_away_from_zero",
-        "floor",
-    ] {
-        assert_eq!(
-            run_scaled("add", "0.001", "1", 2, rounding)
-                .unwrap_err()
-                .code(),
-            "rounding-required"
-        );
-    }
-
-    // Exact i128 intermediates (>96-bit) from valid 96-bit operands, 96-bit operand validation
-    // at declared scale (including cancelling pairs), 96-bit final range, intermediate overflow,
-    // and dividend-overflow-before-zero-divisor precedence.
-    assert_eq!(
-        run_scaled(
-            "add",
-            "10000000000000000000",
-            "-10000000000000000000",
-            18,
-            "refuse"
-        )
-        .unwrap()["value"],
-        json!("0.000000000000000000")
-    );
-    assert_eq!(
-        run_scaled(
-            "add",
-            "10000000000000000000000000000",
-            "-10000000000000000000000000000",
-            2,
-            "refuse"
-        )
-        .unwrap()["value"],
-        json!("0.00")
-    );
-    assert_eq!(
-        run_scaled("divide", "79228162514264337593543950335", "10", 1, "refuse").unwrap()["value"],
-        json!("7922816251426433759354395033.5")
-    );
-    for (fun, lhs, rhs, scale, code) in [
-        (
-            "add",
-            "79228162514264337593543950335",
-            "1",
-            0_u8,
-            "overflow",
-        ),
-        (
-            "subtract",
-            "-79228162514264337593543950335",
-            "1",
-            0,
-            "overflow",
-        ),
-        ("multiply", "10000000000", "1", 18, "overflow"),
-        ("divide", "10000000000", "0", 18, "overflow"),
-        ("divide", "0", "0", 2, "div-by-zero"),
-        ("divide", "1", "0", 2, "div-by-zero"),
-    ] {
-        assert_eq!(
-            run_scaled(fun, lhs, rhs, scale, "refuse")
-                .unwrap_err()
-                .code(),
-            code
-        );
-    }
-
+    const MAX96: &str = "79228162514264337593543950335";
+    const NEG_MAX96: &str = "-79228162514264337593543950335";
+    const E19: &str = "10000000000000000000";
+    const NEG_E19: &str = "-10000000000000000000";
+    const E28: &str = "10000000000000000000000000000";
+    const NEG_E28: &str = "-10000000000000000000000000000";
+    const E10: &str = "10000000000";
+    const TINY: &str = "0.000000000000000001";
+    const ROUND: &str = "rounding-required";
+    const AWAY: &str = "half_away_from_zero";
+    let wide_dec = |scale: u8| json!({"kind":"decimal","scale":scale,"lo":NEG_MAX96,"hi":MAX96});
     let huge_dec = |scale: u8| {
         json!({
             "kind":"decimal",
@@ -3132,742 +1704,375 @@ fn scaled_binary_wire_semantics_rounding_bounds_and_traps() {
             "hi":"1000000000000000000000000000000"
         })
     };
-    for (lhs_scale, lhs_val, rhs_scale, rhs_val, op_scale) in [
-        (
-            0_u8,
-            "79228162514264337593543950336",
-            0_u8,
-            "-79228162514264337593543950336",
-            0_u8,
-        ),
-        (
-            1,
-            "10000000000000000000000000000.0",
-            1,
-            "-10000000000000000000000000000.0",
-            0,
-        ),
-        (
-            2,
-            "10000000000000000000000000000.00",
-            2,
-            "-10000000000000000000000000000.00",
-            2,
-        ),
-        (29, "0.00000000000000000000000000000", 0, "0", 0),
+    let lit = |id, ty: &Value, raw: &str| {
+        if ty["kind"] == "int" {
+            constant(id, ty, "int", json!(raw.parse::<i64>().unwrap()))
+        } else {
+            constant(id, ty, "decimal", json!(raw))
+        }
+    };
+    let pair_of = |lhs: &Value, rhs: &Value, out: &Value, op: Value| {
+        binary(lit(0, lhs, "1.00"), lit(1, rhs, "2.00"), out, op)
+    };
+    let add = |lhs, rhs, scale| scaled("add", lhs, rhs, scale, "refuse");
+    let d2 = dec(2);
+    let boolean = boolean();
+
+    // Wire decoding: reject non-kebab-case op names, missing/bad rounding, and unknown fields.
+    for (field, value) in [
+        ("fun", json!("Add")),
+        ("fun", json!("sub")),
+        ("fun", json!("mul")),
+        ("fun", json!("div")),
+        ("rounding", Value::Null),
+        ("rounding", json!("half-even")),
+        ("extra", json!(1)),
     ] {
-        let oversized = program(
-            &[
-                constant(0, &huge_dec(lhs_scale), "decimal", json!(lhs_val)),
-                constant(1, &huge_dec(rhs_scale), "decimal", json!(rhs_val)),
-                bind(
-                    2,
-                    &wide_dec(op_scale),
-                    json!({
-                        "kind":"scaled-binary",
-                        "fun":"add",
-                        "lhs":0,
-                        "rhs":1,
-                        "scale":op_scale,
-                        "rounding":"refuse"
-                    }),
-                ),
-            ],
-            2,
-        );
-        assert_eq!(
-            execute("eval-program", &json!({"program":oversized}))
-                .unwrap_err()
-                .code(),
-            "overflow"
-        );
+        let mut op = add(0, 1, 2);
+        if value.is_null() {
+            op.as_object_mut().unwrap().remove(field);
+        } else {
+            op[field] = value;
+        }
+        assert_eq!(trap(&pair_of(&d2, &d2, &d2, op)), "invalid-ir");
     }
-    let conformed_overflow = program(
-        &[
-            constant(
-                0,
-                &wide_dec(0),
-                "decimal",
-                json!("79228162514264337593543950335"),
-            ),
-            constant(1, &wide_dec(0), "decimal", json!("0")),
-            bind(
-                2,
-                &huge_dec(2),
-                json!({
-                    "kind":"scaled-binary",
-                    "fun":"add",
-                    "lhs":0,
-                    "rhs":1,
-                    "scale":0,
-                    "rounding":"refuse"
-                }),
-            ),
-        ],
-        2,
-    );
-    assert_eq!(
-        execute("eval-program", &json!({"program":conformed_overflow}))
-            .unwrap_err()
-            .code(),
-        "overflow"
-    );
+
+    // All four kebab-case ops across all five rounding modes, ties, signs, trailing zeros,
+    // scale == 18, exact i128 intermediates (>96-bit) from valid 96-bit operands, 96-bit final
+    // range, intermediate overflow, and dividend-overflow-before-zero-divisor precedence.
+    let frac_scale = |s: &str| {
+        s.split_once('.')
+            .map_or(0_u8, |(_, frac)| u8::try_from(frac.len()).unwrap())
+    };
+    let run_scaled = |fun: &str, lhs: &str, rhs: &str, scale: u8, rounding: &str| {
+        binary(
+            lit(0, &wide_dec(frac_scale(lhs)), lhs),
+            lit(1, &wide_dec(frac_scale(rhs)), rhs),
+            &wide_dec(scale),
+            scaled(fun, 0, 1, scale, rounding),
+        )
+    };
+    for (fun, lhs, rhs, scale, rounding, want) in [
+        ("add", "1.25", "2.75", 2, "refuse", Ok("4.00")),
+        ("subtract", "1.25", "2.75", 2, "refuse", Ok("-1.50")),
+        ("multiply", "0.5", "0.25", 2, "refuse", Err(ROUND)),
+        ("multiply", "0.5", "0.25", 2, "toward_zero", Ok("0.12")),
+        ("multiply", "0.5", "0.25", 2, "half_even", Ok("0.12")),
+        ("multiply", "0.5", "0.25", 2, AWAY, Ok("0.13")),
+        ("multiply", "0.5", "0.25", 2, "floor", Ok("0.12")),
+        ("multiply", "-0.5", "0.01", 2, "refuse", Err(ROUND)),
+        ("multiply", "-0.5", "0.01", 2, "toward_zero", Ok("0.00")),
+        ("multiply", "-0.5", "0.01", 2, "half_even", Ok("0.00")),
+        ("multiply", "-0.5", "0.01", 2, AWAY, Ok("-0.01")),
+        ("multiply", "-0.5", "0.01", 2, "floor", Ok("-0.01")),
+        ("multiply", "-0.15", "0.1", 2, "half_even", Ok("-0.02")),
+        ("divide", "1", "4", 2, "refuse", Ok("0.25")),
+        ("divide", "1", "3", 2, "refuse", Err(ROUND)),
+        ("divide", "1", "3", 2, "toward_zero", Ok("0.33")),
+        ("divide", "2", "3", 2, "half_even", Ok("0.67")),
+        ("divide", "-1", "3", 2, "toward_zero", Ok("-0.33")),
+        ("divide", "-1", "3", 2, "floor", Ok("-0.34")),
+        ("divide", "-1", "3", 2, "half_even", Ok("-0.33")),
+        ("divide", "1", "-2", 0, "floor", Ok("-1")),
+        ("divide", "1", "-2", 0, "half_even", Ok("0")),
+        ("divide", "1", "-2", 0, AWAY, Ok("-1")),
+        (
+            "add",
+            "1.0100",
+            "0.0000000000000000000",
+            2,
+            "refuse",
+            Ok("1.01"),
+        ),
+        ("add", "0", TINY, 18, "refuse", Ok(TINY)),
+        (
+            "add",
+            E19,
+            NEG_E19,
+            18,
+            "refuse",
+            Ok("0.000000000000000000"),
+        ),
+        ("add", E28, NEG_E28, 2, "refuse", Ok("0.00")),
+        (
+            "divide",
+            MAX96,
+            "10",
+            1,
+            "refuse",
+            Ok("7922816251426433759354395033.5"),
+        ),
+        ("add", MAX96, "1", 0, "refuse", Err("overflow")),
+        ("subtract", NEG_MAX96, "1", 0, "refuse", Err("overflow")),
+        ("multiply", E10, "1", 18, "refuse", Err("overflow")),
+        ("divide", E10, "0", 18, "refuse", Err("overflow")),
+        ("divide", "0", "0", 2, "refuse", Err("div-by-zero")),
+        ("divide", "1", "0", 2, "refuse", Err("div-by-zero")),
+    ] {
+        let prog = json!({"program":run_scaled(fun, lhs, rhs, scale, rounding)});
+        check_used(&prog, 3, want.map(Value::from));
+    }
+
+    // Operands finer than declared scale always trap rounding-required, regardless of mode.
+    for rounding in ["refuse", "toward_zero", "half_even", AWAY, "floor"] {
+        let prog = run_scaled("add", "0.001", "1", 2, rounding);
+        assert_eq!(trap(&prog), ROUND);
+    }
+
+    // Operands outside 96 bits at their declared scale (including cancelling pairs) and final
+    // values outside the declared output range overflow.
+    let mut overflowing = vec![binary(
+        lit(0, &wide_dec(0), MAX96),
+        lit(1, &wide_dec(0), "0"),
+        &huge_dec(2),
+        add(0, 1, 0),
+    )];
+    for (lhs_scale, lhs, scale) in [
+        (0, "79228162514264337593543950336", 0),
+        (1, "10000000000000000000000000000.0", 0),
+        (2, "10000000000000000000000000000.00", 2),
+    ] {
+        let rhs = format!("-{lhs}");
+        overflowing.push(binary(
+            lit(0, &huge_dec(lhs_scale), lhs),
+            lit(1, &huge_dec(lhs_scale), rhs.as_str()),
+            &wide_dec(scale),
+            add(0, 1, scale),
+        ));
+    }
+    overflowing.push(binary(
+        lit(0, &huge_dec(29), "0.00000000000000000000000000000"),
+        lit(1, &huge_dec(0), "0"),
+        &wide_dec(0),
+        add(0, 1, 0),
+    ));
+    for prog in overflowing {
+        assert_eq!(trap(&prog), "overflow");
+    }
 
     // Integer operands produce Decimal (never Int, even at scale 0), with 1-unit fuel convention.
-    let int_div_dec = program(
-        &[
-            constant(0, &int(), "int", json!(7)),
-            constant(1, &int(), "int", json!(2)),
-            bind(
-                2,
-                &dec(0),
-                json!({
-                    "kind":"scaled-binary",
-                    "fun":"divide",
-                    "lhs":0,
-                    "rhs":1,
-                    "scale":0,
-                    "rounding":"half_even"
-                }),
-            ),
-        ],
-        2,
+    let int_div_dec = binary(
+        lit(0, &int(), "7"),
+        lit(1, &int(), "2"),
+        &dec(0),
+        scaled("divide", 0, 1, 0, "half_even"),
     );
-    assert_eq!(
-        execute("eval-program", &json!({"program":int_div_dec,"fuel":3})).unwrap(),
-        json!({"value":"4","fuelUsed":3})
-    );
-    assert_eq!(
-        execute("eval-program", &json!({"program":int_div_dec,"fuel":2}))
-            .unwrap_err()
-            .code(),
-        "out-of-fuel"
-    );
+    check_fuel(&int_div_dec, 3, Ok(json!("4")));
 
-    // Reject Int (even at scale 0) and every other non-decimal output type, both active and dormant.
-    let opt_of = |inner: &Value| json!({"kind":"option","inner":inner});
+    // Reject Int (even at scale 0) and every other non-decimal output type.
     for (out_ty, scale) in [
-        (int(), 0_u8),
+        (int(), 0),
         (int(), 2),
-        (opt_of(&int()), 0),
+        (opt(&int()), 0),
         (boolean.clone(), 0),
-        (opt_of(&boolean), 2),
-        (json!({"kind":"text","maxBytes":16}), 0),
+        (opt(&boolean), 2),
+        (text(16), 0),
         (json!({"kind":"date"}), 0),
         (json!({"kind":"instant"}), 0),
         (json!({"kind":"duration"}), 0),
         (json!({"kind":"currency"}), 0),
-        (json!({"kind":"enum","values":["a"]}), 0),
-        (json!({"kind":"list","elem":dec(0),"maxLen":2}), 0),
+        (enum_of(&["a"]), 0),
+        (list_of(2, &dec(0)), 0),
         (json!({"kind":"record","members":{"v":dec(0)}}), 0),
         (json!({"kind":"json-ext"}), 0),
     ] {
-        let bad_out = program(
-            &[
-                constant(0, &int(), "int", json!(7)),
-                constant(1, &int(), "int", json!(2)),
-                bind(
-                    2,
-                    &out_ty,
-                    json!({
-                        "kind":"scaled-binary",
-                        "fun":"add",
-                        "lhs":0,
-                        "rhs":1,
-                        "scale":scale,
-                        "rounding":"refuse"
-                    }),
-                ),
-            ],
-            2,
+        let bad_out = binary(
+            lit(0, &int(), "7"),
+            lit(1, &int(), "2"),
+            &out_ty,
+            add(0, 1, scale),
         );
-        assert_eq!(
-            execute("eval-program", &json!({"program":bad_out}))
-                .unwrap_err()
-                .code(),
-            "type"
-        );
+        assert_eq!(trap(&bad_out), "type");
     }
 
     // Allow optional decimal, optional quantity, matching unit algebra, and legitimate conforming outputs.
-    let qty = |scale: u8, system: &str, code: &str| {
-        json!({
-            "kind":"quantity",
-            "amount":{"scale":scale,"lo":"-1000","hi":"1000"},
-            "unit":{"system":system,"code":code}
-        })
-    };
-    let kg2 = qty(2, "ucum", "kg");
-    let g2 = qty(2, "ucum", "g");
-    let kg2_qudt = qty(2, "qudt", "kg");
+    let kg2 = quantity(2, "ucum", "kg");
+    let g2 = quantity(2, "ucum", "g");
+    let qudt = quantity(2, "qudt", "kg");
     let dec2_even =
         json!({"kind":"decimal","scale":2,"lo":"-1000","hi":"1000","rounding":"half_even"});
-
-    for (
-        lhs_ty,
-        lhs_kind,
-        lhs_val,
-        rhs_ty,
-        rhs_kind,
-        rhs_val,
-        fun,
-        scale,
-        rounding,
-        out_ty,
-        want,
-    ) in [
-        (
-            dec(2),
-            "decimal",
-            json!("1.25"),
-            dec(2),
-            "decimal",
-            json!("2.75"),
-            "add",
-            2_u8,
-            "refuse",
-            opt_of(&dec(2)),
-            json!("4.00"),
-        ),
-        (
-            dec(2),
-            "decimal",
-            json!("1.25"),
-            dec(2),
-            "decimal",
-            json!("2.75"),
-            "add",
-            2,
-            "refuse",
-            opt_of(&opt_of(&dec(2))),
-            json!("4.00"),
-        ),
-        (
-            kg2.clone(),
-            "decimal",
-            json!("1.25"),
-            kg2.clone(),
-            "decimal",
-            json!("2.75"),
-            "add",
-            2,
-            "refuse",
-            kg2.clone(),
-            json!("4.00"),
-        ),
-        (
-            kg2_qudt.clone(),
-            "decimal",
-            json!("1.25"),
-            kg2_qudt.clone(),
-            "decimal",
-            json!("2.75"),
-            "add",
-            2,
-            "refuse",
-            kg2_qudt.clone(),
-            json!("4.00"),
-        ),
-        (
-            kg2.clone(),
-            "decimal",
-            json!("3.50"),
-            kg2.clone(),
-            "decimal",
-            json!("1.25"),
-            "subtract",
-            2,
-            "refuse",
-            opt_of(&kg2),
-            json!("2.25"),
-        ),
-        (
-            kg2.clone(),
-            "decimal",
-            json!("1.50"),
-            int(),
-            "int",
-            json!(3),
-            "multiply",
-            2,
-            "refuse",
-            kg2.clone(),
-            json!("4.50"),
-        ),
-        (
-            int(),
-            "int",
-            json!(3),
-            kg2.clone(),
-            "decimal",
-            json!("1.50"),
-            "multiply",
-            2,
-            "refuse",
-            opt_of(&kg2),
-            json!("4.50"),
-        ),
-        (
-            kg2.clone(),
-            "decimal",
-            json!("5.00"),
-            int(),
-            "int",
-            json!(2),
-            "divide",
-            2,
-            "refuse",
-            kg2.clone(),
-            json!("2.50"),
-        ),
-        (
-            kg2.clone(),
-            "decimal",
-            json!("5.00"),
-            kg2.clone(),
-            "decimal",
-            json!("2.00"),
-            "divide",
-            2,
-            "refuse",
-            dec(2),
-            json!("2.50"),
-        ),
-        (
-            kg2.clone(),
-            "decimal",
-            json!("5.00"),
-            kg2.clone(),
-            "decimal",
-            json!("2.00"),
-            "divide",
-            2,
-            "refuse",
-            opt_of(&dec(2)),
-            json!("2.50"),
-        ),
-        (
-            int(),
-            "int",
-            json!(1),
-            int(),
-            "int",
-            json!(3),
-            "divide",
-            4,
-            "half_even",
-            dec2_even,
-            json!("0.33"),
-        ),
-        (
-            int(),
-            "int",
-            json!(1),
-            int(),
-            "int",
-            json!(2),
-            "add",
-            2,
-            "refuse",
-            opt_of(&dec(4)),
-            json!("3.0000"),
-        ),
+    let i = int();
+    for (lt, lv, rt, rv, fun, out, want) in [
+        (&d2, "1.25", &d2, "2.75", "add", opt(&d2), "4.00"),
+        (&d2, "1.25", &d2, "2.75", "add", opt(&opt(&d2)), "4.00"),
+        (&kg2, "1.25", &kg2, "2.75", "add", kg2.clone(), "4.00"),
+        (&qudt, "1.25", &qudt, "2.75", "add", qudt.clone(), "4.00"),
+        (&kg2, "3.50", &kg2, "1.25", "subtract", opt(&kg2), "2.25"),
+        (&kg2, "1.50", &i, "3", "multiply", kg2.clone(), "4.50"),
+        (&i, "3", &kg2, "1.50", "multiply", opt(&kg2), "4.50"),
+        (&kg2, "5.00", &i, "2", "divide", kg2.clone(), "2.50"),
+        (&kg2, "5.00", &kg2, "2.00", "divide", d2.clone(), "2.50"),
+        (&kg2, "5.00", &kg2, "2.00", "divide", opt(&d2), "2.50"),
     ] {
-        let ok_prog = program(
-            &[
-                constant(0, &lhs_ty, lhs_kind, lhs_val),
-                constant(1, &rhs_ty, rhs_kind, rhs_val),
-                bind(
-                    2,
-                    &out_ty,
-                    json!({
-                        "kind":"scaled-binary",
-                        "fun":fun,
-                        "lhs":0,
-                        "rhs":1,
-                        "scale":scale,
-                        "rounding":rounding
-                    }),
-                ),
-            ],
-            2,
+        let op = scaled(fun, 0, 1, 2, "refuse");
+        assert_eq!(
+            eval(&binary(lit(0, lt, lv), lit(1, rt, rv), &out, op)),
+            want
         );
-        assert_eq!(eval(&json!({"program":ok_prog})), want);
+    }
+    for (rhs, op, out, want) in [
+        (
+            "3",
+            scaled("divide", 0, 1, 4, "half_even"),
+            dec2_even,
+            "0.33",
+        ),
+        ("2", add(0, 1, 2), opt(&dec(4)), "3.0000"),
+    ] {
+        assert_eq!(
+            eval(&binary(lit(0, &i, "1"), lit(1, &i, rhs), &out, op)),
+            want
+        );
     }
 
     // Confirm optional scaled output is wrapped as Some for downstream Option ops.
     let opt_is_some = program(
         &[
-            constant(0, &kg2, "decimal", json!("1.00")),
-            constant(1, &kg2, "decimal", json!("2.00")),
-            bind(
-                2,
-                &opt_of(&kg2),
-                json!({
-                    "kind":"scaled-binary",
-                    "fun":"add",
-                    "lhs":0,
-                    "rhs":1,
-                    "scale":2,
-                    "rounding":"refuse"
-                }),
-            ),
+            lit(0, &kg2, "1.00"),
+            lit(1, &kg2, "2.00"),
+            bind(2, &opt(&kg2), add(0, 1, 2)),
             bind(3, &boolean, json!({"kind":"un","fun":"is-some","arg":2})),
         ],
         3,
     );
-    assert_eq!(eval(&json!({"program":opt_is_some})), json!(true));
+    assert_eq!(eval(&opt_is_some), json!(true));
 
     // Reject wrong operand units and wrong output units across all four ops.
     for (lhs_ty, rhs_ty, fun, out_ty) in [
-        (kg2.clone(), g2.clone(), "add", kg2.clone()),
-        (kg2.clone(), dec(2), "add", kg2.clone()),
-        (dec(2), kg2.clone(), "subtract", kg2.clone()),
-        (kg2.clone(), kg2_qudt.clone(), "add", kg2.clone()),
-        (kg2.clone(), kg2.clone(), "multiply", kg2.clone()),
-        (kg2.clone(), g2.clone(), "multiply", kg2.clone()),
-        (dec(2), kg2.clone(), "divide", dec(2)),
-        (kg2.clone(), g2.clone(), "divide", dec(2)),
-        (kg2.clone(), kg2.clone(), "divide", kg2.clone()),
-        (kg2.clone(), kg2.clone(), "add", dec(2)),
-        (kg2.clone(), kg2.clone(), "add", opt_of(&dec(2))),
-        (kg2.clone(), kg2.clone(), "add", g2.clone()),
-        (kg2.clone(), kg2.clone(), "add", opt_of(&g2)),
-        (dec(2), dec(2), "add", kg2.clone()),
-        (dec(2), dec(2), "add", opt_of(&kg2)),
+        (&kg2, &g2, "add", kg2.clone()),
+        (&kg2, &d2, "add", kg2.clone()),
+        (&d2, &kg2, "subtract", kg2.clone()),
+        (&kg2, &qudt, "add", kg2.clone()),
+        (&kg2, &kg2, "multiply", kg2.clone()),
+        (&kg2, &g2, "multiply", kg2.clone()),
+        (&d2, &kg2, "divide", d2.clone()),
+        (&kg2, &g2, "divide", d2.clone()),
+        (&kg2, &kg2, "divide", kg2.clone()),
+        (&kg2, &kg2, "add", d2.clone()),
+        (&kg2, &kg2, "add", opt(&d2)),
+        (&kg2, &kg2, "add", g2.clone()),
+        (&kg2, &kg2, "add", opt(&g2)),
+        (&d2, &d2, "add", kg2.clone()),
+        (&d2, &d2, "add", opt(&kg2)),
     ] {
-        let bad_unit = program(
-            &[
-                constant(0, &lhs_ty, "decimal", json!("1.00")),
-                constant(1, &rhs_ty, "decimal", json!("2.00")),
-                bind(
-                    2,
-                    &out_ty,
-                    json!({
-                        "kind":"scaled-binary",
-                        "fun":fun,
-                        "lhs":0,
-                        "rhs":1,
-                        "scale":2,
-                        "rounding":"refuse"
-                    }),
-                ),
-            ],
-            2,
-        );
-        assert_eq!(
-            execute("eval-program", &json!({"program":bad_unit}))
-                .unwrap_err()
-                .code(),
-            "type"
-        );
+        let op = scaled(fun, 0, 1, 2, "refuse");
+        assert_eq!(trap(&pair_of(lhs_ty, rhs_ty, &out_ty, op)), "type");
     }
 
     // Strict UnitRef decoding: reject raw strings, wrong vocabularies/casing, missing fields,
     // wrong field types, and unknown fields across active, dormant, param, rule-output, and setting sites.
-    let valid_rule_v3 = json!({
-        "ruleVersion": "3",
-        "params": {},
-        "output": kg2,
-        "program": program(&[constant(0, &kg2, "decimal", json!("1.00"))], 0)
-    });
-    assert_eq!(eval(&valid_rule_v3), json!("1.00"));
-    let setting_prog = program(
-        &[bind(0, &kg2, json!({"kind":"read-setting","key":"rate"}))],
-        0,
-    );
-    assert_eq!(
-        eval(&json!({
-            "program": setting_prog,
-            "today": "2026-06-01",
-            "settings": [{"key":"rate","effectiveFrom":"2026-01-01","type":kg2,"value":"1.25"}]
-        })),
-        json!("1.25")
-    );
-    let malformed_qtys = [
-        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"}}),
-        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":"kg"}),
-        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":null}),
-        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":1}),
-        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":true}),
-        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":[]}),
-        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":{}}),
-        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":{"system":"ucum"}}),
-        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":{"code":"kg"}}),
-        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":{"system":"si","code":"kg"}}),
-        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":{"system":"UCUM","code":"kg"}}),
-        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":{"system":"QUDT","code":"unit:KiloGM"}}),
-        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":{"system":"Ucum","code":"kg"}}),
-        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":{"system":1,"code":"kg"}}),
-        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":{"system":null,"code":"kg"}}),
-        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":{"system":"ucum","code":1}}),
-        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":{"system":"ucum","code":null}}),
-        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":{"system":"ucum","code":["kg"]}}),
-        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":{"system":"ucum","code":"kg","extra":true}}),
-        json!({"kind":"quantity","amount":{"scale":2,"lo":"-1000","hi":"1000"},"unit":{"system":"qudt","code":"unit:KiloGM","uri":"https://example.invalid"}}),
-    ];
-    for bad_qty in &malformed_qtys {
-        let bad_scaled = program(
-            &[
-                constant(0, bad_qty, "decimal", json!("1.00")),
-                constant(1, &kg2, "decimal", json!("2.00")),
-                bind(
-                    2,
-                    &kg2,
-                    json!({
-                        "kind":"scaled-binary",
-                        "fun":"add",
-                        "lhs":0,
-                        "rhs":1,
-                        "scale":2,
-                        "rounding":"refuse"
-                    }),
-                ),
-            ],
-            2,
+    let rule_v3 = |output: &Value| {
+        let body = program(&[lit(0, &kg2, "1.00")], 0);
+        json!({"ruleVersion":"3","params":{},"output":output,"program":body})
+    };
+    let setting_req = |ty: &Value| {
+        let read = program(
+            &[bind(0, &kg2, json!({"kind":"read-setting","key":"rate"}))],
+            0,
         );
+        let setting = json!({"key":"rate","effectiveFrom":"2026-01-01","type":ty,"value":"1.25"});
+        json!({"program":read,"today":"2026-06-01","settings":[setting]})
+    };
+    assert_eq!(eval(&rule_v3(&kg2)), json!("1.00"));
+    assert_eq!(eval(&setting_req(&kg2)), json!("1.25"));
+    let malformed = malformed_quantities();
+    for bad_qty in &malformed {
         assert_eq!(
-            execute("eval-program", &json!({"program":bad_scaled}))
-                .unwrap_err()
-                .code(),
+            trap(&pair_of(bad_qty, &kg2, &kg2, add(0, 1, 2))),
             "invalid-ir"
         );
     }
-    let bad_unit_qty = &malformed_qtys[1];
-    let bad_scaled_out = program(
-        &[
-            constant(0, &kg2, "decimal", json!("1.00")),
-            constant(1, &kg2, "decimal", json!("2.00")),
-            bind(
-                2,
-                &opt_of(bad_unit_qty),
-                json!({
-                    "kind":"scaled-binary",
-                    "fun":"add",
-                    "lhs":0,
-                    "rhs":1,
-                    "scale":2,
-                    "rounding":"refuse"
-                }),
-            ),
-        ],
-        2,
-    );
-    let mut bad_param_prog = program(&[bind(0, &kg2, json!({"kind":"param","param":0}))], 0);
-    bad_param_prog["params"] = json!([{"name":"x","ty":bad_unit_qty}]);
-    let dormant_bad_unit = program(
-        &[
-            constant(0, &boolean, "bool", json!(false)),
-            constant(1, &kg2, "decimal", json!("1.00")),
-            bind(
-                2,
-                &kg2,
-                json!({
-                    "kind":"if",
-                    "cond":0,
-                    "then":{
-                        "lets":[constant(3, bad_unit_qty, "decimal", json!("1.00"))],
-                        "result":1
-                    },
-                    "otherwise":{"lets":[],"result":1}
-                }),
-            ),
-        ],
-        2,
-    );
-    let mut table_bad_unit = program(
-        &[
-            constant(0, &boolean, "bool", json!(true)),
-            constant(1, &kg2, "decimal", json!("1.00")),
-            bind(2, &kg2, json!({"kind":"match","table":0,"scrutinees":[0]})),
-        ],
-        2,
-    );
-    table_bad_unit["tables"] = json!([{
-        "columns":[boolean],
-        "hitPolicy":"first",
-        "arms":[
-            {"pats":[{"kind":"bool","value":true}],"body":{"lets":[],"result":1}},
-            {"pats":[{"kind":"wild"}],"body":{
-                "lets":[constant(3, bad_unit_qty, "decimal", json!("1.00"))],
-                "result":1
-            }}
-        ]
-    }]);
-    let bad_rule_v3 = json!({
-        "ruleVersion": "3",
-        "params": {},
-        "output": bad_unit_qty,
-        "program": program(&[constant(0, &kg2, "decimal", json!("1.00"))], 0)
-    });
+    let bad = &malformed[1];
+    let mut bad_param = program(&[param(0, &kg2, 0)], 0);
+    bad_param["params"] = json!([{"name":"x","ty":bad}]);
+    let kg_one = lit(1, &kg2, "1.00");
+    let bad_const = [lit(3, bad, "1.00")];
     for req in [
-        json!({"program":bad_scaled_out}),
-        json!({"program":bad_param_prog,"input":{"x":"1.00"}}),
-        json!({"program":dormant_bad_unit}),
-        json!({"program":table_bad_unit}),
-        bad_rule_v3,
-        json!({
-            "program": setting_prog,
-            "today": "2026-06-01",
-            "settings": [{"key":"rate","effectiveFrom":"2026-01-01","type":bad_unit_qty,"value":"1.25"}]
-        }),
+        json!({"program":pair_of(&kg2, &kg2, &opt(bad), add(0, 1, 2))}),
+        json!({"program":bad_param,"input":{"x":"1.00"}}),
+        untaken(&[kg_one.clone()], 2, &kg2, &bad_const, 1),
+        unmatched(&[kg_one], 2, &kg2, &bad_const, 1),
+        rule_v3(bad),
+        setting_req(bad),
     ] {
-        assert_eq!(
-            execute("eval-program", &req).unwrap_err().code(),
-            "invalid-ir"
-        );
+        assert_eq!(trap(&req), "invalid-ir");
     }
 
-    // Dormant branch validation: reject Int at scale 0, wrong units, and absent operands.
-    for (dormant_lhs, dormant_rhs, dormant_ty, dormant_scale, code) in [
-        (1_u32, 1_u32, int(), 0_u8, "type"),
+    // Static admission (scale <= 18, operand types and units, bound operands) applies on active
+    // paths, untaken branches, unmatched arms, and empty fold steps.
+    let one = lit(1, &d2, "1.00");
+    let mut structural = vec![
+        (
+            untaken(
+                &[one.clone()],
+                2,
+                &d2,
+                &[bind(3, &wide_dec(19), add(1, 1, 19))],
+                3,
+            ),
+            "type",
+        ),
+        (
+            untaken(
+                &[one.clone()],
+                2,
+                &d2,
+                &[bind(3, &wide_dec(28), add(1, 1, 28))],
+                3,
+            ),
+            "type",
+        ),
+        (
+            untaken(&[one.clone()], 2, &d2, &[bind(3, &d2, add(1, 0, 2))], 3),
+            "type",
+        ),
+        (
+            unmatched(
+                &[one.clone()],
+                2,
+                &d2,
+                &[bind(3, &wide_dec(19), add(1, 1, 19))],
+                3,
+            ),
+            "type",
+        ),
+        (
+            unmatched(&[one.clone()], 2, &d2, &[bind(3, &d2, add(99, 1, 2))], 3),
+            "unbound",
+        ),
+    ];
+    let units = [one, lit(2, &kg2, "1.00"), lit(3, &g2, "1.00")];
+    for (lhs, rhs, ty, scale, code) in [
+        (1, 1, int(), 0, "type"),
         (1, 1, boolean.clone(), 0, "type"),
         (2, 3, kg2.clone(), 2, "type"),
-        (99, 1, dec(2), 2, "unbound"),
-        (1, 99, dec(2), 2, "unbound"),
+        (99, 1, d2.clone(), 2, "unbound"),
+        (1, 99, d2.clone(), 2, "unbound"),
     ] {
-        let dormant_scaled = program(
-            &[
-                constant(0, &boolean, "bool", json!(false)),
-                constant(1, &dec(2), "decimal", json!("1.00")),
-                constant(2, &kg2, "decimal", json!("1.00")),
-                constant(3, &g2, "decimal", json!("1.00")),
-                bind(
-                    4,
-                    &dec(2),
-                    json!({
-                        "kind":"if",
-                        "cond":0,
-                        "then":{
-                            "lets":[bind(5, &dormant_ty, json!({
-                                "kind":"scaled-binary",
-                                "fun":"add",
-                                "lhs":dormant_lhs,
-                                "rhs":dormant_rhs,
-                                "scale":dormant_scale,
-                                "rounding":"refuse"
-                            }))],
-                            "result":1
-                        },
-                        "otherwise":{"lets":[],"result":1}
-                    }),
-                ),
-            ],
-            4,
-        );
-        assert_eq!(
-            execute("eval-program", &json!({"program":dormant_scaled}))
-                .unwrap_err()
-                .code(),
-            code
-        );
+        let prog = untaken(&units, 4, &d2, &[bind(5, &ty, add(lhs, rhs, scale))], 1);
+        structural.push((prog, code));
     }
-    let mut table_unbound_scaled = program(
+    let step = block(&[bind(5, &d2, add(3, 99, 2))], 5);
+    let fold = program(
         &[
-            constant(0, &boolean, "bool", json!(true)),
-            constant(1, &dec(2), "decimal", json!("1.00")),
-            bind(
-                2,
-                &dec(2),
-                json!({"kind":"match","table":0,"scrutinees":[0]}),
-            ),
+            bind(0, &list_of(2, &d2), json!({"kind":"list","items":[]})),
+            lit(1, &d2, "0.00"),
+            bind(2, &d2, fold_op(0, 1, 3, 4, step)),
         ],
         2,
     );
-    table_unbound_scaled["tables"] = json!([{
-        "columns":[boolean],
-        "hitPolicy":"first",
-        "arms":[
-            {"pats":[{"kind":"bool","value":true}],"body":{"lets":[],"result":1}},
-            {"pats":[{"kind":"wild"}],"body":{
-                "lets":[bind(3, &dec(2), json!({
-                    "kind":"scaled-binary",
-                    "fun":"add",
-                    "lhs":99,
-                    "rhs":1,
-                    "scale":2,
-                    "rounding":"refuse"
-                }))],
-                "result":3
-            }}
-        ]
-    }]);
-    assert_eq!(
-        execute("eval-program", &json!({"program":table_unbound_scaled}))
-            .unwrap_err()
-            .code(),
-        "unbound"
-    );
-    let fold_unbound_scaled = program(
-        &[
-            bind(
-                0,
-                &json!({"kind":"list","elem":dec(2),"maxLen":2}),
-                json!({"kind":"list","items":[]}),
-            ),
-            constant(1, &dec(2), "decimal", json!("0.00")),
-            bind(
-                2,
-                &dec(2),
-                json!({
-                    "kind":"fold",
-                    "list":0,
-                    "init":1,
-                    "acc":3,
-                    "elem":4,
-                    "step":{
-                        "lets":[bind(5, &dec(2), json!({
-                            "kind":"scaled-binary",
-                            "fun":"add",
-                            "lhs":3,
-                            "rhs":99,
-                            "scale":2,
-                            "rounding":"refuse"
-                        }))],
-                        "result":5
-                    }
-                }),
-            ),
-        ],
-        2,
-    );
-    assert_eq!(
-        execute("eval-program", &json!({"program":fold_unbound_scaled}))
-            .unwrap_err()
-            .code(),
-        "unbound"
-    );
-
+    structural.push((fold, "unbound"));
     for (lhs, rhs, code) in [
         (0, 1, "type"),
         (1, 0, "type"),
         (99, 0, "unbound"),
         (0, 99, "unbound"),
     ] {
-        let bad = program(
-            &[
-                constant(0, &dec(2), "decimal", json!("1.00")),
-                constant(1, &boolean, "bool", json!(true)),
-                bind(
-                    2,
-                    &dec(2),
-                    json!({
-                        "kind":"scaled-binary",
-                        "fun":"add",
-                        "lhs":lhs,
-                        "rhs":rhs,
-                        "scale":2,
-                        "rounding":"refuse"
-                    }),
-                ),
-            ],
-            2,
-        );
-        assert_eq!(
-            execute("eval-program", &json!({"program":bad}))
-                .unwrap_err()
-                .code(),
-            code
-        );
+        let truth = constant(1, &boolean, "bool", json!(true));
+        let prog = binary(lit(0, &d2, "1.00"), truth, &d2, add(lhs, rhs, 2));
+        structural.push((prog, code));
+    }
+    for (prog, code) in structural {
+        assert_eq!(trap(&prog), code);
     }
 }
