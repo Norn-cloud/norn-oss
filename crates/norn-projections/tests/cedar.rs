@@ -128,7 +128,9 @@ fn inheritance_catalog_refs_links_and_actions_project_deterministically() {
         for (owner, attributes) in &expected {
             let local = owner.trim_start_matches("demo.");
             assert!(p.schema.contains(&format!("entity {local} = {{")), "{owner}");
-            attributes.iter().for_each(|(id, attribute)| assert!(p.schema.contains(&format!("{id}?: {}", rendered(*attribute)))));
+            for (id, attribute) in attributes {
+                assert!(p.schema.contains(&format!("{id}?: {}", rendered(*attribute))));
+            }
         }
         for (subject, reason) in losses {
             assert!(p.losses.iter().any(|loss| loss.subject == subject && loss.reason.contains(reason)), "{subject}");

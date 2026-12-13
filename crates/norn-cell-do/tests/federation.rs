@@ -392,21 +392,34 @@ fn check_conflicting_fork(
 }
 
 fn run_federation_property(params: Params) -> Result {
-    let h = Harness::new()?;
-    check_paged_sweep(&h)?;
-    let ((mut x, mut a), (mut y, mut b)) = (h.open("a", 1)?, h.open("b", 2)?);
+    let harness = Harness::new()?;
+    check_paged_sweep(&harness)?;
+    let ((mut origin_cell, mut origin_host), (mut dest_cell, mut dest_host)) =
+        (harness.open("a", 1)?, harness.open("b", 2)?);
     let total = params.orig_share.saturating_add(params.dest_share);
     let genesis = norn_kernel::escrow::EscrowBudget::new(
         "cap".into(),
         total,
-        h.shares(params.orig_share, params.dest_share),
+        harness.shares(params.orig_share, params.dest_share),
     )?;
     let budget = genesis.id()?;
-    submit_both(&mut x, &mut a, 1, 1, Cmd::Install(&genesis))?;
-    submit_both(&mut y, &mut b, 1, 1, Cmd::Install(&genesis))?;
-    let reserve = |amount| reserve_cmd(&h.target, &budget, amount, params.expiry);
-    let first = submit_both(&mut x, &mut a, 2, 2, reserve(params.first_amt))?;
-    let act = actor(&mut a)?;
+    submit_both(
+        &mut origin_cell,
+        &mut origin_host,
+        1,
+        1,
+        Cmd::Install(&genesis),
+    )?;
+    submit_both(&mut dest_cell, &mut dest_host, 1, 1, Cmd::Install(&genesis))?;
+    let reserve = |amount| reserve_cmd(&harness.target, &budget, amount, params.expiry);
+    let first = submit_both(
+        &mut origin_cell,
+        &mut origin_host,
+        2,
+        2,
+        reserve(params.first_amt),
+    )?;
+    let act = actor(&mut origin_host)?;
     let clash_amt = params.first_amt.saturating_add(1);
     let (r1, r2) = (
         act.submit(2, 2, reserve(params.first_amt))?,
@@ -414,7 +427,13 @@ fn run_federation_property(params: Params) -> Result {
     );
     assert!(r1 == first && matches!(r2, Err(Fe::ConflictingRetry)));
     let anchored = act.actor().recovery_checkpoint()?;
-    let next = submit_both(&mut x, &mut a, 3, 3, reserve(params.second_amt))?;
+    let next = submit_both(
+        &mut origin_cell,
+        &mut origin_host,
+        3,
+        3,
+        reserve(params.second_amt),
+    )?;
     let front = first.outgoing.as_ref().ok_or("first")?;
     let back = next.outgoing.as_ref().ok_or("second")?;
     let id = front.commitment.id.clone();
@@ -424,48 +443,91 @@ fn run_federation_property(params: Params) -> Result {
         ids: [&id, &other],
         params,
     };
-    check_state(&ctx, "reserve", &x, &mut a, &y, &mut b)?;
-    let act = actor(&mut a)?;
+    check_state(
+        &ctx,
+        "reserve",
+        &origin_cell,
+        &mut origin_host,
+        &dest_cell,
+        &mut dest_host,
+    )?;
+    let act = actor(&mut origin_host)?;
     let prepared = act.prepare_dispatch(3, 0)?;
     let [stale, later] = <&[_; 2]>::try_from(prepared.as_slice())?;
     let (earlier, resume) = act.prepare_sweep(0, Some(first.commit_seq))?;
     assert_eq!((earlier.len(), resume), (1, None));
     let (one, two) = (stale.body(), later.body());
     assert_eq!(
-        post(&mut h.mk("foreign", 2, "prod")?.1, one, 3)?.status,
+        post(&mut harness.mk("foreign", 2, "prod")?.1, one, 3)?.status,
         403
     );
-    assert_eq!(post(&mut h.dev("stale", 2, 1)?.1, one, 3)?.status, 403);
+    assert_eq!(
+        post(&mut harness.dev("stale", 2, 1)?.1, one, 3)?.status,
+        403
+    );
     let tampered = one.replace(
         &format!("\"amount\":{}", params.first_amt),
         &format!("\"amount\":{clash_amt}"),
     );
     assert_ne!(tampered, one);
-    assert_eq!(post(&mut b, &tampered, 3)?.status, 403);
-    h.faults.arm(crash_fault());
+    assert_eq!(post(&mut dest_host, &tampered, 3)?.status, 403);
+    harness.faults.arm(crash_fault());
     assert_eq!(
-        (post(&mut b, two, 3)?.status, h.faults.fired()),
+        (post(&mut dest_host, two, 3)?.status, harness.faults.fired()),
         (409, true)
     );
-    drop((y, b));
-    let (mut y, mut b) = h.open("b", 2)?;
-    assert_eq!(b.next_due().map_err(|e| e.code)?, None);
-    check_state(&ctx, "partition", &x, &mut a, &y, &mut b)?;
-    let second = post(&mut b, two, 4)?;
+    drop((dest_cell, dest_host));
+    let (mut dest_cell, mut dest_host) = harness.open("b", 2)?;
+    assert_eq!(dest_host.next_due().map_err(|e| e.code)?, None);
+    check_state(
+        &ctx,
+        "partition",
+        &origin_cell,
+        &mut origin_host,
+        &dest_cell,
+        &mut dest_host,
+    )?;
+    let second = post(&mut dest_host, two, 4)?;
     assert_eq!(second.status, 200);
-    y.receive(4, x.ownership(), back)?;
-    check_state(&ctx, "reorder", &x, &mut a, &y, &mut b)?;
-    let reply = post(&mut b, one, 4)?;
-    assert!(reply.status == 200 && post(&mut b, one, 4)? == reply);
-    y.receive(4, x.ownership(), front)?;
-    check_conflicting_fork(&h, &genesis, reserve(clash_amt), &anchored, &mut b)?;
-    check_state(&ctx, "duplicate", &x, &mut a, &y, &mut b)?;
+    dest_cell.receive(4, origin_cell.ownership(), back)?;
+    check_state(
+        &ctx,
+        "reorder",
+        &origin_cell,
+        &mut origin_host,
+        &dest_cell,
+        &mut dest_host,
+    )?;
+    let reply = post(&mut dest_host, one, 4)?;
+    assert!(reply.status == 200 && post(&mut dest_host, one, 4)? == reply);
+    dest_cell.receive(4, origin_cell.ownership(), front)?;
+    check_conflicting_fork(
+        &harness,
+        &genesis,
+        reserve(clash_amt),
+        &anchored,
+        &mut dest_host,
+    )?;
+    check_state(
+        &ctx,
+        "duplicate",
+        &origin_cell,
+        &mut origin_host,
+        &dest_cell,
+        &mut dest_host,
+    )?;
     let state = State::Accepted;
-    submit_both(&mut y, &mut b, 2, 5, Cmd::Resolve { id: &id, state })?;
-    let checkpoint = actor(&mut b)?.actor().recovery_checkpoint()?;
-    drop((a, b, x, y));
+    submit_both(
+        &mut dest_cell,
+        &mut dest_host,
+        2,
+        5,
+        Cmd::Resolve { id: &id, state },
+    )?;
+    let checkpoint = actor(&mut dest_host)?.actor().recovery_checkpoint()?;
+    drop((origin_host, dest_host, origin_cell, dest_cell));
     check_restore_and_drain(
-        &h,
+        &harness,
         &ctx,
         RestorePhase {
             checkpoint: &checkpoint,
@@ -487,6 +549,10 @@ struct RestorePhase<'a> {
     back: &'a cc::CommitmentEnvelope,
 }
 
+#[allow(
+    clippy::many_single_char_names,
+    reason = "compact test cell/host handles"
+)]
 fn check_restore_and_drain(h: &Harness, ctx: &CheckCtx<'_>, phase: RestorePhase<'_>) -> Result {
     let RestorePhase {
         checkpoint,

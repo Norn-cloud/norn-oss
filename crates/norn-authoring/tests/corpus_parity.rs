@@ -85,7 +85,7 @@ fn verify_corpus(
         assert!(used.contains(entry.row.as_str()), "uncovered {}", entry.row);
     }
     for c in &profile.rejected_constructs {
-        assert!(!c.fixtures.is_empty());
+        assert_ne!(c.fixtures.len(), 0);
         for f in &c.fixtures {
             assert!(
                 codes

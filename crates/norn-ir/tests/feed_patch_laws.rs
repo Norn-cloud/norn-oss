@@ -192,6 +192,10 @@ fn source_version_parsing_and_typed_ordering() {
     );
 }
 
+#[allow(
+    clippy::expect_used,
+    reason = "bounded timestamp stays in civil date range"
+)]
 fn stamp(tc: &hegel::TestCase) -> (String, (i64, u32)) {
     use hegel::generators as gs;
     let instant = tc.draw(

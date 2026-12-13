@@ -119,10 +119,12 @@ fn principal_inputs_resolve_by_scope_role_and_delegation() {
             let mut expected = BTreeMap::new();
             let mut refused = None;
             for input in &declared[from..] {
-                match held(&input.name).or_else(|| mapped(&input.name)) {
-                    Some(value) => expected.insert(input.name.clone(), value),
-                    None => { refused = Some(input.name.clone()); break; }
-                };
+                if let Some(value) = held(&input.name).or_else(|| mapped(&input.name)) {
+                    expected.insert(input.name.clone(), value);
+                } else {
+                    refused = Some(input.name.clone());
+                    break;
+                }
             }
             let found = resolve_principal_inputs(&catalog(), &granted, &context, &declared[from..]);
             match refused {
@@ -162,7 +164,7 @@ fn principal_inputs_resolve_by_scope_role_and_delegation() {
         let one = json!([{"name": "isReviewer", "kind": {"holdsRole": {"role": "reviewer", "at": "resource"}}}]);
         let Ok(role_pdp) = policy.and_then(|policy| policy.pdp(&[holds_grant])) else { return assert!(wildcard || !has_org) };
         assert!(!wildcard);
-        let expected = Some(RuntimeValue::Bool(reviewer && home)).filter(|_| canonical && !delegated);
+        let expected = (canonical && !delegated).then_some(RuntimeValue::Bool(reviewer && home));
         assert_eq!(resolve_one(&role_pdp, one).ok().map(|resolved| resolved["isReviewer"].clone()), expected);
         let dup = json!([{"name": "dup", "kind": {"attribute": {"name": "level"}}}, {"name": "dup", "kind": {"attribute": {"name": "level"}}}]);
         assert_eq!(resolve_one(&role_pdp, dup), Err("dup".to_owned()));

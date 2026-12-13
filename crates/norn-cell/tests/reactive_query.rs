@@ -364,7 +364,7 @@ fn live_root_scans_skip_large_tombstone_history_before_budgeting(tc: TestCase) {
     let (extra, suffix) = draw(&tc, (1usize..64, "[a-z0-9]{1,60}"));
     let mut store = HostStore::open_in_memory(tombstone_model_with_status(true)).expect("opens");
     let history_rows = limits().max_scan.saturating_add(extra);
-    let mut writes = Vec::with_capacity(history_rows * 2 + 1);
+    let mut writes = Vec::with_capacity(history_rows.saturating_mul(2).saturating_add(1));
     for index in 0..history_rows {
         let key = format!("deleted-{index:04}");
         writes.push(node_write("test.Node", &key));

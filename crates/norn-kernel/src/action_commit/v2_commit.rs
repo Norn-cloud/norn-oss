@@ -483,6 +483,7 @@ mod tests {
     fn deny(_: &ActionCallRecord) -> Result<(), String> {
         Err("denied".to_owned())
     }
+    #[allow(clippy::unnecessary_wraps, reason = "matches Authorize fn signature")]
     fn allow(_: &ActionCallRecord) -> Result<(), String> {
         Ok(())
     }

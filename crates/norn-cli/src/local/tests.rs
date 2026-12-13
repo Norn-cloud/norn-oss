@@ -33,15 +33,21 @@ fn who<'a>(token: &'a str, actor: &'a str, roles: &'a str) -> [(&'a str, &'a str
     ]
 }
 
-fn make_http_request(m: &str, p: &str, q: &str, h: &[(&str, &str)], b: &str) -> HttpRequest {
+fn make_http_request(
+    method: &str,
+    path: &str,
+    query: &str,
+    raw_headers: &[(&str, &str)],
+    body: &str,
+) -> HttpRequest {
     let mut headers: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (k, v) in h {
+    for (key, value) in raw_headers {
         headers
-            .entry(k.to_ascii_lowercase())
+            .entry(key.to_ascii_lowercase())
             .or_default()
-            .push((*v).to_owned());
+            .push((*value).to_owned());
     }
-    let [method, path, query, body] = [m, p, q, b].map(str::to_owned);
+    let [method, path, query, body] = [method, path, query, body].map(str::to_owned);
     HttpRequest {
         method,
         path,
@@ -195,7 +201,7 @@ fn token_files_admit_only_owner_only_single_line_secrets() {
         let blank = line
             .bytes()
             .any(|b| b.is_ascii_whitespace() || b.is_ascii_control());
-        let admitted = mode & 0o077 == 0 && line.len() >= 16 && !blank;
+        let admitted = mode.trailing_zeros() >= 6 && line.len() >= 16 && !blank;
         assert_eq!(
             read_token_file(&path).ok().as_deref(),
             admitted.then_some(line)

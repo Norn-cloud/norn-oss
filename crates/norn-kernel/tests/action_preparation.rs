@@ -127,7 +127,7 @@ fn action_actor_is_identical_in_derivation_pdp_and_retained_receipt() {
                 outcome,
                 Err(norn_kernel::ActionRefusal::InvalidInput { .. })
             ));
-            assert!(storage.ledger().is_empty());
+            assert_eq!(storage.ledger().len(), 0);
             return;
         }
         let Ok(ActionOutcome::Committed { record, .. }) = outcome else {

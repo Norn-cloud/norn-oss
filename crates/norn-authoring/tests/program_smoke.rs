@@ -30,7 +30,7 @@ fn vfs_quotas_latch_and_hide_prior_files() {
         });
         assert!(vfs.file_exists(INTRINSICS_VIRTUAL_PATH));
         vfs.add_file("/a.ts", "x")?;
-        let added = vfs.add_file("/b.ts", &"a".repeat(size));
+        let added = vfs.add_file("/b.ts", "a".repeat(size));
         assert_eq!(
             (
                 added.is_ok(),

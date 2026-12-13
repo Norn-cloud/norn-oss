@@ -279,15 +279,10 @@ fn entitlement_grantee_types_are_typed_and_distinct() {
             },
         };
         let mut attributes = BTreeMap::new();
+        attributes
+            .extend(roles.map_or_else(BTreeMap::new, |role| str_set("entitlement_roles", role)));
         attributes.extend(
-            roles
-                .map(|role| str_set("entitlement_roles", role))
-                .unwrap_or_default(),
-        );
-        attributes.extend(
-            groups
-                .map(|group| str_set("entitlement_groups", group))
-                .unwrap_or_default(),
+            groups.map_or_else(BTreeMap::new, |group| str_set("entitlement_groups", group)),
         );
         if let Some(represents) = represents {
             let fields = [("type", represented), ("key", represents)];

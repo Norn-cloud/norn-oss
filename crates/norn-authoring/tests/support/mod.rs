@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use norn_authoring::{BoundedVfs, Profile};
 use norn_testkit::hegel::{Database, HealthCheck, Hegel, Settings, TestCase};
 
+#[allow(clippy::expect_used, reason = "test property panic on error")]
 pub(crate) fn assert_hegel(
     cases: u64,
     mut property: impl FnMut(&TestCase) -> Result<(), Box<dyn std::error::Error>>,
@@ -31,7 +32,9 @@ pub(crate) fn mount_ts_dir(
         let name = entry.file_name();
         if entry.file_type()?.is_file()
             && let Some(name) = name.to_str()
-            && name.ends_with(".ts")
+            && Path::new(name)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("ts"))
         {
             entries.push((name.to_owned(), entry.path()));
         }

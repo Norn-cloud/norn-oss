@@ -280,7 +280,7 @@ fn the_dev_host_serves_issue_preflight_and_commit_and_rechecks_at_commit() {
         {
             Some((path, body)) => {
                 let (status, answer) = post(&served, &live, "sam", path, body);
-                writeln!(to_demo, "{status} {answer}").unwrap()
+                writeln!(to_demo, "{status} {answer}").unwrap();
             }
             None => println!("{line}"),
         }

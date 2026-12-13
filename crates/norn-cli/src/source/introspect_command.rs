@@ -597,9 +597,9 @@ mod tests {
                 let nid = tc.draw(gs::from_regex("[0-9]{3}-[0-9]{2}-[0-9]{4}"));
                 let card = luhn_complete(&tc.draw(gs::from_regex("[1-9][0-9]{13}")));
                 let acct = iban(&tc.draw(gs::from_regex("[0-9]{14}")));
-                let _ = writeln!(csv, "K{row},{nid},{card},{acct}");
+                writeln!(csv, "K{row},{nid},{card},{acct}")?;
                 let line = json!({"id": format!("K{row}"), "nid": nid, "card": card, "acct": acct});
-                let _ = writeln!(jsonl, "{line}");
+                writeln!(jsonl, "{line}")?;
             }
             let from_csv = markings(introspect::from_delimited("t", &csv, ','))?;
             assert_eq!(

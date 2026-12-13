@@ -100,7 +100,7 @@ fn mutate(pack: &mut Value, kind: Mutation, [m, s, t, o]: [usize; 4]) -> Expecte
                     let mut next = Value::Object(object(pack, "mappings", m).clone());
                     next["mappingId"] = json!("mapping.replacement");
                     let list = &mut pack["payload"]["mappings"];
-                    list.as_array_mut().expect("mappings").push(next);
+                    list.as_array_mut()?.push(next);
                     (json!("mapping.replacement"), None)
                 }
                 _ => return None,

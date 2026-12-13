@@ -32,6 +32,11 @@ fn duplicate_states_are_deduplicated_and_front_matter_strips_newlines() {
 fn wire(value: serde_json::Value) -> JsonValue {
     serde_json::from_value(value).expect("goal JSON")
 }
+#[allow(
+    clippy::unwrap_in_result,
+    clippy::expect_used,
+    reason = "test fixture conversion before checking compiler errors"
+)]
 fn compile_records(value: serde_json::Value) -> Result<OptimizationProblemSpec, CompileError> {
     let records: Vec<(String, JsonValue)> = serde_json::from_value(value).expect("record payloads");
     let refs: Vec<_> = records.iter().map(|(k, v)| (k.as_str(), v)).collect();

@@ -19,7 +19,9 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-fn cases() -> [(fn() -> Result<Domain>, oracle::Answers); 3] {
+type DomainCase = (fn() -> Result<Domain>, oracle::Answers);
+
+fn cases() -> [DomainCase; 3] {
     [
         (domains::staffing, oracle::STAFFING),
         (domains::procurement, oracle::PROCUREMENT),

@@ -846,6 +846,7 @@ mod tests {
     use super::test_support::TempWorkspace;
     use norn_testkit::hegel::generators as gs;
 
+    #[allow(clippy::unwrap_used, reason = "test fixture workspace builder")]
     fn tree(name: &str) -> TempWorkspace {
         let workspace = TempWorkspace::new(name).unwrap();
         workspace.write("src/lib.rs", "//! crate\n").unwrap();
@@ -886,7 +887,7 @@ mod tests {
             );
             let counted = tree("counted");
             counted.write("src/target", "x").unwrap();
-            assert_ne!(digest(&counted), Ok(base.clone()));
+            assert_ne!(digest(&counted), Ok(base));
             let socket = tree("socket");
             let _listener =
                 std::os::unix::net::UnixListener::bind(socket.path().join("src/sock")).unwrap();

@@ -126,9 +126,9 @@ fn views_aggregate_only_the_rows_and_columns_the_caller_is_cleared_for() {
         let rows = tc.draw(gs::vecs(row).min_size(1).max_size(6));
         let clearance = tc.draw(gs::integers::<u8>().max_value(3));
         let measure = tc.draw(gs::sampled_from(&["amount", "margin"][..]));
-        let column = |f: &dyn Fn(&(&str, bool, i128, u8)) -> String| {
-            rows.iter().map(f).collect::<Vec<_>>().join(",")
-        };
+        type RowCell<'a> = (&'a str, bool, i128, u8);
+        let column =
+            |f: &dyn Fn(&RowCell<'_>) -> String| rows.iter().map(f).collect::<Vec<_>>().join(",");
         let mut orders = table(&format!(
             "sales.SalesOrder region:0:t={} stage:0:t={} amount:0:d={} margin:2:d={}",
             column(&|r| r.0.to_owned()),

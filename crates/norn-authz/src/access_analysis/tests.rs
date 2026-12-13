@@ -181,7 +181,9 @@ fn analysis_agrees_with_the_cedar_pdp_across_role_scope_relation_and_deny_matric
             );
         }
         let granted = role(pick(roles));
-        let grant = |action: &str, ty: &str| rule(action, ty, &json!(["org"]), &[granted.clone()]);
+        let grant = |action: &str, ty: &str| {
+            rule(action, ty, &json!(["org"]), std::slice::from_ref(&granted))
+        };
         assert_eq!(
             with(&rules, grant("commerce.order.approve", ORDER), VIEW, direct),
             base

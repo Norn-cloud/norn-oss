@@ -314,15 +314,15 @@ mod tests {
     use hegel::generators as gs;
     use serde_json::json;
 
-    fn refused<T: serde::de::DeserializeOwned>(value: serde_json::Value) {
+    fn refused<T: serde::de::DeserializeOwned>(value: &serde_json::Value) {
         assert!(
             serde_json::from_value::<T>(value.clone()).is_err(),
             "{value}"
         );
     }
 
-    fn refused_coefficient(coefficient: serde_json::Value) {
-        refused::<GuaranteeScalar>(json!({"coefficient":coefficient,"scale":0,"unit":null}));
+    fn refused_coefficient(coefficient: &serde_json::Value) {
+        refused::<GuaranteeScalar>(&json!({"coefficient":coefficient,"scale":0,"unit":null}));
     }
 
     #[test]
@@ -332,11 +332,11 @@ mod tests {
             json!({"kind":"proved"}),
             json!({"kind":"bounded-pass","reason":"extra"}),
         ];
-        crate::check_property(verdicts, refused::<GuaranteeVerdict>);
-        refused::<GuaranteeLevel>(json!({"kind":"proved"}));
+        crate::check_property(verdicts.iter(), refused::<GuaranteeVerdict>);
+        refused::<GuaranteeLevel>(&json!({"kind":"proved"}));
         let blank = |reason: &str| {
-            refused::<GuaranteeVerdict>(json!({"kind":"unknown", "reason":reason}));
-            refused::<GuaranteeLevel>(json!({"kind":"unknown", "reason":reason}));
+            refused::<GuaranteeVerdict>(&json!({"kind":"unknown", "reason":reason}));
+            refused::<GuaranteeLevel>(&json!({"kind":"unknown", "reason":reason}));
         };
         crate::check_property(["", " ", "\t\n", "\u{2003}"], blank);
         let coefficients = [
@@ -350,7 +350,7 @@ mod tests {
             json!("9223372036854775808"),
             json!("-9223372036854775809"),
         ];
-        crate::check_property(coefficients, refused_coefficient);
+        crate::check_property(coefficients.iter(), refused_coefficient);
         crate::assert_hegel(128, |tc| {
             blank(&tc.draw(gs::text().alphabet(" \t\n\r\u{2003}").max_size(6)));
             let reason = tc.draw(gs::from_regex("[ -~]{0,8}[!-~][ -~]{0,8}"));
@@ -358,9 +358,7 @@ mod tests {
             let decoded = serde_json::from_value::<GuaranteeVerdict>(unknown);
             assert_eq!(
                 decoded.expect("explicit reason"),
-                GuaranteeVerdict::Unknown {
-                    reason: reason.into()
-                }
+                GuaranteeVerdict::Unknown { reason }
             );
             let n = tc.draw(gs::integers::<i64>());
             let magnitude = n.unsigned_abs();
@@ -381,7 +379,7 @@ mod tests {
                     }
                 )),
             };
-            refused_coefficient(malformed);
+            refused_coefficient(&malformed);
         });
     }
 

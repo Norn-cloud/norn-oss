@@ -108,9 +108,11 @@ fn request(tc: &TestCase, base: u64) -> VersionedActionRequest<Owner> {
     let (transition_id, input_sha256, effect_sha256) =
         (tag(3, "t", " "), tag(1, "in", ""), tag(1, "fx", ""));
     let mutation_owners: BTreeSet<Owner> = (0..n(2)).map(|_| n(2)).collect();
-    let exact = (n(1) == 1)
-        .then(|| mutation_owners.clone())
-        .unwrap_or_default();
+    let exact = if n(1) == 1 {
+        mutation_owners.clone()
+    } else {
+        BTreeSet::new()
+    };
     let guards = (0..n(3)).map(|_| (n(2), base.saturating_add(u64::from(n(2)))));
     let preconditions = exact.into_iter().map(|owner| (owner, base)).chain(guards);
     VersionedActionRequest {
@@ -271,9 +273,11 @@ fn pick<T: Clone + Send + Sync + std::fmt::Debug>(
     rows: &[T],
     fresh: impl FnOnce() -> T,
 ) -> T {
-    tc.draw(gs::booleans())
-        .then(|| tc.draw(gs::sampled_from(rows)))
-        .unwrap_or_else(fresh)
+    if tc.draw(gs::booleans()) {
+        tc.draw(gs::sampled_from(rows))
+    } else {
+        fresh()
+    }
 }
 #[test]
 fn authorized_stage_orders_binding_protocol_time_then_authorization() {

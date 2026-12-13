@@ -24,6 +24,7 @@ fn close(a: f64, b: f64, tol: f64, label: &str) {
 fn real(tc: &TestCase, lo: i32, hi: i32, unit: f64) -> f64 {
     f64::from(int(tc, lo, hi)) * unit
 }
+#[allow(clippy::expect_used, reason = "test slice length fits u32")]
 fn count(n: usize) -> f64 {
     f64::from(u32::try_from(n).expect("count"))
 }
@@ -36,7 +37,7 @@ fn km_reference(data: &[(i32, bool)]) -> Vec<[f64; 5]> {
         let n = count(data.iter().filter(|d| d.0 >= t).count());
         let d = count(data.iter().filter(|d| d.0 == t && d.1).count());
         surv *= 1.0 - d / n;
-        sum += [0.0, d / (n * (n - d))][usize::from(n > d)];
+        sum += if n > d { d / (n * (n - d)) } else { 0.0 };
         [f64::from(t), n, d, surv, surv * surv * sum]
     };
     times.into_iter().map(step).collect()
@@ -51,7 +52,11 @@ fn weibull_reference(data: &[(i32, bool)]) -> (f64, f64) {
     let (mut lo, mut hi) = (-5.0_f64, 7.0_f64);
     for _ in 0..200 {
         let (a, b) = (lo + (hi - lo) * 0.382, hi - (hi - lo) * 0.382);
-        (lo, hi) = [(lo, b), (a, hi)][usize::from(prof(a.exp()) < prof(b.exp()))];
+        (lo, hi) = if prof(a.exp()) < prof(b.exp()) {
+            (a, hi)
+        } else {
+            (lo, b)
+        };
     }
     (lo.exp(), 60.0 * mass(lo.exp()).powf(1.0 / lo.exp()))
 }

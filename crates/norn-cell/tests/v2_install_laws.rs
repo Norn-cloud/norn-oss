@@ -52,7 +52,7 @@ fn an_install_adding_a_v2_law_a_live_row_breaks_is_refused(tc: TestCase) {
             ))?;
             let outcome = store.install_definitions(
                 model.clone(),
-                set(&laws, at + 1)?,
+                set(&laws, at.saturating_add(1))?,
                 Some(1),
                 "example/dev",
             );

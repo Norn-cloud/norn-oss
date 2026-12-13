@@ -212,10 +212,10 @@ fn grant_covers(
     stage: RequestStage,
     grant: &Governing<'_>,
     rule: &Governing<'_>,
-    role: &str,
+    caller_role: &str,
 ) -> bool {
     let implied_role = |granted: &[String]| {
-        granted.iter().any(|name| name == role)
+        granted.iter().any(|name| name == caller_role)
             || stage != RequestStage::ReferenceSlice
                 && rule.conditions.iter().any(|condition| {
                     matches!(condition, AccessCondition::Role(other)
