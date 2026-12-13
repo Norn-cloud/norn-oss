@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test"
+import { test } from "bun:test"
+import assert from "node:assert/strict"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -46,77 +47,30 @@ export const Policy = Norn.access({
 })
 `
 
-test("SCOPE-KEY-1: scopedRoles auto-injects resource in principalAttribute and preserves explicit self-scope", () => {
-  const dir = mkdtempSync(join(tmpdir(), "norn-pr-c-"))
+
+test("scoped roles enforce the declared resource except for explicit identity scope", () => {
+  const dir = mkdtempSync(join(tmpdir(), "scope-"))
   try {
-    const file = join(dir, "policy.ts")
-    writeFileSync(file, SOURCE)
-    const compiled = compileDefinitions(file, { scope: { orgId: "example", environmentId: "prod" }, sourcePath: "policy.ts" })
-    if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics))
-    const policy = compiled.artifacts.find((a) => (a as { artifactId: string }).artifactId === "hr.access.policy") as {
-      payload: { rules: Array<{ ruleId: string; allOf: unknown[] }> }
+    for (const role of ["branch_manager", "regional_manager"]) {
+      for (const mode of ["implicit", "self", "mixed", "unused", "mixedNonIdentity"]) {
+        const roles = mode.startsWith("mixed") ? [role, "hr_admin"] : [role]
+        const property = mode === "self" ? "id" : "branch_id"
+        const filters: unknown[] = [{ role: { anyOf: roles } }]
+        if (mode === "self" || mode === "mixedNonIdentity") filters.push({
+          resource: { name: property, op: "eq", value: { principalAttribute: mode === "self" ? "employee_id" : "default_currency" } },
+        })
+        const file = join(dir, `${role}-${mode}.ts`)
+        writeFileSync(file, SOURCE.replace('allOf: [{ role: { anyOf: ["branch_manager"] } }]', "allOf: " + JSON.stringify(filters))
+          .replace('role: "branch_manager"', `role: "${mode === "unused" ? "ghost" : role}"`))
+        const result = compileDefinitions(file, { scope: { orgId: "example", environmentId: "prod" }, sourcePath: "policy.ts" })
+        assert(result.ok === (mode === "implicit" || mode === "self"), mode)
+        if (!result.ok) continue
+        if (mode === "implicit") filters.push({ resource: { name: property, op: "in", value: { principalAttribute: "managed_branches" } } })
+        const policy = result.artifacts.find(a => (a as { artifactId: string }).artifactId === "hr.access.policy") as {
+          payload: { rules: Array<{ allOf: unknown[] }> }
+        }
+        assert.deepEqual(policy.payload.rules[0]?.allOf, filters)
+      }
     }
-    expect(policy.payload.rules[0]?.allOf).toEqual([
-      { role: { anyOf: ["branch_manager"] } },
-      { resource: { name: "branch_id", op: "in", value: { principalAttribute: "managed_branches" } } },
-    ])
-
-    // Homogeneous scoped role rule with explicit identity self-scope must NOT inject branch set-scope!
-    const selfFile = join(dir, "self-scoped.ts")
-    writeFileSync(
-      selfFile,
-      SOURCE.replace(
-        'allOf: [{ role: { anyOf: ["branch_manager"] } }]',
-        'allOf: [{ role: { anyOf: ["branch_manager"] } }, { resource: { name: "id", op: "eq", value: { principalAttribute: "employee_id" } } }]',
-      ),
-    )
-    const selfCompiled = compileDefinitions(selfFile, { scope: { orgId: "example", environmentId: "prod" }, sourcePath: "self-scoped.ts" })
-    if (!selfCompiled.ok) throw new Error(JSON.stringify(selfCompiled.diagnostics))
-    const selfPolicy = selfCompiled.artifacts.find((a) => (a as { artifactId: string }).artifactId === "hr.access.policy") as {
-      payload: { rules: Array<{ ruleId: string; allOf: unknown[] }> }
-    }
-    expect(selfPolicy.payload.rules[0]?.allOf).toEqual([
-      { role: { anyOf: ["branch_manager"] } },
-      { resource: { name: "id", op: "eq", value: { principalAttribute: "employee_id" } } },
-    ])
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test("SCOPE-KEY-1: mixed scoped/unscoped rules, non-identity eq, and unused scopedRoles fail closed", () => {
-  const dir = mkdtempSync(join(tmpdir(), "norn-pr-c-bad-"))
-  try {
-    const badFile = join(dir, "bad-mixed.ts")
-    writeFileSync(
-      badFile,
-      SOURCE.replace('anyOf: ["branch_manager"]', 'anyOf: ["branch_manager", "hr_admin"]'),
-    )
-    const bad = compileDefinitions(badFile, { scope: { orgId: "example", environmentId: "prod" }, sourcePath: "bad-mixed.ts" })
-    expect(bad.ok).toBe(false)
-
-    const badNonIdFile = join(dir, "bad-non-id.ts")
-    writeFileSync(
-      badNonIdFile,
-      SOURCE.replace(
-        'allOf: [{ role: { anyOf: ["branch_manager"] } }]',
-        'allOf: [{ role: { anyOf: ["branch_manager", "hr_admin"] } }, { resource: { name: "branch_id", op: "eq", value: { principalAttribute: "default_currency" } } }]',
-      ),
-    )
-    const badNonId = compileDefinitions(badNonIdFile, { scope: { orgId: "example", environmentId: "prod" }, sourcePath: "bad-non-id.ts" })
-    expect(badNonId.ok).toBe(false)
-
-    const unusedFile = join(dir, "unused-scoped.ts")
-    writeFileSync(
-      unusedFile,
-      SOURCE.replace(
-        'scopedRoles: [{ role: "branch_manager", attribute: "managed_branches", property: "branch_id" }]',
-        'scopedRoles: [{ role: "branch_manager", attribute: "managed_branches", property: "branch_id" }, { role: "ghost_role", attribute: "managed_branches", property: "branch_id" }]',
-      ),
-    )
-    const unused = compileDefinitions(unusedFile, { scope: { orgId: "example", environmentId: "prod" }, sourcePath: "unused-scoped.ts" })
-    expect(unused.ok).toBe(false)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+}, 60_000)

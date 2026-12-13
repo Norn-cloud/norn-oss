@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite"
-import { expect, test } from "bun:test"
+import { test } from "bun:test"
+import assert from "node:assert/strict"
 import { spawn, spawnSync } from "node:child_process"
 import { once } from "node:events"
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -11,7 +12,7 @@ import { TOOL_ROOT } from "../src/profile.ts"
 const nornBin = process.env.NORN_BIN
 if (process.env.CI && !nornBin) throw new Error("quantity ledger test requires NORN_BIN")
 
-test("authored conserved quantities install, post and restore atomically", async () => {
+test.each([1, 10, 99])("restore conserves a %i unit transfer across retries and rejected writes", async amount => {
   if (!nornBin) return
   const root = mkdtempSync(join(tmpdir(), "norn-quantity-"))
   const fixtures = join(TOOL_ROOT, "../../verification")
@@ -63,43 +64,47 @@ test("authored conserved quantities install, post and restore atomically", async
       [source.split("\n").filter(line => !line.includes('legId: "mass-in"') && !line.includes('legId: "items-out"')).join("\n"), "ledger.template.unbalanced_coefficient"],
     ] as const) {
       writeFileSync(app, invalid)
-      const rejected = spawnSync(nornBin, args(database), { env, encoding: "utf8", timeout: 15_000 })
-      expect(rejected.status).not.toBe(0)
-      expect(rejected.stdout + rejected.stderr).toContain(reason)
+      const rejected: import("node:child_process").SpawnSyncReturns<string> = spawnSync(nornBin, args(database), { env, encoding: "utf8", timeout: 15_000 })
+      assert.notEqual(rejected.status, 0)
+      assert((rejected.stdout + rejected.stderr).includes(reason))
       const current = state(database)
-      expect(current["_norn_quantity_ledger"]).toHaveLength(0)
-      expect(current["_norn_definition_version"]).toHaveLength(1)
-      if (baseState) expect(current).toEqual(baseState)
+      assert.equal(current["_norn_quantity_ledger"]?.length, 0)
+      assert.equal(current["_norn_definition_version"]?.length, 1)
+      if (baseState) assert.deepEqual(current, baseState)
       baseState = current
     }
     writeFileSync(app, source)
     let receipt: unknown
     await serve(database, async url => {
-      const first = await post(url, "request", "posted", "10", 0)
-      expect(first.status, JSON.stringify(first.body)).toBe(200)
-      expect(first.body.outcome).toBe("committed")
+      const first = await post(url, "request", "posted", String(amount), 0)
+      assert.equal(first.status, 200, JSON.stringify(first.body))
+      assert.equal(first.body.outcome, "committed")
       receipt = first.body.receipt
-      expect(state(database)["_norn_quantity_posting"]).toHaveLength(1)
-      expect(state(database)["_norn_quantity_balance"]).toHaveLength(4)
+      assert(receipt !== null && receipt !== undefined)
+      assert.equal(state(database)["_norn_quantity_posting"]?.length, 1)
+      assert.equal(state(database)["_norn_quantity_balance"]?.length, 4)
     })
     const restored = join(root, "restored.sqlite")
     const restore = spawnSync(nornBin, ["cell", "restore", database, "--target", restored, "--staging", join(root, "journal"), "--json"], { encoding: "utf8" })
-    expect(restore.status, restore.stderr + restore.stdout).toBe(0)
+    assert.equal(restore.status, 0, restore.stderr + restore.stdout)
     await serve(restored, async url => {
       const before = state(restored)
-      const retry = await post(url, "request", "posted", "10", 0)
-      expect(retry.status, JSON.stringify(retry.body)).toBe(200)
-      expect(retry.body.outcome).toBe("replayed")
-      expect(retry.body.receipt).toEqual(receipt)
-      for (const [key, id, amount, version, status, code] of [
-        ["request", "posted", "11", 0, 409, "action.idempotency_conflict"],
+      const overLimit = await post(url, "over-limit", "over-limit", "997", 1)
+      assert(overLimit.status >= 400 && overLimit.body.outcome !== "committed")
+      assert.deepEqual(state(restored), before)
+      const retry = await post(url, "request", "posted", String(amount), 0)
+      assert.equal(retry.status, 200, JSON.stringify(retry.body))
+      assert.equal(retry.body.outcome, "replayed")
+      assert.deepEqual(retry.body.receipt, receipt)
+      for (const [key, id, attempted, version, status, code] of [
+        ["request", "posted", String(amount + 1), 0, 409, "action.idempotency_conflict"],
         ["stale", "stale", "1", 0, 409, "action.quantity.stale_balance_version"],
-        ["unfunded", "unfunded", "-11", 1, 422, "action.quantity.insufficient_available"],
+        ["unfunded", "unfunded", String(-amount - 1), 1, 422, "action.quantity.insufficient_available"],
       ] as const) {
-        const denied = await post(url, key, id, amount, version)
-        expect(denied.status, JSON.stringify(denied.body)).toBe(status)
-        expect(denied.body.code).toBe(code)
-        expect(state(restored)).toEqual(before)
+        const denied = await post(url, key, id, attempted, version)
+        assert.equal(denied.status, status, JSON.stringify(denied.body))
+        assert.equal(denied.body.code, code)
+        assert.deepEqual(state(restored), before)
       }
     })
   } finally { rmSync(root, { force: true, recursive: true }) }
