@@ -157,12 +157,12 @@
       "formal/spock/handoff.spock": "b3f54d3d5ef4111fb83622f0dc577c56879f9ddccb6f244a08fdd12f7bf20917",
       "formal/spock/reconciliation.mjs": "f3e54b5bcbec5370af4901905df4f8ee5de2836a761705f8d54215234bfe153e",
       "crates/norn-checker-wasm/examples/pack_admission.rs": "a845398868a419b0a8c1a2145c885eee92d6827250d56b19dbe791820156c3c6",
-      "crates/norn-checker/tests/fixtures/composition-bindings.json": "8c3d315738347a5b17277803af5395e712dbfbbd1f658ebe94321764cc03d416",
+      "crates/norn-checker/tests/fixtures/composition-bindings.json": "0439af864753d6be7a50ae897547dd8fe8c0a9241da00d2d30ba9628bc98ddd3",
       "formal/spock/reconciliation.spock": "feb8f42e39ddd8143139d560ec6f400b27b3e38b5fa5e90e82b2f0b535e95c3a",
       "formal/spock/backup.spock": "c9062e94b8536b6b33a60ca96a1895fce40f6fd93693a18934d870b3d4c27145",
       "crates/norn-checker/src/artifact_set/bindings.rs": "eb739f544e53f5b4b82c79cda6a3a5c2f2463c0ad33d9deaa2bc2286afff17d4",
       "crates/norn-checker/src/artifact_set/pack_instances.rs": "2461a86e3ebb72fa253ea5c7ba10d5aa389b9871346827856dbed76d2e25732b",
-      "crates/norn-checker/tests/artifact_set.rs": "1d6685e05c9e974b5af26126c836bf233737f00c2d104e95be2fd974ea260a23"
+      "crates/norn-checker/tests/artifact_set.rs": "04048172dcfd3b6f749218b45d5c2ef6f7a602cd421656037090cef6de3fbbb9"
     }
   },
   "commitAdmissionCorrespondence": {

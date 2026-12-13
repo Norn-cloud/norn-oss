@@ -31,11 +31,8 @@ fn fixtures() -> PathBuf {
 
 /// A case artifact: a fixture path, or `{fixture, patch}`.
 fn artifact(entry: &Value) -> ArtifactEnvelope {
-    let path = entry
-        .as_str()
-        .or_else(|| entry.get("fixture")?.as_str())
-        .expect("fixture path");
-    let mut value = read_json(&fixtures().join(path));
+    let path = entry.as_str().or_else(|| entry["fixture"].as_str());
+    let mut value = read_json(&fixtures().join(path.expect("fixture path")));
     if let Some(Value::Object(patch)) = entry.get("patch") {
         for (key, member) in patch {
             value[key] = member.clone();
@@ -45,13 +42,13 @@ fn artifact(entry: &Value) -> ArtifactEnvelope {
 }
 
 fn artifacts(case: &Value, key: &str) -> Vec<ArtifactEnvelope> {
-    case.get(key)
-        .and_then(Value::as_array)
-        .map_or_default(|entries| entries.iter().map(artifact).collect())
+    let entries = case[key].as_array();
+    entries.map_or_default(|xs| xs.iter().map(artifact).collect())
 }
 
 fn located(f: norn_checker::Diagnostic) -> Vec<String> {
-    let (id, code) = (f.artifact_id.unwrap_or_default(), f.code.as_str().to_owned());
+    let id = f.artifact_id.unwrap_or_default();
+    let code = f.code.as_str().to_owned();
     vec![id, code, f.span.map_or_default(|span| span.pointer)]
 }
 
@@ -65,19 +62,17 @@ fn diagnostics(case: &Value) -> Vec<norn_checker::Diagnostic> {
     let registry: BTreeSet<PropertyTypeName> = case
         .get("registry")
         .map_or_default(|names| serde_json::from_value(names.clone()).expect("registry names"));
-    let tenant = case.get("tenant").map(|tenant| {
-        (
-            tenant["tenantId"].as_str().expect("tenantId").to_owned(),
-            ExtensionNamespace(tenant["namespace"].as_str().expect("namespace").to_owned()),
-        )
+    let ns = case
+        .get("tenant")
+        .map(|t| ExtensionNamespace(t["namespace"].as_str().expect("namespace").to_owned()));
+    let tenant = ns.as_ref().map(|namespace| TenantLayer {
+        tenant_id: case["tenant"]["tenantId"].as_str().expect("tenantId"),
+        namespace,
     });
     let context = EntityArtifactSetContext {
         registry: &registry,
         base: &base,
-        tenant: tenant.as_ref().map(|(tenant_id, namespace)| TenantLayer {
-            tenant_id,
-            namespace,
-        }),
+        tenant,
     };
     check_artifact_set(&candidates, &context)
 }
@@ -100,21 +95,22 @@ fn every_case_reports_exactly_its_expected_findings() {
 
 #[test]
 fn a_narrower_scope_sees_a_broader_one_but_not_the_reverse() {
+    let (acme, beta, demo, org2) = ("tenant_acme", "tenant_beta", "org_demo", "org_other");
     let registry = ScopeRef {
-        org_id: Some("org_demo".to_owned()),
+        org_id: Some(demo.to_owned()),
         environment_id: Some("dev".to_owned()),
         ..ScopeRef::default()
     };
     let [mut tenant, mut other, mut other_org] = [(); 3].map(|()| registry.clone());
-    tenant.tenant_id = Some("tenant_acme".into());
-    other.tenant_id = Some("tenant_beta".into());
-    other_org.org_id = Some("org_other".into());
+    tenant.tenant_id = Some(acme.into());
+    other.tenant_id = Some(beta.into());
+    other_org.org_id = Some(org2.into());
     for (reader, target, expected) in [
         (&tenant, &registry, None),
         (&registry, &registry, None),
-        (&registry, &tenant, Some(("tenantId", "tenant_acme", None))),
-        (&other, &tenant, Some(("tenantId", "tenant_acme", Some("tenant_beta")))),
-        (&tenant, &other_org, Some(("orgId", "org_other", Some("org_demo")))),
+        (&registry, &tenant, Some(("tenantId", acme, None))),
+        (&other, &tenant, Some(("tenantId", acme, Some(beta)))),
+        (&tenant, &other_org, Some(("orgId", org2, Some(demo)))),
     ] {
         assert_eq!(norn_checker::scope_conflict(reader, target), expected);
     }
@@ -192,6 +188,8 @@ fn reconcile_scoped_instances_before_admission() {
         let template = entries.last().expect("leaf").clone();
         let (mut instances, mut proposals) = (Vec::new(), Vec::new());
         let blocked = matches!(mismatch, "downstream" | "dangling");
+        let alt = mismatch == "alternative";
+        let chain = alt || matches!(mismatch, "upstream" | "dangling" | "bad_cycle");
         let keys = mismatch.split('+').filter(|k| contract.get(*k).is_some());
         effect["authority"] = json!("cafe\u{0301}");
         for key in keys.clone() {
@@ -229,9 +227,11 @@ fn reconcile_scoped_instances_before_admission() {
             }
             let endpoint = json!({"artifactId":id,"version":pin.version,"sha256":pin.sha256});
             let target = json!({"instanceId":id,"pack":endpoint});
-            instances.push(json!({"instanceId":id,"scope":pack.scope,"pack":endpoint,"imports":{},
-                "instances":if mismatch == "alternative" && i == 1 {&[][..]} else {children.as_slice()}}));
-            if matches!(mismatch, "upstream" | "alternative" | "dangling" | "bad_cycle") {
+            instances.push(
+                json!({"instanceId":id,"scope":pack.scope,"pack":endpoint,"imports":{},
+                "instances":if alt && i == 1 {&[][..]} else {children.as_slice()}}),
+            );
+            if chain {
                 children = vec![target.clone()];
             }
             if selected == Some(i) {
@@ -275,11 +275,11 @@ fn reconcile_scoped_instances_before_admission() {
             let proposal = &items[0].proposals[0];
             assert_eq!(json!(proposal.effect), contract);
             assert_eq!(proposal.provider.instance_id, "retail.pack.node1");
-            assert_eq!(items[0].required.is_some(), mismatch == "alternative");
+            assert_eq!(items[0].required.is_some(), alt);
         }
         if expected.ends_with("instance_cycle") && mismatch != "downstream" {
             assert_eq!(json!(items[0].reason), "cyclic_selection");
-            assert_eq!(items[0].proposal_count, u64::from(mismatch == "alternative"));
+            assert_eq!(items[0].proposal_count, u64::from(alt));
         }
         let codes: Vec<_> = findings.iter().map(|d| d.code.as_str()).collect();
         let wanted = expected.split('+').filter(|c| !c.is_empty());
