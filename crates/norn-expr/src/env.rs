@@ -985,11 +985,7 @@ impl ZenTypeEnv {
             ("records", JsonValue::Object(records)),
             ("variables", JsonValue::Object(variables)),
         ]);
-        crate::check::units::with_decimal_binding_owners(
-            value,
-            version,
-            &self.0.decimal_binding_owners,
-        )
+        crate::units::with_decimal_binding_owners(value, version, &self.0.decimal_binding_owners)
     }
 
     /// Norn1 canonical JSON bytes of the environment.
@@ -1011,7 +1007,7 @@ impl ZenTypeEnv {
         version: TypeEnvVersion,
     ) -> Result<Vec<u8>, CanonicalJsonError> {
         if version == TypeEnvVersion::V1 {
-            crate::check::units::check_v1_canonical_compatibility(
+            crate::units::check_v1_canonical_compatibility(
                 &self.0.records,
                 &self.0.variables,
                 &self.0.decimal_binding_owners,
@@ -1228,7 +1224,7 @@ impl<'d, 'e> Derivation<'d, 'e> {
         self.insert_inverses(&declared_links, &chains, &mut records);
         self.enrich_intersections(&records);
         records.extend(self.value_records);
-        let owners = crate::check::units::collect_decimal_binding_owners(
+        let owners = crate::units::collect_decimal_binding_owners(
             &self.interfaces,
             &self.intersection_members,
             &records,

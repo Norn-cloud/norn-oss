@@ -1,29 +1,26 @@
-//! Norn-owned expression errors. zen errors are mapped here and never exposed.
+//! Norn-owned expression errors for typed Core evaluation, exact numbers, and
+//! fuel metering.
 //!
-//! `Display`/`Error` are implemented by hand: boundary.toml admits only
-//! `zen-expression` and `norn-ir` as `norn-expr` dependencies, so `thiserror`
-//! is not available in this crate.
+//! `Display`/`Error` are implemented by hand so `ExprError` stays self-contained.
 
 use std::fmt;
 
-/// An error from compiling or evaluating a ZEN expression.
+/// An error from exact numeric conversion, typed value bridging, fuel metering,
+/// or Core program evaluation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ExprError {
-    /// The source failed to lex, parse, or compile.
-    Compile {
-        /// Engine diagnostic (not a stable contract).
-        message: String,
-    },
-    /// Evaluation failed (type error, bad conversion, invalid date, ...).
+    /// Evaluation failed (type contract mismatch, runtime trap, invalid
+    /// decimal site, ...).
     Evaluation {
-        /// Engine diagnostic (not a stable contract).
+        /// Diagnostic detail (not a stable wire contract).
         message: String,
     },
-    /// Evaluation needed more operation units than its [`EvaluationBudget`].
+    /// Evaluation or turn accounting needed more fuel units than its
+    /// [`EvaluationBudget`].
     ///
-    /// Unit counts are deterministic: they depend only on the expression and
-    /// its input, identically natively and on `wasm32-unknown-unknown`.
+    /// Unit counts are deterministic: they depend only on the program and its
+    /// inputs, identically natively and on `wasm32-unknown-unknown`.
     ///
     /// [`EvaluationBudget`]: crate::EvaluationBudget
     BudgetExhausted {
@@ -38,22 +35,6 @@ pub enum ExprError {
         input: String,
         /// Why it was rejected.
         reason: String,
-    },
-    /// The expression produced a value with no Norn [`Value`] representation.
-    ///
-    /// [`Value`]: crate::Value
-    UnsupportedResult {
-        /// Engine type name of the value (for example `"date"`).
-        type_name: String,
-    },
-    /// A [`PreparedAdmission`](crate::PreparedAdmission) was evaluated against
-    /// a [`TzdbBundle`](crate::temporal::TzdbBundle) whose SHA-256 digest
-    /// differs from the bundle it was admitted under.
-    TzdbMismatch {
-        /// SHA-256 digest of the bundle bound at admission.
-        admitted: String,
-        /// SHA-256 digest of the bundle supplied at evaluation.
-        evaluated: String,
     },
     /// An input object has two keys that are one key after NFC normalization
     /// (P6): the bridge refuses rather than keep whichever sorts last.
@@ -71,7 +52,6 @@ pub enum ExprError {
 impl fmt::Display for ExprError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Compile { message } => write!(f, "expression failed to compile: {message}"),
             Self::Evaluation { message } => write!(f, "expression evaluation failed: {message}"),
             Self::BudgetExhausted { limit, used } => write!(
                 f,
@@ -80,17 +60,6 @@ impl fmt::Display for ExprError {
             Self::InvalidNumber { input, reason } => {
                 write!(f, "invalid number `{input}`: {reason}")
             }
-            Self::UnsupportedResult { type_name } => write!(
-                f,
-                "expression produced a `{type_name}` value, which has no Norn value representation"
-            ),
-            Self::TzdbMismatch {
-                admitted,
-                evaluated,
-            } => write!(
-                f,
-                "prepared expression was admitted for tzdb `{admitted}`, not `{evaluated}`"
-            ),
             Self::KeyCollision { key } => {
                 write!(f, "input keys collide after NFC normalization at `{key}`")
             }

@@ -314,3 +314,94 @@ fn val_env_schema_member_paths_do_not_alias_nested_or_array_records() {
         assert_eq!(root, Type::Record(root_id.into()));
     });
 }
+
+#[test]
+fn decimal_binding_v1_refusal_and_v3_owner_hashing() {
+    use norn_expr::env::TypeEnvVersion;
+    use norn_ir::InterfaceName;
+
+    let binding = Type::DecimalBinding {
+        group: "mass".into(),
+    };
+    for ty in [
+        binding.clone(),
+        binding.clone().optional(),
+        binding.clone().list(),
+        binding.clone().list().optional(),
+        binding.optional().list(),
+    ] {
+        let env = ZenTypeEnv::input_only(
+            BTreeMap::from([("qty".to_owned(), ty)]),
+            EnvOptions::default(),
+        )
+        .expect("env");
+        assert!(env.reference_at_version(TypeEnvVersion::V1).is_err());
+        assert_eq!(
+            env.reference_at_version(TypeEnvVersion::V2)
+                .expect("v2")
+                .version,
+            2
+        );
+        assert_eq!(
+            env.reference_at_version(TypeEnvVersion::V3)
+                .expect("v3")
+                .version,
+            3
+        );
+    }
+
+    let make_iface = |name: &str, extends: &[&str], bindings: &[(&str, &str)]| -> InterfaceDef {
+        let properties: Vec<_> = bindings
+            .iter()
+            .map(|(id, group)| {
+                serde_json::json!({"id": id, "type": {"kind": "decimal-binding", "group": group}})
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "name": name,
+            "extends": extends,
+            "properties": properties,
+        }))
+        .expect("interface")
+    };
+    let parent = make_iface("toy.Parent", &[], &[("x", "g"), ("y", "g")]);
+    let child_inherited = make_iface("toy.Child", &["toy.Parent"], &[]);
+    let child_redeclared = make_iface("toy.Child", &["toy.Parent"], &[("x", "g")]);
+    let build = |interfaces: &[InterfaceDef]| {
+        let defs = norn_expr::EntityDefinitions {
+            interfaces,
+            ..Default::default()
+        };
+        ZenTypeEnv::from_artifact_set_for_checking(&defs, &BTreeSet::new(), EnvOptions::default())
+            .expect("env")
+            .bind_interface_self(&InterfaceName("toy.Child".to_owned()))
+            .expect("self")
+    };
+    let inherited = build(&[parent.clone(), child_inherited]);
+    let redeclared = build(&[parent, child_redeclared]);
+    assert_eq!(inherited.reference().expect("ref").version, 3);
+    assert!(inherited.reference_at_version(TypeEnvVersion::V1).is_err());
+    assert_ne!(
+        inherited.to_canonical_value(),
+        redeclared.to_canonical_value()
+    );
+    assert_ne!(
+        inherited.content_sha256().expect("sha"),
+        redeclared.content_sha256().expect("sha")
+    );
+    assert_eq!(
+        inherited
+            .reference_at_version(TypeEnvVersion::V2)
+            .expect("v2"),
+        redeclared
+            .reference_at_version(TypeEnvVersion::V2)
+            .expect("v2")
+    );
+    let v2 = String::from_utf8(
+        inherited
+            .canonical_json_at_version(TypeEnvVersion::V2)
+            .expect("v2 json"),
+    )
+    .expect("utf8");
+    assert!(!v2.contains("decimalBindingOwners"));
+}

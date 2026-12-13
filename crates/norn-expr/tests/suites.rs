@@ -24,13 +24,6 @@ mod support;
 
 #[path = "check.rs"]
 mod check;
-#[path = "corpus.rs"]
-mod corpus;
-#[rustfmt::skip]
-#[path = "cost.rs"]
-mod cost;
-#[path = "decimal_binding_zero.rs"]
-mod decimal_binding_zero;
 #[rustfmt::skip]
 #[allow(clippy::expect_used, reason = "fold assertions")]
 #[path = "decision/aggregate.rs"]
@@ -76,8 +69,6 @@ mod decision_support;
 #[rustfmt::skip]
 #[path = "decision/table_decimals.rs"]
 mod decision_table_decimals;
-#[path = "profile_conformance.rs"]
-mod profile_conformance;
 #[rustfmt::skip]
 #[path = "temporal_intervals.rs"]
 mod temporal_intervals;
@@ -88,6 +79,9 @@ mod type_env;
 fn mixed_decision_graphs_are_refused() -> Result<(), &'static str> {
     use decision_support::{binding, read_json, repo_root, rule};
     use norn_expr::decision::{AdmissionError, AdmittedDecision};
+    use norn_ir::v2::core::{Block, CoreProgram, Let, Literal, Op};
+    use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
+    use norn_ir::v2::ty::CoreType;
     use std::collections::BTreeMap;
 
     let fixture = read_json(
@@ -102,7 +96,7 @@ fn mixed_decision_graphs_are_refused() -> Result<(), &'static str> {
         .and_then(|subs| subs.get(key))
         .ok_or("missing priority decision")?;
     assert!(admit(&rule(&fixture), rule(helper)).is_ok());
-    crate::check_oracle(["", "false"], |raw| -> Result<(), &'static str> {
+    crate::check_oracle([true, false], |flag| -> Result<(), &'static str> {
         let mut root = rule(&fixture);
         let table = root
             .graph
@@ -119,10 +113,25 @@ fn mixed_decision_graphs_are_refused() -> Result<(), &'static str> {
             .ok_or("missing decision table")?;
         let row = table.rules.first_mut().ok_or("missing row")?;
         row.cells.remove("c_total").ok_or("missing input")?;
-        row.cells
-            .insert("c_totla".into(), norn_ir::ZenExpression(raw.into()));
+        row.cells.insert(
+            "c_totla".into(),
+            CoreProgram {
+                params: IdxVec::new(),
+                tables: IdxVec::new(),
+                body: Block {
+                    lets: vec![Let {
+                        id: ValueId::from_raw(0),
+                        ty: CoreType::Bool,
+                        op: Op::Const {
+                            value: Literal::Bool(flag),
+                        },
+                    }],
+                    result: ValueId::from_raw(0),
+                },
+            },
+        );
         assert!(
-            matches!(admit(&root, rule(helper)), Err(AdmissionError::InvalidSchema {path,..}) if path.ends_with("rules[0].c_totla"))
+            matches!(admit(&root, rule(helper)), Err(AdmissionError::InvalidSchema { path, .. }) if path.ends_with("rules[0].c_totla"))
         );
         Ok(())
     })?;
@@ -135,7 +144,7 @@ fn mixed_decision_graphs_are_refused() -> Result<(), &'static str> {
         });
         let expected = target.rule_id.clone();
         assert!(
-            matches!(admit(&root, child), Err(AdmissionError::NotDecisionGraph {rule_id,..}) if rule_id == expected)
+            matches!(admit(&root, child), Err(AdmissionError::NotDecisionGraph { rule_id, .. }) if rule_id == expected)
         );
     }
     Ok(())
