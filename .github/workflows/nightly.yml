@@ -11,7 +11,7 @@ jobs:
   group:
     name: nightly (${{ matrix.task }})
     if: ${{ github.ref == 'refs/heads/main' }}
-    runs-on: ${{ matrix.task != 'core' && vars.NORN_MAIN_RUNNER != '' && (github.event_name == 'schedule' || (contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.actor) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.triggering_actor))) && vars.NORN_MAIN_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ matrix.task != 'core' && vars.NORN_NIGHTLY_RUNNER != '' && (github.event_name == 'schedule' || (contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.actor) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.triggering_actor))) && vars.NORN_NIGHTLY_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 120
     permissions:
       contents: read # Check out main with its history.
@@ -92,7 +92,7 @@ jobs:
       matrix:
         suite: [deep-property-dst, vopr]
     if: ${{ github.ref == 'refs/heads/main' }}
-    runs-on: ${{ vars.NORN_MAIN_RUNNER != '' && (github.event_name == 'schedule' || (contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.actor) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.triggering_actor))) && vars.NORN_MAIN_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.NORN_NIGHTLY_RUNNER != '' && (github.event_name == 'schedule' || (contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.actor) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.triggering_actor))) && vars.NORN_NIGHTLY_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 90
     permissions:
       contents: read # Check out main to run high-budget property and DST suites.
@@ -276,7 +276,7 @@ jobs:
   mutants-kernel-authz:
     name: nightly (mutants-kernel-authz)
     if: ${{ github.ref == 'refs/heads/main' }}
-    runs-on: ${{ vars.NORN_MAIN_RUNNER != '' && (github.event_name == 'schedule' || (contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.actor) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.triggering_actor))) && vars.NORN_MAIN_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.NORN_NIGHTLY_RUNNER != '' && (github.event_name == 'schedule' || (contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.actor) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.triggering_actor))) && vars.NORN_NIGHTLY_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 60
     permissions:
       contents: read # Check out main to run targeted mutation testing on kernel, cell, and authz modules.

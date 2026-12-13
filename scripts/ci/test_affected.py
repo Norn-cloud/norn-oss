@@ -589,14 +589,26 @@ class WorkflowTests(unittest.TestCase):
         test = self.jobs["test"]
         self.assertEqual(self.jobs["core"]["needs"], ["plan"])
         self.assertEqual(test["needs"], ["plan"])
-        self.assertEqual(self.jobs["cache"]["needs"], ["plan", "core", "test", "verus"])
+        self.assertEqual(self.jobs["spock"]["needs"], ["plan"])
+        self.assertEqual(self.jobs["spock"]["runs-on"], "ubuntu-24.04")
+        self.assertEqual(self.jobs["cache"]["needs"], ["plan", "core", "test", "verus", "spock"])
         self.assertNotIn("always()", self.jobs["cache"]["if"])
+        self.assertIn("!cancelled()", self.jobs["cache"]["if"])
         self.assertIn("needs.verus.result == 'success'", self.jobs["cache"]["if"])
-        self.assertEqual(self.jobs["ci"]["needs"], ["plan", "core", "test", "verus"])
+        self.assertIn("needs.spock.result == 'success'", self.jobs["cache"]["if"])
+        self.assertEqual(self.jobs["ci"]["needs"], ["plan", "core", "test", "verus", "spock"])
         self.assertIn("needs.plan.result == 'success'", test["if"])
         self.assertIn("needs.plan.outputs.groups != '[]'", test["if"])
         self.assertNotIn("always()", test["if"])
+        self.assertIn("matrix.task != 'checks-lint'", test["runs-on"])
         self.assertEqual(test["env"]["CARGO_PROFILE_WASM_CELL_CODEGEN_UNITS"], "16")
+        for job_name in ("core", "test"):
+            upload = next(step for step in self.jobs[job_name]["steps"] if step.get("name") == "Hand the Moon task cache to the cache job")
+            self.assertEqual(upload["with"]["retention-days"], 7)
+        nightly = yaml.safe_load((affected.REPO / ".github/workflows/nightly.yml").read_text(encoding="utf-8"))["jobs"]
+        for job_name in ("group", "deep-property-dst", "mutants-kernel-authz"):
+            self.assertIn("vars.NORN_NIGHTLY_RUNNER", nightly[job_name]["runs-on"])
+            self.assertNotIn("vars.NORN_MAIN_RUNNER", nightly[job_name]["runs-on"])
         rust_tasks = yaml.safe_load((affected.REPO / "moon.yml").read_text(encoding="utf-8"))["tasks"]
         feature_inputs = rust_tasks["features"]["inputs"]
         self.assertIn("$NORN_FEATURES_KEY", feature_inputs)
@@ -2393,7 +2405,7 @@ echo "$NORN_UPSTREAM_FIXTURE_DIR" >> ran
                 result = subprocess.run(
                     ["/bin/bash", "-c", step["run"]],
                     env={"EVENT": event, "DRAFT": "false", "PLAN": plan, "CORE": core,
-                         "TEST_GROUPS": groups, "TEST": "skipped", "VERUS": "success"},
+                         "TEST_GROUPS": groups, "TEST": "skipped", "VERUS": "success", "SPOCK": "success"},
                     capture_output=True, text=True, check=False,
                 )
                 self.assertEqual(result.returncode, expected, result.stdout)

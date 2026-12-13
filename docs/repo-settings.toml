@@ -98,8 +98,14 @@ allowlist_variable = "NORN_FAST_RUNNER_USERS"
 
 [runners.main]
 label_variable = "NORN_MAIN_RUNNER"
-events = ["merge_group", "push", "schedule", "workflow_dispatch"]
-push_branch = "main"
+events = ["merge_group", "push", "workflow_dispatch"]
+push_branches = ["main", "staging"]
+allowlisted_roles = ["actor", "triggering_actor"]
+allowlist_variable = "NORN_FAST_RUNNER_USERS"
+
+[runners.nightly]
+label_variable = "NORN_NIGHTLY_RUNNER"
+events = ["schedule", "workflow_dispatch"]
 allowlisted_roles = ["actor", "triggering_actor"]
 allowlist_variable = "NORN_FAST_RUNNER_USERS"
 allow_schedule_without_actor_allowlist = true

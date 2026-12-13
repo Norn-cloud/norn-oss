@@ -9,8 +9,8 @@ for self-hosted jobs and baked VMs, and `local` elsewhere. Override with
 
 | Pool | Label | Repository variable | Runs | Runners |
 |---|---|---|---|---|
-| Pull request | `norn-pr` | `NORN_PR_RUNNER` | heavy `test` groups of same-repository pull requests by maintainers | 2, at most 3 |
-| Main | `norn-main` | `NORN_MAIN_RUNNER` | heavy `test` groups of merge groups, pushes to `main`, and `nightly` | 1, at most 2 |
+| Pull request | `norn-pr` | `NORN_PR_RUNNER` | heavy `test` groups (except `checks-lint`) of same-repo maintainer PRs | 2, at most 3 |
+| Main | `norn-main` | `NORN_MAIN_RUNNER` | heavy `test` groups of merge groups and pushes to `main` or `staging` | 1, at most 2 |
 
 Each pool uses one size. Native jobs reuse the exact tested main gate or
 rebuild it. Lint restores lint archives. Cell restores cell/demo archives
@@ -86,12 +86,11 @@ Heavy `test` jobs install checksum-pinned `mbx` 2.0.0 and fetch scoped S3/R2
 credentials from the configured external secret store (`NORN_OIDC_VAULT_API`)
 over GitHub OIDC (`scripts/ci/oidc-secrets.sh`):
 
-- **Writer (`main` push only):** enters the `ci-cache-writer` GitHub environment
-  (custom branch policy: `main` only), authenticates with
+- **Writer (`main` and `staging` pushes):** enters `ci-cache-writer`
+  (custom branch policy: `main`, `staging`), uses
   `NORN_CACHE_WRITER_{IDENTITY,PROJECT}_ID`, and runs `mbx` with
-  `MBX_REMOTE_MODE=read-write` against `s3://<bucket>/mbx-oss` (14-day object
-  lifecycle expiry).
-- **Reader (same-repo pull requests, merge groups, nightly):** authenticates
+  `MBX_REMOTE_MODE=read-write` on `s3://<bucket>/mbx-oss` (14-day expiry).
+- **Reader (same-repo PRs, merge groups, nightly):** authenticates
   with repository-level `NORN_CACHE_READER_{IDENTITY,PROJECT}_ID` and
   runs `mbx` with `MBX_REMOTE_MODE=read-only`.
 - **Fork pull requests or unconfigured runs:** receive no OIDC credentials and
@@ -99,12 +98,12 @@ over GitHub OIDC (`scripts/ci/oidc-secrets.sh`):
 
 ### Moon task cache
 
-Pull requests and merge groups restore the Moon task cache of `main` and run
-with `MOON_CACHE=read`; they never write it. A push to `main` runs with
-`MOON_CACHE=read-write`, prunes stale outputs (`moon clean --lifetime "1 day"`),
-hands its `.moon/cache` to the `cache` job as a one-day artifact, and only that
-job saves it to the Actions cache, after the test jobs and even when one fails.
-The workflow never cancels a push run, and each group's save is serialized.
+PRs and merge groups restore the Moon cache with `MOON_CACHE=read`; they never
+write it. A `main` or `staging` push runs `MOON_CACHE=read-write`, prunes stale
+outputs (`moon clean --lifetime "1 day"`), hands `.moon/cache` to `cache` as a
+7-day artifact, and saves it only on green runs; FF promotion to `main` copies
+the passing `staging` artifacts into `main`'s cache without rerunning tests.
+Push runs never cancel, and each group's save is serialized.
 
 ## Warm image
 
