@@ -252,103 +252,106 @@ fn assert_refuse(
     err.to_string()
 }
 
-#[test]
-fn invoice_creation_approval_replay_and_laws() {
-    let fixture = Definitions::new();
-    let mut cell = fixture.cell();
-    let rules = [rule(INVOICE_RULE, None)];
-    let unbound = fixture.catalog(&rules);
-    let catalog = fixture
-        .catalog(&rules)
-        .with_transition_guards(&fixture.guards);
-    let members = Members(&[SUBMITTER, APPROVER]);
-    let create = action("ledger.invoice.submit");
-    let approve = action("ledger.invoice.approve");
-    let first = call(
-        &create,
-        SUBMITTER,
-        json!({"invoice_id":"INV-1","tax_code":"STD","amount":100}),
-        "create",
-    );
-    committed(commit(&mut cell, &catalog, &first, &members));
-    let invoice = values(&cell, INVOICE, "INV-1");
-    let posting = values(&cell, "ledger.Posting", "INV-1");
-    let numbers = [
-        &invoice["amount"],
-        &invoice["tax"],
-        &invoice["total"],
-        &posting["amount"],
-    ]
-    .map(|value| {
-        value
-            .as_i64()
-            .unwrap_or_else(|| value.as_str().unwrap().parse().unwrap())
-    });
-    insta::assert_snapshot!(format!("{numbers:?}"), @"[100, 5, 105, 105]");
-    assert_eq!(invoice["status"], "submitted");
-    assert_eq!(invoice["submitted_by"], SUBMITTER);
-    let before = cell.owner().read().dump().unwrap();
-    assert!(matches!(
-        commit(&mut cell, &catalog, &first, &members).unwrap(),
-        ActionOutcome::Replayed { .. }
-    ));
-    assert_eq!(cell.owner().read().dump().unwrap(), before);
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn invoice_creation_approval_replay_and_laws(request_key in "create-[a-z]{1,14}") {
+        let fixture = Definitions::new();
+        let mut cell = fixture.cell();
+        let rules = [rule(INVOICE_RULE, None)];
+        let unbound = fixture.catalog(&rules);
+        let catalog = fixture
+            .catalog(&rules)
+            .with_transition_guards(&fixture.guards);
+        let members = Members(&[SUBMITTER, APPROVER]);
+        let create = action("ledger.invoice.submit");
+        let approve = action("ledger.invoice.approve");
+        let first = call(
+            &create,
+            SUBMITTER,
+            json!({"invoice_id":"INV-1","tax_code":"STD","amount":100}),
+            request_key.as_str(),
+        );
+        committed(commit(&mut cell, &catalog, &first, &members));
+        let invoice = values(&cell, INVOICE, "INV-1");
+        let posting = values(&cell, "ledger.Posting", "INV-1");
+        let numbers = [
+            &invoice["amount"],
+            &invoice["tax"],
+            &invoice["total"],
+            &posting["amount"],
+        ]
+        .map(|value| {
+            value
+                .as_i64()
+                .unwrap_or_else(|| value.as_str().unwrap().parse().unwrap())
+        });
+        assert_eq!(numbers, [100, 5, 105, 105]);
+        assert_eq!(invoice["status"], "submitted");
+        assert_eq!(invoice["submitted_by"], SUBMITTER);
+        let before = cell.owner().read().dump().unwrap();
+        assert!(matches!(
+            commit(&mut cell, &catalog, &first, &members).unwrap(),
+            ActionOutcome::Replayed { .. }
+        ));
+        assert_eq!(cell.owner().read().dump().unwrap(), before);
 
-    for (id, tax, amount, code) in [
-        ("INV-1", "STD", 900, "action.write_mode_failed"),
-        ("INV-2", "NEG", 100, "core.laws.violated"),
-    ] {
+        for (id, tax, amount, code) in [
+            ("INV-1", "STD", 900, "action.write_mode_failed"),
+            ("INV-2", "NEG", 100, "core.laws.violated"),
+        ] {
+            let second = call(
+                &create,
+                SUBMITTER,
+                json!({"invoice_id":id,"tax_code":tax,"amount":amount}),
+                id,
+            );
+            assert_refuse(&mut cell, code, |cell| {
+                commit(cell, &catalog, &second, &members)
+            });
+        }
+        assert!(values(&cell, INVOICE, "INV-2").is_null());
+        assert!(values(&cell, "ledger.Posting", "INV-2").is_null());
+
+        let mut sibling = approve.clone();
+        sibling.independent_of.clear();
+        sibling.action_id = "ledger.invoice.fast_approve".into();
+        for (action, actor, catalog, key) in [
+            (&approve, SUBMITTER, &catalog, "own"),
+            (&sibling, SUBMITTER, &catalog, "sibling"),
+            (&approve, APPROVER, &unbound, "approve"),
+        ] {
+            let request = call(action, actor, json!({"invoice_id":"INV-1"}), key);
+            let err = assert_refuse(&mut cell, "action.permission_denied", |cell| {
+                commit(cell, catalog, &request, &members)
+            });
+            if key == "approve" {
+                assert!(err.contains("not bound"));
+            }
+        }
+        let facts = "[{op: 'transition', objectType: 'ledger.Invoice', key: 'INV-1', lifecycle: 'status', transition: 'approve'}]";
+        let routed_rules = [rule(INVOICE_RULE, Some(facts))];
+        let routed = fixture
+            .catalog(&routed_rules)
+            .with_transition_guards(&fixture.guards);
         let second = call(
             &create,
             SUBMITTER,
-            json!({"invoice_id":id,"tax_code":tax,"amount":amount}),
-            id,
+            json!({"invoice_id":"INV-2","tax_code":"STD","amount":100}),
+            "routed",
         );
-        assert_refuse(&mut cell, code, |cell| {
-            commit(cell, &catalog, &second, &members)
-        });
+        assert!(
+            assert_refuse(&mut cell, "core.txn.unchecked_writer", |cell| commit(
+                cell, &routed, &second, &members
+            ))
+            .contains(GUARDED)
+        );
+        let independent = call(&approve, APPROVER, json!({"invoice_id":"INV-1"}), "approve");
+        committed(commit(&mut cell, &catalog, &independent, &members));
+        let invoice = values(&cell, INVOICE, "INV-1");
+        assert_eq!(invoice["status"], "approved");
+        assert_eq!(invoice["submitted_by"], SUBMITTER);
     }
-    assert!(values(&cell, INVOICE, "INV-2").is_null());
-    assert!(values(&cell, "ledger.Posting", "INV-2").is_null());
-
-    let mut sibling = approve.clone();
-    sibling.independent_of.clear();
-    sibling.action_id = "ledger.invoice.fast_approve".into();
-    for (action, actor, catalog, key) in [
-        (&approve, SUBMITTER, &catalog, "own"),
-        (&sibling, SUBMITTER, &catalog, "sibling"),
-        (&approve, APPROVER, &unbound, "approve"),
-    ] {
-        let request = call(action, actor, json!({"invoice_id":"INV-1"}), key);
-        let err = assert_refuse(&mut cell, "action.permission_denied", |cell| {
-            commit(cell, catalog, &request, &members)
-        });
-        if key == "approve" {
-            assert!(err.contains("not bound"));
-        }
-    }
-    let facts = "[{op: 'transition', objectType: 'ledger.Invoice', key: 'INV-1', lifecycle: 'status', transition: 'approve'}]";
-    let routed_rules = [rule(INVOICE_RULE, Some(facts))];
-    let routed = fixture
-        .catalog(&routed_rules)
-        .with_transition_guards(&fixture.guards);
-    let second = call(
-        &create,
-        SUBMITTER,
-        json!({"invoice_id":"INV-2","tax_code":"STD","amount":100}),
-        "routed",
-    );
-    assert!(
-        assert_refuse(&mut cell, "core.txn.unchecked_writer", |cell| commit(
-            cell, &routed, &second, &members
-        ))
-        .contains(GUARDED)
-    );
-    let independent = call(&approve, APPROVER, json!({"invoice_id":"INV-1"}), "approve");
-    committed(commit(&mut cell, &catalog, &independent, &members));
-    let invoice = values(&cell, INVOICE, "INV-1");
-    assert_eq!(invoice["status"], "approved");
-    assert_eq!(invoice["submitted_by"], SUBMITTER);
 }
 
 proptest::proptest! {
