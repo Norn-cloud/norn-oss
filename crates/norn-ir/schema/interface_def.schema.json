@@ -4,19 +4,13 @@
   "description": "An interface: the properties and links every implementing object type\nhas, and the invariants every such object satisfies.",
   "type": "object",
   "properties": {
-    "consumption": {
-      "description": "Substructural consumption discipline inherited monotonically by child interfaces and implementers. Omitted when `unrestricted`.",
-      "$ref": "#/$defs/ConsumptionMode"
+    "name": {
+      "description": "Unique name, across interfaces and object types.",
+      "$ref": "#/$defs/InterfaceName"
     },
-    "description": {
-      "type": "string"
-    },
-    "disjointWith": {
-      "description": "Interfaces mutually exclusive with this one; no interface or object type may inherit both. Omitted when empty.",
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/InterfaceName"
-      }
+    "role": {
+      "description": "Declared concept role; omission inherits, then defaults to `thing`.",
+      "$ref": "#/$defs/ConceptRole"
     },
     "extends": {
       "description": "Parent contracts. All members, constraints, markings and invariants apply.",
@@ -25,18 +19,25 @@
         "$ref": "#/$defs/InterfaceName"
       }
     },
-    "invariants": {
-      "description": "Invariants every implementing object type satisfies, in addition to\nits own and inherited invariants. Omitted when empty.",
+    "disjointWith": {
+      "description": "Interfaces mutually exclusive with this one; no interface or object type may inherit both. Omitted when empty.",
       "type": "array",
       "items": {
-        "$ref": "#/$defs/Invariant"
+        "$ref": "#/$defs/InterfaceName"
       }
     },
-    "lifecycles": {
-      "description": "Lifecycles every implementing object type and child interface inherits with non-weakening narrowing. Omitted when empty.",
+    "description": {
+      "type": "string"
+    },
+    "status": {
+      "description": "The definition's resource status. Omitted means `active`.",
+      "$ref": "#/$defs/ResourceStatus"
+    },
+    "properties": {
+      "description": "Required properties, in presentation order. Omitted when empty.",
       "type": "array",
       "items": {
-        "$ref": "#/$defs/Lifecycle"
+        "$ref": "#/$defs/InterfaceProperty"
       }
     },
     "links": {
@@ -53,24 +54,23 @@
         "$ref": "#/$defs/MarkingId"
       }
     },
-    "name": {
-      "description": "Unique name, across interfaces and object types.",
-      "$ref": "#/$defs/InterfaceName"
-    },
-    "properties": {
-      "description": "Required properties, in presentation order. Omitted when empty.",
+    "invariants": {
+      "description": "Invariants every implementing object type satisfies, in addition to\nits own and inherited invariants. Omitted when empty.",
       "type": "array",
       "items": {
-        "$ref": "#/$defs/InterfaceProperty"
+        "$ref": "#/$defs/Invariant"
       }
     },
-    "role": {
-      "description": "Declared concept role; omission inherits, then defaults to `thing`.",
-      "$ref": "#/$defs/ConceptRole"
+    "lifecycles": {
+      "description": "Lifecycles every implementing object type and child interface inherits with non-weakening narrowing. Omitted when empty.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Lifecycle"
+      }
     },
-    "status": {
-      "description": "The definition's resource status. Omitted means `active`.",
-      "$ref": "#/$defs/ResourceStatus"
+    "consumption": {
+      "description": "Substructural consumption discipline inherited monotonically by child interfaces and implementers. Omitted when `unrestricted`.",
+      "$ref": "#/$defs/ConsumptionMode"
     }
   },
   "additionalProperties": false,
@@ -78,10 +78,10 @@
     "name"
   ],
   "$defs": {
-    "CalendarDate": {
-      "description": "An ISO 8601 calendar date `YYYY-MM-DD` with no time and no zone.",
+    "InterfaceName": {
+      "description": "Qualified name of an interface: the object type name grammar\n([`OBJECT_TYPE_NAME_PATTERN`], `party.Party`). Interfaces and object types\nshare one name space.",
       "type": "string",
-      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*\\.[A-Z][A-Za-z0-9]*$"
     },
     "ConceptRole": {
       "description": "Semantic role of an ordinary concept, independent of lifecycle presence.",
@@ -98,130 +98,81 @@
         }
       ]
     },
-    "ConstraintClass": {
-      "description": "How a declared invariant is applied at a write boundary.",
+    "ResourceStatus": {
+      "description": "The resource status of a definition named by `N` (an object type or an\ninterface), tagged by `state`.",
       "oneOf": [
         {
-          "description": "A command that would violate the invariant is refused atomically.\nObservations still record the external state and emit a finding.",
-          "type": "string",
-          "const": "integrity"
+          "description": "Published for trial; its shape may still change incompatibly.",
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "experimental"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "state"
+          ]
         },
         {
-          "description": "A violation does not refuse a command or observation. Observed\nviolations produce expectation findings.",
-          "type": "string",
-          "const": "quality"
+          "description": "Stable: changes follow the compatibility rules of its package.",
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "active"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "state"
+          ]
+        },
+        {
+          "description": "Still valid, but new use is discouraged.",
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "deprecated"
+            },
+            "since": {
+              "description": "The date the definition was deprecated.",
+              "$ref": "#/$defs/CalendarDate"
+            },
+            "replacedBy": {
+              "description": "The definition that replaces it, of the same kind.",
+              "$ref": "#/$defs/InterfaceName"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "state",
+            "since"
+          ]
         }
       ]
     },
-    "ConsumptionMode": {
-      "description": "Substructural instance consumption discipline (`unrestricted < affine < linear`).",
-      "oneOf": [
-        {
-          "description": "Instances may be read, mutated, or left open indefinitely (default).",
-          "type": "string",
-          "const": "unrestricted"
-        },
-        {
-          "description": "Instances may be consumed at most once (no double-spend; may expire or cancel unused).",
-          "type": "string",
-          "const": "affine"
-        },
-        {
-          "description": "Instances must be consumed exactly once (no double-spend and no stranded non-terminal states).",
-          "type": "string",
-          "const": "linear"
-        }
-      ]
-    },
-    "DecimalLiteral": {
-      "description": "An exact decimal number written as a JSON string: an optional `-`, an\ninteger part without leading zeros, and an optional fraction\n(`\"0\"`, `\"-12\"`, `\"19.990\"`). No exponent, no `+`.\n\nTrailing fraction zeros are kept: they carry the literal's scale.",
+    "CalendarDate": {
+      "description": "An ISO 8601 calendar date `YYYY-MM-DD` with no time and no zone.",
       "type": "string",
-      "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"
-    },
-    "DimensionPath": {
-      "description": "A property reached by zero or more declared directional link roles.",
-      "type": "object",
-      "properties": {
-        "links": {
-          "description": "Forward or inverse roles, in traversal order; empty means the root object.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/LinkId"
-          }
-        },
-        "property": {
-          "description": "The terminal property.",
-          "$ref": "#/$defs/PropertyId"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "property"
-      ]
-    },
-    "EnumValue": {
-      "description": "One declared value of an `enum` property.",
-      "type": "object",
-      "properties": {
-        "description": {
-          "type": "string"
-        },
-        "value": {
-          "description": "The stored value; stable once published.",
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "value"
-      ]
-    },
-    "InterfaceLink": {
-      "description": "One required link of an interface: every implementing type has a link\nwith this id whose target and cardinality narrow the requirement's.\n\nA requirement names no inverse and no link properties: an interface is a\nread contract on the implementing type, and cannot add members to the\ntarget.",
-      "type": "object",
-      "properties": {
-        "cardinality": {
-          "description": "The widest cardinality an implementing link may have.",
-          "$ref": "#/$defs/LinkCardinality"
-        },
-        "description": {
-          "type": "string"
-        },
-        "id": {
-          "description": "Unique id among the interface's requirements; never contains `__`.",
-          "$ref": "#/$defs/LinkId"
-        },
-        "target": {
-          "description": "The widest target an implementing link may have: an object type (or\na subtype of it) or an interface (or a type implementing it).",
-          "$ref": "#/$defs/ObjectTypeName"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "id",
-        "target",
-        "cardinality"
-      ]
-    },
-    "InterfaceName": {
-      "description": "Qualified name of an interface: the object type name grammar\n([`OBJECT_TYPE_NAME_PATTERN`], `party.Party`). Interfaces and object types\nshare one name space.",
-      "type": "string",
-      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*\\.[A-Z][A-Za-z0-9]*$"
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
     },
     "InterfaceProperty": {
       "description": "One required property of an interface: an id, a type an implementing\nproperty must narrow, and constraints that apply to it.\n\nA requirement has no default and is never `computed`: an interface is a\nread contract, and an implementing type may satisfy it with a stored or a\ncomputed property.",
       "type": "object",
       "properties": {
-        "constraints": {
-          "description": "Constraints every implementing property is held to. Omitted when\nempty.",
-          "$ref": "#/$defs/PropertyConstraints"
+        "id": {
+          "description": "Unique id within the interface; never contains `__`.",
+          "$ref": "#/$defs/PropertyId"
         },
         "description": {
           "type": "string"
         },
-        "id": {
-          "description": "Unique id within the interface; never contains `__`.",
-          "$ref": "#/$defs/PropertyId"
+        "type": {
+          "description": "The widest type an implementing property may have.",
+          "$ref": "#/$defs/PropertyType"
         },
         "markings": {
           "description": "Classification markings required of every implementing property.\nImplementations may add markings but cannot remove these. Omitted when\nempty.",
@@ -230,9 +181,9 @@
             "$ref": "#/$defs/MarkingId"
           }
         },
-        "type": {
-          "description": "The widest type an implementing property may have.",
-          "$ref": "#/$defs/PropertyType"
+        "constraints": {
+          "description": "Constraints every implementing property is held to. Omitted when\nempty.",
+          "$ref": "#/$defs/PropertyConstraints"
         }
       },
       "additionalProperties": false,
@@ -240,418 +191,6 @@
         "id",
         "type"
       ]
-    },
-    "Invariant": {
-      "description": "One declared invariant of an object type or interface.",
-      "type": "object",
-      "properties": {
-        "classification": {
-          "description": "Whether violations reject commands (`integrity`) or remain findings\n(`quality`). Omitted wire values mean `integrity` for compatibility.",
-          "$ref": "#/$defs/ConstraintClass"
-        },
-        "description": {
-          "type": "string"
-        },
-        "expression": {
-          "description": "A boolean ZEN Expression over the object's or interface's properties.",
-          "$ref": "#/$defs/ZenExpression"
-        },
-        "id": {
-          "description": "Unique id among the type's invariants, inherited ones included.",
-          "$ref": "#/$defs/InvariantId"
-        },
-        "message": {
-          "description": "What a commit that violates the invariant reports; non-blank.",
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "id",
-        "expression",
-        "message"
-      ]
-    },
-    "InvariantId": {
-      "description": "Id of an [`Invariant`], unique within its owner's effective invariant\ncontract. Same grammar as a property id ([`MEMBER_ID_PATTERN`]); invariants\nhave their own name space.",
-      "type": "string",
-      "pattern": "^[a-z][a-z0-9_]*$"
-    },
-    "JsonValue": {
-      "anyOf": [
-        {
-          "type": "null"
-        },
-        {
-          "type": "boolean"
-        },
-        {
-          "type": "number",
-          "format": "double"
-        },
-        {
-          "type": "string"
-        },
-        {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/JsonValue"
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": {
-            "$ref": "#/$defs/JsonValue"
-          }
-        }
-      ]
-    },
-    "Lifecycle": {
-      "description": "The declared state machine of one `enum` property of an object type.",
-      "type": "object",
-      "properties": {
-        "description": {
-          "type": "string"
-        },
-        "endings": {
-          "description": "LIFE-SOUND-1: the declared endings and their outcomes. A run is sound\nwhen it can always reach one. A non-`resting` ending is a terminal\nstate; a `resting` ending is a non-terminal state a perpetual object\nmay stay in (an account, an item). A terminal state with no entry here\nis an unclassified ending. Omitted when empty.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/LifecycleEnding"
-          }
-        },
-        "events": {
-          "description": "LIFE-SOUND-6: the external event kinds an object of this lifecycle can\nreceive (connector observations, provider results, counterparty\ncancellations). Every reachable non-terminal state handles each one by\nan event-triggered transition or an explicit `ignoredIn` entry.\nOmitted when empty.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/LifecycleEvent"
-          }
-        },
-        "immutable": {
-          "description": "States in which non-lifecycle properties cannot be written. Declared\ntransitions may still leave these states. Omitted when empty.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "initial": {
-          "description": "The states a new object may be created in; non-empty. The property's\ndefault, if any, must be one of them.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "pathProperties": {
-          "description": "Structural ordering laws, checked over every declared transition path.\nGuards can remove paths but cannot introduce a path that avoids `via`.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/LifecyclePathProperty"
-          }
-        },
-        "property": {
-          "description": "The lifecycle property: a stored, non-nullable `enum` property of the\ntype (declared, inherited, or added by an extension). Its values are\nthe states.",
-          "$ref": "#/$defs/PropertyId"
-        },
-        "terminal": {
-          "description": "Absorbing states: no transition leaves them. Every other state has at\nleast one outgoing transition. Omitted when empty.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "transitions": {
-          "description": "The allowed transitions, in presentation order. A write that changes\nthe property from `a` to `b` is allowed exactly when a transition has\n`a` in `from` and `to == b`. Omitted when empty.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/Transition"
-          }
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "property",
-        "initial"
-      ]
-    },
-    "LifecycleEnding": {
-      "description": "One declared ending of a lifecycle.",
-      "type": "object",
-      "properties": {
-        "outcome": {
-          "description": "What ending in it means.",
-          "$ref": "#/$defs/LifecycleOutcome"
-        },
-        "state": {
-          "description": "The state; listed once.",
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "state",
-        "outcome"
-      ]
-    },
-    "LifecycleEvent": {
-      "description": "An external event kind a lifecycle receives.",
-      "type": "object",
-      "properties": {
-        "id": {
-          "description": "The event id, same grammar as a transition id; unique per lifecycle.",
-          "type": "string"
-        },
-        "ignoredIn": {
-          "description": "States in which the event is deliberately ignored, each with a reason.\nOmitted when empty.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/LifecycleIgnore"
-          }
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "id"
-      ]
-    },
-    "LifecycleIgnore": {
-      "description": "States in which an external event is ignored on purpose.",
-      "type": "object",
-      "properties": {
-        "reason": {
-          "description": "Why ignoring it there is correct; non-blank.",
-          "type": "string"
-        },
-        "states": {
-          "description": "The states; non-empty.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "states",
-        "reason"
-      ]
-    },
-    "LifecycleOutcome": {
-      "description": "How a lifecycle run ended.",
-      "oneOf": [
-        {
-          "description": "The run did what it was for.",
-          "type": "string",
-          "const": "completed"
-        },
-        {
-          "description": "The run was undone and every dispatched effect was compensated.",
-          "type": "string",
-          "const": "compensated"
-        },
-        {
-          "description": "The run was abandoned before any uncompensated effect.",
-          "type": "string",
-          "const": "cancelled"
-        },
-        {
-          "description": "An obligation was breached and the breach is visible (a remedy owed).",
-          "type": "string",
-          "const": "breached_visible"
-        },
-        {
-          "description": "A non-terminal state a perpetual object may rest in indefinitely.",
-          "type": "string",
-          "const": "resting"
-        }
-      ]
-    },
-    "LifecyclePathProperty": {
-      "description": "Every path from an initial state to `target` must visit `via`, including\nthe initial and target states. An unreachable target satisfies this law\nvacuously, but is independently rejected by the reachability check.",
-      "type": "object",
-      "properties": {
-        "target": {
-          "description": "Destination state.",
-          "type": "string"
-        },
-        "via": {
-          "description": "Required state on every path to the destination.",
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "target",
-        "via"
-      ]
-    },
-    "LinkCardinality": {
-      "description": "The cardinality of a link, declared on both ends.\n\n`to` and `from` together give the relation's shape: `one`/`one` is 1:1,\n`one`/`many` is N:1 from the source (1:N from the target), and\n`many`/`many` is N:M. `required` is Gel's `required`: every source object\nlinks to at least one target.",
-      "type": "object",
-      "properties": {
-        "from": {
-          "description": "How many source objects link to one target: the multiplicity of the\ninverse role.",
-          "$ref": "#/$defs/Multiplicity"
-        },
-        "required": {
-          "description": "Whether every source object links to at least one target. Defaults to\n`false`; the canonical form omits `false`.",
-          "type": "boolean"
-        },
-        "to": {
-          "description": "How many targets one source object links to.",
-          "$ref": "#/$defs/Multiplicity"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "to",
-        "from"
-      ]
-    },
-    "LinkId": {
-      "description": "A role name of a link: the link id on the source type, or the inverse\non the target type. Same grammar as a property id\n([`MEMBER_ID_PATTERN`]); properties, links, and inverse roles share one\nmember name space per object type.",
-      "type": "string",
-      "pattern": "^[a-z][a-z0-9_]*$"
-    },
-    "MarkingId": {
-      "description": "Stable identity of a data marking.",
-      "type": "string",
-      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"
-    },
-    "Multiplicity": {
-      "description": "How many objects one end of a link may relate to (Gel `single`/`multi`).",
-      "oneOf": [
-        {
-          "description": "At most one.",
-          "type": "string",
-          "const": "one"
-        },
-        {
-          "description": "Any number.",
-          "type": "string",
-          "const": "many"
-        }
-      ]
-    },
-    "ObjectTypeName": {
-      "description": "Qualified name of an object type: dotted lower-case namespace segments and\na PascalCase type name (`retail.Sku`, `hr.Employee`), the form v1\n`objectKind` already uses. The namespace segments are the type's domain\nnamespace ([`Self::domain`]).",
-      "type": "string",
-      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*\\.[A-Z][A-Za-z0-9]*$"
-    },
-    "PropertyAdditivity": {
-      "description": "METRIC-ADDITIVITY-1: aggregation semantics belong to the numeric type.\nMissing declarations permit point reads but never authorize aggregation.",
-      "oneOf": [
-        {
-          "description": "No aggregation contract has been declared.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "undeclared"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind"
-          ]
-        },
-        {
-          "description": "Summable across entities and time.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "additive"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind"
-          ]
-        },
-        {
-          "description": "Summable across entities at a single instant, never across time.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "semi_additive"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind"
-          ]
-        },
-        {
-          "description": "Requires a separately declared weighting calculation.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "non_additive"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind"
-          ]
-        },
-        {
-          "description": "Recompute from the sums of these operands, never average stored ratios.",
-          "type": "object",
-          "properties": {
-            "denominator": {
-              "description": "Denominator property at the same object grain.",
-              "$ref": "#/$defs/PropertyId"
-            },
-            "kind": {
-              "type": "string",
-              "const": "ratio"
-            },
-            "numerator": {
-              "description": "Numerator property at the same object grain.",
-              "$ref": "#/$defs/PropertyId"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "numerator",
-            "denominator"
-          ]
-        }
-      ]
-    },
-    "PropertyConstraints": {
-      "description": "Constraints on the values of a property type.\n\nApplicability (checked by `norn-checker`): `min`/`max` apply to `integer`\nand `decimal`; `minLength`/`maxLength`/`pattern` apply to `text`;\n`nullable` applies to every kind. Through a `ref` they apply to the\nreferenced type's kind.",
-      "type": "object",
-      "properties": {
-        "max": {
-          "description": "Inclusive upper bound.",
-          "$ref": "#/$defs/DecimalLiteral"
-        },
-        "maxLength": {
-          "description": "Maximum length in Unicode scalar values.",
-          "$ref": "#/$defs/WholeNumber"
-        },
-        "min": {
-          "description": "Inclusive lower bound.",
-          "$ref": "#/$defs/DecimalLiteral"
-        },
-        "minLength": {
-          "description": "Minimum length in Unicode scalar values.",
-          "$ref": "#/$defs/WholeNumber"
-        },
-        "nullable": {
-          "description": "Whether a value may be absent (`null`). Defaults to `false`; the\ncanonical form omits `false`.",
-          "type": "boolean"
-        },
-        "pattern": {
-          "description": "A regular expression the value must contain a match for (JSON Schema\n`pattern` semantics: unanchored; write `^…$` for a full match). The\ndialect is `regex-lite`, the ZEN Expression pure profile's engine.",
-          "type": "string"
-        }
-      },
-      "additionalProperties": false
     },
     "PropertyId": {
       "description": "Id of a property within its object type (`sku_code`), unique there.",
@@ -665,12 +204,12 @@
           "description": "A Unicode string, optionally in a well-known [`TextFormat`].",
           "type": "object",
           "properties": {
-            "format": {
-              "$ref": "#/$defs/TextFormat"
-            },
             "kind": {
               "type": "string",
               "const": "text"
+            },
+            "format": {
+              "$ref": "#/$defs/TextFormat"
             }
           },
           "additionalProperties": false,
@@ -682,13 +221,13 @@
           "description": "A signed 64-bit integer.",
           "type": "object",
           "properties": {
-            "additivity": {
-              "description": "Explicit aggregation contract; a missing declaration fails closed.",
-              "$ref": "#/$defs/PropertyAdditivity"
-            },
             "kind": {
               "type": "string",
               "const": "integer"
+            },
+            "additivity": {
+              "description": "Explicit aggregation contract; a missing declaration fails closed.",
+              "$ref": "#/$defs/PropertyAdditivity"
             }
           },
           "additionalProperties": false,
@@ -700,31 +239,31 @@
           "description": "An exact decimal with a fixed number of fraction digits, optionally a\nquantity in a declared unit.",
           "type": "object",
           "properties": {
-            "additivity": {
-              "description": "Explicit aggregation contract; units do not imply additivity.",
-              "$ref": "#/$defs/PropertyAdditivity"
-            },
-            "currencySource": {
-              "description": "Authoritative currency path relative to the object holding this amount.\nMonetary decimals declare this instead of a quantity unit. Metrics\nmust verify this source; descriptions and names carry no semantics.",
-              "$ref": "#/$defs/DimensionPath"
-            },
             "kind": {
               "type": "string",
               "const": "decimal"
             },
-            "perUnit": {
-              "description": "VAL-RATE: currency per this unit, distinct from a quantity's `unit`.",
-              "$ref": "#/$defs/UnitRef"
-            },
-            "rounding": {
-              "description": "VAL-ROUND: explicit store/rescale mode; omission means exact/refuse.",
-              "$ref": "#/$defs/Rounding"
+            "additivity": {
+              "description": "Explicit aggregation contract; units do not imply additivity.",
+              "$ref": "#/$defs/PropertyAdditivity"
             },
             "scale": {
               "description": "Fraction digits every value is held at (`2` for cents). At most 28,\nthe exact range of ZEN Expression's decimal (checked by\n`norn-checker`).",
               "$ref": "#/$defs/WholeNumber"
             },
+            "rounding": {
+              "description": "VAL-ROUND: explicit store/rescale mode; omission means exact/refuse.",
+              "$ref": "#/$defs/Rounding"
+            },
             "unit": {
+              "$ref": "#/$defs/UnitRef"
+            },
+            "currencySource": {
+              "description": "Authoritative currency path relative to the object holding this amount.\nMonetary decimals declare this instead of a quantity unit. Metrics\nmust verify this source; descriptions and names carry no semantics.",
+              "$ref": "#/$defs/DimensionPath"
+            },
+            "perUnit": {
+              "description": "VAL-RATE: currency per this unit, distinct from a quantity's `unit`.",
               "$ref": "#/$defs/UnitRef"
             },
             "unitSource": {
@@ -745,13 +284,13 @@
           "description": "VAL-DECIMAL-BIND-1: interface-only exact Decimal: this group shares the implementor's explicit unit and scale.",
           "type": "object",
           "properties": {
-            "group": {
-              "description": "Same-name members in one interface bind identically.",
-              "type": "string"
-            },
             "kind": {
               "type": "string",
               "const": "decimal-binding"
+            },
+            "group": {
+              "description": "Same-name members in one interface bind identically.",
+              "type": "string"
             }
           },
           "additionalProperties": false,
@@ -888,10 +427,6 @@
           "description": "The shared property type (local or registry) with this name.",
           "type": "object",
           "properties": {
-            "additivity": {
-              "description": "METRIC-ADDITIVITY-REF-1: the aggregation contract at this use\nsite. It may only refine a referenced type that declares none, and\napplies only when the ref resolves to an integer or decimal.",
-              "$ref": "#/$defs/PropertyAdditivity"
-            },
             "kind": {
               "type": "string",
               "const": "ref"
@@ -899,6 +434,10 @@
             "name": {
               "description": "The referenced [`PropertyTypeDef`] name.",
               "$ref": "#/$defs/PropertyTypeName"
+            },
+            "additivity": {
+              "description": "METRIC-ADDITIVITY-REF-1: the aggregation contract at this use\nsite. It may only refine a referenced type that declares none, and\napplies only when the ref resolves to an integer or decimal.",
+              "$ref": "#/$defs/PropertyAdditivity"
             },
             "unitSource": {
               "description": "METRIC-UNIT-PARTITION-1: the unit source at this use site, for a\nref that resolves to a decimal declaring none of its own.",
@@ -914,101 +453,6 @@
             "name"
           ]
         }
-      ]
-    },
-    "PropertyTypeName": {
-      "description": "Dotted, lower-case name of a shared property type, for example\n`commerce.sku_code` or the registry value type `iso4217.currency_code`.\n\nGrammar (checked by `norn-checker`): one or more `.`-separated segments,\neach `[a-z][a-z0-9_]*`.",
-      "type": "string",
-      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"
-    },
-    "RecordMember": {
-      "description": "One required member of a closed record. A nullable member must still be\npresent, with an explicit null when it has no value.",
-      "type": "object",
-      "properties": {
-        "constraints": {
-          "description": "Constraints on this required member, including its nullability.",
-          "$ref": "#/$defs/PropertyConstraints"
-        },
-        "id": {
-          "description": "Unique member name, using the property id grammar.",
-          "$ref": "#/$defs/PropertyId"
-        },
-        "type": {
-          "description": "Inline member kind or a reference to a shared property type.",
-          "$ref": "#/$defs/PropertyType"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "id",
-        "type"
-      ]
-    },
-    "ResourceStatus": {
-      "description": "The resource status of a definition named by `N` (an object type or an\ninterface), tagged by `state`.",
-      "oneOf": [
-        {
-          "description": "Published for trial; its shape may still change incompatibly.",
-          "type": "object",
-          "properties": {
-            "state": {
-              "type": "string",
-              "const": "experimental"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "state"
-          ]
-        },
-        {
-          "description": "Stable: changes follow the compatibility rules of its package.",
-          "type": "object",
-          "properties": {
-            "state": {
-              "type": "string",
-              "const": "active"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "state"
-          ]
-        },
-        {
-          "description": "Still valid, but new use is discouraged.",
-          "type": "object",
-          "properties": {
-            "replacedBy": {
-              "description": "The definition that replaces it, of the same kind.",
-              "$ref": "#/$defs/InterfaceName"
-            },
-            "since": {
-              "description": "The date the definition was deprecated.",
-              "$ref": "#/$defs/CalendarDate"
-            },
-            "state": {
-              "type": "string",
-              "const": "deprecated"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "state",
-            "since"
-          ]
-        }
-      ]
-    },
-    "Rounding": {
-      "description": "FOLD-ARITHMETIC / VAL-ROUND: a rounding site declares its mode explicitly.",
-      "type": "string",
-      "enum": [
-        "refuse",
-        "toward_zero",
-        "half_even",
-        "half_away_from_zero",
-        "floor"
       ]
     },
     "TextFormat": {
@@ -1031,6 +475,168 @@
         }
       ]
     },
+    "PropertyAdditivity": {
+      "description": "METRIC-ADDITIVITY-1: aggregation semantics belong to the numeric type.\nMissing declarations permit point reads but never authorize aggregation.",
+      "oneOf": [
+        {
+          "description": "No aggregation contract has been declared.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "undeclared"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Summable across entities and time.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "additive"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Summable across entities at a single instant, never across time.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "semi_additive"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Requires a separately declared weighting calculation.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "non_additive"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Recompute from the sums of these operands, never average stored ratios.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "ratio"
+            },
+            "numerator": {
+              "description": "Numerator property at the same object grain.",
+              "$ref": "#/$defs/PropertyId"
+            },
+            "denominator": {
+              "description": "Denominator property at the same object grain.",
+              "$ref": "#/$defs/PropertyId"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "numerator",
+            "denominator"
+          ]
+        }
+      ]
+    },
+    "WholeNumber": {
+      "description": "A non-negative integral JSON number.\n\nIR JSON numbers are binary64 ([`JsonValue::Number`]), so a count written\nas `3` and one decoded as `3.0` are the same value. This accepts any\nintegral, non-negative number up to 2^53 (the exact-integer range of\nbinary64), matching the validators' `fract() == 0.0` checks; each member's\nlower bound stays a checker rule.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0,
+      "maximum": 9007199254740992
+    },
+    "Rounding": {
+      "description": "FOLD-ARITHMETIC / VAL-ROUND: a rounding site declares its mode explicitly.",
+      "type": "string",
+      "enum": [
+        "refuse",
+        "toward_zero",
+        "half_even",
+        "half_away_from_zero",
+        "floor"
+      ]
+    },
+    "UnitRef": {
+      "description": "A reference to a unit of measure in a standard unit vocabulary.\nThe code is not interpreted here; resolving it against the\nvocabulary is registry work.",
+      "type": "object",
+      "properties": {
+        "system": {
+          "$ref": "#/$defs/UnitSystem"
+        },
+        "code": {
+          "description": "The unit's code in `system` (UCUM `kg`, `m/s`; QUDT `unit:KiloGM`).",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "system",
+        "code"
+      ]
+    },
+    "UnitSystem": {
+      "description": "A standard unit vocabulary.",
+      "oneOf": [
+        {
+          "description": "The Unified Code for Units of Measure (case-sensitive codes).",
+          "type": "string",
+          "const": "ucum"
+        },
+        {
+          "description": "A QUDT unit (`unit:` local name).",
+          "type": "string",
+          "const": "qudt"
+        }
+      ]
+    },
+    "DimensionPath": {
+      "description": "A property reached by zero or more declared directional link roles.",
+      "type": "object",
+      "properties": {
+        "links": {
+          "description": "Forward or inverse roles, in traversal order; empty means the root object.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LinkId"
+          }
+        },
+        "property": {
+          "description": "The terminal property.",
+          "$ref": "#/$defs/PropertyId"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "property"
+      ]
+    },
+    "LinkId": {
+      "description": "A role name of a link: the link id on the source type, or the inverse\non the target type. Same grammar as a property id\n([`MEMBER_ID_PATTERN`]); properties, links, and inverse roles share one\nmember name space per object type.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$"
+    },
     "TimezonePolicy": {
       "description": "A timestamp's declared source-offset policy. Both policies require an\nRFC 3339 date-time with an explicit offset; neither admits a local\ndate-time. Runtime storage canonicalizes both to UTC; raw source\nobservations retain the original offset as source evidence.",
       "oneOf": [
@@ -1046,13 +652,1940 @@
         }
       ]
     },
+    "EnumValue": {
+      "description": "One declared value of an `enum` property.",
+      "type": "object",
+      "properties": {
+        "value": {
+          "description": "The stored value; stable once published.",
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "value"
+      ]
+    },
+    "RecordMember": {
+      "description": "One required member of a closed record. A nullable member must still be\npresent, with an explicit null when it has no value.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Unique member name, using the property id grammar.",
+          "$ref": "#/$defs/PropertyId"
+        },
+        "type": {
+          "description": "Inline member kind or a reference to a shared property type.",
+          "$ref": "#/$defs/PropertyType"
+        },
+        "constraints": {
+          "description": "Constraints on this required member, including its nullability.",
+          "$ref": "#/$defs/PropertyConstraints"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "type"
+      ]
+    },
+    "PropertyConstraints": {
+      "description": "Constraints on the values of a property type.\n\nApplicability (checked by `norn-checker`): `min`/`max` apply to `integer`\nand `decimal`; `minLength`/`maxLength`/`pattern` apply to `text`;\n`nullable` applies to every kind. Through a `ref` they apply to the\nreferenced type's kind.",
+      "type": "object",
+      "properties": {
+        "nullable": {
+          "description": "Whether a value may be absent (`null`). Defaults to `false`; the\ncanonical form omits `false`.",
+          "type": "boolean"
+        },
+        "min": {
+          "description": "Inclusive lower bound.",
+          "$ref": "#/$defs/DecimalLiteral"
+        },
+        "max": {
+          "description": "Inclusive upper bound.",
+          "$ref": "#/$defs/DecimalLiteral"
+        },
+        "minLength": {
+          "description": "Minimum length in Unicode scalar values.",
+          "$ref": "#/$defs/WholeNumber"
+        },
+        "maxLength": {
+          "description": "Maximum length in Unicode scalar values.",
+          "$ref": "#/$defs/WholeNumber"
+        },
+        "pattern": {
+          "description": "A regular expression the value must contain a match for (JSON Schema\n`pattern` semantics: unanchored; write `^…$` for a full match). The\ndialect is `regex-lite`, the ZEN Expression pure profile's engine.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "DecimalLiteral": {
+      "description": "An exact decimal number written as a JSON string: an optional `-`, an\ninteger part without leading zeros, and an optional fraction\n(`\"0\"`, `\"-12\"`, `\"19.990\"`). No exponent, no `+`.\n\nTrailing fraction zeros are kept: they carry the literal's scale.",
+      "type": "string",
+      "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"
+    },
+    "JsonValue": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "number",
+          "format": "double"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JsonValue"
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          }
+        }
+      ]
+    },
+    "PropertyTypeName": {
+      "description": "Dotted, lower-case name of a shared property type, for example\n`commerce.sku_code` or the registry value type `iso4217.currency_code`.\n\nGrammar (checked by `norn-checker`): one or more `.`-separated segments,\neach `[a-z][a-z0-9_]*`.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"
+    },
+    "MarkingId": {
+      "description": "Stable identity of a data marking.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"
+    },
+    "InterfaceLink": {
+      "description": "One required link of an interface: every implementing type has a link\nwith this id whose target and cardinality narrow the requirement's.\n\nA requirement names no inverse and no link properties: an interface is a\nread contract on the implementing type, and cannot add members to the\ntarget.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Unique id among the interface's requirements; never contains `__`.",
+          "$ref": "#/$defs/LinkId"
+        },
+        "description": {
+          "type": "string"
+        },
+        "target": {
+          "description": "The widest target an implementing link may have: an object type (or\na subtype of it) or an interface (or a type implementing it).",
+          "$ref": "#/$defs/ObjectTypeName"
+        },
+        "cardinality": {
+          "description": "The widest cardinality an implementing link may have.",
+          "$ref": "#/$defs/LinkCardinality"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "target",
+        "cardinality"
+      ]
+    },
+    "ObjectTypeName": {
+      "description": "Qualified name of an object type: dotted lower-case namespace segments and\na PascalCase type name (`retail.Sku`, `hr.Employee`), the form v1\n`objectKind` already uses. The namespace segments are the type's domain\nnamespace ([`Self::domain`]).",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*\\.[A-Z][A-Za-z0-9]*$"
+    },
+    "LinkCardinality": {
+      "description": "The cardinality of a link, declared on both ends.\n\n`to` and `from` together give the relation's shape: `one`/`one` is 1:1,\n`one`/`many` is N:1 from the source (1:N from the target), and\n`many`/`many` is N:M. `required` is Gel's `required`: every source object\nlinks to at least one target.",
+      "type": "object",
+      "properties": {
+        "to": {
+          "description": "How many targets one source object links to.",
+          "$ref": "#/$defs/Multiplicity"
+        },
+        "from": {
+          "description": "How many source objects link to one target: the multiplicity of the\ninverse role.",
+          "$ref": "#/$defs/Multiplicity"
+        },
+        "required": {
+          "description": "Whether every source object links to at least one target. Defaults to\n`false`; the canonical form omits `false`.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "to",
+        "from"
+      ]
+    },
+    "Multiplicity": {
+      "description": "How many objects one end of a link may relate to (Gel `single`/`multi`).",
+      "oneOf": [
+        {
+          "description": "At most one.",
+          "type": "string",
+          "const": "one"
+        },
+        {
+          "description": "Any number.",
+          "type": "string",
+          "const": "many"
+        }
+      ]
+    },
+    "Invariant": {
+      "description": "One declared invariant of an object type or interface.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Unique id among the type's invariants, inherited ones included.",
+          "$ref": "#/$defs/InvariantId"
+        },
+        "classification": {
+          "description": "Whether violations reject commands (`integrity`) or remain findings\n(`quality`). Both require an explicit classification.",
+          "$ref": "#/$defs/ConstraintClass"
+        },
+        "description": {
+          "type": "string"
+        },
+        "rule": {
+          "description": "The typed core rule over the object's or interface's properties.\nThe rule id must equal this invariant's id.",
+          "$ref": "#/$defs/RulePayloadV3"
+        },
+        "message": {
+          "description": "What a commit that violates the invariant reports; non-blank.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "classification",
+        "rule",
+        "message"
+      ]
+    },
+    "InvariantId": {
+      "description": "Id of an [`Invariant`], unique within its owner's effective invariant\ncontract. Same grammar as a property id ([`MEMBER_ID_PATTERN`]); invariants\nhave their own name space.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$"
+    },
+    "ConstraintClass": {
+      "description": "How a declared invariant is applied at a write boundary.",
+      "oneOf": [
+        {
+          "description": "A command that would violate the invariant is refused atomically.\nObservations still record the external state and emit a finding.",
+          "type": "string",
+          "const": "integrity"
+        },
+        {
+          "description": "A violation does not refuse a command or observation. Observed\nviolations produce expectation findings.",
+          "type": "string",
+          "const": "quality"
+        }
+      ]
+    },
+    "RulePayloadV3": {
+      "description": "A RuleIR v3 payload: named, canonical source of one core program.\n\nThe required structured program is the sole executable representation.\nSource expressions are lowered before this payload is constructed.",
+      "type": "object",
+      "properties": {
+        "ruleId": {
+          "type": "string"
+        },
+        "ruleVersion": {
+          "$ref": "#/$defs/RuleVersionV3"
+        },
+        "params": {
+          "description": "Named, typed inputs in canonical key order.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/CoreType"
+          }
+        },
+        "output": {
+          "$ref": "#/$defs/CoreType"
+        },
+        "slice": {
+          "description": "Bounded object reads the body may name through [`ReadPath::alias`].",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SliceDeclaration"
+          }
+        },
+        "program": {
+          "description": "The required canonical structured program, with its match tables.",
+          "$ref": "#/$defs/CoreProgram"
+        },
+        "bound": {
+          "description": "The range every integer result must lie in; `norn check` proves it,\nrefutes it with a replayed counterexample, or refuses it as unknown.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DerivationBound"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "onUnknown": {
+          "description": "Explicit handling of incomplete evidence for write laws. Omission defaults to refusal.",
+          "$ref": "#/$defs/LawPolicy"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "ruleId",
+        "ruleVersion",
+        "params",
+        "output",
+        "program"
+      ]
+    },
+    "RuleVersionV3": {
+      "description": "The only `ruleVersion` literal of a [`RulePayloadV3`].",
+      "type": "string",
+      "enum": [
+        "3"
+      ]
+    },
+    "CoreType": {
+      "description": "A refined core type, tagged by `kind`.",
+      "oneOf": [
+        {
+          "description": "`true` or `false`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "bool"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "A bounded integer.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "int"
+            },
+            "lo": {
+              "$ref": "#/$defs/CoreInteger"
+            },
+            "hi": {
+              "$ref": "#/$defs/CoreInteger"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "lo",
+            "hi"
+          ]
+        },
+        {
+          "description": "A bounded exact decimal.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "decimal"
+            },
+            "scale": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 0,
+              "maximum": 255
+            },
+            "lo": {
+              "$ref": "#/$defs/DecimalLiteral"
+            },
+            "hi": {
+              "$ref": "#/$defs/DecimalLiteral"
+            },
+            "rounding": {
+              "description": "VAL-ROUND: explicit store/rescale mode; omission means exact/refuse.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rounding"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "scale",
+            "lo",
+            "hi"
+          ]
+        },
+        {
+          "description": "A bounded exact decimal of one unit.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "quantity"
+            },
+            "amount": {
+              "$ref": "#/$defs/DecimalTy"
+            },
+            "unit": {
+              "$ref": "#/$defs/UnitRef"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "amount",
+            "unit"
+          ]
+        },
+        {
+          "description": "An ISO 4217 currency code.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "currency"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Text of at most `max_bytes` UTF-8 bytes.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "text"
+            },
+            "maxBytes": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "maxBytes"
+          ]
+        },
+        {
+          "description": "One of a closed set of values.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "enum"
+            },
+            "values": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "values"
+          ]
+        },
+        {
+          "description": "An instant with an explicit offset.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "instant"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "A calendar date with no time and no zone.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "date"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "An exact elapsed duration.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "duration"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "An absent or present value.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "option"
+            },
+            "inner": {
+              "$ref": "#/$defs/CoreType"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "inner"
+          ]
+        },
+        {
+          "description": "A list of at most `max_len` elements.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "list"
+            },
+            "elem": {
+              "$ref": "#/$defs/CoreType"
+            },
+            "maxLen": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "elem",
+            "maxLen"
+          ]
+        },
+        {
+          "description": "A closed record; every member is present.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "record"
+            },
+            "members": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/CoreType"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "members"
+          ]
+        },
+        {
+          "description": "Opaque JSON the checker does not interpret.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "json-ext"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "CoreInteger": {
+      "oneOf": [
+        {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        {
+          "allOf": [
+            {
+              "type": "string",
+              "pattern": "^(0|([1-9][0-9]{0,17}|9223372036854775807|[1-8][0-9]{18}|9[0-1][0-9]{17}|92[0-1][0-9]{16}|922[0-2][0-9]{15}|9223[0-2][0-9]{14}|92233[0-6][0-9]{13}|922337[0-1][0-9]{12}|92233720[0-2][0-9]{10}|922337203[0-5][0-9]{9}|9223372036[0-7][0-9]{8}|92233720368[0-4][0-9]{7}|922337203685[0-3][0-9]{6}|9223372036854[0-6][0-9]{5}|92233720368547[0-6][0-9]{4}|922337203685477[0-4][0-9]{3}|9223372036854775[0-7][0-9]{2}|922337203685477580[0-6][0-9]{0})|-([1-9][0-9]{0,17}|9223372036854775808|[1-8][0-9]{18}|9[0-1][0-9]{17}|92[0-1][0-9]{16}|922[0-2][0-9]{15}|9223[0-2][0-9]{14}|92233[0-6][0-9]{13}|922337[0-1][0-9]{12}|92233720[0-2][0-9]{10}|922337203[0-5][0-9]{9}|9223372036[0-7][0-9]{8}|92233720368[0-4][0-9]{7}|922337203685[0-3][0-9]{6}|9223372036854[0-6][0-9]{5}|92233720368547[0-6][0-9]{4}|922337203685477[0-4][0-9]{3}|9223372036854775[0-7][0-9]{2}|922337203685477580[0-7][0-9]{0}))(?![\\s\\S])"
+            },
+            {
+              "not": {
+                "pattern": "^-?(0|([1-9][0-9]{0,14}|9007199254740991|[1-8][0-9]{15}|900[0-6][0-9]{12}|9007[0-0][0-9]{11}|90071[0-8][0-9]{10}|900719[0-8][0-9]{9}|9007199[0-1][0-9]{8}|90071992[0-4][0-9]{7}|900719925[0-3][0-9]{6}|9007199254[0-6][0-9]{5}|90071992547[0-3][0-9]{4}|9007199254740[0-8][0-9]{2}|90071992547409[0-8][0-9]{1}|900719925474099[0-0][0-9]{0}))(?![\\s\\S])"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "DecimalTy": {
+      "description": "An exact decimal held at `scale` fraction digits within `[lo, hi]`.",
+      "type": "object",
+      "properties": {
+        "scale": {
+          "type": "integer",
+          "format": "uint8",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "lo": {
+          "$ref": "#/$defs/DecimalLiteral"
+        },
+        "hi": {
+          "$ref": "#/$defs/DecimalLiteral"
+        },
+        "rounding": {
+          "description": "VAL-ROUND: explicit store/rescale mode; omission means exact/refuse.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Rounding"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "scale",
+        "lo",
+        "hi"
+      ]
+    },
+    "SliceDeclaration": {
+      "description": "One entry of a `decide` rule's declared read slice: one object, or (a\n[`SliceKey::Link`] key) the bounded list of objects a link reaches.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "The member of the `slice` input record this entry fills.",
+          "type": "string"
+        },
+        "objectType": {
+          "description": "The type of the object (or of every listed object).",
+          "$ref": "#/$defs/ObjectTypeName"
+        },
+        "key": {
+          "description": "How its key (or keys) are found.",
+          "$ref": "#/$defs/SliceKey"
+        },
+        "optional": {
+          "description": "A [`SliceKey::Property`] entry whose key property is absent or null\nis omitted instead of refusing the turn. A list entry is never\nrefused for being empty, so it needs no flag. Defaults to `false`; the\ncanonical form omits `false`.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "objectType",
+        "key"
+      ]
+    },
+    "SliceKey": {
+      "description": "Where a [`SliceDeclaration`]'s key comes from.",
+      "oneOf": [
+        {
+          "description": "A unique effective parameter selected from an earlier authorized link list.",
+          "type": "object",
+          "properties": {
+            "parameter": {
+              "type": "object",
+              "properties": {
+                "from": {
+                  "description": "Earlier list slice containing the candidate setting facts.",
+                  "type": "string"
+                },
+                "settingKey": {
+                  "description": "Stable parameter key.",
+                  "type": "string"
+                },
+                "effectiveAt": {
+                  "description": "Action input field carrying the declared effective timestamp.",
+                  "$ref": "#/$defs/PropertyId"
+                },
+                "precedence": {
+                  "description": "Explicit scope precedence, highest first.",
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "orgId": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "tenantId": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "workspaceId": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "environmentId": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "businessUnitId": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "defaultFrom": {
+                  "description": "Earlier single-object slice holding an explicit default setting.",
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "from",
+                "settingKey",
+                "effectiveAt",
+                "precedence"
+              ]
+            }
+          },
+          "required": [
+            "parameter"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "The object the triggering event names (a `transitioned` or `created`\ntrigger).",
+          "type": "string",
+          "const": "triggerObject"
+        },
+        {
+          "description": "The immutable before snapshot of a `modified` trigger, as\n`{version, values}`. This is decision input and never authorizes writes.",
+          "type": "string",
+          "const": "triggerBefore"
+        },
+        {
+          "description": "The immutable after snapshot of a `modified` trigger, as\n`{version, values}`. This is decision input and never authorizes writes.",
+          "type": "string",
+          "const": "triggerAfter"
+        },
+        {
+          "description": "The sorted property ids changed by a `modified` trigger.",
+          "type": "string",
+          "const": "triggerChanges"
+        },
+        {
+          "description": "A text property of an earlier slice entry (a link by key).",
+          "type": "object",
+          "properties": {
+            "property": {
+              "type": "object",
+              "properties": {
+                "from": {
+                  "description": "The earlier entry's name.",
+                  "type": "string"
+                },
+                "property": {
+                  "description": "The property holding the key.",
+                  "$ref": "#/$defs/PropertyId"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "from",
+                "property"
+              ]
+            }
+          },
+          "required": [
+            "property"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Every target of link `link`, declared on the type of earlier\nsingle-object entry `from`, loaded as a list ordered by target key\nand bounded by the limit profile's slice records.",
+          "type": "object",
+          "properties": {
+            "link": {
+              "type": "object",
+              "properties": {
+                "from": {
+                  "description": "The earlier (single-object) entry's name.",
+                  "type": "string"
+                },
+                "link": {
+                  "description": "The link id, declared on that entry's type or a supertype.",
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "from",
+                "link"
+              ]
+            }
+          },
+          "required": [
+            "link"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Bounded predicate read over stored objects of the entry's type, fenced\ninto the commit's `predicate_reads` (`TXN-PHANTOM`).",
+          "type": "object",
+          "properties": {
+            "predicate": {
+              "type": "object",
+              "properties": {
+                "filter": {
+                  "description": "Equality filter: each stored indexed-scalar property must equal the\nnamed action input field. An empty filter matches every object of\nthe type within the bound.",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "patternProperties": {
+                    "^[a-z][a-z0-9_]*$": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "window": {
+                  "description": "Optional window over one date or timestamp property.",
+                  "$ref": "#/$defs/AggregateWindow"
+                },
+                "maxItems": {
+                  "description": "Optional cap on matching objects (further bounded by the limit\nprofile's `slice.max_records`). Exceeding refuses; never truncates.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 1
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "predicate"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AggregateWindow": {
+      "description": "A window over one date or timestamp property. Both edges and their\ninclusivity are declared; there is no default edge semantics.",
+      "type": "object",
+      "properties": {
+        "property": {
+          "description": "The date or timestamp property the window ranges over.",
+          "$ref": "#/$defs/PropertyId"
+        },
+        "start": {
+          "description": "The input field holding the start edge.",
+          "type": "string"
+        },
+        "end": {
+          "description": "The input field holding the end edge.",
+          "type": "string"
+        },
+        "startInclusive": {
+          "description": "Whether an object exactly at `start` matches.",
+          "type": "boolean"
+        },
+        "endInclusive": {
+          "description": "Whether an object exactly at `end` matches.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "property",
+        "start",
+        "end",
+        "startInclusive",
+        "endInclusive"
+      ]
+    },
+    "CoreProgram": {
+      "description": "A typed core program: parameters, match tables and one body block.",
+      "type": "object",
+      "properties": {
+        "params": {
+          "$ref": "#/$defs/IdxVec"
+        },
+        "tables": {
+          "$ref": "#/$defs/IdxVec2"
+        },
+        "body": {
+          "$ref": "#/$defs/Block"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "params",
+        "body"
+      ]
+    },
+    "IdxVec": {
+      "description": "A vector addressed by one id type. Reads are checked: there is no `Index`.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Param"
+      }
+    },
+    "Param": {
+      "description": "A named, typed program input.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "ty": {
+          "$ref": "#/$defs/CoreType"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "ty"
+      ]
+    },
+    "IdxVec2": {
+      "description": "A vector addressed by one id type. Reads are checked: there is no `Index`.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/MatchTable"
+      }
+    },
+    "MatchTable": {
+      "description": "A match table: typed columns, a hit policy and arms in order.",
+      "type": "object",
+      "properties": {
+        "hitPolicy": {
+          "$ref": "#/$defs/HitPolicyV3"
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CoreType"
+          }
+        },
+        "arms": {
+          "$ref": "#/$defs/IdxVec3"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "hitPolicy",
+        "columns",
+        "arms"
+      ]
+    },
+    "HitPolicyV3": {
+      "description": "Which matching arms a table evaluates.",
+      "oneOf": [
+        {
+          "description": "Exactly one arm may match; an overlap is a checker error.",
+          "type": "string",
+          "const": "unique"
+        },
+        {
+          "description": "The first matching arm in arm order.",
+          "type": "string",
+          "const": "first"
+        },
+        {
+          "description": "Every matching arm, in arm order.",
+          "type": "string",
+          "const": "collect"
+        }
+      ]
+    },
+    "IdxVec3": {
+      "description": "A vector addressed by one id type. Reads are checked: there is no `Index`.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Arm"
+      }
+    },
+    "Arm": {
+      "description": "One row of a match table: a pattern per column, an optional guard, and the body it selects.",
+      "type": "object",
+      "properties": {
+        "pats": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Pat"
+          }
+        },
+        "guard": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Block"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "body": {
+          "$ref": "#/$defs/Block"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "pats",
+        "body"
+      ]
+    },
+    "Pat": {
+      "description": "A pattern over one scrutinee, tagged by `kind`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "bool"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "description": "An inclusive `i64` range. Bounds outside the safe JSON integer range use canonical decimal strings.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "int-range"
+            },
+            "lo": {
+              "$ref": "#/$defs/CoreInteger"
+            },
+            "hi": {
+              "$ref": "#/$defs/CoreInteger"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "lo",
+            "hi"
+          ]
+        },
+        {
+          "description": "An inclusive decimal interval with both bounds at `scale` digits.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "dec-interval"
+            },
+            "scale": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 0,
+              "maximum": 255
+            },
+            "lo": {
+              "$ref": "#/$defs/DecimalLiteral"
+            },
+            "hi": {
+              "$ref": "#/$defs/DecimalLiteral"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "scale",
+            "lo",
+            "hi"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "enum-in"
+            },
+            "values": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "values"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "text-in"
+            },
+            "values": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "values"
+          ]
+        },
+        {
+          "description": "An absent optional value.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "none"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "A present optional value matching `inner`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "some"
+            },
+            "inner": {
+              "$ref": "#/$defs/Pat"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "inner"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "wild"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Block": {
+      "description": "A sequence of bindings and the value it yields.",
+      "type": "object",
+      "properties": {
+        "lets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Let"
+          }
+        },
+        "result": {
+          "$ref": "#/$defs/ValueId"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "lets",
+        "result"
+      ]
+    },
+    "Let": {
+      "description": "One binding: `id: ty = op`.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ValueId"
+        },
+        "ty": {
+          "$ref": "#/$defs/CoreType"
+        },
+        "op": {
+          "$ref": "#/$defs/Op"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "ty",
+        "op"
+      ]
+    },
+    "ValueId": {
+      "description": "A let-bound value of a core program.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "Op": {
+      "description": "One operation over earlier values, tagged by `kind`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "const"
+            },
+            "value": {
+              "$ref": "#/$defs/Literal"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "param"
+            },
+            "param": {
+              "$ref": "#/$defs/ParamId"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "param"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "read"
+            },
+            "path": {
+              "$ref": "#/$defs/ReadPath"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "path"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "exists"
+            },
+            "path": {
+              "$ref": "#/$defs/ReadPath"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "path"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "un"
+            },
+            "fun": {
+              "$ref": "#/$defs/UnOp"
+            },
+            "arg": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "fun",
+            "arg"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "bin"
+            },
+            "fun": {
+              "$ref": "#/$defs/BinOp"
+            },
+            "lhs": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "rhs": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "fun",
+            "lhs",
+            "rhs"
+          ]
+        },
+        {
+          "description": "Exact division quantized to `scale` digits by `rounding`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "div"
+            },
+            "num": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "den": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "rounding": {
+              "$ref": "#/$defs/Rounding"
+            },
+            "scale": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 0,
+              "maximum": 255
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "num",
+            "den",
+            "rounding",
+            "scale"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "date-add-months"
+            },
+            "date": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "months": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "mode": {
+              "$ref": "#/$defs/DateOverflowMode"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "date",
+            "months",
+            "mode"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "if"
+            },
+            "cond": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "then": {
+              "$ref": "#/$defs/Block"
+            },
+            "otherwise": {
+              "$ref": "#/$defs/Block"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "cond",
+            "then",
+            "otherwise"
+          ]
+        },
+        {
+          "description": "The first (or every, per the table's hit policy) arm of `table` whose\npatterns match `scrutinees`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "match"
+            },
+            "table": {
+              "$ref": "#/$defs/TableId"
+            },
+            "scrutinees": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ValueId"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "table",
+            "scrutinees"
+          ]
+        },
+        {
+          "description": "A left fold over a bounded list; `acc` and `elem` are bound in `step`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "fold"
+            },
+            "list": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "init": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "acc": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "elem": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "step": {
+              "$ref": "#/$defs/Block"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "list",
+            "init",
+            "acc",
+            "elem",
+            "step"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unwrap"
+            },
+            "value": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "field"
+            },
+            "record": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "field": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "record",
+            "field"
+          ]
+        },
+        {
+          "description": "Lower `value`'s label under the named declassification rule.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "declassify"
+            },
+            "value": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "rule": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value",
+            "rule"
+          ]
+        },
+        {
+          "description": "Raise `value`'s integrity to trusted under the named\n`\"<boundary>/<justification>\"` endorsement rule; the value is unchanged.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "endorse"
+            },
+            "value": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "rule": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value",
+            "rule"
+          ]
+        },
+        {
+          "description": "The reviewed, effective-dated version of setting `key` active on the\ndate `as_of`, or on the evaluation's own date when `as_of` is absent.\nA non-optional binding traps with [`TrapKind::SettingMissing`] when no\nversion is active.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "read-setting"
+            },
+            "key": {
+              "type": "string"
+            },
+            "asOf": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ValueId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "key"
+          ]
+        }
+      ]
+    },
+    "Literal": {
+      "description": "An exact constant.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "bool"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "int"
+            },
+            "value": {
+              "$ref": "#/$defs/CoreInteger"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "decimal"
+            },
+            "value": {
+              "$ref": "#/$defs/DecimalLiteral"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "text"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "enum"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "An ISO 8601 calendar date (`YYYY-MM-DD`).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "date"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "none"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ParamId": {
+      "description": "A parameter of a core program.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "ReadPath": {
+      "description": "A stored property reached from a slice alias through zero or more link hops.",
+      "type": "object",
+      "properties": {
+        "alias": {
+          "type": "string"
+        },
+        "hops": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LinkId"
+          }
+        },
+        "property": {
+          "$ref": "#/$defs/PropertyId"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "alias",
+        "property"
+      ]
+    },
+    "UnOp": {
+      "description": "A unary operator.",
+      "type": "string",
+      "enum": [
+        "not",
+        "neg",
+        "abs",
+        "is-some",
+        "len"
+      ]
+    },
+    "BinOp": {
+      "description": "A binary operator; arithmetic is checked and traps instead of wrapping.\n`Add` also concatenates two text operands, with the result checked against\nits declared UTF-8 byte limit and charged in proportion to its bound.",
+      "type": "string",
+      "enum": [
+        "add",
+        "sub",
+        "mul",
+        "min",
+        "max",
+        "eq",
+        "ne",
+        "lt",
+        "le",
+        "gt",
+        "ge",
+        "and",
+        "or"
+      ]
+    },
+    "DateOverflowMode": {
+      "description": "What [`Op::DateAddMonths`] does when the day does not exist in the target month.",
+      "oneOf": [
+        {
+          "description": "Clamp to the month's last day.",
+          "type": "string",
+          "const": "clamp"
+        },
+        {
+          "description": "Trap with [`TrapKind::DateOverflow`].",
+          "type": "string",
+          "const": "reject"
+        }
+      ]
+    },
+    "TableId": {
+      "description": "A match table of a core program.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "DerivationBound": {
+      "description": "An author-declared range of a pure integer derivation's result, tagged by `kind`.",
+      "oneOf": [
+        {
+          "description": "Every result lies in `lo..=hi`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "bounded"
+            },
+            "lo": {
+              "$ref": "#/$defs/CoreInteger"
+            },
+            "hi": {
+              "$ref": "#/$defs/CoreInteger"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "lo",
+            "hi"
+          ]
+        },
+        {
+          "description": "Every result is at least zero.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "non_negative"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "LawPolicy": {
+      "description": "A default refusal is safe at runtime, but only an explicit choice\nacknowledges an open slice during admission.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/UnknownPolicy"
+        }
+      ]
+    },
+    "UnknownPolicy": {
+      "description": "What a write law does when its guard is `Unknown`.",
+      "type": "string",
+      "enum": [
+        "refuse",
+        "require_approval"
+      ]
+    },
+    "Lifecycle": {
+      "description": "The declared state machine of one `enum` property of an object type.",
+      "type": "object",
+      "properties": {
+        "property": {
+          "description": "The lifecycle property: a stored, non-nullable `enum` property of the\ntype (declared, inherited, or added by an extension). Its values are\nthe states.",
+          "$ref": "#/$defs/PropertyId"
+        },
+        "description": {
+          "type": "string"
+        },
+        "initial": {
+          "description": "The states a new object may be created in; non-empty. The property's\ndefault, if any, must be one of them.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "terminal": {
+          "description": "Absorbing states: no transition leaves them. Every other state has at\nleast one outgoing transition. Omitted when empty.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "immutable": {
+          "description": "States in which non-lifecycle properties cannot be written. Declared\ntransitions may still leave these states. Omitted when empty.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "transitions": {
+          "description": "The allowed transitions, in presentation order. A write that changes\nthe property from `a` to `b` is allowed exactly when a transition has\n`a` in `from` and `to == b`. Omitted when empty.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Transition"
+          }
+        },
+        "pathProperties": {
+          "description": "Structural ordering laws, checked over every declared transition path.\nGuards can remove paths but cannot introduce a path that avoids `via`.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LifecyclePathProperty"
+          }
+        },
+        "endings": {
+          "description": "LIFE-SOUND-1: the declared endings and their outcomes. A run is sound\nwhen it can always reach one. A non-`resting` ending is a terminal\nstate; a `resting` ending is a non-terminal state a perpetual object\nmay stay in (an account, an item). A terminal state with no entry here\nis an unclassified ending. Omitted when empty.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LifecycleEnding"
+          }
+        },
+        "events": {
+          "description": "LIFE-SOUND-6: the external event kinds an object of this lifecycle can\nreceive (connector observations, provider results, counterparty\ncancellations). Every reachable non-terminal state handles each one by\nan event-triggered transition or an explicit `ignoredIn` entry.\nOmitted when empty.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LifecycleEvent"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "property",
+        "initial"
+      ]
+    },
     "Transition": {
       "description": "One named, allowed change of the lifecycle property.",
       "type": "object",
       "properties": {
-        "compensatedBy": {
-          "description": "LIFE-SOUND-8: this transition dispatches an irreversible external\neffect, and the named transition compensates it. A run that dispatched\nit may end `cancelled`, `compensated` or `breached_visible` only after\nthe compensating transition. Omitted when the transition dispatches none.",
-          "type": "string"
+        "id": {
+          "description": "Unique id within the lifecycle (`submit`, `cancel`).",
+          "$ref": "#/$defs/TransitionId"
         },
         "description": {
           "type": "string"
@@ -1064,32 +2597,32 @@
             "type": "string"
           }
         },
-        "guardRefusalCode": {
-          "description": "GUARD-DIAGNOSTIC-1: registered T6 error code for guard refusals.\nOmission inherits a parent's diagnostic; guard evidence is retained.",
+        "to": {
+          "description": "The target state.",
           "type": "string"
         },
         "guards": {
-          "description": "Boolean ZEN Expressions over the object's properties, evaluated on\nthe state before the change; the transition may be taken only when\nevery one holds (their conjunction). A subtype that redeclares the\ntransition restates every inherited guard verbatim and may append its\nown, so the declaration it carries is the full effective guard set;\ndropping or replacing an inherited guard is a checker error. A guard\nreads the object through `self`; the checker parses it\nand types it; enforcement at commit is the\nkernel's. Omitted when empty.",
+          "description": "Typed Boolean Core programs over the object's pre-transition state;\nevery program must return true for the transition to be taken. A\nprogram reads the object through the `self` snapshot alias. A subtype\nthat redeclares a transition restates every inherited guard program\nstructurally and may append its own, so this is the full effective\nguard set; dropping or replacing an inherited guard is a checker\nerror. Omitted when empty.",
           "type": "array",
           "items": {
-            "$ref": "#/$defs/ZenExpression"
+            "$ref": "#/$defs/CoreProgram"
           }
         },
-        "id": {
-          "description": "Unique id within the lifecycle (`submit`, `cancel`).",
-          "$ref": "#/$defs/TransitionId"
-        },
-        "mode": {
-          "description": "LIFE-SOUND-5: fact or request. Omitted: a request, unless a trigger\nmakes it a fact.",
-          "$ref": "#/$defs/TransitionMode"
-        },
-        "to": {
-          "description": "The target state.",
+        "guardRefusalCode": {
+          "description": "GUARD-DIAGNOSTIC-1: registered T6 error code for guard refusals.\nOmission inherits a parent's diagnostic; guard evidence is retained.",
           "type": "string"
         },
         "trigger": {
           "description": "LIFE-SOUND-3: a timer or external event that fires this transition.\nOmitted: an action fires it.",
           "$ref": "#/$defs/TransitionTrigger"
+        },
+        "mode": {
+          "description": "LIFE-SOUND-5: fact or request. Omitted: a request, unless a trigger\nmakes it a fact.",
+          "$ref": "#/$defs/TransitionMode"
+        },
+        "compensatedBy": {
+          "description": "LIFE-SOUND-8: this transition dispatches an irreversible external\neffect, and the named transition compensates it. A run that dispatched\nit may end `cancelled`, `compensated` or `breached_visible` only after\nthe compensating transition. Omitted when the transition dispatches none.",
+          "type": "string"
         }
       },
       "additionalProperties": false,
@@ -1103,21 +2636,6 @@
       "description": "Id of a [`Transition`], unique within its lifecycle. Same grammar as a\nproperty id ([`MEMBER_ID_PATTERN`]).",
       "type": "string",
       "pattern": "^[a-z][a-z0-9_]*$"
-    },
-    "TransitionMode": {
-      "description": "Whether a transition records a fact or asks for a change.",
-      "oneOf": [
-        {
-          "description": "A request: laws and guards may refuse it. The default.",
-          "type": "string",
-          "const": "request"
-        },
-        {
-          "description": "A fact (an observation, an offline sale, a count, a provider result):\nnever refused. It commits, commits with a variance or shortfall, or is\nquarantined. A fact transition carries no guard.",
-          "type": "string",
-          "const": "fact"
-        }
-      ]
     },
     "TransitionTrigger": {
       "description": "What fires a transition. Omitted: an action fires it.",
@@ -1145,13 +2663,13 @@
           "description": "A declared external event of the lifecycle. Always a fact.",
           "type": "object",
           "properties": {
-            "event": {
-              "description": "The [`LifecycleEvent`] id.",
-              "type": "string"
-            },
             "kind": {
               "type": "string",
               "const": "event"
+            },
+            "event": {
+              "description": "The [`LifecycleEvent`] id.",
+              "type": "string"
             }
           },
           "additionalProperties": false,
@@ -1162,49 +2680,151 @@
         }
       ]
     },
-    "UnitRef": {
-      "description": "A reference to a unit of measure in a standard unit vocabulary.\nThe code is not interpreted here; resolving it against the\nvocabulary is registry work.",
+    "TransitionMode": {
+      "description": "Whether a transition records a fact or asks for a change.",
+      "oneOf": [
+        {
+          "description": "A request: laws and guards may refuse it. The default.",
+          "type": "string",
+          "const": "request"
+        },
+        {
+          "description": "A fact (an observation, an offline sale, a count, a provider result):\nnever refused. It commits, commits with a variance or shortfall, or is\nquarantined. A fact transition carries no guard.",
+          "type": "string",
+          "const": "fact"
+        }
+      ]
+    },
+    "LifecyclePathProperty": {
+      "description": "Every path from an initial state to `target` must visit `via`, including\nthe initial and target states. An unreachable target satisfies this law\nvacuously, but is independently rejected by the reachability check.",
       "type": "object",
       "properties": {
-        "code": {
-          "description": "The unit's code in `system` (UCUM `kg`, `m/s`; QUDT `unit:KiloGM`).",
+        "target": {
+          "description": "Destination state.",
           "type": "string"
         },
-        "system": {
-          "$ref": "#/$defs/UnitSystem"
+        "via": {
+          "description": "Required state on every path to the destination.",
+          "type": "string"
         }
       },
       "additionalProperties": false,
       "required": [
-        "system",
-        "code"
+        "target",
+        "via"
       ]
     },
-    "UnitSystem": {
-      "description": "A standard unit vocabulary.",
+    "LifecycleEnding": {
+      "description": "One declared ending of a lifecycle.",
+      "type": "object",
+      "properties": {
+        "state": {
+          "description": "The state; listed once.",
+          "type": "string"
+        },
+        "outcome": {
+          "description": "What ending in it means.",
+          "$ref": "#/$defs/LifecycleOutcome"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "outcome"
+      ]
+    },
+    "LifecycleOutcome": {
+      "description": "How a lifecycle run ended.",
       "oneOf": [
         {
-          "description": "The Unified Code for Units of Measure (case-sensitive codes).",
+          "description": "The run did what it was for.",
           "type": "string",
-          "const": "ucum"
+          "const": "completed"
         },
         {
-          "description": "A QUDT unit (`unit:` local name).",
+          "description": "The run was undone and every dispatched effect was compensated.",
           "type": "string",
-          "const": "qudt"
+          "const": "compensated"
+        },
+        {
+          "description": "The run was abandoned before any uncompensated effect.",
+          "type": "string",
+          "const": "cancelled"
+        },
+        {
+          "description": "An obligation was breached and the breach is visible (a remedy owed).",
+          "type": "string",
+          "const": "breached_visible"
+        },
+        {
+          "description": "A non-terminal state a perpetual object may rest in indefinitely.",
+          "type": "string",
+          "const": "resting"
         }
       ]
     },
-    "WholeNumber": {
-      "description": "A non-negative integral JSON number.\n\nIR JSON numbers are binary64 ([`JsonValue::Number`]), so a count written\nas `3` and one decoded as `3.0` are the same value. This accepts any\nintegral, non-negative number up to 2^53 (the exact-integer range of\nbinary64), matching the validators' `fract() == 0.0` checks; each member's\nlower bound stays a checker rule.",
-      "type": "integer",
-      "format": "uint64",
-      "maximum": 9007199254740992,
-      "minimum": 0
+    "LifecycleEvent": {
+      "description": "An external event kind a lifecycle receives.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "The event id, same grammar as a transition id; unique per lifecycle.",
+          "type": "string"
+        },
+        "ignoredIn": {
+          "description": "States in which the event is deliberately ignored, each with a reason.\nOmitted when empty.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LifecycleIgnore"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id"
+      ]
     },
-    "ZenExpression": {
-      "description": "Source text of one ZEN Expression (the IR's single expression language):\na decision-table cell, switch condition, expression\nassignment, or action precondition.\n\nStored verbatim; parsing and type checking belong to `norn-expr` and\n`norn-checker`.",
-      "type": "string"
+    "LifecycleIgnore": {
+      "description": "States in which an external event is ignored on purpose.",
+      "type": "object",
+      "properties": {
+        "states": {
+          "description": "The states; non-empty.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "reason": {
+          "description": "Why ignoring it there is correct; non-blank.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "states",
+        "reason"
+      ]
+    },
+    "ConsumptionMode": {
+      "description": "Substructural instance consumption discipline (`unrestricted < affine < linear`).",
+      "oneOf": [
+        {
+          "description": "Instances may be read, mutated, or left open indefinitely (default).",
+          "type": "string",
+          "const": "unrestricted"
+        },
+        {
+          "description": "Instances may be consumed at most once (no double-spend; may expire or cancel unused).",
+          "type": "string",
+          "const": "affine"
+        },
+        {
+          "description": "Instances must be consumed exactly once (no double-spend and no stranded non-terminal states).",
+          "type": "string",
+          "const": "linear"
+        }
+      ]
     }
   }
 }

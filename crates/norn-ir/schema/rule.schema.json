@@ -3,33 +3,11 @@
   "title": "RulePayload",
   "type": "object",
   "properties": {
-    "appliesTo": {
+    "ruleId": {
       "type": "string"
     },
-    "contract": {
-      "$ref": "#/$defs/RuleContractV2"
-    },
-    "decision": {
-      "$ref": "#/$defs/RuleDecisionV1"
-    },
-    "defaults": {
-      "type": "object",
-      "additionalProperties": {
-        "$ref": "#/$defs/JsonValue"
-      }
-    },
-    "expression": {
+    "ruleVersion": {
       "type": "string"
-    },
-    "extensions": {
-      "description": "Reserved extension slots keyed by `<name>/<semver>`.",
-      "type": "object",
-      "additionalProperties": {
-        "$ref": "#/$defs/JsonValue"
-      }
-    },
-    "graph": {
-      "$ref": "#/$defs/JdmGraph"
     },
     "inputSchema": {
       "type": "object",
@@ -43,33 +21,26 @@
         "$ref": "#/$defs/JsonValue"
       }
     },
-    "principalInputs": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/PrincipalInputDeclaration"
-      }
-    },
-    "requiredServices": {
-      "type": "array",
-      "maxItems": 0
-    },
-    "ruleId": {
-      "type": "string"
-    },
-    "ruleVersion": {
-      "type": "string"
-    },
     "scopeRequired": {
       "type": "array",
       "items": {
         "type": "string"
       }
     },
-    "severity": {
-      "type": "string"
+    "decision": {
+      "$ref": "#/$defs/RuleDecisionV1"
     },
-    "sideEffects": {
-      "$ref": "#/$defs/JsonFalse"
+    "graph": {
+      "$ref": "#/$defs/JdmGraph"
+    },
+    "contract": {
+      "$ref": "#/$defs/RuleContractV2"
+    },
+    "triggers": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/RuleTrigger"
+      }
     },
     "slice": {
       "type": "array",
@@ -83,10 +54,39 @@
         "$ref": "#/$defs/RuleSourceCommand"
       }
     },
-    "triggers": {
+    "principalInputs": {
       "type": "array",
       "items": {
-        "$ref": "#/$defs/RuleTrigger"
+        "$ref": "#/$defs/PrincipalInputDeclaration"
+      }
+    },
+    "defaults": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      }
+    },
+    "appliesTo": {
+      "type": "string"
+    },
+    "expression": {
+      "type": "string"
+    },
+    "severity": {
+      "type": "string"
+    },
+    "sideEffects": {
+      "$ref": "#/$defs/JsonFalse"
+    },
+    "requiredServices": {
+      "type": "array",
+      "maxItems": 0
+    },
+    "extensions": {
+      "description": "Reserved extension slots keyed by `<name>/<semver>`.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
       }
     }
   },
@@ -95,333 +95,366 @@
     "ruleId"
   ],
   "$defs": {
-    "ActionCommandChildMerge": {
-      "description": "A declarative owner-scoped complete desired set for one source child table.",
+    "JsonValue": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "number",
+          "format": "double"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JsonValue"
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          }
+        }
+      ]
+    },
+    "RuleDecisionV1": {
+      "description": "RuleIR v1 closed decision.",
+      "oneOf": [
+        {
+          "description": "A constant output record.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "literal"
+            },
+            "value": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "description": "An ordered decision table.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "decision_table"
+            },
+            "hitPolicy": {
+              "$ref": "#/$defs/RuleHitPolicyV1"
+            },
+            "inputs": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/RuleInputV1"
+              }
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/RuleRowV1"
+              }
+            },
+            "defaultOutput": {
+              "description": "Output when no row matches.",
+              "type": [
+                "object",
+                "null"
+              ],
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "hitPolicy",
+            "inputs",
+            "rows"
+          ]
+        }
+      ]
+    },
+    "RuleHitPolicyV1": {
+      "description": "RuleIR v1 hit policy.",
+      "type": "string",
+      "enum": [
+        "first",
+        "unique"
+      ]
+    },
+    "RuleInputV1": {
+      "description": "RuleIR v1 input column.",
       "type": "object",
       "properties": {
         "field": {
-          "description": "Parent field holding the source child rows.",
           "type": "string"
         },
-        "ownershipField": {
-          "description": "Child row field that records Norn ownership.",
-          "type": "string"
-        },
-        "ownershipValue": {
-          "description": "ZEN Expression yielding the owner marker written to each desired row.",
-          "$ref": "#/$defs/ZenExpression"
-        },
-        "rowKeyField": {
-          "description": "Child row field used to match an existing owned row.",
-          "type": "string"
-        },
-        "rows": {
-          "description": "ZEN Expression yielding the complete desired row array.",
-          "$ref": "#/$defs/ZenExpression"
+        "type": {
+          "$ref": "#/$defs/RuleValueTypeV1"
         }
       },
       "additionalProperties": false,
       "required": [
         "field",
-        "ownershipField",
-        "ownershipValue",
-        "rowKeyField",
-        "rows"
+        "type"
       ]
     },
-    "AggregateWindow": {
-      "description": "A window over one date or timestamp property. Both edges and their\ninclusivity are declared; there is no default edge semantics.",
-      "type": "object",
-      "properties": {
-        "end": {
-          "description": "The input field holding the end edge.",
-          "type": "string"
-        },
-        "endInclusive": {
-          "description": "Whether an object exactly at `end` matches.",
-          "type": "boolean"
-        },
-        "property": {
-          "description": "The date or timestamp property the window ranges over.",
-          "$ref": "#/$defs/PropertyId"
-        },
-        "start": {
-          "description": "The input field holding the start edge.",
-          "type": "string"
-        },
-        "startInclusive": {
-          "description": "Whether an object exactly at `start` matches.",
-          "type": "boolean"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "property",
-        "start",
-        "end",
-        "startInclusive",
-        "endInclusive"
-      ]
-    },
-    "AttributeInput": {
-      "description": "`attribute { name }`.",
-      "type": "object",
-      "properties": {
-        "name": {
-          "description": "A scoped attribute the principal attribute catalog declares.",
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "name"
-      ]
-    },
-    "FoldArithmetic": {
-      "description": "Arithmetic policy is part of declaration/evidence identity. Ordinary ZEN\ndivision and implicit rounding do not implement this contract.",
-      "type": "object",
-      "properties": {
-        "rounding": {
-          "$ref": "#/$defs/Rounding"
-        },
-        "scale": {
-          "description": "Quantity-ledger-compatible exact scaled integers; at most 18 places.",
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "scale",
-        "rounding"
-      ]
-    },
-    "FoldOrderKey": {
-      "description": "One required scalar property of a fold item. All keys ascend; the final\nidentity breaks every tie without consulting input enumeration order.",
-      "type": "object",
-      "properties": {
-        "kind": {
-          "$ref": "#/$defs/FoldOrderKind"
-        },
-        "property": {
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "property",
-        "kind"
-      ]
-    },
-    "FoldOrderKind": {
+    "RuleValueTypeV1": {
+      "description": "RuleIR v1 input column type.",
       "type": "string",
       "enum": [
         "string",
-        "integer"
+        "number",
+        "boolean",
+        "json"
       ]
     },
-    "HoldsRoleAt": {
-      "description": "Where a [`HoldsRoleInput`] is evaluated: `\"resource\"`, or a list of scope\ndimensions.",
-      "anyOf": [
+    "RuleRowV1": {
+      "description": "RuleIR v1 row with a stable id.",
+      "type": "object",
+      "properties": {
+        "rowId": {
+          "type": "string"
+        },
+        "when": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RuleConditionV1"
+          }
+        },
+        "output": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          }
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "rowId",
+        "when",
+        "output"
+      ]
+    },
+    "RuleConditionV1": {
+      "description": "Closed set of conditions for a RuleIR v1 decision table.",
+      "oneOf": [
         {
-          "description": "The scope of the decision's subject (the object the call targets).",
-          "$ref": "#/$defs/SubjectScope"
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "exists"
+            },
+            "field": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "field"
+          ]
         },
         {
-          "description": "The request scope, which must carry exactly these dimensions.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/ScopeDimension"
-          }
-        }
-      ]
-    },
-    "HoldsRoleInput": {
-      "description": "`holdsRole { role, at }`.",
-      "type": "object",
-      "properties": {
-        "at": {
-          "description": "The scope the PDP evaluates membership at.",
-          "$ref": "#/$defs/HoldsRoleAt"
-        },
-        "role": {
-          "description": "A role the principal attribute catalog declares.",
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "role",
-        "at"
-      ]
-    },
-    "JdmCustomNodeContent": {
-      "description": "Custom-node content (`CustomNodeContent`). Decodable only for rejection.",
-      "type": "object",
-      "properties": {
-        "config": {
-          "$ref": "#/$defs/JsonValue"
-        },
-        "kind": {
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "kind",
-        "config"
-      ]
-    },
-    "JdmDecisionTableContent": {
-      "description": "Decision-table content (`DecisionTableContent`).",
-      "type": "object",
-      "properties": {
-        "executionMode": {
-          "$ref": "#/$defs/JdmExecutionMode"
-        },
-        "hitPolicy": {
-          "$ref": "#/$defs/JdmHitPolicy"
-        },
-        "inputField": {
-          "type": [
-            "string",
-            "null"
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "eq"
+            },
+            "field": {
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/JsonValue"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "field",
+            "value"
           ]
         },
-        "inputs": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/JdmTableInput"
-          }
-        },
-        "outputPath": {
-          "type": [
-            "string",
-            "null"
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "neq"
+            },
+            "field": {
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/JsonValue"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "field",
+            "value"
           ]
         },
-        "outputs": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/JdmTableOutput"
-          }
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "lt"
+            },
+            "field": {
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/JsonValue"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "field",
+            "value"
+          ]
         },
-        "passThrough": {
-          "type": "boolean"
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "lte"
+            },
+            "field": {
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/JsonValue"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "field",
+            "value"
+          ]
         },
-        "rules": {
-          "description": "Ordered rows; each carries a stable `_id`.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/JdmTableRow"
-          }
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "gt"
+            },
+            "field": {
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/JsonValue"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "field",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "gte"
+            },
+            "field": {
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/JsonValue"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "field",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "in"
+            },
+            "field": {
+              "type": "string"
+            },
+            "values": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/JsonValue"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "field",
+            "values"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "between"
+            },
+            "field": {
+              "type": "string"
+            },
+            "min": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "max": {
+              "$ref": "#/$defs/JsonValue"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "field",
+            "min",
+            "max"
+          ]
         }
-      },
-      "additionalProperties": false,
-      "required": [
-        "hitPolicy",
-        "inputs",
-        "outputs",
-        "rules"
-      ]
-    },
-    "JdmEdge": {
-      "description": "A directed edge between two nodes (`DecisionEdge`).",
-      "type": "object",
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "sourceHandle": {
-          "description": "Source handle; a switch statement id when the source is a switch node.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "sourceId": {
-          "type": "string"
-        },
-        "targetId": {
-          "type": "string"
-        },
-        "type": {
-          "description": "Editor edge type (`\"edge\"`); ignored by evaluation.",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "id",
-        "sourceId",
-        "targetId"
-      ]
-    },
-    "JdmExecutionMode": {
-      "description": "`executionMode` of a transforming node.",
-      "type": "string",
-      "enum": [
-        "single",
-        "loop"
-      ]
-    },
-    "JdmExpression": {
-      "description": "One `key = value` assignment of an expression node.",
-      "type": "object",
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "key": {
-          "type": "string"
-        },
-        "value": {
-          "$ref": "#/$defs/ZenExpression"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "id",
-        "key",
-        "value"
-      ]
-    },
-    "JdmExpressionContent": {
-      "description": "Expression-node content (`ExpressionNodeContent`).",
-      "type": "object",
-      "properties": {
-        "executionMode": {
-          "$ref": "#/$defs/JdmExecutionMode"
-        },
-        "expressions": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/JdmExpression"
-          }
-        },
-        "inputField": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "outputPath": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "passThrough": {
-          "type": "boolean"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "expressions"
       ]
     },
     "JdmGraph": {
@@ -435,6 +468,12 @@
             "null"
           ]
         },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JdmNode"
+          }
+        },
         "edges": {
           "type": "array",
           "items": {
@@ -446,12 +485,6 @@
           "type": "array",
           "items": {
             "type": "string"
-          }
-        },
-        "nodes": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/JdmNode"
           }
         },
         "settings": {
@@ -472,23 +505,6 @@
         "edges"
       ]
     },
-    "JdmHitPolicy": {
-      "description": "JDM hit policy shared by decision tables and switch nodes.\n\nDMN policies other than `first`, `collect` and `unique` translate or are\nrejected at DMN ingress; they have no JDM representation.",
-      "oneOf": [
-        {
-          "type": "string",
-          "enum": [
-            "first",
-            "collect"
-          ]
-        },
-        {
-          "description": "DMN `unique`, decision tables only: admission\nproves no two rows match one input, so evaluation selects at most one\nrow and row order never decides. A table the checker cannot prove\ndisjoint is refused, never admitted on trust.",
-          "type": "string",
-          "const": "unique"
-        }
-      ]
-    },
     "JdmNode": {
       "description": "One JDM node, internally tagged by its JDM `type`.\n\nEvery variant carries the common `id`, `name`, and optional editor\n`position`; use [`JdmNode::id`], [`JdmNode::name`], and\n[`JdmNode::node_type`] instead of matching when only those are needed.",
       "oneOf": [
@@ -496,8 +512,9 @@
           "description": "Graph input. `content.schema` is the JDM JSON-Schema string, if any.",
           "type": "object",
           "properties": {
-            "content": {
-              "$ref": "#/$defs/JdmSchemaContent"
+            "type": {
+              "type": "string",
+              "const": "inputNode"
             },
             "id": {
               "type": "string"
@@ -515,9 +532,8 @@
                 }
               ]
             },
-            "type": {
-              "type": "string",
-              "const": "inputNode"
+            "content": {
+              "$ref": "#/$defs/JdmSchemaContent"
             }
           },
           "additionalProperties": false,
@@ -531,8 +547,9 @@
           "description": "Graph output. `content.schema` is the JDM JSON-Schema string, if any.",
           "type": "object",
           "properties": {
-            "content": {
-              "$ref": "#/$defs/JdmSchemaContent"
+            "type": {
+              "type": "string",
+              "const": "outputNode"
             },
             "id": {
               "type": "string"
@@ -550,9 +567,8 @@
                 }
               ]
             },
-            "type": {
-              "type": "string",
-              "const": "outputNode"
+            "content": {
+              "$ref": "#/$defs/JdmSchemaContent"
             }
           },
           "additionalProperties": false,
@@ -566,8 +582,9 @@
           "description": "Named ZEN Expression assignments.",
           "type": "object",
           "properties": {
-            "content": {
-              "$ref": "#/$defs/JdmExpressionContent"
+            "type": {
+              "type": "string",
+              "const": "expressionNode"
             },
             "id": {
               "type": "string"
@@ -585,9 +602,8 @@
                 }
               ]
             },
-            "type": {
-              "type": "string",
-              "const": "expressionNode"
+            "content": {
+              "$ref": "#/$defs/JdmExpressionContent"
             }
           },
           "additionalProperties": false,
@@ -602,8 +618,9 @@
           "description": "Decision table with ZEN unary-test / expression cells.",
           "type": "object",
           "properties": {
-            "content": {
-              "$ref": "#/$defs/JdmDecisionTableContent"
+            "type": {
+              "type": "string",
+              "const": "decisionTableNode"
             },
             "id": {
               "type": "string"
@@ -621,9 +638,8 @@
                 }
               ]
             },
-            "type": {
-              "type": "string",
-              "const": "decisionTableNode"
+            "content": {
+              "$ref": "#/$defs/JdmDecisionTableContent"
             }
           },
           "additionalProperties": false,
@@ -638,8 +654,9 @@
           "description": "Conditional branching on ZEN Expression statements.",
           "type": "object",
           "properties": {
-            "content": {
-              "$ref": "#/$defs/JdmSwitchContent"
+            "type": {
+              "type": "string",
+              "const": "switchNode"
             },
             "id": {
               "type": "string"
@@ -657,9 +674,8 @@
                 }
               ]
             },
-            "type": {
-              "type": "string",
-              "const": "switchNode"
+            "content": {
+              "$ref": "#/$defs/JdmSwitchContent"
             }
           },
           "additionalProperties": false,
@@ -674,8 +690,9 @@
           "description": "Sub-decision: evaluates another decision graph by key.",
           "type": "object",
           "properties": {
-            "content": {
-              "$ref": "#/$defs/JdmSubDecisionContent"
+            "type": {
+              "type": "string",
+              "const": "decisionNode"
             },
             "id": {
               "type": "string"
@@ -693,9 +710,8 @@
                 }
               ]
             },
-            "type": {
-              "type": "string",
-              "const": "decisionNode"
+            "content": {
+              "$ref": "#/$defs/JdmSubDecisionContent"
             }
           },
           "additionalProperties": false,
@@ -710,9 +726,9 @@
           "description": "JavaScript function node. Outside the Norn profile: decodable only so\nthe checker can reject it with a diagnostic; never executed.",
           "type": "object",
           "properties": {
-            "content": {
-              "description": "Opaque JDM source, either a source string (v1) or `{ \"source\" }` (v2).",
-              "$ref": "#/$defs/JsonValue"
+            "type": {
+              "type": "string",
+              "const": "functionNode"
             },
             "id": {
               "type": "string"
@@ -730,9 +746,9 @@
                 }
               ]
             },
-            "type": {
-              "type": "string",
-              "const": "functionNode"
+            "content": {
+              "description": "Opaque JDM source, either a source string (v1) or `{ \"source\" }` (v2).",
+              "$ref": "#/$defs/JsonValue"
             }
           },
           "additionalProperties": false,
@@ -747,8 +763,9 @@
           "description": "Custom (adapter-evaluated) node. Outside the Norn profile (v1):\ndecodable only so the checker can reject it with a diagnostic.",
           "type": "object",
           "properties": {
-            "content": {
-              "$ref": "#/$defs/JdmCustomNodeContent"
+            "type": {
+              "type": "string",
+              "const": "customNode"
             },
             "id": {
               "type": "string"
@@ -766,9 +783,8 @@
                 }
               ]
             },
-            "type": {
-              "type": "string",
-              "const": "customNode"
+            "content": {
+              "$ref": "#/$defs/JdmCustomNodeContent"
             }
           },
           "additionalProperties": false,
@@ -814,12 +830,15 @@
       },
       "additionalProperties": false
     },
-    "JdmSubDecisionContent": {
-      "description": "Sub-decision content (`DecisionNodeContent`).",
+    "JdmExpressionContent": {
+      "description": "Expression-node content (`ExpressionNodeContent`).",
       "type": "object",
       "properties": {
-        "executionMode": {
-          "$ref": "#/$defs/JdmExecutionMode"
+        "expressions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JdmExpression"
+          }
         },
         "inputField": {
           "type": [
@@ -827,19 +846,14 @@
             "null"
           ]
         },
-        "key": {
-          "description": "Key of the referenced decision graph: the `artifactId` of a `RuleIR` v2\nrule that the envelope declares as a required `rule` dependency. The\nchecker resolves it and bounds the sub-decision closure.",
-          "type": "string"
-        },
-        "orderedFold": {
-          "description": "Bounded ordered application of this existing sub-decision. Execution\nremains refused until the ordered-fold semantics profile is supported.",
-          "$ref": "#/$defs/OrderedFold"
-        },
         "outputPath": {
           "type": [
             "string",
             "null"
           ]
+        },
+        "executionMode": {
+          "$ref": "#/$defs/JdmExecutionMode"
         },
         "passThrough": {
           "type": "boolean"
@@ -847,8 +861,185 @@
       },
       "additionalProperties": false,
       "required": [
-        "key"
+        "expressions"
       ]
+    },
+    "JdmExpression": {
+      "description": "One `key = value` assignment of an expression node.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/ZenExpression"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "key",
+        "value"
+      ]
+    },
+    "ZenExpression": {
+      "description": "Source text of one ZEN Expression (the IR's single expression language):\na decision-table cell, switch condition, expression\nassignment, or action precondition.\n\nStored verbatim; parsing and type checking belong to `norn-expr` and\n`norn-checker`.",
+      "type": "string"
+    },
+    "JdmExecutionMode": {
+      "description": "`executionMode` of a transforming node.",
+      "type": "string",
+      "enum": [
+        "single",
+        "loop"
+      ]
+    },
+    "JdmDecisionTableContent": {
+      "description": "Decision-table content (`DecisionTableContent`).",
+      "type": "object",
+      "properties": {
+        "hitPolicy": {
+          "$ref": "#/$defs/JdmHitPolicy"
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JdmTableInput"
+          }
+        },
+        "outputs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JdmTableOutput"
+          }
+        },
+        "rules": {
+          "description": "Ordered rows; each carries a stable `_id`.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JdmTableRow"
+          }
+        },
+        "inputField": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outputPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "executionMode": {
+          "$ref": "#/$defs/JdmExecutionMode"
+        },
+        "passThrough": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "hitPolicy",
+        "inputs",
+        "outputs",
+        "rules"
+      ]
+    },
+    "JdmHitPolicy": {
+      "description": "JDM hit policy shared by decision tables and switch nodes.\n\nDMN policies other than `first`, `collect` and `unique` translate or are\nrejected at DMN ingress; they have no JDM representation.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "first",
+            "collect"
+          ]
+        },
+        {
+          "description": "DMN `unique`, decision tables only: admission\nproves no two rows match one input, so evaluation selects at most one\nrow and row order never decides. A table the checker cannot prove\ndisjoint is refused, never admitted on trust.",
+          "type": "string",
+          "const": "unique"
+        }
+      ]
+    },
+    "JdmTableInput": {
+      "description": "A decision-table input column (`DecisionTableInputField`).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "field": {
+          "description": "Input path; absent means the column's cells are full expressions.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "description": "Editor column type (for example `\"expression\"`); ignored by evaluation.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id"
+      ]
+    },
+    "JdmTableOutput": {
+      "description": "A decision-table output column (`DecisionTableOutputField`).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "field": {
+          "type": "string"
+        },
+        "type": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "field"
+      ]
+    },
+    "JdmTableRow": {
+      "description": "One decision-table row: a stable `_id`, an optional `_description`, and one\nZEN Expression cell per column id (unary tests for inputs, expressions for\noutputs). An empty cell matches anything.",
+      "type": "object",
+      "properties": {
+        "_id": {
+          "type": "string"
+        },
+        "_description": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "_id"
+      ],
+      "additionalProperties": {
+        "$ref": "#/$defs/ZenExpression"
+      }
     },
     "JdmSwitchContent": {
       "description": "Switch-node content (`SwitchNodeContent`).",
@@ -874,12 +1065,12 @@
       "description": "One switch branch; edges leave the switch with `sourceHandle` = `id`.",
       "type": "object",
       "properties": {
+        "id": {
+          "type": "string"
+        },
         "condition": {
           "description": "Boolean ZEN Expression; empty means the default branch.",
           "$ref": "#/$defs/ZenExpression"
-        },
-        "id": {
-          "type": "string"
         },
         "isDefault": {
           "description": "Editor default-branch marker. Evaluation treats an empty `condition`\nas the default branch; this flag is editor metadata.",
@@ -895,156 +1086,48 @@
         "condition"
       ]
     },
-    "JdmTableInput": {
-      "description": "A decision-table input column (`DecisionTableInputField`).",
+    "JdmSubDecisionContent": {
+      "description": "Sub-decision content (`DecisionNodeContent`).",
       "type": "object",
       "properties": {
-        "field": {
-          "description": "Input path; absent means the column's cells are full expressions.",
+        "orderedFold": {
+          "description": "Bounded ordered application of this existing sub-decision. Execution\nremains refused until the ordered-fold semantics profile is supported.",
+          "$ref": "#/$defs/OrderedFold"
+        },
+        "key": {
+          "description": "Key of the referenced decision graph: the `artifactId` of a `RuleIR` v2\nrule that the envelope declares as a required `rule` dependency. The\nchecker resolves it and bounds the sub-decision closure.",
+          "type": "string"
+        },
+        "inputField": {
           "type": [
             "string",
             "null"
           ]
         },
-        "id": {
-          "type": "string"
-        },
-        "name": {
-          "type": "string"
-        },
-        "type": {
-          "description": "Editor column type (for example `\"expression\"`); ignored by evaluation.",
+        "outputPath": {
           "type": [
             "string",
             "null"
           ]
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "id"
-      ]
-    },
-    "JdmTableOutput": {
-      "description": "A decision-table output column (`DecisionTableOutputField`).",
-      "type": "object",
-      "properties": {
-        "field": {
-          "type": "string"
         },
-        "id": {
-          "type": "string"
+        "executionMode": {
+          "$ref": "#/$defs/JdmExecutionMode"
         },
-        "name": {
-          "type": "string"
-        },
-        "type": {
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "id",
-        "field"
-      ]
-    },
-    "JdmTableRow": {
-      "description": "One decision-table row: a stable `_id`, an optional `_description`, and one\nZEN Expression cell per column id (unary tests for inputs, expressions for\noutputs). An empty cell matches anything.",
-      "type": "object",
-      "properties": {
-        "_description": {
-          "type": "string"
-        },
-        "_id": {
-          "type": "string"
-        }
-      },
-      "additionalProperties": {
-        "$ref": "#/$defs/ZenExpression"
-      },
-      "required": [
-        "_id"
-      ]
-    },
-    "JsonFalse": {
-      "const": false
-    },
-    "JsonValue": {
-      "anyOf": [
-        {
-          "type": "null"
-        },
-        {
+        "passThrough": {
           "type": "boolean"
-        },
-        {
-          "type": "number",
-          "format": "double"
-        },
-        {
-          "type": "string"
-        },
-        {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/JsonValue"
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": {
-            "$ref": "#/$defs/JsonValue"
-          }
         }
+      },
+      "additionalProperties": false,
+      "required": [
+        "key"
       ]
-    },
-    "ObjectTypeName": {
-      "description": "Qualified name of an object type: dotted lower-case namespace segments and\na PascalCase type name (`retail.Sku`, `hr.Employee`), the form v1\n`objectKind` already uses. The namespace segments are the type's domain\nnamespace ([`Self::domain`]).",
-      "type": "string",
-      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*\\.[A-Z][A-Za-z0-9]*$"
     },
     "OrderedFold": {
       "description": "A deterministic collection derivation through an existing RuleIR helper.\nThe helper's input is exactly `{accumulator, item, index}` and its output\nis the next accumulator. Residuals and provenance are ordinary declared\naccumulator fields; the evaluator does not interpret their names.",
       "type": "object",
       "properties": {
-        "accumulatorSchema": {
-          "description": "Closed schema of the initial and every subsequent accumulator.",
-          "type": "object",
-          "additionalProperties": {
-            "$ref": "#/$defs/JsonValue"
-          }
-        },
-        "arithmetic": {
-          "$ref": "#/$defs/FoldArithmetic"
-        },
-        "identity": {
-          "description": "The last order key; must be a unique, stable string identity.",
+        "semanticsVersion": {
           "type": "string"
-        },
-        "initial": {
-          "description": "Exact expression evaluated once against the node input.",
-          "$ref": "#/$defs/ZenExpression"
-        },
-        "itemSchema": {
-          "description": "Closed schema of one input item.",
-          "type": "object",
-          "additionalProperties": {
-            "$ref": "#/$defs/JsonValue"
-          }
-        },
-        "maxAccumulatorBytes": {
-          "description": "Canonical encoded byte bound, checked initially and after every step.",
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0
-        },
-        "maxItems": {
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0
         },
         "order": {
           "description": "Required, non-null item properties in lexicographic ascending order.",
@@ -1053,8 +1136,41 @@
             "$ref": "#/$defs/FoldOrderKey"
           }
         },
-        "semanticsVersion": {
+        "identity": {
+          "description": "The last order key; must be a unique, stable string identity.",
           "type": "string"
+        },
+        "itemSchema": {
+          "description": "Closed schema of one input item.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          }
+        },
+        "accumulatorSchema": {
+          "description": "Closed schema of the initial and every subsequent accumulator.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          }
+        },
+        "initial": {
+          "description": "Exact expression evaluated once against the node input.",
+          "$ref": "#/$defs/ZenExpression"
+        },
+        "maxItems": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "maxAccumulatorBytes": {
+          "description": "Canonical encoded byte bound, checked initially and after every step.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "arithmetic": {
+          "$ref": "#/$defs/FoldArithmetic"
         }
       },
       "additionalProperties": false,
@@ -1070,86 +1186,48 @@
         "arithmetic"
       ]
     },
-    "PrincipalInputDeclaration": {
-      "description": "One declared principal input of a `decide` rule (PRINCIPAL-INPUT-1,\n): the typed column `principal.<name>` and where its value comes\nfrom. The value is resolved by the host; a request never supplies it.",
+    "FoldOrderKey": {
+      "description": "One required scalar property of a fold item. All keys ascend; the final\nidentity breaks every tie without consulting input enumeration order.",
       "type": "object",
       "properties": {
-        "kind": {
-          "description": "What the host resolves the column from.",
-          "$ref": "#/$defs/PrincipalInputKind"
-        },
-        "name": {
-          "description": "The column name under the reserved `principal.` namespace.",
+        "property": {
           "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/FoldOrderKind"
         }
       },
       "additionalProperties": false,
       "required": [
-        "name",
+        "property",
         "kind"
       ]
     },
-    "PrincipalInputKind": {
-      "description": "What a [`PrincipalInputDeclaration`] reads. Externally tagged and closed.",
-      "oneOf": [
-        {
-          "description": "Whether the PDP finds the principal holding a role at a scope: a\nboolean. The decision never sees role lists or scope keys.",
-          "type": "object",
-          "properties": {
-            "holdsRole": {
-              "$ref": "#/$defs/HoldsRoleInput"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "holdsRole"
-          ]
-        },
-        {
-          "description": "The roles of a declared role profile the principal holds: a set of\nstrings.",
-          "type": "object",
-          "properties": {
-            "roleProfile": {
-              "$ref": "#/$defs/RoleProfileInput"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "roleProfile"
-          ]
-        },
-        {
-          "description": "A declared scoped attribute, with the catalog's type.",
-          "type": "object",
-          "properties": {
-            "attribute": {
-              "$ref": "#/$defs/AttributeInput"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "attribute"
-          ]
-        }
+    "FoldOrderKind": {
+      "type": "string",
+      "enum": [
+        "string",
+        "integer"
       ]
     },
-    "PropertyId": {
-      "description": "Id of a property within its object type (`sku_code`), unique there.",
-      "type": "string",
-      "pattern": "^[a-z][a-z0-9_]*$"
-    },
-    "RoleProfileInput": {
-      "description": "`roleProfile { profile }`.",
+    "FoldArithmetic": {
+      "description": "Arithmetic policy is part of declaration/evidence identity. Ordinary ZEN\ndivision and implicit rounding do not implement this contract.",
       "type": "object",
       "properties": {
-        "profile": {
-          "description": "A role profile the principal attribute catalog declares.",
-          "type": "string"
+        "scale": {
+          "description": "Quantity-ledger-compatible exact scaled integers; at most 18 places.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "rounding": {
+          "$ref": "#/$defs/Rounding"
         }
       },
       "additionalProperties": false,
       "required": [
-        "profile"
+        "scale",
+        "rounding"
       ]
     },
     "Rounding": {
@@ -1163,201 +1241,56 @@
         "floor"
       ]
     },
-    "RuleConditionV1": {
-      "description": "Closed set of conditions for a RuleIR v1 decision table.",
-      "oneOf": [
-        {
-          "type": "object",
-          "properties": {
-            "field": {
-              "type": "string"
-            },
-            "op": {
-              "type": "string",
-              "const": "exists"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "op",
-            "field"
+    "JdmCustomNodeContent": {
+      "description": "Custom-node content (`CustomNodeContent`). Decodable only for rejection.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "config": {
+          "$ref": "#/$defs/JsonValue"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "config"
+      ]
+    },
+    "JdmEdge": {
+      "description": "A directed edge between two nodes (`DecisionEdge`).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "sourceId": {
+          "type": "string"
+        },
+        "targetId": {
+          "type": "string"
+        },
+        "sourceHandle": {
+          "description": "Source handle; a switch statement id when the source is a switch node.",
+          "type": [
+            "string",
+            "null"
           ]
         },
-        {
-          "type": "object",
-          "properties": {
-            "field": {
-              "type": "string"
-            },
-            "op": {
-              "type": "string",
-              "const": "eq"
-            },
-            "value": {
-              "$ref": "#/$defs/JsonValue"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "op",
-            "field",
-            "value"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "field": {
-              "type": "string"
-            },
-            "op": {
-              "type": "string",
-              "const": "neq"
-            },
-            "value": {
-              "$ref": "#/$defs/JsonValue"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "op",
-            "field",
-            "value"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "field": {
-              "type": "string"
-            },
-            "op": {
-              "type": "string",
-              "const": "lt"
-            },
-            "value": {
-              "$ref": "#/$defs/JsonValue"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "op",
-            "field",
-            "value"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "field": {
-              "type": "string"
-            },
-            "op": {
-              "type": "string",
-              "const": "lte"
-            },
-            "value": {
-              "$ref": "#/$defs/JsonValue"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "op",
-            "field",
-            "value"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "field": {
-              "type": "string"
-            },
-            "op": {
-              "type": "string",
-              "const": "gt"
-            },
-            "value": {
-              "$ref": "#/$defs/JsonValue"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "op",
-            "field",
-            "value"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "field": {
-              "type": "string"
-            },
-            "op": {
-              "type": "string",
-              "const": "gte"
-            },
-            "value": {
-              "$ref": "#/$defs/JsonValue"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "op",
-            "field",
-            "value"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "field": {
-              "type": "string"
-            },
-            "op": {
-              "type": "string",
-              "const": "in"
-            },
-            "values": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/JsonValue"
-              }
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "op",
-            "field",
-            "values"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "field": {
-              "type": "string"
-            },
-            "max": {
-              "$ref": "#/$defs/JsonValue"
-            },
-            "min": {
-              "$ref": "#/$defs/JsonValue"
-            },
-            "op": {
-              "type": "string",
-              "const": "between"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "op",
-            "field",
-            "min",
-            "max"
+        "type": {
+          "description": "Editor edge type (`\"edge\"`); ignored by evaluation.",
+          "type": [
+            "string",
+            "null"
           ]
         }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "sourceId",
+        "targetId"
       ]
     },
     "RuleContractV2": {
@@ -1375,190 +1308,6 @@
         }
       ]
     },
-    "RuleDecisionV1": {
-      "description": "RuleIR v1 closed decision.",
-      "oneOf": [
-        {
-          "description": "A constant output record.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "literal"
-            },
-            "value": {
-              "type": "object",
-              "additionalProperties": {
-                "$ref": "#/$defs/JsonValue"
-              }
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "value"
-          ]
-        },
-        {
-          "description": "An ordered decision table.",
-          "type": "object",
-          "properties": {
-            "defaultOutput": {
-              "description": "Output when no row matches.",
-              "type": [
-                "object",
-                "null"
-              ],
-              "additionalProperties": {
-                "$ref": "#/$defs/JsonValue"
-              }
-            },
-            "hitPolicy": {
-              "$ref": "#/$defs/RuleHitPolicyV1"
-            },
-            "inputs": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/RuleInputV1"
-              }
-            },
-            "kind": {
-              "type": "string",
-              "const": "decision_table"
-            },
-            "rows": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/RuleRowV1"
-              }
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "hitPolicy",
-            "inputs",
-            "rows"
-          ]
-        }
-      ]
-    },
-    "RuleHitPolicyV1": {
-      "description": "RuleIR v1 hit policy.",
-      "type": "string",
-      "enum": [
-        "first",
-        "unique"
-      ]
-    },
-    "RuleInputV1": {
-      "description": "RuleIR v1 input column.",
-      "type": "object",
-      "properties": {
-        "field": {
-          "type": "string"
-        },
-        "type": {
-          "$ref": "#/$defs/RuleValueTypeV1"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "field",
-        "type"
-      ]
-    },
-    "RuleRowV1": {
-      "description": "RuleIR v1 row with a stable id.",
-      "type": "object",
-      "properties": {
-        "label": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "output": {
-          "type": "object",
-          "additionalProperties": {
-            "$ref": "#/$defs/JsonValue"
-          }
-        },
-        "rowId": {
-          "type": "string"
-        },
-        "when": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/RuleConditionV1"
-          }
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "rowId",
-        "when",
-        "output"
-      ]
-    },
-    "RuleSourceCommand": {
-      "description": "A guarded update capability for one declared mapped, observed object.\n\nThe command always updates the exact object identified by `slice`, and\ntakes its optimistic-concurrency version from `modifiedProperty` in that\nobject. The checker binds the connector, mapping, map, source doctype and\nraw source `modified` field before admitting the declaration.",
-      "type": "object",
-      "properties": {
-        "childMerges": {
-          "description": "Owner-scoped child-table desired sets derived from the decide input.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/ActionCommandChildMerge"
-          }
-        },
-        "connector": {
-          "description": "Connector artifact id that grants a generic update capability.",
-          "type": "string"
-        },
-        "doctype": {
-          "description": "Exact source document type allowed by this declaration.",
-          "type": "string"
-        },
-        "fields": {
-          "description": "Source fields whose values are derived from the decide input.",
-          "type": "object",
-          "additionalProperties": {
-            "$ref": "#/$defs/ZenExpression"
-          }
-        },
-        "id": {
-          "description": "Stable local id used by the graph's `sourceCommandId` activation.",
-          "type": "string"
-        },
-        "map": {
-          "description": "Object map id in the mapping artifact.",
-          "type": "string"
-        },
-        "mapping": {
-          "description": "Mapping artifact id that produces the observed target.",
-          "type": "string"
-        },
-        "modifiedProperty": {
-          "description": "Mapped target property carrying the source's raw `modified` value.",
-          "type": "string"
-        },
-        "slice": {
-          "description": "Name of the single-object slice member containing the observed target.",
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "id",
-        "connector",
-        "mapping",
-        "map",
-        "doctype",
-        "slice",
-        "modifiedProperty"
-      ]
-    },
     "RuleTrigger": {
       "description": "A committed ledger event that triggers a `decide` rule.",
       "oneOf": [
@@ -1566,24 +1315,24 @@
           "description": "A declared lifecycle transition fired on an object of `objectType`.",
           "type": "object",
           "properties": {
-            "maxCausalDepth": {
-              "description": "Maximum causal depth accepted when this rule already appears in the\nevent's rule lineage. Omitted suppresses repeats of this rule.",
-              "type": "integer",
-              "format": "uint8",
-              "maximum": 255,
-              "minimum": 0
+            "on": {
+              "type": "string",
+              "const": "transitioned"
             },
             "objectType": {
               "description": "The object type.",
               "$ref": "#/$defs/ObjectTypeName"
             },
-            "on": {
-              "type": "string",
-              "const": "transitioned"
-            },
             "transition": {
               "description": "The transition id, declared by a lifecycle of the type.",
               "$ref": "#/$defs/TransitionId"
+            },
+            "maxCausalDepth": {
+              "description": "Maximum causal depth accepted when this rule already appears in the\nevent's rule lineage. Omitted suppresses repeats of this rule.",
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 0,
+              "maximum": 255
             }
           },
           "additionalProperties": false,
@@ -1597,20 +1346,20 @@
           "description": "An object of `objectType` was created.",
           "type": "object",
           "properties": {
-            "maxCausalDepth": {
-              "description": "Maximum causal depth accepted when this rule already appears in the\nevent's rule lineage. Omitted suppresses repeats of this rule.",
-              "type": "integer",
-              "format": "uint8",
-              "maximum": 255,
-              "minimum": 0
+            "on": {
+              "type": "string",
+              "const": "created"
             },
             "objectType": {
               "description": "The object type.",
               "$ref": "#/$defs/ObjectTypeName"
             },
-            "on": {
-              "type": "string",
-              "const": "created"
+            "maxCausalDepth": {
+              "description": "Maximum causal depth accepted when this rule already appears in the\nevent's rule lineage. Omitted suppresses repeats of this rule.",
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 0,
+              "maximum": 255
             }
           },
           "additionalProperties": false,
@@ -1623,20 +1372,20 @@
           "description": "An object of `objectType` was deleted in its source: an observed\ndelete, tombstoned or reached as a terminal lifecycle state.",
           "type": "object",
           "properties": {
-            "maxCausalDepth": {
-              "description": "Maximum causal depth accepted when this rule already appears in the\nevent's rule lineage. Omitted suppresses repeats of this rule.",
-              "type": "integer",
-              "format": "uint8",
-              "maximum": 255,
-              "minimum": 0
+            "on": {
+              "type": "string",
+              "const": "deleted"
             },
             "objectType": {
               "description": "The object type.",
               "$ref": "#/$defs/ObjectTypeName"
             },
-            "on": {
-              "type": "string",
-              "const": "deleted"
+            "maxCausalDepth": {
+              "description": "Maximum causal depth accepted when this rule already appears in the\nevent's rule lineage. Omitted suppresses repeats of this rule.",
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 0,
+              "maximum": 255
             }
           },
           "additionalProperties": false,
@@ -1649,6 +1398,14 @@
           "description": "An existing object changed one or more stored properties.",
           "type": "object",
           "properties": {
+            "on": {
+              "type": "string",
+              "const": "modified"
+            },
+            "objectType": {
+              "description": "The object type.",
+              "$ref": "#/$defs/ObjectTypeName"
+            },
             "changedProperties": {
               "description": "Match when any named property changed; omitted matches any net\nproperty change.",
               "type": "array",
@@ -1660,16 +1417,8 @@
               "description": "Maximum causal depth accepted when this rule already appears in the\nevent's rule lineage. Omitted suppresses repeats of this rule.",
               "type": "integer",
               "format": "uint8",
-              "maximum": 255,
-              "minimum": 0
-            },
-            "objectType": {
-              "description": "The object type.",
-              "$ref": "#/$defs/ObjectTypeName"
-            },
-            "on": {
-              "type": "string",
-              "const": "modified"
+              "minimum": 0,
+              "maximum": 255
             }
           },
           "additionalProperties": false,
@@ -1699,35 +1448,25 @@
         }
       ]
     },
-    "RuleValueTypeV1": {
-      "description": "RuleIR v1 input column type.",
+    "ObjectTypeName": {
+      "description": "Qualified name of an object type: dotted lower-case namespace segments and\na PascalCase type name (`retail.Sku`, `hr.Employee`), the form v1\n`objectKind` already uses. The namespace segments are the type's domain\nnamespace ([`Self::domain`]).",
       "type": "string",
-      "enum": [
-        "string",
-        "number",
-        "boolean",
-        "json"
-      ]
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*\\.[A-Z][A-Za-z0-9]*$"
     },
-    "ScopeDimension": {
-      "description": "A structural scope dimension (the kernel's five-dimension scope key).",
+    "TransitionId": {
+      "description": "Id of a [`Transition`], unique within its lifecycle. Same grammar as a\nproperty id ([`MEMBER_ID_PATTERN`]).",
       "type": "string",
-      "enum": [
-        "org",
-        "tenant",
-        "workspace",
-        "environment",
-        "businessUnit"
-      ]
+      "pattern": "^[a-z][a-z0-9_]*$"
+    },
+    "PropertyId": {
+      "description": "Id of a property within its object type (`sku_code`), unique there.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$"
     },
     "SliceDeclaration": {
       "description": "One entry of a `decide` rule's declared read slice: one object, or (a\n[`SliceKey::Link`] key) the bounded list of objects a link reaches.",
       "type": "object",
       "properties": {
-        "key": {
-          "description": "How its key (or keys) are found.",
-          "$ref": "#/$defs/SliceKey"
-        },
         "name": {
           "description": "The member of the `slice` input record this entry fills.",
           "type": "string"
@@ -1735,6 +1474,10 @@
         "objectType": {
           "description": "The type of the object (or of every listed object).",
           "$ref": "#/$defs/ObjectTypeName"
+        },
+        "key": {
+          "description": "How its key (or keys) are found.",
+          "$ref": "#/$defs/SliceKey"
         },
         "optional": {
           "description": "A [`SliceKey::Property`] entry whose key property is absent or null\nis omitted instead of refusing the turn. A list entry is never\nrefused for being empty, so it needs no flag. Defaults to `false`; the\ncanonical form omits `false`.",
@@ -1758,17 +1501,17 @@
             "parameter": {
               "type": "object",
               "properties": {
-                "defaultFrom": {
-                  "description": "Earlier single-object slice holding an explicit default setting.",
+                "from": {
+                  "description": "Earlier list slice containing the candidate setting facts.",
+                  "type": "string"
+                },
+                "settingKey": {
+                  "description": "Stable parameter key.",
                   "type": "string"
                 },
                 "effectiveAt": {
                   "description": "Action input field carrying the declared effective timestamp.",
                   "$ref": "#/$defs/PropertyId"
-                },
-                "from": {
-                  "description": "Earlier list slice containing the candidate setting facts.",
-                  "type": "string"
                 },
                 "precedence": {
                   "description": "Explicit scope precedence, highest first.",
@@ -1776,18 +1519,6 @@
                   "items": {
                     "type": "object",
                     "properties": {
-                      "businessUnitId": {
-                        "type": [
-                          "string",
-                          "null"
-                        ]
-                      },
-                      "environmentId": {
-                        "type": [
-                          "string",
-                          "null"
-                        ]
-                      },
                       "orgId": {
                         "type": [
                           "string",
@@ -1805,13 +1536,25 @@
                           "string",
                           "null"
                         ]
+                      },
+                      "environmentId": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "businessUnitId": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
                       }
                     },
                     "additionalProperties": false
                   }
                 },
-                "settingKey": {
-                  "description": "Stable parameter key.",
+                "defaultFrom": {
+                  "description": "Earlier single-object slice holding an explicit default setting.",
                   "type": "string"
                 }
               },
@@ -1824,10 +1567,10 @@
               ]
             }
           },
-          "additionalProperties": false,
           "required": [
             "parameter"
-          ]
+          ],
+          "additionalProperties": false
         },
         {
           "description": "The object the triggering event names (a `transitioned` or `created`\ntrigger).",
@@ -1872,10 +1615,10 @@
               ]
             }
           },
-          "additionalProperties": false,
           "required": [
             "property"
-          ]
+          ],
+          "additionalProperties": false
         },
         {
           "description": "Every target of link `link`, declared on the type of earlier\nsingle-object entry `from`, loaded as a list ordered by target key\nand bounded by the limit profile's slice records.",
@@ -1900,10 +1643,10 @@
               ]
             }
           },
-          "additionalProperties": false,
           "required": [
             "link"
-          ]
+          ],
+          "additionalProperties": false
         },
         {
           "description": "Bounded predicate read over stored objects of the entry's type, fenced\ninto the commit's `predicate_reads` (`TXN-PHANTOM`).",
@@ -1922,24 +1665,1537 @@
                     }
                   }
                 },
+                "window": {
+                  "description": "Optional window over one date or timestamp property.",
+                  "$ref": "#/$defs/AggregateWindow"
+                },
                 "maxItems": {
                   "description": "Optional cap on matching objects (further bounded by the limit\nprofile's `slice.max_records`). Exceeding refuses; never truncates.",
                   "type": "integer",
                   "format": "uint32",
                   "minimum": 1
-                },
-                "window": {
-                  "description": "Optional window over one date or timestamp property.",
-                  "$ref": "#/$defs/AggregateWindow"
                 }
               },
               "additionalProperties": false
             }
           },
-          "additionalProperties": false,
           "required": [
             "predicate"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AggregateWindow": {
+      "description": "A window over one date or timestamp property. Both edges and their\ninclusivity are declared; there is no default edge semantics.",
+      "type": "object",
+      "properties": {
+        "property": {
+          "description": "The date or timestamp property the window ranges over.",
+          "$ref": "#/$defs/PropertyId"
+        },
+        "start": {
+          "description": "The input field holding the start edge.",
+          "type": "string"
+        },
+        "end": {
+          "description": "The input field holding the end edge.",
+          "type": "string"
+        },
+        "startInclusive": {
+          "description": "Whether an object exactly at `start` matches.",
+          "type": "boolean"
+        },
+        "endInclusive": {
+          "description": "Whether an object exactly at `end` matches.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "property",
+        "start",
+        "end",
+        "startInclusive",
+        "endInclusive"
+      ]
+    },
+    "RuleSourceCommand": {
+      "description": "A guarded update capability for one declared mapped, observed object.\n\nThe command always updates the exact object identified by `slice`, and\ntakes its optimistic-concurrency version from `modifiedProperty` in that\nobject. The checker binds the connector, mapping, map, source doctype and\nraw source `modified` field before admitting the declaration.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Stable local id used by the graph's `sourceCommandId` activation.",
+          "type": "string"
+        },
+        "connector": {
+          "description": "Connector artifact id that grants a generic update capability.",
+          "type": "string"
+        },
+        "mapping": {
+          "description": "Mapping artifact id that produces the observed target.",
+          "type": "string"
+        },
+        "map": {
+          "description": "Object map id in the mapping artifact.",
+          "type": "string"
+        },
+        "doctype": {
+          "description": "Exact source document type allowed by this declaration.",
+          "type": "string"
+        },
+        "slice": {
+          "description": "Name of the single-object slice member containing the observed target.",
+          "type": "string"
+        },
+        "modifiedProperty": {
+          "description": "Mapped target property carrying the source's raw `modified` value.",
+          "type": "string"
+        },
+        "fields": {
+          "description": "Source fields whose values are derived from the decide input.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/CoreProgram"
+          }
+        },
+        "childMerges": {
+          "description": "Owner-scoped child-table desired sets derived from the decide input.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ActionCommandChildMerge"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "connector",
+        "mapping",
+        "map",
+        "doctype",
+        "slice",
+        "modifiedProperty"
+      ]
+    },
+    "CoreProgram": {
+      "description": "A typed core program: parameters, match tables and one body block.",
+      "type": "object",
+      "properties": {
+        "params": {
+          "$ref": "#/$defs/IdxVec"
+        },
+        "tables": {
+          "$ref": "#/$defs/IdxVec2"
+        },
+        "body": {
+          "$ref": "#/$defs/Block"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "params",
+        "body"
+      ]
+    },
+    "IdxVec": {
+      "description": "A vector addressed by one id type. Reads are checked: there is no `Index`.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Param"
+      }
+    },
+    "Param": {
+      "description": "A named, typed program input.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "ty": {
+          "$ref": "#/$defs/CoreType"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "ty"
+      ]
+    },
+    "CoreType": {
+      "description": "A refined core type, tagged by `kind`.",
+      "oneOf": [
+        {
+          "description": "`true` or `false`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "bool"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "A bounded integer.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "int"
+            },
+            "lo": {
+              "$ref": "#/$defs/CoreInteger"
+            },
+            "hi": {
+              "$ref": "#/$defs/CoreInteger"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "lo",
+            "hi"
           ]
+        },
+        {
+          "description": "A bounded exact decimal.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "decimal"
+            },
+            "scale": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 0,
+              "maximum": 255
+            },
+            "lo": {
+              "$ref": "#/$defs/DecimalLiteral"
+            },
+            "hi": {
+              "$ref": "#/$defs/DecimalLiteral"
+            },
+            "rounding": {
+              "description": "VAL-ROUND: explicit store/rescale mode; omission means exact/refuse.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rounding"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "scale",
+            "lo",
+            "hi"
+          ]
+        },
+        {
+          "description": "A bounded exact decimal of one unit.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "quantity"
+            },
+            "amount": {
+              "$ref": "#/$defs/DecimalTy"
+            },
+            "unit": {
+              "$ref": "#/$defs/UnitRef"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "amount",
+            "unit"
+          ]
+        },
+        {
+          "description": "An ISO 4217 currency code.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "currency"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Text of at most `max_bytes` UTF-8 bytes.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "text"
+            },
+            "maxBytes": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "maxBytes"
+          ]
+        },
+        {
+          "description": "One of a closed set of values.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "enum"
+            },
+            "values": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "values"
+          ]
+        },
+        {
+          "description": "An instant with an explicit offset.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "instant"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "A calendar date with no time and no zone.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "date"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "An exact elapsed duration.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "duration"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "An absent or present value.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "option"
+            },
+            "inner": {
+              "$ref": "#/$defs/CoreType"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "inner"
+          ]
+        },
+        {
+          "description": "A list of at most `max_len` elements.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "list"
+            },
+            "elem": {
+              "$ref": "#/$defs/CoreType"
+            },
+            "maxLen": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "elem",
+            "maxLen"
+          ]
+        },
+        {
+          "description": "A closed record; every member is present.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "record"
+            },
+            "members": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/CoreType"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "members"
+          ]
+        },
+        {
+          "description": "Opaque JSON the checker does not interpret.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "json-ext"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "CoreInteger": {
+      "oneOf": [
+        {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        {
+          "allOf": [
+            {
+              "type": "string",
+              "pattern": "^(0|([1-9][0-9]{0,17}|9223372036854775807|[1-8][0-9]{18}|9[0-1][0-9]{17}|92[0-1][0-9]{16}|922[0-2][0-9]{15}|9223[0-2][0-9]{14}|92233[0-6][0-9]{13}|922337[0-1][0-9]{12}|92233720[0-2][0-9]{10}|922337203[0-5][0-9]{9}|9223372036[0-7][0-9]{8}|92233720368[0-4][0-9]{7}|922337203685[0-3][0-9]{6}|9223372036854[0-6][0-9]{5}|92233720368547[0-6][0-9]{4}|922337203685477[0-4][0-9]{3}|9223372036854775[0-7][0-9]{2}|922337203685477580[0-6][0-9]{0})|-([1-9][0-9]{0,17}|9223372036854775808|[1-8][0-9]{18}|9[0-1][0-9]{17}|92[0-1][0-9]{16}|922[0-2][0-9]{15}|9223[0-2][0-9]{14}|92233[0-6][0-9]{13}|922337[0-1][0-9]{12}|92233720[0-2][0-9]{10}|922337203[0-5][0-9]{9}|9223372036[0-7][0-9]{8}|92233720368[0-4][0-9]{7}|922337203685[0-3][0-9]{6}|9223372036854[0-6][0-9]{5}|92233720368547[0-6][0-9]{4}|922337203685477[0-4][0-9]{3}|9223372036854775[0-7][0-9]{2}|922337203685477580[0-7][0-9]{0}))(?![\\s\\S])"
+            },
+            {
+              "not": {
+                "pattern": "^-?(0|([1-9][0-9]{0,14}|9007199254740991|[1-8][0-9]{15}|900[0-6][0-9]{12}|9007[0-0][0-9]{11}|90071[0-8][0-9]{10}|900719[0-8][0-9]{9}|9007199[0-1][0-9]{8}|90071992[0-4][0-9]{7}|900719925[0-3][0-9]{6}|9007199254[0-6][0-9]{5}|90071992547[0-3][0-9]{4}|9007199254740[0-8][0-9]{2}|90071992547409[0-8][0-9]{1}|900719925474099[0-0][0-9]{0}))(?![\\s\\S])"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "DecimalLiteral": {
+      "description": "An exact decimal number written as a JSON string: an optional `-`, an\ninteger part without leading zeros, and an optional fraction\n(`\"0\"`, `\"-12\"`, `\"19.990\"`). No exponent, no `+`.\n\nTrailing fraction zeros are kept: they carry the literal's scale.",
+      "type": "string",
+      "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"
+    },
+    "DecimalTy": {
+      "description": "An exact decimal held at `scale` fraction digits within `[lo, hi]`.",
+      "type": "object",
+      "properties": {
+        "scale": {
+          "type": "integer",
+          "format": "uint8",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "lo": {
+          "$ref": "#/$defs/DecimalLiteral"
+        },
+        "hi": {
+          "$ref": "#/$defs/DecimalLiteral"
+        },
+        "rounding": {
+          "description": "VAL-ROUND: explicit store/rescale mode; omission means exact/refuse.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Rounding"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "scale",
+        "lo",
+        "hi"
+      ]
+    },
+    "UnitRef": {
+      "description": "A reference to a unit of measure in a standard unit vocabulary.\nThe code is not interpreted here; resolving it against the\nvocabulary is registry work.",
+      "type": "object",
+      "properties": {
+        "system": {
+          "$ref": "#/$defs/UnitSystem"
+        },
+        "code": {
+          "description": "The unit's code in `system` (UCUM `kg`, `m/s`; QUDT `unit:KiloGM`).",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "system",
+        "code"
+      ]
+    },
+    "UnitSystem": {
+      "description": "A standard unit vocabulary.",
+      "oneOf": [
+        {
+          "description": "The Unified Code for Units of Measure (case-sensitive codes).",
+          "type": "string",
+          "const": "ucum"
+        },
+        {
+          "description": "A QUDT unit (`unit:` local name).",
+          "type": "string",
+          "const": "qudt"
+        }
+      ]
+    },
+    "IdxVec2": {
+      "description": "A vector addressed by one id type. Reads are checked: there is no `Index`.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/MatchTable"
+      }
+    },
+    "MatchTable": {
+      "description": "A match table: typed columns, a hit policy and arms in order.",
+      "type": "object",
+      "properties": {
+        "hitPolicy": {
+          "$ref": "#/$defs/HitPolicyV3"
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CoreType"
+          }
+        },
+        "arms": {
+          "$ref": "#/$defs/IdxVec3"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "hitPolicy",
+        "columns",
+        "arms"
+      ]
+    },
+    "HitPolicyV3": {
+      "description": "Which matching arms a table evaluates.",
+      "oneOf": [
+        {
+          "description": "Exactly one arm may match; an overlap is a checker error.",
+          "type": "string",
+          "const": "unique"
+        },
+        {
+          "description": "The first matching arm in arm order.",
+          "type": "string",
+          "const": "first"
+        },
+        {
+          "description": "Every matching arm, in arm order.",
+          "type": "string",
+          "const": "collect"
+        }
+      ]
+    },
+    "IdxVec3": {
+      "description": "A vector addressed by one id type. Reads are checked: there is no `Index`.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Arm"
+      }
+    },
+    "Arm": {
+      "description": "One row of a match table: a pattern per column, an optional guard, and the body it selects.",
+      "type": "object",
+      "properties": {
+        "pats": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Pat"
+          }
+        },
+        "guard": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Block"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "body": {
+          "$ref": "#/$defs/Block"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "pats",
+        "body"
+      ]
+    },
+    "Pat": {
+      "description": "A pattern over one scrutinee, tagged by `kind`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "bool"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "description": "An inclusive `i64` range. Bounds outside the safe JSON integer range use canonical decimal strings.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "int-range"
+            },
+            "lo": {
+              "$ref": "#/$defs/CoreInteger"
+            },
+            "hi": {
+              "$ref": "#/$defs/CoreInteger"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "lo",
+            "hi"
+          ]
+        },
+        {
+          "description": "An inclusive decimal interval with both bounds at `scale` digits.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "dec-interval"
+            },
+            "scale": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 0,
+              "maximum": 255
+            },
+            "lo": {
+              "$ref": "#/$defs/DecimalLiteral"
+            },
+            "hi": {
+              "$ref": "#/$defs/DecimalLiteral"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "scale",
+            "lo",
+            "hi"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "enum-in"
+            },
+            "values": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "values"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "text-in"
+            },
+            "values": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "values"
+          ]
+        },
+        {
+          "description": "An absent optional value.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "none"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "A present optional value matching `inner`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "some"
+            },
+            "inner": {
+              "$ref": "#/$defs/Pat"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "inner"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "wild"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Block": {
+      "description": "A sequence of bindings and the value it yields.",
+      "type": "object",
+      "properties": {
+        "lets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Let"
+          }
+        },
+        "result": {
+          "$ref": "#/$defs/ValueId"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "lets",
+        "result"
+      ]
+    },
+    "Let": {
+      "description": "One binding: `id: ty = op`.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ValueId"
+        },
+        "ty": {
+          "$ref": "#/$defs/CoreType"
+        },
+        "op": {
+          "$ref": "#/$defs/Op"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "ty",
+        "op"
+      ]
+    },
+    "ValueId": {
+      "description": "A let-bound value of a core program.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "Op": {
+      "description": "One operation over earlier values, tagged by `kind`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "const"
+            },
+            "value": {
+              "$ref": "#/$defs/Literal"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "param"
+            },
+            "param": {
+              "$ref": "#/$defs/ParamId"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "param"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "read"
+            },
+            "path": {
+              "$ref": "#/$defs/ReadPath"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "path"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "exists"
+            },
+            "path": {
+              "$ref": "#/$defs/ReadPath"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "path"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "un"
+            },
+            "fun": {
+              "$ref": "#/$defs/UnOp"
+            },
+            "arg": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "fun",
+            "arg"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "bin"
+            },
+            "fun": {
+              "$ref": "#/$defs/BinOp"
+            },
+            "lhs": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "rhs": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "fun",
+            "lhs",
+            "rhs"
+          ]
+        },
+        {
+          "description": "Exact division quantized to `scale` digits by `rounding`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "div"
+            },
+            "num": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "den": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "rounding": {
+              "$ref": "#/$defs/Rounding"
+            },
+            "scale": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 0,
+              "maximum": 255
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "num",
+            "den",
+            "rounding",
+            "scale"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "date-add-months"
+            },
+            "date": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "months": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "mode": {
+              "$ref": "#/$defs/DateOverflowMode"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "date",
+            "months",
+            "mode"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "if"
+            },
+            "cond": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "then": {
+              "$ref": "#/$defs/Block"
+            },
+            "otherwise": {
+              "$ref": "#/$defs/Block"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "cond",
+            "then",
+            "otherwise"
+          ]
+        },
+        {
+          "description": "The first (or every, per the table's hit policy) arm of `table` whose\npatterns match `scrutinees`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "match"
+            },
+            "table": {
+              "$ref": "#/$defs/TableId"
+            },
+            "scrutinees": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ValueId"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "table",
+            "scrutinees"
+          ]
+        },
+        {
+          "description": "A left fold over a bounded list; `acc` and `elem` are bound in `step`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "fold"
+            },
+            "list": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "init": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "acc": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "elem": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "step": {
+              "$ref": "#/$defs/Block"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "list",
+            "init",
+            "acc",
+            "elem",
+            "step"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unwrap"
+            },
+            "value": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "field"
+            },
+            "record": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "field": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "record",
+            "field"
+          ]
+        },
+        {
+          "description": "Lower `value`'s label under the named declassification rule.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "declassify"
+            },
+            "value": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "rule": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value",
+            "rule"
+          ]
+        },
+        {
+          "description": "Raise `value`'s integrity to trusted under the named\n`\"<boundary>/<justification>\"` endorsement rule; the value is unchanged.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "endorse"
+            },
+            "value": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "rule": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value",
+            "rule"
+          ]
+        },
+        {
+          "description": "The reviewed, effective-dated version of setting `key` active on the\ndate `as_of`, or on the evaluation's own date when `as_of` is absent.\nA non-optional binding traps with [`TrapKind::SettingMissing`] when no\nversion is active.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "read-setting"
+            },
+            "key": {
+              "type": "string"
+            },
+            "asOf": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ValueId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "key"
+          ]
+        }
+      ]
+    },
+    "Literal": {
+      "description": "An exact constant.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "bool"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "int"
+            },
+            "value": {
+              "$ref": "#/$defs/CoreInteger"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "decimal"
+            },
+            "value": {
+              "$ref": "#/$defs/DecimalLiteral"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "text"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "enum"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "An ISO 8601 calendar date (`YYYY-MM-DD`).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "date"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "none"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ParamId": {
+      "description": "A parameter of a core program.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "ReadPath": {
+      "description": "A stored property reached from a slice alias through zero or more link hops.",
+      "type": "object",
+      "properties": {
+        "alias": {
+          "type": "string"
+        },
+        "hops": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LinkId"
+          }
+        },
+        "property": {
+          "$ref": "#/$defs/PropertyId"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "alias",
+        "property"
+      ]
+    },
+    "LinkId": {
+      "description": "A role name of a link: the link id on the source type, or the inverse\non the target type. Same grammar as a property id\n([`MEMBER_ID_PATTERN`]); properties, links, and inverse roles share one\nmember name space per object type.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$"
+    },
+    "UnOp": {
+      "description": "A unary operator.",
+      "type": "string",
+      "enum": [
+        "not",
+        "neg",
+        "abs",
+        "is-some",
+        "len"
+      ]
+    },
+    "BinOp": {
+      "description": "A binary operator; arithmetic is checked and traps instead of wrapping.\n`Add` also concatenates two text operands, with the result checked against\nits declared UTF-8 byte limit and charged in proportion to its bound.",
+      "type": "string",
+      "enum": [
+        "add",
+        "sub",
+        "mul",
+        "min",
+        "max",
+        "eq",
+        "ne",
+        "lt",
+        "le",
+        "gt",
+        "ge",
+        "and",
+        "or"
+      ]
+    },
+    "DateOverflowMode": {
+      "description": "What [`Op::DateAddMonths`] does when the day does not exist in the target month.",
+      "oneOf": [
+        {
+          "description": "Clamp to the month's last day.",
+          "type": "string",
+          "const": "clamp"
+        },
+        {
+          "description": "Trap with [`TrapKind::DateOverflow`].",
+          "type": "string",
+          "const": "reject"
+        }
+      ]
+    },
+    "TableId": {
+      "description": "A match table of a core program.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "ActionCommandChildMerge": {
+      "description": "A declarative owner-scoped complete desired set for one source child table.",
+      "type": "object",
+      "properties": {
+        "field": {
+          "description": "Parent field holding the source child rows.",
+          "type": "string"
+        },
+        "ownershipField": {
+          "description": "Child row field that records Norn ownership.",
+          "type": "string"
+        },
+        "ownershipValue": {
+          "description": "Expression yielding the owner marker written to each desired row.",
+          "$ref": "#/$defs/CoreProgram"
+        },
+        "rowKeyField": {
+          "description": "Child row field used to match an existing owned row.",
+          "type": "string"
+        },
+        "rows": {
+          "description": "Expression yielding the complete desired row array.",
+          "$ref": "#/$defs/CoreProgram"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "field",
+        "ownershipField",
+        "ownershipValue",
+        "rowKeyField",
+        "rows"
+      ]
+    },
+    "PrincipalInputDeclaration": {
+      "description": "One declared principal input of a `decide` rule (PRINCIPAL-INPUT-1,\n): the typed column `principal.<name>` and where its value comes\nfrom. The value is resolved by the host; a request never supplies it.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "The column name under the reserved `principal.` namespace.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "What the host resolves the column from.",
+          "$ref": "#/$defs/PrincipalInputKind"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "kind"
+      ]
+    },
+    "PrincipalInputKind": {
+      "description": "What a [`PrincipalInputDeclaration`] reads. Externally tagged and closed.",
+      "oneOf": [
+        {
+          "description": "Whether the PDP finds the principal holding a role at a scope: a\nboolean. The decision never sees role lists or scope keys.",
+          "type": "object",
+          "properties": {
+            "holdsRole": {
+              "$ref": "#/$defs/HoldsRoleInput"
+            }
+          },
+          "required": [
+            "holdsRole"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "The roles of a declared role profile the principal holds: a set of\nstrings.",
+          "type": "object",
+          "properties": {
+            "roleProfile": {
+              "$ref": "#/$defs/RoleProfileInput"
+            }
+          },
+          "required": [
+            "roleProfile"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "A declared scoped attribute, with the catalog's type.",
+          "type": "object",
+          "properties": {
+            "attribute": {
+              "$ref": "#/$defs/AttributeInput"
+            }
+          },
+          "required": [
+            "attribute"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "HoldsRoleInput": {
+      "description": "`holdsRole { role, at }`.",
+      "type": "object",
+      "properties": {
+        "role": {
+          "description": "A role the principal attribute catalog declares.",
+          "type": "string"
+        },
+        "at": {
+          "description": "The scope the PDP evaluates membership at.",
+          "$ref": "#/$defs/HoldsRoleAt"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "at"
+      ]
+    },
+    "HoldsRoleAt": {
+      "description": "Where a [`HoldsRoleInput`] is evaluated: `\"resource\"`, or a list of scope\ndimensions.",
+      "anyOf": [
+        {
+          "description": "The scope of the decision's subject (the object the call targets).",
+          "$ref": "#/$defs/SubjectScope"
+        },
+        {
+          "description": "The request scope, which must carry exactly these dimensions.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ScopeDimension"
+          }
         }
       ]
     },
@@ -1953,14 +3209,47 @@
         }
       ]
     },
-    "TransitionId": {
-      "description": "Id of a [`Transition`], unique within its lifecycle. Same grammar as a\nproperty id ([`MEMBER_ID_PATTERN`]).",
+    "ScopeDimension": {
+      "description": "A structural scope dimension (the kernel's five-dimension scope key).",
       "type": "string",
-      "pattern": "^[a-z][a-z0-9_]*$"
+      "enum": [
+        "org",
+        "tenant",
+        "workspace",
+        "environment",
+        "businessUnit"
+      ]
     },
-    "ZenExpression": {
-      "description": "Source text of one ZEN Expression (the IR's single expression language):\na decision-table cell, switch condition, expression\nassignment, or action precondition.\n\nStored verbatim; parsing and type checking belong to `norn-expr` and\n`norn-checker`.",
-      "type": "string"
+    "RoleProfileInput": {
+      "description": "`roleProfile { profile }`.",
+      "type": "object",
+      "properties": {
+        "profile": {
+          "description": "A role profile the principal attribute catalog declares.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "profile"
+      ]
+    },
+    "AttributeInput": {
+      "description": "`attribute { name }`.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "A scoped attribute the principal attribute catalog declares.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
+    },
+    "JsonFalse": {
+      "const": false
     }
   }
 }

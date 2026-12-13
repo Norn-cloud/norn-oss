@@ -21,50 +21,24 @@
     "wording"
   ],
   "$defs": {
-    "CalendarPin": {
-      "description": "Exact pinned calendar identity.",
-      "type": "object",
-      "properties": {
-        "id": {
-          "description": "Calendar artifact identity.",
-          "type": "string"
-        },
-        "version": {
-          "description": "Exact calendar version.",
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "id",
-        "version"
-      ]
-    },
-    "DeonticModality": {
-      "description": "The normative grade is separate from the temporal wrapper in `law`.",
-      "type": "string",
-      "enum": [
-        "obligation",
-        "permission",
-        "prohibition"
-      ]
-    },
     "DeonticRule": {
       "description": "A law template with explicit authority, exceptions and preferences.\n`law.condition`, `law.timing` and `law.response` supply typed slots;\n`law.modality` must agree with the normative grade before law lowering.",
       "type": "object",
       "properties": {
+        "law": {
+          "$ref": "#/$defs/LawIR"
+        },
+        "modality": {
+          "$ref": "#/$defs/DeonticModality"
+        },
         "authorityId": {
           "type": "string"
         },
         "authorityVersion": {
           "type": "string"
         },
-        "defeatedBy": {
-          "description": "Explicit rule identities preferred to this rule; not numeric authority ranking.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
+        "source": {
+          "$ref": "#/$defs/RuleSourceSpan"
         },
         "exceptions": {
           "type": "array",
@@ -72,14 +46,12 @@
             "$ref": "#/$defs/LawException"
           }
         },
-        "law": {
-          "$ref": "#/$defs/LawIR"
-        },
-        "modality": {
-          "$ref": "#/$defs/DeonticModality"
-        },
-        "source": {
-          "$ref": "#/$defs/RuleSourceSpan"
+        "defeatedBy": {
+          "description": "Explicit rule identities preferred to this rule; not numeric authority ranking.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "additionalProperties": false,
@@ -91,78 +63,57 @@
         "source"
       ]
     },
-    "IrVersion01": {
-      "description": "The only IR `0.1` version literal of the connector, widget, customization,\npolicy, derived, and setting roots and of ontology business packs.",
-      "type": "string",
-      "enum": [
-        "0.1"
-      ]
-    },
-    "LawEffectiveAt": {
-      "description": "How a governing law selects the effective instant for a bound `Norn.setting`.",
-      "oneOf": [
-        {
-          "description": "Read a required stored `Date` or `Timestamp` property from `self`.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "property"
-            },
-            "property": {
-              "description": "Property name on `self`.",
-              "type": "string"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "property"
-          ]
-        }
-      ]
-    },
-    "LawException": {
-      "description": "One declared exception. When its condition holds and no exception that\noverrides it applies, the node it overrides does not apply. It has no other\nconsequence: lifting is its only effect.",
+    "LawIR": {
+      "description": "One protected law; its predicates use the subject's `self` environment.",
       "type": "object",
       "properties": {
-        "condition": {
-          "description": "Boolean ZEN predicate over the law subject's `self` environment.",
-          "$ref": "#/$defs/ZenExpression"
+        "lawVersion": {
+          "description": "Wire format version.",
+          "$ref": "#/$defs/IrVersion01"
         },
         "id": {
-          "description": "Stable identity, unique within the tree and distinct from the law id.",
+          "description": "Stable identity, preserved by all authoring faces.",
           "type": "string"
         },
-        "overrides": {
-          "description": "The law's own id, or the id of another exception in the same tree.",
+        "owner": {
+          "description": "Principal or registry owner of changes to this law.",
           "type": "string"
+        },
+        "severity": {
+          "description": "Reporting severity, independent of proof status.",
+          "$ref": "#/$defs/LawSeverity"
         },
         "rationale": {
           "description": "Reviewed explanation.",
           "type": "string"
         },
-        "source": {
-          "description": "Source location of the declaration.",
-          "$ref": "#/$defs/RuleSourceSpan"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "id",
-        "overrides",
-        "condition",
-        "rationale",
-        "source"
-      ]
-    },
-    "LawIR": {
-      "description": "One protected law; its predicates use the subject's `self` environment.",
-      "type": "object",
-      "properties": {
+        "provenance": {
+          "description": "Source and interpretation provenance.",
+          "$ref": "#/$defs/LawProvenance"
+        },
+        "scope": {
+          "description": "Applicability, independent of the artifact's authorization scope.",
+          "$ref": "#/$defs/LawScope"
+        },
+        "subject": {
+          "description": "Exact ontology object type whose record is bound as `self`.",
+          "type": "string"
+        },
         "condition": {
           "description": "Optional pointwise activation predicate (not an edge trigger).",
           "$ref": "#/$defs/ZenExpression"
+        },
+        "modality": {
+          "description": "Admitted temporal wrapper.",
+          "$ref": "#/$defs/LawModality"
+        },
+        "timing": {
+          "description": "Optional progress bound.",
+          "$ref": "#/$defs/LawTiming"
+        },
+        "response": {
+          "description": "Predicate or exact ontology-bound behavior/invariant identity.",
+          "$ref": "#/$defs/LawResponse"
         },
         "exceptions": {
           "description": "The law owner's declared exception tree. Omitted when empty, and an\nexplicit `[]` is refused, so a law without exceptions has exactly one\nencoding and keeps its canonical bytes and pin.",
@@ -172,56 +123,12 @@
           },
           "minItems": 1
         },
-        "id": {
-          "description": "Stable identity, preserved by all authoring faces.",
-          "type": "string"
-        },
-        "lawVersion": {
-          "description": "Wire format version.",
-          "$ref": "#/$defs/IrVersion01"
-        },
-        "modality": {
-          "description": "Admitted temporal wrapper.",
-          "$ref": "#/$defs/LawModality"
-        },
-        "owner": {
-          "description": "Principal or registry owner of changes to this law.",
-          "type": "string"
-        },
-        "provenance": {
-          "description": "Source and interpretation provenance.",
-          "$ref": "#/$defs/LawProvenance"
-        },
-        "rationale": {
-          "description": "Reviewed explanation.",
-          "type": "string"
-        },
-        "response": {
-          "description": "Predicate or exact ontology-bound behavior/invariant identity.",
-          "$ref": "#/$defs/LawResponse"
-        },
-        "scope": {
-          "description": "Applicability, independent of the artifact's authorization scope.",
-          "$ref": "#/$defs/LawScope"
-        },
         "settings": {
           "description": "Optional effective-dated `Norn.setting` bindings exposed as `settings.<alias>`.\nOmitted when empty so laws without settings keep their canonical bytes.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/LawSettingBinding"
           }
-        },
-        "severity": {
-          "description": "Reporting severity, independent of proof status.",
-          "$ref": "#/$defs/LawSeverity"
-        },
-        "subject": {
-          "description": "Exact ontology object type whose record is bound as `self`.",
-          "type": "string"
-        },
-        "timing": {
-          "description": "Optional progress bound.",
-          "$ref": "#/$defs/LawTiming"
         }
       },
       "additionalProperties": false,
@@ -237,6 +144,226 @@
         "modality",
         "response"
       ]
+    },
+    "IrVersion01": {
+      "description": "The only IR `0.1` version literal of the connector, widget, customization,\npolicy, derived, and setting roots and of ontology business packs.",
+      "type": "string",
+      "enum": [
+        "0.1"
+      ]
+    },
+    "LawSeverity": {
+      "description": "User-facing reporting severity.",
+      "oneOf": [
+        {
+          "description": "Violations require attention.",
+          "type": "string",
+          "const": "error"
+        },
+        {
+          "description": "Advisory law.",
+          "type": "string",
+          "const": "warning"
+        }
+      ]
+    },
+    "LawProvenance": {
+      "description": "Reviewed law provenance; optional members are absent rather than synthesized nulls.",
+      "type": "object",
+      "properties": {
+        "source": {
+          "description": "Existing source taxonomy.",
+          "$ref": "#/$defs/ProvenanceSource"
+        },
+        "sourcePath": {
+          "description": "Original source path or reviewed source document.",
+          "type": "string"
+        },
+        "actorId": {
+          "description": "Reviewing/authoring principal.",
+          "type": "string"
+        },
+        "createdAt": {
+          "description": "Source timestamp, never read from a clock by this library.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source"
+      ]
+    },
+    "ProvenanceSource": {
+      "type": "string",
+      "enum": [
+        "authoring_sdk",
+        "agent",
+        "migration",
+        "import",
+        "system"
+      ]
+    },
+    "LawScope": {
+      "description": "Applicability of a law. All filters are conjunctive; type lists denote a union.",
+      "type": "object",
+      "properties": {
+        "root": {
+          "description": "Company/app/cell/entity scope identity; no implicit global default.",
+          "$ref": "#/$defs/LawRoot"
+        },
+        "objectTypes": {
+          "description": "Nonempty exact type names, including the subject or its ancestors.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "lifecycleStates": {
+          "description": "Optional lifecycle-state filter.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LawStateScope"
+          }
+        },
+        "commitments": {
+          "description": "Commitment registry object types, not a new process primitive.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "root",
+        "objectTypes"
+      ]
+    },
+    "LawRoot": {
+      "description": "Named application boundary; authorization still comes from the envelope.",
+      "oneOf": [
+        {
+          "description": "Organization/company boundary.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "company"
+            },
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Application boundary.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "app"
+            },
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Cell ownership root.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "cell"
+            },
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Exact entity type boundary.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "entity"
+            },
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Exact retained composition-pack boundary.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "pack"
+            },
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "LawStateScope": {
+      "description": "One lifecycle-state selector.",
+      "type": "object",
+      "properties": {
+        "objectType": {
+          "description": "Exact object type name.",
+          "type": "string"
+        },
+        "property": {
+          "description": "Lifecycle property identity.",
+          "type": "string"
+        },
+        "states": {
+          "description": "Nonempty admitted state names.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "objectType",
+        "property",
+        "states"
+      ]
+    },
+    "ZenExpression": {
+      "description": "Source text of one ZEN Expression (the IR's single expression language):\na decision-table cell, switch condition, expression\nassignment, or action precondition.\n\nStored verbatim; parsing and type checking belong to `norn-expr` and\n`norn-checker`.",
+      "type": "string"
     },
     "LawModality": {
       "description": "Scoped temporal vocabulary; nested temporal operators have no wire representation.",
@@ -304,403 +431,6 @@
         }
       ]
     },
-    "LawProvenance": {
-      "description": "Reviewed law provenance; optional members are absent rather than synthesized nulls.",
-      "type": "object",
-      "properties": {
-        "actorId": {
-          "description": "Reviewing/authoring principal.",
-          "type": "string"
-        },
-        "createdAt": {
-          "description": "Source timestamp, never read from a clock by this library.",
-          "type": "string"
-        },
-        "source": {
-          "description": "Existing source taxonomy.",
-          "$ref": "#/$defs/ProvenanceSource"
-        },
-        "sourcePath": {
-          "description": "Original source path or reviewed source document.",
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "source"
-      ]
-    },
-    "LawResponse": {
-      "description": "Response slots resolve to existing ontology definitions.",
-      "oneOf": [
-        {
-          "description": "Boolean state predicate.",
-          "type": "object",
-          "properties": {
-            "expression": {
-              "description": "Ordinary ZEN text.",
-              "$ref": "#/$defs/ZenExpression"
-            },
-            "kind": {
-              "type": "string",
-              "const": "predicate"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "expression"
-          ]
-        },
-        {
-          "description": "Existing invariant, never a second expression copy.",
-          "type": "object",
-          "properties": {
-            "invariantId": {
-              "description": "Stable invariant member id.",
-              "type": "string"
-            },
-            "kind": {
-              "type": "string",
-              "const": "invariant"
-            },
-            "objectType": {
-              "description": "Effective owner object type.",
-              "type": "string"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "objectType",
-            "invariantId"
-          ]
-        },
-        {
-          "description": "Exact ActionIR artifact identity.",
-          "type": "object",
-          "properties": {
-            "artifactId": {
-              "description": "Artifact id, resolved through a pinned dependency.",
-              "type": "string"
-            },
-            "kind": {
-              "type": "string",
-              "const": "action"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "artifactId"
-          ]
-        },
-        {
-          "description": "Existing lifecycle transition.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "transition"
-            },
-            "objectType": {
-              "description": "Exact object type.",
-              "type": "string"
-            },
-            "property": {
-              "description": "Lifecycle property.",
-              "type": "string"
-            },
-            "transitionId": {
-              "description": "Transition member id.",
-              "type": "string"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "objectType",
-            "property",
-            "transitionId"
-          ]
-        },
-        {
-          "description": "TRANSLATION-PRESERVES-1: the subject is the source contract, the law's\ncondition is admission, and `self` in each assignment is the source record.",
-          "type": "object",
-          "properties": {
-            "assignments": {
-              "description": "Total executable map from target property id to ZEN over the source.",
-              "type": "object",
-              "additionalProperties": {
-                "$ref": "#/$defs/ZenExpression"
-              }
-            },
-            "kind": {
-              "type": "string",
-              "const": "translation_preserves"
-            },
-            "observation": {
-              "description": "The named observation this law protects.",
-              "$ref": "#/$defs/TranslationObservation"
-            },
-            "targetType": {
-              "description": "Exact target object type, the target contract.",
-              "type": "string"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "targetType",
-            "assignments",
-            "observation"
-          ]
-        }
-      ]
-    },
-    "LawRoot": {
-      "description": "Named application boundary; authorization still comes from the envelope.",
-      "oneOf": [
-        {
-          "description": "Organization/company boundary.",
-          "type": "object",
-          "properties": {
-            "id": {
-              "type": "string"
-            },
-            "kind": {
-              "type": "string",
-              "const": "company"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "id"
-          ]
-        },
-        {
-          "description": "Application boundary.",
-          "type": "object",
-          "properties": {
-            "id": {
-              "type": "string"
-            },
-            "kind": {
-              "type": "string",
-              "const": "app"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "id"
-          ]
-        },
-        {
-          "description": "Cell ownership root.",
-          "type": "object",
-          "properties": {
-            "id": {
-              "type": "string"
-            },
-            "kind": {
-              "type": "string",
-              "const": "cell"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "id"
-          ]
-        },
-        {
-          "description": "Exact entity type boundary.",
-          "type": "object",
-          "properties": {
-            "id": {
-              "type": "string"
-            },
-            "kind": {
-              "type": "string",
-              "const": "entity"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "id"
-          ]
-        },
-        {
-          "description": "Exact retained composition-pack boundary.",
-          "type": "object",
-          "properties": {
-            "id": {
-              "type": "string"
-            },
-            "kind": {
-              "type": "string",
-              "const": "pack"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "id"
-          ]
-        }
-      ]
-    },
-    "LawScope": {
-      "description": "Applicability of a law. All filters are conjunctive; type lists denote a union.",
-      "type": "object",
-      "properties": {
-        "commitments": {
-          "description": "Commitment registry object types, not a new process primitive.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "lifecycleStates": {
-          "description": "Optional lifecycle-state filter.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/LawStateScope"
-          }
-        },
-        "objectTypes": {
-          "description": "Nonempty exact type names, including the subject or its ancestors.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "root": {
-          "description": "Company/app/cell/entity scope identity; no implicit global default.",
-          "$ref": "#/$defs/LawRoot"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "root",
-        "objectTypes"
-      ]
-    },
-    "LawSettingBinding": {
-      "description": "One effective-dated `Norn.setting` binding exposed as `settings.<alias>`\ninside a governing law's predicates and exceptions.",
-      "type": "object",
-      "properties": {
-        "alias": {
-          "description": "Local identifier bound under `settings.<alias>`.",
-          "type": "string"
-        },
-        "effectiveAt": {
-          "description": "Effective instant selector on the governed subject.",
-          "$ref": "#/$defs/LawEffectiveAt"
-        },
-        "precedence": {
-          "description": "Explicit scope precedence order (highest precedence first).",
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "businessUnitId": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "environmentId": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "orgId": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "tenantId": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "workspaceId": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            },
-            "additionalProperties": false
-          }
-        },
-        "settingKey": {
-          "description": "Stable setting key resolved via effective-dated parameter resolution.",
-          "type": "string"
-        },
-        "valueType": {
-          "description": "Expected typed value kind of the resolved setting.",
-          "$ref": "#/$defs/SettingValueType"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "alias",
-        "settingKey",
-        "valueType",
-        "effectiveAt",
-        "precedence"
-      ]
-    },
-    "LawSeverity": {
-      "description": "User-facing reporting severity.",
-      "oneOf": [
-        {
-          "description": "Violations require attention.",
-          "type": "string",
-          "const": "error"
-        },
-        {
-          "description": "Advisory law.",
-          "type": "string",
-          "const": "warning"
-        }
-      ]
-    },
-    "LawStateScope": {
-      "description": "One lifecycle-state selector.",
-      "type": "object",
-      "properties": {
-        "objectType": {
-          "description": "Exact object type name.",
-          "type": "string"
-        },
-        "property": {
-          "description": "Lifecycle property identity.",
-          "type": "string"
-        },
-        "states": {
-          "description": "Nonempty admitted state names.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "objectType",
-        "property",
-        "states"
-      ]
-    },
     "LawTiming": {
       "description": "Progress timing. Exact milliseconds are decimal text, avoiding JS number rounding.",
       "oneOf": [
@@ -744,303 +474,132 @@
         }
       ]
     },
-    "LocalizedRequirement": {
-      "description": "One complete translation, including every phrase used by the renderer.",
-      "type": "object",
-      "properties": {
-        "activation": {
-          "type": "string",
-          "pattern": "\\S"
-        },
-        "component": {
-          "type": "string",
-          "pattern": "\\S"
-        },
-        "direction": {
-          "$ref": "#/$defs/TextDirection"
-        },
-        "labels": {
-          "$ref": "#/$defs/RequirementLabels"
-        },
-        "response": {
-          "type": "string",
-          "pattern": "\\S"
-        },
-        "scope": {
-          "type": "string",
-          "pattern": "\\S"
-        },
-        "terms": {
-          "$ref": "#/$defs/RequirementTerms"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "direction",
-        "scope",
-        "activation",
-        "component",
-        "response",
-        "labels",
-        "terms"
-      ]
-    },
-    "ProvenanceSource": {
-      "type": "string",
-      "enum": [
-        "authoring_sdk",
-        "agent",
-        "migration",
-        "import",
-        "system"
-      ]
-    },
-    "RequirementLabels": {
-      "description": "Complete display vocabulary; missing fields refuse at decode.",
-      "type": "object",
-      "properties": {
-        "component": {
-          "type": "string",
-          "pattern": "\\S"
-        },
-        "condition": {
-          "type": "string",
-          "pattern": "\\S"
-        },
-        "exception": {
-          "type": "string",
-          "pattern": "\\S"
-        },
-        "grade": {
-          "type": "string",
-          "pattern": "\\S"
-        },
-        "preferences": {
-          "type": "string",
-          "pattern": "\\S"
-        },
-        "response": {
-          "type": "string",
-          "pattern": "\\S"
-        },
-        "scope": {
-          "type": "string",
-          "pattern": "\\S"
-        },
-        "source": {
-          "type": "string",
-          "pattern": "\\S"
-        },
-        "timing": {
-          "type": "string",
-          "pattern": "\\S"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "scope",
-        "condition",
-        "component",
-        "grade",
-        "timing",
-        "response",
-        "source",
-        "preferences",
-        "exception"
-      ]
-    },
-    "RequirementTerms": {
-      "description": "Complete display vocabulary; missing fields refuse at decode.",
-      "type": "object",
-      "properties": {
-        "application": {
-          "type": "string",
-          "pattern": "\\S"
-        },
-        "cell": {
-          "type": "string",
-          "pattern": "\\S"
-        },
-        "commitments": {
-          "type": "string",
-          "pattern": "\\S"
-        },
-        "company": {
-          "type": "string",
-          "pattern": "\\S"
-        },
-        "entity": {
-          "type": "string",
-          "pattern": "\\S"
-        },
-        "everyCommittedState": {
-          "type": "string",
-          "pattern": "\\S"
-        },
-        "grounding": {
-          "type": "string",
-          "pattern": "\\S"
-        },
-        "obligation": {
-          "type": "string",
-          "pattern": "\\S"
-        },
-        "pack": {
-          "description": "Required to render a pack-rooted law; other roots never read it.",
-          "type": [
-            "string",
-            "null"
-          ],
-          "pattern": "\\S"
-        },
-        "permission": {
-          "type": "string",
-          "pattern": "\\S"
-        },
-        "prohibition": {
-          "type": "string",
-          "pattern": "\\S"
-        },
-        "sameCommit": {
-          "type": "string",
-          "pattern": "\\S"
-        },
-        "within": {
-          "description": "Required to render a `within` requirement; other timings never read it.",
-          "type": [
-            "string",
-            "null"
-          ],
-          "pattern": "\\S"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "company",
-        "application",
-        "cell",
-        "entity",
-        "commitments",
-        "obligation",
-        "permission",
-        "prohibition",
-        "sameCommit",
-        "everyCommittedState",
-        "grounding"
-      ]
-    },
-    "RequirementTiming": {
-      "description": "Closed safety fragment plus one event-activated deadline form. No fairness,\nunbounded progress or wall-clock reads.",
+    "LawResponse": {
+      "description": "Response slots resolve to existing ontology definitions.",
       "oneOf": [
         {
-          "description": "Condition and response are evaluated at every applicable committed state.",
-          "type": "string",
-          "const": "every_committed_state"
-        },
-        {
-          "description": "Condition and response refer to the same proposed commit's state.\nThis is not an edge trigger or a promise to respond in a later commit.",
-          "type": "string",
-          "const": "same_commit"
-        },
-        {
-          "description": "LAW-WITHIN-1: a committed trigger transition opens an activation that a\nlater satisfying commit must discharge before `law.timing`'s deadline.",
+          "description": "Boolean state predicate.",
           "type": "object",
           "properties": {
-            "within": {
-              "$ref": "#/$defs/WithinTiming"
+            "kind": {
+              "type": "string",
+              "const": "predicate"
+            },
+            "expression": {
+              "description": "Ordinary ZEN text.",
+              "$ref": "#/$defs/ZenExpression"
             }
           },
           "additionalProperties": false,
           "required": [
-            "within"
+            "kind",
+            "expression"
           ]
-        }
-      ]
-    },
-    "RequirementWording": {
-      "description": "LAW-WORDING-LOCALE-1: complete reviewed display data, ordered by BCP 47 tag.\nWording is never executable and does not change the law's semantic identity.",
-      "type": "object",
-      "additionalProperties": {
-        "$ref": "#/$defs/LocalizedRequirement"
-      },
-      "minProperties": 1
-    },
-    "RetriggerPolicy": {
-      "oneOf": [
-        {
-          "description": "A trigger while open is recorded as ignored; the first deadline stands.",
-          "type": "string",
-          "const": "keep_first"
         },
         {
-          "description": "A trigger while open restarts the window from the triggering commit.",
-          "type": "string",
-          "const": "restart"
-        }
-      ]
-    },
-    "RuleByteRange": {
-      "type": "object",
-      "properties": {
-        "end": {
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0
-        },
-        "start": {
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "start",
-        "end"
-      ]
-    },
-    "RuleSourceSpan": {
-      "description": "Source JSON pointer plus an optional half-open UTF-8 byte range.",
-      "type": "object",
-      "properties": {
-        "artifactId": {
-          "type": "string"
-        },
-        "bytes": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/RuleByteRange"
+          "description": "Existing invariant, never a second expression copy.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "invariant"
             },
-            {
-              "type": "null"
+            "objectType": {
+              "description": "Effective owner object type.",
+              "type": "string"
+            },
+            "invariantId": {
+              "description": "Stable invariant member id.",
+              "type": "string"
             }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "objectType",
+            "invariantId"
           ]
         },
-        "pointer": {
-          "type": "string"
+        {
+          "description": "Exact ActionIR artifact identity.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "action"
+            },
+            "artifactId": {
+              "description": "Artifact id, resolved through a pinned dependency.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "artifactId"
+          ]
+        },
+        {
+          "description": "Existing lifecycle transition.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "transition"
+            },
+            "objectType": {
+              "description": "Exact object type.",
+              "type": "string"
+            },
+            "property": {
+              "description": "Lifecycle property.",
+              "type": "string"
+            },
+            "transitionId": {
+              "description": "Transition member id.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "objectType",
+            "property",
+            "transitionId"
+          ]
+        },
+        {
+          "description": "TRANSLATION-PRESERVES-1: the subject is the source contract, the law's\ncondition is admission, and `self` in each assignment is the source record.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "translation_preserves"
+            },
+            "targetType": {
+              "description": "Exact target object type, the target contract.",
+              "type": "string"
+            },
+            "assignments": {
+              "description": "Total executable map from target property id to ZEN over the source.",
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/ZenExpression"
+              }
+            },
+            "observation": {
+              "description": "The named observation this law protects.",
+              "$ref": "#/$defs/TranslationObservation"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "targetType",
+            "assignments",
+            "observation"
+          ]
         }
-      },
-      "additionalProperties": false,
-      "required": [
-        "artifactId",
-        "pointer"
-      ]
-    },
-    "SettingValueType": {
-      "description": "The setting value kind; numbers use exact decimal-string literals.",
-      "type": "string",
-      "enum": [
-        "text",
-        "number",
-        "boolean",
-        "json"
-      ]
-    },
-    "TextDirection": {
-      "type": "string",
-      "enum": [
-        "ltr",
-        "rtl"
       ]
     },
     "TranslationObservation": {
@@ -1067,10 +626,244 @@
         "target"
       ]
     },
+    "LawException": {
+      "description": "One declared exception. When its condition holds and no exception that\noverrides it applies, the node it overrides does not apply. It has no other\nconsequence: lifting is its only effect.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Stable identity, unique within the tree and distinct from the law id.",
+          "type": "string"
+        },
+        "overrides": {
+          "description": "The law's own id, or the id of another exception in the same tree.",
+          "type": "string"
+        },
+        "condition": {
+          "description": "Boolean ZEN predicate over the law subject's `self` environment.",
+          "$ref": "#/$defs/ZenExpression"
+        },
+        "rationale": {
+          "description": "Reviewed explanation.",
+          "type": "string"
+        },
+        "source": {
+          "description": "Source location of the declaration.",
+          "$ref": "#/$defs/RuleSourceSpan"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "overrides",
+        "condition",
+        "rationale",
+        "source"
+      ]
+    },
+    "RuleSourceSpan": {
+      "description": "Source JSON pointer plus an optional half-open UTF-8 byte range.",
+      "type": "object",
+      "properties": {
+        "artifactId": {
+          "type": "string"
+        },
+        "pointer": {
+          "type": "string"
+        },
+        "bytes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuleByteRange"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "artifactId",
+        "pointer"
+      ]
+    },
+    "RuleByteRange": {
+      "type": "object",
+      "properties": {
+        "start": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "end": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "start",
+        "end"
+      ]
+    },
+    "LawSettingBinding": {
+      "description": "One effective-dated `Norn.setting` binding exposed as `settings.<alias>`\ninside a governing law's predicates and exceptions.",
+      "type": "object",
+      "properties": {
+        "alias": {
+          "description": "Local identifier bound under `settings.<alias>`.",
+          "type": "string"
+        },
+        "settingKey": {
+          "description": "Stable setting key resolved via effective-dated parameter resolution.",
+          "type": "string"
+        },
+        "valueType": {
+          "description": "Expected typed value kind of the resolved setting.",
+          "$ref": "#/$defs/SettingValueType"
+        },
+        "effectiveAt": {
+          "description": "Effective instant selector on the governed subject.",
+          "$ref": "#/$defs/LawEffectiveAt"
+        },
+        "precedence": {
+          "description": "Explicit scope precedence order (highest precedence first).",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "orgId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tenantId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "workspaceId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "environmentId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "businessUnitId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "alias",
+        "settingKey",
+        "valueType",
+        "effectiveAt",
+        "precedence"
+      ]
+    },
+    "SettingValueType": {
+      "description": "The setting value kind; numbers use exact decimal-string literals.",
+      "type": "string",
+      "enum": [
+        "text",
+        "number",
+        "boolean",
+        "json"
+      ]
+    },
+    "LawEffectiveAt": {
+      "description": "How a governing law selects the effective instant for a bound `Norn.setting`.",
+      "oneOf": [
+        {
+          "description": "Read a required stored `Date` or `Timestamp` property from `self`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "property"
+            },
+            "property": {
+              "description": "Property name on `self`.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "property"
+          ]
+        }
+      ]
+    },
+    "DeonticModality": {
+      "description": "The normative grade is separate from the temporal wrapper in `law`.",
+      "type": "string",
+      "enum": [
+        "obligation",
+        "permission",
+        "prohibition"
+      ]
+    },
+    "RequirementTiming": {
+      "description": "Closed safety fragment plus one event-activated deadline form. No fairness,\nunbounded progress or wall-clock reads.",
+      "oneOf": [
+        {
+          "description": "Condition and response are evaluated at every applicable committed state.",
+          "type": "string",
+          "const": "every_committed_state"
+        },
+        {
+          "description": "Condition and response refer to the same proposed commit's state.\nThis is not an edge trigger or a promise to respond in a later commit.",
+          "type": "string",
+          "const": "same_commit"
+        },
+        {
+          "description": "LAW-WITHIN-1: a committed trigger transition opens an activation that a\nlater satisfying commit must discharge before `law.timing`'s deadline.",
+          "type": "object",
+          "properties": {
+            "within": {
+              "$ref": "#/$defs/WithinTiming"
+            }
+          },
+          "required": [
+            "within"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
     "WithinTiming": {
       "description": "Activation policy for `within`; the duration stays in `law.timing`.",
       "type": "object",
       "properties": {
+        "trigger": {
+          "description": "Lifecycle transition identity on the subject that opens an activation.\nAdmission (norn-checker) checks it is nonblank; resolving it against the\nsubject's lifecycle is catalog admission (TARGET).",
+          "type": "string"
+        },
+        "retrigger": {
+          "description": "What a trigger does while an activation is already open.",
+          "$ref": "#/$defs/RetriggerPolicy"
+        },
+        "cancel": {
+          "description": "A total Boolean program over the committed input snapshot bound as `self`.\nWhen true it closes an open activation unpaid.",
+          "$ref": "#/$defs/CoreProgram"
+        },
         "accountable": {
           "description": "Principal or role answerable for discharge; grants no authority.",
           "type": "string"
@@ -1085,25 +878,6 @@
               "type": "null"
             }
           ]
-        },
-        "cancel": {
-          "description": "Optional committed-state predicate that closes an open activation unpaid.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ZenExpression"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "retrigger": {
-          "description": "What a trigger does while an activation is already open.",
-          "$ref": "#/$defs/RetriggerPolicy"
-        },
-        "trigger": {
-          "description": "Lifecycle transition identity on the subject that opens an activation.\nAdmission (norn-checker) checks it is nonblank; resolving it against the\nsubject's lifecycle is catalog admission (TARGET).",
-          "type": "string"
         }
       },
       "additionalProperties": false,
@@ -1113,9 +887,1533 @@
         "accountable"
       ]
     },
-    "ZenExpression": {
-      "description": "Source text of one ZEN Expression (the IR's single expression language):\na decision-table cell, switch condition, expression\nassignment, or action precondition.\n\nStored verbatim; parsing and type checking belong to `norn-expr` and\n`norn-checker`.",
-      "type": "string"
+    "RetriggerPolicy": {
+      "oneOf": [
+        {
+          "description": "A trigger while open is recorded as ignored; the first deadline stands.",
+          "type": "string",
+          "const": "keep_first"
+        },
+        {
+          "description": "A trigger while open restarts the window from the triggering commit.",
+          "type": "string",
+          "const": "restart"
+        }
+      ]
+    },
+    "CoreProgram": {
+      "description": "A typed core program: parameters, match tables and one body block.",
+      "type": "object",
+      "properties": {
+        "params": {
+          "$ref": "#/$defs/IdxVec"
+        },
+        "tables": {
+          "$ref": "#/$defs/IdxVec2"
+        },
+        "body": {
+          "$ref": "#/$defs/Block"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "params",
+        "body"
+      ]
+    },
+    "IdxVec": {
+      "description": "A vector addressed by one id type. Reads are checked: there is no `Index`.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Param"
+      }
+    },
+    "Param": {
+      "description": "A named, typed program input.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "ty": {
+          "$ref": "#/$defs/CoreType"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "ty"
+      ]
+    },
+    "CoreType": {
+      "description": "A refined core type, tagged by `kind`.",
+      "oneOf": [
+        {
+          "description": "`true` or `false`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "bool"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "A bounded integer.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "int"
+            },
+            "lo": {
+              "$ref": "#/$defs/CoreInteger"
+            },
+            "hi": {
+              "$ref": "#/$defs/CoreInteger"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "lo",
+            "hi"
+          ]
+        },
+        {
+          "description": "A bounded exact decimal.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "decimal"
+            },
+            "scale": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 0,
+              "maximum": 255
+            },
+            "lo": {
+              "$ref": "#/$defs/DecimalLiteral"
+            },
+            "hi": {
+              "$ref": "#/$defs/DecimalLiteral"
+            },
+            "rounding": {
+              "description": "VAL-ROUND: explicit store/rescale mode; omission means exact/refuse.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rounding"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "scale",
+            "lo",
+            "hi"
+          ]
+        },
+        {
+          "description": "A bounded exact decimal of one unit.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "quantity"
+            },
+            "amount": {
+              "$ref": "#/$defs/DecimalTy"
+            },
+            "unit": {
+              "$ref": "#/$defs/UnitRef"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "amount",
+            "unit"
+          ]
+        },
+        {
+          "description": "An ISO 4217 currency code.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "currency"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Text of at most `max_bytes` UTF-8 bytes.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "text"
+            },
+            "maxBytes": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "maxBytes"
+          ]
+        },
+        {
+          "description": "One of a closed set of values.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "enum"
+            },
+            "values": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "values"
+          ]
+        },
+        {
+          "description": "An instant with an explicit offset.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "instant"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "A calendar date with no time and no zone.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "date"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "An exact elapsed duration.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "duration"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "An absent or present value.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "option"
+            },
+            "inner": {
+              "$ref": "#/$defs/CoreType"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "inner"
+          ]
+        },
+        {
+          "description": "A list of at most `max_len` elements.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "list"
+            },
+            "elem": {
+              "$ref": "#/$defs/CoreType"
+            },
+            "maxLen": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "elem",
+            "maxLen"
+          ]
+        },
+        {
+          "description": "A closed record; every member is present.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "record"
+            },
+            "members": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/CoreType"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "members"
+          ]
+        },
+        {
+          "description": "Opaque JSON the checker does not interpret.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "json-ext"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "CoreInteger": {
+      "oneOf": [
+        {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        {
+          "allOf": [
+            {
+              "type": "string",
+              "pattern": "^(0|([1-9][0-9]{0,17}|9223372036854775807|[1-8][0-9]{18}|9[0-1][0-9]{17}|92[0-1][0-9]{16}|922[0-2][0-9]{15}|9223[0-2][0-9]{14}|92233[0-6][0-9]{13}|922337[0-1][0-9]{12}|92233720[0-2][0-9]{10}|922337203[0-5][0-9]{9}|9223372036[0-7][0-9]{8}|92233720368[0-4][0-9]{7}|922337203685[0-3][0-9]{6}|9223372036854[0-6][0-9]{5}|92233720368547[0-6][0-9]{4}|922337203685477[0-4][0-9]{3}|9223372036854775[0-7][0-9]{2}|922337203685477580[0-6][0-9]{0})|-([1-9][0-9]{0,17}|9223372036854775808|[1-8][0-9]{18}|9[0-1][0-9]{17}|92[0-1][0-9]{16}|922[0-2][0-9]{15}|9223[0-2][0-9]{14}|92233[0-6][0-9]{13}|922337[0-1][0-9]{12}|92233720[0-2][0-9]{10}|922337203[0-5][0-9]{9}|9223372036[0-7][0-9]{8}|92233720368[0-4][0-9]{7}|922337203685[0-3][0-9]{6}|9223372036854[0-6][0-9]{5}|92233720368547[0-6][0-9]{4}|922337203685477[0-4][0-9]{3}|9223372036854775[0-7][0-9]{2}|922337203685477580[0-7][0-9]{0}))(?![\\s\\S])"
+            },
+            {
+              "not": {
+                "pattern": "^-?(0|([1-9][0-9]{0,14}|9007199254740991|[1-8][0-9]{15}|900[0-6][0-9]{12}|9007[0-0][0-9]{11}|90071[0-8][0-9]{10}|900719[0-8][0-9]{9}|9007199[0-1][0-9]{8}|90071992[0-4][0-9]{7}|900719925[0-3][0-9]{6}|9007199254[0-6][0-9]{5}|90071992547[0-3][0-9]{4}|9007199254740[0-8][0-9]{2}|90071992547409[0-8][0-9]{1}|900719925474099[0-0][0-9]{0}))(?![\\s\\S])"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "DecimalLiteral": {
+      "description": "An exact decimal number written as a JSON string: an optional `-`, an\ninteger part without leading zeros, and an optional fraction\n(`\"0\"`, `\"-12\"`, `\"19.990\"`). No exponent, no `+`.\n\nTrailing fraction zeros are kept: they carry the literal's scale.",
+      "type": "string",
+      "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"
+    },
+    "Rounding": {
+      "description": "FOLD-ARITHMETIC / VAL-ROUND: a rounding site declares its mode explicitly.",
+      "type": "string",
+      "enum": [
+        "refuse",
+        "toward_zero",
+        "half_even",
+        "half_away_from_zero",
+        "floor"
+      ]
+    },
+    "DecimalTy": {
+      "description": "An exact decimal held at `scale` fraction digits within `[lo, hi]`.",
+      "type": "object",
+      "properties": {
+        "scale": {
+          "type": "integer",
+          "format": "uint8",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "lo": {
+          "$ref": "#/$defs/DecimalLiteral"
+        },
+        "hi": {
+          "$ref": "#/$defs/DecimalLiteral"
+        },
+        "rounding": {
+          "description": "VAL-ROUND: explicit store/rescale mode; omission means exact/refuse.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Rounding"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "scale",
+        "lo",
+        "hi"
+      ]
+    },
+    "UnitRef": {
+      "description": "A reference to a unit of measure in a standard unit vocabulary.\nThe code is not interpreted here; resolving it against the\nvocabulary is registry work.",
+      "type": "object",
+      "properties": {
+        "system": {
+          "$ref": "#/$defs/UnitSystem"
+        },
+        "code": {
+          "description": "The unit's code in `system` (UCUM `kg`, `m/s`; QUDT `unit:KiloGM`).",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "system",
+        "code"
+      ]
+    },
+    "UnitSystem": {
+      "description": "A standard unit vocabulary.",
+      "oneOf": [
+        {
+          "description": "The Unified Code for Units of Measure (case-sensitive codes).",
+          "type": "string",
+          "const": "ucum"
+        },
+        {
+          "description": "A QUDT unit (`unit:` local name).",
+          "type": "string",
+          "const": "qudt"
+        }
+      ]
+    },
+    "IdxVec2": {
+      "description": "A vector addressed by one id type. Reads are checked: there is no `Index`.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/MatchTable"
+      }
+    },
+    "MatchTable": {
+      "description": "A match table: typed columns, a hit policy and arms in order.",
+      "type": "object",
+      "properties": {
+        "hitPolicy": {
+          "$ref": "#/$defs/HitPolicyV3"
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CoreType"
+          }
+        },
+        "arms": {
+          "$ref": "#/$defs/IdxVec3"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "hitPolicy",
+        "columns",
+        "arms"
+      ]
+    },
+    "HitPolicyV3": {
+      "description": "Which matching arms a table evaluates.",
+      "oneOf": [
+        {
+          "description": "Exactly one arm may match; an overlap is a checker error.",
+          "type": "string",
+          "const": "unique"
+        },
+        {
+          "description": "The first matching arm in arm order.",
+          "type": "string",
+          "const": "first"
+        },
+        {
+          "description": "Every matching arm, in arm order.",
+          "type": "string",
+          "const": "collect"
+        }
+      ]
+    },
+    "IdxVec3": {
+      "description": "A vector addressed by one id type. Reads are checked: there is no `Index`.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Arm"
+      }
+    },
+    "Arm": {
+      "description": "One row of a match table: a pattern per column, an optional guard, and the body it selects.",
+      "type": "object",
+      "properties": {
+        "pats": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Pat"
+          }
+        },
+        "guard": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Block"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "body": {
+          "$ref": "#/$defs/Block"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "pats",
+        "body"
+      ]
+    },
+    "Pat": {
+      "description": "A pattern over one scrutinee, tagged by `kind`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "bool"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "description": "An inclusive `i64` range. Bounds outside the safe JSON integer range use canonical decimal strings.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "int-range"
+            },
+            "lo": {
+              "$ref": "#/$defs/CoreInteger"
+            },
+            "hi": {
+              "$ref": "#/$defs/CoreInteger"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "lo",
+            "hi"
+          ]
+        },
+        {
+          "description": "An inclusive decimal interval with both bounds at `scale` digits.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "dec-interval"
+            },
+            "scale": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 0,
+              "maximum": 255
+            },
+            "lo": {
+              "$ref": "#/$defs/DecimalLiteral"
+            },
+            "hi": {
+              "$ref": "#/$defs/DecimalLiteral"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "scale",
+            "lo",
+            "hi"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "enum-in"
+            },
+            "values": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "values"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "text-in"
+            },
+            "values": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "values"
+          ]
+        },
+        {
+          "description": "An absent optional value.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "none"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "A present optional value matching `inner`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "some"
+            },
+            "inner": {
+              "$ref": "#/$defs/Pat"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "inner"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "wild"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Block": {
+      "description": "A sequence of bindings and the value it yields.",
+      "type": "object",
+      "properties": {
+        "lets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Let"
+          }
+        },
+        "result": {
+          "$ref": "#/$defs/ValueId"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "lets",
+        "result"
+      ]
+    },
+    "Let": {
+      "description": "One binding: `id: ty = op`.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ValueId"
+        },
+        "ty": {
+          "$ref": "#/$defs/CoreType"
+        },
+        "op": {
+          "$ref": "#/$defs/Op"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "ty",
+        "op"
+      ]
+    },
+    "ValueId": {
+      "description": "A let-bound value of a core program.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "Op": {
+      "description": "One operation over earlier values, tagged by `kind`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "const"
+            },
+            "value": {
+              "$ref": "#/$defs/Literal"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "param"
+            },
+            "param": {
+              "$ref": "#/$defs/ParamId"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "param"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "read"
+            },
+            "path": {
+              "$ref": "#/$defs/ReadPath"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "path"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "exists"
+            },
+            "path": {
+              "$ref": "#/$defs/ReadPath"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "path"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "un"
+            },
+            "fun": {
+              "$ref": "#/$defs/UnOp"
+            },
+            "arg": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "fun",
+            "arg"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "bin"
+            },
+            "fun": {
+              "$ref": "#/$defs/BinOp"
+            },
+            "lhs": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "rhs": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "fun",
+            "lhs",
+            "rhs"
+          ]
+        },
+        {
+          "description": "Exact division quantized to `scale` digits by `rounding`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "div"
+            },
+            "num": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "den": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "rounding": {
+              "$ref": "#/$defs/Rounding"
+            },
+            "scale": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 0,
+              "maximum": 255
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "num",
+            "den",
+            "rounding",
+            "scale"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "date-add-months"
+            },
+            "date": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "months": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "mode": {
+              "$ref": "#/$defs/DateOverflowMode"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "date",
+            "months",
+            "mode"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "if"
+            },
+            "cond": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "then": {
+              "$ref": "#/$defs/Block"
+            },
+            "otherwise": {
+              "$ref": "#/$defs/Block"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "cond",
+            "then",
+            "otherwise"
+          ]
+        },
+        {
+          "description": "The first (or every, per the table's hit policy) arm of `table` whose\npatterns match `scrutinees`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "match"
+            },
+            "table": {
+              "$ref": "#/$defs/TableId"
+            },
+            "scrutinees": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ValueId"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "table",
+            "scrutinees"
+          ]
+        },
+        {
+          "description": "A left fold over a bounded list; `acc` and `elem` are bound in `step`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "fold"
+            },
+            "list": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "init": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "acc": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "elem": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "step": {
+              "$ref": "#/$defs/Block"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "list",
+            "init",
+            "acc",
+            "elem",
+            "step"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unwrap"
+            },
+            "value": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "field"
+            },
+            "record": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "field": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "record",
+            "field"
+          ]
+        },
+        {
+          "description": "Lower `value`'s label under the named declassification rule.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "declassify"
+            },
+            "value": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "rule": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value",
+            "rule"
+          ]
+        },
+        {
+          "description": "Raise `value`'s integrity to trusted under the named\n`\"<boundary>/<justification>\"` endorsement rule; the value is unchanged.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "endorse"
+            },
+            "value": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "rule": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value",
+            "rule"
+          ]
+        },
+        {
+          "description": "The reviewed, effective-dated version of setting `key` active on the\ndate `as_of`, or on the evaluation's own date when `as_of` is absent.\nA non-optional binding traps with [`TrapKind::SettingMissing`] when no\nversion is active.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "read-setting"
+            },
+            "key": {
+              "type": "string"
+            },
+            "asOf": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ValueId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "key"
+          ]
+        }
+      ]
+    },
+    "Literal": {
+      "description": "An exact constant.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "bool"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "int"
+            },
+            "value": {
+              "$ref": "#/$defs/CoreInteger"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "decimal"
+            },
+            "value": {
+              "$ref": "#/$defs/DecimalLiteral"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "text"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "enum"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "An ISO 8601 calendar date (`YYYY-MM-DD`).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "date"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "none"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ParamId": {
+      "description": "A parameter of a core program.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "ReadPath": {
+      "description": "A stored property reached from a slice alias through zero or more link hops.",
+      "type": "object",
+      "properties": {
+        "alias": {
+          "type": "string"
+        },
+        "hops": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LinkId"
+          }
+        },
+        "property": {
+          "$ref": "#/$defs/PropertyId"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "alias",
+        "property"
+      ]
+    },
+    "LinkId": {
+      "description": "A role name of a link: the link id on the source type, or the inverse\non the target type. Same grammar as a property id\n([`MEMBER_ID_PATTERN`]); properties, links, and inverse roles share one\nmember name space per object type.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$"
+    },
+    "PropertyId": {
+      "description": "Id of a property within its object type (`sku_code`), unique there.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$"
+    },
+    "UnOp": {
+      "description": "A unary operator.",
+      "type": "string",
+      "enum": [
+        "not",
+        "neg",
+        "abs",
+        "is-some",
+        "len"
+      ]
+    },
+    "BinOp": {
+      "description": "A binary operator; arithmetic is checked and traps instead of wrapping.\n`Add` also concatenates two text operands, with the result checked against\nits declared UTF-8 byte limit and charged in proportion to its bound.",
+      "type": "string",
+      "enum": [
+        "add",
+        "sub",
+        "mul",
+        "min",
+        "max",
+        "eq",
+        "ne",
+        "lt",
+        "le",
+        "gt",
+        "ge",
+        "and",
+        "or"
+      ]
+    },
+    "DateOverflowMode": {
+      "description": "What [`Op::DateAddMonths`] does when the day does not exist in the target month.",
+      "oneOf": [
+        {
+          "description": "Clamp to the month's last day.",
+          "type": "string",
+          "const": "clamp"
+        },
+        {
+          "description": "Trap with [`TrapKind::DateOverflow`].",
+          "type": "string",
+          "const": "reject"
+        }
+      ]
+    },
+    "TableId": {
+      "description": "A match table of a core program.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "CalendarPin": {
+      "description": "Exact pinned calendar identity.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Calendar artifact identity.",
+          "type": "string"
+        },
+        "version": {
+          "description": "Exact calendar version.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "version"
+      ]
+    },
+    "RequirementWording": {
+      "description": "LAW-WORDING-LOCALE-1: complete reviewed display data, ordered by BCP 47 tag.\nWording is never executable and does not change the law's semantic identity.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/LocalizedRequirement"
+      },
+      "minProperties": 1
+    },
+    "LocalizedRequirement": {
+      "description": "One complete translation, including every phrase used by the renderer.",
+      "type": "object",
+      "properties": {
+        "direction": {
+          "$ref": "#/$defs/TextDirection"
+        },
+        "scope": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "activation": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "component": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "response": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "labels": {
+          "$ref": "#/$defs/RequirementLabels"
+        },
+        "terms": {
+          "$ref": "#/$defs/RequirementTerms"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "direction",
+        "scope",
+        "activation",
+        "component",
+        "response",
+        "labels",
+        "terms"
+      ]
+    },
+    "TextDirection": {
+      "type": "string",
+      "enum": [
+        "ltr",
+        "rtl"
+      ]
+    },
+    "RequirementLabels": {
+      "description": "Complete display vocabulary; missing fields refuse at decode.",
+      "type": "object",
+      "properties": {
+        "scope": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "condition": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "component": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "grade": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "timing": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "response": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "source": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "preferences": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "exception": {
+          "type": "string",
+          "pattern": "\\S"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "scope",
+        "condition",
+        "component",
+        "grade",
+        "timing",
+        "response",
+        "source",
+        "preferences",
+        "exception"
+      ]
+    },
+    "RequirementTerms": {
+      "description": "Complete display vocabulary; missing fields refuse at decode.",
+      "type": "object",
+      "properties": {
+        "company": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "application": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "cell": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "entity": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "commitments": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "obligation": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "permission": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "prohibition": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "sameCommit": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "everyCommittedState": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "grounding": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "within": {
+          "description": "Required to render a `within` requirement; other timings never read it.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "\\S"
+        },
+        "pack": {
+          "description": "Required to render a pack-rooted law; other roots never read it.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "\\S"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "company",
+        "application",
+        "cell",
+        "entity",
+        "commitments",
+        "obligation",
+        "permission",
+        "prohibition",
+        "sameCommit",
+        "everyCommittedState",
+        "grounding"
+      ]
     }
   }
 }
