@@ -157,7 +157,7 @@ export function matchSpockTrace(bin, spec, model, input) {
   return traceVerdict(run, spec, model, parse(input).length);
 }
 
-function observation(value, field) {
+export function observation(value, field) {
   if (value === "None") return null;
   if (Array.isArray(value)) {
     const values = value.map((item) => observation(item));
@@ -320,21 +320,6 @@ function forkControls(bin, rows) {
 function selfTest(bin) {
   reportControls();
   if (!bin) throw new Error("spock not found: pass --spock PATH or set SPOCK_BIN");
-  // Refusals are omitted from Spock's JSONL. Losing a native refusal
-  // must still fail at that event, even with entirely correct state.
-  for (const result of transferSchedules) {
-    const expected = expectedTransfer(result);
-    const owner = expected.findIndex((step) => step.action === "old_owner");
-    if (owner < 0 || expected[owner].refusal !== "stale_ownership") {
-      throw new Error(`missing ${result} stale owner control`);
-    }
-    const missing = structuredClone(expected);
-    delete missing[owner].refusal;
-    if (firstDifference(expected, missing) !== owner
-        || firstDifference(expected, expected.slice(0, -1)) !== expected.length - 1) {
-      throw new Error(`incomplete ${result} transfer history accepted`);
-    }
-  }
   const dir = join(HERE, "fixtures");
   const fixtures = readdirSync(dir).filter((f) => f.endsWith(".ndjson")).sort();
   const requiredFiles = Object.keys(histories).map((name) => name + ".ndjson");
@@ -417,38 +402,31 @@ function selfTest(bin) {
 // The model sees states and arguments. Only the native capture also carries
 // the exact refusal codes, so check those before stripping them for Spock.
 const transferSchedules = ["Accepted", "Expired", "Released"];
-function expectedTransfer(result) {
-  let state = {
-    source: "Empty", target: "Empty", left: 2, right: 1, pending: false,
-    phase: "Active", epoch: 0, outcome: "Ready",
-  };
-  const rows = [{ state, refusal: null }];
-  const step = (action, outcome, changes = {}, refusal = null) => {
-    state = { ...state, ...changes, outcome };
-    rows.push({ state, action, args: action === "resolve" ? [result] : [], refusal });
-  };
-  const deny = (action, outcome, refusal) => step(action, outcome, {}, refusal);
-  step("reserve", "Applied", { source: "Reserved", left: 1, pending: true });
-  deny("premature", "TooEarly", "unknown_commitment");
-  deny("stale_sender", "Stale", "stale_sender");
-  step("deliver", "Applied", { target: "Reserved" });
-  step("resolve", "Applied", { target: result, right: result === "Accepted" ? 2 : 1 });
-  step("deliver", "Duplicate");
-  if (result === "Released") step("ack", "Applied", { pending: false });
-  deny("fence", "Pending", "in_flight");
-  step("settle", "Applied", { source: result, left: result === "Accepted" ? 1 : 2 });
-  step("settle", "Duplicate");
-  if (result !== "Released") {
-    deny("fence", "Pending", "in_flight");
-    step("ack", "Applied", { pending: false });
+function responses(bin, spec, model, requests, gate = []) {
+  const projection = requests.map(({ action, args }, i) =>
+    JSON.stringify(i === 0 ? { state: {} } : { action, args, state: {} })).join("\n") + "\n";
+  const run = runSpock(bin, ["trace", spec, "-", "--model", model, "--json", ...gate], projection);
+  const verdict = traceVerdict(run, spec, model, requests.length);
+  assert.ok(verdict.accepted, run.output);
+  const { behavior } = JSON.parse(run.stdout);
+  assert.equal(behavior.length, requests.length);
+  return behavior;
+}
+
+export function responsesFor(bin, protocol, requests) {
+  const { spec, model } = PROTOCOLS[protocol];
+  return responses(bin, join(HERE, spec), model, requests).map((step) => observation(step.state));
+}
+
+function transferRefusal(action, outcome) {
+  switch (outcome) {
+    case "TooEarly": return "unknown_commitment";
+    case "Stale": return action === "old_owner" ? "stale_ownership" : "stale_sender";
+    case "Pending": return "in_flight";
+    case "Closed": return "fenced";
+    case "Redirected": return "redirect";
+    default: return null;
   }
-  step("fence", "Applied", { phase: "Fenced", epoch: 1, source: "Hidden", left: -1 });
-  deny("old_owner", "Stale", "stale_ownership");
-  deny("spend", "Closed", "fenced");
-  step("copy_snapshot", "Applied", { phase: "Copied" });
-  step("publish", "Applied", { phase: "Retired" });
-  deny("spend", "Redirected", "redirect");
-  return rows;
 }
 
 function firstDifference(expected, observed) {
@@ -462,42 +440,42 @@ function firstDifference(expected, observed) {
 // Native fencing rotates the lease immediately. The model defers generation
 // change until publication, so only the denial is shared at the boundary.
 function handoffPrefix(rows, bin, retain) {
-  const keys = ["a","b","c","d"];
-  const empty = { size: 0 };
-  for (const k of keys) empty[k] = { order: 0, payload: 0 };
-  let state = { phase: "Active", generation: 1, left: true, right: true,
-    parent: empty, child: empty, ack: empty, result: "Quiet", node: 0, request: 1 };
-  const events = [{ state }];
+  const keys = ["a", "b", "c", "d"];
+  const writes = rows.slice(0, keys.length);
+  assert.deepEqual(new Set(writes.map(({ key }) => key)), new Set(keys.map((_, i) => i + 2)));
+  const requests = [{}];
+  const submit = (op, key = 2, amount = 1, generation = 1) =>
+    requests.push({ action: "submit", args: [op, 0, generation, key - 2, amount] });
+  for (const { key, amount } of writes) submit("Write", key, amount);
+  submit("Restart");
+  submit("Restart");
+  for (const { key, amount } of [...writes].reverse()) {
+    submit("Write", key, amount);
+    submit("Write", key, 3 - amount);
+  }
+  submit("Fence");
+  const first = writes[0];
+  for (const generation of [1, 2]) submit("Write", first.key, first.amount, generation);
+  const witness = responses(bin, join(HERE, "handoff.spock"), "handoff", requests, ["--require-all-actions"]);
+  const events = requests.map((request, i) => ({ ...request, state: witness[i].state }));
   const expected = [];
-  const submit = (op, k, v, change, generation = 1) => {
-    state = { ...state, request: generation, result: "Quiet", ...change };
-    events.push({ action: "submit", args: [op, 0, generation, k, v], state });
-  };
-  const writes = [[4,2],[2,1],[5,1],[3,2]];
-  let used = 0;
-  for (const [key,amount] of writes) {
-    used += amount;
-    const k = key - 2;
-    const order = state.parent.size + 1;
-    expected.push({key,amount,seq:order+1,used});
-    const log = { ...state.parent, size:order, [keys[k]]:{order,payload:amount} };
-    submit("Write", k, amount, {parent:log,ack:log,result:"Commit"});
-  }
-  expected.push({restart:5});
-  submit("Restart",0,1,{left:false});
-  submit("Restart",0,1,{left:true});
-  for (const [key,amount] of writes.reverse()) {
-    const k = key - 2;
-    expected.push({key,amount,seq:state.parent[keys[k]].order+1,used});
-    submit("Write",k,amount,{result:"Replay"});
-    expected.push({key,amount:3-amount,error:"conflicting_retry",used});
-    submit("Write",k,3-amount,{result:"Conflict"});
-  }
-  expected.push({phase:"Fenced"});
-  submit("Fence",0,1,{phase:"Fenced"});
-  for (const [error,g] of [["stale_ownership",1],["fenced",2]]) {
-    expected.push({key:4,amount:2,error});
-    submit("Write",2,2,{result:"Redirect"},g);
+  for (const { args: [op, , generation, k, amount], state } of events.slice(1)) {
+    const { parent, result } = state;
+    if (op === "Restart") {
+      if (state.left) expected.push({ restart: parent.size + 1 });
+    } else if (op === "Fence") {
+      expected.push({ phase: state.phase });
+    } else {
+      const key = k + 2;
+      const used = keys.reduce((sum, id) => sum + parent[id].payload, 0);
+      if (result === "Redirect") {
+        expected.push({ key, amount, error: generation === 1 ? "stale_ownership" : "fenced" });
+      } else if (result === "Conflict") {
+        expected.push({ key, amount, error: "conflicting_retry", used });
+      } else {
+        expected.push({ key, amount, seq: parent[keys[k]].order + 1, used });
+      }
+    }
   }
   const i = firstDifference(expected, rows);
   if (i !== -1) throw new Error("native handoff divergence at line " + (i + 1));
@@ -542,7 +520,20 @@ export function nativeTransfer(bin, file, retain, report) {
   const refusalEvidence = { Handoff: handoffPrefix(histories.Handoff, bin, retain) };
   for (const result of schedules) {
     const steps = histories[result];
-    const expected = expectedTransfer(result);
+    const behavior = responses(bin, spec, "transfer", steps, ["--require-all-actions"]);
+    const expected = behavior.map(({ action, args, state }, i) => {
+      if (i === 0) return { state, refusal: null };
+      const name = action.slice("State::".length);
+      return { action: name, args, state, refusal: transferRefusal(name, state.outcome) };
+    });
+    const owner = expected.findIndex((step) => step.action === "old_owner");
+    const missing = structuredClone(expected);
+    delete missing[owner].refusal;
+    assert.equal(firstDifference(expected, missing), owner);
+    assert.equal(firstDifference(expected, expected.slice(0, -1)), expected.length - 1);
+    assert.equal(expected.at(-1).refusal, "redirect");
+    assert.equal(expected.at(-1).state.target, result);
+    assert.equal(expected.length, result === "Released" ? 17 : 18);
     const mismatch = firstDifference(expected, steps);
     if (mismatch !== -1) {
       throw new Error(`native ${result} divergence at line ${mismatch + 1}: `

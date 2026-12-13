@@ -6,7 +6,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual as eq } from "node:util";
-import { checkTrace, matchSpockTrace, nativeTransfer, spockTrace } from "./validate_traces.mjs";
+import { observation as observationOf, responsesFor, checkTrace, matchSpockTrace, nativeTransfer, spockTrace } from "./validate_traces.mjs";
 
 const [mode, dir, revision, bin] = process.argv.slice(2);
 assert.ok(mode === "capture" || mode === "replay");
@@ -23,15 +23,9 @@ const actors = {
   upload_worker: { init: "cell", launch: "cell", deliver: "worker", restart: "cell" },
   commit_reactivity: { init: "cell", subscribe: "subscriber", unsubscribe: "subscriber", commit: "writer" },
 };
-const refusalsByStep = {
-  cell_fork: [
-    { seq: 7, action: "fork_write", outcome: "ForkClosed", code: "fork_closed" },
-    { seq: 8, action: "read", outcome: "ForkClosed", code: "fork_closed" },
-  ],
-  definitions_apply: [
-    { seq: 4, action: "apply", outcome: "StaleApply", code: "definition_version_conflict" },
-    { seq: 6, action: "finish", outcome: "StaleAction", code: "definition_version_conflict" },
-  ],
+const refusalCodes = {
+  cell_fork: { ForkClosed: "fork_closed" },
+  definitions_apply: { StaleApply: "definition_version_conflict", StaleAction: "definition_version_conflict" },
 };
 
 const artifacts = execFileSync("cargo", [
@@ -48,7 +42,12 @@ const captures = new Map();
 function recorded(protocol, seed) {
   if (!captures.has(seed)) {
     const bytes = execFileSync(example("protocol_trace"), [String(seed)], { encoding: "utf8" });
-    captures.set(seed, JSON.parse(bytes));
+    const histories = JSON.parse(bytes);
+    for (const [name, rows] of Object.entries(histories)) {
+      const expected = responsesFor(bin, name, rows);
+      histories[name] = rows.map(({ action, args }, seq) => ({ action, args, ...expected[seq] }));
+    }
+    captures.set(seed, histories);
   }
   return captures.get(seed)[protocol];
 }
@@ -67,8 +66,11 @@ function inspectNativeObservations(protocol, seed, rows) {
   }
   const roles = actors[protocol];
   const keys = ["action", "actor", "after", "args", "outcome"];
-  if (refusalsByStep[protocol]) keys.push("refusal");
-  const expectedRefusals = refusalsByStep[protocol] ?? [];
+  const codes = refusalCodes[protocol] ?? {};
+  if (refusalCodes[protocol]) keys.push("refusal");
+  const expectedRefusals = recorded(protocol, seed).flatMap(({ action, outcome }, seq) =>
+    Object.hasOwn(codes, outcome) ? [{ seq, action, outcome, code: codes[outcome] }] : []);
+  assert.deepEqual(new Set(expectedRefusals.map((entry) => entry.outcome)), new Set(Object.keys(codes)));
   const expectedBySeq = new Map(expectedRefusals.map((r) => [r.seq, r]));
   const refusals = [];
   const limit = Math.min(rows.length, args.length);
@@ -99,14 +101,8 @@ function inspectNativeObservations(protocol, seed, rows) {
     const { action, outcome, refusal: code } = row;
     const entry = { seq, action, outcome, code };
     refusals.push(entry);
-    const before = rows[seq - 1]?.after;
-    if (!before) {
-      return { ok: false, line: seq + 1, error: where + ": refused initialization" };
-    }
-    // Finishing a stale call clears the prior apply request's expected version.
-    // The projected catalog, calls, receipts and effect count must stay intact.
-    const expected = outcome === "StaleAction" ? { ...before, expected: 0 } : before;
-    if (!eq(row.after, expected)) {
+    const { action: request, args: parameters, outcome: response, ...post } = recorded(protocol, seed)[seq];
+    if (!eq(observationOf(row.after), post)) {
       return { ok: false, line: seq + 1, error: where + ": refusal changed state" };
     }
     if (!eq(entry, expectedBySeq.get(seq))) {
@@ -811,7 +807,7 @@ for (const seed of [1, 2]) {
   assert.deepEqual(Object.keys(histories).sort(), [...models].sort());
   const refusals = Object.fromEntries(models.map((protocol) =>
     [protocol, check(protocol, seed, histories[protocol], rawSha256)]).filter(([, refusal]) => refusal !== null));
-  assert.deepEqual(Object.keys(refusals).sort(), Object.keys(refusalsByStep).sort());
+  assert.deepEqual(Object.keys(refusals).sort(), Object.keys(refusalCodes).sort());
   evidence.captures.push({ seed, sha256: rawSha256, firstRefusals: refusals });
 }
 archive("manifest.json", JSON.stringify(evidence, null, 2) + "\n");
