@@ -2,7 +2,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::{Component, Path},
+    path::{Component, Path, PathBuf},
 };
 
 use crate::ci::cache::Summaries;
@@ -117,7 +117,95 @@ impl<'ast> Visit<'ast> for EvidenceSearch {
     }
 }
 
-fn check_evidence(root: &Path, summaries: &Summaries, evidence: &Evidence) -> Result<(), String> {
+/// Collect direct file modules of a crate root or a suite. Explicit paths
+/// are relative to the declaring file, including the library's ../tests/.
+fn modules(source: &Path) -> Result<BTreeSet<PathBuf>, String> {
+    let dir = source.parent().ok_or("missing source directory")?;
+    let tree = syn::parse_file(&read(source)?).map_err(|err| err.to_string())?;
+    let mut files = BTreeSet::new();
+    if disabled(&tree.attrs) {
+        return Ok(files);
+    }
+    for item in tree.items {
+        let syn::Item::Mod(module) = item else {
+            continue;
+        };
+        if module.content.is_some() || disabled(&module.attrs) {
+            continue;
+        }
+        let path = if let Some(attr) = module.attrs.iter().find(|a| a.path().is_ident("path")) {
+            let syn::Meta::NameValue(meta) = &attr.meta else {
+                continue;
+            };
+            let syn::Expr::Lit(expr) = &meta.value else {
+                continue;
+            };
+            let syn::Lit::Str(lit) = &expr.lit else {
+                continue;
+            };
+            dir.join(lit.value())
+        } else {
+            let base = if source.ends_with("src/suites.rs") {
+                dir.join("suites")
+            } else {
+                dir.to_owned()
+            };
+            base.join(format!("{}.rs", module.ident))
+        };
+        if let Ok(path) = path.canonicalize() {
+            files.insert(path);
+        }
+    }
+    Ok(files)
+}
+
+/// Follow the workspace's explicit Cargo targets and both suite layouts.
+/// This checks registration structurally. Feature selection remains Cargo's job.
+fn registered_tests(package: &Path) -> Result<BTreeSet<PathBuf>, String> {
+    let cargo = crate::workspace_policy::manifest(&package.join("Cargo.toml"))?;
+    let mut files = BTreeSet::new();
+    if let Some(targets) = cargo.get("test").and_then(toml::Value::as_array) {
+        for target in targets {
+            let Some(name) = target.get("name").and_then(toml::Value::as_str) else {
+                continue;
+            };
+            let path = target
+                .get("path")
+                .and_then(toml::Value::as_str)
+                .map_or_else(
+                    || package.join(format!("tests/{name}.rs")),
+                    |path| package.join(path),
+                );
+            if path == package.join("tests/suites.rs") {
+                files.extend(modules(&path)?);
+            }
+            files.insert(path);
+        }
+    }
+    let lib = package.join("src/lib.rs");
+    if lib.is_file()
+        && cargo
+            .get("lib")
+            .and_then(|lib| lib.get("test"))
+            .and_then(toml::Value::as_bool)
+            != Some(false)
+    {
+        let roots = modules(&lib)?;
+        let suite = package.join("src/suites.rs");
+        if roots.contains(&suite) {
+            files.extend(modules(&suite)?);
+        }
+        files.extend(roots);
+    }
+    Ok(files)
+}
+
+fn check_evidence(
+    root: &Path,
+    summaries: &Summaries,
+    evidence: &Evidence,
+    registrations: &mut BTreeMap<PathBuf, BTreeSet<PathBuf>>,
+) -> Result<(), String> {
     let path = Path::new(&evidence.path);
     if evidence.symbol.trim().is_empty()
         || !path
@@ -133,6 +221,18 @@ fn check_evidence(root: &Path, summaries: &Summaries, evidence: &Evidence) -> Re
         .map_err(|err| err.to_string())?;
     if !file.starts_with(root) {
         return Err("path resolves outside the repository".to_owned());
+    }
+    if let Some(dir) = file.parent().filter(|dir| dir.ends_with("tests")) {
+        let package = dir.parent().ok_or("missing crate directory")?;
+        if !registrations.contains_key(package) {
+            registrations.insert(package.to_owned(), registered_tests(package)?);
+        }
+        if !registrations
+            .get(package)
+            .is_some_and(|paths| paths.contains(&file))
+        {
+            return Err("witness file is missing from the test targets and suites".to_owned());
+        }
     }
     let scanned;
     let relative = file.strip_prefix(root).map_err(|err| err.to_string())?;
@@ -281,6 +381,7 @@ pub(crate) fn check(root: &Path, summaries: &Summaries, manifest: &Manifest) -> 
     let root = root.canonicalize().map_err(|err| err.to_string())?;
     let mut findings = Vec::new();
     let mut ids = BTreeSet::new();
+    let mut registrations = BTreeMap::new();
     for law in &manifest.law {
         if law.id.trim().is_empty()
             || law.statement.trim().is_empty()
@@ -295,7 +396,7 @@ pub(crate) fn check(root: &Path, summaries: &Summaries, manifest: &Manifest) -> 
             )));
         }
         for evidence in &law.enforced_by {
-            if let Err(err) = check_evidence(&root, summaries, evidence) {
+            if let Err(err) = check_evidence(&root, summaries, evidence, &mut registrations) {
                 findings.push(violation(
                     "law-evidence",
                     format!("{}: {}::{}: {err}", law.id, evidence.path, evidence.symbol),

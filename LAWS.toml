@@ -14,6 +14,16 @@ enforced_by = [
 max_escapes = 0
 
 [[law]]
+id = "dpor-frontier"
+statement = "For the six-event read/write domain, reduced schedules cover the same dependency orders as naive enumeration and signal truncation below the required budget. Opposite acyclic writes retain both winners."
+production_symbol = "norn_testkit::dpor::DporExplorer::explore"
+enforced_by = [
+  { path = "crates/norn-cell/tests/dpor_cell_interleavings.rs", symbol = "dpor_matches_naive_dependency_orders" },
+  { path = "crates/norn-cell/tests/dpor_cell_interleavings.rs", symbol = "dpor_opposite_acyclic_edges_have_both_winners" },
+]
+max_escapes = 0
+
+[[law]]
 id = "typed-fork-evidence"
 statement = "Persisted decision cards preserve valid cell identity and reject malformed identities on the card and its commit evidence."
 production_symbol = "norn_cell::SimulatedDecisionCardEvidence::from_runtime_value"
