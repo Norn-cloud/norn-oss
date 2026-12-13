@@ -14,9 +14,9 @@ test.each(["commerce", "operations", "publication"])("%s report agrees across th
   const { compareClients } = await import(pathToFileURL(join(pkg, "norn_checker_wasm.js")).href)
   if (typeof compareClients !== "function") throw new Error("Missing compareClients export")
   const fixture = (suffix: string) => JSON.parse(readFileSync(join(import.meta.dir, "../../../fixtures/completeness", journey + suffix + ".json"), "utf8"))
-  const probe = fixture("")
-  const policy = journey === "commerce" ? undefined : fixture(".policy")
-  if (policy) for (const window of fixture(".windows")) probe.evidence.push({ pins: probe.pins, observations: [], window })
+  const [probe, policy] = [fixture(""), fixture(".policy")]
+  const hasWindows = journey !== "commerce"
+  if (hasWindows) for (const window of fixture(".windows")) probe.evidence.push({ pins: probe.pins, observations: [], window })
   const dir = mkdtempSync(join(tmpdir(), "norn-comparison-"))
   try {
     const file = join(dir, "comparison.json")
@@ -48,10 +48,10 @@ test.each(["commerce", "operations", "publication"])("%s report agrees across th
     replay.push(structuredClone(replay[0]))
     for (const batch of drift) for (const event of batch.observations) event.keys.extra = "changed"
     foreign[0].pins.scopeRef = "other-scope"
-    if (policy) wider[1].window.throughCommit++
+    if (hasWindows) wider[1].window.throughCommit++
     assertParity(compare({
-      cli: { evidence: replay }, web: { evidence: drift }, hosted: { evidence: foreign }, native: { evidence: policy ? wider : [] },
-    }), ["match", "mismatch", "mismatch", policy ? "mismatch" : "unknown"])
+      cli: { evidence: replay }, web: { evidence: drift }, hosted: { evidence: foreign }, native: { evidence: hasWindows ? wider : [] },
+    }), ["match", "mismatch", "mismatch", hasWindows ? "mismatch" : "unknown"])
     // Synthetic denial and projection must both belong to the same reviewed run.
     for (const key of [undefined, ...Object.keys(probe.pins)]) {
       const pins = { ...probe.pins }

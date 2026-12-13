@@ -1,0 +1,48 @@
+{
+  "independent settlement": {
+    "assertion": "settlement",
+    "trigger": "instance-5",
+    "verdict": "satisfied",
+    "reason": "matched"
+  },
+  "retry of the same receipt": {
+    "assertion": "settlement",
+    "trigger": "instance-5",
+    "verdict": "satisfied",
+    "reason": "matched",
+    "replay": 6
+  },
+  "same principal under canonical spelling": {
+    "assertion": "settlement",
+    "trigger": "instance-5",
+    "verdict": "counterexample",
+    "reason": "key_mismatch",
+    "set": {
+      "/evidence/0/observations/6/keys/collector": "cafe\u0301"
+    }
+  },
+  "collector withheld": {
+    "assertion": "settlement",
+    "trigger": "instance-5",
+    "verdict": "missing_evidence",
+    "reason": "unlinked_effect",
+    "set": {
+      "/evidence/0/observations/6/keys/collector": " "
+    }
+  },
+  "reporter withheld": {
+    "assertion": "settlement",
+    "trigger": "instance-5",
+    "verdict": "missing_evidence",
+    "reason": "unlinked_effect",
+    "set": {
+      "/evidence/0/observations/4/keys/reporter": " "
+    }
+  },
+  "hold without settlement": {
+    "assertion": "settlement",
+    "trigger": "instance-9",
+    "verdict": "proven_absence",
+    "reason": "complete_window"
+  }
+}

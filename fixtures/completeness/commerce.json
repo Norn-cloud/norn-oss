@@ -323,6 +323,7 @@
             "version-5"
           ],
           "keys": {
+            "reporter": "café",
             "order": "o1",
             "amount": "1200",
             "currency": "USD"
@@ -356,6 +357,7 @@
             "version-7"
           ],
           "keys": {
+            "collector": "bank",
             "order": "o1",
             "amount": "1200",
             "currency": "USD"
@@ -390,6 +392,7 @@
             "version-9"
           ],
           "keys": {
+            "reporter": "reporter-2",
             "order": "o2",
             "amount": "1200",
             "currency": "USD"

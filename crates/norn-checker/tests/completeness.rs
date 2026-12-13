@@ -62,7 +62,7 @@ struct Control {
 
 #[test]
 fn assembled_journeys_and_controls() -> Result<(), Box<dyn std::error::Error>> {
-    for name in ["operations", "publication"] {
+    for name in ["commerce", "operations", "publication"] {
         let read = |suffix: &str| {
             std::fs::read_to_string(format!("../../fixtures/completeness/{name}{suffix}.json"))
         };
