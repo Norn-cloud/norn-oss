@@ -167,9 +167,15 @@ try {
         assert.ok(Object.hasOwn(target, path.at(-1)), pointer);
         target[path.at(-1)] = value;
       }
+      const evidence = structuredClone(probe.evidence);
+      const exercises = [exercise("web", "allowed", { evidence })];
+      const expectedParity = label === "foreign scope" ? "mismatch" : "match";
       for (const order of ["original", "reversed"]) {
         if (order === "reversed") events.reverse();
-        const { reference } = JSON.parse(abi.compareClients(JSON.stringify({ probe, exercises: [], policy })));
+        const { reference, clients } = JSON.parse(abi.compareClients(JSON.stringify({ probe, exercises, policy })));
+        assert.deepEqual(clients.map(c => [c.surface, c.verdict]), [
+          ["cli", "unknown"], ["hosted", "unknown"], ["web", expectedParity], ["native", "unknown"],
+        ], `${journey} ${label} raw evidence (${order})`);
         const matches = reference.findings.filter(f =>
           f.assertionId === control.assertion && (f.triggerRef ?? null) === control.trigger);
         assert.deepEqual(matches.map(f => [f.verdict, f.reason]),
