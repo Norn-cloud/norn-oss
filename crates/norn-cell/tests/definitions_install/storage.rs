@@ -41,7 +41,7 @@ fn failed_migration_rolls_back_new_table_pointer_receipt_and_ddl() {
     );
 }
 
-fn assert_corrupt<T>(result: Result<T, CellError>) {
+fn assert_corrupt<T>(result: &Result<T, CellError>) {
     assert!(matches!(result, Err(CellError::LedgerCorrupt { .. })));
 }
 
@@ -64,7 +64,7 @@ fn tampered_definition_history_fails_closed_on_reopen() {
         })
         .expect("tamper retained artifact bytes");
     drop(tamper);
-    assert_corrupt(HostStore::open(&path, original, StoreOptions::default()));
+    assert_corrupt(&HostStore::open(&path, original, StoreOptions::default()));
 }
 
 #[test]
@@ -136,7 +136,7 @@ fn pack_seal_binding_verifies_committed_receipt_and_rejects_forged_journal() {
     })
     .expect("delete seal binding");
     let open_sealed = || HostStore::open(&sealed_path, original.clone(), StoreOptions::default());
-    assert_corrupt(open_sealed());
+    assert_corrupt(&open_sealed());
 
     forged.bindings.remove("packSealPolicy");
     if let Some(install) = forged.definition_install.as_mut()
@@ -157,9 +157,9 @@ fn pack_seal_binding_verifies_committed_receipt_and_rejects_forged_journal() {
     })
     .expect("overwrite journal");
     let unsealed = sealed_input(json!({}), 3);
-    assert_corrupt(HostStore::read_pack_seal(&raw, &active));
-    assert_corrupt(open_sealed());
-    assert_corrupt(store.install_definitions(original.clone(), unsealed, Some(2), SCOPE));
+    assert_corrupt(&HostStore::read_pack_seal(&raw, &active));
+    assert_corrupt(&open_sealed());
+    assert_corrupt(&store.install_definitions(original.clone(), unsealed, Some(2), SCOPE));
 }
 #[derive(Clone, Default)]
 pub(super) struct WriteCounter {
