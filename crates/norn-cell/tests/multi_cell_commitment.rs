@@ -142,128 +142,127 @@ fn quota_transfer_dedupes_reordered_messages_and_survives_restore() -> TestResul
         &(1u64..=40),
         |spent_north| {
             let result: TestResult = runtime.block_on(async {
+                let (_, _, split) = topology()?;
+                let dir = tempfile::tempdir()?;
+                let store_path = dir.path().join("store.sqlite");
+                let mut store = open(&store_path, owner('a', 0)?, &split)?;
+                let mut wh = open(&dir.path().join("warehouse.sqlite"), owner('b', 0)?, &split)?;
+                let shares = BTreeMap::from([
+                    (store.ownership().cell.clone(), 60),
+                    (wh.ownership().cell.clone(), 40),
+                ]);
+                let genesis = EscrowBudget::new("stock-limit".to_owned(), 100, shares)?;
+                let budget = &genesis.id()?;
+                store.submit(1, 1, Cmd::Install(&genesis))?;
+                wh.submit(1, 1, Cmd::Install(&genesis))?;
+                let spend = |amount| Cmd::Spend { budget, amount };
+                let spent = store.submit(2, 2, spend(25))?;
+                assert_eq!(store.submit(2, 3, spend(25))?, spent);
+                wh.submit(2, 2, spend(spent_north))?;
+                for (amount, error) in [(0, ZeroAmount), (36, InsufficientSlack)] {
+                    assert!(matches!(store.submit(3, 3, spend(amount)), Err(Fe::Escrow(e)) if e == error));
+                }
+                let front = store.allocation(budget)?.frontier;
+                let seq = front.sequences().get(&store.ownership().cell);
+                assert_eq!(seq, Some(&spent.commit_seq));
+                let dup = State::Accepted.complete(State::Accepted, 20, 15);
+                assert_eq!(dup, Err(CommitmentError::InvalidTransition));
 
-    let (_, _, split) = topology()?;
-    let dir = tempfile::tempdir()?;
-    let store_path = dir.path().join("store.sqlite");
-    let mut store = open(&store_path, owner('a', 0)?, &split)?;
-    let mut wh = open(&dir.path().join("warehouse.sqlite"), owner('b', 0)?, &split)?;
-    let shares = BTreeMap::from([
-        (store.ownership().cell.clone(), 60),
-        (wh.ownership().cell.clone(), 40),
-    ]);
-    let genesis = EscrowBudget::new("stock-limit".to_owned(), 100, shares)?;
-    let budget = &genesis.id()?;
-    store.submit(1, 1, Cmd::Install(&genesis))?;
-    wh.submit(1, 1, Cmd::Install(&genesis))?;
-    let spend = |amount| Cmd::Spend { budget, amount };
-    let spent = store.submit(2, 2, spend(25))?;
-    assert_eq!(store.submit(2, 3, spend(25))?, spent);
-    wh.submit(2, 2, spend(spent_north))?;
-    for (amount, error) in [(0, ZeroAmount), (36, InsufficientSlack)] {
-        assert!(matches!(store.submit(3, 3, spend(amount)), Err(Fe::Escrow(e)) if e == error));
-    }
-    let front = store.allocation(budget)?.frontier;
-    let seq = front.sequences().get(&store.ownership().cell);
-    assert_eq!(seq, Some(&spent.commit_seq));
-    let dup = State::Accepted.complete(State::Accepted, 20, 15);
-    assert_eq!(dup, Err(CommitmentError::InvalidTransition));
+                transfer(&mut store, &mut wh, budget, 10, State::Accepted)?;
+                transfer(&mut store, &mut wh, budget, 20, State::Expired)?;
+                let (rel, rec) = transfer(&mut store, &mut wh, budget, 30, State::Released)?;
+                let mut empty = open(&dir.path().join("empty.db"), owner('b', 0)?, &split)?;
+                let rejected = empty.receive(30, store.ownership(), &rel);
+                assert!(matches!(rejected, Err(Fe::UnknownBudget)));
+                assert_eq!(empty.commitment(&rel.commitment.id)?.value, None);
+                assert!(matches!(empty.outbox(0, 10)?.value.as_slice(), []));
+                let wh_backup = dir.path().join("warehouse-restored.sqlite");
+                let acknowledged = wh.recovery_checkpoint()?;
+                wh.backup_to_file(&wh_backup)?;
+                let mut conflict = rel.clone();
+                conflict.commitment.amount = 11;
+                let input = RuntimeValue::String(String::from_utf8(conflict.canonical_json()?)?);
+                let cell = &rec.owner.cell;
+                let model = Model::from_definitions(&[], &[])?;
+                let snapshot = HostStore::open_bound(&wh_backup, model, StoreOptions::default(), cell)?;
+                let mut record = snapshot.export_record(rec.commit_seq)?.ok_or("delivery")?;
+                let verify = |r: &_| norn_cell::federation::verify_export_record(r, Some(cell));
+                verify(&record)?;
+                let [RuntimeValue::Object(event)] = record.batch.events.as_mut_slice() else {
+                    return Err("expected one actor decision".into());
+                };
+                event.insert("input".to_owned(), input);
+                assert!(matches!(verify(&record), Err(LedgerCorrupt { .. })));
+                let older = wh;
+                let mut wh = NornCell::open(snapshot, SCOPE.to_owned(), rec.owner.clone(), split.clone())?;
+                wh.verify_recovery(&acknowledged)?;
+                assert!(matches!(
+                    store.verify_recovery(&acknowledged),
+                    Err(Fe::StaleOwnership)
+                ));
+                let north = wh.allocation(budget)?;
+                let retry = wh.receive(35, store.ownership(), &conflict);
+                assert!(matches!(retry, Err(Fe::ConflictingRetry)));
+                assert_eq!(wh.receive(35, store.ownership(), &rel)?, rec);
+                assert_eq!(wh.allocation(budget)?, north);
+                let east = store.allocation(budget)?;
+                assert_eq!((east.value.allocated(), east.value.used()), (50, 25));
+                assert_eq!((north.value.allocated(), north.value.used()), (50, spent_north));
+                assert!(genesis.conserves([&east.value, &north.value], 0));
+                let merged = east.frontier.merge(&north.frontier);
+                assert_eq!(merged.map_err(|c| format!("{c:?}"))?.sequences().len(), 2);
 
-    transfer(&mut store, &mut wh, budget, 10, State::Accepted)?;
-    transfer(&mut store, &mut wh, budget, 20, State::Expired)?;
-    let (rel, rec) = transfer(&mut store, &mut wh, budget, 30, State::Released)?;
-    let mut empty = open(&dir.path().join("empty.db"), owner('b', 0)?, &split)?;
-    let rejected = empty.receive(30, store.ownership(), &rel);
-    assert!(matches!(rejected, Err(Fe::UnknownBudget)));
-    assert_eq!(empty.commitment(&rel.commitment.id)?.value, None);
-    assert!(matches!(empty.outbox(0, 10)?.value.as_slice(), []));
-    let wh_backup = dir.path().join("warehouse-restored.sqlite");
-    let acknowledged = wh.recovery_checkpoint()?;
-    wh.backup_to_file(&wh_backup)?;
-    let mut conflict = rel.clone();
-    conflict.commitment.amount = 11;
-    let input = RuntimeValue::String(String::from_utf8(conflict.canonical_json()?)?);
-    let cell = &rec.owner.cell;
-    let model = Model::from_definitions(&[], &[])?;
-    let snapshot = HostStore::open_bound(&wh_backup, model, StoreOptions::default(), cell)?;
-    let mut record = snapshot.export_record(rec.commit_seq)?.ok_or("delivery")?;
-    let verify = |r: &_| norn_cell::federation::verify_export_record(r, Some(cell));
-    verify(&record)?;
-    let [RuntimeValue::Object(event)] = record.batch.events.as_mut_slice() else {
-        return Err("expected one actor decision".into());
-    };
-    event.insert("input".to_owned(), input);
-    assert!(matches!(verify(&record), Err(LedgerCorrupt { .. })));
-    let older = wh;
-    let mut wh = NornCell::open(snapshot, SCOPE.to_owned(), rec.owner.clone(), split.clone())?;
-    wh.verify_recovery(&acknowledged)?;
-    assert!(matches!(
-        store.verify_recovery(&acknowledged),
-        Err(Fe::StaleOwnership)
-    ));
-    let north = wh.allocation(budget)?;
-    let retry = wh.receive(35, store.ownership(), &conflict);
-    assert!(matches!(retry, Err(Fe::ConflictingRetry)));
-    assert_eq!(wh.receive(35, store.ownership(), &rel)?, rec);
-    assert_eq!(wh.allocation(budget)?, north);
-    let east = store.allocation(budget)?;
-    assert_eq!((east.value.allocated(), east.value.used()), (50, 25));
-    assert_eq!((north.value.allocated(), north.value.used()), (50, spent_north));
-    assert!(genesis.conserves([&east.value, &north.value], 0));
-    let merged = east.frontier.merge(&north.frontier);
-    assert_eq!(merged.map_err(|c| format!("{c:?}"))?.sequences().len(), 2);
-
-    let mut stale = open(&store_path, owner('a', 0)?, &split)?;
-    store.submit(40, 40, Cmd::Rotate)?;
-    let after_rotation = stale.submit(41, 41, spend(25));
-    assert!(matches!(after_rotation, Err(Fe::StaleOwnership)));
-    let backup = dir.path().join("store-restored.sqlite");
-    restore_portable(&store_path, &backup, &owner('a', 1)?).await?;
-    let outdated = open(&backup, owner('a', 0)?, &split);
-    assert!(matches!(outdated, Err(Fe::StaleOwnership)));
-    let mut restored = open(&backup, owner('a', 1)?, &split)?;
-    assert_eq!(restored.submit(2, 41, spend(25))?, spent);
-    assert_eq!(restored.allocation(budget)?.value, east.value);
-    let released = restored.commitment(&rel.commitment.id)?.value;
-    assert_eq!(released, Some(State::Released));
-    let mut active = open(&store_path, owner('a', 1)?, &split)?;
-    let (fresh, receipt) = transfer(&mut active, &mut wh, budget, 50, State::Accepted)?;
-    wh.verify_recovery(&acknowledged)?;
-    let later = wh.recovery_checkpoint()?;
-    let mut wh = open(&wh_backup, owner('b', 0)?, &split)?;
-    assert!(matches!(
-        older.verify_recovery(&later),
-        Err(Fe::Store(LedgerCorrupt { .. }))
-    ));
-    wh.verify_recovery(&later)?;
-    let delayed = wh.receive(55, store.ownership(), &rel);
-    assert!(matches!(delayed, Err(Fe::StaleSender)));
-    assert_eq!(wh.receive(55, active.ownership(), &fresh)?, receipt);
-    wh.verify_recovery(&acknowledged)?;
-    let early = active.submit(62, 62, Cmd::HandOff);
-    assert!(matches!(early, Err(Fe::InvalidHandoff)));
-    let dest = wh.ownership().cell.clone();
-    active.submit(62, 62, Cmd::Fence { destination: &dest })?;
-    let after_fence = active.submit(63, 63, spend(1));
-    assert!(matches!(after_fence, Err(Fe::StaleOwnership)));
-    let mut source = open(&store_path, owner('a', 2)?, &split)?;
-    let snapshot_path = dir.path().join("snapshot.sqlite");
-    source.backup_to_file(&snapshot_path)?;
-    let snapshot = open(&snapshot_path, owner('a', 2)?, &split)?;
-    assert_eq!(snapshot.handoff()?, Handoff::Fenced(dest.clone()));
-    assert_eq!(source.handoff()?, snapshot.handoff()?);
-    assert!(matches!(source.outbox(0, 1), Err(Fe::Fenced)));
-    assert!(matches!(source.submit(2, 63, spend(25)), Err(Fe::Fenced)));
-    let blocked = snapshot.commitment(&rel.commitment.id);
-    assert!(matches!(blocked, Err(Fe::Fenced)));
-    source.submit(63, 63, Cmd::SnapshotCopied)?;
-    assert_eq!(source.handoff()?, Handoff::SnapshotCopied(dest.clone()));
-    source.submit(64, 64, Cmd::HandOff)?;
-    assert!(matches!(source.outbox(0, 1), Err(Fe::Redirect(c)) if c == dest));
-    let retry = source.submit(2, 65, spend(25));
-    assert!(matches!(retry, Err(Fe::Redirect(c)) if c == dest));
-    Ok(())
- });
+                let mut stale = open(&store_path, owner('a', 0)?, &split)?;
+                store.submit(40, 40, Cmd::Rotate)?;
+                let after_rotation = stale.submit(41, 41, spend(25));
+                assert!(matches!(after_rotation, Err(Fe::StaleOwnership)));
+                let backup = dir.path().join("store-restored.sqlite");
+                restore_portable(&store_path, &backup, &owner('a', 1)?).await?;
+                let outdated = open(&backup, owner('a', 0)?, &split);
+                assert!(matches!(outdated, Err(Fe::StaleOwnership)));
+                let mut restored = open(&backup, owner('a', 1)?, &split)?;
+                assert_eq!(restored.submit(2, 41, spend(25))?, spent);
+                assert_eq!(restored.allocation(budget)?.value, east.value);
+                let released = restored.commitment(&rel.commitment.id)?.value;
+                assert_eq!(released, Some(State::Released));
+                let mut active = open(&store_path, owner('a', 1)?, &split)?;
+                let (fresh, receipt) = transfer(&mut active, &mut wh, budget, 50, State::Accepted)?;
+                wh.verify_recovery(&acknowledged)?;
+                let later = wh.recovery_checkpoint()?;
+                let mut wh = open(&wh_backup, owner('b', 0)?, &split)?;
+                assert!(matches!(
+                    older.verify_recovery(&later),
+                    Err(Fe::Store(LedgerCorrupt { .. }))
+                ));
+                wh.verify_recovery(&later)?;
+                let delayed = wh.receive(55, store.ownership(), &rel);
+                assert!(matches!(delayed, Err(Fe::StaleSender)));
+                assert_eq!(wh.receive(55, active.ownership(), &fresh)?, receipt);
+                wh.verify_recovery(&acknowledged)?;
+                let early = active.submit(62, 62, Cmd::HandOff);
+                assert!(matches!(early, Err(Fe::InvalidHandoff)));
+                let dest = wh.ownership().cell.clone();
+                active.submit(62, 62, Cmd::Fence { destination: &dest })?;
+                let after_fence = active.submit(63, 63, spend(1));
+                assert!(matches!(after_fence, Err(Fe::StaleOwnership)));
+                let mut source = open(&store_path, owner('a', 2)?, &split)?;
+                let snapshot_path = dir.path().join("snapshot.sqlite");
+                source.backup_to_file(&snapshot_path)?;
+                let snapshot = open(&snapshot_path, owner('a', 2)?, &split)?;
+                assert_eq!(snapshot.handoff()?, Handoff::Fenced(dest.clone()));
+                assert_eq!(source.handoff()?, snapshot.handoff()?);
+                assert!(matches!(source.outbox(0, 1), Err(Fe::Fenced)));
+                assert!(matches!(source.submit(2, 63, spend(25)), Err(Fe::Fenced)));
+                let blocked = snapshot.commitment(&rel.commitment.id);
+                assert!(matches!(blocked, Err(Fe::Fenced)));
+                source.submit(63, 63, Cmd::SnapshotCopied)?;
+                assert_eq!(source.handoff()?, Handoff::SnapshotCopied(dest.clone()));
+                source.submit(64, 64, Cmd::HandOff)?;
+                assert!(matches!(source.outbox(0, 1), Err(Fe::Redirect(c)) if c == dest));
+                let retry = source.submit(2, 65, spend(25));
+                assert!(matches!(retry, Err(Fe::Redirect(c)) if c == dest));
+                Ok(())
+            });
             result.map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
         },
     );

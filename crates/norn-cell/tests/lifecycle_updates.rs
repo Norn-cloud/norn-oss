@@ -384,10 +384,6 @@ fn observe(
     .into_parts()
 }
 
-/// `check_protected` exempts a sealed observation per write, as the
-/// lifecycle, version, invariant and law stages do. A type with no lifecycle
-/// reaches no other stage that would refuse the protected value.
-
 #[allow(
     clippy::expect_used,
     reason = "test fixture: a failed setup step fails the test"
@@ -444,14 +440,6 @@ fn open_at(path: &std::path::Path, model: Model) -> Cell {
     .expect("opens")
 }
 
-/// A pinned definition migration writes existing rows outside commit
-/// admission: a published document gains a defaulted member and keeps its
-/// state. Afterwards the same rule governs it under the new model.
-
-/// An authenticated history restore replays committed history outside commit
-/// admission: objects in non-initial states are rebuilt as they were, and
-/// the restored cell enforces the same rule.
-
 #[allow(
     clippy::expect_used,
     reason = "test fixture: a failed setup step fails the test"
@@ -498,11 +486,6 @@ fn open_dual() -> Cell {
     )
     .expect("opens")
 }
-
-/// N1: an object with two lifecycles can transition lifecycle A while
-/// lifecycle B stays fixed, and once lifecycle B enters an immutable state,
-/// unrecorded non-lifecycle writes are refused even while lifecycle A remains
-/// in a mutable state.
 
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(4))]
