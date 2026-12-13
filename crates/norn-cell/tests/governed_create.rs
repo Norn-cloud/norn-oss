@@ -115,9 +115,6 @@ fn document(field: &str, id: &str) -> Value {
 fn action(id: &str) -> ActionRoot {
     decode(document("actionId", id)["payload"].clone())
 }
-pub(super) fn match_writer_graph() -> Value {
-    document("artifactId", MATCH_RULE)["payload"]["graph"].clone()
-}
 fn admit_rule(id: &str, root: &RuleRoot) -> SynchronousRule {
     let binding = norn_kernel::DecisionBinding {
         profile_id: "norn-core/1".into(),

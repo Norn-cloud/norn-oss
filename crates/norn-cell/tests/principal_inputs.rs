@@ -7,9 +7,11 @@ use std::path::Path;
 
 use norn_cell::{Model, SqliteCell, StoreOptions};
 use norn_ir::access::{AccessIr, PrincipalAttributeCatalog};
-use norn_ir::v2::core::{CoreProgram, Literal, Op, ReadPath};
+use norn_ir::v2::core::{RulePayloadV3, RuleVersionV3};
 use norn_ir::v2::ty::CoreType;
-use norn_ir::{ActionRoot, LinkId, ObjectTypeDef, PropertyId, RuleRoot, RuntimeValue};
+use norn_ir::{
+    ActionRoot, ConstraintClass, Invariant, InvariantId, ObjectTypeDef, RuleRoot, RuntimeValue,
+};
 use norn_kernel::authz::{
     ActorKind, AttrValue, CapabilityGrant, Delegation, HOLDS_ROLE_ACTION, HoldsRolePolicy,
     PrincipalContext, PrincipalInput, ScopeKey, holds_role_keys, principal_attribute_catalog,
@@ -30,12 +32,43 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const EXPENSE: &str = "expense.Expense";
 const ADVANCE: &str = "expense.Advance";
 const UNAVAILABLE: &str = "decision.principal_input_unavailable";
-const EXPENSE_JSON: &str = r#"{"name":"expense.Expense","properties":[{"id":"expense_id","type":{"kind":"text"}},{"id":"approver_confirmed","type":{"kind":"boolean"},"default":false},{"id":"status","type":{"kind":"enum","values":[{"value":"draft"},{"value":"approved"}]},"default":"draft"}],"lifecycles":[{"property":"status","initial":["draft"],"terminal":["approved"],"transitions":[{"id":"approve","from":["draft"],"to":"approved"}]}],"invariants":[{"id":"approved_by_approver","classification":"integrity","rule":{"ruleId":"approved_by_approver","ruleVersion":"3","params":{},"output":{"kind":"bool"},"program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"enum","values":["approved","draft"]},"op":{"kind":"read","path":{"alias":"self","property":"status"}}},{"id":1,"ty":{"kind":"enum","values":["approved","draft"]},"op":{"kind":"const","value":{"kind":"enum","value":"approved"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ne","lhs":0,"rhs":1}},{"id":3,"ty":{"kind":"bool"},"op":{"kind":"read","path":{"alias":"self","property":"approver_confirmed"}}},{"id":4,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"or","lhs":2,"rhs":3}}],"result":4}}},"message":"only a holder of the approver role approves"}]}"#;
-const ADVANCE_JSON: &str = r#"{"name":"expense.Advance","properties":[{"id":"advance_id","type":{"kind":"text"}},{"id":"issuer_confirmed","type":{"kind":"boolean"},"default":false}],"invariants":[{"id":"filed_by_approver","classification":"integrity","rule":{"ruleId":"filed_by_approver","ruleVersion":"3","params":{},"output":{"kind":"bool"},"program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"read","path":{"alias":"self","property":"issuer_confirmed"}}}],"result":0}}},"message":"only a holder of the approver role files an advance"}]}"#;
-const DECIDE_TMPL: &str = r#"{"ruleVersion":"2.0","ruleId":"","contract":"decide","scopeRequired":["orgId","environmentId"],"principalInputs":[{"name":"isApprover","kind":{"holdsRole":{"role":"approver","at":"resource"}}},{"name":"financeRoles","kind":{"roleProfile":{"profile":"finance"}}},{"name":"actorId","kind":{"attribute":{"name":"id"}}}],"inputSchema":{"type":"object","additionalProperties":false,"required":["slice","event","principal"],"properties":{"slice":{"type":"object","additionalProperties":false,"properties":{}},"event":{"type":"object","additionalProperties":false,"required":["input","actor","operationId"],"properties":{"input":{"type":"object","additionalProperties":false,"required":[],"properties":{}},"actor":{"type":"string"},"operationId":{"type":"string"}}},"principal":{"type":"object","additionalProperties":false,"required":["isApprover","financeRoles","actorId"],"properties":{"isApprover":{"type":"boolean"},"financeRoles":{"type":"array","items":{"type":"string"}},"actorId":{"type":"string"}}}}},"outputSchema":{"type":"object","additionalProperties":false,"required":["facts","commands","timers"],"properties":{"commands":{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{}}},"timers":{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{}}},"facts":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["op","objectType","key","property","value"],"properties":{"op":{"type":"string","enum":["set"]},"objectType":{"type":"string","enum":[]},"key":{"type":"string"},"property":{"type":"string","enum":[]},"value":{"type":"boolean"}}}}}},"graph":null}"#;
-const FILE_ADVANCE_JSON: &str = r#"{"actionId":"expense.advance.file","title":"File an advance","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","additionalProperties":false,"required":["advance_id"],"properties":{"advance_id":{"type":"string"}}},"outputSchema":{"type":"object","additionalProperties":false,"required":["advance_id"],"properties":{"advance_id":{"type":"string"}}},"synchronousRule":{"artifactId":"expense.advance.decide.rule","version":"1.0.0"},"writes":[{"entityKind":"expense.Advance","change":"created"},{"entityKind":"expense.Advance","change":"modified"}],"effectProgram":{"kind":"upsert_input_object","entityArtifactId":"expense.Advance.entity","entityArtifactVersion":"1.0.0","objectKind":"expense.Advance","objectIdField":"advance_id","writeMode":{"kind":"create_only"}}}"#;
-const APPROVE_ACTION_JSON: &str = r#"{"actionId":"expense.approve","title":"Approve an expense","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","additionalProperties":false,"required":["expense_id"],"properties":{"expense_id":{"type":"string"}}},"outputSchema":{"type":"object","additionalProperties":false,"required":["expense_id"],"properties":{"expense_id":{"type":"string"}}},"synchronousRule":{"artifactId":"expense.approval.decide.rule","version":"1.0.0"},"writes":[{"entityKind":"expense.Expense","change":"modified"}],"effectProgram":{"kind":"fire_transition","entityArtifactId":"expense.Expense.entity","entityArtifactVersion":"1.0.0","objectKind":"expense.Expense","objectIdField":"expense_id","lifecycle":"status","transition":"approve"}}"#;
-const ACCESS_JSON: &str = r#"{"accessVersion":"0.1","policyId":"expense.access","rules":[],"principalCatalog":[{"name":"approver","type":"bool","source":{"kind":"role"}},{"name":"finance","type":"stringSet","source":{"kind":"roleProfile","roles":["approver","auditor"]}},{"name":"id","type":"string","source":{"kind":"attribute"}}]}"#;
+const INPUTS: &str = include_str!("fixtures/principal-inputs.json");
+
+fn compiled<T: serde::de::DeserializeOwned>(id: &str, path: &str) -> TestResult<T> {
+    let artifacts: Vec<Value> = serde_json::from_str(INPUTS)?;
+    let entry = artifacts
+        .iter()
+        .find(|doc| doc.get("artifactId").and_then(Value::as_str) == Some(id))
+        .ok_or_else(|| format!("missing {id}"))?;
+    Ok(serde_json::from_value(
+        entry
+            .pointer(path)
+            .ok_or("missing scenario member")?
+            .clone(),
+    )?)
+}
+
+fn governed_type(name: &str, id: &str) -> TestResult<ObjectTypeDef> {
+    let mut object: ObjectTypeDef = compiled(&format!("{name}.entity"), "/payload/objectType")?;
+    let law = format!("{name}.{id}.law");
+    object.invariants.push(Invariant {
+        id: InvariantId(id.into()),
+        classification: ConstraintClass::Integrity,
+        description: None,
+        rule: RulePayloadV3 {
+            rule_id: id.into(),
+            rule_version: RuleVersionV3::V3,
+            params: BTreeMap::new(),
+            output: CoreType::Bool,
+            slice: Vec::new(),
+            program: compiled(&law, "/payload/response/expression")?,
+            bound: None,
+            on_unknown: Default::default(),
+        },
+        message: compiled(&law, "/payload/rationale")?,
+    });
+    Ok(object)
+}
 
 fn types() -> TestResult<Vec<ObjectTypeDef>> {
     let prop = |id: &str, kind: &str| json!({"id": id, "type": {"kind": kind}, "constraints": {"nullable": true}});
@@ -47,102 +80,14 @@ fn types() -> TestResult<Vec<ObjectTypeDef>> {
         .map(|id| prop(id, "json-ext"));
     let fields: Vec<Value> = text.chain(json_ext).collect();
     Ok(vec![
-        serde_json::from_str(EXPENSE_JSON)?,
-        serde_json::from_str(ADVANCE_JSON)?,
+        governed_type(EXPENSE, "approved_by_approver")?,
+        governed_type(ADVANCE, "filed_by_approver")?,
         serde_json::from_value(json!({"name": ACTION_CALL_TYPE, "properties": fields}))?,
     ])
 }
 
-fn set_ptr(doc: &mut Value, ptr: &str, val: Value) -> TestResult<()> {
-    *doc.pointer_mut(ptr).ok_or(ptr)? = val;
-    Ok(())
-}
-
-fn compiled_set_graph(obj: &str, id_field: &str, prop_name: &str) -> TestResult<Value> {
-    let mut graph = super::governed_create::match_writer_graph();
-    let cell = graph
-        .pointer_mut("/nodes/1/content/rules/0/out_facts")
-        .ok_or("out_facts")?;
-    let mut prog: CoreProgram = serde_json::from_value(cell.clone())?;
-    let [op, kind, key, prop, val, rec, list] = prog.body.lets.as_mut_slice() else {
-        return Err("compiled transition program".into());
-    };
-    for (b, s) in [
-        (&mut *op, "set"),
-        (&mut *kind, obj),
-        (&mut *prop, prop_name),
-    ] {
-        b.ty = CoreType::Text {
-            max_bytes: u32::try_from(s.len())?,
-        };
-        b.op = Op::Const {
-            value: Literal::Text(s.to_owned()),
-        };
-    }
-    let hops = vec![LinkId("input".into())];
-    key.op = Op::Read {
-        path: ReadPath {
-            alias: "event".into(),
-            hops,
-            property: PropertyId(id_field.into()),
-        },
-    };
-    val.ty = CoreType::Bool;
-    val.op = Op::Read {
-        path: ReadPath {
-            alias: "principal".into(),
-            hops: Vec::new(),
-            property: PropertyId("isApprover".into()),
-        },
-    };
-    let ps = [
-        ("key", &*key),
-        ("objectType", &*kind),
-        ("op", &*op),
-        ("property", &*prop),
-        ("value", &*val),
-    ];
-    rec.ty = CoreType::Record {
-        members: ps
-            .iter()
-            .map(|(n, b)| ((*n).into(), b.ty.clone()))
-            .collect(),
-    };
-    rec.op = Op::Record {
-        fields: ps.iter().map(|(n, b)| ((*n).into(), b.id)).collect(),
-    };
-    list.ty = CoreType::List {
-        elem: Box::new(rec.ty.clone()),
-        max_len: 1,
-    };
-    *cell = serde_json::to_value(&prog)?;
-    Ok(graph)
-}
-
-fn decide_root(rule_id: &str, obj: &str, id_field: &str, prop: &str) -> TestResult<RuleRoot> {
-    let mut doc: Value = serde_json::from_str(DECIDE_TMPL)?;
-    set_ptr(&mut doc, "/ruleId", json!(rule_id))?;
-    if let Some(ev) = doc
-        .pointer_mut("/inputSchema/properties/event/properties/input")
-        .and_then(Value::as_object_mut)
-    {
-        ev.insert("required".into(), json!([id_field]));
-        ev.insert("properties".into(), json!({id_field: {"type": "string"}}));
-    }
-    let base = "/outputSchema/properties/facts/items/properties";
-    set_ptr(&mut doc, &format!("{base}/objectType/enum"), json!([obj]))?;
-    set_ptr(&mut doc, &format!("{base}/property/enum"), json!([prop]))?;
-    set_ptr(&mut doc, "/graph", compiled_set_graph(obj, id_field, prop)?)?;
-    Ok(serde_json::from_value(doc)?)
-}
-
 fn rule_root() -> TestResult<RuleRoot> {
-    decide_root(
-        "expense.approval.decide",
-        EXPENSE,
-        "expense_id",
-        "approver_confirmed",
-    )
+    compiled("expense.approval.decide.rule", "/payload")
 }
 fn rules_all() -> TestResult<[SynchronousRule; 2]> {
     let admit = |id: &str, root: &RuleRoot| -> TestResult<SynchronousRule> {
@@ -156,12 +101,7 @@ fn rules_all() -> TestResult<[SynchronousRule; 2]> {
         };
         Ok(SynchronousRule::admit(rref, root, &BTreeMap::new(), bind)?)
     };
-    let adv = decide_root(
-        "expense.advance.decide",
-        ADVANCE,
-        "advance_id",
-        "issuer_confirmed",
-    )?;
+    let adv = compiled("expense.advance.decide.rule", "/payload")?;
     Ok([
         admit("expense.approval.decide.rule", &rule_root()?)?,
         admit("expense.advance.decide.rule", &adv)?,
@@ -177,7 +117,7 @@ fn cell_scope() -> ScopeKey {
     }
 }
 fn catalog() -> TestResult<PrincipalAttributeCatalog> {
-    let access: AccessIr = serde_json::from_str(ACCESS_JSON)?;
+    let access: AccessIr = compiled("expense.access.policy", "/payload")?;
     Ok(principal_attribute_catalog(&[access], &BTreeMap::new())?)
 }
 
@@ -435,8 +375,8 @@ fn principal_inputs_are_scoped_and_replayed_by_turn(tc: TestCase) {
     let run = || -> TestResult {
         let (defs, rules) = (types()?, rules_all()?);
         let catalog = TypeCatalog::new(&defs).with_action_rules(&rules);
-        let approve: ActionRoot = serde_json::from_str(APPROVE_ACTION_JSON)?;
-        let advance: ActionRoot = serde_json::from_str(FILE_ADVANCE_JSON)?;
+        let approve: ActionRoot = compiled("expense.approve.action", "/payload")?;
+        let advance: ActionRoot = compiled("expense.advance.file.action", "/payload")?;
         let h = Harness {
             defs: &defs,
             catalog: &catalog,
