@@ -6,6 +6,7 @@ use crate::value::Ty;
 
 pub(crate) const MAX_TAKE_SCALARS: u32 = 16_384;
 pub(crate) const MAX_SCALED_SCALE: u8 = 18;
+pub(crate) const MAX_TOKENS_CAP: u32 = 256;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -167,7 +168,16 @@ pub(crate) enum Op {
         text: u32,
         count: u32,
     },
+    Tokens {
+        text: u32,
+        max_count: u32,
+        max_bytes: u32,
+    },
     DaysBetween {
+        from: u32,
+        to: u32,
+    },
+    SecondsBetween {
         from: u32,
         to: u32,
     },
@@ -235,6 +245,48 @@ pub(crate) enum Op {
     ReadSetting {
         key: String,
         as_of: Option<u32>,
+    },
+    Tally {
+        list: u32,
+        #[serde(default)]
+        filter: Option<TallyFilter>,
+        measure: TallyMeasure,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum RowComparison {
+    Equal,
+    NotEqual,
+    Less,
+    LessOrEqual,
+    Greater,
+    GreaterOrEqual,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TallyFilter {
+    pub field: String,
+    pub cmp: RowComparison,
+    pub rhs: u32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub(crate) enum TallyMeasure {
+    Count {},
+    SumCompare {
+        #[serde(default)]
+        field: Option<String>,
+        cmp: RowComparison,
+        rhs: u32,
     },
 }
 
