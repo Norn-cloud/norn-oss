@@ -98,12 +98,11 @@ fn run(case: &Value) -> String {
         ),
         "checkAgent" => w::check_agent_json(s("agentJson"), s("contextJson")),
         "compareClients" => {
-            let input = format!(
-                r#"{{"probe":{},"exercises":[{{"surface":"web","expectedAccess":"allowed","outcome":{{"projection":{}}}}}]}}"#,
-                read(s("probe")),
-                read(s("report"))
+            let (probe, rep) = (read(s("probe")), read(s("report")));
+            let inp = format!(
+                r#"{{"probe":{probe},"exercises":[{{"surface":"web","expectedAccess":"allowed","outcome":{{"projection":{rep}}}}}]}}"#
             );
-            return w::compare_clients_json(&input).expect("commerce client comparison");
+            return w::compare_clients_json(&inp).expect("commerce client comparison");
         }
         "version" => Ok(w::version_json()),
         other => panic!("unknown call {other}"),
@@ -113,20 +112,23 @@ fn run(case: &Value) -> String {
 
 fn decoded(text: &str) -> Vec<norn_ir::RuntimeValue> {
     let xs: Vec<Value> = serde_json::from_str(text).expect("artifact array");
-    xs.iter()
-        .map(|v| norn_ir::runtime::encode(&decode_artifact_json(v).expect("art")).expect("fixture"))
-        .collect()
+    let enc =
+        |v: &Value| norn_ir::runtime::encode(&decode_artifact_json(v).expect("a")).expect("f");
+    xs.iter().map(enc).collect()
 }
 
 fn assert_matches_the_direct_checker(case: &Value) {
-    let base = array_text(case, "base");
+    let env = case["baseText"].as_str();
+    let base = env.map_or_else(|| array_text(case, "base"), str::to_owned);
     for envelope in serde_json::from_str::<Vec<norn_ir::ArtifactEnvelope>>(&base).expect("base") {
         let payload = envelope.payload.to_json_value();
         let typed = serde_json::from_value(serde_json::to_value(&payload).expect("wire")).ok();
         let direct = payload.decode::<norn_ir::EntityRoot>().ok();
         assert_eq!(typed, direct, "{}", envelope.artifact_id);
     }
-    let Some(_) = case.get("call") else { return };
+    if case.get("call").is_none() {
+        return;
+    }
     let out = run(case);
     let artifacts = decoded(&array_text(case, "artifacts"));
     let srcs = ReceiptSources::new(&artifacts, &decoded(&base)).expect("sources");
@@ -137,15 +139,15 @@ fn assert_matches_the_direct_checker(case: &Value) {
         namespace: &ns,
     });
     let fsm: Option<_> =
-        serde_json::from_value(case["context"]["flowSourceMap"].clone()).expect("fsm");
+        serde_json::from_value(case["context"]["flowSourceMap"].clone()).expect("f");
     let ctx = EntityArtifactSetContext {
         registry: &BTreeSet::new(),
         base: srcs.base(),
         tenant,
     };
     let lim = ResourceLimitProfile::norn_limits_v1();
-    let direct = check_artifact_set_with_flow_source_map(&srcs, &ctx, &lim, fsm.as_ref());
-    let direct = direct.expect("receipt");
+    let direct =
+        check_artifact_set_with_flow_source_map(&srcs, &ctx, &lim, fsm.as_ref()).expect("r");
     let abi: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{out}: {e}"));
     let diag = norn_checker::diagnostics_to_json(&direct.diagnostics).to_string();
     let rcpt = String::from_utf8(direct.receipt.canonical_json().expect("c")).expect("utf-8");
@@ -167,16 +169,15 @@ fn writes_native_outputs_for_the_wasm_parity_run() {
     }
     let mut checked = cases();
     checked.retain(|c| c["call"] == "checkArtifactSet" && c.get("artifactsText").is_none());
-    checked.push(serde_json::json!({"base": ["fixtures/law-ir/entities.json"]}));
+    checked.push(serde_json::json!({"baseText": read("fixtures/law-ir/entities.json")}));
     Hegel::new(|tc| {
         let at = tc.draw(gs::integers::<usize>().max_value(checked.len().saturating_sub(1)));
         let mut case = checked[at].clone();
         for key in ["artifacts", "base"] {
             if let Some(paths) = case[key].as_array_mut() {
-                let mut keep = tc
-                    .draw(gs::vecs(gs::booleans()).max_size(paths.len()))
-                    .into_iter();
-                paths.retain(|_| keep.next().unwrap_or(false));
+                let keep = tc.draw(gs::vecs(gs::booleans()).max_size(paths.len()));
+                let mut iter = keep.into_iter();
+                paths.retain(|_| iter.next().unwrap_or(false));
             }
         }
         assert_matches_the_direct_checker(&case);

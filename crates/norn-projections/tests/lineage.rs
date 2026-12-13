@@ -8,10 +8,11 @@
 //! Technical lineage traversal over ledger commits, observation provenance, and links.
 
 use norn_ir::{
-    FactRef, InstanceProvenance, LineageInput, MappingVersion, ObjectTypeName, ProvenancedInstance,
+    FactRef, InstanceProvenance, LineageInput, MappingVersion, ProvenancedInstance,
     SourceRecordRef, UtcTimestamp,
 };
 use norn_projections::{LineageError, explain, explain_latest};
+use norn_testkit::hegel::{Hegel, generators as gs};
 
 pub(crate) const ORDER_ON_HOLD: &str =
     include_str!("../../../fixtures/lineage/order-1001-on-hold.lineage.json");
@@ -56,42 +57,41 @@ fn lineage_follows_stored_instance_provenance() {
 }
 #[test]
 fn lineage_refuses_unknown_and_ambiguous_input() {
-    crate::check_property(["9999", "9998", "missing"], |unknown| {
-        let inp = input();
-        let fact2 = FactRef::new("commerce.SalesOrder", "1001", 2);
-        let mut rev = inp.clone();
-        rev.commits.reverse();
-        rev.observations.reverse();
-        rev.objects.reverse();
-        assert_eq!(
-            explain(&inp, &fact2).expect("ok"),
-            explain(&rev, &fact2).expect("ok")
-        );
-        let unk_f = FactRef::new("commerce.SalesOrder", "1001", 9);
-        let exp_f = Err(LineageError::UnknownFact {
-            fact: "fact:commerce.SalesOrder/1001@v9".into(),
-        });
-        assert_eq!(explain(&inp, &unk_f), exp_f);
-        let ty = ObjectTypeName("commerce.SalesOrder".into());
-        let exp_o = Err(LineageError::UnknownObject {
-            object: format!("object:commerce.SalesOrder/{unknown}"),
-        });
-        assert_eq!(explain_latest(&inp, &ty, unknown), exp_o);
-        let mut dup_w = inp.clone();
-        let mut second = dup_w.commits[0].clone();
-        second.seq = 4;
-        dup_w.commits.push(second);
-        let exp_w = Err(LineageError::DuplicateWriter {
-            fact: "fact:commerce.SalesOrder/1001@v2".into(),
-        });
-        assert_eq!(explain(&dup_w, &fact2), exp_w);
-        let mut dup_c = inp;
-        let mut again = dup_c.commits[1].clone();
-        again.written.clear();
-        dup_c.commits.push(again);
-        let exp_c = Err(LineageError::DuplicateCommit {
-            commit: "commit:main/1".into(),
-        });
-        assert_eq!(explain(&dup_c, &fact2), exp_c);
-    });
+    Hegel::new(|tc| {
+        let (inp, flag) = (input(), || tc.draw(gs::booleans()));
+        let turn = |max: usize| tc.draw(gs::integers::<usize>().max_value(max));
+        let version = tc.draw(gs::integers::<u64>().max_value(4));
+        let asked = FactRef::new("commerce.SalesOrder", "1001", version);
+        let found = || explain(&inp, &asked);
+        let fact = format!("fact:commerce.SalesOrder/1001@v{version}");
+        let known = (1..=2).contains(&version);
+        let unknown = (!known).then_some(LineageError::UnknownFact { fact });
+        assert_eq!(found().err(), unknown);
+        let mut shuffled = inp.clone();
+        shuffled.commits.rotate_left(turn(2));
+        shuffled.observations.rotate_left(turn(1));
+        shuffled.objects.rotate_left(turn(10));
+        shuffled.commits[..turn(3)].reverse();
+        shuffled.objects[..turn(11)].reverse();
+        assert_eq!(explain(&shuffled, &asked), found());
+        let prefix = ["", "k"][usize::from(flag())];
+        let key = format!("{prefix}{}", tc.draw(gs::integers::<u32>().min_value(1002)));
+        let object = format!("object:commerce.SalesOrder/{key}");
+        let missing = Err(LineageError::UnknownObject { object });
+        assert_eq!(explain_latest(&inp, &asked.object_type, &key), missing);
+        let mut extra = inp.commits[turn(2)].clone();
+        extra.seq = tc.draw(gs::integers::<u64>().min_value(1).max_value(6));
+        extra.written.truncate(turn(1));
+        let commit = format!("commit:main/{}", extra.seq);
+        let fact = extra.written.first().map(FactRef::stable_id);
+        let expected = match (inp.commits.iter().any(|c| c.seq == extra.seq), fact) {
+            (true, _) => Err(LineageError::DuplicateCommit { commit }),
+            (false, Some(fact)) => Err(LineageError::DuplicateWriter { fact }),
+            (false, None) => found(),
+        };
+        let mut duplicated = inp.clone();
+        duplicated.commits.push(extra);
+        assert_eq!(explain(&duplicated, &asked), expected);
+    })
+    .run();
 }

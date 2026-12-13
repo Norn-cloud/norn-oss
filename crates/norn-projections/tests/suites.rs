@@ -21,6 +21,11 @@ mod optimization_solver;
 mod sqlite_ddl;
 mod tool_manifest;
 
+use norn_testkit::hegel::{TestCase, generators as gs};
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+fn int(tc: &TestCase, lo: i32, hi: i32) -> i32 {
+    tc.draw(gs::integers::<i32>().min_value(lo).max_value(hi))
+}
 fn check_property<T>(domain: impl IntoIterator<Item = T>, law: impl FnMut(T)) {
     let mut cases = domain.into_iter().peekable();
     assert!(cases.peek().is_some(), "empty property domain");

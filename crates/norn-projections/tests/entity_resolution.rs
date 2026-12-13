@@ -1,27 +1,23 @@
-use std::collections::BTreeSet;
-
+use crate::TestResult;
 use norn_projections::{
     BlockingKeySpec as BK, BlockingRule, ComparisonRule as CR, DistanceMetric as DM,
     EntityLineageStore, EntityRecord as Rec, FellegiSunterConfig, FellegiSunterModel as FsModel,
     MergeRequest, ProposalStatus as PS, QuantizationMode as QM, SplitRequest, VectorEntry as VE,
     VectorIndex, build_record_blocks, cluster_proposals,
 };
-
-type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-fn hit_ids(hs: &[norn_projections::VectorSearchHit]) -> Vec<&str> {
-    hs.iter().map(|h| h.id.as_str()).collect()
-}
+use norn_testkit::hegel::{Hegel, generators as gs};
+use std::collections::BTreeSet;
 fn rec(id: &str, name: &str, city: &str, phone: &str, amt: &str) -> Rec {
-    let f = [
-        ("name", name),
-        ("city", city),
-        ("phone", phone),
-        ("amount", amt),
-    ];
-    Rec::new(id, f)
+    Rec::new(
+        id,
+        [
+            ("name", name),
+            ("city", city),
+            ("phone", phone),
+            ("amount", amt),
+        ],
+    )
 }
-
 #[test]
 fn fellegi_sunter_em_recovers_duplicates_emits_proposals_and_preserves_reversible_lineage()
 -> TestResult {
@@ -54,10 +50,10 @@ fn fellegi_sunter_em_recovers_duplicates_emits_proposals_and_preserves_reversibl
         let m2 = FsModel::fit(&rev, &[], &rules, &cfg)?;
         assert_eq!(m1, m2);
         assert!(m1.lambda.is_finite() && (0.0..1.0).contains(&m1.lambda));
-        let finite = |p: &norn_projections::FieldParameters| {
+        let ok = |p: &norn_projections::FieldParameters| {
             p.agree_weight_log2.is_finite() && p.disagree_weight_log2.is_finite()
         };
-        assert!(m1.field_parameters.iter().all(finite));
+        assert!(m1.field_parameters.iter().all(ok));
         let dup = m1.score_pair(&records[0], &records[1])?;
         let non = m1.score_pair(&records[0], &records[6])?;
         let s = PS::SuggestedNotAdmitted;
@@ -105,39 +101,43 @@ fn fellegi_sunter_em_recovers_duplicates_emits_proposals_and_preserves_reversibl
         let hist = c2.lineage_history.get("r2").map(Vec::as_slice);
         assert_eq!(hist, Some(["merge-1".into(), "split-1".into()].as_slice()));
         Ok(())
-    })?;
-    Ok(())
+    })
 }
 #[test]
-fn vector_index_retrieves_exact_and_quantized_top_k_deterministically() -> TestResult {
-    let entries: Vec<_> = [
-        ("doc-c", [0.0, 1.0, 0.0, 0.0]),
-        ("doc-a", [1.0, 0.0, 0.0, 0.0]),
-        ("doc-b", [0.98, 0.15, 0.0, 0.0]),
-        ("doc-tie-2", [0.70, 0.70, 0.0, 0.0]),
-        ("doc-tie-1", [0.70, 0.70, 0.0, 0.0]),
-        ("doc-d", [0.0, 0.0, 1.0, 0.0]),
-        ("doc-e", [0.0, 0.0, 0.0, 1.0]),
-        ("doc-f", [-1.0, 0.0, 0.0, 0.0]),
-        ("doc-g", [0.2, 0.95, 0.1, 0.0]),
-        ("doc-h", [0.1, 0.1, 0.9, 0.3]),
-    ]
-    .into_iter()
-    .map(|(id, v)| VE::new(id, v.to_vec()))
-    .collect();
-    let full = VectorIndex::build(&entries, DM::Cosine, QM::FullPrecision)?;
-    let rev: Vec<_> = entries.iter().rev().cloned().collect();
-    let quant = VectorIndex::build(&rev, DM::Cosine, QM::ScalarI8)?;
-    assert!(quant.storage_bytes_estimate() < full.storage_bytes_estimate());
-    let q = [1.0, 0.02, 0.0, 0.0];
-    let expected = ["doc-a", "doc-b", "doc-tie-1", "doc-tie-2"];
-    crate::check_oracle([&full, &quant], |idx| -> TestResult {
-        assert_eq!(hit_ids(&idx.search_exact(&q, 4)?), expected);
-        Ok(())
-    })?;
-    assert_eq!(hit_ids(&quant.search_ann(&q, 2, 10)?), ["doc-a", "doc-b"]);
-    let l2 = VectorIndex::build(&entries, DM::L2, QM::FullPrecision)?;
-    let l2_res = l2.search_exact(&[0.0, 0.0, 1.0, 0.0], 2)?;
-    assert_eq!(hit_ids(&l2_res), ["doc-d", "doc-h"]);
-    Ok(())
+fn vector_index_retrieves_exact_and_quantized_top_k_deterministically() {
+    Hegel::new(|tc| {
+        let size = |low, high| tc.draw(gs::integers::<usize>().min_value(low).max_value(high));
+        let (dimension, count, k, cosine) = (size(1, 4), size(1, 10), size(0, 11), size(0, 1) == 1);
+        let cells = dimension.saturating_mul(count.saturating_add(1));
+        let drawn = gs::vecs(gs::integers::<i8>().min_value(-9).max_value(8));
+        let flat = tc.draw(drawn.min_size(cells).max_size(cells));
+        let to_point = |p: &[i8]| p.iter().map(|c| f64::from(*c) + 0.5).collect::<Vec<_>>();
+        let mut points = flat.chunks(dimension).map(to_point);
+        let query = points.next().expect("query");
+        let label = |(i, p): (usize, Vec<f64>)| VE::new(format!("v{i:02}"), p);
+        let entries: Vec<VE> = points.enumerate().rev().map(label).collect();
+        let square = |v: &[f64]| v.iter().map(|x| x * x).sum::<f64>();
+        let dot = |v: &[f64]| v.iter().zip(&query).map(|(a, b)| a * b).sum::<f64>();
+        let cos = |v: &[f64]| 1.0 - dot(v) / (square(v) * square(&query)).sqrt();
+        let l2 = |v: &[f64]| (square(v) - 2.0 * dot(v) + square(&query)).sqrt();
+        let reference = |e: &VE| [l2(&e.values), cos(&e.values)][usize::from(cosine)];
+        let mut expected: Vec<_> = entries.iter().map(|e| (reference(e), &*e.id)).collect();
+        expected.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(b.1)));
+        let metric = [DM::L2, DM::Cosine][usize::from(cosine)];
+        let full = VectorIndex::build(&entries, metric, QM::FullPrecision).expect("full");
+        let hits = full.search_exact(&query, k).expect("exact");
+        assert_eq!(hits.len(), k.min(count));
+        let found = |id: &str| reference(entries.iter().find(|e| e.id == id).expect("hit"));
+        for (hit, (bound, id)) in hits.iter().zip(&expected) {
+            let (a, b) = ((hit.distance - bound).abs(), (bound - found(&hit.id)).abs());
+            assert!((cosine || hit.id == *id) && a < 1e-9 && b < 1e-9);
+        }
+        let quant = VectorIndex::build(&entries, metric, QM::ScalarI8).expect("quantized");
+        let ann = quant.search_ann(&query, k, count).expect("ann");
+        assert_eq!(ann, quant.search_exact(&query, k).expect("exact"));
+        let per_vector = [dimension.saturating_mul(8), dimension.saturating_add(8)];
+        let bytes = [&full, &quant].map(VectorIndex::storage_bytes_estimate);
+        assert_eq!(bytes, per_vector.map(|b| b.saturating_mul(count)));
+    })
+    .run();
 }

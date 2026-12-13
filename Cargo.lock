@@ -4787,6 +4787,7 @@ dependencies = [
  "nalgebra",
  "ndarray",
  "norn-ir",
+ "norn-testkit",
  "petgraph 0.8.3",
  "rapidfuzz",
  "serde",

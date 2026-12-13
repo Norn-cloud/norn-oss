@@ -115,32 +115,32 @@ fn decisions(access: &AccessIr) -> Vec<BTreeSet<bool>> {
     views.collect()
 }
 
+fn run_analysis(
+    rules: &[Value],
+    capability: &str,
+    stage: RequestStage,
+    policy_pin: &str,
+    lineage: &BTreeSet<String>,
+) -> RowIndependence {
+    let query = AnalysisQuery {
+        capability,
+        stage,
+        policy_pin,
+        lineage,
+    };
+    let policies = [access(rules)];
+    let pin = PolicyPin {
+        pin: "pin-1",
+        policies: &policies,
+    };
+    analyze(&pin, &query).independence
+}
+
 #[test]
 fn analysis_agrees_with_the_cedar_pdp_across_role_scope_relation_and_deny_matrices() {
     let lineage = BTreeSet::from([ORDER.to_owned(), "commerce.Orderable".to_owned()]);
-    let analysis = |rules: &[Value],
-                    capability: &str,
-                    stage: RequestStage,
-                    policy_pin: &str,
-                    lineage: &BTreeSet<String>| {
-        let query = AnalysisQuery {
-            capability,
-            stage,
-            policy_pin,
-            lineage,
-        };
-        let policies = [access(rules)];
-        analyze(
-            &PolicyPin {
-                pin: "pin-1",
-                policies: &policies,
-            },
-            &query,
-        )
-        .independence
-    };
     let with = |rules: &[Value], extra: Value, capability: &str, stage: RequestStage| {
-        analysis(
+        run_analysis(
             &[rules, &[extra]].concat(),
             capability,
             stage,
@@ -152,11 +152,8 @@ fn analysis_agrees_with_the_cedar_pdp_across_role_scope_relation_and_deny_matric
         let roles = ["auditor", "approver"];
         let pick =
             |options: [&'static str; 2]| options[tc.draw(gs::integers::<usize>().max_value(1))];
-        let dims = if tc.draw(gs::booleans()) {
-            json!(["org"])
-        } else {
-            json!(["org", "tenant"])
-        };
+        let dims = [json!(["org", "tenant"]), json!(["org"])][usize::from(tc.draw(gs::booleans()))]
+            .clone();
         let role = |name: &str| json!({ "role": { "anyOf": [name] } });
         let mut rules = Vec::new();
         for _ in 0..tc.draw(gs::integers::<usize>().max_value(3)) {
@@ -171,7 +168,7 @@ fn analysis_agrees_with_the_cedar_pdp_across_role_scope_relation_and_deny_matric
             rules.push(rule(VIEW, ORDER, &dims, &all_of));
         }
         let direct = RequestStage::Direct;
-        let base = analysis(&rules, VIEW, direct, "pin-1", &lineage);
+        let base = run_analysis(&rules, VIEW, direct, "pin-1", &lineage);
         let varies = decisions(&access(&rules))
             .iter()
             .any(|views| views.len() > 1);
@@ -179,7 +176,7 @@ fn analysis_agrees_with_the_cedar_pdp_across_role_scope_relation_and_deny_matric
         assert_ne!(base, RowIndependence::Unknown);
         for (pin, lineage) in [("pin-0", &lineage), ("pin-1", &BTreeSet::new())] {
             assert_eq!(
-                analysis(&rules, VIEW, direct, pin, lineage),
+                run_analysis(&rules, VIEW, direct, pin, lineage),
                 RowIndependence::Unknown
             );
         }
@@ -198,11 +195,8 @@ fn analysis_agrees_with_the_cedar_pdp_across_role_scope_relation_and_deny_matric
         assert_eq!(marked, RowIndependence::Dependent);
         let entitled = json!({ "entitlement": { "kind": "none" } });
         let entitled = with(&rules, rule(VIEW, ORDER, &dims, &[entitled]), VIEW, direct);
-        let expected = if base == RowIndependence::Dependent {
-            base
-        } else {
-            RowIndependence::Unknown
-        };
+        let expected =
+            [RowIndependence::Unknown, base][usize::from(base == RowIndependence::Dependent)];
         assert_eq!(entitled, expected);
         let read: Vec<Value> = rules
             .iter()
@@ -213,7 +207,7 @@ fn analysis_agrees_with_the_cedar_pdp_across_role_scope_relation_and_deny_matric
             })
             .collect();
         assert_eq!(
-            analysis(&read, READ_ACTION, direct, "pin-1", &lineage),
+            run_analysis(&read, READ_ACTION, direct, "pin-1", &lineage),
             base
         );
         let slice = with(
