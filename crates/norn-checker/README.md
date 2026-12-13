@@ -46,3 +46,19 @@ tools alone does not provide that runner.
    Only then copy the original and mutant `WORK/<case>-law-0.guarantees.json`
    files to `fixtures/demo/guarantees/constitution.<case>.guarantees.json`
    and rerun the replay above.
+
+#### Local refresh helper
+
+Run `scripts/dev/refresh-constitution-proofs RUNNER_DIR [TOOL_ROOT [OUT_DIR]]`
+for the single trusted-runner flow. It verifies the runner script, sibling
+`check-generated-quint.py`, and pinned Quint and Lean binaries against both
+recorded documents, compacts inputs verbatim, builds `norn-proof-quint` once
+with `RUSTUP_TOOLCHAIN=1.100.0` (`--locked`), runs into an empty work directory,
+checks `acceptancePassed`, `staleRejected`, `10/3/3`, `10/3/2`, `10/3/3`, nine
+models and a byte-identical restored document, and writes candidates only to a
+fresh scratch `candidates/` directory (never overwriting tracked files or
+editing pins). Inspect the printed mutant witness (`input_fine_g`,
+`output_fine_g`, `loss_fine_g`), which can differ per run; update
+[driver.rs](src/obligations/quint/driver.rs) by hand if it changes, copy the
+pair into `fixtures/demo/guarantees/`, and rerun the replay test above. Check
+controls offline with `scripts/dev/test-refresh-constitution-proofs`.

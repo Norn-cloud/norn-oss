@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""Single-mode fail-closed helper for refreshing bounded constitution evidence."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+RUST_TOOLCHAIN = "1.100.0"
+PROFILE_REL = "verification/profiles/constitution-one-create.json"
+CORPUS_REL = "crates/norn-cell/tests/fixtures/constitution.json"
+BASE_RELS = ("registry/core/artifacts/core.units.json", "registry/packs/rea/artifacts/core.Process.interface.json", "registry/packs/rea/artifacts/core.Conversion.interface.json")
+RECORD_RELS = ("fixtures/demo/guarantees/constitution.original.guarantees.json", "fixtures/demo/guarantees/constitution.mutant.guarantees.json")
+EXPECTED_CASES = (("original", 10, 3, 3), ("mutant", 10, 3, 2), ("restored", 10, 3, 3))
+HOST_MARKERS = (b"/home/", b"/usr/bin/", b"/tmp/", b"agent-scratch")
+REPLAY_CMD = "cargo test --locked -p norn-checker --lib obligations::quint::driver::tests::recorded_guarantees_match_bound_results -- --exact"
+HEX64, WS_RE, STR_OR_WS = re.compile(r"^[0-9a-f]{64}$"), re.compile(r"[ \t\r\n]*"), re.compile(r'"(?:\\.|[^"\\])*"|[ \t\r\n]+')
+PIN_SPECS = {"run_script": r".+/scripts/run-generated-proofs\.py", "check_script": r".+/scripts/check-generated-quint\.py", "quint": r"quint/([^/]+)/quint", "lean": r"lean/([^/]+)/lean"}
+
+
+def _reject_const(tok: str) -> None:
+    raise ValueError(f"non-standard JSON constant: {tok}")
+
+
+DEC = json.JSONDecoder(parse_constant=_reject_const)
+
+
+def _ws(text: str, idx: int) -> int:
+    m = WS_RE.match(text, idx)
+    return m.end() if m else idx
+
+
+def _sha256(path: Path) -> str:
+    if not path.is_file():
+        raise ValueError(f"missing file: {path}")
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def compact_json(text: str) -> str:
+    start = _ws(text, 0)
+    _, end = DEC.raw_decode(text, start)
+    if _ws(text, end) != len(text):
+        raise ValueError("trailing data after JSON value")
+    return STR_OR_WS.sub(lambda m: m.group(0) if m.group(0)[0] == '"' else "", text[start:end])
+
+
+def extract_object_slices(text: str, required: tuple[str, ...]) -> dict[str, str]:
+    idx, fields = _ws(text, 0), {}
+    if not text.startswith("{", idx):
+        raise ValueError("expected top-level JSON object")
+    idx = _ws(text, idx + 1)
+    while idx < len(text) and text[idx] != "}":
+        if text[idx] != '"':
+            raise ValueError("expected JSON object key")
+        key, idx = DEC.raw_decode(text, idx)
+        idx = _ws(text, idx)
+        if key in fields or not text.startswith(":", idx):
+            raise ValueError(f"invalid or duplicate JSON object key: {key}")
+        val_start = _ws(text, idx + 1)
+        _, val_end = DEC.raw_decode(text, val_start)
+        fields[key], idx = text[val_start:val_end], _ws(text, val_end)
+        if text.startswith(",", idx):
+            idx = _ws(text, idx + 1)
+            if idx >= len(text) or text[idx] == "}":
+                raise ValueError("trailing comma in JSON object")
+        elif not text.startswith("}", idx):
+            raise ValueError("expected ',' or '}' in JSON object")
+    if not text.startswith("}", idx) or _ws(text, idx + 1) != len(text):
+        raise ValueError("unclosed or trailing data after JSON object")
+    if missing := [k for k in required if k not in fields]:
+        raise ValueError(f"missing required keys: {', '.join(missing)}")
+    return fields
+
+
+def prepare_inputs(repo: Path) -> tuple[bytes, bytes, bytes]:
+    slices = extract_object_slices((repo / CORPUS_REL).read_text("utf-8"), ("withLoss", "withoutLoss"))
+    base = "[" + ",".join(compact_json((repo / rel).read_text("utf-8")) for rel in BASE_RELS) + "]"
+    return compact_json(slices["withLoss"]).encode(), compact_json(slices["withoutLoss"]).encode(), base.encode()
+
+
+def load_pins(repo: Path) -> dict[str, tuple[str, str, str]]:
+    maps = [json.loads(json.loads((repo / rel).read_text("utf-8"))["boundsJson"])["toolchain"]["toolchain"] for rel in RECORD_RELS]
+    if any(not isinstance(m, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in m.items()) for m in maps) or maps[0] != maps[1]:
+        raise ValueError("recorded original and mutant toolchain pins are invalid or disagree")
+    pins: dict[str, tuple[str, str, str]] = {}
+    for name, pattern in PIN_SPECS.items():
+        hits = [(k, m.group(1) if m.lastindex else k, v) for k, v in maps[0].items() if (m := re.fullmatch(pattern, k))]
+        if len(hits) != 1 or not HEX64.fullmatch(hits[0][2]):
+            raise ValueError(f"expected unique 64-hex pin for {name}")
+        pins[name] = hits[0]
+    return pins
+
+
+def validate_runner_and_tools(runner_dir: Path, tool_root: Path, pins: dict[str, tuple[str, str, str]]) -> tuple[Path, dict[str, str]]:
+    run_script = (runner_dir / "scripts" / "run-generated-proofs.py").resolve()
+    qv, qsha, lv, lsha = pins["quint"][1], pins["quint"][2], pins["lean"][1], pins["lean"][2]
+    lean_bin = (tool_root / "elan" / "toolchains" / f"leanprover--lean4---v{lv}" / "bin" / "lean").resolve()
+    checks = (("run-generated-proofs.py", run_script, pins["run_script"][2]), ("check-generated-quint.py", (runner_dir / "scripts" / "check-generated-quint.py").resolve(), pins["check_script"][2]), (f"quint {qv}", (tool_root / f"quint-{qv}" / "quint").resolve(), qsha), ("bin/quint", (tool_root / "bin" / "quint").resolve(), qsha), (f"lean {lv}", lean_bin, lsha))
+    for label, path, expected in checks:
+        if (actual := _sha256(path)) != expected:
+            raise ValueError(f"{label} digest mismatch: got {actual}, expected {expected}")
+    env = {**os.environ, "ELAN_HOME": str(tool_root / "elan"), "QUINT_HOME": str(tool_root / "quint-home"), "PATH": os.pathsep.join([str(tool_root / "bin"), str(lean_bin.parent), os.environ.get("PATH", "")])}
+    return run_script, env
+
+
+def build_driver(repo: Path) -> Path:
+    env = {**os.environ, "RUSTUP_TOOLCHAIN": RUST_TOOLCHAIN}
+    raw = env.get("CARGO_TARGET_DIR")
+    target = (repo / raw if raw and not Path(raw).is_absolute() else (Path(raw) if raw else repo / "target")).resolve()
+    env["CARGO_TARGET_DIR"] = str(target)
+    if (rc := subprocess.run(["cargo", "build", "--locked", "-p", "norn-checker", "--features", "native-proof-driver", "--bin", "norn-proof-quint"], cwd=repo, env=env, check=False).returncode) != 0:
+        raise ValueError(f"driver build failed with exit code {rc}")
+    driver = (target / "debug" / "norn-proof-quint").resolve()
+    if not driver.is_file() or not os.access(driver, os.X_OK):
+        raise ValueError(f"built driver missing or not executable: {driver}")
+    return driver
+
+
+def verify_outputs(report: object, work: Path, driver_sha: str, pins: dict[str, tuple[str, str, str]]) -> tuple[bytes, bytes, dict[str, object]]:
+    if not isinstance(report, dict) or report.get("acceptancePassed") is not True or report.get("staleRejected") is not True or not isinstance(report.get("cases"), list) or len(report["cases"]) != 3:
+        raise ValueError("report missing acceptancePassed=true, staleRejected=true, or 3 cases")
+    cases = report["cases"]
+    for case, (label, total, eligible, discharged) in zip(cases, EXPECTED_CASES, strict=True):
+        if not isinstance(case, dict) or (case.get("case"), case.get("total"), case.get("eligible"), case.get("discharged"), case.get("acceptancePassed")) != (label, total, eligible, discharged, True) or not isinstance(case.get("challenge"), str) or not HEX64.fullmatch(case["challenge"]):
+            raise ValueError(f"unexpected case report for {label}")
+    if cases[0]["challenge"] != cases[2]["challenge"] or cases[0]["challenge"] == cases[1]["challenge"]:
+        raise ValueError("original/mutant/restored challenge invariant failed")
+    qnt = sorted(p for p in work.iterdir() if p.is_file() and p.suffix == ".qnt")
+    by_case = {label: {p.stem.split("-", 1)[1]: p.read_bytes() for p in qnt if p.name.startswith(f"{label}-")} for label, *_ in EXPECTED_CASES}
+    if len(qnt) != 9 or any(len(m) != 3 or any(not b for b in m.values()) for m in by_case.values()) or by_case["original"] != by_case["restored"]:
+        raise ValueError("expected 9 non-empty generated models (3 per case, original==restored)")
+    if sorted(p.name for p in work.glob("*.guarantees.json")) != ["mutant-law-0.guarantees.json", "original-law-0.guarantees.json", "restored-law-0.guarantees.json"]:
+        raise ValueError("expected exact original/mutant/restored law-0 guarantees documents")
+    orig_bytes, mutant_bytes, restored_bytes = ((work / f"{c}-law-0.guarantees.json").read_bytes() for c in ("original", "mutant", "restored"))
+    if not orig_bytes or orig_bytes != restored_bytes or any(m in blob for blob in (orig_bytes, mutant_bytes) for m in HOST_MARKERS):
+        raise ValueError("restored document mismatch or host path marker leaked")
+    orig_doc, mutant_doc = json.loads(orig_bytes), json.loads(mutant_bytes)
+    for doc, expected, ch in ((orig_doc, (10, 3, 3), cases[0]["challenge"]), (mutant_doc, (10, 3, 2), cases[1]["challenge"])):
+        tc = json.loads(doc["boundsJson"])["toolchain"]
+        if (doc.get("total"), doc.get("eligible"), doc.get("discharged"), doc.get("challengeSha256")) != (*expected, ch) or tc.get("driver") != driver_sha or any(tc.get("toolchain", {}).get(k) != sha for k, _, sha in pins.values()):
+            raise ValueError("candidate document counts, challenge, driver or toolchain pins disagree")
+    refuted = [g for g in mutant_doc.get("goals", []) if g.get("goalKind") == "preservation" and g.get("verdict") == {"kind": "refuted"}]
+    states = (refuted[0].get("scenario") or {}).get("states") if len(refuted) == 1 else None
+    if not isinstance(states, list) or len(states) != 2 or states[0].get("exists") is not False or states[1].get("exists") is not True or not isinstance(states[1].get("values"), dict) or not states[1]["values"]:
+        raise ValueError("mutant candidate missing expected preservation counterexample witness")
+    return orig_bytes, mutant_bytes, states[1]["values"]
+
+
+def run(repo: Path, runner_dir: Path, tool_root: Path, out_arg: str | None = None) -> Path:
+    if not (repo / PROFILE_REL).is_file():
+        raise ValueError(f"missing profile: {repo / PROFILE_REL}")
+    pins = load_pins(repo)
+    run_script, runner_env = validate_runner_and_tools(runner_dir.resolve(), tool_root.resolve(), pins)
+    orig_in, mut_in, base_in = prepare_inputs(repo)
+    driver = build_driver(repo)
+    driver_sha = _sha256(driver)
+    if out_arg is None:
+        scratch = Path(tempfile.mkdtemp(prefix="norn-constitution-proofs-")).resolve()
+    else:
+        scratch = Path(out_arg).resolve()
+        if scratch.exists() or scratch.is_symlink() or (scratch.is_relative_to(repo) and not scratch.is_relative_to(repo / "target")):
+            raise ValueError(f"scratch output directory must be new and outside tracked paths: {scratch}")
+        scratch.mkdir(parents=True, exist_ok=False)
+    inputs, work = scratch / "inputs", scratch / "work"
+    inputs.mkdir()
+    work.mkdir()
+    orig_path, mut_path, base_path = (inputs / name for name in ("original.json", "mutant.json", "base.json"))
+    for path, payload in ((orig_path, orig_in), (mut_path, mut_in), (base_path, base_in)):
+        path.write_bytes(payload)
+    cmd = ["python3", "-I", "-B", str(run_script), str(driver), str(orig_path), str(mut_path), str(base_path), PROFILE_REL, str(work), str(tool_root.resolve())]
+    proc = subprocess.run(cmd, cwd=repo, env=runner_env, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise ValueError(f"trusted runner failed (exit {proc.returncode}): {proc.stderr.strip() or proc.stdout.strip()}")
+    orig_bytes, mut_bytes, witness = verify_outputs(json.loads(proc.stdout), work, driver_sha, pins)
+    cand = scratch / "candidates"
+    cand.mkdir(exist_ok=False)
+    (cand / "constitution.original.guarantees.json").write_bytes(orig_bytes)
+    (cand / "constitution.mutant.guarantees.json").write_bytes(mut_bytes)
+    print(f"candidates: {cand}\ncases: original=10/3/3 mutant=10/3/2 restored=10/3/3 (9 models, restored byte-identical)\nmutant witness (review by hand; may differ per run): {json.dumps(witness, sort_keys=True)}\nafter manual review and copy to fixtures/demo/guarantees/, run: {REPLAY_CMD}")
+    return cand
+
+
+def main(argv: list[str] | None = None) -> int:
+    repo = Path(__file__).resolve().parents[2]
+    parser = argparse.ArgumentParser(description="Refresh constitution guarantees into a fresh scratch directory.")
+    parser.add_argument("runner_dir", type=Path, help="External proof-runner directory containing scripts/run-generated-proofs.py")
+    parser.add_argument("tool_root", nargs="?", type=Path, default=Path(os.environ.get("NORN_VERIFICATION_TOOL_ROOT") or (repo / "target" / "verification-tools")), help="Pinned model-tools root")
+    parser.add_argument("out_dir", nargs="?", help="Non-existent fresh scratch directory for outputs")
+    args = parser.parse_args(argv)
+    try:
+        run(repo, args.runner_dir, args.tool_root, args.out_dir)
+    except (OSError, ValueError, KeyError, TypeError) as err:
+        print(f"refresh-constitution-proofs: {err}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
