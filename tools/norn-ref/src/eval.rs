@@ -183,23 +183,78 @@ fn validate_resolve_ops(env: &BTreeMap<u32, BindingInfo>, ids: [u32; 3]) -> Resu
     validate_dst_policy_binding(policy)
 }
 
+fn scaled_unit<'a>(fun: ScaledOp, lhs: &'a Ty, rhs: &'a Ty) -> Result<Option<&'a Json>> {
+    let (left_unit, right_unit) = (lhs.unit(), rhs.unit());
+    match fun {
+        ScaledOp::Add | ScaledOp::Subtract => {
+            if left_unit == right_unit {
+                Ok(left_unit)
+            } else {
+                Err(Fault::Code("type"))
+            }
+        }
+        ScaledOp::Multiply => match (left_unit, right_unit) {
+            (Some(_), Some(_)) => Err(Fault::Code("type")),
+            (unit, None) | (None, unit) => Ok(unit),
+        },
+        ScaledOp::Divide => match (left_unit, right_unit) {
+            (unit, None) => Ok(unit),
+            (Some(left), Some(right)) if left == right => Ok(None),
+            _ => Err(Fault::Code("type")),
+        },
+    }
+}
+
+fn validate_list_concat_types(left: &Ty, right: &Ty, ty: &Ty) -> Result<()> {
+    let Ty::List {
+        elem: target_elem, ..
+    } = ty
+    else {
+        return Err(Fault::Code("type"));
+    };
+    let (
+        Ty::List {
+            elem: left_elem, ..
+        },
+        Ty::List {
+            elem: right_elem, ..
+        },
+    ) = (left, right)
+    else {
+        return Err(Fault::Code("type"));
+    };
+    if !left_elem.joinable(right_elem)
+        || !left_elem.fits(target_elem)
+        || !right_elem.fits(target_elem)
+    {
+        return Err(Fault::Code("type"));
+    }
+    Ok(())
+}
+
 fn validate_list_concat_ops(
     env: &BTreeMap<u32, BindingInfo>,
     ty: &Ty,
     lhs: u32,
     rhs: u32,
 ) -> Result<()> {
-    if !matches!(ty, Ty::List { .. }) {
+    let left = env.get(&lhs).ok_or(Fault::Code("unbound"))?;
+    let right = env.get(&rhs).ok_or(Fault::Code("unbound"))?;
+    validate_list_concat_types(&left.ty, &right.ty, ty)
+}
+
+fn validate_scaled_binary_types(
+    fun: ScaledOp,
+    left: &Ty,
+    right: &Ty,
+    ty: &Ty,
+    scale: u8,
+) -> Result<()> {
+    if scale > MAX_SCALED_SCALE || !left.is_numeric() || !right.is_numeric() {
         return Err(Fault::Code("type"));
     }
-    if let Some(info) = env.get(&lhs)
-        && !matches!(info.ty, Ty::List { .. })
-    {
-        return Err(Fault::Code("type"));
-    }
-    if let Some(info) = env.get(&rhs)
-        && !matches!(info.ty, Ty::List { .. })
-    {
+    let unit = scaled_unit(fun, left, right)?;
+    if !ty.accepts_decimal_with_unit(unit) {
         return Err(Fault::Code("type"));
     }
     Ok(())
@@ -208,30 +263,28 @@ fn validate_list_concat_ops(
 fn validate_scaled_binary_ops(
     env: &BTreeMap<u32, BindingInfo>,
     ty: &Ty,
-    lhs: u32,
-    rhs: u32,
+    fun: ScaledOp,
+    operands: (u32, u32),
     scale: u8,
 ) -> Result<()> {
-    if scale > MAX_SCALED_SCALE || (scale != 0 && matches!(ty, Ty::Int { .. })) {
+    if scale > MAX_SCALED_SCALE {
         return Err(Fault::Code("type"));
     }
-    if let Some(info) = env.get(&lhs)
-        && !matches!(
-            info.ty,
-            Ty::Int { .. } | Ty::Decimal(_) | Ty::Quantity { .. }
-        )
-    {
-        return Err(Fault::Code("type"));
+    let (lhs, rhs) = operands;
+    let left = env.get(&lhs).ok_or(Fault::Code("unbound"))?;
+    let right = env.get(&rhs).ok_or(Fault::Code("unbound"))?;
+    validate_scaled_binary_types(fun, &left.ty, &right.ty, ty, scale)
+}
+
+fn validate_scaled_output(value: &Value) -> Result<()> {
+    let mut current = value;
+    while let Value::Option(Some(inner)) = current {
+        current = inner.as_ref();
     }
-    if let Some(info) = env.get(&rhs)
-        && !matches!(
-            info.ty,
-            Ty::Int { .. } | Ty::Decimal(_) | Ty::Quantity { .. }
-        )
-    {
-        return Err(Fault::Code("type"));
+    match current {
+        Value::Dec(dec) => dec.validate_scaled(),
+        _ => Err(Fault::Code("type")),
     }
-    Ok(())
 }
 
 struct Validator<'a> {
@@ -275,9 +328,13 @@ impl Validator<'_> {
                     validate_list_concat_ops(&env, &binding.ty, *lhs, *rhs)?;
                 }
                 Op::ScaledBinary {
-                    lhs, rhs, scale, ..
+                    fun,
+                    lhs,
+                    rhs,
+                    scale,
+                    ..
                 } => {
-                    validate_scaled_binary_ops(&env, &binding.ty, *lhs, *rhs, *scale)?;
+                    validate_scaled_binary_ops(&env, &binding.ty, *fun, (*lhs, *rhs), *scale)?;
                 }
                 Op::ResolveLocalTimestamp {
                     local,
@@ -816,15 +873,13 @@ fn eval_list_concat(
     regs: &Registers,
     fuel: &mut u64,
 ) -> Result<Value> {
-    if !matches!(ty, Ty::List { .. }) {
-        return Err(Fault::Code("type"));
-    }
     let left_slot = regs.get(&lhs).ok_or(Fault::Code("unbound"))?;
-    let (Ty::List { .. }, Value::List(left)) = (&left_slot.ty, &left_slot.value) else {
+    let right_slot = regs.get(&rhs).ok_or(Fault::Code("unbound"))?;
+    validate_list_concat_types(&left_slot.ty, &right_slot.ty, ty)?;
+    let Value::List(left) = &left_slot.value else {
         return Err(Fault::Code("type"));
     };
-    let right_slot = regs.get(&rhs).ok_or(Fault::Code("unbound"))?;
-    let (Ty::List { .. }, Value::List(right)) = (&right_slot.ty, &right_slot.value) else {
+    let Value::List(right) = &right_slot.value else {
         return Err(Fault::Code("type"));
     };
     let copy_cost = type_weight(&left_slot.ty).saturating_add(type_weight(&right_slot.ty));
@@ -844,27 +899,13 @@ fn eval_scaled_binary(
     if scale > MAX_SCALED_SCALE {
         return Err(Fault::Code("type"));
     }
-    let left = regs
-        .get(&lhs)
-        .ok_or(Fault::Code("unbound"))?
-        .value
-        .number()?;
-    let right = regs
-        .get(&rhs)
-        .ok_or(Fault::Code("unbound"))?
-        .value
-        .number()?;
+    let left_slot = regs.get(&lhs).ok_or(Fault::Code("unbound"))?;
+    let right_slot = regs.get(&rhs).ok_or(Fault::Code("unbound"))?;
+    validate_scaled_binary_types(fun, &left_slot.ty, &right_slot.ty, ty, scale)?;
+    let left = left_slot.value.number()?;
+    let right = right_slot.value.number()?;
     let dec = left.scaled_binary(right, fun, scale, rounding)?;
-    if matches!(ty, Ty::Int { .. }) {
-        if scale != 0 {
-            return Err(Fault::Code("type"));
-        }
-        Ok(Value::Int(
-            i64::try_from(dec.mantissa).map_err(Fault::number("overflow"))?,
-        ))
-    } else {
-        Ok(Value::Dec(dec))
-    }
+    Ok(Value::Dec(dec))
 }
 
 fn eval_intervals_overlap(regs: &Registers, ids: [u32; 4]) -> Result<Value> {
@@ -909,7 +950,11 @@ impl Machine<'_> {
             let v = if matches!(binding.op, Op::List { .. } | Op::ListConcat { .. }) {
                 v
             } else {
-                binding.ty.conform(v)?
+                let conformed = binding.ty.conform(v)?;
+                if matches!(binding.op, Op::ScaledBinary { .. }) {
+                    validate_scaled_output(&conformed)?;
+                }
+                conformed
             };
             let slot_ty = effective_slot_ty(&binding.op, &binding.ty, &regs, self.param_defs);
             if regs

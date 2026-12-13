@@ -11,6 +11,9 @@ use crate::{Fault, Result};
 /// fixed-precision decimal bound without linking production crates.
 pub(crate) const MAX_SCALED_MANTISSA: i128 = (1_i128 << 96) - 1;
 
+/// Maximum decimal scale accepted by Core's 96-bit decimal representation.
+const MAX_DEC_SCALE: u8 = 28;
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Rounding {
@@ -330,14 +333,26 @@ impl Dec {
         }
     }
 
-    /// Checked fixed-scale binary operation over exact `i128` intermediates
-    /// with a 96-bit final decimal bound (`scale <= 18`).
+    /// Verify that this decimal fits Core's 96-bit mantissa and `0..=28` scale
+    /// bound at its declared scale, before stripping trailing fractional zeros.
+    pub(crate) fn validate_scaled(self) -> Result<()> {
+        if !(-MAX_SCALED_MANTISSA..=MAX_SCALED_MANTISSA).contains(&self.mantissa)
+            || self.scale > MAX_DEC_SCALE
+        {
+            return Err(Fault::Code("overflow"));
+        }
+        Ok(())
+    }
+
+    /// Checked fixed-scale binary operation over 96-bit decimal operands with
+    /// exact `i128` intermediates and a 96-bit final decimal bound (`scale <= 18`).
     ///
     /// # Errors
     /// Returns `type` for `scale > 18`, `rounding-required` when an operand is
     /// finer than `scale` or `Rounding::Refuse` sees a non-zero remainder,
     /// `div-by-zero` for a zero divisor after checked dividend scaling, or
-    /// `overflow` when an intermediate exceeds `i128` or the final mantissa
+    /// `overflow` when an operand exceeds Core's 96-bit/`0..=28` bound at its
+    /// declared scale, an intermediate exceeds `i128`, or the final mantissa
     /// exceeds 96 bits.
     pub(crate) fn scaled_binary(
         self,
@@ -349,6 +364,8 @@ impl Dec {
         if scale > MAX_SCALED_SCALE {
             return Err(Fault::Code("type"));
         }
+        self.validate_scaled()?;
+        rhs.validate_scaled()?;
         let left = scaled_coefficient(scale, self)?;
         let right = scaled_coefficient(scale, rhs)?;
         let factor = pow10(scale).ok_or(Fault::Code("overflow"))?;
@@ -364,13 +381,12 @@ impl Dec {
                 rounded_quotient(rounding, dividend, right)?
             }
         };
-        if !(-MAX_SCALED_MANTISSA..=MAX_SCALED_MANTISSA).contains(&checked) {
-            return Err(Fault::Code("overflow"));
-        }
-        Ok(Self {
+        let out = Self {
             mantissa: checked,
             scale,
-        })
+        };
+        out.validate_scaled()?;
+        Ok(out)
     }
 }
 
@@ -569,6 +585,46 @@ mod tests {
             mantissa: -10_i128.pow(19),
             scale: 0,
         };
+        let ten_28 = Dec {
+            mantissa: 10_i128.pow(28),
+            scale: 0,
+        };
+        let neg_ten_28 = Dec {
+            mantissa: -10_i128.pow(28),
+            scale: 0,
+        };
+        let over_max = Dec {
+            mantissa: MAX_SCALED_MANTISSA + 1,
+            scale: 0,
+        };
+        let under_min = Dec {
+            mantissa: -(MAX_SCALED_MANTISSA + 1),
+            scale: 0,
+        };
+        let over_at_scale1 = Dec {
+            mantissa: 10_i128.pow(29),
+            scale: 1,
+        };
+        let neg_over_at_scale1 = Dec {
+            mantissa: -10_i128.pow(29),
+            scale: 1,
+        };
+        let over_at_scale2 = Dec {
+            mantissa: 10_i128.pow(30),
+            scale: 2,
+        };
+        let neg_over_at_scale2 = Dec {
+            mantissa: -10_i128.pow(30),
+            scale: 2,
+        };
+        let max_scale_zero = Dec {
+            mantissa: 0,
+            scale: 28,
+        };
+        let over_dec_scale_zero = Dec {
+            mantissa: 0,
+            scale: 29,
+        };
         let over_scale_zero = Dec {
             mantissa: 0,
             scale: 19,
@@ -576,12 +632,18 @@ mod tests {
         let one_0100: Dec = "1.0100".parse()?;
         let fine: Dec = "0.001".parse()?;
 
-        // Exact i128 intermediates (>96-bit) that land back inside 96 bits succeed.
+        // Exact i128 intermediates (>96-bit) from valid 96-bit operands succeed.
         assert_eq!(
             ten_19
                 .scaled_binary(neg_ten_19, ScaledOp::Add, 18, Rounding::Refuse)?
                 .to_string(),
             "0.000000000000000000"
+        );
+        assert_eq!(
+            ten_28
+                .scaled_binary(neg_ten_28, ScaledOp::Add, 2, Rounding::Refuse)?
+                .to_string(),
+            "0.00"
         );
         assert_eq!(
             max_dec
@@ -595,8 +657,15 @@ mod tests {
                 .to_string(),
             "1.01"
         );
+        assert_eq!(
+            max_scale_zero
+                .scaled_binary(Dec::from(1), ScaledOp::Add, 2, Rounding::Refuse)?
+                .to_string(),
+            "1.00"
+        );
 
-        // Precise trap mapping across scale limit, operand precision, 96-bit bound,
+        // Precise trap mapping across scale limit, operand precision, 96-bit operand
+        // validation at declared scale (including cancelling pairs), 96-bit final bound,
         // intermediate overflow, and div-by-zero precedence.
         for rounding in ALL_ROUNDINGS {
             assert_eq!(
@@ -608,6 +677,39 @@ mod tests {
         }
         for (a, b, op, scale, code) in [
             (Dec::from(1), Dec::from(1), ScaledOp::Add, 19, "type"),
+            (over_max, under_min, ScaledOp::Add, 0, "overflow"),
+            (over_max, over_max, ScaledOp::Subtract, 0, "overflow"),
+            (over_max, Dec::from(0), ScaledOp::Multiply, 0, "overflow"),
+            (Dec::from(0), under_min, ScaledOp::Divide, 0, "overflow"),
+            (
+                over_at_scale1,
+                neg_over_at_scale1,
+                ScaledOp::Add,
+                0,
+                "overflow",
+            ),
+            (
+                over_at_scale2,
+                neg_over_at_scale2,
+                ScaledOp::Add,
+                2,
+                "overflow",
+            ),
+            (
+                over_dec_scale_zero,
+                Dec::from(0),
+                ScaledOp::Add,
+                0,
+                "overflow",
+            ),
+            (
+                Dec::from(0),
+                over_dec_scale_zero,
+                ScaledOp::Add,
+                0,
+                "overflow",
+            ),
+            (fine, over_max, ScaledOp::Add, 2, "overflow"),
             (max_dec, Dec::from(1), ScaledOp::Add, 0, "overflow"),
             (min_dec, Dec::from(1), ScaledOp::Subtract, 0, "overflow"),
             (ten_10, Dec::from(1), ScaledOp::Multiply, 18, "overflow"),

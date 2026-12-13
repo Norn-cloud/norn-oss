@@ -25,8 +25,7 @@ pub(crate) enum Ty {
     Decimal(DecimalType),
     Quantity {
         amount: DecimalType,
-        #[serde(rename = "unit")]
-        _unit: Json,
+        unit: Json,
     },
     Currency,
     Text {
@@ -336,6 +335,143 @@ fn collect_list<T>(
 }
 
 impl Ty {
+    pub(crate) fn is_numeric(&self) -> bool {
+        matches!(
+            self,
+            Self::Int { .. } | Self::Decimal(_) | Self::Quantity { .. }
+        )
+    }
+
+    pub(crate) fn unit(&self) -> Option<&Json> {
+        match self {
+            Self::Quantity { unit, .. } => Some(unit),
+            Self::Bool
+            | Self::Int { .. }
+            | Self::Decimal(_)
+            | Self::Currency
+            | Self::Text { .. }
+            | Self::Enum { .. }
+            | Self::Instant
+            | Self::Duration
+            | Self::Date
+            | Self::Option { .. }
+            | Self::List { .. }
+            | Self::Record { .. }
+            | Self::JsonExt => None,
+        }
+    }
+
+    /// Whether `self` can receive a decimal value with `unit`, matching
+    /// `norn-core`'s `abs::fit` for `Abs::Dec`: `Decimal`, matching `Quantity`,
+    /// or any `Option` wrapper around one; never `Int` or other non-decimals.
+    pub(crate) fn accepts_decimal_with_unit(&self, unit: Option<&Json>) -> bool {
+        let mut target = self;
+        while let Self::Option { inner } = target {
+            target = inner.as_ref();
+        }
+        match (target, unit) {
+            (Self::Decimal(_), None) => true,
+            (
+                Self::Quantity {
+                    unit: target_unit, ..
+                },
+                Some(expected),
+            ) => target_unit == expected,
+            _ => false,
+        }
+    }
+
+    /// Whether two types share a joinable shape in `norn-core`'s `Abs::join`,
+    /// independent of whether any runtime elements exist.
+    pub(crate) fn joinable(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Bool, Self::Bool)
+            | (Self::Int { .. }, Self::Int { .. })
+            | (Self::Currency, Self::Currency)
+            | (Self::Text { .. }, Self::Text { .. })
+            | (Self::Enum { .. }, Self::Enum { .. })
+            | (Self::Instant, Self::Instant)
+            | (Self::Duration, Self::Duration)
+            | (Self::Date, Self::Date)
+            | (Self::JsonExt, Self::JsonExt) => true,
+            (Self::Decimal(left), Self::Decimal(right)) => left.scale == right.scale,
+            (
+                Self::Quantity {
+                    amount: left,
+                    unit: left_unit,
+                },
+                Self::Quantity {
+                    amount: right,
+                    unit: right_unit,
+                },
+            ) => left.scale == right.scale && left_unit == right_unit,
+            (Self::Option { inner: left }, Self::Option { inner: right }) => left.joinable(right),
+            (Self::List { elem: left, .. }, Self::List { elem: right, .. }) => left.joinable(right),
+            (Self::Record { members: left }, Self::Record { members: right }) => {
+                left.keys().eq(right.keys())
+                    && left
+                        .values()
+                        .zip(right.values())
+                        .all(|(lhs, rhs)| lhs.joinable(rhs))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a value of type `self` statically conforms to `target`,
+    /// matching `norn-core`'s `abs::fit` shape and unit rules.
+    pub(crate) fn fits(&self, target: &Self) -> bool {
+        match (self, target) {
+            (Self::Int { .. } | Self::Decimal(_), Self::Decimal(_))
+            | (Self::Bool, Self::Bool)
+            | (Self::Int { .. }, Self::Int { .. })
+            | (Self::Currency, Self::Currency)
+            | (Self::Text { .. }, Self::Text { .. })
+            | (Self::Enum { .. }, Self::Enum { .. })
+            | (Self::Instant, Self::Instant)
+            | (Self::Duration, Self::Duration)
+            | (Self::Date, Self::Date)
+            | (Self::JsonExt, Self::JsonExt) => true,
+            (
+                Self::Quantity { unit, .. },
+                Self::Quantity {
+                    unit: target_unit, ..
+                },
+            ) => unit == target_unit,
+            (
+                Self::Option { inner },
+                Self::Option {
+                    inner: target_inner,
+                },
+            ) => inner.fits(target_inner),
+            (
+                src,
+                Self::Option {
+                    inner: target_inner,
+                },
+            ) => src.fits(target_inner),
+            (
+                Self::List { elem, .. },
+                Self::List {
+                    elem: target_elem, ..
+                },
+            ) => elem.fits(target_elem),
+            (
+                Self::Record { members },
+                Self::Record {
+                    members: target_members,
+                },
+            ) => {
+                members.keys().eq(target_members.keys())
+                    && members
+                        .values()
+                        .zip(target_members.values())
+                        .all(|(src, dst)| src.fits(dst))
+            }
+            _ => false,
+        }
+    }
+
     pub fn check_list_len(&self, len: usize) -> Result<()> {
         match self {
             Self::List { max_len, .. } if len <= (*max_len).min(MAX_LIST_ITEMS) => Ok(()),
