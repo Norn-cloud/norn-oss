@@ -9,7 +9,10 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use norn_checker::{EntityArtifactSetContext, decode_artifact_json, diagnostics_to_json};
+use norn_checker::receipt::ReceiptSources;
+use norn_checker::{
+    EntityArtifactSetContext, TenantLayer, decode_artifact_json, diagnostics_to_json,
+};
 use norn_checker_wasm as w;
 use norn_ir::ResourceLimitProfile;
 use norn_ui_checker::check_artifact_set_with_flow_source_map;
@@ -44,20 +47,29 @@ fn array_text(case: &Value, key: &str) -> String {
 }
 fn context_text(case: &Value) -> String {
     let mut parts = vec![format!("\"base\":{}", array_text(case, "base"))];
-    if let Some(extra) = case["context"].as_object() {
-        for (k, v) in extra {
-            parts.push(format!("{}:{v}", Value::from(k.as_str())));
-        }
+    for (k, v) in case["context"].as_object().into_iter().flatten() {
+        parts.push(format!("{}:{v}", Value::from(k.as_str())));
     }
     format!("{{{}}}", parts.join(","))
 }
 fn run(case: &Value) -> String {
     let s = |k: &str| case[k].as_str().expect(k);
-    let arts = || match case["artifactsText"].as_str() {
-        Some(text) => text.to_owned(),
-        None => array_text(case, "artifacts"),
-    };
+    let raw = case["artifactsText"].as_str();
+    let arts = || raw.map_or_else(|| array_text(case, "artifacts"), str::to_owned);
     let res = match s("call") {
+        "checkPolicyOverlay" => {
+            let mut base = read("crates/norn-checker/tests/fixtures/v2/treasury.json");
+            for (id, policy) in case["policies"].as_object().expect("policies") {
+                let key = format!(r#""ruleId":"{id}""#);
+                assert_eq!(base.matches(&key).count(), 1);
+                base = base.replace(&key, &format!(r#"{key},"onUnknown":{policy}"#));
+            }
+            let mut feed: Value = serde_json::from_str(&read(s("connector"))).expect("feed");
+            let mapping = &mut feed["payload"]["mappings"][0];
+            mapping["targetObjectKind"] = "treasury.CashCount".into();
+            mapping["coverage"] = "partial".into();
+            w::check_artifact_set_json(&format!("[{feed}]"), &format!(r#"{{"base":{base}}}"#))
+        }
         "checkLawSet" => {
             let laws = read("fixtures/law-ir/laws.json");
             let old = r#""self.amount != self.approved_amount""#;
@@ -105,14 +117,11 @@ fn writes_native_outputs_for_the_wasm_parity_run() {
     if let Some(path) = &dir {
         std::fs::create_dir_all(path).expect("output dir");
     }
-    let cases = cases();
     let mut names = BTreeSet::new();
-    for case in &cases {
+    for case in &cases() {
         let name = case["name"].as_str().expect("name");
         assert!(names.insert(name), "duplicate case {name}");
-        let expected = case
-            .get("expectedCore")
-            .or_else(|| case.get("expectedAdmission"));
+        let expected = case.get("expectedCore").or(case.get("expectedAdmission"));
         if expected.is_none() && dir.is_none() {
             continue;
         }
@@ -141,36 +150,27 @@ fn check_matches_the_checker_called_directly() {
             continue;
         }
         let name = c["name"].as_str().expect("name");
-        let dec = |k: &str| -> Vec<_> {
+        let dec = |k| -> Vec<_> {
             let xs: Vec<Value> = serde_json::from_str(&array_text(&c, k)).expect("arr");
             xs.iter()
-                .map(|v| decode_artifact_json(v).expect("art"))
+                .map(|v| {
+                    let row = decode_artifact_json(v).expect("art");
+                    norn_ir::runtime::encode(&row).expect("fixture")
+                })
                 .collect()
         };
-        let (artifacts, base) = (dec("artifacts"), dec("base"));
+        let srcs = ReceiptSources::new(&dec("artifacts"), &dec("base")).expect("sources");
         let ten = &c["context"]["tenant"];
         let ns = norn_ir::ExtensionNamespace(ten["namespace"].as_str().unwrap_or_default().into());
-        let tenant = ten["tenantId"]
-            .as_str()
-            .map(|id| norn_checker::TenantLayer {
-                tenant_id: id,
-                namespace: &ns,
-            });
+        let tenant = ten["tenantId"].as_str().map(|tenant_id| TenantLayer {
+            tenant_id,
+            namespace: &ns,
+        });
         let fsm: Option<_> =
             serde_json::from_value(c["context"]["flowSourceMap"].clone()).expect("fsm");
-        let (cand, inst) = (
-            norn_ir::runtime::encode(&artifacts).expect("fixture"),
-            norn_ir::runtime::encode(&base).expect("fixture"),
-        );
-        let srcs = norn_checker::receipt::ReceiptSources::new(
-            cand.as_array().expect("fixture"),
-            inst.as_array().expect("fixture"),
-        )
-        .expect("fixture");
-        let reg = BTreeSet::new();
         let ctx = EntityArtifactSetContext {
-            registry: &reg,
-            base: &base,
+            registry: &BTreeSet::new(),
+            base: srcs.base(),
             tenant,
         };
         let lim = ResourceLimitProfile::norn_limits_v1();

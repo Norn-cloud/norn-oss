@@ -823,6 +823,8 @@ cargo() {
             "crates/norn-cell/tests/suites.rs": release_tests | {"demo"},
             "crates/norn-testkit/src/lib.rs": release_tests | {"demo"},
             "crates/norn-checker-wasm/tests/parity/cases.json": native_tests | {"checker-oracle", "compare-checker"},
+            "crates/norn-checker/tests/fixtures/v2/treasury.json": release_tests | {"demo", "demo-build", "checker-oracle", "compare-checker"},
+            "crates/norn-checker/tests/v2_extension.rs": release_tests | {"demo", "demo-build"},
             "crates/norn-cell-wasm/tests/local_cell.rs": native_tests | {"features", "cell-oracle", "demo", "compare-cell"},
             "crates/norn-cell-do/tests/support/hosted.rs": native_tests | {"features", "demo"},
             "crates/norn-cell-wasm/src/lib.rs": (rust_fixture - {"checker", "checker-oracle", "compare-checker"}) | binary_users | {"features"},

@@ -83,7 +83,8 @@ CRATE_FILE_GROUPS: dict[str, tuple[tuple[str, ...], bool, tuple[str, ...]]] = {
     "crates-checker-oracle": (
         ("norn-checker-wasm",),
         False,
-        ("/crates/norn-checker-wasm/tests/**/*",),
+        # The policy overlay uses the real treasury fixture but no checker test Rust.
+        ("/crates/norn-checker-wasm/tests/**/*", "/crates/norn-checker/tests/**/*", "!/crates/norn-checker/tests/**/*.rs"),
     ),
     "crates-cell-oracle": (
         ("norn-cell-wasm", "norn-cell", "norn-api", "norn-builtins"),

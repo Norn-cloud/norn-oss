@@ -2,6 +2,73 @@
   "_comment": "Native-vs-wasm parity cases. tests/parity.rs runs each natively; parity.mjs runs each against the built npm package and compares the output bytes. `artifacts`/`base` are repo-relative envelope files joined into JSON arrays; `inlineLayoutOn` adds legacy editor fields for layout regressions; `artifactsText` is raw argument text; `context` members are appended to the context object.",
   "cases": [
     {
+      "name": "core-policy-implicit",
+      "connector": "fixtures/ir/retail-inventory.connector.json",
+      "call": "checkPolicyOverlay",
+      "policies": {},
+      "expectedAdmission": {
+        "admitted": false
+      },
+      "missingPolicies": [
+        "counted_non_negative",
+        "treasury.no_major_variance"
+      ]
+    },
+    {
+      "name": "core-policy-law-only",
+      "connector": "fixtures/ir/retail-inventory.connector.json",
+      "call": "checkPolicyOverlay",
+      "policies": {
+        "treasury.no_major_variance": "refuse"
+      },
+      "expectedAdmission": {
+        "admitted": false
+      },
+      "missingPolicies": [
+        "counted_non_negative"
+      ]
+    },
+    {
+      "name": "core-policy-invariant-only",
+      "connector": "fixtures/ir/retail-inventory.connector.json",
+      "call": "checkPolicyOverlay",
+      "policies": {
+        "counted_non_negative": "require_approval"
+      },
+      "expectedAdmission": {
+        "admitted": false
+      },
+      "missingPolicies": [
+        "treasury.no_major_variance"
+      ]
+    },
+    {
+      "name": "core-policy-both",
+      "connector": "fixtures/ir/retail-inventory.connector.json",
+      "call": "checkPolicyOverlay",
+      "policies": {
+        "treasury.no_major_variance": "refuse",
+        "counted_non_negative": "require_approval"
+      },
+      "expectedAdmission": {
+        "admitted": true
+      },
+      "missingPolicies": []
+    },
+    {
+      "name": "core-policy-reverse",
+      "connector": "fixtures/ir/retail-inventory.connector.json",
+      "call": "checkPolicyOverlay",
+      "policies": {
+        "treasury.no_major_variance": "require_approval",
+        "counted_non_negative": "refuse"
+      },
+      "expectedAdmission": {
+        "admitted": true
+      },
+      "missingPolicies": []
+    },
+    {
       "name": "law-approval-admitted",
       "call": "checkLawSet",
       "expectedAdmission": {

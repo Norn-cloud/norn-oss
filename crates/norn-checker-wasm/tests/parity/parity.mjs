@@ -44,6 +44,17 @@ const calls = {
     probe: JSON.parse(read(c.probe)),
     exercises: [{ surface: "web", expectedAccess: "allowed", outcome: { projection: JSON.parse(read(c.report)) } }],
   })),
+  checkPolicyOverlay: (c) => {
+    let base = read("crates/norn-checker/tests/fixtures/v2/treasury.json");
+    for (const [id, policy] of Object.entries(c.policies)) {
+      const key = '"ruleId":' + JSON.stringify(id);
+      assert.equal(base.split(key).length, 2);
+      base = base.replace(key, () => key + ',"onUnknown":' + JSON.stringify(policy));
+    }
+    const feed = JSON.parse(read(c.connector));
+    Object.assign(feed.payload.mappings[0], { targetObjectKind: "treasury.CashCount", coverage: "partial" });
+    return abi.checkArtifactSet(JSON.stringify([feed]), '{"base":' + base + '}');
+  },
   checkLawSet: (c) => {
     let laws = read("fixtures/law-ir/laws.json");
     if (c.predicate !== undefined) {
@@ -82,6 +93,18 @@ for (const c of cases) {
     output = `error: ${error instanceof Error ? error.message : String(error)}`;
   }
   const native = readFileSync(join(nativeDir, `${c.name}.out`), "utf8");
+  if (c.call === "checkPolicyOverlay") {
+    for (const raw of [native, output]) {
+      const report = JSON.parse(raw);
+      assert.equal(report.admitted, c.expectedAdmission.admitted, c.name);
+      const errors = report.diagnostics.diagnostics.filter((d) => d.severity === "error");
+      const subjects = errors.map((d) => {
+        assert.equal(d.code, "lcwa.law.unhandled_unknown", c.name);
+        return d.message.split(" reads incomplete ")[0];
+      });
+      assert.deepEqual(subjects.sort(), c.missingPolicies, c.name);
+    }
+  }
   if (c.call === "checkLawSet") {
     for (const raw of [native, output]) {
       const report = JSON.parse(raw);
