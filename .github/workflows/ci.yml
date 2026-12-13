@@ -790,7 +790,7 @@ jobs:
           "$dir/solver/bin/z3" --version
           prove_protocol() {
             local spec="$1" model="$2" obligations="$3"
-            "$dir/spock" prove "formal/spock/$spec.spock" --model "$model" --ignore-expect --json |
+            "$dir/spock" prove "${4:-formal/spock}/$spec.spock" --model "$model" --ignore-expect --json |
               jq -es --arg model "$model" --argjson count "$obligations" '
                 length == 1 and (.[0] | .model == $model and .outcome.kind == "proved"
                   and .obligations == $count and .proved == .obligations and .failed == 0
@@ -799,6 +799,13 @@ jobs:
           prove_protocol commitment transfer 51
           prove_protocol reconciliation reconcile 12
           prove_protocol handoff handoff 18
+          prove_protocol quantity-ledger quantity 36 verification/kernel-v2/models
+          prove_protocol approval approval 22 verification/kernel-v2/models
+          prove_protocol visibility visibility 22 verification/kernel-v2/models
+          prove_protocol timers timers 32 verification/kernel-v2/models
+          prove_protocol overlay overlay 12 verification/kernel-v2/models
+          prove_protocol outbox outbox 10 verification/kernel-v2/models
+          node verification/kernel-v2/quantity.mjs "$dir/spock"
           node verification/kernel-v2/admission.mjs "$dir/spock"
           node verification/kernel-v2/projection.mjs "$dir/spock"
 

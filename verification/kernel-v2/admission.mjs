@@ -1,3 +1,4 @@
+import { checkProtocols, replay } from "./replay.mjs";
 // Compare every retained Quint admission step to the independent Spock model.
 // The prior durable state is the "before" witness of the step properties.
 import assert from "node:assert/strict";
@@ -37,14 +38,14 @@ function prove(file, status = 0) {
   assert.equal(result.model, "admission");
   assert.deepEqual(result.unchecked, []);
   assert.equal(result.unknown, 0);
-  assert.equal(result.obligations, 8);
-  assert.equal(result.proved + result.failed, 8);
+  assert.equal(result.obligations, 10);
+  assert.equal(result.proved + result.failed, 10);
   return result;
 }
 
 const proof = prove(spec);
 assert.equal(proof.outcome.kind, "proved");
-assert.equal(proof.proved, 8);
+assert.equal(proof.proved, 10);
 assert.equal(proof.passed, true);
 
 // Each fault must break its own obligation, not just fail compilation.
@@ -89,8 +90,6 @@ function durable(d) {
 }
 
 const seen = new Set();
-const replay = (steps, status) => run(["trace", spec, "-", "--require-all-actions", "--require-all-fields"],
-  steps.map(step => JSON.stringify(step)).join("\n") + "\n", status);
 for (let seed = 1; seed <= 16; seed++) {
   const file = join(root, "traces", "commit-admission-step-" + seed + ".json");
   const trace = JSON.parse(readFileSync(file, "utf8"), (_, v) => {
@@ -114,9 +113,11 @@ for (let seed = 1; seed <= 16; seed++) {
     const state = { data: durable(s.durable), request: s.request, outcome };
     return i ? { action: "submit", args, state } : { state };
   });
-  replay(steps, 0);
+  replay(spec, "admission", steps);
   steps[1].state.data.events++;
-  replay(steps.slice(0, 2), 14);
+  replay(spec, "admission", steps.slice(0, 2), true);
 }
 assert.deepEqual(seen, new Set(verdicts.values()));
-console.log("Admission: 8 obligations, 4 rejected mutants, 1280 replayed transitions, 16 rejected corruptions");
+console.log("Admission: 10 obligations, 4 rejected mutants, 1280 replayed transitions, 16 rejected corruptions");
+
+checkProtocols();

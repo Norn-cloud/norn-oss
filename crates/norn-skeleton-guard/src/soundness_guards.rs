@@ -409,6 +409,10 @@ fn admission_attached(source: &str, post: &str, symbol: &str, spec: &str) -> boo
 
 /// Pin both ends of the correspondence and the executable harness. A digest
 /// update cannot silently drop module selection or detach a postcondition.
+fn required<'a>(value: &'a serde_json::Value, key: &str) -> Result<&'a serde_json::Value, String> {
+    value.get(key).ok_or_else(|| format!("missing {key}"))
+}
+
 fn check_admission_contract(
     root: &Path,
     modules: &[String],
@@ -427,9 +431,7 @@ fn check_admission_contract(
     check_timer_contract(root, &manifest, modules, findings)?;
     check_federation_contract(root, &manifest, findings)?;
     check_model_replay_contract(root, &manifest, findings)?;
-    let contract = manifest
-        .get("commitAdmissionCorrespondence")
-        .ok_or_else(|| format!("{MANIFEST}: missing commit admission correspondence"))?;
+    let contract = required(&manifest, "commitAdmissionCorrespondence")?;
     let pins = contract
         .get("sha256")
         .ok_or_else(|| format!("{MANIFEST}: missing admission pins"))?;
@@ -440,8 +442,7 @@ fn check_admission_contract(
         "crates/norn-kernel/src/commit/pre.rs",
         "crates/norn-kernel/src/action_commit/mod.rs",
         TEST,
-        "verification/kernel-v2/models/commit-admission.qnt",
-        "verification/kernel-v2/models/CommitAdmissionProofs.lean",
+        "verification/kernel-v2/models/commit-admission.spock",
     ] {
         let source = read(&root.join(path))?;
         let digest = format!("{:x}", Sha256::digest(source.as_bytes()));
@@ -485,8 +486,7 @@ fn check_admission_contract(
         }
     }
     let suites = read(&root.join("crates/norn-kernel/tests/suites.rs"))?;
-    if contract.get("theorem").and_then(serde_json::Value::as_str)
-        != Some("commit_admission.admission_holds")
+    if contract.get("theorem").and_then(serde_json::Value::as_str) != Some("admission")
         || !contains_tokens(
             &suites,
             r#"#[cfg(not(target_arch = "wasm32"))]
@@ -584,9 +584,7 @@ fn check_retained_claims(
     if !retained_claims_match(manifest) {
         findings.push(violation(VERUS_MANIFEST_GUARD, "verification/kernel-v2/manifest.json: retained Lean theorem inventory changed without a reviewed replacement".to_owned()));
     }
-    let contract = manifest
-        .get("exactArithmeticCorrespondence")
-        .ok_or_else(|| "missing exact arithmetic correspondence".to_owned())?;
+    let contract = required(manifest, "exactArithmeticCorrespondence")?;
     check_contract_pins(
         root,
         contract,
@@ -627,9 +625,7 @@ fn check_model_replay_contract(
     manifest: &serde_json::Value,
     findings: &mut Vec<Violation>,
 ) -> Result<(), String> {
-    let contract = manifest
-        .get("modelReplayCorrespondence")
-        .ok_or_else(|| "missing model replay correspondence".to_owned())?;
+    let contract = required(manifest, "modelReplayCorrespondence")?;
     for (suite, registration) in [
         (
             "crates/norn-cell/src/suites.rs",
@@ -651,6 +647,14 @@ fn check_model_replay_contract(
         &[
             "verification/kernel-v2/admission.mjs",
             "verification/kernel-v2/models/commit-admission.spock",
+            "verification/kernel-v2/models/approval.spock",
+            "verification/kernel-v2/models/visibility.spock",
+            "verification/kernel-v2/models/timers.spock",
+            "verification/kernel-v2/models/overlay.spock",
+            "verification/kernel-v2/models/outbox.spock",
+            "verification/kernel-v2/models/quantity-ledger.spock",
+            "verification/kernel-v2/quantity.mjs",
+            "verification/kernel-v2/replay.mjs",
             "verification/kernel-v2/projection.mjs",
             "verification/kernel-v2/models/projection-trust.spock",
             "verification/kernel-v2/traces/index.json",
@@ -674,9 +678,7 @@ fn check_federation_contract(
     manifest: &serde_json::Value,
     findings: &mut Vec<Violation>,
 ) -> Result<(), String> {
-    let contract = manifest
-        .get("federationCorrespondence")
-        .ok_or_else(|| "missing federation correspondence".to_owned())?;
+    let contract = required(manifest, "federationCorrespondence")?;
     check_contract_pins(
         root,
         contract,
@@ -735,9 +737,7 @@ fn check_timer_contract(
     findings: &mut Vec<Violation>,
 ) -> Result<(), String> {
     const SCHEDULE: &str = "crates/norn-kernel/src/timer_schedule.rs";
-    let contract = manifest
-        .get("timerRetryCorrespondence")
-        .ok_or_else(|| "missing timer retry correspondence".to_owned())?;
+    let contract = required(manifest, "timerRetryCorrespondence")?;
     check_contract_pins(
         root,
         contract,
@@ -783,9 +783,7 @@ fn check_approval_contract(
 ) -> Result<(), String> {
     const COMMAND_REPLAY: &str = "cargo test --locked -p norn-api --features native --lib approvals::tests::a_parked_call_reads_back_its_exact_input_or_none -- --exact";
     const REPLAY: &str = "cargo test --locked -p norn-kernel --test suites action_commit::stateright_approval::stateright_approval -- --exact";
-    let contract = manifest
-        .get("approvalFencingCorrespondence")
-        .ok_or_else(|| "missing approval fencing correspondence".to_owned())?;
+    let contract = required(manifest, "approvalFencingCorrespondence")?;
     check_contract_pins(
         root,
         contract,

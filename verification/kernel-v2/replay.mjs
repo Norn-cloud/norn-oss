@@ -1,0 +1,50 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+export function replay(spec, model, steps, corrupt = false) {
+  const args = ["trace", spec, "-", "--model", model, "--json", "--require-all-fields"];
+  if (model !== "projection") args.push("--require-all-actions");
+  const input = steps.map(s => JSON.stringify(s)).join("\n") + "\n";
+  const result = spawnSync(process.argv[2] ?? "spock", args, { input, encoding: "utf8", timeout: 30000 });
+  if (result.error) throw result.error;
+  assert.equal(result.status, corrupt ? 14 : 0, result.stderr + result.stdout.slice(0, 1000));
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.model, model);
+  assert.equal(report.outcome.kind, corrupt ? "diverges" : "matches");
+  if (corrupt) assert.equal(report.outcome.line, 2);
+  else assert.equal(report.matched, steps.length);
+}
+
+export function checkProtocols() {
+  const checks = [
+    ["quantity-ledger", "resolution", "ok", 0],
+    ["quantity-ledger", "scenario", "ok", 0],
+    ["quantity-ledger", "progress", "ok", 0],
+    ["approval", "approval_paths", "ok", 2],
+    ["approval", "self_approval", "invariant", 0],
+    ["approval", "stale_approval", "invariant", 0],
+    ["visibility", "visibility_paths", "ok", 4],
+    ["visibility", "leaked_count", "invariant", 0],
+    ["visibility", "lost_marking", "invariant", 0],
+    ["timers", "timer_paths", "ok", 5],
+    ["timers", "cancelled_fire", "step_property", 0],
+    ["overlay", "overlay_paths", "ok", 4],
+    ["overlay", "abort_leak", "step_property", 0],
+    ["outbox", "outbox_paths", "ok", 4],
+    ["outbox", "fence_bypass", "step_property", 0],
+  ];
+  for (const [file, model, outcome, witnesses] of checks) {
+    const spec = fileURLToPath(new URL("models/" + file + ".spock", import.meta.url));
+    const result = spawnSync(process.argv[2] ?? "spock", ["check", spec, "--model", model, "--json"],
+      { encoding: "utf8", timeout: 30000 });
+    if (result.error) throw result.error;
+    assert.equal(result.status, 0, result.stderr + result.stdout.slice(0, 1000));
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.model, model);
+    assert.equal(report.outcome.kind, outcome);
+    assert.equal(report.passed, true);
+    assert.deepEqual(report.unchecked, []);
+    assert.equal(report.witnesses?.length ?? 0, witnesses);
+  }
+}

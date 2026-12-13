@@ -1,0 +1,72 @@
+const RAW_COUNT: Bool;
+const DROP_MARKING: Bool;
+type Policy = | Absent | Narrow | Wide
+struct State {
+    rows: Int, low: Int, high: Int, visible: Bool, cleared: Bool,
+    populated: Bool, marked: Bool, policy: Policy, widened: Bool, tightened: Bool, turns: Int,
+}
+fn page(public: Int, secret: Int, visible: Bool) -> (Int, Bool) {
+    let count = if visible { public } else { 0 };
+    (if count > 1 { 1 } else { count }, (if RAW_COUNT { public + secret } else { count }) > 1)
+}
+impl State {
+    action init() -> State {
+        State { rows: 0, low: 0, high: 0, visible: true, cleared: false,
+            populated: false, marked: false, policy: Absent, widened: false, tightened: false, turns: 0 }
+    }
+    action row(self) -> State {
+        require self.rows < 2;
+        Self { ..self, rows: self.rows + 1 }
+    }
+    action link(self, secret: Bool) -> State {
+        require self.rows > 0;
+        if secret { require self.high < 1; Self { ..self, high: self.high + 1 } }
+        else { require self.low < 2; Self { ..self, low: self.low + 1 } }
+    }
+    action hide(self) -> State { Self { ..self, visible: false } }
+    action reveal(self) -> State { require self.high > 0; Self { ..self, cleared: true } }
+    action populate(self) -> State {
+        require self.turns == 0;
+        Self { ..self, populated: true, marked: true }
+    }
+    action add(self) -> State {
+        require self.turns < 3 && self.policy == Absent;
+        Self { ..self, policy: Narrow, turns: self.turns + 1 }
+    }
+    action widen(self) -> State {
+        require self.turns < 3 && self.policy == Narrow;
+        Self { ..self, policy: Wide, widened: true, turns: self.turns + 1 }
+    }
+    action tighten(self) -> State {
+        require self.turns < 3 && self.policy != Absent;
+        Self { ..self, policy: if self.policy == Wide { Narrow } else { Absent },
+            marked: self.marked && (!DROP_MARKING || self.policy == Wide), tightened: true, turns: self.turns + 1 }
+    }
+    action next(self) -> State {
+        any { self.row(), any secret: Bool { self.link(secret) }, self.hide(), self.reveal(),
+            self.populate(), self.add(), self.widen(), self.tighten() }
+    }
+    fn indistinguishable(self) -> Bool {
+        page(self.low, 0, self.visible) == page(self.low, self.high, self.visible)
+    }
+    fn preserved(self) -> Bool { self.populated ==> self.marked }
+    fn boundary() -> Temporal { possibly(fn(s: State) { s.low == 1 && s.high > 0 && s.visible }) }
+    fn revealed() -> Temporal { possibly(fn(s: State) { s.cleared }) }
+    fn empty_path() -> Temporal { possibly(fn(s: State) { !s.populated && s.widened && s.tightened }) }
+    fn populated_path() -> Temporal { possibly(fn(s: State) { s.populated && s.widened && s.tightened }) }
+}
+model visibility {
+    const RAW_COUNT = false;
+    const DROP_MARKING = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::indistinguishable, State::preserved];
+    inductive = [State::indistinguishable, State::preserved];
+    deadlock = false;
+}
+model visibility_paths {
+    ..visibility;
+    properties = [State::boundary, State::revealed, State::empty_path, State::populated_path];
+}
+model leaked_count { ..visibility; const RAW_COUNT = true; expect = invariant(State::indistinguishable); }
+model lost_marking { ..visibility; const DROP_MARKING = true; expect = invariant(State::preserved); }

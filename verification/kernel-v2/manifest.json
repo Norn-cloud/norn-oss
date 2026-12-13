@@ -1,7 +1,7 @@
 {
   "schemaVersion": "norn.verification.kernel-v2/1",
   "quint": "0.35.0",
-  "backend": "veil",
+  "backend": "spock-0.17.0",
   "baseline": "baff794c75dabd2eb908854d072d90ce67da1c37",
   "quantityPrerequisite": {
     "pr": 3356,
@@ -12,14 +12,15 @@
   },
   "models": [
     {
-      "path": "models/commit-admission.qnt",
+      "path": "models/commit-admission.spock",
       "test": "commit_admission_quint_traces",
-      "maxSteps": 8,
       "invariants": [
         "atomicity",
-        "receiptsOnce",
-        "refusalTransparent",
-        "casSafe"
+        "receipts_once",
+        "refusal_transparent",
+        "cas_safe",
+        "verdict",
+        "installed"
       ],
       "bounds": {
         "owners": 2,
@@ -31,21 +32,22 @@
         "failureSeams": 6
       },
       "obligationId": "KERNEL-V2-COMMIT",
-      "checkMode": "explicit"
+      "checkMode": "inductive",
+      "historicalTraceSource": "346d5edce44b9e80b9a71adc9cc9ea5ff323368c:verification/kernel-v2/models/commit-admission.qnt",
+      "replay": "node verification/kernel-v2/admission.mjs spock"
     },
     {
-      "path": "models/quantity-ledger.qnt",
+      "path": "models/quantity-ledger.spock",
       "test": "quantity_v2_quint_traces",
-      "maxSteps": 4,
       "invariants": [
         "conserved",
         "funded",
-        "holdsAreRemainders",
-        "partialConservation",
-        "refusalTransparent",
-        "monotonicClock",
-        "expiredNeverPosts",
-        "keyVersions"
+        "remainders",
+        "partial",
+        "transparent",
+        "monotonic",
+        "expiry",
+        "versions"
       ],
       "bounds": {
         "accounts": 4,
@@ -64,58 +66,10 @@
         "reservationVector": "three legs in one partition: source outgoing, same-source incoming, destination incoming"
       },
       "obligationId": "KERNEL-V2-QUANTITY",
-      "checkMode": "exhaustive-scenarios",
-      "boundedVerdict": "exhaustive-finite-scenarios-passed",
-      "boundedAttempts": [
-        {
-          "maxSteps": 6,
-          "timeoutSeconds": 240,
-          "verdict": "no-verdict"
-        },
-        {
-          "maxSteps": 3,
-          "timeoutSeconds": 240,
-          "verdict": "no-verdict"
-        },
-        {
-          "maxSteps": 1,
-          "timeoutSeconds": 90,
-          "verdict": "no-verdict"
-        },
-        {
-          "maxSteps": 15,
-          "step": "scenario_step",
-          "timeoutSeconds": 300,
-          "verdict": "no-verdict",
-          "diagnostic": "Quint status failure, errors []; wrapper exit 124 after waiting 300.3s for server outcome on second attempt. First attempt no-result. No counterexample or successful result."
-        },
-        {
-          "maxSteps": 4,
-          "step": "conservation_step",
-          "timeoutSeconds": 300,
-          "verdict": "no-verdict",
-          "diagnostic": "Quint status failure, errors []; wrapper exit124 after second attempt waited300.2s. Server reached BoundedChecker, State0: Checking9 state invariants; no checker outcome. Exact finite enumeration is the promoted alternative.",
-          "modelSha256": "e5a4b48d4b767d52df39b8eebcb02858b86ebe2fd147692781a4b8e10321d624",
-          "resultSha256": "28d63b613cf7cf4ea7e38e56ba54036f41cf8a195d4a17413974dd9a1491a339"
-        }
-      ],
-      "checkCommand": "quint test verification/kernel-v2/models/quantity-ledger.qnt --backend rust --match conservation.*Test --max-samples 1 --seed 1",
-      "generalStepVerdict": "sampled only; prior bounded attempts had no verdict",
-      "sampleCommand": "quint run verification/kernel-v2/models/quantity-ledger.qnt --backend rust --n-threads 1 --max-samples 1 --max-steps 80 --seed 1 --step scenario_step --invariant invariant",
-      "boundedScope": "Exact deterministic enumeration, not a bounded model check: all four terminal post/void \u00d7 retry post/void paths of conservation_step through 4 semantic transitions, plus both expiry alternatives of scenario_path through 15. Original submit and full invariant reused; init/every prefix and exact outcomes checked. Finite domains/schedules only; unrestricted step remains sampled.",
-      "boundedModelVerdict": "no-verdict",
-      "enumeration": {
-        "tests": 6,
-        "trajectories": 6,
-        "semanticTransitions": 46,
-        "invariantPrefixChecks": 52,
-        "resolutionPaths": 4,
-        "resolutionSteps": 4,
-        "expiryPaths": 2,
-        "expirySteps": 15,
-        "assertionStutters": 6,
-        "domains": "Resolution: gross slot0/partition0/time0/current fences, reserve2 then partialpost1 then terminal post/void1 then refused retry post/void1. Expiry: original two-reservation/four-partition scenario (scenario_path); choices lazy/scheduled expiry. No nondeterminism in any selected test run. Assertion-only final stutters are excluded from semantic transition/prefix counts."
-      }
+      "checkMode": "inductive-and-exhaustive-scenarios",
+      "historicalTraceSource": "346d5edce44b9e80b9a71adc9cc9ea5ff323368c:verification/kernel-v2/models/quantity-ledger.qnt",
+      "replay": "node verification/kernel-v2/quantity.mjs spock",
+      "finiteScope": "Four terminal post/void and retry paths, two expiry alternatives, and fresh scheduled expiry under weak fairness after advancing time."
     },
     {
       "path": "models/projection-trust.spock",
@@ -146,11 +100,11 @@
     }
   ],
   "modelReplayCorrespondence": {
-    "scope": "Review pins for Spock models, historical trace inputs, SQLite replay and scoped pack reconciliation. Matching hashes establish source identity only. Nightly model checks and sampled host replays remain separate evidence and do not establish general Rust refinement.",
+    "scope": "Review pins for Spock models, historical trace inputs, SQLite replay and scoped pack reconciliation. Matching hashes establish source identity only. Nightly model checks and sampled host replays remain separate evidence and do not establish general Rust refinement. Approval, visibility, timers, overlay and outbox have model checks only. They lack production trace adapters.",
     "sha256": {
-      "verification/kernel-v2/admission.mjs": "f290b128580cfe82a79fb32500ba5c27982ab9b5cdba2fa4c3524bf6b78eba18",
-      "verification/kernel-v2/models/commit-admission.spock": "0987f436f026ebce8241ac73f1f1d0cfa124ed3812dec4057005cf49075115df",
-      "verification/kernel-v2/projection.mjs": "d13b8369767c747e780b21969695c01eeaca65e82ad67a22f3ab89d1af508282",
+      "verification/kernel-v2/admission.mjs": "82e9c3712fbc779b01fc61a8788121091d99886edc2fb5889f88bd6c48395e1a",
+      "verification/kernel-v2/models/commit-admission.spock": "7d5db90c2af7acaf8d1ab17621acc80c69c609323f4eb45e18ef7f738cb9b8a6",
+      "verification/kernel-v2/projection.mjs": "1b44e06e0fc9ed12ea97f55ae89b840e56f665ff1afa205c0c217e2af1989288",
       "verification/kernel-v2/models/projection-trust.spock": "979b0ea03350ae4631369b28a82dc93f40d595dff1738def49f67dc14b4a9b5c",
       "verification/kernel-v2/traces/index.json": "280b2f8f0e28d84900ff54fbe7f6f2bf33447780bb068ee82cb1409852dba9d3",
       "crates/norn-cell/tests/kernel_quint.rs": "b7ba274f8bf0f6963e4c3306c6c790b46103f061d8e401f021cba45e94c63f71",
@@ -162,21 +116,29 @@
       "formal/spock/backup.spock": "c9062e94b8536b6b33a60ca96a1895fce40f6fd93693a18934d870b3d4c27145",
       "crates/norn-checker/src/artifact_set/bindings.rs": "eb739f544e53f5b4b82c79cda6a3a5c2f2463c0ad33d9deaa2bc2286afff17d4",
       "crates/norn-checker/src/artifact_set/pack_instances.rs": "2461a86e3ebb72fa253ea5c7ba10d5aa389b9871346827856dbed76d2e25732b",
-      "crates/norn-checker/tests/artifact_set.rs": "04048172dcfd3b6f749218b45d5c2ef6f7a602cd421656037090cef6de3fbbb9"
+      "crates/norn-checker/tests/artifact_set.rs": "04048172dcfd3b6f749218b45d5c2ef6f7a602cd421656037090cef6de3fbbb9",
+      "verification/kernel-v2/models/quantity-ledger.spock": "df426cdce5dbb2c7ba145174c5840a93f93603c835f04f785319974ab620430a",
+      "verification/kernel-v2/quantity.mjs": "8b9ebe9f5e655d1e26e4590c43e0fc74c0c6aed9f6f6223479fcf8eec85851a9",
+      "verification/kernel-v2/replay.mjs": "92d016435b6ddbe35481741b761cb47434889a4fa0ab6d59a4e61ac21f5f7e9a",
+      "verification/kernel-v2/models/outbox.spock": "6151aee6959e7da41fb6facd083eabdf97ff9587a1635dd327a226013545a74b",
+      "verification/kernel-v2/models/visibility.spock": "587d1d3ab84ab91edb6f176cf5f3bda4a94680a78935133a3335d91026f1e822",
+      "verification/kernel-v2/models/approval.spock": "6373db897acc296de062137b768c4f4cdcad56095fb4830acb2ce3667a262d24",
+      "verification/kernel-v2/models/overlay.spock": "26efdaece3bc47424541ac4e504ab467047b2ba030c12190c802afed9a8482a1",
+      "verification/kernel-v2/models/timers.spock": "bdc105f2978407a887f3c0898003a7adefd58dc4be780226a18729de5647859e"
     }
   },
   "commitAdmissionCorrespondence": {
-    "theorem": "commit_admission.admission_holds",
-    "grade": "Checked proof for production CAS comparisons and replay classification. Exhaustive-finite admission replay reached 2849 states and found counterexamples for rollback and lost-acknowledgement mutants. Retain the Lean proof and existing host traces.",
+    "theorem": "admission",
+    "grade": "Checked proof for production CAS comparisons and replay classification. Exhaustive-finite admission replay reached 2849 states and found counterexamples for rollback and lost-acknowledgement mutants. Spock proves the four admission properties by induction.",
     "correspondence": {
-      "inv_init": "Durable::default is initial. None encodes an empty receipt. A populated receipt carries (owner, expected, input). Fixed arrays replace list_two and list_four.",
+      "inv_init": "Durable::default is initial. Two rows and four receipts are structural. A zero input marks an empty receipt.",
       "inv_step": "Stateright rechecks each submit verdict before merging equal durable states. Request, before and outcome are edge-local. Two owners, four keys, expected 0..4 inclusive, inputs 1 and 2, seams 0..6 inclusive give 560 actions per state. With k occupied keys, choose and permute the keys, split the order between two owners and assign inputs. Sum P(4,k)*(k+1)*2^k over k=0..4 gives 2849 expected durable states.",
       "casSafe": "commit/pre.rs check_versions uses first_conflict. compare_version and cas_safe cover one lookup for any u64: only equality continues, mismatch retains key and both versions, host failure retains the original error. The model uses a single write. Lookup ordering, error short-circuit across multiple keys, and snapshot consistency remain outside Verus. Source pins cover the commit stage, object and link lookups, and action replay adapter. They detect changes for review and do not prove every caller reaches the adapter. Native probes put an earlier read error or stale read before a failing write lookup and require the precise first outcome.",
       "receiptsOnce": "action_commit/mod.rs recorded_call and replay use classify_replay_slot and decide_replay. disposition with replay_result and fresh_iff_vacant binds a matching replay to the exact record and refuses both mismatch and unreadable records. The model encodes owner as object and (expected,input) as input. Production identity comparison, decoding, and caller early return are trusted outside the disposition proof.",
       "refusalTransparent": "Verdict and frame check compares replay, conflict, stale and five rollback seams to the complete pre-state. A rollback that writes must produce a counterexample.",
       "atomicity": "Version sum, event count, effect count and commits agree. Seam 6 persists despite lost acknowledgment. Dropping its effect must produce a counterexample. Counters, persistence, rollback and lost acknowledgments are model transitions. No storage refinement or crash durability claim."
     },
-    "trust": "Verus frontend, vstd, SMT solver, Rust compilation, faithful Quint transcription, Stateright scheduling and state fingerprinting. checked_next_version has its own kernel-l1 contract. Finite correspondence does not retire admission_holds.",
+    "trust": "Verus frontend, vstd, SMT solver, Rust compilation, Spock encoding, Stateright scheduling and state fingerprinting. checked_next_version has its own kernel-l1 contract.",
     "nativeReplay": "cargo test --locked -p norn-kernel --test suites stateright_admission::stateright_admission -- --exact",
     "sha256": {
       "crates/norn-kernel/src/commit_versions.rs": "a507d3d6f0ddfa200e610a4fb2750a3299997113f554804f32392a5706d0bf7f",
@@ -184,9 +146,8 @@
       "crates/norn-kernel/src/commit/stages.rs": "6a1b61f6e7b79c2478566bb92d6b4e62f04e29ae46fa409cdf87c480b9124fbc",
       "crates/norn-kernel/src/commit/pre.rs": "49e6532b408910e6da686018802e069d8b7457f373aef0ec27d152a34ab3d58c",
       "crates/norn-kernel/src/action_commit/mod.rs": "40fccca86d549a1a8398e9b412765a45b9cf30279b15284fbff86104e574eef2",
-      "crates/norn-kernel/tests/stateright_admission.rs": "28fa2fbbd13e253b219b3f36bfa9539f97594d7521547af86538456bd5a7bfa0",
-      "verification/kernel-v2/models/commit-admission.qnt": "254faa48b6e76ac5d300d2dd302c1109d9c216ef4406ca242cff12d9f561a18a",
-      "verification/kernel-v2/models/CommitAdmissionProofs.lean": "5e2f37a3b13a1b6f283b4d8595d1fb8be8e2c431fea849daf37d742fadb3d212"
+      "crates/norn-kernel/tests/stateright_admission.rs": "512fd7bd888fbc389161abd028264c00be63e28be539c9307c5a49368c8b9240",
+      "verification/kernel-v2/models/commit-admission.spock": "7d5db90c2af7acaf8d1ab17621acc80c69c609323f4eb45e18ef7f738cb9b8a6"
     }
   },
   "approvalFencingCorrespondence": {
@@ -335,14 +296,13 @@
   },
   "temporal": {
     "safety": "always(invariant), all three models; bounded safety checked through invariants",
-    "expiryProgress": "stated, not proved: requires advancing time and eventual fresh scheduled Expire; no scheduler fairness theorem"
+    "expiryProgress": "Checked on the finite gross reservation schedule with advancing time and weakly fair fresh scheduled expiry."
   },
   "conformanceCommand": "cargo test --locked --offline -p norn-cell --lib suites::kernel_quint:: -- --nocapture",
   "residuals": [
     "Finite models and sampled traces are not unbounded Rust refinement.",
     "No OS/fs durability, host scheduler fairness, external delivery, authorization noninterference, or i128 overflow theorem.",
-    "Quantity reservation vectors have three legs in one unit/layer partition; multi-partition vectors, reversal, account-limit admission, and growing-net-hold remainders are outside this bounded model. Existing quantity v2 regressions cover additional cases.",
-    "Quantity has no bounded model-check verdict. Exhaustive enumeration covers only the six named deterministic paths (four 4-step resolution paths and two 15-step expiry paths); unrestricted step remains sampled."
+    "Quantity reservation vectors have three legs in one unit/layer partition; multi-partition vectors, reversal, account-limit admission, and growing-net-hold remainders are outside this bounded model. Existing quantity v2 regressions cover additional cases."
   ],
   "obligations": [
     {
