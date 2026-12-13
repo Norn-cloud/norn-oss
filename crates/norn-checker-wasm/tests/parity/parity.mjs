@@ -44,6 +44,16 @@ const calls = {
     probe: JSON.parse(read(c.probe)),
     exercises: [{ surface: "web", expectedAccess: "allowed", outcome: { projection: JSON.parse(read(c.report)) } }],
   })),
+  checkLawSet: (c) => {
+    let laws = read("fixtures/law-ir/laws.json");
+    if (c.predicate !== undefined) {
+      const old = JSON.stringify("self.amount != self.approved_amount");
+      assert.equal(laws.split(old).length, 2);
+      laws = laws.replace(old, () => JSON.stringify(c.predicate));
+    }
+    const base = read("fixtures/law-ir/entities.json");
+    return abi.checkArtifactSet(laws, `{"base":${base}}`);
+  },
   checkArtifactSet: (c) => abi.checkArtifactSet(artifactsText(c), contextText(c)),
   lifecycleDiagrams: (c) => abi.lifecycleDiagrams(artifactsText(c)),
   ruleGrades: (c) => abi.ruleGrades(artifactsText(c)),
@@ -72,6 +82,16 @@ for (const c of cases) {
     output = `error: ${error instanceof Error ? error.message : String(error)}`;
   }
   const native = readFileSync(join(nativeDir, `${c.name}.out`), "utf8");
+  if (c.call === "checkLawSet") {
+    for (const raw of [native, output]) {
+      const report = JSON.parse(raw);
+      assert.equal(report.admitted, c.expectedAdmission.admitted, c.name);
+      if (!report.admitted) {
+        assert.ok(report.diagnostics.diagnostics.some((d) =>
+          d.code === c.expectedDiagnostic && d.severity === "error"), c.name);
+      }
+    }
+  }
   const match = c.name === "structural-with-base" && !output.startsWith("error:")
     ? JSON.parse(output).baseMatches[0]
     : undefined;

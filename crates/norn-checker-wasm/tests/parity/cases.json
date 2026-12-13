@@ -2,6 +2,49 @@
   "_comment": "Native-vs-wasm parity cases. tests/parity.rs runs each natively; parity.mjs runs each against the built npm package and compares the output bytes. `artifacts`/`base` are repo-relative envelope files joined into JSON arrays; `inlineLayoutOn` adds legacy editor fields for layout regressions; `artifactsText` is raw argument text; `context` members are appended to the context object.",
   "cases": [
     {
+      "name": "law-approval-admitted",
+      "call": "checkLawSet",
+      "expectedAdmission": {
+        "admitted": true
+      }
+    },
+    {
+      "name": "law-approval-missing",
+      "call": "checkLawSet",
+      "expectedAdmission": {
+        "admitted": false
+      },
+      "predicate": "self.missing == 1",
+      "expectedDiagnostic": "law.model.predicate_type"
+    },
+    {
+      "name": "law-approval-nonboolean",
+      "call": "checkLawSet",
+      "expectedAdmission": {
+        "admitted": false
+      },
+      "predicate": "self.amount",
+      "expectedDiagnostic": "law.model.predicate_type"
+    },
+    {
+      "name": "law-approval-wrong-type",
+      "call": "checkLawSet",
+      "expectedAdmission": {
+        "admitted": false
+      },
+      "predicate": "self.amount == 'wrong'",
+      "expectedDiagnostic": "law.model.predicate_type"
+    },
+    {
+      "name": "law-approval-precision",
+      "call": "checkLawSet",
+      "expectedAdmission": {
+        "admitted": false
+      },
+      "predicate": "self.amount == 9007199254740993.00000000000000000000000000001",
+      "expectedDiagnostic": "law.model.predicate_type"
+    },
+    {
       "name": "commerce-client-evidence",
       "call": "compareClients",
       "probe": "fixtures/completeness/commerce.json",

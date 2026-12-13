@@ -25,34 +25,22 @@ fn read(path: &str) -> String {
     let p = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../{path}"));
     std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{path}: {e}"))
 }
-fn inline_layout(mut a: Value) -> Value {
+fn inline_layout(src: &str) -> String {
+    let mut a: Value = serde_json::from_str(src).expect("fixture JSON");
     let g = a.pointer_mut("/payload/graph").expect("graph");
     g["viewport"] = serde_json::json!({"x":12.5,"y":-4,"zoom":1.25});
-    for (arr, k, v) in [
-        ("nodes", "description", "editor-only node description"),
-        ("edges", "targetHandle", "editor-target"),
-    ] {
-        g[arr][0][k] = Value::String(v.into());
-    }
-    a
+    g["nodes"][0]["description"] = "editor-only node description".into();
+    g["edges"][0]["targetHandle"] = "editor-target".into();
+    a.to_string()
 }
 fn array_text(case: &Value, key: &str) -> String {
     let inline = case["inlineLayoutOn"].as_str() == Some(key);
     let mut files = Vec::new();
     for p in case[key].as_array().into_iter().flatten() {
         let src = read(p.as_str().expect("path"));
-        if inline {
-            let v: Value = serde_json::from_str(&src).expect("fixture JSON");
-            files.push(serde_json::to_string(&inline_layout(v)).expect("inline JSON"));
-        } else {
-            files.push(src);
-        }
+        files.push(if inline { inline_layout(&src) } else { src });
     }
     format!("[{}]", files.join(","))
-}
-fn artifacts_text(case: &Value) -> String {
-    let text = case["artifactsText"].as_str();
-    text.map_or_else(|| array_text(case, "artifacts"), str::to_owned)
 }
 fn context_text(case: &Value) -> String {
     let mut parts = vec![format!("\"base\":{}", array_text(case, "base"))];
@@ -65,8 +53,20 @@ fn context_text(case: &Value) -> String {
 }
 fn run(case: &Value) -> String {
     let s = |k: &str| case[k].as_str().expect(k);
-    let arts = || artifacts_text(case);
+    let arts = || match case["artifactsText"].as_str() {
+        Some(text) => text.to_owned(),
+        None => array_text(case, "artifacts"),
+    };
     let res = match s("call") {
+        "checkLawSet" => {
+            let laws = read("fixtures/law-ir/laws.json");
+            let old = r#""self.amount != self.approved_amount""#;
+            assert_eq!(laws.matches(old).count(), 1);
+            let replacement = case.get("predicate").map(Value::to_string);
+            let laws = laws.replace(old, replacement.as_deref().unwrap_or(old));
+            let base = read("fixtures/law-ir/entities.json");
+            w::check_artifact_set_json(&laws, &format!(r#"{{"base":{base}}}"#))
+        }
         "checkArtifactSet" => w::check_artifact_set_json(&arts(), &context_text(case)),
         "lifecycleDiagrams" => w::lifecycle_diagrams_json(&arts()),
         "ruleGrades" => w::rule_grades_json(&arts()),
@@ -110,7 +110,9 @@ fn writes_native_outputs_for_the_wasm_parity_run() {
     for case in &cases {
         let name = case["name"].as_str().expect("name");
         assert!(names.insert(name), "duplicate case {name}");
-        let expected = case.get("expectedCore");
+        let expected = case
+            .get("expectedCore")
+            .or_else(|| case.get("expectedAdmission"));
         if expected.is_none() && dir.is_none() {
             continue;
         }
@@ -120,7 +122,7 @@ fn writes_native_outputs_for_the_wasm_parity_run() {
                 let prefix = case["errorPrefix"].as_str().unwrap_or("error: ");
                 assert!(actual.starts_with(prefix), "{case}: {actual}");
             } else {
-                let report: Value = serde_json::from_str(&actual).expect("Core report");
+                let report: Value = serde_json::from_str(&actual).expect("ABI report");
                 for (key, value) in expected.as_object().expect("expected report fields") {
                     assert_eq!(report.get(key.as_str()), Some(value), "{name}: {key}");
                 }
@@ -154,10 +156,8 @@ fn check_matches_the_checker_called_directly() {
                 tenant_id: id,
                 namespace: &ns,
             });
-        let fsm_v = &c["context"]["flowSourceMap"];
-        let fsm = fsm_v
-            .as_object()
-            .map(|_| serde_json::from_value(fsm_v.clone()).expect("fsm"));
+        let fsm: Option<_> =
+            serde_json::from_value(c["context"]["flowSourceMap"].clone()).expect("fsm");
         let (cand, inst) = (
             norn_ir::runtime::encode(&artifacts).expect("fixture"),
             norn_ir::runtime::encode(&base).expect("fixture"),
