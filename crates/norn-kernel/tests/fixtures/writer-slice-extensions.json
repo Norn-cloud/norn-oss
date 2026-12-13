@@ -140,7 +140,7 @@
             "rules": [
               {
                 "_id": "r0",
-                "condition": "",
+                "c": "",
                 "f": "[{op: 'transition', objectType: 'test.Order', key: event.input.id, lifecycle: 'status', transition: 'fulfil'}]",
                 "cm": "[]",
                 "t": "[]"
