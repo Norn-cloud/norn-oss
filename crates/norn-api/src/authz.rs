@@ -570,10 +570,7 @@ mod tests {
                 Ok(())
             }
         }
-        let cell_scope = CellScope {
-            org_id: "org_demo".into(),
-            environment_id: "dev".into(),
-        };
+        let cell_scope = crate::scope::demo_scope();
         assert!(
             ReadMetadata
                 .authorize(&AccessRequest {

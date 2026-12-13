@@ -77,7 +77,8 @@ fn original_versions_and_independent_decisions() -> TestResult {
         }
         assert!(run.original("demo.patch", "again").is_none());
         compare_history(&run, twice)?;
-        assert!(start(who).is_none() && empty_batch()?.window.is_some());
+        assert!(start(who).is_none());
+        assert!(empty_batch()?.window.is_some());
         let db = NativeEngine::open(path, norn_cell::StoreOptions::default())?;
         let sql = "DELETE FROM _norn_fact_values WHERE object_type='demo.Item' AND version=1";
         db.execute(sql, &[])?;
@@ -87,15 +88,18 @@ fn original_versions_and_independent_decisions() -> TestResult {
         db.execute(&sql, &[])?;
         assert!(empty_batch()?.window.is_none());
 
-        let mut denied_cell = open_scoped_file(&dir.path().join("denied"), &docs)?;
-        assert!(denied_cell.evidence(&scope_query(), who, &pins).is_some());
+        let mut denied_cell = open_scoped_file(&path.with_extension("acl"), &docs)?;
         let mirror = Arc::new(SourceAclMirror::new(Arc::new(ManualClock::at(0))));
+        denied_cell.host.source_acl = Some(Arc::clone(&mirror));
+        let capture = || denied_cell.evidence(&scope_query(), who, &pins);
+        let retained = capture().ok_or("before source ACL")?;
+        assert!(retained.original_batch(&[]).is_some());
         let mapping = serde_json::from_str(
             r#"{"connectorId":"fixture","sourceSystem":"fixture","dataset":"fixture","freshnessTtlMs":60000,"sourceObjectIdField":"id","aclVersionField":"version","syncedAtField":"syncedAt","bindings":[]}"#,
         )?;
         mirror.govern("demo.Item", &mapping).map_err(rerr)?;
-        denied_cell.host.source_acl = Some(mirror);
-        assert!(denied_cell.evidence(&scope_query(), who, &pins).is_none());
+        assert!(retained.original_batch(&[]).is_none());
+        assert!(capture().is_none());
     }
     Ok(())
 }

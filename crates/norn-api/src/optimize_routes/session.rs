@@ -199,7 +199,7 @@ mod tests {
     use super::*;
     use crate::authz::{AccessRequest, Operation, read_denied};
     use crate::optimize_routes::run_optimization;
-    use crate::scope::{CellScope, ScopeQuery};
+    use crate::scope::{ScopeQuery, demo_scope};
 
     struct Readers;
 
@@ -214,10 +214,7 @@ mod tests {
     }
 
     fn demo_host() -> Result<DevHost<NativeEngine>, Box<dyn std::error::Error>> {
-        let scope = CellScope {
-            org_id: "org_demo".into(),
-            environment_id: "dev".into(),
-        };
+        let scope = demo_scope();
         let store = HostStore::open_in_memory(Model::from_definitions(&[], &[])?)?;
         let host =
             DevHost::from_store(store, scope, |_| BTreeMap::new()).map_err(|e| format!("{e:?}"))?;
