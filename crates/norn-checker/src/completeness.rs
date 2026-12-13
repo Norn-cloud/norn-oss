@@ -490,6 +490,8 @@ fn receipt(e: &Observation) -> DecisionReceipt<'_> {
 struct Observations<'a> {
     /// A receipt must have a single resolved parent across all deliveries, even late retries.
     decision_parents: BTreeMap<DecisionReceipt<'a>, Option<&'a str>>,
+    /// Different versions can share a commit, but never move its original position.
+    decision_positions: BTreeMap<&'a str, Option<u64>>,
     by_action: BTreeMap<&'a str, Vec<&'a Observation>>,
     effects: BTreeMap<&'a str, Vec<&'a Observation>>,
     instances: BTreeMap<&'a str, &'a Observation>,
@@ -573,7 +575,14 @@ fn observations<'a>(
     let canonical = |id| aliases.get(&id).copied().unwrap_or(id);
     let parent = |e: &'a Observation| e.trigger_ref.as_deref().map(canonical);
     for (&id, &e) in &index.instances {
-        if e.kind == Kind::Decision && !e.version_refs.is_empty() {
+        if e.kind == Kind::Decision {
+            let position = index
+                .decision_positions
+                .entry(&e.commit_ref)
+                .or_insert(Some(e.commit_seq));
+            if *position != Some(e.commit_seq) {
+                *position = None;
+            }
             let request = parent(e);
             let owner = index.decision_parents.entry(receipt(e)).or_insert(request);
             if *owner != request {
@@ -712,7 +721,8 @@ fn evaluate(
     for e in effects.filter(|e| e.action == a.effect) {
         if expected == Kind::Decision && e.kind == Kind::Decision {
             conflicting_decision |= e.commit_seq <= a.deadline_commit
-                && events.decision_parents.get(&receipt(e)) == Some(&None);
+                && (events.decision_parents.get(&receipt(e)) == Some(&None)
+                    || events.decision_positions.get(e.commit_ref.as_str()) == Some(&None));
             let identity = (e.commit_seq, &e.version_refs, &e.keys, e.grade);
             if let Some(prior) = decisions.insert(&e.commit_ref, identity)
                 && prior != identity

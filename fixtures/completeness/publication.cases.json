@@ -1,4 +1,50 @@
 {
+  "publication unaffected by a distinct late decision": {
+    "assertion": "publication",
+    "trigger": "doc-3",
+    "verdict": "satisfied",
+    "reason": "matched",
+    "replay": 3,
+    "set": {
+      "/evidence/0/observations/5/instanceRef": "redirected",
+      "/evidence/0/observations/5/triggerRef": "doc-1",
+      "/evidence/0/observations/5/commitSeq": 11,
+      "/evidence/0/observations/5/versionRefs": [
+        "different-version"
+      ],
+      "/evidence/0/observations/5/commitRef": "independent-late-commit"
+    }
+  },
+  "permission retry with changed parent and version after deadline": {
+    "assertion": "permission",
+    "trigger": "doc-3",
+    "verdict": "missing_evidence",
+    "reason": "unlinked_effect",
+    "replay": 3,
+    "set": {
+      "/evidence/0/observations/5/instanceRef": "redirected",
+      "/evidence/0/observations/5/triggerRef": "doc-1",
+      "/evidence/0/observations/5/commitSeq": 11,
+      "/evidence/0/observations/5/versionRefs": [
+        "different-version"
+      ]
+    }
+  },
+  "publication retry with changed parent and version after deadline": {
+    "assertion": "publication",
+    "trigger": "doc-3",
+    "verdict": "missing_evidence",
+    "reason": "unlinked_effect",
+    "replay": 3,
+    "set": {
+      "/evidence/0/observations/5/instanceRef": "redirected",
+      "/evidence/0/observations/5/triggerRef": "doc-1",
+      "/evidence/0/observations/5/commitSeq": 11,
+      "/evidence/0/observations/5/versionRefs": [
+        "different-version"
+      ]
+    }
+  },
   "permission retry redirected after deadline": {
     "assertion": "permission",
     "trigger": "doc-3",
