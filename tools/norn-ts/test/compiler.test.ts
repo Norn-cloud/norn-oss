@@ -146,6 +146,20 @@ test.each([
   }
 }, 60_000)
 
+test.each([
+  ["decisions/ordered-fold", "typed-ordered-fold"],
+  ["jewelry/cp3-folds", "jewelry-folds"],
+] as const)("the %s compiler output matches the Rust fold evaluator input", (source, golden) => {
+  const fixture = join(TOOL_ROOT, "fixtures", source + ".source.ts")
+  const jewelry = golden === "jewelry-folds"
+  const modules = jewelry ? [join(TOOL_ROOT, "fixtures/stock/stock.source.ts"), fixture] : [fixture]
+  const pack = compilePack(fixture, { scope, root, modules })
+  if (!pack.ok) assert.fail(JSON.stringify(pack.failures))
+  const artifacts = jewelry ? pack.artifacts.filter(a => a && typeof a === "object" && "namespace" in a && a.namespace === "jewelry") : pack.artifacts
+  const expected = readFileSync(join(root, "crates/norn-expr/tests/fixtures/decision", golden + ".json"), "utf8")
+  assert.equal(canonicalJson(artifacts), canonicalJson(JSON.parse(expected)))
+}, 60_000)
+
 test.each(["items", "initial"])("a wider %s schema cannot bypass closed fold operands through aliases", operand => {
   const source = readFileSync(join(TOOL_ROOT, "fixtures/decisions/ordered-fold.source.ts"), "utf8")
   const widened = operand === "items"
