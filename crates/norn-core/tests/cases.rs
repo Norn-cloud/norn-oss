@@ -187,7 +187,7 @@ fn month_arithmetic_clamps_or_rejects_month_ends() {
             "{entry}"
         );
     }
-    crate::check_property(["monthProgram"], conformance);
+    crate::check_property(["monthProgram"], assert_conformance);
 }
 #[test]
 fn intervals_overlap_matches_1296_point_oracle_and_is_conservatively_fallible() {

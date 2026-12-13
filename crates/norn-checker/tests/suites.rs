@@ -1,11 +1,3 @@
-//! `norn-checker`'s integration tests, built as one test binary.
-//!
-//! Each `tests/<name>.rs` is the module `<name>` here, so nextest names a test
-//! `binary_id(norn-checker::suites)` and `test(=<name>::<test>)`, and
-//! `cargo test -p norn-checker --test suites <name>::` runs one former binary.
-//! A `#[path]` module owns its directory as a crate root does, so each suite's
-//! own `mod` and `#[path]` helpers resolve as they did when it was a binary.
-//! Use a plain module declaration for suites without nested modules.
 #![allow(
     dead_code,
     unreachable_pub,

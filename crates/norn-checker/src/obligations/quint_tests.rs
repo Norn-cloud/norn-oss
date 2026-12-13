@@ -67,10 +67,11 @@ fn eval_admitted(admitted: &AdmittedCore, alias: &str, values: &[(&str, CoreValu
     }
     let inputs = ValidatedInputs::new(admitted, Vec::new(), reads).expect("validated inputs");
     let exit = eval(admitted, &inputs).expect("Core evaluation").exit;
-    let EvalExit::Value(value) = exit else {
-        return Option::None.expect("Core exited without value");
-    };
-    value
+    match exit {
+        EvalExit::Value(value) => Some(value),
+        EvalExit::Trap(_) | EvalExit::OutOfFuel => None,
+    }
+    .expect("Core exited without value")
 }
 fn eval_lowered(source: &str, values: &[(&str, i128)], expected: ExprType) -> ExprVal {
     let mut symbols = BTreeMap::new();
@@ -82,10 +83,11 @@ fn eval_lowered(source: &str, values: &[(&str, i128)], expected: ExprType) -> Ex
     explicit_expr::eval(&node, &env).expect("lowered evaluation")
 }
 fn lowered_int(source: &str, values: &[(&str, i128)]) -> i128 {
-    let ExprVal::Int(value) = eval_lowered(source, values, ExprType::Int) else {
-        return Option::None.expect("lowered Int");
-    };
-    value
+    match eval_lowered(source, values, ExprType::Int) {
+        ExprVal::Int(value) => Some(value),
+        ExprVal::Bool(_) => None,
+    }
+    .expect("lowered Int")
 }
 #[test]
 fn exact_decimal_lowering_agrees_with_native_arithmetic() {
