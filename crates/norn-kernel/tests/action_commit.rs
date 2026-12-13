@@ -37,6 +37,9 @@ use std::convert::Infallible;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "stateright_approval.rs"]
 mod stateright_approval;
+#[cfg(kernel_trace)]
+#[path = "../../../verification/kernel-v2/drivers/approval.rs"]
+mod approval_trace;
 const CHANGED: &str = "action.approved_intent_changed";
 const ORDER: &str = "commerce.SalesOrder";
 const NAMED: &str = "commerce.NamedOrder";

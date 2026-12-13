@@ -100,7 +100,7 @@
     }
   ],
   "modelReplayCorrespondence": {
-    "scope": "Review pins for Spock models, historical trace inputs, SQLite replay and scoped pack reconciliation. Matching hashes establish source identity only. Nightly model checks and sampled host replays remain separate evidence and do not establish general Rust refinement. Approval, visibility, timers, overlay and outbox have model checks only. They lack production trace adapters.",
+    "scope": "Nightly runs compare generated and targeted traces with kernel and SQLite observations. Admission, quantity and projection share retained histories with SQLite replay. These are sampled checks, not a proof of Rust refinement.",
     "sha256": {
       "verification/kernel-v2/admission.mjs": "82e9c3712fbc779b01fc61a8788121091d99886edc2fb5889f88bd6c48395e1a",
       "verification/kernel-v2/models/commit-admission.spock": "7d5db90c2af7acaf8d1ab17621acc80c69c609323f4eb45e18ef7f738cb9b8a6",
@@ -121,10 +121,18 @@
       "verification/kernel-v2/quantity.mjs": "8b9ebe9f5e655d1e26e4590c43e0fc74c0c6aed9f6f6223479fcf8eec85851a9",
       "verification/kernel-v2/replay.mjs": "92d016435b6ddbe35481741b761cb47434889a4fa0ab6d59a4e61ac21f5f7e9a",
       "verification/kernel-v2/models/outbox.spock": "6151aee6959e7da41fb6facd083eabdf97ff9587a1635dd327a226013545a74b",
-      "verification/kernel-v2/models/visibility.spock": "587d1d3ab84ab91edb6f176cf5f3bda4a94680a78935133a3335d91026f1e822",
+      "verification/kernel-v2/models/visibility.spock": "f6e552471339c942ce59d7bc33f9ad0285c4034bb9674fd8beb47657c427c7b2",
       "verification/kernel-v2/models/approval.spock": "6373db897acc296de062137b768c4f4cdcad56095fb4830acb2ce3667a262d24",
       "verification/kernel-v2/models/overlay.spock": "26efdaece3bc47424541ac4e504ab467047b2ba030c12190c802afed9a8482a1",
-      "verification/kernel-v2/models/timers.spock": "bdc105f2978407a887f3c0898003a7adefd58dc4be780226a18729de5647859e"
+      "verification/kernel-v2/models/timers.spock": "bdc105f2978407a887f3c0898003a7adefd58dc4be780226a18729de5647859e",
+      "verification/kernel-v2/conformance.mjs": "b062147ec9519420850809127ce17fd05e060313657ca4679e86a9ef48d6ac0b",
+      "verification/kernel-v2/drivers/approval.rs": "5a11572553b73487057bf3cc6606d08eeb9109e8eda714e5ced3ed20988fbec5",
+      "verification/kernel-v2/drivers/migration.rs": "e61a3ec1bf6af12aa0927044c37084e1fbc66de83856e007eafbef28922a14d4",
+      "verification/kernel-v2/drivers/outbox.rs": "d254ee6d1424dc7cb10f7fe00ec53bf0f96f2b2bc6f43484f9a1e55bb931eab0",
+      "verification/kernel-v2/drivers/overlay.rs": "25a2456465e19fb7877f74636cc437fb745a920cef74637505f4943835c58aeb",
+      "verification/kernel-v2/drivers/stream.rs": "b10866b9bc712099cb60a9918643b8169e1d87d90187420d23f9e95655d2da5c",
+      "verification/kernel-v2/drivers/timers.rs": "b5aa23246a91d9d50fe2917105a0298e4c06b67e0e19e7e949ae1fe5bad73ad6",
+      "verification/kernel-v2/drivers/visibility.rs": "0b5fe6adbb7b65a3f44014631549ff9c4611c85a60d4dbb04bc4f584a66b1d56"
     }
   },
   "commitAdmissionCorrespondence": {
