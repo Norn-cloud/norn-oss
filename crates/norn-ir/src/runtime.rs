@@ -304,7 +304,10 @@ impl Decimal {
                 | rust_decimal::Error::LessThanMinimumPossibleValue => {
                     "number exceeds the exact decimal range".to_owned()
                 }
-                other => other.to_string(),
+                rust_decimal::Error::ErrorString(_)
+                | rust_decimal::Error::Underflow
+                | rust_decimal::Error::ScaleExceedsMaximumPrecision(_)
+                | rust_decimal::Error::ConversionTo(_) => error.to_string(),
             })
     }
 

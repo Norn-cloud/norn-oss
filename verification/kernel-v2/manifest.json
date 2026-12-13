@@ -229,7 +229,7 @@
       "crates/norn-core/src/num.rs": "11bbb5920c7da77502913ad69efc44cd17d344441ef8781268dca5804f72f7a5",
       "crates/norn-expr/src/convert.rs": "8078c02f9ea2bba7b3fa60f3cf75c6a568ae534916426309644d82dca3ae138b",
       "crates/norn-ir/src/rounding.rs": "182b3bf1b069b06dbfc77cbc7f9d106ab4aa3da07f6d14d214b4f11fda949037",
-      "crates/norn-ir/src/runtime.rs": "cccb6dceedb9bcdc343b82a572a649d40ae31cffe3071c3257723ae60489933a",
+      "crates/norn-ir/src/runtime.rs": "201c0735f442640988ce696cf9caa99166e3632830e67eae6d506fdd62c4c9f2",
       "crates/norn-ir/tests/golden/runtime-decimals.json": "d2c00559c1658176104d5d50a20272560ebd1a0dd6ec95ff1c5e3c7037fbc5da",
       "crates/norn-checker/src/exact_rational.rs": "da56bc6c6852abd76078e21e81a6955152b516a937c6027efe5a72554c63b3c7",
       "crates/norn-ir/src/quantity_ledger/decimal.rs": "8af4dfab03dfae87f26afb422853a6c48e4f2223e79852b5c50a5ad8284e10df",
