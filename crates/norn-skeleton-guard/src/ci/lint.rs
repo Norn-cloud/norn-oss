@@ -287,9 +287,15 @@ impl<'ast> Visit<'ast> for Lints<'_> {
             && let Ok(args) = mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated)
             && args.len() == 1
             && let Some(condition) = args.first()
-            && let Expr::MethodCall(call) = (match condition {
-                Expr::Unary(unary) if matches!(unary.op, syn::UnOp::Not(_)) => unary.expr.as_ref(),
-                other => other,
+            && let Expr::MethodCall(call) = (if let Expr::Unary(syn::ExprUnary {
+                op: syn::UnOp::Not(_),
+                expr,
+                ..
+            }) = condition
+            {
+                expr.as_ref()
+            } else {
+                condition
             })
             && call.method == "is_empty"
             && call.args.is_empty()
