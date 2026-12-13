@@ -444,6 +444,120 @@ jobs:
             echo '```'
             echo 'Only after confirming the digest and intended additive changes, copy the JSON into crates/norn-cli/cli.contract.json and rerun CI.'
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Recover tracked fixture changes for review
+        id: fixtures
+        if: failure() && steps.tasks.outcome == 'failure' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (matrix.task == 'native-1' || matrix.task == 'checks-runtime' || matrix.task == 'checks')
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          # Never forward the runner's command files, OIDC, cache credentials or pin update flags.
+          clean=(env -i "PATH=$PATH" "HOME=$HOME" "RUSTUP_TOOLCHAIN=$RUSTUP_TOOLCHAIN" CI=true)
+          if [[ $NORN_CI_TASK == native-1 ]]; then
+            # Reuse the exact nextest executable. Never rebuild after a compile failure.
+            test_name=typed_payload_roots_schema::payload_root_schemas_are_checked_in_and_current
+            grep -qF "$test_name" target/nextest/ci-rest-1/junit.xml || exit 0
+            suites=()
+            for dep in target/debug/deps/suites-*.d; do
+              [[ -f $dep && -x ${dep%.d} && ! -L ${dep%.d} ]] || continue
+              if grep -qF 'crates/norn-ir/tests/suites.rs' "$dep"; then suites+=("$PWD/${dep%.d}"); fi
+            done
+            (( ${#suites[@]} == 1 )) || exit 0
+            git diff --quiet "$GITHUB_SHA" -- crates/norn-ir/schema
+            (
+              cd crates/norn-ir
+              if "${clean[@]}" "${suites[0]}" "$test_name" --exact; then exit 0; fi
+              "${clean[@]}" NORN_IR_UPDATE_PAYLOAD_SCHEMAS=1 "${suites[0]}" "$test_name" --exact |
+                tee /dev/stderr | grep -F 'test result: ok. 1 passed;'
+            )
+          else
+            script=scripts/dev/refresh-core-fixtures.ts
+            bin=$PWD/target/moon/native/norn
+            [[ -f $script && ! -L $script && -f $bin && -x $bin && ! -L $bin ]] || exit 0
+            for dep in effect tsrs; do
+              [[ -f tools/norn-ts/node_modules/$dep/package.json ]] || exit 0
+            done
+            git cat-file -e "$GITHUB_SHA:$script" || exit 0
+            roots=(registry/core/artifacts registry/packs fixtures/packs fixtures/stress fixtures/demo/explorer crates/norn-cell/tests/fixtures)
+            git diff --quiet "$GITHUB_SHA" -- "$script" fixtures/refusal "${roots[@]}"
+            "${clean[@]}" NORN_BIN="$bin" bun "$script"
+            git diff --quiet "$GITHUB_SHA" -- fixtures/refusal crates/norn-ir/tests/golden/law-pins.json
+            if git diff --quiet "$GITHUB_SHA" -- "${roots[@]}"; then exit 0; fi
+            "${clean[@]}" CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_DEV_DEBUG=0 \
+              cargo test --locked -p norn-ir --test suites law_ir::every_repository_law_keeps_its_canonical_bytes_and_pin -- --exact |
+              tee /dev/stderr | grep -F 'test result: ok. 1 passed;'
+          fi
+          # Build a patch only from regular blobs in the tested merge, never the worktree as a whole.
+          python3 -I - <<'PY'
+          import hashlib, json, os, re, subprocess, sys, tempfile
+          from pathlib import Path
+
+          allowed = re.compile(
+              r"(?:(?:registry/core|(?:registry|fixtures)/packs/[\w.-]+)/artifacts/[\w.-]+"
+              r"|fixtures/stress/purchase(?:-mutant)?|fixtures/demo/explorer/three-systems\.definitions"
+              r"|crates/norn-cell/tests/fixtures/(?:mapping-bundle-main-definitions|rea-inventory))\.json",
+              re.ASCII,
+          )
+          if os.environ["NORN_CI_TASK"] == "native-1":
+              allowed = re.compile(r"crates/norn-ir/schema/[\w.-]+\.schema\.json", re.ASCII)
+          sha = os.environ["GITHUB_SHA"]
+          root = Path(tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"]))
+          for side in ("a", "b"):
+              (root / side).mkdir()
+          tree = subprocess.check_output(["git", "ls-tree", "-r", "-z", sha, "registry", "fixtures", "crates/norn-cell/tests/fixtures", "crates/norn-ir/schema"])
+          for row in tree.split(b"\0")[:-1]:
+              meta, name = row.decode().split("\t", 1)
+              if not allowed.fullmatch(name) or not meta.startswith("100644 blob "):
+                  continue
+              path = Path(name)
+              if path.resolve() != path.absolute() or not path.is_file() or path.stat().st_mode & 0o111:
+                  raise SystemExit(f"Unsafe fixture: {name}")
+              data = path.read_bytes()
+              blob = meta.split()[2]
+              if hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() == blob:
+                  continue
+              json.loads(data.decode(), parse_constant=lambda value: sys.exit(f"Invalid JSON: {value}"))
+              for side, content in (("a", subprocess.check_output(["git", "cat-file", "blob", blob])), ("b", data)):
+                  target = root / side / name
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  target.write_bytes(content)
+          diff = subprocess.run(["git", "diff", "--no-index", "--no-prefix", "--no-renames", "--no-ext-diff",
+                                 "--no-textconv", "--no-color", "a", "b"], cwd=root, stdout=subprocess.PIPE)
+          if diff.returncode == 0:
+              sys.exit()
+          if diff.returncode != 1 or not diff.stdout:
+              raise SystemExit("Cannot generate fixture patch")
+          patch = root / "fixtures.patch"
+          patch.write_bytes(diff.stdout)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print(f"patch={patch}", file=out)
+              print(f"digest={hashlib.sha256(diff.stdout).hexdigest()}", file=out)
+          PY
+      - name: Publish the fixture patch for review
+        id: publish-fixtures
+        if: failure() && steps.fixtures.outcome == 'success' && steps.fixtures.outputs.patch != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: core-fixtures-${{ matrix.task }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ steps.fixtures.outputs.patch }}
+          retention-days: 1
+          if-no-files-found: error
+      - name: Explain how to review the fixture patch
+        if: failure() && steps.publish-fixtures.outcome == 'success'
+        env:
+          DIGEST: ${{ steps.fixtures.outputs.digest }}
+        run: |
+          {
+            echo "### Fixture candidate from $NORN_CI_TASK for merge $GITHUB_SHA"
+            echo 'Use a clean checkout of this exact merge. Treat the patch as untrusted. Download within one day.'
+            echo '```bash'
+            echo "test \"\$(git rev-parse HEAD)\" = $GITHUB_SHA &&"
+            echo 'dir=$(mktemp -d) &&'
+            echo "gh run download $GITHUB_RUN_ID -R $GITHUB_REPOSITORY -n core-fixtures-$NORN_CI_TASK-$GITHUB_SHA-$GITHUB_RUN_ATTEMPT -D \"\$dir\" &&"
+            echo "echo \"$DIGEST  \$dir/fixtures.patch\" | sha256sum -c - &&"
+            echo 'git apply --stat --check "$dir/fixtures.patch" && sed -n l "$dir/fixtures.patch"'
+            echo '```'
+            echo 'Review every path and JSON change. Only after approval, run `git apply "$dir/fixtures.patch"` and rerun strict CI. This does not clear the original failure.'
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Pack the Moon task cache for the cache job
         env:
           TASK_RESULT: ${{ steps.tasks.outcome }}
