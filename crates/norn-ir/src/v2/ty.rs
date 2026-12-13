@@ -39,6 +39,15 @@ pub struct DecimalTy {
     pub rounding: Option<Rounding>,
 }
 
+impl DecimalTy {
+    /// Whether the original coefficient fits at this scale. Normalizing first
+    /// would silently discard declared fraction digits, including trailing zeros.
+    #[must_use]
+    pub fn fits_exact(mantissa: i128, scale: u8) -> bool {
+        rust_decimal::Decimal::try_from_i128_with_scale(mantissa, u32::from(scale)).is_ok()
+    }
+}
+
 /// A decimal amount of one declared unit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

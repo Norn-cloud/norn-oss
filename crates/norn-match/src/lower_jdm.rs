@@ -268,17 +268,22 @@ fn output_literal(cell: &str) -> Option<(CoreType, Literal)> {
     if cell == "true" || cell == "false" {
         return Some((CoreType::Bool, Literal::Bool(cell == "true")));
     }
-    if let Ok(int) = cell.parse::<i64>() {
-        let range = IntRange { lo: int, hi: int };
-        return Some((CoreType::Int(range), Literal::Int(int)));
-    }
     if let Some((text, "")) = quoted(cell) {
         let max_bytes = u32::try_from(text.len()).ok()?;
         return Some((CoreType::Text { max_bytes }, Literal::Text(text.to_owned())));
     }
+    if !norn_ir::Decimal::is_wire_decimal(cell) {
+        return None;
+    }
+    if let Ok(int) = cell.parse::<i64>() {
+        let range = IntRange { lo: int, hi: int };
+        return Some((CoreType::Int(range), Literal::Int(int)));
+    }
     if let Some((_, frac)) = cell.split_once('.') {
         let scale = u8::try_from(frac.len()).ok()?;
-        to_units_exact(cell, scale)?;
+        if !DecimalTy::fits_exact(to_units_exact(cell, scale)?, scale) {
+            return None;
+        }
         let literal = DecimalLiteral(cell.to_owned());
         let ty = DecimalTy {
             scale,

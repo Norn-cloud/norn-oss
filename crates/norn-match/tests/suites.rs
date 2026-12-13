@@ -11,8 +11,6 @@
     reason = "test oracle and fixtures"
 )]
 mod cases {
-    use std::collections::BTreeMap;
-
     use norn_ir::ZenExpression;
     use norn_ir::entity_v2::property::DecimalLiteral;
     use norn_ir::jdm::{
@@ -589,7 +587,8 @@ mod cases {
             &["[100..500)", ""],
             &[">= 500", "'gold', 'silver'"],
         ];
-        let content = jdm_table(JdmHitPolicy::First, &["amount", "tier"], &rows);
+        let fields = ["amount", "tier"];
+        let content = jdm_table(JdmHitPolicy::First, &fields, &rows);
         let lowered = lower_decision_table(&content, &columns).unwrap();
         assert_eq!(lowered.rows, ["r0", "r1", "r2"]);
         let interval = |lo: &str, hi: &str| Pat::DecInterval {
@@ -600,12 +599,8 @@ mod cases {
         let tiers = |names: &[&str]| Pat::EnumIn {
             values: names.iter().map(|name| (*name).to_owned()).collect(),
         };
-        let pats: Vec<Vec<Pat>> = lowered
-            .table
-            .arms
-            .iter()
-            .map(|arm| arm.pats.clone())
-            .collect();
+        let arms = &lowered.table.arms;
+        let pats: Vec<_> = arms.iter().map(|arm| arm.pats.clone()).collect();
         assert_eq!(
             pats,
             [
@@ -628,11 +623,7 @@ mod cases {
             let values = [Value::Decimal(dec(amount)), Value::Enum(tier.to_owned())];
             assert_eq!(eval_match(&compiled, &values, |_| true), expected);
         }
-        let types: BTreeMap<String, CoreType> = ["amount", "tier"]
-            .into_iter()
-            .map(str::to_owned)
-            .zip(columns.iter().cloned())
-            .collect();
+        let types = fields.map(String::from).into_iter().zip(columns).collect();
         let graph = JdmGraph {
             content_type: None,
             nodes: vec![JdmNode::DecisionTableNode {
@@ -677,12 +668,9 @@ mod cases {
             ("tier", "gold", CellReason::NotLiteral),
             ("amount", "> x", CellReason::Unrepresentable),
         ] {
-            let row = if input == "tier" {
-                ["", cell]
-            } else {
-                [cell, ""]
-            };
-            let table = jdm_table(JdmHitPolicy::First, &["amount", "tier"], &[&row]);
+            let fields = ["amount", "tier"];
+            let row = fields.map(|name| if name == input { cell } else { "" });
+            let table = jdm_table(JdmHitPolicy::First, &fields, &[&row]);
             let error = LowerError::UnsupportedCell {
                 row: "r0".into(),
                 input: input.into(),
@@ -710,19 +698,31 @@ mod cases {
             name: None,
             column_type: None,
         });
-        for (cell, text) in [
-            ("'a.b,c'", Some("a.b,c")),
+        let max = "7922816251426433759354395033.5";
+        let min = "-7922816251426433759354395033.5";
+        let tiny = "0.0000000000000000000000000001";
+        for (cell, expected) in [
+            ("'a.b,c'", Some(Literal::Text("a.b,c".into()))),
+            (max, Some(Literal::Decimal(dec(max)))),
+            (min, Some(Literal::Decimal(dec(min)))),
+            (tiny, Some(Literal::Decimal(dec(tiny)))),
             ("'a','a'", None),
             ("'a','b'", None),
+            ("+1", None),
+            ("01", None),
+            ("01.0", None),
+            ("7922816251426433759354395033.6", None),
+            ("-7922816251426433759354395033.6", None),
+            ("79228162514264337593543950335.0", None),
+            ("0.00000000000000000000000000000", None),
         ] {
             table.rules[0]
                 .cells
                 .insert("out".into(), ZenExpression(cell.into()));
             let lowered = lower_decision_table(&table, &ty);
-            if let Some(value) = text {
+            if let Some(value) = expected {
                 let table = lowered.unwrap().table;
                 let body = &table.arms.get(id(0)).unwrap().body;
-                let value = Literal::Text(value.into());
                 assert_eq!(body.lets[0].op, Op::Const { value });
             } else {
                 assert!(matches!(lowered, Err(LowerError::UnsupportedCell { .. })));
