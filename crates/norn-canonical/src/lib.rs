@@ -2461,6 +2461,7 @@ mod direct_equivalence {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn typed_shapes_take_the_direct_path_and_agree() {
+        assert_eq!(canonical_json_of(&f64::NAN).unwrap(), b"null");
         Hegel::new(|tc| {
             let count = tc.draw(gs::integers::<u8>().max_value(3));
             let record = Record {
@@ -2475,8 +2476,7 @@ mod direct_equivalence {
                 ratio: f64::from_bits(tc.draw(gs::integers::<u64>())),
                 small: f32::from_bits(tc.draw(gs::integers::<u32>())),
             };
-            let finite = record.ratio.is_finite() && record.small.is_finite();
-            assert!(agrees(&record) && accepted(&record) == finite);
+            assert!(agrees(&record) && accepted(&record));
             let value = tc.draw(gs::integers::<u8>());
             let text = tc.draw(strings());
             let tuple = (Tagged::One { value }, Wrapper(text), [record.commit_seq]);
