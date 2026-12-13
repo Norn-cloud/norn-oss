@@ -176,8 +176,7 @@ function classifyLockPackages(
   return { entries, excusableIfAbsent }
 }
 
-const PARSER_INTEGRITY = "sha512-cYdi6Igv2A1dlXwXtmPwMqj9Ndx/4s7QSujUkomrqyDRJSR5twcFnrC9d+ijsEkeXJbvGN7gMGDE9Yt1gs9K5A=="
-const TOOLING_INTEGRITY = "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="
+const PARSER_INTEGRITY = "sha512-PBSkEbJ2uKCIKYRMxzC9kDyDJtnSj6aKkRNQ37YBSJg/GoCcyigQI85byvIkQYmqDuOHK0nkcClTeDdGUn87NA=="
 const manifest = JSON.parse(readFileSync(join(TOOL_ROOT, "package.json"), "utf8")) as Record<"dependencies" | "devDependencies", Record<string, string>>
 const declared = { ...manifest.dependencies, ...manifest.devDependencies }
 const lockText = readFileSync(join(TOOL_ROOT, "bun.lock"), "utf8")
@@ -197,8 +196,7 @@ test("the profile and pinned toolchain integrities are the ones bun.lock records
   "each pinned integrity equals the lock entry integrity",
   [
     ["effect", profile.pins.effect.version, profile.pins.effect.integrity, "dependencies"],
-    ["tsrs", "7.1.0-rc.4", PARSER_INTEGRITY, "dependencies"],
-    ["typescript", "6.0.3", TOOLING_INTEGRITY, "devDependencies"],
+    ["tsrs", "7.1.0-rc.3", PARSER_INTEGRITY, "dependencies"],
   ] as const,
   {
     oracle: ([name, version, integrity, field]) => Effect.succeed({ entry: `${name}@${version}`, integrity, field }),

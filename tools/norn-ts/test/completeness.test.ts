@@ -14,18 +14,30 @@ const { NORN_BIN: native, NORN_CHECKER_WASM_PKG: pkg } = settings
 if (settings.CI && (!native || !pkg || !checker)) assert.fail("Client comparison requires the built CLI and WASM checker")
 const ready = Boolean(native && pkg && checker)
 
-type Json = any
+type Pins = Record<string, string>
+type Window = { readonly coverage: ReadonlyArray<{ readonly assertionId: string }>; gapFree: boolean; throughCommit: number }
+type Batch = { pins: Pins; observations: Array<{ readonly keys: Record<string, string> }>; window?: Window }
+type Probe = { readonly pins: Pins; readonly evidence: Array<Batch> }
+type Finding = Readonly<Record<string, string>>
+type Reference = { readonly origin?: string; readonly definitionRevision?: string; readonly findings?: ReadonlyArray<Finding> }
+type Report = {
+  readonly code?: string
+  readonly message?: string
+  readonly reference?: Reference
+  readonly clients?: ReadonlyArray<{ readonly verdict: string }>
+  readonly duplicate?: boolean
+}
 const JOURNEYS = ["commerce", "commerce-windowed", "operations", "publication"] as const
 const MUTATIONS = ["none", "replay", "drift", "foreign", "wider"] as const
 const VERDICT = { none: "unknown", replay: "match", drift: "mismatch", foreign: "mismatch", wider: "mismatch" } as const
 const PINS = ["profileRevision", "bindingRevision", "definitionRevision", "scopeRef", "runRef", "windowRef", "origin"] as const
 
-const fixture = (journey: string, suffix: string): Json =>
+const fixture = <T = Probe>(journey: string, suffix: string): T =>
   JSON.parse(readFileSync(join(import.meta.dir, "../../../fixtures/completeness", journey.replace("-windowed", "") + suffix + ".json"), "utf8"))
 const load = (journey: string) => {
-  const probe = fixture(journey, ""), policy = fixture(journey, ".policy")
+  const probe = fixture(journey, ""), policy = fixture<unknown>(journey, ".policy")
   const hasWindows = journey !== "commerce"
-  if (hasWindows) for (const window of fixture(journey, ".windows")) probe.evidence.push({ pins: probe.pins, observations: [], window })
+  if (hasWindows) for (const window of fixture<ReadonlyArray<Window>>(journey, ".windows")) probe.evidence.push({ pins: probe.pins, observations: [], window })
   return { probe, policy, hasWindows }
 }
 
@@ -37,26 +49,27 @@ const cases = Arbitrary.all({
 })
 
 const wasm = () => (import.meta.require(join(pkg!, "norn_checker_wasm.js")) as { compareClients: (input: string) => string }).compareClients
-const settle = (run: () => Json) => {
+const settle = (run: () => Report): Report => {
   const result = Result.try(run)
-  if (Result.isSuccess(result)) return result.success.code === "cli.error" ? { duplicate: /duplicate JSON key/.test(result.success.message) } : result.success
+  if (Result.isSuccess(result)) return result.success.code === "cli.error" ? { duplicate: /duplicate JSON key/.test(result.success.message ?? "") } : result.success
   return { duplicate: /duplicate JSON key/.test(String(result.failure)) }
 }
 
 const scenario = (input: { journey: string; kind: string; plan: ReadonlyArray<typeof MUTATIONS[number]>; pin: { key: string; value: string } }) => {
   const { probe, policy, hasWindows } = load(input.journey)
   const empty = JSON.stringify({ probe, policy, exercises: [] })
-  const reference = JSON.parse(wasm()(empty)).reference
+  const reference = (JSON.parse(wasm()(empty)) as Report).reference
   const exercise = (outcomes: Record<string, unknown>, access: Record<string, string> = {}) => JSON.stringify({ probe, policy,
     exercises: Object.entries(outcomes).map(([surface, outcome]) => ({ surface, expectedAccess: access[surface] ?? "allowed", outcome })),
   })
   const paired = exercise({ cli: { projection: reference }, web: { projection: reference } })
-  if (input.kind === "empty") return { text: empty, verdicts: null, golden: input.journey === "commerce" ? fixture("commerce", ".report") : null }
+  if (input.kind === "empty") return { text: empty, verdicts: null, golden: input.journey === "commerce" ? fixture<unknown>("commerce", ".report") : null }
   if (input.kind === "paired") return { text: paired, verdicts: ["match", "unknown", "match", "unknown"], golden: null }
   if (input.kind === "duplicate") return { text: paired.replace('"pins":', '"pins":{},"pins":'), verdicts: null, golden: null }
   if (input.kind === "partial" && input.journey === "commerce-windowed") {
     const partial = structuredClone(probe.evidence)
-    const incomplete = structuredClone(partial.find((batch: Json) => batch.window?.coverage.some((c: Json) => c.assertionId === "settlement")))
+    const incomplete = structuredClone(partial.find(batch => batch.window?.coverage.some(c => c.assertionId === "settlement")))
+    if (incomplete?.window === undefined) return assert.fail("the windowed commerce fixture has no settlement window")
     incomplete.window.gapFree = false
     partial.push(incomplete)
     const text = JSON.stringify({ probe: { ...probe, evidence: partial }, policy, exercises: [
@@ -78,10 +91,15 @@ const scenario = (input: { journey: string; kind: string; plan: ReadonlyArray<ty
   const plan = input.plan.map(mutation => (mutation === "wider" && !hasWindows ? "drift" : mutation))
   const mutate = (mutation: typeof MUTATIONS[number]) => {
     const evidence = structuredClone(probe.evidence)
-    if (mutation === "replay") { evidence[0].observations.reverse(); evidence.push(structuredClone(evidence[0])) }
+    const [first, second] = evidence
+    if (first === undefined) return assert.fail(`${input.journey} has no evidence`)
+    if (mutation === "replay") { first.observations.reverse(); evidence.push(structuredClone(first)) }
     if (mutation === "drift") for (const batch of evidence) for (const event of batch.observations) event.keys.extra = "changed"
-    if (mutation === "foreign") evidence[0].pins.scopeRef = "other-scope"
-    if (mutation === "wider") evidence[1].window.throughCommit++
+    if (mutation === "foreign") first.pins.scopeRef = "other-scope"
+    if (mutation === "wider") {
+      if (second?.window === undefined) return assert.fail(`${input.journey} has no second window`)
+      second.window.throughCommit++
+    }
     return { evidence }
   }
   const outcomes = Object.fromEntries((["cli", "hosted", "web", "native"] as const).flatMap((surface, index) =>

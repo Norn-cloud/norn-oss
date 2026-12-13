@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::io::ErrorKind;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -11,8 +11,6 @@ use crate::workspace_files::Entry;
 use crate::workspace_policy::read;
 use crate::{Violation, violation};
 
-pub(crate) mod backlog;
-mod shrink;
 pub(crate) mod tsrs_only;
 
 pub(crate) const GUARD: &str = "typescript";
@@ -25,24 +23,47 @@ pub(crate) const PINS: [(&str, &str); 3] = [
     ("tsrs", TSRS),
 ];
 const TOOLS: &str = "tools/lint";
-pub(crate) const PROJECTS: [&str; 2] = ["tools/norn-ts", "packages/norn-sdk"];
+pub(crate) const PROJECTS: [&str; 3] = [
+    "tools/norn-ts/tsconfig.json",
+    "packages/norn-sdk/tsconfig.json",
+    "tsconfig.fixtures.json",
+];
+const LISTING: &str = "tsconfig.json";
 const INSTALLS: [&str; 3] = [TOOLS, "tools/norn-ts", "packages/norn-sdk"];
-const SCOPE: [&str; 4] = ["tools/norn-ts/", "tools/lint/", "packages/", "apps/"];
 const LINTED: [&str; 2] = ["tools/norn-ts/src/", "packages/norn-sdk/src/"];
 const GENERATED: &str = "packages/norn-sdk/src/generated/";
 const OXLINT_CONFIG: &str = "tools/lint/oxlint.json";
 pub(crate) const TEST_POLICY: &str = "tools/norn-ts/test-policy.ts";
-const BANNED_RULES: [&str; 2] = ["typescript(no-explicit-any)", "typescript(ban-ts-comment)"];
-const BAN_CONFIG: &str = r#"{"plugins":["typescript"],"categories":{"correctness":"off"},"rules":{"typescript/no-explicit-any":"error","typescript/ban-ts-comment":["error",{"ts-ignore":true,"ts-nocheck":true,"ts-expect-error":true}]}}"#;
+const EFFECT_PLUGIN_JS: &str = "tools/lint/plugins/effect.js";
+const EFFECT_LIMITS: &str = "crates/norn-skeleton-guard/effect-exceptions.ts";
+const AUTHORED_DATA: [&str; 6] = [
+    "fixtures/",
+    "tools/norn-ts/fixtures/",
+    "tools/norn-ts/corpus/",
+    "tools/lint/corpus/",
+    "formal/spock/",
+    "verification/kernel-v2/",
+];
+const BAN_RULES: &str = r#""typescript/no-explicit-any":"error","typescript/ban-ts-comment":["error",{"ts-ignore":true,"ts-nocheck":true,"ts-expect-error":true}]"#;
 const WORKFLOWS: [&str; 2] = [".github/workflows/ci.yml", ".github/workflows/nightly.yml"];
 const WARM_IMAGE: &str = "scripts/ci/bake-warm-image.sh";
 
-pub(crate) fn typescript_file(path: &str) -> bool {
+fn typescript_file(path: &str) -> bool {
     Path::new(path)
         .extension()
         .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| matches!(ext, "ts" | "tsx" | "mts" | "cts"))
-        && !path.split('/').any(|dir| dir == "node_modules")
+        .is_some_and(|ext| matches!(ext, "ts" | "tsx" | "mts" | "cts" | "mjs"))
+        && crate::typed_inputs::first_party(path)
+        && !path
+            .split('/')
+            .any(|dir| matches!(dir, "invalid" | "reject"))
+}
+
+fn ban_config(effect: Option<&str>) -> String {
+    effect.map_or_else(
+        || format!(r#"{{"plugins":["typescript"],"categories":{{"correctness":"off"}},"rules":{{{BAN_RULES}}}}}"#),
+        |plugin| format!(r#"{{"plugins":["typescript"],"categories":{{"correctness":"off"}},"jsPlugins":[{}],"rules":{{{BAN_RULES},"norn-effect/boundaries":"error"}}}}"#, serde_json::Value::from(plugin)),
+    )
 }
 
 fn hash(parts: &[&[u8]]) -> String {
@@ -104,7 +125,6 @@ fn tail(output: &Output) -> String {
 
 struct Run<'a> {
     root: &'a Path,
-    base: Option<&'a str>,
     cache: Option<&'a Path>,
     files: BTreeSet<&'a str>,
 }
@@ -185,15 +205,14 @@ struct Project {
 }
 
 impl Run<'_> {
-    fn project(&self, dir: &str) -> Result<(Project, Vec<Violation>), String> {
+    fn project(&self, config: &str, effect: bool) -> Result<(Project, Vec<Violation>), String> {
         let tsrs = self.tool("tsrs");
-        let config = format!("{dir}/tsconfig.json");
-        let shown = bun(self.root, "", &[&tsrs, "-p", &config, "--showConfig"], &[])
+        let shown = bun(self.root, "", &[&tsrs, "-p", config, "--showConfig"], &[])
             .map_err(|err| format!("tsrs --showConfig: {err}"))?;
         let listed = bun(
             self.root,
             "",
-            &[&tsrs, "-p", &config, "--listFilesOnly"],
+            &[&tsrs, "-p", config, "--listFilesOnly"],
             &[],
         )
         .map_err(|err| format!("tsrs --listFilesOnly: {err}"))?;
@@ -242,7 +261,7 @@ impl Run<'_> {
                 format!("{config}: compilerOptions.strict must be true"),
             ));
         }
-        let effect = options
+        let configured = options
             .pointer("/compilerOptions/plugins")
             .and_then(serde_json::Value::as_array)
             .is_some_and(|plugins| {
@@ -251,7 +270,7 @@ impl Run<'_> {
                         == Some(tsrs_only::EFFECT_PLUGIN)
                 })
             });
-        if !effect {
+        if effect && !configured {
             findings.push(violation(
                 GUARD,
                 format!("{config}: configure Effect diagnostics for effect-tsgo"),
@@ -287,20 +306,24 @@ impl Run<'_> {
 
 fn diagnostics(output: &Output, prefix: &str) -> Vec<Violation> {
     let text = text(output);
+    let mut reported = false;
     let found: Vec<Violation> = text
         .lines()
         .filter_map(|line| {
-            let (location, rest) = line.split_once("): error ")?;
+            let (location, rest) = line.split_once("): ")?;
             let (path, position) = location.rsplit_once('(')?;
+            let (severity, rest) = rest.split_once(' ')?;
             let (code, message) = rest.split_once(": ")?;
+            if !code.starts_with("TS") {
+                return None;
+            }
+            reported = true;
             let position = position.replace(',', ":");
-            Some(violation(
-                GUARD,
-                format!("{path}:{position}: {code} {message}"),
-            ))
+            (severity == "error")
+                .then(|| violation(GUARD, format!("{path}:{position}: {code} {message}")))
         })
         .collect();
-    if found.is_empty() && !output.status.success() {
+    if !reported && !output.status.success() {
         return vec![violation(
             GUARD,
             format!("{prefix}: type check failed:\n    {}", tail(output)),
@@ -310,8 +333,7 @@ fn diagnostics(output: &Output, prefix: &str) -> Vec<Violation> {
 }
 
 impl Run<'_> {
-    fn typecheck(&self, dir: &str, project: &Project) -> Result<Vec<Violation>, String> {
-        let config = format!("{dir}/tsconfig.json");
+    fn typecheck(&self, config: &str, project: &Project) -> Result<Vec<Violation>, String> {
         let key = hash(&[
             b"typecheck",
             config.as_bytes(),
@@ -326,14 +348,14 @@ impl Run<'_> {
             self.tool("effect-tsgo"),
             tsrs,
             "-p".into(),
-            config.clone(),
+            config.to_owned(),
             "--noEmit".into(),
             "--pretty".into(),
             "false".into(),
         ];
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let output = bun(self.root, "", &args, &[]).map_err(|err| format!("effect-tsgo: {err}"))?;
-        let findings = diagnostics(&output, &config);
+        let findings = diagnostics(&output, config);
         if findings.is_empty() {
             self.remember(&key);
         }
@@ -344,6 +366,7 @@ impl Run<'_> {
 #[derive(Deserialize)]
 struct Report {
     diagnostics: Vec<Diagnostic>,
+    number_of_files: usize,
 }
 
 #[derive(Deserialize)]
@@ -380,7 +403,7 @@ impl Run<'_> {
         let oxlint = self.tool("oxlint");
         let mut all = vec![oxlint.as_str()];
         all.extend_from_slice(args);
-        all.extend_from_slice(&["--format", "json", "--"]);
+        all.extend_from_slice(&["--no-ignore", "--format", "json", "--"]);
         all.extend_from_slice(files);
         let env = if typed {
             vec![("OXLINT_TSGOLINT_PATH", self.tool("tsrs-lint"))]
@@ -388,17 +411,21 @@ impl Run<'_> {
             Vec::new()
         };
         let output = bun(self.root, "", &all, &env).map_err(|err| format!("oxlint: {err}"))?;
-        Ok(serde_json::from_slice::<Report>(&output.stdout)
-            .map(|report| report.diagnostics)
-            .map_err(|err| {
-                violation(
-                    GUARD,
-                    format!(
-                        "{OXLINT_CONFIG}: oxlint failed: {err}\n    {}",
-                        tail(&output)
-                    ),
-                )
-            }))
+        let failed = |why: String| {
+            violation(
+                GUARD,
+                format!("{OXLINT_CONFIG}: oxlint {why}\n    {}", tail(&output)),
+            )
+        };
+        Ok(match serde_json::from_slice::<Report>(&output.stdout) {
+            Err(err) => Err(failed(format!("failed: {err}"))),
+            Ok(report) if report.number_of_files != files.len() => Err(failed(format!(
+                "linted {} of {} files",
+                report.number_of_files,
+                files.len()
+            ))),
+            Ok(report) => Ok(report.diagnostics),
+        })
     }
 
     fn lint(&self, closure: &BTreeSet<String>) -> Result<Vec<Violation>, String> {
@@ -410,118 +437,83 @@ impl Run<'_> {
                 LINTED.iter().any(|dir| path.starts_with(dir)) && !path.starts_with(GENERATED)
             })
             .collect();
-        let rest: Vec<&str> = self
+        let (data, authored): (Vec<&str>, Vec<&str>) = self
             .files
             .iter()
             .copied()
-            .filter(|path| !typed.contains(path))
-            .collect();
+            .partition(|path| AUTHORED_DATA.iter().any(|dir| path.starts_with(dir)));
         let mut paths: BTreeSet<String> = closure.iter().cloned().collect();
         paths.extend(self.files.iter().map(|path| (*path).to_owned()));
-        paths.insert(OXLINT_CONFIG.to_owned());
-        paths.insert("crates/norn-skeleton-guard/src/typescript/backlog.rs".to_owned());
+        paths.extend([OXLINT_CONFIG, EFFECT_PLUGIN_JS, EFFECT_LIMITS].map(str::to_owned));
+        let effect = format!("{}/{EFFECT_PLUGIN_JS}", self.root.display());
+        let configs = [ban_config(None), ban_config(Some(&effect))];
         let key = hash(&[
             b"lint",
-            BAN_CONFIG.as_bytes(),
+            configs.join("\n").as_bytes(),
             self.inputs(paths).as_bytes(),
         ]);
         if self.cached(&key) {
             return Ok(Vec::new());
         }
-        let ban = format!(
-            "{}/{TOOLS}/node_modules/.norn-gate-ban.json",
-            self.root.display()
-        );
-        crate::ci::cache::write_atomic(Path::new(&ban), BAN_CONFIG.as_bytes());
+        let written = configs
+            .iter()
+            .zip(["ban", "effect"])
+            .map(|(config, name)| {
+                let path = format!(
+                    "{}/{TOOLS}/node_modules/.norn-gate-{name}.json",
+                    self.root.display()
+                );
+                crate::ci::cache::write_atomic(Path::new(&path), config.as_bytes());
+                path
+            })
+            .collect::<Vec<_>>();
+        let [ban, effect] = written.as_slice() else {
+            return Err("typescript: lint configs".to_owned());
+        };
         let full = [
             "--type-aware",
             "--config",
             OXLINT_CONFIG,
             "--report-unused-disable-directives-severity=error",
         ];
+        let plain =
+            |config: &str| ["--disable-nested-config", "--config", config].map(str::to_owned);
+        let (ban, effect) = (plain(ban.as_str()), plain(effect.as_str()));
         let mut diagnostics = Vec::new();
         for result in [
             self.oxlint(&full, &typed, true)?,
-            self.oxlint(&["--config", &ban], &rest, false)?,
+            self.oxlint(&effect.each_ref().map(String::as_str), &authored, false)?,
+            self.oxlint(&ban.each_ref().map(String::as_str), &data, false)?,
         ] {
             match result {
                 Ok(found) => diagnostics.extend(found),
                 Err(failure) => return Ok(vec![failure]),
             }
         }
-        let findings = banned(diagnostics);
+        let findings: BTreeSet<String> = diagnostics.iter().map(finding).collect();
         if findings.is_empty() {
             self.remember(&key);
         }
-        Ok(findings)
+        Ok(findings
+            .into_iter()
+            .map(|found| violation(GUARD, found))
+            .collect())
     }
 }
 
-fn banned(diagnostics: Vec<Diagnostic>) -> Vec<Violation> {
-    let mut findings = Vec::new();
-    let mut counts: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for diagnostic in diagnostics {
-        let (line, column) = diagnostic
-            .labels
-            .first()
-            .map_or((0, 0), |label| (label.span.line, label.span.column));
-        let at = format!(
-            "{}:{line}:{column}: {} {}",
-            diagnostic.filename, diagnostic.code, diagnostic.message
-        );
-        if BANNED_RULES.contains(&diagnostic.code.as_str()) {
-            counts.entry(diagnostic.filename).or_default().push(at);
-        } else {
-            findings.push(violation(GUARD, at));
-        }
-    }
-    let allowed: BTreeMap<&str, usize> = backlog::BANNED.iter().copied().collect();
-    for (path, hits) in &counts {
-        let limit = allowed.get(path.as_str()).copied().unwrap_or(0);
-        if hits.len() > limit && limit == 0 {
-            findings.extend(hits.iter().map(|hit| {
-                violation(
-                    GUARD,
-                    format!("{hit}: any and TypeScript suppression comments are banned"),
-                )
-            }));
-        } else if hits.len() > limit {
-            findings.push(violation(
-                GUARD,
-                format!(
-                    "{path}: {} uses of any or suppression comments, at most {limit}",
-                    hits.len()
-                ),
-            ));
-        }
-    }
-    for (path, limit) in allowed {
-        let found = counts.get(path).map_or(0, Vec::len);
-        if found < limit {
-            findings.push(violation(
-                GUARD,
-                format!("{path}: lower its allowance in typescript/backlog.rs to {found}"),
-            ));
-        }
-    }
-    findings
+fn finding(diagnostic: &Diagnostic) -> String {
+    let (line, column) = diagnostic
+        .labels
+        .first()
+        .map_or((0, 0), |label| (label.span.line, label.span.column));
+    format!(
+        "{}:{line}:{column}: {} {}",
+        diagnostic.filename, diagnostic.code, diagnostic.message
+    )
 }
 
 impl Run<'_> {
-    fn policy(&self) -> Result<(Vec<Violation>, Option<&'static str>), String> {
-        let Some(base) = self.base else {
-            return Ok((Vec::new(), Some("Git comparison base")));
-        };
-        let sha = crate::baseline_shrink::git(
-            self.root,
-            &[
-                "rev-parse",
-                "--verify",
-                "--end-of-options",
-                &format!("{base}^{{commit}}"),
-            ],
-        )?;
-        let sha = sha.trim();
+    fn policy(&self) -> Result<Vec<Violation>, String> {
         let owned = self
             .files
             .iter()
@@ -529,20 +521,15 @@ impl Run<'_> {
                 path.starts_with("tools/norn-ts/") || path.starts_with("packages/norn-sdk/")
             })
             .map(|path| (*path).to_owned());
-        let key = hash(&[b"policy", sha.as_bytes(), self.inputs(owned).as_bytes()]);
+        let key = hash(&[b"policy", self.inputs(owned).as_bytes()]);
         if self.cached(&key) {
-            return Ok((Vec::new(), None));
+            return Ok(Vec::new());
         }
-        let output = bun(
-            self.root,
-            "",
-            &[TEST_POLICY, sha],
-            &[("NORN_CI_BASE", sha.to_owned())],
-        )
-        .map_err(|err| format!("{TEST_POLICY}: {err}"))?;
+        let output = bun(self.root, "", &[TEST_POLICY], &[])
+            .map_err(|err| format!("{TEST_POLICY}: {err}"))?;
         if output.status.success() {
             self.remember(&key);
-            return Ok((Vec::new(), None));
+            return Ok(Vec::new());
         }
         let text = text(&output);
         let mut findings: Vec<Violation> = text
@@ -560,7 +547,7 @@ impl Run<'_> {
                 format!("{TEST_POLICY}: test policy failed:\n    {}", tail(&output)),
             ));
         }
-        Ok((findings, None))
+        Ok(findings)
     }
 }
 
@@ -618,19 +605,31 @@ fn pins(root: &Path) -> Result<Vec<Violation>, String> {
             format!("{WARM_IMAGE}: fetch bun {BUN} with sha256 {BUN_SHA256}"),
         ));
     }
-    let manifest: serde_json::Value =
-        serde_json::from_str(&read(&root.join(TOOLS).join("package.json"))?)
-            .map_err(|err| format!("{TOOLS}/package.json: {err}"))?;
-    for (name, version) in PINS {
-        if manifest
-            .pointer(&format!("/devDependencies/{}", name.replace('/', "~1")))
-            .and_then(serde_json::Value::as_str)
-            != Some(version)
-        {
-            findings.push(violation(
-                GUARD,
-                format!("{TOOLS}/package.json: devDependencies.{name} must be {version}"),
-            ));
+    for dir in INSTALLS {
+        let manifest: serde_json::Value =
+            serde_json::from_str(&read(&root.join(dir).join("package.json"))?)
+                .map_err(|err| format!("{dir}/package.json: {err}"))?;
+        let pinned = |name: &str| {
+            ["dependencies", "devDependencies"]
+                .into_iter()
+                .find_map(|kind| {
+                    manifest
+                        .pointer(&format!("/{kind}/{}", name.replace('/', "~1")))
+                        .and_then(serde_json::Value::as_str)
+                })
+        };
+        let wanted: &[(&str, &str)] = if dir == TOOLS {
+            &PINS
+        } else {
+            &[("tsrs", TSRS)]
+        };
+        for (name, version) in wanted {
+            if pinned(name) != Some(version) {
+                findings.push(violation(
+                    GUARD,
+                    format!("{dir}/package.json: {name} must be pinned to {version}"),
+                ));
+            }
         }
     }
     Ok(findings)
@@ -640,48 +639,74 @@ fn scope<'a>(root: &Path, entries: &'a [Entry]) -> BTreeSet<&'a str> {
     entries
         .iter()
         .map(|entry| entry.path.as_str())
-        .filter(|path| {
-            typescript_file(path)
-                && SCOPE.iter().any(|dir| path.starts_with(dir))
-                && !backlog::DATA.iter().any(|dir| path.starts_with(dir))
-                && root.join(path).is_file()
-        })
+        .filter(|path| typescript_file(path) && root.join(path).is_file())
         .collect()
 }
 
 fn coverage(files: &BTreeSet<&str>, covered: &BTreeSet<String>) -> Vec<Violation> {
-    let mut findings: Vec<Violation> = files
+    files
         .iter()
-        .filter(|path| !covered.contains(**path) && !backlog::UNCOVERED.contains(path))
+        .filter(|path| !covered.contains(**path))
         .map(|path| {
             violation(
                 GUARD,
-                format!("{path}: not covered by a strict tsconfig in {PROJECTS:?}"),
+                format!("{path}: not listed by a strict tsconfig in {PROJECTS:?} or {LISTING}"),
             )
         })
-        .collect();
-    for path in backlog::UNCOVERED {
-        if covered.contains(*path) || !files.contains(path) {
-            findings.push(violation(
-                GUARD,
-                format!("{path}: remove it from UNCOVERED in typescript/backlog.rs"),
-            ));
-        }
+        .collect()
+}
+
+impl Run<'_> {
+    fn projects(&self) -> Result<Vec<(Project, Vec<Violation>)>, String> {
+        std::thread::scope(|scope| {
+            PROJECTS
+                .map(|config| (config, true))
+                .into_iter()
+                .chain([(LISTING, false)])
+                .map(|(config, effect)| scope.spawn(move || self.project(config, effect)))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|task| {
+                    task.join()
+                        .map_err(|_panic| "tsrs project thread panicked".to_owned())?
+                })
+                .collect()
+        })
     }
-    findings
+
+    fn checks(
+        &self,
+        projects: &[(Project, Vec<Violation>)],
+        closure: &BTreeSet<String>,
+    ) -> Result<Vec<Violation>, String> {
+        std::thread::scope(|scope| {
+            let mut tasks: Vec<_> = PROJECTS
+                .iter()
+                .zip(projects)
+                .map(|(config, (project, _))| scope.spawn(move || self.typecheck(config, project)))
+                .collect();
+            tasks.push(scope.spawn(|| self.lint(closure)));
+            tasks.push(scope.spawn(|| self.policy()));
+            let mut out = Vec::new();
+            for task in tasks {
+                out.extend(
+                    task.join()
+                        .map_err(|_panic| "typescript thread panicked".to_owned())??,
+                );
+            }
+            Ok(out)
+        })
+    }
 }
 
 pub(crate) fn check(
     root: &Path,
-    base: Option<&str>,
     cache: Option<&Path>,
     entries: &[Entry],
 ) -> Result<(Vec<Violation>, Option<&'static str>), String> {
-    let mut findings = shrink::check(root, base)?;
-    findings.extend(pins(root)?);
+    let mut findings = pins(root)?;
     let run = Run {
         root,
-        base,
         cache,
         files: scope(root, entries),
     };
@@ -711,17 +736,7 @@ pub(crate) fn check(
         return Ok((findings, None));
     }
     findings.extend(run.installed());
-    let projects = std::thread::scope(|scope| {
-        let run = &run;
-        PROJECTS
-            .map(|dir| scope.spawn(move || run.project(dir)))
-            .into_iter()
-            .map(|task| {
-                task.join()
-                    .map_err(|_panic| "tsrs project thread panicked".to_owned())?
-            })
-            .collect::<Result<Vec<_>, String>>()
-    })?;
+    let projects = run.projects()?;
     let mut covered = BTreeSet::new();
     let mut closure = BTreeSet::new();
     for (project, problems) in &projects {
@@ -732,27 +747,6 @@ pub(crate) fn check(
         closure.extend(project.closure.iter().cloned());
     }
     findings.extend(coverage(&run.files, &covered));
-    let (checked, skipped) = std::thread::scope(|scope| {
-        let typed: Vec<_> = PROJECTS
-            .iter()
-            .zip(&projects)
-            .map(|(dir, (project, _))| scope.spawn(|| run.typecheck(dir, project)))
-            .collect();
-        let lint = scope.spawn(|| run.lint(&closure));
-        let policy = scope.spawn(|| run.policy());
-        let mut out = Vec::new();
-        for task in typed.into_iter().chain([lint]) {
-            out.extend(
-                task.join()
-                    .map_err(|_panic| "typescript thread panicked".to_owned())??,
-            );
-        }
-        let (found, skipped) = policy
-            .join()
-            .map_err(|_panic| "test policy thread panicked".to_owned())??;
-        out.extend(found);
-        Ok::<_, String>((out, skipped))
-    })?;
-    findings.extend(checked);
-    Ok((findings, skipped))
+    findings.extend(run.checks(&projects, &closure)?);
+    Ok((findings, None))
 }

@@ -45,7 +45,17 @@ const expect = (what: string, ok: boolean, got: unknown) => ok || fail(`${what}:
 const root = mkdtempSync(join(tmpdir(), "norn-v2-dev-host-"))
 const dir = join(root, "cash")
 const principals = [{ actor: "sam", roles: ["cashier", "supervisor"] }, { actor: "cal", roles: ["cashier"] }, { actor: "vic", roles: ["auditor"] }]
-const events: Array<Record<string, any>> = []
+type Row = { readonly key: string; readonly values: Readonly<Record<string, unknown>> }
+type Body = {
+  readonly receiptHash?: unknown
+  readonly code?: string
+  readonly authoring?: unknown
+  readonly rows?: ReadonlyArray<Row>
+  readonly claims?: { readonly decision?: string }
+  readonly refusal?: { readonly code?: string }
+}
+type Ready = { readonly event: string; readonly url: string }
+const events: Array<unknown> = []
 let stderr = ""
 mkdirSync(join(dir, "src"), { recursive: true })
 writeFileSync(join(dir, "src/treasury.ts"), fixture + seeds)
@@ -56,11 +66,11 @@ const dev = spawn(host, ["--project", dir, "--json", "--port", "0", "--", curren
 dev.stderr.on("data", (chunk: Buffer) => { stderr = (stderr + chunk.toString()).slice(-16_384) })
 const lines = createInterface({ input: dev.stdout })
 await Effect.runPromise(Effect.ensuring(Effect.gen(function* () {
-  const ready = yield* Effect.callback<Record<string, any>, ValidationError>(resume => {
+  const ready = yield* Effect.callback<Ready, ValidationError>(resume => {
     dev.once("exit", code => resume(Effect.fail(new ValidationError(`norn-dev-host exited ${code}`))))
     lines.on("line", (line) => {
       if (!line.trim()) return
-      const event = JSON.parse(line)
+      const event: Ready = JSON.parse(line)
       events.push(event)
       if (event.event === "ready") resume(Effect.succeed(event))
     })
@@ -69,7 +79,7 @@ await Effect.runPromise(Effect.ensuring(Effect.gen(function* () {
   const as = (who: string) => (url: string, init: RequestInit = {}) => fetch(url, { ...init, headers: { ...init.headers, authorization: `Bearer ${tokens[who]}` } })
   const post = (who: string, path: string, message: unknown) => Effect.gen(function* () {
       const response = (yield* Effect.promise(() => as(who)(`${ready.url}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(message) })))
-      return { status: response.status, body: (yield* Effect.promise(() => response.json())) as Record<string, any> }
+      return { status: response.status, body: (yield* Effect.promise(() => response.json())) as Body }
     })
   const route = (action: string, verb = "") => `/v2/actions/treasury.${action}${verb ? `/${verb}` : ""}`
 
@@ -78,7 +88,7 @@ await Effect.runPromise(Effect.ensuring(Effect.gen(function* () {
   expect("seed d1", seeded.status === 200 && String(seeded.body.receiptHash).startsWith("sha256:"), seeded)
 
   const read = { ids: { drawer: "d1" } }
-  const row = (snapshot: Record<string, any>) => snapshot.rows?.find((found: Record<string, any>) => found.key === "d1")?.values ?? {}
+  const row = (snapshot: Body): Readonly<Record<string, unknown>> => snapshot.rows?.find(found => found.key === "d1")?.values ?? {}
   const cleared = yield* post("sam", route("open_drawer", "snapshot"), read)
   const masked = yield* post("cal", route("open_drawer", "snapshot"), read)
   expect("cleared snapshot", cleared.status === 200 && row(cleared.body).expected_balance !== undefined, cleared)
@@ -99,7 +109,7 @@ await Effect.runPromise(Effect.ensuring(Effect.gen(function* () {
   if (!checked.canRun) fail(`the wasm preflight refused open_drawer: ${JSON.stringify(checked.refusal)}`)
   const result = yield* Effect.promise(() => checked.submit(call, checked.proof))
   const settled = client.useNornAction(openDrawer).settlement
-  expect("open_drawer commit", result.ok && settled?.status === "committed" && settled.receiptHash.startsWith("sha256:") && settled.previewMatched === true, settled)
+  if (!result.ok || settled?.status !== "committed" || !settled.receiptHash.startsWith("sha256:") || settled.previewMatched !== true) return fail(`open_drawer commit: ${JSON.stringify(settled)}`)
 
   const later = drawer({ currency: "EGP" }, "d3")
   const denied = yield* post("vic", route("open_drawer", "capability"), later)

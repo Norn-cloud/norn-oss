@@ -14,14 +14,13 @@
     "./schema": "./src/schema.ts"
   },
   "scripts": {
-    "generate": "openapi-typescript ../../sdks/openapi/norn-api.openapi.json -o src/generated/norn-api.ts",
+    "generate": "bun scripts/generate-api.ts ../../sdks/openapi/norn-api.openapi.json src/generated/norn-api.ts",
     "test": "bun test"
   },
   "devDependencies": {
     "@types/bun": "1.4.5",
     "effect": "4.2.0",
-    "openapi-typescript": "7.13.0",
-    "tsrs": "7.1.0-rc.4"
+    "tsrs": "7.1.0-rc.3"
   },
   "sideEffects": false,
   "peerDependencies": {

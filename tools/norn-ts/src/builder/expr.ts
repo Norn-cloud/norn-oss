@@ -1,5 +1,4 @@
 import { assignable } from "./assignable.ts"
-import type { Json } from "../canonical.ts"
 import {
   type ValueSchema,
   array,
@@ -266,8 +265,6 @@ function nullGuards(expr: Expr, holds: boolean, out: Array<{ readonly name: stri
   }
 }
 
-const LITERAL_READ_PATH = /^[a-z_]\w*(?:\.[a-z_]\w*)*$/i
-
 /** `schema` with the read at `path` present and non-null (a member read through `null` is `null`). */
 function narrowSchema(schema: ValueSchema, path: ReadonlyArray<string>): ValueSchema {
   const inner = nonNull(schema)
@@ -483,12 +480,6 @@ function infer(expr: Expr, scope: Scope, binders: Binders): ValueSchema {
       return recordSchema(fields)
     }
   }
-}
-
-function closureElement(expr: Extract<Expr, { _tag: "Closure" }>, scope: Scope, binders: Binders): ValueSchema {
-  const list = infer(expr.list, scope, binders)
-  if (list.type !== "array") throw new ExprError("NORN-FLOW-EXPRESSION", `${expr.fn} iterates a list, not ${String(list.type)}`)
-  return list.items
 }
 
 /** Check a contextual expression, retaining literal enum members and empty-list item types. */

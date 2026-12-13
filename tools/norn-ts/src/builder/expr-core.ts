@@ -10,7 +10,6 @@ import {
   type CoreWireBinOp,
   type CoreWireBlock,
   type CoreWireLet,
-  type CoreWireLiteral,
   type CoreWireOp,
   type CoreWireProgram,
   type CoreWireScaledOp,

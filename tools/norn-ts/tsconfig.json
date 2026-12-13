@@ -52,6 +52,5 @@
     "profile/**/*.ts",
     "test-policy.ts",
     "../../apps/studio/src/**/*.ts"
-  ],
-  "exclude": ["test/domain-examples.test.ts"]
+  ]
 }

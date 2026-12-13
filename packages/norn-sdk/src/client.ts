@@ -486,7 +486,7 @@ function makeClient<M extends ActionMapShape<M>, O extends ObjectMapShape<O>>(op
   const pin = options.definitionsVersion
   /** `path` with the scope, then its own query members: every request names the client's scope. */
   const scoped = (path: string, query: Query): string =>
-    `${path}?${new URLSearchParams([["orgId", options.scope.orgId], ["environmentId", options.scope.environmentId], ...query.map(([key, value]) => [key, value])])}`
+    `${path}?${new URLSearchParams([["orgId", options.scope.orgId], ["environmentId", options.scope.environmentId], ...query.map(([key, value]): [string, string] => [key, value])])}`
 
   /**
    * One request. A signal aborted before the request is sent throws its abort as is: nothing was

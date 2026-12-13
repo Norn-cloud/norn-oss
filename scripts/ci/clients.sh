@@ -16,7 +16,7 @@ cmp crates/norn-ir/schema/artifact_envelope.schema.json sdks/openapi/norn-ir.sch
 # Generate into scratch because concurrent checks read the committed files.
 "$NORN_BIN" openapi > "$upstream/norn-api.openapi.json"
 diff -u sdks/openapi/norn-api.openapi.json "$upstream/norn-api.openapi.json"
-(cd packages/norn-sdk && bun run openapi-typescript "$upstream/norn-api.openapi.json" -o "$upstream/norn-api.ts")
+(cd packages/norn-sdk && bun scripts/generate-api.ts "$upstream/norn-api.openapi.json" "$upstream/norn-api.ts")
 diff -u packages/norn-sdk/src/generated/norn-api.ts "$upstream/norn-api.ts"
 # Validation reads the generated spec. The demo reads the checked-in
 # copy already compared above and uses its own virtual environments.

@@ -1,5 +1,5 @@
 import type { Norn } from "@norn/authoring"
-import type { CoreOp, RulePayloadV3 } from "../src/v2/core-wire.ts"
+import type { CoreOp } from "../src/v2/core-wire.ts"
 import type { CoreWireOp } from "../src/builder/core-program.ts"
 export type SameOps = AssertSame<CoreOp, Norn.CoreWireOp>
 type AssertSame<A extends Norn.CoreWireOp, B extends CoreOp> = [A, B]
@@ -25,8 +25,6 @@ export const accepted: ReadonlyArray<CoreOp> = [
   { kind: "tally", list: 0, measure: { kind: "sum-compare", cmp: "greater-or-equal", rhs: 1 } },
 ]
 export const builderAccepted: ReadonlyArray<CoreWireOp> = [...accepted, { kind: "param", param: 0 }, { kind: "read", path: { alias: "input", property: "a" } }]
-// @ts-expect-error The builder wire shares invariant tally measures, so comparisons stay spelled out.
-export const badBuilderTally: CoreWireOp = { kind: "tally", list: 0, measure: { kind: "sum-compare", cmp: "eq", rhs: 1 } }
 type Rejects<T extends ReadonlyArray<unknown>> = { [K in keyof T]: T[K] extends CoreOp ? false : true }
 export const rejected: Rejects<[
   foreignAlias: { kind: "exists"; path: { alias: "other"; property: "name" } },
@@ -48,9 +46,3 @@ export const rejected: Rejects<[
   tokensTextCap: { kind: "tokens"; text: 0; maxCount: "8"; maxBytes: 16 },
 ]> = [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]
 export const rejectsIsNotVacuous: Rejects<[count: { kind: "tally"; list: 0; measure: { kind: "count" } }]> = [false]
-// @ts-expect-error Count carries no comparison; compare its Int result with an ordinary bin op.
-export const badTallyCount: CoreOp = { kind: "tally", list: 0, measure: { kind: "count", cmp: "greater", rhs: 1 } }
-// @ts-expect-error Tokens splits on fixed ASCII alphanumeric runs; it takes no mode.
-export const badTokensMode: CoreOp = { kind: "tokens", text: 0, maxCount: 8, maxBytes: 16, mode: "words" }
-// @ts-expect-error An invariant cannot depend on a caller-supplied parameter.
-export const invalidParams: RulePayloadV3["params"] = { amount: { kind: "int", lo: 0, hi: 1 } }

@@ -4,7 +4,6 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::workspace_files::Entry;
-use crate::workspace_policy::read;
 use crate::{Violation, violation};
 
 pub(crate) const GUARD: &str = "tsrs-only";
@@ -135,9 +134,7 @@ fn manifest(path: &str, text: &str, findings: &mut Vec<Violation>) -> Result<(),
 
 fn tsconfig(path: &str, text: &str, findings: &mut Vec<Violation>) -> Result<(), String> {
     let json = jsonc(text).map_err(|err| format!("{path}: {err}"))?;
-    let gated = super::PROJECTS
-        .iter()
-        .any(|dir| path == format!("{dir}/tsconfig.json"));
+    let gated = super::PROJECTS.contains(&path);
     let plugins = json
         .pointer("/compilerOptions/plugins")
         .and_then(Value::as_array)
@@ -172,45 +169,15 @@ fn lockfile(path: &str, text: &str, findings: &mut Vec<Violation>) -> Result<(),
         .and_then(Value::as_object)
         .into_iter()
         .flatten();
-    let mut resolved = BTreeSet::new();
-    let mut peers: BTreeSet<(String, String)> = BTreeSet::new();
-    for entry in packages.filter_map(|(_, entry)| entry.as_array()) {
-        let name =
-            package_name(entry.first().and_then(Value::as_str).unwrap_or_default()).to_owned();
-        let meta = entry.iter().find_map(Value::as_object);
-        let declared = meta
-            .and_then(|meta| meta.get("peerDependencies"))
-            .and_then(Value::as_object)
-            .into_iter()
-            .flatten();
-        peers.extend(declared.map(|(peer, _)| (name.clone(), peer.clone())));
-        resolved.insert(name);
-    }
-    let allowed: BTreeSet<(&str, &str)> = super::backlog::PEERS
-        .iter()
-        .filter(|(lock, _, _)| *lock == path)
-        .map(|(_, name, via)| (*name, *via))
-        .filter(|(name, via)| {
-            resolved.contains(*via) && peers.contains(&((*via).to_owned(), (*name).to_owned()))
-        })
+    let resolved: BTreeSet<&str> = packages
+        .filter_map(|(_, entry)| entry.as_array())
+        .map(|entry| package_name(entry.first().and_then(Value::as_str).unwrap_or_default()))
         .collect();
-    for name in resolved.iter().filter(|name| banned(name)) {
-        if !allowed.iter().any(|(peer, _)| peer == name) {
-            findings.push(violation(
-                GUARD,
-                format!("{path}: resolves non-tsrs type checker {name}"),
-            ));
-        }
-    }
-    for (lock, name, via) in super::backlog::PEERS {
-        if *lock == path && !(resolved.contains(*name) && allowed.contains(&(*name, *via))) {
-            findings.push(violation(
-                GUARD,
-                format!(
-                    "{path}: remove the {name} peer of {via} from PEERS in typescript/backlog.rs"
-                ),
-            ));
-        }
+    for name in resolved.into_iter().filter(|name| banned(name)) {
+        findings.push(violation(
+            GUARD,
+            format!("{path}: resolves non-tsrs type checker {name}"),
+        ));
     }
     Ok(())
 }
@@ -251,14 +218,6 @@ pub(crate) fn check(root: &Path, entries: &[Entry]) -> Result<Vec<Violation>, St
             findings.push(violation(
                 GUARD,
                 format!("{path}:{line}: runs {command}; norn-gate runs tsrs and oxlint"),
-            ));
-        }
-    }
-    for (lock, _, _) in super::backlog::PEERS {
-        if read(&root.join(lock)).is_err() {
-            findings.push(violation(
-                GUARD,
-                format!("{lock}: remove its PEERS entries from typescript/backlog.rs"),
             ));
         }
     }

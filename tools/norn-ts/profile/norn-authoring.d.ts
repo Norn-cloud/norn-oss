@@ -84,16 +84,16 @@ declare module "@norn/authoring" {
       readonly when?: (self: T) => boolean
       readonly severity?: "error" | "warning"
     }
-    type ObjectImplementsItem = import("@norn/traits").Trait | InterfaceDefinition<unknown, any> | string
+    type ObjectImplementsItem = import("@norn/traits").Trait | InterfaceDefinition<unknown> | string
     type ExtractInterfaceItems<I extends ReadonlyArray<ObjectImplementsItem>> =
       I extends readonly []
         ? readonly []
         : I extends readonly [infer H, ...infer R extends ReadonlyArray<ObjectImplementsItem>]
-          ? H extends InterfaceDefinition<unknown, any> | string
+          ? H extends InterfaceDefinition<unknown> | string
             ? readonly [H, ...ExtractInterfaceItems<R>]
             : ExtractInterfaceItems<R>
           : I extends ReadonlyArray<infer U>
-            ? ReadonlyArray<Extract<U, InterfaceDefinition<unknown, any> | string>>
+            ? ReadonlyArray<Extract<U, InterfaceDefinition<unknown> | string>>
             : readonly []
     interface ObjectAction<
       I extends Schema.Top = Schema.Top,
@@ -132,7 +132,7 @@ declare module "@norn/authoring" {
     function object<
       const F extends Fields = Record<never, never>,
       const A extends Readonly<Record<string, ActionDefinition<unknown>>> = Record<never, never>,
-      const E extends TypeDefinition<unknown, any> | string | undefined = undefined,
+      const E extends TypeDefinition<unknown> | string | undefined = undefined,
       const I extends ReadonlyArray<ObjectImplementsItem> = readonly [],
       const L extends ReadonlyArray<LinkSpec> = readonly [],
       const Key extends string = never,
@@ -201,18 +201,18 @@ declare module "@norn/authoring" {
     function measure(options: { readonly system: "ucum" | "qudt"; readonly code: string; readonly precision: number }): Schema.Finite & Field<number>
 
     type EntityRecordType<D> =
-      D extends TypeDefinition<infer T, any> ? T
-      : D extends InterfaceDefinition<infer T, any> ? T
+      D extends TypeDefinition<infer T> ? T
+      : D extends InterfaceDefinition<infer T> ? T
       : never
     /** Closed schema of an entity or interface's stored record properties (preserving Decimal precision). */
-    function recordOf<const D extends TypeDefinition<any, any> | InterfaceDefinition<any, any>>(
+    function recordOf<const D extends TypeDefinition<unknown> | InterfaceDefinition<unknown>>(
       target: D,
     ): Schema.Schema<EntityRecordType<D>>
 
-    type SliceOfEntry = TypeDefinition<any, any> | InterfaceDefinition<any, any> | Schema.Top
+    type SliceOfEntry = TypeDefinition<unknown> | InterfaceDefinition<unknown> | Schema.Top
     type SliceOfRecord<M extends Readonly<Record<string, SliceOfEntry>>> = {
-      readonly [K in keyof M]: M[K] extends TypeDefinition<infer T, any> ? T
-        : M[K] extends InterfaceDefinition<infer T, any> ? T
+      readonly [K in keyof M]: M[K] extends TypeDefinition<infer T> ? T
+        : M[K] extends InterfaceDefinition<infer T> ? T
         : M[K] extends Schema.Top ? M[K]["Type"]
         : never
     }
@@ -460,10 +460,10 @@ declare module "@norn/authoring" {
      * cell's `approval` definition; `norn dev` installs it by signing the
      * server's restatement, as a hosted installer signs it.
      */
-    function approval<const D extends TypeDefinition<any, any> = TypeDefinition<any, any>>(meta: {
+    function approval<const D extends TypeDefinition<unknown> = TypeDefinition<unknown>>(meta: {
       /** The definition id (`purchasing.large_requests`). */
       readonly id: string
-      readonly action: ActionDefinition<any>
+      readonly action: ActionDefinition<unknown>
       readonly decider: { readonly roles: ReadonlyArray<string>; readonly law?: string }
       /** What the decider is asked, 1 to 500 characters. */
       readonly question: string
@@ -472,13 +472,13 @@ declare module "@norn/authoring" {
       readonly expiresInMs?: number
       /** The type the action writes, so `when.property` is checked against it. */
       readonly on?: D
-      readonly when?: ApprovalCondition<[D] extends [TypeDefinition<infer T, any>] ? keyof T & string : string>
+      readonly when?: ApprovalCondition<[D] extends [TypeDefinition<infer T>] ? keyof T & string : string>
     }): ApprovalDefinition
     /** Typed L2 approval Object constructor: automatically implements `gov.Approval`. */
     function approval<
       S extends Schema.Top,
-      const E extends TypeDefinition<unknown, any> | string | undefined = undefined,
-      const I extends ReadonlyArray<InterfaceDefinition<unknown, any> | string> = readonly [],
+      const E extends TypeDefinition<unknown> | string | undefined = undefined,
+      const I extends ReadonlyArray<InterfaceDefinition<unknown> | string> = readonly [],
       const L extends ReadonlyArray<LinkSpec> = readonly [],
     >(
       meta: TypeMeta<S, E, I, L>,
@@ -501,7 +501,7 @@ declare module "@norn/authoring" {
     type ParentObject<P> = [P] extends [undefined]
       ? {}
       : P extends TypeDefinition<infer T> ? T : P extends string ? RegistryObject<P> : {}
-    type InterfaceProperties<I> = I extends InterfaceDefinition<infer T, any> ? T : I extends string ? RegistryInterface<I> : {}
+    type InterfaceProperties<I> = I extends InterfaceDefinition<infer T> ? T : I extends string ? RegistryInterface<I> : {}
     type UnionToIntersection<U> = [U] extends [never]
       ? {}
       : (U extends unknown ? (value: U) => void : never) extends (value: infer I) => void ? I : {}
@@ -558,7 +558,7 @@ declare module "@norn/authoring" {
       readonly id: string
       readonly description?: string
       /** The widest target: an object type or an interface, by reference or qualified name. */
-      readonly target: TypeDefinition<unknown, any> | InterfaceDefinition<unknown, any> | string
+      readonly target: TypeDefinition<unknown> | InterfaceDefinition<unknown> | string
       readonly cardinality: { readonly to: "one" | "many"; readonly from: "one" | "many"; readonly required?: boolean }
     }
 
@@ -609,7 +609,7 @@ declare module "@norn/authoring" {
 
     interface DistinctFromWaiverSpec {
       /** Qualified name (or local type definition) of the object type this type is declared distinct from. */
-      readonly target: TypeDefinition<unknown, any> | string
+      readonly target: TypeDefinition<unknown> | string
       /** Non-empty, human-reviewable rationale explaining why the two types are intentionally separate. */
       readonly reason: string
     }
@@ -626,8 +626,8 @@ declare module "@norn/authoring" {
 
     interface TypeMeta<
       S extends Schema.Top,
-      E extends TypeDefinition<unknown, any> | string | undefined = undefined,
-      I extends ReadonlyArray<InterfaceDefinition<unknown, any> | string> = readonly [],
+      E extends TypeDefinition<unknown> | string | undefined = undefined,
+      I extends ReadonlyArray<InterfaceDefinition<unknown> | string> = readonly [],
       L extends ReadonlyArray<LinkSpec> = ReadonlyArray<LinkSpec>,
     > extends InterfaceMeta<S> {
       /** The one supertype, declared locally or named from the installed registry. */
@@ -658,8 +658,8 @@ declare module "@norn/authoring" {
     type TypeMetaWithFields<
       S extends Schema.Top,
       F extends Fields | undefined,
-      E extends TypeDefinition<unknown, any> | string | undefined = undefined,
-      I extends ReadonlyArray<InterfaceDefinition<unknown, any> | string> = readonly [],
+      E extends TypeDefinition<unknown> | string | undefined = undefined,
+      I extends ReadonlyArray<InterfaceDefinition<unknown> | string> = readonly [],
       L extends ReadonlyArray<LinkSpec> = ReadonlyArray<LinkSpec>,
     > = Omit<TypeMeta<ActionShape<TypeProps<S, F>>, E, I, L>, "properties"> & {
       readonly properties?: S
@@ -670,8 +670,8 @@ declare module "@norn/authoring" {
     function type<
       S extends Schema.Top = Schema.Top,
       const F extends Fields | undefined = undefined,
-      const E extends TypeDefinition<unknown, any> | string | undefined = undefined,
-      const I extends ReadonlyArray<InterfaceDefinition<unknown, any> | string> = readonly [],
+      const E extends TypeDefinition<unknown> | string | undefined = undefined,
+      const I extends ReadonlyArray<InterfaceDefinition<unknown> | string> = readonly [],
       const L extends ReadonlyArray<LinkSpec> = readonly [],
       const Key extends string = never,
     >(
@@ -682,8 +682,8 @@ declare module "@norn/authoring" {
     function observation<
       S extends Schema.Top = Schema.Top,
       const F extends Fields | undefined = undefined,
-      const E extends TypeDefinition<unknown, any> | string | undefined = undefined,
-      const I extends ReadonlyArray<InterfaceDefinition<unknown, any> | string> = readonly [],
+      const E extends TypeDefinition<unknown> | string | undefined = undefined,
+      const I extends ReadonlyArray<InterfaceDefinition<unknown> | string> = readonly [],
       const L extends ReadonlyArray<LinkSpec> = readonly [],
     >(
       meta: TypeMetaWithFields<S, F, E, I, L>,
@@ -693,8 +693,8 @@ declare module "@norn/authoring" {
     function economicEvent<
       S extends Schema.Top = Schema.Top,
       const F extends Fields | undefined = undefined,
-      const E extends TypeDefinition<unknown, any> | string | undefined = undefined,
-      const I extends ReadonlyArray<InterfaceDefinition<unknown, any> | string> = readonly [],
+      const E extends TypeDefinition<unknown> | string | undefined = undefined,
+      const I extends ReadonlyArray<InterfaceDefinition<unknown> | string> = readonly [],
       const L extends ReadonlyArray<LinkSpec> = readonly [],
     >(
       meta: TypeMetaWithFields<S, F, E, I, L>,
@@ -704,8 +704,8 @@ declare module "@norn/authoring" {
     function commitment<
       S extends Schema.Top = Schema.Top,
       const F extends Fields | undefined = undefined,
-      const E extends TypeDefinition<unknown, any> | string | undefined = undefined,
-      const I extends ReadonlyArray<InterfaceDefinition<unknown, any> | string> = readonly [],
+      const E extends TypeDefinition<unknown> | string | undefined = undefined,
+      const I extends ReadonlyArray<InterfaceDefinition<unknown> | string> = readonly [],
       const L extends ReadonlyArray<LinkSpec> = readonly [],
     >(
       meta: TypeMetaWithFields<S, F, E, I, L>,
@@ -715,8 +715,8 @@ declare module "@norn/authoring" {
     function resource<
       S extends Schema.Top = Schema.Top,
       const F extends Fields | undefined = undefined,
-      const E extends TypeDefinition<unknown, any> | string | undefined = undefined,
-      const I extends ReadonlyArray<InterfaceDefinition<unknown, any> | string> = readonly [],
+      const E extends TypeDefinition<unknown> | string | undefined = undefined,
+      const I extends ReadonlyArray<InterfaceDefinition<unknown> | string> = readonly [],
       const L extends ReadonlyArray<LinkSpec> = readonly [],
     >(
       meta: TypeMetaWithFields<S, F, E, I, L>,
@@ -726,8 +726,8 @@ declare module "@norn/authoring" {
     function agent<
       S extends Schema.Top = Schema.Top,
       const F extends Fields | undefined = undefined,
-      const E extends TypeDefinition<unknown, any> | string | undefined = undefined,
-      const I extends ReadonlyArray<InterfaceDefinition<unknown, any> | string> = readonly [],
+      const E extends TypeDefinition<unknown> | string | undefined = undefined,
+      const I extends ReadonlyArray<InterfaceDefinition<unknown> | string> = readonly [],
       const L extends ReadonlyArray<LinkSpec> = readonly [],
     >(
       meta: TypeMetaWithFields<S, F, E, I, L>,
@@ -798,7 +798,7 @@ declare module "@norn/authoring" {
 
     /** Extend an object type owned by another layer with namespaced properties and links (`ObjectTypeExtension`). */
     function extendType<
-      const Target extends TypeDefinition<unknown, any> | string,
+      const Target extends TypeDefinition<unknown> | string,
       const NS extends string = string,
       S extends Schema.Top = Schema.Top,
       const F extends Fields | undefined = undefined,
@@ -811,12 +811,12 @@ declare module "@norn/authoring" {
     /** An EntityIR v2 interface (`interface` is a reserved word). */
     function interfaceType<
       S extends Schema.Top,
-      const P extends ReadonlyArray<InterfaceDefinition<unknown, any> | string> = readonly [],
+      const P extends ReadonlyArray<InterfaceDefinition<unknown> | string> = readonly [],
       const L extends ReadonlyArray<InterfaceLinkSpec> = readonly [],
     >(
       meta: InterfaceMeta<S> & InterfaceInvariantMeta & {
         readonly extends?: P
-        readonly disjointWith?: ReadonlyArray<InterfaceDefinition<unknown, any> | string>
+        readonly disjointWith?: ReadonlyArray<InterfaceDefinition<unknown> | string>
         readonly links?: L
         readonly lifecycles?: ReadonlyArray<LifecycleSpec<EffectiveProperties<undefined, P, S["Type"]>>>
       },
@@ -829,7 +829,7 @@ declare module "@norn/authoring" {
     }
 
     /** Target type accepted by an `ActionEffectProgram`: a local `Norn.type`, a `Norn.extendType`, an installed type name, or a pinned `{ name, version }`. */
-    type ActionEffectTarget = TypeDefinition<unknown, any> | string | { readonly name: string; readonly version: string }
+    type ActionEffectTarget = TypeDefinition<unknown> | string | { readonly name: string; readonly version: string }
 
     /** `ActionEffectProgram`: a closed, declarative effect on objects of `type`. */
     type ActionEffectSpec<I> =
@@ -925,8 +925,8 @@ declare module "@norn/authoring" {
     }
 
     /** Value shape extracted from a slice entry's referenced `Norn.type`. */
-    type SliceEntryValue<Entry> = Entry extends { readonly type: TypeDefinition<infer T, any> }
-      ? Entry extends { readonly key: { readonly predicate: any } }
+    type SliceEntryValue<Entry> = Entry extends { readonly type: TypeDefinition<infer T> }
+      ? Entry extends { readonly key: { readonly predicate: unknown } }
         ? ReadonlyArray<T>
         : Entry extends { readonly optional: true }
           ? T | null
@@ -934,7 +934,7 @@ declare module "@norn/authoring" {
       : Readonly<Record<string, unknown>>
 
     /** Map of declared action slice names to their inferred runtime value shapes. */
-    type ActionSliceMap<S extends ReadonlyArray<ActionSliceSpec<any>>> = {
+    type ActionSliceMap<S extends ReadonlyArray<ActionSliceSpec<never>>> = {
       readonly [E in S[number] as E["name"]]: SliceEntryValue<E>
     }
 
@@ -957,7 +957,7 @@ declare module "@norn/authoring" {
     /** Context available to inline action `preconditions` and `derive[].expression` lambdas. */
     interface ActionExprContext<
       I,
-      S extends ReadonlyArray<ActionSliceSpec<any>> = readonly [],
+      S extends ReadonlyArray<ActionSliceSpec<never>> = readonly [],
       A extends ReadonlyArray<ActionAggregateSpec> = readonly [],
     > {
       readonly input: I
@@ -970,7 +970,7 @@ declare module "@norn/authoring" {
     /** Action slice read specification; `key: { input: "field" }` is typed shorthand for `{ property: { from: "input", property: "field" } }`. */
     interface ActionSliceSpec<I = Record<string, unknown>> {
       readonly name: string
-      readonly type: TypeDefinition<unknown, any> | string
+      readonly type: TypeDefinition<unknown> | string
       readonly key:
         | "triggerObject"
         | { readonly input: keyof I & string }
@@ -1022,9 +1022,9 @@ declare module "@norn/authoring" {
       /** Atomic typed links to captured or proposed objects; explicit sources are written by the closure. */
       readonly createLinks?: ReadonlyArray<
         {
-          readonly source?: { readonly objectType: TypeDefinition<any, any> | string; readonly idField: keyof I["Type"] & string }
+          readonly source?: { readonly objectType: TypeDefinition<unknown> | string; readonly idField: keyof I["Type"] & string }
           readonly link: string
-          readonly targetType: TypeDefinition<any, any> | string
+          readonly targetType: TypeDefinition<unknown> | string
         } & (
           | { readonly targetIdField: keyof I["Type"] & string; readonly targetIdsField?: undefined }
           | { readonly targetIdsField: keyof I["Type"] & string; readonly targetIdField?: undefined }
@@ -1077,7 +1077,7 @@ declare module "@norn/authoring" {
       I extends Schema.Top ? I["Type"] : [P] extends [never] ? [X] extends [never] ? Fallback : Omit<T, X> : Pick<T, P>
     type ActionIdentity<T> = { readonly [K in keyof T]-?: T[K] extends string ? K : never }[keyof T] & string
     type BuilderOptions<T, I extends Schema.Top | undefined, O extends Schema.Top, P extends keyof T, X extends keyof T,
-      Fallback, S extends ReadonlyArray<ActionSliceSpec<any>>, A extends ReadonlyArray<ActionAggregateSpec>, Excluded extends string = never> =
+      Fallback, S extends ReadonlyArray<ActionSliceSpec<never>>, A extends ReadonlyArray<ActionAggregateSpec>, Excluded extends string = never> =
       Omit<ActionMeta<ActionShape<NoInfer<ActionInput<T, I, P, X, Fallback>>>, O, S, A>, "input" | "output" | "effect" | Excluded> & {
         readonly output?: O
         readonly objectIdField?: ActionIdentity<NoInfer<T>> | (I extends Schema.Top ? keyof I["Type"] & string : never)
@@ -1090,7 +1090,7 @@ declare module "@norn/authoring" {
     interface UpsertBuilder<Scoped extends boolean> {
       <T, I extends Schema.Top | undefined = undefined, O extends Schema.Top = Schema.Top,
         const P extends keyof T = never, const X extends keyof T = never,
-        const S extends ReadonlyArray<ActionSliceSpec<any>> = readonly [], const A extends ReadonlyArray<ActionAggregateSpec> = readonly []>(
+        const S extends ReadonlyArray<ActionSliceSpec<never>> = readonly [], const A extends ReadonlyArray<ActionAggregateSpec> = readonly []>(
         target: TypeDefinition<T>,
         options: (Scoped extends true ? DefaultVersion<BuilderOptions<T, I, O, P, X, T, S, A>> : BuilderOptions<T, I, O, P, X, T, S, A>) & {
           readonly writeMode?: Extract<ActionEffectSpec<T>, { readonly kind: "upsert_input_object" }>["writeMode"]
@@ -1099,14 +1099,14 @@ declare module "@norn/authoring" {
     }
 
     type TransitionInput<T, Key extends string> = Pick<T, Extract<Key, keyof T>>
-    type TransitionSlice<T, S extends ReadonlyArray<ActionSliceSpec<any>>, Read extends boolean> =
+    type TransitionSlice<T, S extends ReadonlyArray<ActionSliceSpec<never>>, Read extends boolean> =
       S extends readonly [] ? Read extends false ? {} : { readonly target: T } : ActionSliceMap<S>
 
     interface TransitionBuilder<Scoped extends boolean> {
       <T, const Key extends string, I extends Schema.Top | undefined = undefined, O extends Schema.Top = Schema.Top,
         const P extends keyof T = never, const X extends keyof T = never, const Read extends boolean = true,
-        const S extends ReadonlyArray<ActionSliceSpec<any>> = readonly [], const A extends ReadonlyArray<ActionAggregateSpec> = readonly []>(
-        target: TypeDefinition<T, any, Key>,
+        const S extends ReadonlyArray<ActionSliceSpec<never>> = readonly [], const A extends ReadonlyArray<ActionAggregateSpec> = readonly []>(
+        target: TypeDefinition<T, ReadonlyArray<LinkSpec>, Key>,
         options: (Scoped extends true ? DefaultVersion<BuilderOptions<T, I, O, P, X, TransitionInput<T, Key>, S, A, "preconditions" | "derive">>
           : BuilderOptions<T, I, O, P, X, TransitionInput<T, Key>, S, A, "preconditions" | "derive">) & {
           readonly lifecycle?: keyof T & string
@@ -1124,7 +1124,7 @@ declare module "@norn/authoring" {
     }
 
     type TransitionContext<T, Key extends string, I extends Schema.Top | undefined, P extends keyof T, X extends keyof T, Read extends boolean,
-      S extends ReadonlyArray<ActionSliceSpec<any>>, A extends ReadonlyArray<ActionAggregateSpec>> =
+      S extends ReadonlyArray<ActionSliceSpec<never>>, A extends ReadonlyArray<ActionAggregateSpec>> =
       Omit<ActionExprContext<NoInfer<ActionInput<T, I, P, X, TransitionInput<T, Key>>>, NoInfer<S>, NoInfer<A>>, "slice"> &
       { readonly slice: TransitionSlice<NoInfer<T>, NoInfer<S>, NoInfer<Read>> }
 
@@ -1143,19 +1143,19 @@ declare module "@norn/authoring" {
       readonly access?: ActionAccess
     }
     interface Domain {
-      type<S extends Schema.Top, const E extends TypeDefinition<unknown, any> | string | undefined = undefined,
-        const I extends ReadonlyArray<InterfaceDefinition<unknown, any> | string> = readonly [],
+      type<S extends Schema.Top, const E extends TypeDefinition<unknown> | string | undefined = undefined,
+        const I extends ReadonlyArray<InterfaceDefinition<unknown> | string> = readonly [],
         const L extends ReadonlyArray<LinkSpec> = readonly [], const Key extends string = "id">(
         meta: DefaultVersion<TypeMeta<S, E, I, L>> & WithIdentity<Key>,
       ): TypeDefinition<EffectiveProperties<E, I, S["Type"]>, L, Key>
-      extendType<const Target extends TypeDefinition<unknown, any> | string, const NS extends string = string,
+      extendType<const Target extends TypeDefinition<unknown> | string, const NS extends string = string,
         S extends Schema.Top = Schema.Top, const F extends Fields | undefined = undefined, const L extends ReadonlyArray<LinkSpec> = readonly []>(
         targetType: Target,
         spec: DefaultVersion<TypeExtensionMeta<NS, S, F, L>>,
       ): TypeExtensionDefinition<MergeProperties<ParentObject<Target>, ExtensionProps<NS, TypeProps<S, F>>>, L>
-      interfaceType<S extends Schema.Top, const Parents extends ReadonlyArray<InterfaceDefinition<unknown, any> | string> = readonly [],
+      interfaceType<S extends Schema.Top, const Parents extends ReadonlyArray<InterfaceDefinition<unknown> | string> = readonly [],
         const Links extends ReadonlyArray<InterfaceLinkSpec> = readonly []>(meta: DefaultVersion<InterfaceMeta<S> & InterfaceInvariantMeta & {
-          readonly extends?: Parents; readonly disjointWith?: ReadonlyArray<InterfaceDefinition<unknown, any> | string>; readonly links?: Links
+          readonly extends?: Parents; readonly disjointWith?: ReadonlyArray<InterfaceDefinition<unknown> | string>; readonly links?: Links
           readonly lifecycles?: ReadonlyArray<LifecycleSpec<S["Type"]>>
         }>): InterfaceDefinition<EffectiveProperties<undefined, Parents, S["Type"]>, Links>
       action<I extends Schema.Top, O extends Schema.Top, const S extends ReadonlyArray<ActionSliceSpec<NoInfer<I["Type"]>>> = readonly [],
@@ -1274,7 +1274,7 @@ declare module "@norn/authoring" {
       readonly title: string
       readonly version: string
       /** The input object type, by reference or (for an installed type) by qualified name. */
-      readonly input: TypeDefinition<T, any> | string
+      readonly input: TypeDefinition<T> | string
       /** Input properties the model reads: numeric, boolean, enum or text. */
       readonly features: ReadonlyArray<ModelProperty<T>>
       /** The supervised target: a numeric, boolean or enum property; omitted for a scoring-only model. */
@@ -1292,7 +1292,7 @@ declare module "@norn/authoring" {
        * text properties `subject` (the scored object's id) and `model_version` (the
        * ml.ModelVersion id), and every output as a property of the same type and nullability.
        */
-      readonly predictions?: TypeDefinition<any, any> | string
+      readonly predictions?: TypeDefinition<unknown> | string
       /** How the model was built; display only. */
       readonly method: { readonly label: string; readonly version?: string }
     }): ModelDefinition
@@ -1300,18 +1300,18 @@ declare module "@norn/authoring" {
     /** Data-only law over ontology-bound ZEN predicates. The Rust schema is authoritative. */
     interface LawDefinition { readonly _tag: "NornLaw" }
     type LinkTargetProperties<K> =
-      K extends { readonly target: TypeDefinition<infer T, any> } ? T
-      : K extends { readonly target: InterfaceDefinition<infer T, any> } ? T
+      K extends { readonly target: TypeDefinition<infer T> } ? T
+      : K extends { readonly target: InterfaceDefinition<infer T> } ? T
       : {}
     type LinkValues<L extends ReadonlyArray<{ readonly id: string; readonly target: unknown; readonly cardinality: { readonly to: "one" | "many"; readonly required?: boolean } }>> = {
       readonly [K in L[number] as K["id"]]: K["cardinality"]["to"] extends "many"
         ? ReadonlyArray<LinkTargetProperties<K>>
         : K["cardinality"] extends { readonly required: true } ? LinkTargetProperties<K> : LinkTargetProperties<K> | null
     }
-    type InverseValues<Inv extends Readonly<Record<string, TypeDefinition<any, any>>>> = {
-      readonly [K in keyof Inv]: Inv[K] extends TypeDefinition<infer T, any> ? ReadonlyArray<T> : never
+    type InverseValues<Inv extends Readonly<Record<string, TypeDefinition<unknown>>>> = {
+      readonly [K in keyof Inv]: Inv[K] extends TypeDefinition<infer T> ? ReadonlyArray<T> : never
     }
-    type SelfOf<D, Inv extends Readonly<Record<string, TypeDefinition<any, any>>> = {}> =
+    type SelfOf<D, Inv extends Readonly<Record<string, TypeDefinition<unknown>>> = {}> =
       (
         D extends TypeDefinition<infer T, infer L> ? T & LinkValues<L>
         : D extends InterfaceDefinition<infer T, infer L> ? T & LinkValues<L>
@@ -1323,13 +1323,13 @@ declare module "@norn/authoring" {
       : T extends "text" ? string
       : T extends "boolean" ? boolean
       : JsonData
-    interface LawSettingBindingSpec<D, Inv extends Readonly<Record<string, TypeDefinition<any, any>>> = {}> {
-      readonly setting: SettingDefinition<any> | string
+    interface LawSettingBindingSpec<D, Inv extends Readonly<Record<string, TypeDefinition<unknown>>> = {}> {
+      readonly setting: SettingDefinition | string
       readonly valueType?: SettingValueTypeName
       readonly effectiveAt: (self: SelfOf<NoInfer<D>, NoInfer<Inv>>) => string
       readonly precedence?: ReadonlyArray<Readonly<Partial<Record<`${ScopeDimension}Id`, string>>>>
     }
-    type LawSettingsMap<D, Inv extends Readonly<Record<string, TypeDefinition<any, any>>> = {}> =
+    type LawSettingsMap<D, Inv extends Readonly<Record<string, TypeDefinition<unknown>>> = {}> =
       Readonly<Record<string, LawSettingBindingSpec<D, Inv>>>
     type LawSettingsValues<S> = {
       readonly [K in keyof S]:
@@ -1337,9 +1337,9 @@ declare module "@norn/authoring" {
         : S[K] extends { readonly setting: SettingDefinition<infer VT> } ? SettingTsValue<VT>
         : unknown
     }
-    type LawPredicate<D, Inv extends Readonly<Record<string, TypeDefinition<any, any>>> = {}, Set extends Readonly<Record<string, unknown>> = {}> =
+    type LawPredicate<D, Inv extends Readonly<Record<string, TypeDefinition<unknown>>> = {}, Set extends Readonly<Record<string, unknown>> = {}> =
       (self: SelfOf<NoInfer<D>, NoInfer<Inv>>, settings: LawSettingsValues<NoInfer<Set>>) => boolean
-    interface LawSpecBase<D, Inv extends Readonly<Record<string, TypeDefinition<any, any>>> = {}, Set extends Readonly<Record<string, unknown>> = {}> {
+    interface LawSpecBase<D, Inv extends Readonly<Record<string, TypeDefinition<unknown>>> = {}, Set extends Readonly<Record<string, unknown>> = {}> {
       /** Original source document, including its exact version for a reused trait law. */
       readonly sourcePath?: string
       /** The subject: an object type or an interface (every implementation inherits the law). */
@@ -1359,15 +1359,15 @@ declare module "@norn/authoring" {
       readonly id?: string
       readonly unless?: Exceptions<D, Inv, Set>
     }
-    type Exceptions<D, Inv extends Readonly<Record<string, TypeDefinition<any, any>>> = {}, Set extends Readonly<Record<string, unknown>> = {}> = { readonly [label: string]: { readonly when: LawPredicate<D, Inv, Set>; readonly because: string; readonly unless?: Exceptions<D, Inv, Set> } }
+    type Exceptions<D, Inv extends Readonly<Record<string, TypeDefinition<unknown>>> = {}, Set extends Readonly<Record<string, unknown>> = {}> = { readonly [label: string]: { readonly when: LawPredicate<D, Inv, Set>; readonly because: string; readonly unless?: Exceptions<D, Inv, Set> } }
     /** Exactly one of `must` / `never` / `eventually`. */
-    type LawSpec<D, Inv extends Readonly<Record<string, TypeDefinition<any, any>>> = {}, Set extends Readonly<Record<string, unknown>> = {}> = LawSpecBase<D, Inv, Set> & (
+    type LawSpec<D, Inv extends Readonly<Record<string, TypeDefinition<unknown>>> = {}, Set extends Readonly<Record<string, unknown>> = {}> = LawSpecBase<D, Inv, Set> & (
       | { readonly must: LawPredicate<D, Inv, Set>; readonly never?: undefined; readonly eventually?: undefined }
       | { readonly never: LawPredicate<D, Inv, Set>; readonly must?: undefined; readonly eventually?: undefined }
       | { readonly eventually: LawPredicate<D, Inv, Set>; readonly must?: undefined; readonly never?: undefined }
     )
     /** Exactly one of `must` / `never` / `eventually`, with `when` narrowing `self` via a type predicate (matches Rust `guarded_predicate`). */
-    type NarrowedLawSpec<D, Inv extends Readonly<Record<string, TypeDefinition<any, any>>>, N extends SelfOf<NoInfer<D>, NoInfer<Inv>>, Set extends Readonly<Record<string, unknown>> = {}> =
+    type NarrowedLawSpec<D, Inv extends Readonly<Record<string, TypeDefinition<unknown>>>, N extends SelfOf<NoInfer<D>, NoInfer<Inv>>, Set extends Readonly<Record<string, unknown>> = {}> =
       Omit<LawSpecBase<D, Inv, Set>, "when" | "unless"> & {
         readonly when: (self: SelfOf<NoInfer<D>, NoInfer<Inv>>, settings: LawSettingsValues<NoInfer<Set>>) => self is N
         readonly unless?: { readonly [label: string]: { readonly when: (self: N, settings: LawSettingsValues<NoInfer<Set>>) => boolean; readonly because: string; readonly unless?: Exceptions<D, Inv, Set> } }
@@ -1381,8 +1381,8 @@ declare module "@norn/authoring" {
      * `lawVersion`, owner, provenance and the entity dependency are inferred;
      * the lambdas compile statically and never run.
      */
-    function law<const D extends TypeDefinition<any, any> | InterfaceDefinition<any, any>, const Inv extends Readonly<Record<string, TypeDefinition<any, any>>> = {}, const Set extends Readonly<Record<string, LawSettingBindingSpec<D, Inv>>> = {}, N extends SelfOf<NoInfer<D>, NoInfer<Inv>> = SelfOf<NoInfer<D>, NoInfer<Inv>>>(name: string, spec: NarrowedLawSpec<D, Inv, N, Set>): LawDefinition
-    function law<const D extends TypeDefinition<any, any> | InterfaceDefinition<any, any>, const Inv extends Readonly<Record<string, TypeDefinition<any, any>>> = {}, const Set extends Readonly<Record<string, LawSettingBindingSpec<D, Inv>>> = {}>(name: string, spec: LawSpec<D, Inv, Set>): LawDefinition
+    function law<const D extends TypeDefinition<unknown> | InterfaceDefinition<unknown>, const Inv extends Readonly<Record<string, TypeDefinition<unknown>>> = {}, const Set extends Readonly<Record<string, LawSettingBindingSpec<D, Inv>>> = {}, N extends SelfOf<NoInfer<D>, NoInfer<Inv>> = SelfOf<NoInfer<D>, NoInfer<Inv>>>(name: string, spec: NarrowedLawSpec<D, Inv, N, Set>): LawDefinition
+    function law<const D extends TypeDefinition<unknown> | InterfaceDefinition<unknown>, const Inv extends Readonly<Record<string, TypeDefinition<unknown>>> = {}, const Set extends Readonly<Record<string, LawSettingBindingSpec<D, Inv>>> = {}>(name: string, spec: LawSpec<D, Inv, Set>): LawDefinition
 
     interface NormDefinition { readonly _tag: "NornNorm" }
     interface NormSpecBase<D> {
@@ -1397,9 +1397,9 @@ declare module "@norn/authoring" {
       readonly because: string
     }
     /** What must hold. */
-    function obligation<const D extends TypeDefinition<any, any>>(name: string, spec: NormSpecBase<D> & { readonly must: LawPredicate<D> }): NormDefinition
+    function obligation<const D extends TypeDefinition<unknown>>(name: string, spec: NormSpecBase<D> & { readonly must: LawPredicate<D> }): NormDefinition
     /** What must not hold. */
-    function prohibition<const D extends TypeDefinition<any, any>>(name: string, spec: NormSpecBase<D> & { readonly never: LawPredicate<D> }): NormDefinition
+    function prohibition<const D extends TypeDefinition<unknown>>(name: string, spec: NormSpecBase<D> & { readonly never: LawPredicate<D> }): NormDefinition
     function example(name: string, spec: {
       readonly of: LawDefinition | NormDefinition
       readonly given: { readonly [property: string]: unknown }
@@ -1407,7 +1407,7 @@ declare module "@norn/authoring" {
     }): ExampleDefinition
     interface ExampleDefinition { readonly _tag: "NornExample" }
     /** A defeater: where `may` holds, a prohibition that yields to it does not apply. Grants nothing. */
-    function permission<const D extends TypeDefinition<any, any>>(name: string, spec: NormSpecBase<D> & { readonly may: LawPredicate<D> }): NormDefinition
+    function permission<const D extends TypeDefinition<unknown>>(name: string, spec: NormSpecBase<D> & { readonly may: LawPredicate<D> }): NormDefinition
     function law(meta: Localized & {
       readonly id: string
       readonly title: string
@@ -1455,7 +1455,7 @@ declare module "@norn/authoring" {
       readonly id: string
       readonly title: string
       readonly version: string
-      readonly inputs: { readonly [alias: string]: TypeDefinition<any, any> }
+      readonly inputs: { readonly [alias: string]: TypeDefinition<unknown> }
       readonly nodes: N
       readonly output: keyof N & string
     }
@@ -1485,7 +1485,7 @@ declare module "@norn/authoring" {
 
     interface SliceSpec {
       readonly name: string
-      readonly type: TypeDefinition<any, any> | InterfaceDefinition<any, any> | string
+      readonly type: TypeDefinition<unknown> | InterfaceDefinition<unknown> | string
       readonly key:
         | "triggerObject"
         | { readonly property: { readonly from: string; readonly property: string } }
@@ -1496,8 +1496,8 @@ declare module "@norn/authoring" {
     }
 
     type DecisionSliceValue<E> =
-      E extends { readonly type: TypeDefinition<infer T, any> } ? T
-      : E extends { readonly type: InterfaceDefinition<infer T, any> } ? T
+      E extends { readonly type: TypeDefinition<infer T> } ? T
+      : E extends { readonly type: InterfaceDefinition<infer T> } ? T
       : Readonly<Record<string, unknown>>
     type DecisionSliceEntry<E> =
       E extends { readonly key: { readonly link: unknown } | { readonly predicate: unknown } }
@@ -1838,7 +1838,7 @@ declare module "@norn/authoring" {
       | { readonly kind: "webhook"; readonly resourceId: string; readonly eventType: string; readonly payloadPath: string }
       | { readonly kind: "csv_import"; readonly resourceId: string; readonly delimiter: "," | ";" | "\t"; readonly columns: ReadonlyArray<string> }
 
-    type ConnectorMappingTarget = { readonly into: TypeDefinition<any, any>; readonly targetObjectKind?: never } | { readonly targetObjectKind: string; readonly into?: never }
+    type ConnectorMappingTarget = { readonly into: TypeDefinition<unknown>; readonly targetObjectKind?: never } | { readonly targetObjectKind: string; readonly into?: never }
     type ConnectorMapping = ConnectorMappingTarget & (
       | { readonly kind: "field"; readonly resourceId: string; readonly sourcePath: string; readonly targetField: string }
       | { readonly kind: "external_id"; readonly resourceId: string; readonly sourcePath: string; readonly externalSource: string })
@@ -1851,7 +1851,7 @@ declare module "@norn/authoring" {
       readonly resources: ReadonlyArray<ConnectorResource>
       readonly mappings: ReadonlyArray<ConnectorMapping>
       readonly commands?: ReadonlyArray<{
-        readonly action: ActionDefinition<any>
+        readonly action: ActionDefinition<unknown>
         readonly operation: "submit" | "create" | "update" | "cancel"
         readonly endpoint: string
         readonly method: "GET" | "POST" | "PUT" | "DELETE"
