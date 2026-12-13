@@ -25,8 +25,7 @@ pub(crate) enum Ty {
     Decimal(DecimalType),
     Quantity {
         amount: DecimalType,
-        #[serde(rename = "unit")]
-        _unit: Json,
+        unit: UnitRef,
     },
     Currency,
     Text {
@@ -58,6 +57,23 @@ pub(crate) struct DecimalType {
     hi: String,
     #[serde(default)]
     rounding: Rounding,
+}
+
+/// Reference to a unit of measure in a standard unit vocabulary, matching
+/// `norn-ir`'s `UnitRef` wire contract without linking production crates.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct UnitRef {
+    system: UnitSystem,
+    code: String,
+}
+
+/// Standard unit vocabulary, matching `norn-ir`'s `UnitSystem`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum UnitSystem {
+    Ucum,
+    Qudt,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -95,6 +111,38 @@ impl Value {
     pub fn boolean(&self) -> Result<bool> {
         if let Self::Bool(b) = self {
             Ok(*b)
+        } else {
+            Err(Fault::Code("type"))
+        }
+    }
+
+    pub fn instant(&self) -> Result<i128> {
+        if let Self::Instant(n) = self {
+            Ok(*n)
+        } else {
+            Err(Fault::Code("type"))
+        }
+    }
+
+    pub fn text(&self) -> Result<&str> {
+        if let Self::Text(s) = self {
+            Ok(s)
+        } else {
+            Err(Fault::Code("type"))
+        }
+    }
+
+    pub fn date(&self) -> Result<i32> {
+        if let Self::Date(d) = self {
+            Ok(*d)
+        } else {
+            Err(Fault::Code("type"))
+        }
+    }
+
+    pub fn int(&self) -> Result<i64> {
+        if let Self::Int(n) = self {
+            Ok(*n)
         } else {
             Err(Fault::Code("type"))
         }
@@ -154,8 +202,13 @@ fn numeric_text(raw: &Json) -> Result<String> {
 // Mirror the hard ceilings in norn-ir's limit profile without linking the engine.
 const MAX_LIST_ITEMS: usize = 10_000;
 const MAX_LIST_CANONICAL_BYTES: u64 = 1 << 20;
-const MAX_TEXT_BYTES: usize = 1 << 20;
+pub(crate) const MAX_TEXT_BYTES: usize = 1 << 20;
 const MAX_JSON_NESTING_DEPTH: usize = 256;
+
+pub(crate) fn text_weight(max_bytes: usize) -> u64 {
+    let effective = max_bytes.min(MAX_TEXT_BYTES);
+    1_u64.saturating_add(u64::try_from(effective / 64).unwrap_or(u64::MAX))
+}
 
 fn decimal_digits(mut n: u128) -> u64 {
     let mut digits = 1;
@@ -207,6 +260,11 @@ fn charge_canonical_string(text: &str, remaining: u64) -> Option<u64> {
         left = left.checked_sub(width)?;
     }
     Some(left)
+}
+
+fn canonical_string_bytes(text: &str, limit: u64) -> Option<u64> {
+    let rem = charge_canonical_string(text, limit)?;
+    Some(limit - rem)
 }
 
 fn charge_canonical_value(value: &Value, depth: usize, remaining: u64) -> Option<u64> {
@@ -294,6 +352,143 @@ fn collect_list<T>(
 }
 
 impl Ty {
+    pub(crate) fn is_numeric(&self) -> bool {
+        matches!(
+            self,
+            Self::Int { .. } | Self::Decimal(_) | Self::Quantity { .. }
+        )
+    }
+
+    pub(crate) fn unit(&self) -> Option<&UnitRef> {
+        match self {
+            Self::Quantity { unit, .. } => Some(unit),
+            Self::Bool
+            | Self::Int { .. }
+            | Self::Decimal(_)
+            | Self::Currency
+            | Self::Text { .. }
+            | Self::Enum { .. }
+            | Self::Instant
+            | Self::Duration
+            | Self::Date
+            | Self::Option { .. }
+            | Self::List { .. }
+            | Self::Record { .. }
+            | Self::JsonExt => None,
+        }
+    }
+
+    /// Whether `self` can receive a decimal value with `unit`, matching
+    /// `norn-core`'s `abs::fit` for `Abs::Dec`: `Decimal`, matching `Quantity`,
+    /// or any `Option` wrapper around one; never `Int` or other non-decimals.
+    pub(crate) fn accepts_decimal_with_unit(&self, unit: Option<&UnitRef>) -> bool {
+        let mut target = self;
+        while let Self::Option { inner } = target {
+            target = inner.as_ref();
+        }
+        match (target, unit) {
+            (Self::Decimal(_), None) => true,
+            (
+                Self::Quantity {
+                    unit: target_unit, ..
+                },
+                Some(expected),
+            ) => target_unit == expected,
+            _ => false,
+        }
+    }
+
+    /// Whether two types share a joinable shape in `norn-core`'s `Abs::join`,
+    /// independent of whether any runtime elements exist.
+    pub(crate) fn joinable(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Bool, Self::Bool)
+            | (Self::Int { .. }, Self::Int { .. })
+            | (Self::Currency, Self::Currency)
+            | (Self::Text { .. }, Self::Text { .. })
+            | (Self::Enum { .. }, Self::Enum { .. })
+            | (Self::Instant, Self::Instant)
+            | (Self::Duration, Self::Duration)
+            | (Self::Date, Self::Date)
+            | (Self::JsonExt, Self::JsonExt) => true,
+            (Self::Decimal(left), Self::Decimal(right)) => left.scale == right.scale,
+            (
+                Self::Quantity {
+                    amount: left,
+                    unit: left_unit,
+                },
+                Self::Quantity {
+                    amount: right,
+                    unit: right_unit,
+                },
+            ) => left.scale == right.scale && left_unit == right_unit,
+            (Self::Option { inner: left }, Self::Option { inner: right }) => left.joinable(right),
+            (Self::List { elem: left, .. }, Self::List { elem: right, .. }) => left.joinable(right),
+            (Self::Record { members: left }, Self::Record { members: right }) => {
+                left.keys().eq(right.keys())
+                    && left
+                        .values()
+                        .zip(right.values())
+                        .all(|(lhs, rhs)| lhs.joinable(rhs))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a value of type `self` statically conforms to `target`,
+    /// matching `norn-core`'s `abs::fit` shape and unit rules.
+    pub(crate) fn fits(&self, target: &Self) -> bool {
+        match (self, target) {
+            (Self::Int { .. } | Self::Decimal(_), Self::Decimal(_))
+            | (Self::Bool, Self::Bool)
+            | (Self::Int { .. }, Self::Int { .. })
+            | (Self::Currency, Self::Currency)
+            | (Self::Text { .. }, Self::Text { .. })
+            | (Self::Enum { .. }, Self::Enum { .. })
+            | (Self::Instant, Self::Instant)
+            | (Self::Duration, Self::Duration)
+            | (Self::Date, Self::Date)
+            | (Self::JsonExt, Self::JsonExt) => true,
+            (
+                Self::Quantity { unit, .. },
+                Self::Quantity {
+                    unit: target_unit, ..
+                },
+            ) => unit == target_unit,
+            (
+                Self::Option { inner },
+                Self::Option {
+                    inner: target_inner,
+                },
+            ) => inner.fits(target_inner),
+            (
+                src,
+                Self::Option {
+                    inner: target_inner,
+                },
+            ) => src.fits(target_inner),
+            (
+                Self::List { elem, .. },
+                Self::List {
+                    elem: target_elem, ..
+                },
+            ) => elem.fits(target_elem),
+            (
+                Self::Record { members },
+                Self::Record {
+                    members: target_members,
+                },
+            ) => {
+                members.keys().eq(target_members.keys())
+                    && members
+                        .values()
+                        .zip(target_members.values())
+                        .all(|(src, dst)| src.fits(dst))
+            }
+            _ => false,
+        }
+    }
+
     pub fn check_list_len(&self, len: usize) -> Result<()> {
         match self {
             Self::List { max_len, .. } if len <= (*max_len).min(MAX_LIST_ITEMS) => Ok(()),
@@ -415,5 +610,133 @@ impl Ty {
             }
             _ => Err(Fault::Code("type")),
         }
+    }
+
+    fn measure_conformed(&self, value: &Value) -> Result<Option<(u64, usize)>> {
+        match (self, value) {
+            (Self::Decimal(t) | Self::Quantity { amount: t, .. }, v) => {
+                let d = v.number()?.rescale(t.scale, t.rounding)?;
+                if d < t.lo.parse()? || d > t.hi.parse()? {
+                    return Err(Fault::Code("out-of-range"));
+                }
+                Ok(Some((canonical_decimal_bytes(d), 0)))
+            }
+            (Self::Int { lo, hi }, Value::Int(n)) if (*lo..=*hi).contains(n) => {
+                Ok(Some((signed_int_bytes(i128::from(*n)), 0)))
+            }
+            (Self::Enum { values }, Value::Enum(s) | Value::Text(s)) if values.contains(s) => {
+                Ok(canonical_string_bytes(s, MAX_LIST_CANONICAL_BYTES).map(|bytes| (bytes, 0)))
+            }
+            (Self::Int { .. } | Self::Enum { .. }, _) => Err(Fault::Code("out-of-range")),
+            (Self::Text { max_bytes }, Value::Text(s)) => {
+                if s.len() > (*max_bytes).min(MAX_TEXT_BYTES) {
+                    Err(Fault::Code("text-too-long"))
+                } else {
+                    Ok(canonical_string_bytes(s, MAX_LIST_CANONICAL_BYTES).map(|bytes| (bytes, 0)))
+                }
+            }
+            (Self::Currency, Value::Text(s))
+                if s.len() == 3 && s.bytes().all(|c| c.is_ascii_uppercase()) =>
+            {
+                Ok(Some((5, 0)))
+            }
+            (Self::Option { .. }, Value::Option(None)) => Ok(Some((4, 0))),
+            (Self::Date, Value::Date(_)) => Ok(Some((12, 0))),
+            (Self::Instant, Value::Instant(nanos)) | (Self::Duration, Value::Duration(nanos)) => {
+                Ok(Some((signed_int_bytes(*nanos), 0)))
+            }
+            (Self::Bool, Value::Bool(flag)) => Ok(Some((if *flag { 4 } else { 5 }, 0))),
+            (Self::JsonExt, Value::Json(raw)) => Ok(canonical_string_bytes(
+                &raw.0.to_string(),
+                MAX_LIST_CANONICAL_BYTES,
+            )
+            .map(|bytes| (bytes, 0))),
+            (Self::Option { inner }, v) => {
+                let inner_v = if let Value::Option(Some(inner_v)) = v {
+                    inner_v.as_ref()
+                } else {
+                    v
+                };
+                inner.measure_conformed(inner_v)
+            }
+            (Self::List { elem, .. }, Value::List(items)) => {
+                self.check_list_len(items.len())?;
+                let mut remaining = list_canonical_budget(items.len());
+                let mut height = 0_usize;
+                for item in items {
+                    match elem.measure_conformed(item)? {
+                        Some((bytes, item_height)) => {
+                            let child_height = item_height.saturating_add(1);
+                            if child_height > MAX_JSON_NESTING_DEPTH {
+                                remaining = None;
+                            } else {
+                                height = height.max(child_height);
+                                remaining = remaining.and_then(|left| left.checked_sub(bytes));
+                            }
+                        }
+                        None => remaining = None,
+                    }
+                }
+                let left = remaining.ok_or(Fault::Code("list-too-long"))?;
+                Ok(Some((MAX_LIST_CANONICAL_BYTES - left, height)))
+            }
+            (Self::Record { members }, Value::Record(fields))
+                if members.keys().eq(fields.keys()) =>
+            {
+                let mut remaining = MAX_LIST_CANONICAL_BYTES.checked_sub(2);
+                let mut height = 0_usize;
+                if !fields.is_empty() {
+                    let commas = u64::try_from(fields.len().saturating_sub(1)).ok();
+                    remaining = remaining.and_then(|left| left.checked_sub(commas?));
+                    for (name, field) in fields {
+                        remaining = remaining
+                            .and_then(|left| charge_canonical_string(name, left)?.checked_sub(1));
+                        match members[name].measure_conformed(field)? {
+                            Some((bytes, field_height)) => {
+                                let child_height = field_height.saturating_add(1);
+                                if child_height > MAX_JSON_NESTING_DEPTH {
+                                    remaining = None;
+                                } else {
+                                    height = height.max(child_height);
+                                    remaining = remaining.and_then(|left| left.checked_sub(bytes));
+                                }
+                            }
+                            None => remaining = None,
+                        }
+                    }
+                }
+                Ok(remaining.map(|left| (MAX_LIST_CANONICAL_BYTES - left, height)))
+            }
+            _ => Err(Fault::Code("type")),
+        }
+    }
+
+    /// Concatenate `left` and `right` under `self`, checking combined item count,
+    /// element conformance, and the 1 MiB canonical byte bound before allocating
+    /// or copying the output list.
+    pub(crate) fn concat_lists(&self, left: &[Value], right: &[Value]) -> Result<Value> {
+        let Self::List { elem, .. } = self else {
+            return Err(Fault::Code("type"));
+        };
+        let total_len = left
+            .len()
+            .checked_add(right.len())
+            .ok_or(Fault::Code("list-too-long"))?;
+        self.check_list_len(total_len)?;
+        let mut remaining = list_canonical_budget(total_len);
+        for raw in left.iter().chain(right.iter()) {
+            match elem.measure_conformed(raw)? {
+                Some((bytes, height)) if height < MAX_JSON_NESTING_DEPTH => {
+                    remaining = remaining.and_then(|left_bytes| left_bytes.checked_sub(bytes));
+                }
+                _ => remaining = None,
+            }
+        }
+        remaining.ok_or(Fault::Code("list-too-long"))?;
+        let mut out = Vec::with_capacity(total_len);
+        for raw in left.iter().chain(right.iter()) {
+            out.push(elem.conform(raw.clone())?);
+        }
+        Ok(Value::List(out))
     }
 }

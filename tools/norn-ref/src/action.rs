@@ -205,9 +205,17 @@ pub(crate) fn apply(
         }
         path(c, snapshot, key, p, |_, _| Ok(()))
     };
+    let peek = |p: &crate::ir::Path| {
+        let key = bindings.get(&p.alias)?;
+        if key.get(snapshot).is_err() {
+            return None;
+        }
+        path(c, snapshot, key, p, |_, _| Ok(())).ok().flatten()
+    };
     let ctx = Context {
         input: &input,
         read: &read,
+        peek_read: &peek,
         settings: &c.settings,
         today,
     };

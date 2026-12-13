@@ -4,6 +4,9 @@ use serde_json::Value as Json;
 use crate::decimal::Rounding;
 use crate::value::Ty;
 
+pub(crate) const MAX_TAKE_SCALARS: u32 = 16_384;
+pub(crate) const MAX_SCALED_SCALE: u8 = 18;
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Program {
@@ -150,6 +153,37 @@ pub(crate) enum Op {
         months: u32,
         mode: DateMode,
     },
+    IntervalsOverlap {
+        a_start: u32,
+        a_end: u32,
+        b_start: u32,
+        b_end: u32,
+    },
+    StartsWith {
+        text: u32,
+        prefix: u32,
+    },
+    Take {
+        text: u32,
+        count: u32,
+    },
+    DaysBetween {
+        from: u32,
+        to: u32,
+    },
+    AddDays {
+        date: u32,
+        days: u32,
+    },
+    AddSeconds {
+        instant: u32,
+        seconds: u32,
+    },
+    ResolveLocalTimestamp {
+        local: u32,
+        zone: u32,
+        policy: u32,
+    },
     If {
         cond: u32,
         then: Block,
@@ -175,6 +209,17 @@ pub(crate) enum Op {
     List {
         items: Vec<u32>,
     },
+    ListConcat {
+        lhs: u32,
+        rhs: u32,
+    },
+    ScaledBinary {
+        fun: ScaledOp,
+        lhs: u32,
+        rhs: u32,
+        scale: u8,
+        rounding: Rounding,
+    },
     Field {
         record: u32,
         field: String,
@@ -191,6 +236,15 @@ pub(crate) enum Op {
         key: String,
         as_of: Option<u32>,
     },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum ScaledOp {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
 }
 
 #[derive(Debug, Deserialize)]

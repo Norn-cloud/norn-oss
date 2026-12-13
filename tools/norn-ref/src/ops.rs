@@ -44,6 +44,7 @@ pub(crate) fn unary(fun: &str, a: &Value) -> Result<Value> {
         ("len", Value::Text(s)) => {
             Value::Int(i64::try_from(s.len()).map_err(Fault::number("overflow"))?)
         }
+        ("trim", Value::Text(s)) => Value::Text(s.trim().to_owned()),
         _ => return Err(Fault::Code("type")),
     })
 }

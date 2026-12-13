@@ -16,6 +16,7 @@ mod ops;
 mod rational;
 mod state;
 mod store;
+mod tzdb;
 pub mod value;
 mod view;
 
@@ -103,14 +104,17 @@ fn string(v: &Json) -> Result<&str> {
     v.as_str().ok_or(Fault::Code("string"))
 }
 
+fn lookup_read(reads: &Json, p: &ir::Path) -> Option<Json> {
+    let mut current = reads.get(&p.alias);
+    for hop in &p.hops {
+        current = current.and_then(|v| v.get(hop));
+    }
+    current.and_then(|v| v.get(&p.property)).cloned()
+}
+
 fn program(request: &Json, fuel: &mut u64) -> Result<Json> {
-    let read = |p: &ir::Path| {
-        let mut current = request["reads"].get(&p.alias);
-        for hop in &p.hops {
-            current = current.and_then(|v| v.get(hop));
-        }
-        Ok(current.and_then(|v| v.get(&p.property)).cloned())
-    };
+    let read = |p: &ir::Path| Ok(lookup_read(&request["reads"], p));
+    let peek = |p: &ir::Path| lookup_read(&request["reads"], p);
     let settings = optional::<Vec<ir::Setting>>(request, "settings")?;
     let today = request
         .get("today")
@@ -119,6 +123,7 @@ fn program(request: &Json, fuel: &mut u64) -> Result<Json> {
     let ctx = eval::Context {
         input: &request["input"],
         read: &read,
+        peek_read: &peek,
         settings: &settings,
         today,
     };

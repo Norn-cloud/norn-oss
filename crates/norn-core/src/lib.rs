@@ -59,6 +59,8 @@ mod num;
 mod ops;
 mod pat;
 pub mod persisted;
+pub mod scaled_alignment;
+pub mod scaled_policy;
 pub mod scaled_quotient;
 mod settings;
 mod value;

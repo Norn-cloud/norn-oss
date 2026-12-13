@@ -51,9 +51,12 @@ pub(crate) fn check(
                 .chain(c.laws.get(name).into_iter().flatten())
             {
                 let reader = |p: &crate::ir::Path| path(c, rows, &key, p, |_, _| Ok(()));
+                let peek =
+                    |p: &crate::ir::Path| path(c, rows, &key, p, |_, _| Ok(())).ok().flatten();
                 let ctx = Context {
                     input: &Json::Null,
                     read: &reader,
+                    peek_read: &peek,
                     settings: &c.settings,
                     today,
                 };
