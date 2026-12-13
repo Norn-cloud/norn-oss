@@ -10,9 +10,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use norn_checker::receipt::ReceiptSources;
-use norn_checker::{
-    EntityArtifactSetContext, TenantLayer, decode_artifact_json, diagnostics_to_json,
-};
+use norn_checker::{EntityArtifactSetContext, TenantLayer, decode_artifact_json};
 use norn_checker_wasm as w;
 use norn_ir::ResourceLimitProfile;
 use norn_ui_checker::check_artifact_set_with_flow_source_map;
@@ -121,7 +119,9 @@ fn writes_native_outputs_for_the_wasm_parity_run() {
     for case in &cases() {
         let name = case["name"].as_str().expect("name");
         assert!(names.insert(name), "duplicate case {name}");
-        let expected = case.get("expectedCore").or(case.get("expectedAdmission"));
+        let expected = case
+            .get("expectedCore")
+            .or_else(|| case.get("expectedAdmission"));
         if expected.is_none() && dir.is_none() {
             continue;
         }
@@ -178,7 +178,7 @@ fn check_matches_the_checker_called_directly() {
             .expect("receipt");
         let out = run(&c);
         let abi: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{out}: {e}"));
-        let diag = diagnostics_to_json(&direct.diagnostics).to_string();
+        let diag = norn_checker::diagnostics_to_json(&direct.diagnostics).to_string();
         let rcpt = String::from_utf8(direct.receipt.canonical_json().expect("c")).expect("utf-8");
         assert_eq!(abi["diagnostics"].to_string(), diag, "{name}: diagnostics");
         assert_eq!(abi["receipt"].to_string(), rcpt, "{name}: receipt");

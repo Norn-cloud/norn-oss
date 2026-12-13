@@ -10,7 +10,7 @@
         "admitted": false
       },
       "missingPolicies": [
-        "counted_non_negative",
+        "treasury.cash_count.counted_non_negative",
         "treasury.no_major_variance"
       ]
     },
@@ -25,7 +25,7 @@
         "admitted": false
       },
       "missingPolicies": [
-        "counted_non_negative"
+        "treasury.cash_count.counted_non_negative"
       ]
     },
     {

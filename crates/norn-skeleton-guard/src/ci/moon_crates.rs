@@ -85,7 +85,11 @@ const CRATE_FILE_GROUPS: &[FileGroupSpec] = &[
         name: "crates-checker-oracle",
         roots: &["norn-checker-wasm"],
         include_root_dev: false,
-        extra: &["/crates/norn-checker-wasm/tests/**/*"],
+        extra: &[
+            "/crates/norn-checker-wasm/tests/**/*",
+            "/crates/norn-checker/tests/**/*",
+            "!/crates/norn-checker/tests/**/*.rs",
+        ],
     },
     FileGroupSpec {
         name: "crates-cell-oracle",
