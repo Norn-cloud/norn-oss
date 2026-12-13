@@ -174,20 +174,18 @@ fn any_pin_or_result_edit_is_unknown() {
                 _ => {
                     record = challenge
                         .record_evidence(&current, "null")
-                        .expect("joint payload/hash edit")
+                        .expect("joint payload/hash edit");
                 }
             }
             assert_eq!(
                 challenge.evidence_identity(&current, &digest, &record),
                 EvidenceIdentity::Unknown,
-                "field {}",
-                field
+                "field {field}"
             );
             if (5..=7).contains(&field) {
                 assert!(
                     challenge.record_evidence(&record.pins, "null").is_err(),
-                    "field {}",
-                    field
+                    "field {field}"
                 );
             }
         }
@@ -218,16 +216,16 @@ fn writer_unit_and_mapping_edits_stale_both_result_kinds() {
             0 => {
                 pool[0]["payload"]["objectType"]["lifecycles"][0]["transitions"][0]["guards"] =
                     serde_json::from_str(include_str!("../../../fixtures/law-ir/paid-guards.json"))
-                        .expect("typed guard")
+                        .expect("typed guard");
             }
             1 => {
                 pool[0]["payload"]["objectType"]["properties"][2]["type"]["unit"]["code"] =
-                    json!("kg")
+                    json!("kg");
             }
             _ => {
                 pool.iter_mut()
                     .find(|a| a["artifactId"] == "toy.rows")
-                    .expect("mapping")["payload"]["maps"][0]["id"] = json!("changed_row")
+                    .expect("mapping")["payload"]["maps"][0]["id"] = json!("changed_row");
             }
         }
         let new = challenge(&pool);

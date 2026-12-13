@@ -421,6 +421,11 @@ fn is_valid_ascii_token(text: &str) -> bool {
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
+#[allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "pinned test vectors fail loudly"
+)]
 mod tests {
     use std::collections::BTreeMap;
 

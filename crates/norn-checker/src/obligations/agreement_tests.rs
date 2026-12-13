@@ -241,14 +241,15 @@ fn registry_and_fixture_rules_agree_with_the_evaluator() {
 fn the_expression_corpora_agree_with_the_evaluator() {
     let text = include_str!("../../../norn-expr/tests/fixtures/zen_corpus.json");
     let corpus: serde_json::Value = serde_json::from_str(text).expect("zen json");
-    let (mut int_cmp, mut frac_pred, mut frac_num, mut rej_core, mut unsup) = (0_usize, 0, 0, 0, 0);
-    let empty = BTreeMap::new();
+    let (mut int_cmp, mut frac_pred, mut frac_num, mut rej_core, mut unsup) =
+        (0_usize, 0_usize, 0_usize, 0_usize, 0_usize);
+    let (empty_fields, empty) = (BTreeMap::new(), BTreeMap::new());
     norn_testkit::finite::check_property(corpus["cases"].as_array().expect("cases"), |case| {
         let (mode, expr) = (case["mode"].as_str(), case["expression"].as_str());
         let Some(src) = expr.filter(|_| mode == Some("standard")) else {
             return;
         };
-        match lower_core(src, &empty).map(|prog| model(&prog, &empty)) {
+        match lower_core(src, &empty_fields).map(|prog| model(&prog, &empty_fields)) {
             None => unsup = unsup.saturating_add(1),
             Some(Err(_)) => rej_core = rej_core.saturating_add(1),
             Some(Ok(found)) => {

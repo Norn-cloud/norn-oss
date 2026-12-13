@@ -176,25 +176,20 @@ fn generated_literal_patch_sets_keep_errors_on_their_own_target() {
             assert_eq!(
                 errors.len(),
                 usize::from(*wrong != 0),
-                "{}: {:?}",
-                kind,
-                findings
+                "{kind}: {findings:?}"
             );
             assert!(
                 errors
                     .iter()
                     .all(|d| d.message.contains(&format!("{kind:?}"))),
-                "{}: {:?}",
-                kind,
-                errors
+                "{kind}: {errors:?}"
             );
         }
         assert!(
             findings
                 .iter()
                 .all(|d| d.code == codes::INVALID_STORED_PROPERTY_WRITE),
-            "{:?}",
-            findings
+            "{findings:?}"
         );
     });
 }

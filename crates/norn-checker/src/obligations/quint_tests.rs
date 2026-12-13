@@ -9,7 +9,7 @@ use norn_core::{
     AdmittedCore, CoreEnv, Dec, EvalExit, ValidatedInputs, Value as CoreValue, admit_core, eval,
 };
 use norn_ir::v2::core::{BinOp, CoreProgram, Let, Literal, Op, ReadSource, UnOp};
-use norn_ir::v2::idx::ValueId;
+use norn_ir::v2::idx::{Idx, ValueId};
 use norn_ir::v2::ty::{CoreType, IntRange};
 use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};

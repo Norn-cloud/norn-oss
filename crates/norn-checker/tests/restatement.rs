@@ -205,10 +205,7 @@ fn a_change_in_meaning_changes_the_words_and_the_hash() {
             assert_eq!(
                 same_meaning,
                 left_text == right_text,
-                "field {}:\n{}\n{}",
-                field,
-                left_text,
-                right_text
+                "field {field}:\n{left_text}\n{right_text}"
             );
             assert_eq!(
                 same_meaning,

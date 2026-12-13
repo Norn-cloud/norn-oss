@@ -552,7 +552,7 @@ mod tests {
                     .unwrap();
                 assert_eq!(
                     currency(&env, None, &path),
-                    ok.then(|| code.to_owned()),
+                    ok.then(|| code.clone()),
                     "{code}"
                 );
             },

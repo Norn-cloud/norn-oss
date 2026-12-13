@@ -313,7 +313,7 @@ fn core_admission_refusal_replay_sub_decisions_and_defaults() -> Built<()> {
                 &eval_r(Value::from(i64::from(rt)), Value::from(i64::from(gr))).unwrap(),
                 "value"
             ) == &rv(&(rt * gr).to_string())
-        )
+        );
     };
 
     crate::check_property(["g", "mg", "kg"], |unit| {

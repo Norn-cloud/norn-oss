@@ -1046,6 +1046,10 @@ mod tests {
     }
 
     #[test]
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "rational components use their conventional names"
+    )]
     fn cons_linear_fractional_balance() {
         crate::hegel(256, |tc| {
             let n = tc.draw(gs::integers::<i64>().min_value(-10000_i64).max_value(9999));

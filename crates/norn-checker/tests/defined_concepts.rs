@@ -108,7 +108,7 @@ fn qualified() -> ArtifactEnvelope {
 #[test]
 fn excessive_resource_bounds_never_admit() {
     crate::checker_fixture::hegel(256, |tc| {
-        let extra = tc.draw(gs::integers::<u64>().min_value(1_u64).max_value(999999));
+        let extra = tc.draw(gs::integers::<u64>().min_value(1_u64).max_value(999_999));
         let slot = tc.draw(gs::integers::<usize>().max_value(17));
 
         let paths = [

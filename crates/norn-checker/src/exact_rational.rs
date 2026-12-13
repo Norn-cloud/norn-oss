@@ -181,6 +181,10 @@ mod tests {
     }
 
     #[test]
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "rational components use their conventional names"
+    )]
     fn exact_rational_matches_the_wide_integer_oracle() {
         crate::hegel(256, |tc| {
             let (n, d, m, e) = (

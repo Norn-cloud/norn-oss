@@ -6,7 +6,7 @@ use std::fmt::Debug;
 use std::str::FromStr;
 use std::sync::OnceLock;
 
-use norn_core::{CoreEnv, Dec, Value};
+use norn_core::{CoreEnv, Dec as CoreDec, Value};
 use norn_ir::v2::core::{
     BinOp, Block, CoreProgram, DateOverflowMode, Let, Literal, Op, Param, ReadPath, ReadSource,
     UnOp,
@@ -322,7 +322,8 @@ impl Gen {
         let cond = self.make(CoreType::Bool, bin(cmp, den, zero.id));
         let then = leaf(self.make(ty.clone(), div));
         let other = leaf(self.make(ty.clone(), zero_op()));
-        vec![zero, cond, self.make(ty, ite(cond.id, then, other))]
+        let guarded = self.make(ty, ite(cond.id, then, other));
+        vec![zero, cond, guarded]
     }
     fn matching(&mut self, scope: &Scope, depth: u8, x: ValueId, ty: CoreType) -> Option<Vec<Let>> {
         let mut arms = IdxVec::new();
@@ -356,7 +357,8 @@ impl Gen {
             scrutinees: vec![x],
         };
         if collect {
-            let list = self.make(list_of(wide, self.src.choose(&[1, 5])), op);
+            let max_len = self.src.choose(&[1, 5]);
+            let list = self.make(list_of(wide, max_len), op);
             let len = self.make(ty, un(UnOp::Len, list.id));
             return Some(vec![list, len]);
         }
@@ -416,7 +418,8 @@ impl Gen {
     }
     fn dec_binding(&mut self, scope: &Scope, choice: usize) -> Option<Vec<Let>> {
         let (ty, lhs) = (self.dec_ty(), self.var(scope, Dec)?);
-        let rhs = self.var(scope, self.src.choose(&[Dec, Int]))?;
+        let rhs_kind = self.src.choose(&[Dec, Int]);
+        let rhs = self.var(scope, rhs_kind)?;
         let op = match choice {
             0..=2 => bin(self.src.choose(&ARITH), lhs, rhs),
             3 | 4 => {
@@ -466,9 +469,9 @@ pub fn value_of(src: &mut Src, ty: &CoreType) -> Value {
             Value::Int(i64::try_from(picked).unwrap())
         }
         CoreType::Decimal(d) => {
-            let lo = Dec::parse(d.lo.as_str()).unwrap().mantissa();
-            let hi = Dec::parse(d.hi.as_str()).unwrap().mantissa();
-            Value::Dec(Dec::new(pick_i128(src, lo, hi, false), d.scale).unwrap())
+            let lo = CoreDec::parse(d.lo.as_str()).unwrap().mantissa();
+            let hi = CoreDec::parse(d.hi.as_str()).unwrap().mantissa();
+            Value::Dec(CoreDec::new(pick_i128(src, lo, hi, false), d.scale).unwrap())
         }
         CoreType::Option { inner } if src.flip() => Value::None,
         CoreType::Option { inner } => Value::Some(Box::new(value_of(src, inner))),
@@ -504,10 +507,10 @@ where
     digits.parse().unwrap()
 }
 /// A decimal string, or a `[mantissa, scale]` pair.
-pub fn dec_of(raw: &Json) -> Dec {
+pub fn dec_of(raw: &Json) -> CoreDec {
     raw.as_str().map_or_else(
-        || Dec::new(number(&raw[0]), number(&raw[1])).unwrap(),
-        |digits| Dec::parse(digits).unwrap(),
+        || CoreDec::new(number(&raw[0]), number(&raw[1])).unwrap(),
+        |digits| CoreDec::parse(digits).unwrap(),
     )
 }
 fn expand(raw: &Json, bind: &Json) -> Json {

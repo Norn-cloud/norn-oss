@@ -125,7 +125,9 @@ fn evaluator(program: &CoreProgram, a: i128, b: i128) -> Option<bool> {
     let core = admit_core(program.clone(), &CoreEnv { aliases, budget }).ok()?;
     let mut reads = BTreeMap::new();
     for (path, ty) in core.read_types() {
-        let scaled = [a, b][["a", "b"].iter().position(|p| *p == path.property)?];
+        let scaled = [a, b][["a", "b"]
+            .iter()
+            .position(|p| *p == path.property.as_str())?];
         let raw = RuntimeValue::from_json_text(decimal(scaled, 2)).ok()?;
         let val = norn_core::persisted::core(ty, &raw)?.into_snapshot_read()?;
         reads.insert(path.clone(), val);
@@ -339,7 +341,7 @@ fn exhausted_work_is_reported_as_an_unknown_budget_check() {
 #[test]
 fn sums_past_the_native_range_at_the_working_scale_stay_unknown() {
     crate::hegel(64, |tc| {
-        let micros = tc.draw(gs::integers::<i128>().min_value(1_i128).max_value(999999));
+        let micros = tc.draw(gs::integers::<i128>().min_value(1_i128).max_value(999_999));
 
         let mut fields = table([("x", scaled(6), None)].into_iter());
         fields.get_mut("x").expect("x").max = Some(0);

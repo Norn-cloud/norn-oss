@@ -837,9 +837,8 @@ mod ontology_derived_measures {
         QuestionMetric, QuestionTimeWindow,
     };
     use norn_ir::{
-        ArtifactDependency, ArtifactKind, EntityRootV2, ObjectTypeName, Property,
-        PropertyConstraints, RuntimeObject, RuntimeValue, TimezonePolicy, UtcTimestamp,
-        WholeNumber,
+        ArtifactKind, EntityRootV2, ObjectTypeName, Property, PropertyConstraints, RuntimeObject,
+        RuntimeValue, TimezonePolicy, UtcTimestamp, WholeNumber,
     };
 
     fn payload<T: serde::Serialize>(kind: &ArtifactKind, value: &T) -> ArtifactPayload {

@@ -122,7 +122,9 @@ fn membership_case() -> (ArtifactEnvelope, Vec<ArtifactEnvelope>) {
     definition.condition = None;
     definition.modality = norn_ir::LawModality::Always {};
     definition.response = norn_ir::LawResponse::Predicate {
-        expression: norn_ir::ZenExpression("self.total_amount >= 0".into()),
+        expression: decode(
+            json!({"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"read","path":{"alias":"self","property":"total_amount"}}},{"id":1,"ty":{"kind":"decimal","scale":2,"lo":"0.00","hi":"0.00"},"op":{"kind":"const","value":{"kind":"decimal","value":"0.00"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":0,"rhs":1}}],"result":2}}),
+        ),
     };
     law.dependencies = vec![decode(ir::dependency(CONTRACT, "entity", "0.1.0"))];
     law.payload = payload(&ArtifactKind::Law, &definition);
