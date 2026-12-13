@@ -319,20 +319,7 @@ impl LocalCell {
         let mut host = DevHost::from_store(store, scope.clone(), responder)?;
         if let Some(policy) = seal {
             host = host.with_pack_seal(policy);
-            let active = host
-                .active_definitions_version()?
-                .filter(|v| *v > 0)
-                .ok_or_else(|| {
-                    Refusal::new(
-                        http::StatusCode::FORBIDDEN,
-                        "defs.sealed",
-                        "the change affects a protected pack",
-                        "the retained definition history could not be audited",
-                    )
-                })?;
-            for version in 1..=active {
-                host.audit_pack_seal(version)?;
-            }
+            host.audited_definitions(None)?;
         }
         let cell = Self::new(host, clock_ms, Arc::default());
         cell.capture_authority(!fresh_in_memory)?;

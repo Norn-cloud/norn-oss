@@ -347,11 +347,8 @@ impl<E: SqlEngine> DevHost<E> {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[rustfmt::skip]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
-    use std::sync::Arc;
-    use norn_cell::{classification::ClassificationLabel, disclosure::{AuthorityGrants, DisclosureError, DisclosureRole}};
-    use norn_cell::engine::{NativeEngine, SqlEngine as _};
-    use norn_cell::{HostStore, InstalledDefinitionInput, StoreOptions};
+    use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
+    use norn_cell::{HostStore, InstalledDefinitionInput, StoreOptions, classification::ClassificationLabel, disclosure::{AuthorityGrants, DisclosureError, DisclosureRole}, engine::{NativeEngine, SqlEngine as _}};
     use crate::{action_admission::Serving, host::{DevHost, PackSeal, reopen_model}, scope::CellScope};
 
     fn item_set(names: &[&str]) -> String {
@@ -394,6 +391,7 @@ mod tests {
             assert!(LocalCell::open_sealed_wal_file(&path, scope.clone(), 2, &LocalCellPacks { base_artifacts: &[], app_artifacts: &[] }, policy()?).is_err());
         }
         let late = DevHost::from_store(HostStore::provision_definitions(NativeEngine::open(&dir.path().join("late.sqlite"), StoreOptions::default())?, model(&original)?, &def_input(original.clone(), "late", 1), &scope.key())?, scope.clone(), |c| c.payload.clone()).map_err(|e| e.message)?.with_pack_seal(policy()?);
+        assert!(late.pack_seal_deviations().is_err());
         assert_eq!(late.install_definitions(model(&original)?, def_input(original.clone(), "late2", 2), Some(1)).err().ok_or("late seal accepted")?.code, "defs.migration_refused");
         host = host.with_pack_seal(policy()?);
         let unsigned = host.install_definitions(model(&drift)?, def_input(drift, "v2", 2), Some(1)); assert_eq!(unsigned.err().ok_or("missing approval accepted")?.code, "defs.sealed");
@@ -413,13 +411,17 @@ mod tests {
             assert_eq!(host.pack_seal_deviations().map_err(|e| e.message)?.ok_or("no seal")?, if ok { vec!["cache.Item.entity", "cache.Unit.entity"] } else { vec![] });
         }
         assert_eq!(host.install_definitions(model(&original)?, def_input(original.clone(), "v3", 3), Some(2)).err().ok_or("replay installed")?.code, "defs.sealed");
+        let current = host.active_definitions().map_err(|e| e.message)?.ok_or("missing override")?;
+        let rollback = policy()?.review_bytes(&scope, &cell_id, &current, &original, "restore").map_err(|e| e.message)?;
+        let host = host.with_pack_seal(policy()?.with_approval("restore".into(), root.sign(&rollback).to_bytes()));
+        host.install_definitions(model(&original)?, def_input(original, "v3", 3), Some(2)).map_err(|e| e.message)?;
         let host = host.with_pack_seal(policy()?);
-        assert_eq!([1, 2, 3].map(|v| host.audit_pack_seal(v).ok()), [Some(None), Some(Some(reason.to_owned())), None]);
+        assert_eq!(host.pack_seal_deviations().map_err(|e| e.message)?, Some(vec![]));
+        assert_eq!([1, 2, 3, 4].map(|v| host.audit_pack_seal(v).ok()), [Some(None), Some(Some(reason.to_owned())), Some(Some("restore".to_owned())), None]);
         let raw = NativeEngine::open(&dir.path().join("sealed.sqlite"), StoreOptions::default())?;
         raw.definition_writes(|| raw.execute(r#"UPDATE "_norn_definition_version" SET "installed_at" = 42 WHERE "version" = 1"#, &[]))?;
-        for version in [1, 2] {
-            assert!(host.audit_pack_seal(version).is_err());
-        }
+        assert!(host.pack_seal_deviations().is_err());
+        assert!([1, 2, 3].into_iter().all(|version| host.audit_pack_seal(version).is_err()));
         Ok(())
     }
 

@@ -198,12 +198,12 @@ impl<E: SqlEngine> DevHost<E> {
     /// Recompute deviations from the trusted release, including after restart
     /// or later unrelated installs. Missing policy conveys no guarantee.
     /// # Errors
-    /// No active definition set or unreadable artifacts.
+    /// Missing or unverifiable install history, or unreadable artifacts.
     pub fn pack_seal_deviations(&self) -> Result<Option<Vec<String>>, Refusal> {
         let Some(policy) = &self.pack_seal else {
             return Ok(None);
         };
-        let active = self.active_definitions()?.ok_or_else(denied)?;
+        let (active, _) = self.audited_definitions(None)?;
         let current = pins(
             &active.canonical_set,
             &policy.baseline.keys().cloned().collect(),
@@ -218,20 +218,40 @@ impl<E: SqlEngine> DevHost<E> {
         Ok(Some(changed.into_iter().collect()))
     }
 
-    /// Replay one retained install against the mounted baseline and public key.
+    /// Replay the retained history through this install against the mounted baseline and key.
     /// Returns the original signed rationale for a waiver and none for an
     /// unchanged protected set. Never uses the pending operator approval.
     /// # Errors
     /// Refuses unsealed hosts, missing history, and unverifiable receipts.
     pub fn audit_pack_seal(&self, version: u64) -> Result<Option<String>, Refusal> {
+        self.audited_definitions(Some(version))
+            .map(|(_, reason)| reason)
+    }
+
+    pub(crate) fn audited_definitions(
+        &self,
+        through: Option<u64>,
+    ) -> Result<(InstalledDefinitionSet, Option<String>), Refusal> {
         let policy = self.pack_seal.as_ref().ok_or_else(denied)?;
+        let fingerprint = policy.fingerprint()?;
         let _epoch = self.definition_read()?;
         let cell = self.cell()?;
         let store = cell.owner();
-        let load = |number| {
+        let id = store.cell_id().map_err(Refusal::host)?.ok_or_else(denied)?;
+        let active = store
+            .read()
+            .active_definitions_version()
+            .map_err(Refusal::host)?
+            .ok_or_else(denied)?;
+        let end = through.unwrap_or(active);
+        if end == 0 || end > active {
+            return Err(denied());
+        }
+        let mut previous = None;
+        for version in 1..=end {
             let set = store
                 .read()
-                .installed_definitions(Some(number))
+                .installed_definitions(Some(version))
                 .map_err(Refusal::host)?
                 .ok_or_else(denied)?;
             let export = store
@@ -239,7 +259,7 @@ impl<E: SqlEngine> DevHost<E> {
                 .map_err(Refusal::host)?
                 .ok_or_else(denied)?;
             let record = export.definition_install.ok_or_else(denied)?;
-            if set.version != number
+            if set.version != version
                 || record.installed != set
                 || store
                     .read()
@@ -251,31 +271,28 @@ impl<E: SqlEngine> DevHost<E> {
                     .diff
                     .get("packSealPolicy")
                     .and_then(serde_json::Value::as_str)
-                    != Some(policy.fingerprint()?.as_str())
+                    != Some(fingerprint.as_str())
             {
                 return Err(denied());
             }
-            Ok(record)
-        };
-        let current = load(version)?;
-        let previous = match version.checked_sub(1).ok_or_else(denied)? {
-            0 => None,
-            number => Some(load(number)?.installed),
-        };
-        let receipt = current.diff.get("packSealOverride");
-        let approval = receipt.map(stored_approval).transpose()?;
-        let id = store.cell_id().map_err(Refusal::host)?.ok_or_else(denied)?;
-        let expected = policy.review(
-            self.scope(),
-            &id,
-            previous.as_ref(),
-            &current.installed.canonical_set,
-            approval.as_ref(),
-        )?;
-        if expected.as_ref() != receipt {
-            return Err(denied());
+            let receipt = record.diff.get("packSealOverride");
+            let approval = receipt.map(stored_approval).transpose()?;
+            let expected = policy.review(
+                self.scope(),
+                &id,
+                previous.as_ref(),
+                &set.canonical_set,
+                approval.as_ref(),
+            )?;
+            if expected.as_ref() != receipt {
+                return Err(denied());
+            }
+            if version == end {
+                return Ok((set, approval.map(|(reason, _)| reason)));
+            }
+            previous = Some(set);
         }
-        Ok(approval.map(|(reason, _)| reason))
+        Err(denied())
     }
 
     pub(crate) fn check_pack_seal(
