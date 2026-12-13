@@ -408,14 +408,14 @@ fn behavior(
     lifecycles: &[Lifecycle],
 ) {
     for invariant in invariants {
-        let mut data = json!({"classification": &invariant.classification});
         let norm = CanonicalNormalizer::program(&invariant.rule.program);
-        if let Some(fields) = data.as_object_mut() {
-            fields.insert(
-                "rule".to_owned(),
-                json!({"program":norm.digest,"onUnknown":invariant.rule.on_unknown}),
-            );
-        }
+        let policy = invariant.rule.on_unknown;
+        let rule = if policy.is_implicit() {
+            json!({"program":norm.digest})
+        } else {
+            json!({"program":norm.digest,"onUnknown":policy.effective()})
+        };
+        let data = json!({"classification":invariant.classification,"rule":rule});
         let inv_node = attach(graph, owner, "invariant", &data);
         for (path, slot) in &norm.var_map {
             let prop_name = path
