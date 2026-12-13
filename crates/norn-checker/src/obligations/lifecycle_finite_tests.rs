@@ -209,50 +209,49 @@ fn explore(source: &DefinitionSource, bounds: &Bounds) -> super::lifecycle::grap
         .lifecycle_graph(source, &BTreeSet::new(), bounds)
         .expect("fresh source")
 }
-/// One row per state, so only native budgets, not global work, can refuse these graphs.
+/// One valuation per state keeps transition costs independent of row multiplicity.
 fn single_row_batch(declarations: &Value) -> super::lifecycle::graph::Batch {
     let source = definition_source(declarations);
     let mut profile = with_domain("loss_fine_g", vec!["1".into()]);
-    profile
-        .frozen
-        .insert("id".into(), vec![quoted_id(COSTLY_LEN)]);
+    profile.frozen.insert("id".into(), vec![quoted_id(9_000)]);
     explore(&source, &profile)
 }
-/// Closures are Unknown, so cost comes from comparing a near-limit frozen literal.
-const COSTLY_LEN: usize = 9_000;
-fn costly(comparisons: usize) -> String {
-    format!(
-        "len([{}]) > 0",
-        vec!["self.id == self.id"; comparisons].join(", ")
-    )
-}
-fn units(source: &str) -> u64 {
-    let context = norn_expr::Value::object([(
-        "self",
-        norn_expr::Value::object([("id", norn_expr::Value::from("x".repeat(COSTLY_LEN)))]),
-    )]);
-    norn_expr::Expression::compile(source)
-        .expect("compiled")
-        .evaluate(&context, norn_expr::EvaluationBudget::new(2_000_000))
-        .expect("within global work")
-        .units_used()
+/// Each length comparison fits Core admission. Together they exceed one decision.
+fn guard_chain(blocked: bool) -> Value {
+    let rules: Value =
+        serde_json::from_str(include_str!("../../../../fixtures/law-ir/name-scan.json"))
+            .expect("scan rules");
+    let mut guard = rules["length"]["program"].clone();
+    let read = &mut guard["body"]["lets"][0];
+    read["op"]["path"]["property"] = json!("id");
+    let mut guards = Vec::new();
+    for bytes in 524_288..524_413 {
+        guard["body"]["lets"][0]["ty"]["maxBytes"] = json!(bytes);
+        guards.push(guard.clone());
+    }
+    if blocked {
+        guards.insert(0, rules["reject"]["program"].clone());
+    }
+    json!(guards)
 }
 #[test]
 fn a_guard_beyond_the_native_budget_makes_the_graph_unknown() {
-    let guard = costly(75);
-    let cost = units(&guard);
-    assert!((1_000_001..1_900_000).contains(&cost), "{cost}");
     let mut declarations = declarations(true);
     assert!(single_row_batch(&declarations).graph.is_ok());
     declarations[0]["payload"]["objectType"]["lifecycles"][0]["transitions"][0]["guards"] =
-        json!([guard]);
+        guard_chain(false);
     let reason = single_row_batch(&declarations)
         .graph
-        .expect_err("native never commits this edge");
-    assert!(
-        reason.contains("transition measure") && reason.contains("1000000"),
-        "{reason}"
-    );
+        .expect_err("aggregate work includes admission");
+    assert!(reason.contains("graph work budget exhausted"), "{reason}");
+    let profile = with_domain("loss_fine_g", vec!["1".into()]);
+    let inputs = batch(&definition_source(&declarations), &profile)
+        .snapshot
+        .expect("typed guards");
+    let mut work = 4_000_000;
+    let reason = super::lifecycle::graph::build_within(inputs, &profile.property, &mut work)
+        .expect_err("isolated native budget");
+    assert_eq!(reason, "transition measure: native guard budget exhausted");
 }
 #[test]
 fn a_false_guard_stops_later_guards_like_native() {
@@ -265,7 +264,7 @@ fn a_false_guard_stops_later_guards_like_native() {
         Err(ChallengeError::NotAdmitted)
     ));
     declarations[0]["payload"]["objectType"]["lifecycles"][0]["transitions"][0]["guards"] =
-        json!(["self.input_fine_g > 2", "1"]);
+        guard_chain(true);
     let graph = single_row_batch(&declarations)
         .graph
         .expect("native refuses GuardFalse first");

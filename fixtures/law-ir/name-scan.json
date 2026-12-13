@@ -72,7 +72,7 @@
             "id": 0,
             "ty": {
               "kind": "text",
-              "maxBytes": 4294967295
+              "maxBytes": 65536
             },
             "op": {
               "kind": "read",
