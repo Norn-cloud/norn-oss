@@ -1,5 +1,5 @@
 //! Direct snapshot input and result domains for Core property programs.
-use std::collections::BTreeMap;
+use super::{SnapshotDomains, SnapshotScope};
 
 use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange, QuantityTy};
 use norn_ir::{PropertyConstraints, PropertyType};
@@ -10,26 +10,28 @@ use crate::property_types::{error, span_at};
 
 pub(in crate::entity_model) fn check_snapshot(
     program: &norn_ir::v2::core::CoreProgram,
-    properties: &BTreeMap<String, Vec<CoreType>>,
+    properties: &SnapshotDomains,
 ) -> Result<norn_core::AdmittedCore, String> {
     let core = crate::lifecycle_guard::admit(program)?;
     check_reads(&core, properties)?;
     Ok(core)
 }
 
-fn check_reads(
-    core: &norn_core::AdmittedCore,
-    properties: &BTreeMap<String, Vec<CoreType>>,
-) -> Result<(), String> {
+fn check_reads(core: &norn_core::AdmittedCore, properties: &SnapshotDomains) -> Result<(), String> {
     for (path, actual) in core.read_types() {
         let name = path.property.as_str();
-        let domains = properties
-            .get(name)
-            .ok_or_else(|| format!("unknown property {name:?}"))?;
-        if domains.is_empty()
-            || !domains
-                .iter()
-                .all(|domain| core_type_covers(actual, domain))
+        let Some(domains) = properties.fields.get(name) else {
+            if properties.scope == SnapshotScope::LocalSubtype {
+                continue;
+            }
+            return Err(format!("unknown property {name:?}"));
+        };
+        if (properties.scope == SnapshotScope::Complete && domains.is_empty())
+            || !domains.iter().all(|domain| {
+                domain
+                    .as_ref()
+                    .is_some_and(|ty| core_type_covers(actual, ty))
+            })
         {
             return Err(format!(
                 "read of {name:?} does not cover its declared type, constraints, nullability and unit"
@@ -45,7 +47,7 @@ fn check_reads(
 pub(in crate::entity_model) fn check_computed(
     member: &Resolved<'_>,
     at: &[&str],
-    properties: &BTreeMap<String, Vec<CoreType>>,
+    properties: &SnapshotDomains,
     out: &mut Vec<Diagnostic>,
 ) {
     let Some(program) = &member.property.computed else {
@@ -56,6 +58,14 @@ pub(in crate::entity_model) fn check_computed(
     }
     let result = crate::lifecycle_guard::admit_snapshot(program).and_then(|core| {
         check_reads(&core, properties)?;
+        if properties.scope != SnapshotScope::Complete
+            && matches!(
+                member.ty.resolution,
+                crate::property_types::TypeResolution::Unresolved { .. }
+            )
+        {
+            return Ok(());
+        }
         let constraints = member.constraints();
         let base = member
             .base()

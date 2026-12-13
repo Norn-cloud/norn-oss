@@ -123,7 +123,7 @@ impl<'a> Checker<'a, '_> {
         &mut self,
         at: &[&str],
         lifecycle: &Lifecycle,
-        properties: &std::collections::BTreeMap<String, Vec<norn_ir::v2::ty::CoreType>>,
+        properties: &links::SnapshotDomains,
     ) {
         for (position, transition) in lifecycle.transitions.iter().enumerate() {
             let position = position.to_string();

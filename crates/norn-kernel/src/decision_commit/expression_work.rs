@@ -1,6 +1,8 @@
 //! Compile and bind expressions once per immutable set of definitions.
 
-use super::{Arc, Expression, ObjectTypeName, PoisonError, TypeCatalog};
+use std::sync::PoisonError;
+
+use super::{Arc, Expression, ObjectTypeName, TypeCatalog};
 
 impl TypeCatalog<'_> {
     /// VAL-EXACT-1: derive invariant operand types from the same catalog as values.

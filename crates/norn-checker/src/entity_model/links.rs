@@ -1242,7 +1242,17 @@ impl<'a> Checker<'a, '_> {
     pub(super) fn invariant_property_types(
         &self,
         subject: InvariantSubject<'_>,
-    ) -> BTreeMap<String, Vec<CoreType>> {
+    ) -> SnapshotDomains {
+        let inherited = self.local_only
+            && match subject {
+                InvariantSubject::Interface(name) => self
+                    .interfaces
+                    .get(name)
+                    .is_some_and(|entry| !entry.def.extends.is_empty()),
+                InvariantSubject::Object(name) => self.types.get(name).is_some_and(|entry| {
+                    entry.def.extends.is_some() || !entry.def.implements.is_empty()
+                }),
+            };
         let mut declarations =
             BTreeMap::<String, Vec<(&PropertyType, &PropertyConstraints)>>::new();
         match subject {
@@ -1291,26 +1301,51 @@ impl<'a> Checker<'a, '_> {
                 }
             }
         }
-        declarations
-            .into_iter()
-            .map(|(id, variants)| {
-                let domains = variants
-                    .into_iter()
-                    .map(|(ty, own)| {
-                        let resolved = self.property_types.resolve(ty, self.context.registry);
-                        let TypeResolution::Base(base) = resolved.resolution else {
-                            return None;
-                        };
+        let mut fields = BTreeMap::new();
+        for (id, variants) in declarations {
+            let mut domains = Vec::new();
+            for (ty, own) in variants {
+                let resolved = self.property_types.resolve(ty, self.context.registry);
+                if self.local_only
+                    && matches!(resolved.resolution, TypeResolution::Unresolved { .. })
+                {
+                    continue;
+                }
+                let domain = match resolved.resolution {
+                    TypeResolution::Base(base) => {
                         let mut constraints = vec![own];
                         constraints.extend(resolved.chain.iter().copied());
                         property_core_domain(base, &constraints)
-                    })
-                    .collect::<Option<Vec<_>>>()
-                    .unwrap_or_default();
-                (id, domains)
-            })
-            .collect()
+                    }
+                    TypeResolution::Registry | TypeResolution::Unresolved { .. } => None,
+                };
+                domains.push(domain);
+            }
+            fields.insert(id, domains);
+        }
+        let scope = if inherited {
+            SnapshotScope::LocalSubtype
+        } else if self.local_only {
+            SnapshotScope::Local
+        } else {
+            SnapshotScope::Complete
+        };
+        SnapshotDomains { fields, scope }
     }
+}
+
+/// Only standalone checks can defer external declarations. An unsupported
+/// known type stays in the list as None and always refuses the read.
+pub(super) struct SnapshotDomains {
+    fields: BTreeMap<String, Vec<Option<CoreType>>>,
+    scope: SnapshotScope,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SnapshotScope {
+    Complete,
+    Local,
+    LocalSubtype,
 }
 
 #[derive(Clone, Copy)]
