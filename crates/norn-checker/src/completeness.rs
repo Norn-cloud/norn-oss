@@ -193,12 +193,93 @@ pub fn compare_client(reference: &Report, exercise: &ClientExercise) -> ClientPa
 /// Single-client callers supply their own reference. Equality alone would
 /// accept two copies of a malformed report.
 fn valid_reference(report: &Report) -> bool {
-    report_pins(report).iter().all(|pin| !pin.trim().is_empty())
-        && report
-            .findings
-            .iter()
-            .flat_map(|f| &f.evidence)
-            .all(|c| c.origin == report.origin && !c.reference.trim().is_empty())
+    if report_pins(report).iter().any(|pin| pin.trim().is_empty()) {
+        return false;
+    }
+    let mut applicable = BTreeSet::new();
+    for f in &report.findings {
+        if f.requirement_id.trim().is_empty()
+            || f.assertion_id.trim().is_empty()
+            || f.trigger_ref
+                .as_ref()
+                .is_some_and(|id| id.trim().is_empty())
+            || !supported_conclusion(f, report)
+        {
+            return false;
+        }
+        if f.verdict != Verdict::Excluded && f.reason != Reason::UnknownApplicability {
+            applicable.insert((&f.requirement_id, &f.assertion_id));
+        }
+    }
+    u64::try_from(applicable.len()) == Ok(report.applicable_assertions)
+}
+
+/// Single-report checks enforce the comparator's structural invariants.
+/// Only the full probe can establish the underlying facts and coverage.
+fn supported_conclusion(f: &Finding, report: &Report) -> bool {
+    let mut window = false;
+    let mut structural = false;
+    for c in &f.evidence {
+        if c.origin != report.origin
+            || c.reference.trim().is_empty()
+            || (c.grade == Grade::Unknown && f.verdict != Verdict::MissingEvidence)
+        {
+            return false;
+        }
+        structural |= c.grade == Grade::Structural;
+        window |= c.grade == Grade::Structural && c.reference == report.window_ref;
+    }
+    if f.verdict == Verdict::MissingEvidence {
+        return matches!(
+            f.reason,
+            Reason::IncompleteWindow
+                | Reason::UnlinkedEffect
+                | Reason::UnknownApplicability
+                | Reason::UnresolvedBinding
+                | Reason::UnknownCapability
+        );
+    }
+    if f.verdict == Verdict::Excluded {
+        return f.reason == Reason::OutOfScope && f.trigger_ref.is_none();
+    }
+    if f.binding_status != BindingStatus::Complete
+        || !f.missing_bindings.is_empty()
+        || f.implementation_ids.is_empty()
+        || f.evidence.is_empty()
+    {
+        return false;
+    }
+    match f.verdict {
+        Verdict::Satisfied => f.trigger_ref.is_some() && f.reason == Reason::Matched,
+        Verdict::NotTriggered => {
+            f.trigger_ref.is_none()
+                && window
+                && f.reason == Reason::NoTrigger
+                && f.capability == Capability::Present
+        }
+        Verdict::Counterexample => {
+            f.trigger_ref.is_some()
+                && matches!(
+                    f.reason,
+                    Reason::KeyMismatch
+                        | Reason::UnlinkedEffect
+                        | Reason::OutstandingPastDeadline
+                        | Reason::DuplicateCommit
+                )
+        }
+        Verdict::ProvenAbsence => {
+            (window
+                && f.reason == Reason::CompleteWindow
+                && f.capability == Capability::Present
+                && f.trigger_ref.is_some())
+                || (structural
+                    && f.reason == Reason::UnsupportedTransition
+                    && f.capability == Capability::Absent
+                    && f.analysis == Analysis::CapabilityGap
+                    && f.trigger_ref.is_none())
+        }
+        Verdict::MissingEvidence | Verdict::Excluded => false,
+    }
 }
 
 fn report_pins(r: &Report) -> [&str; 6] {

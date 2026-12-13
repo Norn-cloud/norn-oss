@@ -174,15 +174,35 @@ try {
     input.deniedRead.citation.origin = input.deniedRead.pins.origin;
     assert.equal(result(exercise("native", "denied", input)).verdict, "mismatch", key);
   }
+  const rejectSelfMatch = (invalid, label) => {
+    const same = exercise("web", "allowed", { projection: invalid });
+    const check = outcome => JSON.parse(abi.compareClient(JSON.stringify(invalid), JSON.stringify(outcome)));
+    assert.equal(check(same).verdict, "mismatch", label);
+    assert.equal(check(exercise("web", "allowed", "untested")).verdict, "unknown", label);
+  };
   for (const key of [...Object.keys(pins), "citation"]) {
     const invalid = structuredClone(reference);
     if (key === "origin") invalid.origin = "live";
     else if (key === "citation") invalid.findings.flatMap(f => f.evidence)[0].ref = " ";
     else invalid[key] = " ";
-    const same = exercise("web", "allowed", { projection: invalid });
-    const check = outcome => JSON.parse(abi.compareClient(JSON.stringify(invalid), JSON.stringify(outcome)));
-    assert.equal(check(same).verdict, "mismatch", key);
-    assert.equal(check(exercise("web", "allowed", "untested")).verdict, "unknown", key);
+    rejectSelfMatch(invalid, key);
+  }
+  for (const [label, corrupt] of Object.entries({
+    denominator: r => { r.applicableAssertions++; },
+    empty: r => { r.findings = []; },
+    assertion: r => { r.findings[0].assertionId = " "; },
+    reason: r => { r.findings[0].reason = "matched"; },
+    unsupportedSuccess: r => Object.assign(r.findings[0], { verdict: "satisfied", reason: "matched", evidence: [] }),
+    unsupportedFailure: r => Object.assign(r.findings[0], { verdict: "counterexample", reason: "key_mismatch", evidence: [] }),
+    missingWindow: r => Object.assign(r.findings[0], { verdict: "proven_absence", reason: "complete_window" }),
+    unrelatedWindow: r => {
+      Object.assign(r.findings[0], { verdict: "proven_absence", reason: "complete_window" });
+      r.findings[0].evidence.push({ ref: "other-window", origin: r.origin, grade: "structural" });
+    },
+  })) {
+    const invalid = structuredClone(reference);
+    corrupt(invalid);
+    rejectSelfMatch(invalid, label);
   }
   const emptyRef = structuredClone(probe);
   emptyRef.evidence[0].observations[0].versionRefs.push(" ");
