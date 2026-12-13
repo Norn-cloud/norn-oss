@@ -256,28 +256,27 @@ mod tests {
 
     #[test]
     fn remove_rejects_values_and_add_rejects_null_values() {
-        crate::check_property(["add", "remove", "other"], |op| {
-            for values in [
-                None,
-                Some(serde_json::json!(null)),
-                Some(serde_json::json!({})),
-                Some(serde_json::json!([])),
-                Some(serde_json::json!({"n":1})),
-            ] {
-                let mut change = serde_json::json!({"op":op,"sourceType":"a.Source","sourceKey":"s-1","link":"rel","targetType":"a.Target","targetKey":"t-1"});
-                let expected = match op {
-                    "add" => values.as_ref().is_none_or(serde_json::Value::is_object),
-                    "remove" => values.is_none(),
-                    _ => false,
-                };
-                if let Some(value) = values {
-                    change["values"] = value;
-                }
-                assert_eq!(
-                    serde_json::from_value::<LinkChange>(change).is_ok(),
-                    expected
-                );
+        use hegel::generators as gs;
+        crate::assert_hegel(64, |tc| {
+            let op = tc.draw(gs::sampled_from(&["add", "remove", "other"][..]));
+            let values = tc.draw(gs::optional(gs::sampled_from(
+                &["null", "{}", "[]", r#"{"n":1}"#, "1", r#""s""#][..],
+            )));
+            let mut change = serde_json::json!({"op":op,"sourceType":"a.Source","sourceKey":"s-1","link":"rel","targetType":"a.Target","targetKey":"t-1"});
+            let value =
+                values.map(|raw| serde_json::from_str::<serde_json::Value>(raw).expect("json"));
+            let expected = match op {
+                "add" => value.as_ref().is_none_or(serde_json::Value::is_object),
+                "remove" => value.is_none(),
+                _ => false,
+            };
+            if let Some(value) = value {
+                change["values"] = value;
             }
+            assert_eq!(
+                serde_json::from_value::<LinkChange>(change).is_ok(),
+                expected
+            );
         });
     }
 }

@@ -864,8 +864,6 @@ mod tests {
     use norn_testkit::hegel::generators as gs;
     use super::*;
 
-    type TestResult = Result<(), Box<dyn std::error::Error>>;
-
     #[cfg(unix)]
     fn scratch(name: &str) -> Result<PathBuf, std::io::Error> {
         let dir = std::env::temp_dir().join(format!("norn-cli-cell-{}-{name}", std::process::id()));
@@ -903,40 +901,36 @@ mod tests {
     fn linked_or_oversized_packs_are_refused_not_followed() {
         crate::test_support::assert_hegel(3, |tc| {
             let generated = tc.draw(gs::integers::<usize>().min_value(550000).max_value(699999));
-            let check = || -> TestResult {
-                let root = scratch("refused")?;
-                let (pack, budget, outside) = (root.join("pack"), root.join("budget"), root.join("outside.json"));
-                let (outside_dir, linked) = (root.join("outside"), root.join("linked"));
-                std::fs::create_dir(&pack)?;
-                std::fs::create_dir(&budget)?;
-                std::fs::create_dir(&outside_dir)?;
-                std::fs::write(&outside, r#"{"secret":true}"#)?;
-                std::fs::write(outside_dir.join("a.json"), r#"{"secret":true}"#)?;
-                std::fs::write(pack.join("a.json"), "{}")?;
-                std::os::unix::fs::symlink(&outside, pack.join("b.json"))?;
-                std::os::unix::fs::symlink(&outside_dir, &linked)?;
-                for name in ["a.json", "b.json"] {
-                    std::fs::write(budget.join(name), format!("{}{{}}", " ".repeat(generated)))?;
-                }
-                let file = outside_dir.join("a.json");
-                for (path, needles) in [
-                    (pack.clone(), &["b.json"][..]),
-                    (budget, &["b.json", "exceeds"][..]),
-                    (linked.clone(), &["links are refused"][..]),
-                    (PathBuf::from(format!("{}/", linked.display())), &["links are refused"][..]),
-                    (linked.join("."), &["links are refused"][..]),
-                    (PathBuf::from(format!("{}/", file.display())), &["not a directory"][..]),
-                    (file.join("."), &["not a directory"][..]),
-                ] {
-                    let refused =
-                    artifacts(std::slice::from_ref(&path)).err().ok_or_else(|| format!("read {}", path.display()))?;
-                    assert!(needles.iter().all(|needle| refused.contains(needle)), "{refused}");
-                }
-                assert!(artifacts(&[pack.join("b.json")]).is_err());
-                std::fs::remove_dir_all(&root)?;
-                Ok(())
-            };
-            check().expect("boundary law");
+            let root = scratch("refused")?;
+            let (pack, budget, outside) = (root.join("pack"), root.join("budget"), root.join("outside.json"));
+            let (outside_dir, linked) = (root.join("outside"), root.join("linked"));
+            std::fs::create_dir(&pack)?;
+            std::fs::create_dir(&budget)?;
+            std::fs::create_dir(&outside_dir)?;
+            std::fs::write(&outside, r#"{"secret":true}"#)?;
+            std::fs::write(outside_dir.join("a.json"), r#"{"secret":true}"#)?;
+            std::fs::write(pack.join("a.json"), "{}")?;
+            std::os::unix::fs::symlink(&outside, pack.join("b.json"))?;
+            std::os::unix::fs::symlink(&outside_dir, &linked)?;
+            for name in ["a.json", "b.json"] {
+                std::fs::write(budget.join(name), format!("{}{{}}", " ".repeat(generated)))?;
+            }
+            let file = outside_dir.join("a.json");
+            for (path, needles) in [
+                (pack.clone(), &["b.json"][..]),
+                (budget, &["b.json", "exceeds"][..]),
+                (linked.clone(), &["links are refused"][..]),
+                (PathBuf::from(format!("{}/", linked.display())), &["links are refused"][..]),
+                (linked.join("."), &["links are refused"][..]),
+                (PathBuf::from(format!("{}/", file.display())), &["not a directory"][..]),
+                (file.join("."), &["not a directory"][..]),
+            ] {
+                let refused =
+                artifacts(std::slice::from_ref(&path)).err().ok_or_else(|| format!("read {}", path.display()))?;
+                assert!(needles.iter().all(|needle| refused.contains(needle)), "{refused}");
+            }
+            assert!(artifacts(&[pack.join("b.json")]).is_err());
+            std::fs::remove_dir_all(&root)?;
             Ok(())
         });
     }
@@ -947,20 +941,16 @@ mod tests {
     fn directory_listing_memory_is_bounded_while_enumerating() {
         crate::test_support::assert_hegel(3, |tc| {
             let generated = tc.draw(gs::from_regex("ab[a-z]{3,12}[.]json"));
-            let check = || -> TestResult {
-                let pack = scratch("dir-names")?;
-                let one = generated.len().saturating_add(std::mem::size_of::<std::ffi::CString>());
-                std::fs::write(pack.join(generated.as_str()), "{}")?;
-                assert_eq!(collect_json_names(&open_no_follow(rustix::fs::CWD, &pack)?, &pack, one)?.len(), 1);
-                std::fs::write(pack.join("bravo.json"), "{}")?;
-                let refused = collect_json_names(&open_no_follow(rustix::fs::CWD, &pack)?, &pack, one)
-                    .err()
-                    .ok_or("oversized directory listing was retained")?;
-                assert!(refused.contains("directory listing exceeds"), "{refused}");
-                std::fs::remove_dir_all(&pack)?;
-                Ok(())
-            };
-            check().expect("boundary law");
+            let pack = scratch("dir-names")?;
+            let one = generated.len().saturating_add(std::mem::size_of::<std::ffi::CString>());
+            std::fs::write(pack.join(generated.as_str()), "{}")?;
+            assert_eq!(collect_json_names(&open_no_follow(rustix::fs::CWD, &pack)?, &pack, one)?.len(), 1);
+            std::fs::write(pack.join("bravo.json"), "{}")?;
+            let refused = collect_json_names(&open_no_follow(rustix::fs::CWD, &pack)?, &pack, one)
+                .err()
+                .ok_or("oversized directory listing was retained")?;
+            assert!(refused.contains("directory listing exceeds"), "{refused}");
+            std::fs::remove_dir_all(&pack)?;
             Ok(())
         });
     }
@@ -971,15 +961,11 @@ mod tests {
     fn a_fifo_artifact_is_refused_without_blocking() {
         crate::test_support::assert_hegel(3, |tc| {
             let generated = tc.draw(gs::from_regex("[a-z]{5}[.]json"));
-            let check = || -> TestResult {
-                let pack = scratch("fifo")?;
-                rustix::fs::mkfifoat(rustix::fs::CWD, pack.join(generated.as_str()), rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR)?;
-                let refused = artifacts(std::slice::from_ref(&pack)).err().ok_or("a FIFO artifact was read")?;
-                assert!(refused.contains("not a regular file"), "{refused}");
-                std::fs::remove_dir_all(&pack)?;
-                Ok(())
-            };
-            check().expect("boundary law");
+            let pack = scratch("fifo")?;
+            rustix::fs::mkfifoat(rustix::fs::CWD, pack.join(generated.as_str()), rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR)?;
+            let refused = artifacts(std::slice::from_ref(&pack)).err().ok_or("a FIFO artifact was read")?;
+            assert!(refused.contains("not a regular file"), "{refused}");
+            std::fs::remove_dir_all(&pack)?;
             Ok(())
         });
     }

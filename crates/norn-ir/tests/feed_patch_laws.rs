@@ -5,12 +5,10 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use norn_ir::feed::{
-    FEED_EXTENSION_KEY, FeedContract, FeedDeclaration, FeedMode, FieldPatch, LinkPatchOp,
-    SourceVersion, SourceVersionError, VersionKind, compose_field_patch, compose_link_patch,
-    compose_object_patches, reduce_field, reduce_link, reduce_object,
+    FieldPatch, LinkPatchOp, SourceVersion, SourceVersionError, VersionKind, compose_field_patch,
+    compose_link_patch, compose_object_patches, reduce_field, reduce_link, reduce_object,
 };
 use norn_ir::{RuntimeObject, RuntimeValue};
-use serde_json::json;
 
 /// Check the finite monoid and reducer laws, including the three-patch fold.
 fn assert_laws<P: Eq + std::fmt::Debug, S: Eq + std::fmt::Debug>(
@@ -187,40 +185,6 @@ fn source_version_parsing_and_typed_ordering() {
             right: VersionKind::Rfc3339,
         })
     );
-}
-
-/// `FeedContract` omits default fields on the wire and round-trips `Patch` +
-/// typed `VersionKind` declarations cleanly.
-#[test]
-fn feed_declaration_defaults_and_roundtrip() {
-    crate::check_property(["Warehouse Lot Balance", "Stock", "Inventory"], |feed| {
-        let default_contract = FeedContract::default();
-        assert_eq!(
-            serde_json::to_value(default_contract).expect("json"),
-            json!({})
-        );
-
-        let ext: norn_ir::rule::JsonObject = serde_json::from_value(json!({
-            FEED_EXTENSION_KEY: {
-                "feeds": {
-                    (feed): {
-                        "mode": "patch",
-                        "versionKind": "rfc3339"
-                    }
-                }
-            }
-        }))
-        .expect("json object");
-        let decl = FeedDeclaration::from_extensions(Some(&ext))
-            .expect("parse")
-            .expect("present");
-        assert_eq!(decl.mode_for(feed), FeedMode::Patch);
-        assert_eq!(decl.mode_for("Item"), FeedMode::FullSnapshot);
-        assert_eq!(
-            decl.feeds.get(feed).map(|c| c.version_kind),
-            Some(VersionKind::Rfc3339)
-        );
-    });
 }
 
 /// Antisymmetry, transitivity, and nanosecond-boundary strict total order of

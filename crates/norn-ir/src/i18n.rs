@@ -124,12 +124,13 @@ mod tests {
 
     #[test]
     fn a_message_id_is_the_hash_of_its_text_and_context() {
-        crate::check_property(["a", "é", "إعادة", "a b"], |text| {
-            assert_eq!(message_id(text, Some("")), message_id(text, None));
-            assert_ne!(message_id(text, Some("context")), message_id(text, None));
+        crate::assert_hegel(64, |tc| {
+            let text = tc.draw(hegel::generators::from_regex("[^\\x00]{1,12}"));
+            assert_eq!(message_id(&text, Some("")), message_id(&text, None));
+            assert_ne!(message_id(&text, Some("context")), message_id(&text, None));
             let nul = format!("{text}\0{text}");
-            assert_eq!(message_id(&nul, Some(text)), None);
-            assert_eq!(message_id(text, Some(&nul)), None);
+            assert_eq!(message_id(&nul, Some(&text)), None);
+            assert_eq!(message_id(&text, Some(&nul)), None);
         });
     }
 }

@@ -147,7 +147,8 @@ fn function_manifest_records_bind_each_other() {
 /// tenant scopes the key, and blob versions are informational.
 #[test]
 fn function_manifest_command_and_action_identities_are_separate() {
-    crate::check_property(["tenant_globex", "tenant_other", "tenant_b"], |tenant| {
+    crate::assert_hegel(16, |tc| {
+        let tenant = tc.draw(hegel::generators::from_regex("tenant_[a-z]{1,8}"));
         let manifest = manifest("container");
         let first = invocation("container");
         let mut second = first.clone();
@@ -163,7 +164,8 @@ fn function_manifest_command_and_action_identities_are_separate() {
         );
 
         let mut other_tenant = first.clone();
-        other_tenant.tenant = tenant.to_owned();
+        tc.assume(tenant != first.tenant);
+        other_tenant.tenant = tenant;
         assert_ne!(
             first.action_key(&manifest).expect("first"),
             other_tenant.action_key(&manifest).expect("other"),

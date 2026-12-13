@@ -889,44 +889,40 @@ mod tests {
     fn checker_lints_lexicons_and_sync_refuses_a_translation_that_drops_a_locked_term() {
         crate::test_support::assert_hegel(3, |tc| {
             let generated = tc.draw(gs::from_regex("edited [a-z]{1,20}"));
-            let check = || -> Result<(), Box<dyn std::error::Error>> {
-                let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-                let ui = include_str!("../../tests/fixtures/i18n/messages.tsx");
-                let sites = scan_t_call_sites(ui, "default");
-                let actual = sites.iter().map(|s| (&*s.namespace, &*s.content_hash, &*s.text));
-                assert!(actual.eq([("nested", "save", "(Save)"), ("good", "real", "Hello")]));
-                for code in ["ambiguous_alias", "glossary_violation"] {
-                    let dir = tempfile::tempdir()?;
-                    let sales = root.join("../../fixtures/authoring_v2/sales/sales.ts");
-                    std::fs::copy(sales, dir.path().join("sales.ts"))?;
-                    let lexicon = root.join(format!("tests/fixtures/i18n/{code}.ts"));
-                    std::fs::write(dir.path().join("norn.json"), r#"{"sources":["sales.ts"]}"#)?;
-                    let path = dir.path().join("lexicon.ts");
-                    std::fs::copy(lexicon, &path)?;
-                    let mut envs = Vec::new();
-                    for (_, output) in &compile_v2_source_tree(dir.path(), None)?.outputs {
-                        envs.extend(v2::envelopes(output, &EnvelopeOptions::default())?);
-                    }
-                    let envs = serde_json::to_string(&envs)?;
-                    let report = norn_checker_wasm::check_artifact_set_json(&envs, "{}")?;
-                    assert!(report.contains(&format!("lexicon.lint.{code}")), "{report}");
-                    let sync = SyncArgs {
-                        source: dir.path().to_path_buf(),
-                        lexicon: None,
-                        locale: vec!["ar".to_owned()],
-                        source_locale: "en".to_owned(),
-                        dry_run: true,
-                        output: I18nOutputArgs::default(),
-                    };
-                    let refused = run_sync_with_provider(&sync, &BrokenProvider).is_err();
-                    std::fs::write(&path, generated.as_str())?;
-                    assert!(write_catalog(&path, Some("original"), "overwrite").is_err());
-                    assert_eq!(std::fs::read_to_string(path)?, generated.as_str());
-                    assert_eq!(refused, code == "glossary_violation", "{code}");
+            let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+            let ui = include_str!("../../tests/fixtures/i18n/messages.tsx");
+            let sites = scan_t_call_sites(ui, "default");
+            let actual = sites.iter().map(|s| (&*s.namespace, &*s.content_hash, &*s.text));
+            assert!(actual.eq([("nested", "save", "(Save)"), ("good", "real", "Hello")]));
+            for code in ["ambiguous_alias", "glossary_violation"] {
+                let dir = tempfile::tempdir()?;
+                let sales = root.join("../../fixtures/authoring_v2/sales/sales.ts");
+                std::fs::copy(sales, dir.path().join("sales.ts"))?;
+                let lexicon = root.join(format!("tests/fixtures/i18n/{code}.ts"));
+                std::fs::write(dir.path().join("norn.json"), r#"{"sources":["sales.ts"]}"#)?;
+                let path = dir.path().join("lexicon.ts");
+                std::fs::copy(lexicon, &path)?;
+                let mut envs = Vec::new();
+                for (_, output) in &compile_v2_source_tree(dir.path(), None)?.outputs {
+                    envs.extend(v2::envelopes(output, &EnvelopeOptions::default())?);
                 }
-                Ok(())
-            };
-            check().expect("boundary law");
+                let envs = serde_json::to_string(&envs)?;
+                let report = norn_checker_wasm::check_artifact_set_json(&envs, "{}")?;
+                assert!(report.contains(&format!("lexicon.lint.{code}")), "{report}");
+                let sync = SyncArgs {
+                    source: dir.path().to_path_buf(),
+                    lexicon: None,
+                    locale: vec!["ar".to_owned()],
+                    source_locale: "en".to_owned(),
+                    dry_run: true,
+                    output: I18nOutputArgs::default(),
+                };
+                let refused = run_sync_with_provider(&sync, &BrokenProvider).is_err();
+                std::fs::write(&path, generated.as_str())?;
+                assert!(write_catalog(&path, Some("original"), "overwrite").is_err());
+                assert_eq!(std::fs::read_to_string(path)?, generated.as_str());
+                assert_eq!(refused, code == "glossary_violation", "{code}");
+            }
             Ok(())
         });
     }

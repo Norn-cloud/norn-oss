@@ -388,14 +388,11 @@ fn non_empty_string_field(
 mod tests {
     use crate::test_support::TempWorkspace;
     use norn_testkit::hegel::generators as gs;
-    use std::error::Error;
 
     use serde_json::json;
 
     use super::resolve_target;
     use crate::cell::Target;
-
-    type TestResult = Result<(), Box<dyn Error>>;
 
     fn base_target() -> Target {
         Target::default()
@@ -406,35 +403,31 @@ mod tests {
     fn resolves_default_named_and_cli_overridden_targets_from_manifest() {
         crate::test_support::assert_hegel(3, |tc| {
             let generated = tc.draw(gs::from_regex("org_dev[a-z]{4}"));
-            let check = || -> TestResult {
-                let scratch = TempWorkspace::new("targets")?;
-                scratch.write(
-                            "norn.json",
-                    &json!({"format": "norn-project/1", "name": "demo-app", "sources": ["src"], "scope": {"orgId": "org_fallback", "environmentId": "dev_fallback"}, "defaultTarget": "dev", "targets": {"dev": {"url": "http://127.0.0.1:8787", "org": generated.as_str(), "env": "dev", "tokenEnv": "NORN_DEV_TOKEN"}, "staging": {"url": "https://staging.example.com", "org": "org_stage", "env": "staging"}}})
-                        .to_string(),
-                )?;
-                let src_dir = scratch.path().join("src");
-                std::fs::create_dir_all(&src_dir)?;
-                let mut req = base_target();
-                req.source_input.source = Some(scratch.path().to_path_buf());
-                let dev = resolve_target(&req)?;
-                assert_eq!(dev.url, "http://127.0.0.1:8787");
-                assert_eq!(dev.org, generated.as_str());
-                assert_eq!(dev.env, "dev");
-                assert_eq!(dev.token_env.as_deref(), Some("NORN_DEV_TOKEN"));
-                req.profile = Some("staging".to_owned());
-                req.destination.env = Some("preview".to_owned());
-                let staging = resolve_target(&req)?;
-                assert_eq!(staging.url, "https://staging.example.com");
-                assert_eq!(staging.org, "org_stage");
-                assert_eq!(staging.env, "preview");
-                assert_eq!(staging.token_env, None);
-                req.profile = Some("prod".to_owned());
-                let err = resolve_target(&req).err().ok_or("missing target profile must fail closed")?;
-                assert!(err.contains("prod"), "{err}");
-                Ok(())
-            };
-            check().expect("boundary law");
+            let scratch = TempWorkspace::new("targets")?;
+            scratch.write(
+                        "norn.json",
+                &json!({"format": "norn-project/1", "name": "demo-app", "sources": ["src"], "scope": {"orgId": "org_fallback", "environmentId": "dev_fallback"}, "defaultTarget": "dev", "targets": {"dev": {"url": "http://127.0.0.1:8787", "org": generated.as_str(), "env": "dev", "tokenEnv": "NORN_DEV_TOKEN"}, "staging": {"url": "https://staging.example.com", "org": "org_stage", "env": "staging"}}})
+                    .to_string(),
+            )?;
+            let src_dir = scratch.path().join("src");
+            std::fs::create_dir_all(&src_dir)?;
+            let mut req = base_target();
+            req.source_input.source = Some(scratch.path().to_path_buf());
+            let dev = resolve_target(&req)?;
+            assert_eq!(dev.url, "http://127.0.0.1:8787");
+            assert_eq!(dev.org, generated.as_str());
+            assert_eq!(dev.env, "dev");
+            assert_eq!(dev.token_env.as_deref(), Some("NORN_DEV_TOKEN"));
+            req.profile = Some("staging".to_owned());
+            req.destination.env = Some("preview".to_owned());
+            let staging = resolve_target(&req)?;
+            assert_eq!(staging.url, "https://staging.example.com");
+            assert_eq!(staging.org, "org_stage");
+            assert_eq!(staging.env, "preview");
+            assert_eq!(staging.token_env, None);
+            req.profile = Some("prod".to_owned());
+            let err = resolve_target(&req).err().ok_or("missing target profile must fail closed")?;
+            assert!(err.contains("prod"), "{err}");
             Ok(())
         });
     }
@@ -444,25 +437,21 @@ mod tests {
     fn refuses_missing_fields_and_raw_secrets_in_manifest_targets() {
         crate::test_support::assert_hegel(3, |tc| {
             let generated = tc.draw(gs::from_regex("sk_[0-9a-z]{8,40}"));
-            let check = || -> TestResult {
-                let scratch = TempWorkspace::new("bad-targets")?;
-                scratch.write(
-                            "norn.json",
-                    &json!({"format": "norn-project/1", "name": "bad-secret-app", "sources": ["src"], "defaultTarget": "dev", "targets": {"dev": {"url": "https://cells.example.com", "token": generated.as_str()}}})
-                        .to_string(),
-                )?;
-                let lonely = TempWorkspace::new("no-manifest")?;
-                for (source, needles) in
-                [(scratch.path(), &["tokenEnv"][..]), (lonely.path(), &["--url", "Example norn.json"][..])]
-                {
-                    let mut req = base_target();
-                    req.source_input.source = Some(source.to_path_buf());
-                    let err = resolve_target(&req).err().ok_or("must refuse")?;
-                    assert!(needles.iter().all(|needle| err.contains(needle)), "{err}");
-                }
-                Ok(())
-            };
-            check().expect("boundary law");
+            let scratch = TempWorkspace::new("bad-targets")?;
+            scratch.write(
+                        "norn.json",
+                &json!({"format": "norn-project/1", "name": "bad-secret-app", "sources": ["src"], "defaultTarget": "dev", "targets": {"dev": {"url": "https://cells.example.com", "token": generated.as_str()}}})
+                    .to_string(),
+            )?;
+            let lonely = TempWorkspace::new("no-manifest")?;
+            for (source, needles) in
+            [(scratch.path(), &["tokenEnv"][..]), (lonely.path(), &["--url", "Example norn.json"][..])]
+            {
+                let mut req = base_target();
+                req.source_input.source = Some(source.to_path_buf());
+                let err = resolve_target(&req).err().ok_or("must refuse")?;
+                assert!(needles.iter().all(|needle| err.contains(needle)), "{err}");
+            }
             Ok(())
         });
     }

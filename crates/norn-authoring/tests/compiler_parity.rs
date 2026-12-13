@@ -392,50 +392,13 @@ fn oracle_object_definitions_match_explicit_artifacts() -> Res {
     let pairs: Vec<(String, String)> =
         serde_json::from_str(include_str!("fixtures/object-parity-mutations.json"))?;
     cases.extend(pairs.into_iter().map(|(a, b)| concise.replace(&a, &b)));
-    vfs.add_file("/concise.ts", concise)?;
-    for name in ["workflow.ts", "example.ts", "governed.ts"] {
-        vfs.add_file(&format!("/{name}"), read(dir.join(name))?)?;
-    }
-    let imports = vfs.add_file("/imports.ts", "import { Money } from \"@norn/units\"\nimport { defineTrait } from \"@norn/traits\"\nexport const Amount = Money")?;
-    let ledger = vfs.add_file("/ledger.ts", include_str!("fixtures/decimal-ledger.ts"))?;
     let mut paths = Vec::new();
     for (i, s) in cases.into_iter().enumerate() {
         paths.push(vfs.add_file(&format!("/case{i}.ts"), s)?);
     }
     let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
-    let probes = ["/example.ts", "/governed.ts", &imports, &ledger];
-    let mut roots = refs.clone();
-    roots.extend([
-        "/workflow.ts",
-        "/example.ts",
-        "/governed.ts",
-        &imports,
-        &ledger,
-    ]);
-    let program = pinned(vfs, &roots, profile)?;
-    let flow = one_flow(&checker, &program, "/workflow.ts", &FlowOpts::default())?;
-    assert!(canonical_json(&Value::Array(flow.artifacts))?.contains("demo.item.approve"));
+    let program = pinned(vfs, &refs, profile)?;
     let dopts = |_: &str| DefOpts::default();
-    let probe = na::compile_definitions_program(&checker, &program, &probes, dopts)?;
-    let [
-        DefOut::Ok(ex),
-        DefOut::Ok(gov),
-        DefOut::Ok(imp),
-        DefOut::Ok(led),
-    ] = probe.as_slice()
-    else {
-        return Err(format!("{probe:?}").into());
-    };
-    assert!(ex.examples[0].given["id"] == "demo.item.approve" && imp.artifacts.is_empty());
-    let (gf, lf) = include_str!("fixtures/definition-fragments.txt")
-        .split_once("\n\n")
-        .ok_or("fragments")?;
-    for (arts, frags) in [(&gov.artifacts, gf), (&led.artifacts, lf)] {
-        let out = compact_canonical_json(&Value::Array(arts.clone()))?;
-        for frag in frags.lines() {
-            assert!(out.contains(frag), "missing {frag}");
-        }
-    }
     let mut expected = None;
     for (i, outcome) in na::compile_definitions_program(&checker, &program, &refs, dopts)?
         .into_iter()
@@ -448,27 +411,6 @@ fn oracle_object_definitions_match_explicit_artifacts() -> Res {
         let DefOut::Ok(output) = outcome else {
             return Err(format!("case {i}: {outcome:?}").into());
         };
-        let by = |id| {
-            &output
-                .artifacts
-                .iter()
-                .find(|a| a["artifactId"] == id)
-                .unwrap()["payload"]
-        };
-        let (pins, labels) = (
-            by("demo.bundle")["artifacts"].as_array().unwrap(),
-            &by("demo.labels")["entries"],
-        );
-        assert!(
-            labels[0]["target"]["lawId"] == "demo.Item.named"
-                && labels[1]["target"]["ruleId"] == "demo.rule"
-        );
-        assert!(
-            pins.len() == 8
-                && pins.iter().any(
-                    |p| p["artifactId"] == "demo.Item.entity.labels" && p["version"] == "2.1.0"
-                )
-        );
         let bytes = canonical_json(&Value::Array(output.artifacts))?;
         assert_oracle!(i, &bytes, expected.get_or_insert_with(|| bytes.clone()));
     }

@@ -184,32 +184,6 @@ mod tests {
         }
     }
     #[test]
-    fn reviewed_locale_rejects_duplicate_wire_keys_and_incomplete_unselected_entries() {
-        crate::check_property(
-            [
-                r#"{"en":"English","en":"Again"}"#,
-                r#"{"en":"English","EN":"Again"}"#,
-                r#"{"en":"English","ar":" "}"#,
-            ],
-            |source| {
-                assert!(
-                    deserialize(
-                        &mut serde_json::Deserializer::from_str(source),
-                        complete::<String>
-                    )
-                    .is_err()
-                );
-            },
-        );
-        assert!(
-            deserialize(
-                &mut serde_json::Deserializer::from_str(r#"{"en":"English"}"#),
-                complete::<String>
-            )
-            .is_ok()
-        );
-    }
-    #[test]
     fn reviewed_locale_selection_is_exact_without_fallback() {
         crate::assert_hegel(256, |tc| {
             let requested = tc.draw(hegel::generators::from_regex("[a-z]{2,8}"));
@@ -224,6 +198,14 @@ mod tests {
                 selected,
                 select(&entries, &requested.to_ascii_uppercase(), complete)
             );
+            let upper = requested.to_ascii_uppercase();
+            for refused in [
+                format!(r#"{{"{requested}":"a","{upper}":"b"}}"#),
+                format!(r#"{{"en":"English","{requested}":" "}}"#),
+            ] {
+                let mut wire = serde_json::Deserializer::from_str(&refused);
+                assert!(deserialize(&mut wire, complete::<String>).is_err());
+            }
         });
     }
 }

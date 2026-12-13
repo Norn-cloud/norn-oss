@@ -2194,37 +2194,32 @@ mod tests {
     #[test]
     fn constructed_floats_keep_their_bits_under_both_serde_json_profiles() {
         use serde::de::IntoDeserializer;
-
-        crate::check_property(
-            [
-                9.1417e60,
-                7_841_115_271_120_439.0,
-                -3_618_697_969_859_606.0,
-                0.1 + 0.2,
-            ],
-            |value| {
-                let source = JsonValue::Array(vec![JsonValue::Number(value)]);
-                let serialized = serde_json::to_value(&source).expect("serialize");
-                let via_from_value: JsonValue =
-                    serde_json::from_value(serialized.clone()).expect("from_value decode");
-                assert_eq!(via_from_value, source, "{value:e}");
-                let decoded: JsonValue =
-                    json_tree_from_value(serialized).expect("in-memory decode");
-                let JsonValue::Array(items) = &decoded else {
-                    panic!("array expected");
-                };
-                let [JsonValue::Number(number)] = items.as_slice() else {
-                    panic!("one number expected");
-                };
-                assert_eq!(number.to_bits(), value.to_bits(), "{value:e}");
-
-                let typed: Vec<f64> =
-                    serde::Deserialize::deserialize(
-                        IntoDeserializer::<serde::de::value::Error>::into_deserializer(source),
-                    )
-                    .expect("typed decode");
-                assert_eq!(typed[0].to_bits(), value.to_bits(), "{value:e}");
-            },
-        );
+        crate::assert_hegel(256, |tc| {
+            let value = tc.draw(
+                hegel::generators::floats::<f64>()
+                    .allow_nan(false)
+                    .allow_infinity(false),
+            );
+            tc.assume(value.to_bits() != (-0.0_f64).to_bits());
+            let source = JsonValue::Array(vec![JsonValue::Number(value)]);
+            let serialized = serde_json::to_value(&source).expect("serialize");
+            let via_from_value: JsonValue =
+                serde_json::from_value(serialized.clone()).expect("from_value decode");
+            assert_eq!(via_from_value, source, "{value:e}");
+            let decoded: JsonValue = json_tree_from_value(serialized).expect("in-memory decode");
+            let JsonValue::Array(items) = &decoded else {
+                panic!("array expected");
+            };
+            let [JsonValue::Number(number)] = items.as_slice() else {
+                panic!("one number expected");
+            };
+            assert_eq!(number.to_bits(), value.to_bits(), "{value:e}");
+            let typed: Vec<f64> =
+                serde::Deserialize::deserialize(
+                    IntoDeserializer::<serde::de::value::Error>::into_deserializer(source),
+                )
+                .expect("typed decode");
+            assert_eq!(typed[0].to_bits(), value.to_bits(), "{value:e}");
+        });
     }
 }

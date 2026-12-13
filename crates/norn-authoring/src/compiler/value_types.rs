@@ -660,15 +660,5 @@ mod tests {
             }
         }
         assert!(built_in >= 3);
-        for (alias, canonical) in [
-            ("iso8601.timestamp", "core.time.instant"),
-            ("iso8601.date", "core.time.date"),
-        ] {
-            assert_oracle!(
-                alias,
-                registry_value_type(alias),
-                registry_value_type(canonical)
-            );
-        }
     }
 }

@@ -1,14 +1,3 @@
-//! Decider laws and a pre-extraction reference for the ring-0 action
-//! transition.
-//!
-//! The model transcribes the original check order that
-//! `commit_versioned_action_effect` applied before the extraction (identity →
-//! protocol ownership → exact replay → duplicate/missing preconditions → CAS
-//! in owner order → idempotency), over a deliberately small universe so
-//! replays, conflicts, and idempotency collisions are frequent. The engine's
-//! own differential test (`storage::tests::legacy_action_differential`)
-//! checks byte-identical engine outputs against a frozen copy of the
-//! pre-extraction code; this suite checks the kernel decider's laws.
 use norn_kernel::action::{
     ActionCommandRejection, ActionCommandShape, ActionRejection, AuthorizedActionRequest,
     AuthorizedActionShell, AuthorizedActionState, AuthorizedBinding, AuthorizedOutcome,
@@ -19,19 +8,18 @@ use norn_kernel::{Decider, Entropy, LogicalTime, Observations};
 use norn_testkit::hegel::{Hegel, Settings, TestCase, generators as gs};
 use std::collections::{BTreeMap, BTreeSet};
 type Owner = u8;
-/// The pre-extraction verdict for one request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Verdict {
     Replay,
     Commit,
     Reject(&'static str),
 }
-/// The authority slice as the pre-extraction engine kept it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Model {
     versions: BTreeMap<Owner, u64>,
     receipts: BTreeMap<String, (String, String)>,
     idempotency: BTreeSet<String>,
+    foreign: BTreeSet<String>,
 }
 fn reference(model: &Model, request: &VersionedActionRequest<Owner>) -> Verdict {
     if request.transition_id.trim().is_empty() || request.binding.input_sha256.trim().is_empty() {
@@ -39,6 +27,9 @@ fn reference(model: &Model, request: &VersionedActionRequest<Owner>) -> Verdict 
     }
     if request.binding.effect_sha256.trim().is_empty() {
         return Verdict::Reject("invalid_identity");
+    }
+    if model.foreign.contains(&request.transition_id) {
+        return Verdict::Reject("other_protocol");
     }
     if let Some((input, effect)) = model.receipts.get(&request.transition_id) {
         if *input != request.binding.input_sha256
@@ -71,6 +62,13 @@ fn reference(model: &Model, request: &VersionedActionRequest<Owner>) -> Verdict 
     if model.idempotency.contains(&request.idempotency_key) {
         return Verdict::Reject("idempotency_without_receipt");
     }
+    if request
+        .mutation_owners
+        .iter()
+        .any(|owner| model.versions.get(owner) == Some(&u64::MAX))
+    {
+        return Verdict::Reject("overflow");
+    }
     Verdict::Commit
 }
 fn apply(model: &Model, request: &VersionedActionRequest<Owner>) -> Model {
@@ -101,73 +99,61 @@ const fn rejection_label(rejection: &ActionRejection) -> &'static str {
         ActionRejection::OwnerVersionOverflow => "overflow",
     }
 }
-fn tagged(tc: &TestCase, max: u8, prefix: &str, fallback: &str) -> String {
-    if tc.draw(gs::integers::<u8>().max_value(9)) == 0 {
-        fallback.to_string()
-    } else {
-        format!("{prefix}{}", tc.draw(gs::integers::<u8>().max_value(max)))
-    }
-}
-fn request(tc: &TestCase) -> VersionedActionRequest<Owner> {
-    let transition_id = tagged(tc, 3, "t", " ");
-    let input = tagged(tc, 1, "in", "");
-    let effect = tagged(tc, 1, "fx", "");
-    let guards: Vec<(Owner, u64)> = (0..tc.draw(gs::integers::<usize>().max_value(3)))
-        .map(|_| {
-            (
-                tc.draw(gs::integers::<u8>().max_value(2)),
-                tc.draw(gs::integers::<u64>().max_value(2)),
-            )
-        })
-        .collect();
-    let mutation_owners: BTreeSet<Owner> =
-        tc.draw(gs::btree_sets(gs::integers::<u8>().max_value(2)).max_size(2));
-    let idempotency_key = format!("k{}", tc.draw(gs::integers::<u8>().max_value(2)));
-    let exact = tc.draw(gs::booleans());
-    let mut preconditions: Vec<_> = if exact {
-        mutation_owners
-            .iter()
-            .map(|owner| OwnerExpectation {
-                owner: *owner,
-                expected_version: 0,
-            })
-            .collect()
-    } else {
-        Vec::new()
+fn request(tc: &TestCase, base: u64) -> VersionedActionRequest<Owner> {
+    let n = |max: u8| tc.draw(gs::integers::<u8>().max_value(max));
+    let tag = |max, prefix: &str, rare: &str| match n(9) {
+        0 => rare.to_string(),
+        _ => format!("{prefix}{}", n(max)),
     };
-    preconditions.extend(
-        guards
-            .into_iter()
-            .map(|(owner, expected_version)| OwnerExpectation {
-                owner,
-                expected_version,
-            }),
-    );
+    let (transition_id, input_sha256, effect_sha256) =
+        (tag(3, "t", " "), tag(1, "in", ""), tag(1, "fx", ""));
+    let mutation_owners: BTreeSet<Owner> = (0..n(2)).map(|_| n(2)).collect();
+    let exact = (n(1) == 1)
+        .then(|| mutation_owners.clone())
+        .unwrap_or_default();
+    let guards = (0..n(3)).map(|_| (n(2), base.saturating_add(u64::from(n(2)))));
+    let preconditions = exact.into_iter().map(|owner| (owner, base)).chain(guards);
     VersionedActionRequest {
         transition_id,
         binding: TransitionBinding {
-            input_sha256: input,
-            effect_sha256: effect,
+            input_sha256,
+            effect_sha256,
         },
-        preconditions,
+        preconditions: preconditions
+            .map(|(owner, expected_version)| OwnerExpectation {
+                owner,
+                expected_version,
+            })
+            .collect(),
         mutation_owners,
-        idempotency_key,
+        idempotency_key: format!("k{}", n(2)),
     }
 }
-/// Beyond the harness's accept/reject agreement: the exact rejection
-/// matches the pre-extraction check order, on arbitrary reachable slices.
 #[test]
 fn versioned_rejection_matches_pre_extraction_order() {
     Hegel::new(|tc| {
-        let history: Vec<_> = (0..tc.draw(gs::integers::<usize>().max_value(7)))
-            .map(|_| request(&tc))
-            .collect();
-        let probe = request(&tc);
         let decider = VersionedAction::<Owner>::new();
         let observations = Observations::main(LogicalTime::EPOCH, Entropy::from_bytes([0; 32]));
-        let mut state = decider.initial_state();
-        let mut model = Model::default();
-        for input in history.iter().chain(std::iter::once(&probe)) {
+        let (mut state, mut model) = (decider.initial_state(), Model::default());
+        let base = tc.draw(gs::sampled_from(&[0, u64::MAX.saturating_sub(2)][..]));
+        state.owner_versions = (0..3).map(|owner| (owner, base)).collect();
+        model.versions.clone_from(&state.owner_versions);
+        if tc.draw(gs::booleans()) {
+            let id = format!("t{}", tc.draw(gs::integers::<u8>().max_value(3)));
+            let (input_sha256, effect_sha256) = (String::from("in0"), String::from("fx0"));
+            model
+                .receipts
+                .insert(id.clone(), (input_sha256.clone(), effect_sha256.clone()));
+            let binding = TransitionBinding {
+                input_sha256,
+                effect_sha256,
+            };
+            state.transitions.insert(id.clone(), binding);
+            state.foreign_transitions.insert(id.clone());
+            model.foreign.insert(id);
+        }
+        for _ in 0..=tc.draw(gs::integers::<usize>().max_value(7)) {
+            let input = &request(&tc, base);
             let actual = decider.decide(&state, input, &observations);
             let expected = reference(&model, input);
             let agrees = match (&actual, &expected) {
@@ -189,38 +175,6 @@ fn versioned_rejection_matches_pre_extraction_order() {
     })
     .settings(Settings::new().test_cases(512).database(None))
     .run();
-}
-#[test]
-fn foreign_transition_ids_are_refused_before_replay() {
-    norn_testkit::finite::check_property(["a", "actor-42", "tenant:other", "é"], |transition| {
-        let decider = VersionedAction::<Owner>::new();
-        let mut state = decider.initial_state();
-        state.foreign_transitions.insert(transition.to_string());
-        state.transitions.insert(
-            transition.to_string(),
-            TransitionBinding {
-                input_sha256: "in".to_string(),
-                effect_sha256: "fx".to_string(),
-            },
-        );
-        let request = VersionedActionRequest {
-            transition_id: transition.to_string(),
-            binding: TransitionBinding {
-                input_sha256: "in".to_string(),
-                effect_sha256: "fx".to_string(),
-            },
-            preconditions: Vec::new(),
-            mutation_owners: BTreeSet::new(),
-            idempotency_key: "k".to_string(),
-        };
-        let observations = Observations::main(LogicalTime::EPOCH, Entropy::from_bytes([0; 32]));
-        assert_eq!(
-            decider.decide(&state, &request, &observations),
-            Err(ActionRejection::TransitionUsedByOtherProtocol {
-                transition_id: transition.to_string()
-            })
-        );
-    });
 }
 #[test]
 fn action_command_scope_fails_closed_before_identity_fields() {
@@ -251,7 +205,6 @@ fn action_command_scope_fails_closed_before_identity_fields() {
         }
     });
 }
-/// A shell that records which checks the kernel asked for, in order.
 struct RecordingShell {
     integrity: Result<(), &'static str>,
     authorization: Result<u8, &'static str>,
@@ -340,55 +293,5 @@ fn authorized_stage_orders_binding_protocol_time_then_authorization() {
             );
             assert_eq!(host.log, log);
         }
-    });
-}
-#[test]
-fn version_overflow_refuses_mutations_but_accepts_guard_only_reads() {
-    norn_testkit::finite::check_property(["a", "actor-42", "tenant:other", "é"], |transition| {
-        let decider = VersionedAction::<Owner>::new();
-        let mut state = decider.initial_state();
-        state.owner_versions = BTreeMap::from([(0, u64::MAX), (1, u64::MAX.saturating_sub(1))]);
-        let observations = Observations::main(LogicalTime::EPOCH, Entropy::from_bytes([0; 32]));
-        let request = |owner| VersionedActionRequest {
-            transition_id: transition.into(),
-            binding: TransitionBinding {
-                input_sha256: "in".into(),
-                effect_sha256: "fx".into(),
-            },
-            preconditions: state
-                .owner_versions
-                .iter()
-                .map(|(&owner, &expected_version)| OwnerExpectation {
-                    owner,
-                    expected_version,
-                })
-                .collect(),
-            mutation_owners: BTreeSet::from([owner]),
-            idempotency_key: transition.into(),
-        };
-        assert_eq!(
-            decider.decide(&state, &request(0), &observations),
-            Err(ActionRejection::OwnerVersionOverflow)
-        );
-        let admitted = decider.decide(&state, &request(1), &observations).unwrap();
-        let after = admitted
-            .events
-            .iter()
-            .fold(state.clone(), |state, event| decider.evolve(&state, event));
-        assert_eq!(
-            after.owner_versions,
-            BTreeMap::from([(0, u64::MAX), (1, u64::MAX)])
-        );
-        let mut overflow = request(1);
-        overflow.transition_id = "next".into();
-        overflow.idempotency_key = "next".into();
-        overflow
-            .preconditions
-            .iter_mut()
-            .for_each(|pin| pin.expected_version = u64::MAX);
-        assert_eq!(
-            decider.decide(&after, &overflow, &observations),
-            Err(ActionRejection::OwnerVersionOverflow)
-        );
     });
 }
