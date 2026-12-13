@@ -35,12 +35,15 @@ pub(crate) fn open(path: &Path, defaults: StoreOptions) -> Result<NativeEngine, 
     })
 }
 
-pub(crate) fn engine() -> Result<NativeEngine, CellError> {
-    let path = ACTIVE.with_borrow(|run| {
+pub(crate) fn next_path() -> Option<PathBuf> {
+    ACTIVE.with_borrow(|run| {
         run.as_ref()
             .map(|run| run.root.path().join(format!("{}.sqlite", run.files.len())))
-    });
-    match path {
+    })
+}
+
+pub(crate) fn engine() -> Result<NativeEngine, CellError> {
+    match next_path() {
         Some(p) => open(&p, StoreOptions::default()),
         None => NativeEngine::open_in_memory(),
     }

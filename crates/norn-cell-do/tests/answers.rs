@@ -3,8 +3,8 @@
     clippy::expect_used,
     reason = "route correspondence"
 )]
-use crate::hosted::field;
 use crate::hosted::request as http_request;
+use crate::hosted::{field, json_of as json};
 use norn_api::host::DevHost;
 use norn_cell::engine::NativeEngine;
 use norn_cell_do::analytics::{self, DemoQuestions, QUESTION};
@@ -26,23 +26,9 @@ fn cell(engine: NativeEngine) -> Cell {
     crate::hosted::analytics_host(engine).unwrap()
 }
 
-fn call(
-    cell: &Cell,
-    method: &str,
-    path: &str,
-    query: &str,
-    authorization: Option<&str>,
-) -> Response {
-    let request = http_request(method, path, query, authorization, 0, "");
-    server::handle_with(&cell.0, &cell.2, Some(&cell.1), &request)
-}
-
 fn get(cell: &Cell, path: &str, query: &str, auth: Option<&str>) -> Response {
-    call(cell, "GET", path, query, auth)
-}
-
-fn json(response: &Response) -> Value {
-    serde_json::from_str(&response.body).unwrap()
+    let request = http_request("GET", path, query, auth, 0, "");
+    server::handle_with(&cell.0, &cell.2, Some(&cell.1), &request)
 }
 
 fn answer_path() -> String {

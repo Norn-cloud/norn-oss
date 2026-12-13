@@ -304,10 +304,18 @@ fn open_store(sys: &[&str], path: Option<&Path>) -> (HostStore<NativeEngine>, Ce
         admit_and_build_install(&catalog_artifacts(sys), 1)
     };
     let sc = rest::cell_scope();
+    let generated = crate::storage::next_path();
     let mut s = match path {
         Some(db) => HostStore::open(db, m.clone(), StoreOptions::default()).unwrap(),
         None => HostStore::from_engine(crate::storage::engine().unwrap(), m.clone()).unwrap(),
     };
+    if let (None, Some(db)) = (path, generated) {
+        let head = s.verified_head().unwrap();
+        drop(s);
+        let reopened = crate::storage::open(&db, StoreOptions::default()).unwrap();
+        s = HostStore::from_engine(reopened, m.clone()).unwrap();
+        assert_eq!(s.read().verify_ledger().unwrap(), head);
+    }
     s.install_definitions(m, i, Some(0), &sc.key()).unwrap();
     (s, sc)
 }

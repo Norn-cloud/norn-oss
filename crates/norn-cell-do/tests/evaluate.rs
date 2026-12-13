@@ -4,8 +4,8 @@
     reason = "route correspondence"
 )]
 use crate::hosted::analytics_question;
-use crate::hosted::field;
 use crate::hosted::request as http_request;
+use crate::hosted::{field, json_of};
 use norn_api::authz::ReadCapability;
 use norn_api::host::DevHost;
 use norn_api::question_routes::{AdHocQuestions, QuestionRuntime, QuestionSnapshot};
@@ -135,10 +135,6 @@ fn call(cell: &Cell, method: &str, path: &str, auth: Option<&str>, body: &str) -
 
 fn post(cell: &Cell, path: &str, auth: Option<&str>, body: &Value) -> Response {
     call(cell, "POST", path, auth, &body.to_string())
-}
-
-fn json_of(response: &Response) -> Value {
-    serde_json::from_str(&response.body).unwrap()
 }
 
 /// The weekly yield question, as an ad-hoc `QuestionIR` for `metal`.
