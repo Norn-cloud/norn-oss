@@ -136,11 +136,14 @@ fn object_patch_reducer_matches_composed_patch() {
 #[test]
 fn source_version_parsing_and_typed_ordering() {
     use VersionKind as V;
-    let p = |k, s| SourceVersion::parse(k, s);
-    let ok = |k, s| p(k, s).expect(s);
+    fn ok(k: VersionKind, s: &str) -> SourceVersion {
+        SourceVersion::parse(k, s).expect(s)
+    }
+    let p = SourceVersion::parse;
     crate::check_property(-32_i64..=32, |a| {
         for b in -32_i64..=32 {
-            let (va, vb) = (ok(V::Int64, &a.to_string()), ok(V::Int64, &b.to_string()));
+            let (sa, sb) = (a.to_string(), b.to_string());
+            let (va, vb) = (ok(V::Int64, &sa), ok(V::Int64, &sb));
             assert_eq!(va.try_cmp(&vb), Ok(a.cmp(&b)));
         }
     });

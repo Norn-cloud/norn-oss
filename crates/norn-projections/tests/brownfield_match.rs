@@ -64,7 +64,8 @@ fn auto_resolve_clusters_cross_source_duplicates_order_independently() {
             p.match_probability.is_finite() && suggested(p.status) && !p.field_evidence.is_empty()
         };
         assert!(report.proposals.iter().all(ok));
-        records.rotate_left(pick(records.len()));
+        let shift = pick(records.len());
+        records.rotate_left(shift);
         records.reverse();
         assert_eq!(resolve(&records, config, min).unwrap(), report);
         let crowd = 513usize.saturating_add(pick(16));

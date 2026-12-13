@@ -557,13 +557,6 @@ pub(crate) fn config(fairness: FairnessMode, enable_por: bool) -> McConfig {
     }
 }
 
-pub(crate) fn violation(outcome: &McOutcome) -> &CounterexampleTrace {
-    let McOutcome::Violation(trace) = outcome else {
-        panic!("expected a violation, got {outcome:?}");
-    };
-    trace
-}
-
 pub(crate) fn verdict(outcome: &McOutcome) -> Option<(ViolationKind, Property)> {
     match outcome {
         McOutcome::VerifiedBounded { .. } => None,

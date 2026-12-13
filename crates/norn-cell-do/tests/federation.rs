@@ -293,7 +293,7 @@ fn check_paged_sweep(h: &Harness) -> Result {
     Ok(())
 }
 
-fn pump(from: &mut Host, to: &mut Host, at: u64, lose: bool) -> Result<usize> {
+fn pump(from: &mut Host, to: &mut Host, at: u64, lose: bool) -> Result<u32> {
     let sw = actor(from)?.dispatch(at, 0, |_, req| {
         let resp = post(to, req.body, at).ok()?;
         assert_eq!(resp.status, 200);

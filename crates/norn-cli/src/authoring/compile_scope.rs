@@ -168,7 +168,6 @@ mod tests {
 
     use crate::authoring::{CompileArgs, execute_compile};
     use serde_json::Value;
-    use std::error::Error;
     use std::path::{Path, PathBuf};
 
     fn compile_args(path: PathBuf, scope: Option<(&str, &str)>) -> CompileArgs {

@@ -37,11 +37,10 @@ fn def_opts(src: &str) -> DefOpts {
 }
 
 fn expected_code(path: &Path) -> Res<String> {
-    let strip = |l: &str| l.trim().strip_prefix("// expect: ").map(str::trim);
     let err = || format!("no header: {}", path.display()).into();
     read(path)?
         .lines()
-        .find_map(strip)
+        .find_map(|l| l.trim().strip_prefix("// expect: ").map(str::trim))
         .map(str::to_owned)
         .ok_or_else(err)
 }
@@ -63,7 +62,7 @@ fn one_flow(
     o: &FlowOpts,
 ) -> Res<FlowCompileOutput> {
     match na::compile_flow_program(c, p, &[v], o)?.into_iter().next() {
-        Some(FlowOut::Ok(out)) => Ok(out),
+        Some(FlowOut::Ok(out)) => Ok(*out),
         _ => Err(format!("flow `{v}` failed").into()),
     }
 }

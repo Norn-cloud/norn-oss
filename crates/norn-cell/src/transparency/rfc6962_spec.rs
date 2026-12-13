@@ -9,7 +9,7 @@ use crate::hegel_support::{TestCase, VecOf, cases, draw};
 const LEAF: &str = "[ -~]{0,16}";
 
 fn split(n: usize) -> usize {
-    let mut k = 1;
+    let mut k: usize = 1;
     while k.saturating_mul(2) < n {
         k = k.saturating_mul(2);
     }

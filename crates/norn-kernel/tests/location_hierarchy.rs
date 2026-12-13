@@ -345,7 +345,9 @@ fn source_ownership_seals_edges() {
     let org = |id| fk("party.Organization", id);
     let edge = |id| LinkKey::new(source.clone(), "legal_entity", org(id));
     let provenance = brand_provenance();
-    let prepare = |cell: &Cell, name, provenance| prepare_brand(cell, &catalog, name, provenance);
+    let prepare = |cell: &Cell, name: &str, provenance: &InstanceProvenance| {
+        prepare_brand(cell, &catalog, name, provenance)
+    };
     let seal = |pair, id| seal_brand(&catalog, pair, id);
     let owner =
         norn_ir::runtime::encode(&ObservedSourceOwner::from_provenance(&provenance)).unwrap();

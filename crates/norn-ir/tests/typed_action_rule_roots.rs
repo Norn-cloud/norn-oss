@@ -51,7 +51,8 @@ fn action_ui_effects_are_versioned_and_effects_are_derived_from_commands() {
 fn trace_context_rejects_bidi_controls_line_separators_c1_and_nul() {
     use hegel::generators as gs;
     use norn_ir::{TraceContext, TraceContextError as Error};
-    let forbidden = r"[\x00-\x1f\x7f-\x9f؜‎‏ -‮⁦-⁩]";
+    let forbidden =
+        "[\\x00-\\x1f\\x7f-\\x9f\u{061C}\u{200E}\u{200F}\u{2028}-\u{202E}\u{2066}-\u{2069}]";
     assert!(serde_json::from_value::<TraceContext>(serde_json::json!(["tr-1"])).is_err());
     crate::assert_hegel(128, |tc| {
         let head = tc.draw(gs::from_regex("[a-z0-9:.-]{1,20}"));

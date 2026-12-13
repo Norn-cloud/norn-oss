@@ -279,14 +279,9 @@ fn host_oracle_cases(labels: &[&str], faults: &[&[&str]], cases: &[fn() -> Cover
         cov.assert_covered(labels);
         cov.assert_covered(faults);
     }
-    let config = Settings::new(file!()).config();
     std::thread::scope(|scope| {
         for (&case, &faults) in cases.iter().zip(faults) {
-            if config.failure_persistence.is_some() {
-                check(case, labels, faults);
-            } else {
-                scope.spawn(move || check(case, labels, faults));
-            }
+            scope.spawn(move || check(case, labels, faults));
         }
     });
 }

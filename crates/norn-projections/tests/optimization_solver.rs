@@ -68,9 +68,11 @@ fn shift_rostering_milp_finds_exact_optimal_binary_schedule() {
         let mut best = f64::INFINITY;
         let price = |(&sh, cs): (&usize, &[f64; 2])| [0.0, cs[0], cs[1]][sh];
         for plan in plans {
-            let cnt = |sh: usize| u32::try_from(plan.iter().filter(|s| **s == sh).count());
+            let cnt = |sh: usize| {
+                u32::try_from(plan.iter().filter(|s| **s == sh).count()).expect("count")
+            };
             let cost: f64 = plan.iter().zip(&costs).map(price).sum();
-            if cnt(1) >= Ok(day) && cnt(2) >= Ok(night) {
+            if cnt(1) >= day && cnt(2) >= night {
                 best = best.min(cost);
             }
         }
@@ -124,7 +126,8 @@ fn lexicographic_safety_floor_strictly_dominates_profit_and_bridges_goal_spec() 
         let (cap, upper) = (int(&tc, 0, 200), int(&tc, 1, 100));
         let mut goals = goals.clone();
         goals["objectives"][1]["upperBound"] = upper.into();
-        let input = GoalProgramInput::from_lowered_json(&goals).expect("goal program");
+        let goals_json: norn_ir::JsonValue = serde_json::from_value(goals).expect("json value");
+        let input = GoalProgramInput::from_lowered_json(&goals_json).expect("goal program");
         let spec = np::compile_optimization_problem(&input).expect("spec");
         let terms = [("care.hours", 1.0), ("dept.profit", 1.0)];
         let extra = [C::le("cap", terms, f64::from(cap))];
@@ -139,7 +142,11 @@ fn lexicographic_safety_floor_strictly_dominates_profit_and_bridges_goal_spec() 
         close(prof_v, f64::from(profit), "profit");
         let r = R::from_lexicographic_outcome(&lex_p, &out, None, Vec::new()).expect("receipt");
         assert_eq!(
-            (r.stages.len(), r.receipt_sha256.len(), r.solver_version),
+            (
+                r.stages.len(),
+                r.receipt_sha256.len(),
+                r.solver_version.as_str()
+            ),
             (2, 64, SOLVER_VERSION)
         );
     })

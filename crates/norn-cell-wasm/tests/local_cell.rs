@@ -17,7 +17,9 @@ const PRINCIPALS: &str = r#"[{"subject":"sam","kind":"user","roles":["supervisor
 
 #[test]
 fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Res {
-    let rcode = |pf: &wasm::Preflight| pf.refusal.as_ref().map(|r| r.code.as_str());
+    fn rcode(pf: &wasm::Preflight) -> Option<&str> {
+        pf.refusal.as_ref().map(|r| r.code.as_str())
+    }
     let (key, mut cell) = (SigningKey::from_bytes(&[7; 32]), seeded()?);
     let (definitions, policies) = fixture(&key);
     let defs = Definitions::from_json(&definitions)?;
@@ -29,22 +31,23 @@ fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Res 
         wasm::Snapshot::capture(&cell, sup.clone(), &ks, BTreeSet::new(), 10)?.pinned(SCOPE, 3);
     let mut loc = LocalCell::load(&definitions, &serde_json::to_string(&pin)?)?;
     let mut head = 3;
-    let mut check_oracle = |s: &str, b: i32, v: i32| match (s != SCOPE, b != head, v <= head) {
-        (true, _, _) => Some("delta.scope_mismatch"),
-        (_, true, _) => Some("delta.out_of_order"),
-        (_, _, true) => Some("delta.not_advancing"),
-        _ => {
-            head = v;
-            None
-        }
-    };
+    let check_oracle =
+        |head: &mut i32, s: &str, b: i32, v: i32| match (s != SCOPE, b != *head, v <= *head) {
+            (true, _, _) => Some("delta.scope_mismatch"),
+            (_, true, _) => Some("delta.out_of_order"),
+            (_, _, true) => Some("delta.not_advancing"),
+            _ => {
+                *head = v;
+                None
+            }
+        };
     for s in ["other/dev", SCOPE] {
         for b in 1..=6 {
             for v in 1..=7 {
                 let d = json!({"scopeKey": s, "baseVersion": b, "version": v}).to_string();
                 let err = loc.apply(&d).err();
                 let got = err.as_ref().and_then(|e| e.0.split(':').next());
-                assert_eq!(got, check_oracle(s, b, v));
+                assert_eq!(got, check_oracle(&mut head, s, b, v));
                 let q: Value = from_str(&loc.query_json(DQ)?)?;
                 assert_eq!(q.get("version"), Some(&json!(head)));
             }
@@ -59,7 +62,12 @@ fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Res 
         };
         policies.issue(&defs, w, m, g)
     };
-    let mut run_local = |c: &treasury::Cell, w: &Principal, m: &ActionMsg, tok, t| -> Res<_> {
+    let mut run_local = |c: &treasury::Cell,
+                         w: &Principal,
+                         m: &ActionMsg,
+                         tok: Option<wasm::CapabilityToken>,
+                         t|
+     -> Res<_> {
         let seen = c.consumed_claims(&ks)?;
         let snap = serde_json::to_string(&wasm::Snapshot::capture(c, w.clone(), &ks, seen, 10)?)?;
         let pf = LocalCell::load(&definitions, &snap)?.preflight(m, tok.as_ref(), t);

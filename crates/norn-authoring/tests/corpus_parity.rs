@@ -135,8 +135,13 @@ fn export_path_probes_resolve_to_recorded_identities_in_any_order() {
         let probes: Vec<_> = profile
             .admitted
             .iter()
-            .chain(&profile.rejected)
             .map(|e| (e.probe.as_str(), e.symbol.as_str()))
+            .chain(
+                profile
+                    .rejected
+                    .iter()
+                    .map(|e| (e.probe.as_str(), e.symbol.as_str())),
+            )
             .collect();
         let probes = tc.draw(permutations(probes));
         let mut lines: Vec<String> = [
@@ -154,7 +159,7 @@ fn export_path_probes_resolve_to_recorded_identities_in_any_order() {
         }
         lines.push(String::new());
         vfs.add_file("/probe.ts", lines.join("\n"))?;
-        let program = AuthoringProgram::new(vfs, &["/probe.ts"], profile)?
+        let program = AuthoringProgram::new(vfs, &["/probe.ts"], profile.clone())?
             .with_effect_dist_prefix(PINNED_EFFECT_DIST_PREFIX);
         let actual: Vec<_> = checker
             .resolve_initializers(&program, "/probe.ts")?

@@ -201,7 +201,7 @@ fn relations_and_hostile_role_ids_enforce_projected_semantics() {
     );
     let policy = compiled(ORDER_ACCESS);
     Hegel::new(|tc| {
-        let mut subset = |names: &[&'static str]| -> Vec<&'static str> {
+        let subset = |names: &[&'static str]| -> Vec<&'static str> {
             names.iter().copied().filter(|_| tc.draw(gs::booleans())).collect()
         };
         let (roles, watchers) = (subset(&["auditor", "approver", "intruder"]), subset(&["alice", "bob"]));

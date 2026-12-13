@@ -1,6 +1,6 @@
 use super::analytics_backend::{self, Engine, Settings};
 use super::query_support::{CLOCK, TYPE, fixture, fixture_model, load_batch, object_type};
-use crate::hegel_support::{TestCase, cases, draw, gs};
+use crate::hegel_support::{TestCase, cases, draw};
 const WORLD: &str = norn_cell::MAIN_WORLD;
 
 fn main_context() -> QueryContext {

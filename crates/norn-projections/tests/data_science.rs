@@ -320,7 +320,7 @@ fn statistical_checker_refuses_all_six_failure_modes_and_emits_receipt() {
             [(V::Admitted, ok_ev), (V::Refused, E::None)][usize::from(refd)]
         );
         assert_eq!(
-            (r.checker_version, r.srm_chi_squared.is_some()),
+            (r.checker_version.as_str(), r.srm_chi_squared.is_some()),
             (DATA_SCIENCE_CHECKER_VERSION, total > 0)
         );
         let srm_v = r.srm_chi_squared.unwrap_or(chi2);

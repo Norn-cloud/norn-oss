@@ -381,7 +381,10 @@ fn rows_hidden_from_the_caller_never_count_toward_the_scan_bound(tc: hegel::Test
         Ok(page) => {
             let total = page.total.unwrap();
             assert!(hidden + 8 <= BOUND);
-            assert_eq!((total.count, total.approximate), (hidden + 8, false));
+            assert_eq!(
+                (total.count, total.approximate),
+                (u64::try_from(hidden + 8).unwrap(), false)
+            );
             assert_eq!(
                 page.records.len(),
                 (hidden + 8).min(norn_api::object_query::DEFAULT_LIMIT)

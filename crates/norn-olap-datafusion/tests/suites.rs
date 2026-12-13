@@ -8,6 +8,10 @@ mod suites {
     pub(crate) use super::builders;
 }
 
+#[path = "../../norn-cell/tests/support/hegel.rs"]
+#[allow(dead_code, unused_imports, reason = "shared hegel helpers")]
+mod hegel_support;
+
 #[path = "../../norn-cell/tests/query_support/mod.rs"]
 #[allow(unused_imports, reason = "shared fixture helpers")]
 mod query_support;

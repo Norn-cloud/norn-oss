@@ -92,7 +92,7 @@ fn every_envelope_fixture_roundtrips_with_pinned_hashes() {
         let source = super::support::respaced_json(orig, &gaps);
         let env: ArtifactEnvelope =
             serde_json::from_str(&source).unwrap_or_else(|e| panic!("{name}: {e}"));
-        assert_eq!((env.kind(), env.payload.kind()), (*kind, *kind), "{name}");
+        assert_eq!((&env.kind(), &env.payload.kind()), (kind, kind), "{name}");
         let reserialized = serde_json::to_vec(&env).expect("serialize");
         let h_src = HashProfile::Norn1.hash_json(source.as_bytes()).expect("h");
         let h_re = HashProfile::Norn1.hash_json(&reserialized).expect("h");

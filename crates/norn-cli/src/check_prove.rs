@@ -282,7 +282,7 @@ mod tests {
             let bad = tc.draw(gs::integers::<u16>());
             let valid = serde_json::json!({"base":[],"registry":[],"tenant":{"tenantId":tid,"namespace":ns}}).to_string();
             let got = super::parse_context_parts(&valid)
-                .map(|c| c.tenant.map(|t| (t.tenant_id, t.namespace)));
+                .map(|c| c.tenant.map(|t| (t.tenant_id, t.namespace.0)));
             assert_eq!(got, Some(Some((tid, ns))));
             assert_eq!(
                 super::parse_context_parts("null").map(|c| c.tenant.is_none()),

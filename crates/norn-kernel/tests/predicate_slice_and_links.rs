@@ -374,7 +374,7 @@ fn predicate_slice_phantoms_and_combined_link_budget() {
                     kind: EnvelopeKind::Events,
                     limit: 32,
                     actual
-                })) if actual == events
+                })) if usize::try_from(events).is_ok_and(|expected| actual == expected)
             ));
             assert_eq!(cell.ledger().len(), 3);
             let mut meter = TurnEnvelopeMeter::with_limits(

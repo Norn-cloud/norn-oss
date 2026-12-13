@@ -541,17 +541,6 @@ mod keepalive_tests {
         (status, connection, String::from_utf8(body).unwrap())
     }
 
-    fn request(stream: &mut TcpStream, sku: u32, close: bool) {
-        let body = format!(r#"{{"input":{{"sku":"SKU-{sku}"}},"idempotencyKey":"add-{sku}"}}"#);
-        let connection = if close { "connection: close\r\n" } else { "" };
-        write!(
-            stream,
-            "POST /v1/actions/shop.product.add?orgId=local&environmentId=dev HTTP/1.1\r\nhost: 127.0.0.1\r\n{connection}content-length: {}\r\n\r\n{body}",
-            body.len()
-        )
-        .unwrap();
-    }
-
     /// Send a raw request head (and body) and read the single answer.
     fn raw(port: u16, head: &str, body: &str) -> (u16, String, Vec<u8>) {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();

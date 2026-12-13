@@ -131,7 +131,11 @@ fn columnar_plan_ocel_conformance_and_replay() -> TestResult {
         (da.quantity - 10.0).abs() < 1e-6 && (da.quantity + db.quantity - b.upper).abs() < 1e-6
     );
     crate::check_property([false, true], |cleared| {
-        let clr = [BTreeSet::new(), ops.clone()][usize::from(cleared)];
+        let clr = if cleared {
+            ops.clone()
+        } else {
+            BTreeSet::new()
+        };
         let want = [Err(MarkingNotCleared("ops".into())), Ok(receipt.clone())];
         assert_eq!(
             plan(&fc, &sup, &clr, &SolverConfig::default()),

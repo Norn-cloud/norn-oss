@@ -24,14 +24,12 @@ use ed25519_dalek::SigningKey;
 use norn_api::scope::CellScope;
 use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
 use norn_cell::{CellError, CommitBatch, FactWriteRow, MAIN_WORLD};
-use norn_cell_do::analytics::{self};
 use norn_cell_do::connect::Connect;
 use norn_cell_do::policy::{CallerSlot, DEMO_GRANTS};
 use norn_cell_do::principal::{PrincipalResolver, TokenPrincipals};
 use norn_cell_do::seed;
 use norn_cell_do::server::{Response, Route};
 use norn_cell_do::tenant::{ACCESS_DECIDE_PATH, Served, Tenant};
-use norn_testkit::hegel::generators::integers;
 use serde_json::{Value, json};
 
 const LINEAGE_KEY: [u8; 32] = [7; 32];

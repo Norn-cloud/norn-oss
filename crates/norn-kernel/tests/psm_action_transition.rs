@@ -183,12 +183,19 @@ fn versioned_rejection_matches_pre_extraction_order() {
 #[test]
 fn action_command_scope_fails_closed_before_identity_fields() {
     use ActionCommandRejection::{BlankField, MissingOrgScope};
-    let shape = |org_id, action_id, action_version, idempotency_key| ActionCommandShape {
-        org_id,
-        action_id,
-        action_version,
-        idempotency_key,
-    };
+    fn shape<'a>(
+        org_id: Option<&'a str>,
+        action_id: &'a str,
+        action_version: Option<&'a str>,
+        idempotency_key: &'a str,
+    ) -> ActionCommandShape<'a> {
+        ActionCommandShape {
+            org_id,
+            action_id,
+            action_version,
+            idempotency_key,
+        }
+    }
     Hegel::new(|tc| {
         let word = || tc.draw(gs::from_regex("[ \ta-z]{0,4}"));
         let [org, action, version, key] = [word(), word(), word(), word()];
