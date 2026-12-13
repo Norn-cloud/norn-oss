@@ -17,7 +17,7 @@ fn command(operation: &str) -> ActionCommand {
     let mut value =
         json!({"connector": "erpnext", "operation": operation, "doctype": "Purchase Request"});
     if operation != "create" {
-        value["name"] = json!("input.requestId");
+        value["name"] = json!({"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"text","maxBytes":256},"op":{"kind":"read","path":{"alias":"input","property":"requestId"}}}],"result":0}});
     }
     serde_json::from_value(value).expect("command should decode")
 }

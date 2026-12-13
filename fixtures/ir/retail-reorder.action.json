@@ -41,7 +41,59 @@
       "required": ["requestId"],
       "additionalProperties": false
     },
-    "preconditions": ["quantity > 0", "len(skuId) > 0"],
+    "preconditions": [
+      {
+        "params": [],
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "ty": { "kind": "int", "lo": -9007199254740991, "hi": 9007199254740991 },
+              "op": { "kind": "read", "path": { "alias": "input", "property": "quantity" } }
+            },
+            {
+              "id": 1,
+              "ty": { "kind": "int", "lo": 0, "hi": 0 },
+              "op": { "kind": "const", "value": { "kind": "int", "value": 0 } }
+            },
+            {
+              "id": 2,
+              "ty": { "kind": "bool" },
+              "op": { "kind": "bin", "fun": "gt", "lhs": 0, "rhs": 1 }
+            }
+          ],
+          "result": 2
+        }
+      },
+      {
+        "params": [],
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "ty": { "kind": "text", "maxBytes": 256 },
+              "op": { "kind": "read", "path": { "alias": "input", "property": "skuId" } }
+            },
+            {
+              "id": 1,
+              "ty": { "kind": "int", "lo": 0, "hi": 256 },
+              "op": { "kind": "un", "fun": "len", "arg": 0 }
+            },
+            {
+              "id": 2,
+              "ty": { "kind": "int", "lo": 0, "hi": 0 },
+              "op": { "kind": "const", "value": { "kind": "int", "value": 0 } }
+            },
+            {
+              "id": 3,
+              "ty": { "kind": "bool" },
+              "op": { "kind": "bin", "fun": "gt", "lhs": 1, "rhs": 2 }
+            }
+          ],
+          "result": 3
+        }
+      }
+    ],
     "writes": [
       { "entityKind": "retail.PurchaseRequest", "change": "created" }
     ],
