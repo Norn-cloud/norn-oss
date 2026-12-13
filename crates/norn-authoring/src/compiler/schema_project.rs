@@ -786,6 +786,9 @@ impl SchemaProjection<'_> {
             PropertyType::Text { .. } if matches!(declared, PropertyType::Ref { .. }) => {
                 Ok(ValueSchema::text())
             }
+            PropertyType::Enum { values } if matches!(declared, PropertyType::Ref { .. }) => Ok(
+                ValueSchema::text_enum(values.into_iter().map(|v| v.value).collect()),
+            ),
             PropertyType::Timestamp { .. } if temporal == TemporalWire::Typed => {
                 Ok(ValueSchema::temporal(TemporalSchema::Timestamp))
             }
