@@ -133,12 +133,25 @@ fn status(cell: &Cell, key: &FactKey) -> Option<String> {
 }
 
 #[test]
-fn a_legal_create_and_transition_in_one_commit_is_admitted() {
+fn initialization_requires_authority_and_a_single_winning_first_write() {
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(5),
+        &(1u64..10_000),
+        |pages| {
+            a_legal_create_and_transition_in_one_commit_is_admitted(pages);
+            a_sealed_observation_exempts_only_its_own_writes(pages);
+            concurrent_first_writes_admit_one_legal_creation_and_leave_no_partial_effects(pages);
+            Ok(())
+        },
+    );
+}
+
+fn a_legal_create_and_transition_in_one_commit_is_admitted(pages: u64) {
     let mut cell = cell();
     let model = cell.owner().model().clone();
     let catalog = model.type_catalog();
     let slice = load_slice(&cell, [document()]).expect("slice");
-    let output = create_and_publish(3);
+    let output = create_and_publish(pages);
     commit_decision(
         &mut cell,
         &catalog,
@@ -149,7 +162,7 @@ fn a_legal_create_and_transition_in_one_commit_is_admitted() {
     .expect("create, submit and publish in one decision");
     assert_eq!(status(&cell, &document()).as_deref(), Some("published"));
     let mut direct = self::cell();
-    let prepared = prepared_create_and_publish(&direct, 3);
+    let prepared = prepared_create_and_publish(&direct, pages);
     direct
         .commit(prepared)
         .expect("legal sequence admitted on direct path");
@@ -184,8 +197,7 @@ fn observe_document(
     .into_parts()
 }
 
-#[test]
-fn a_sealed_observation_exempts_only_its_own_writes() {
+fn a_sealed_observation_exempts_only_its_own_writes(pages: u64) {
     let mut cell: ObservedCell = open();
     let observed = document();
     let forged = FactKey::new("test.Document", "D-2");
@@ -195,7 +207,7 @@ fn a_sealed_observation_exempts_only_its_own_writes() {
         key: forged.clone(),
         expected: FactVersion::ABSENT,
         mutation: FactMutation::Put {
-            values: values(json!({"status": "published", "pages": 1})),
+            values: values(json!({"status": "published", "pages": pages})),
         },
     });
     let (refused, _) = refusal(
@@ -213,18 +225,25 @@ fn a_sealed_observation_exempts_only_its_own_writes() {
     assert!(cell.load(&observed).expect("loads").values.is_some());
 }
 
-#[test]
-fn concurrent_first_writes_admit_one_legal_creation_and_leave_no_partial_effects() {
+fn concurrent_first_writes_admit_one_legal_creation_and_leave_no_partial_effects(pages: u64) {
     let mut cell = cell();
     let key = document();
     let before = snapshot(&cell, &key);
     let forged = put(
         &key,
-        values(json!({"status": "published", "pages": 1})),
+        values(json!({"status": "published", "pages": pages})),
         vec![],
     );
-    let legal = put(&key, values(json!({"status": "draft", "pages": 1})), vec![]);
-    let racing = put(&key, values(json!({"status": "draft", "pages": 2})), vec![]);
+    let legal = put(
+        &key,
+        values(json!({"status": "draft", "pages": pages})),
+        vec![],
+    );
+    let racing = put(
+        &key,
+        values(json!({"status": "draft", "pages": pages.saturating_add(1)})),
+        vec![],
+    );
     refusal(cell.commit(forged.clone()).expect_err("forged first write"));
     assert_eq!(snapshot(&cell, &key), before);
     let receipt = cell.commit(legal).expect("legal first write wins");
