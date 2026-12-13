@@ -380,217 +380,225 @@ impl PackHost for BareHost {
 
 #[test]
 fn observed_cell_self_loop_immutable_quarantine_and_invariants() -> Result<(), String> {
-    let pack = pack_spec(TICKET)?;
-    let extra = [action_call_object_type()];
-    let cat = pack.type_catalog(&extra);
-    let (mut cell, rec) = open_obs(&pack)?;
-    let (k1, k2) = (fk("obs.Ticket", "t-1"), fk("obs.Ticket", "t-2"));
-    let cr = |t: &str, k: &str, jv: &str, d: &[&str]| FactChange::Create {
-        object_type: ObjectTypeName(t.into()),
-        key: k.into(),
-        values: rv(jv, d),
-    };
-    let tr = |k: &str, t: &str| FactChange::Transition {
-        object_type: ObjectTypeName("obs.Ticket".into()),
-        key: k.into(),
-        lifecycle: PropertyId("status".into()),
-        transition: TransitionId(t.into()),
-    };
-    let f1 = vec![
-        cr(
-            "obs.Ticket",
-            "t-1",
-            r#"{"ticket_id":"t-1","amount":"10.00","status":"open"}"#,
-            &["amount"],
-        ),
-        cr(
-            "obs.Ticket",
-            "t-2",
-            r#"{"ticket_id":"t-2","amount":"20.00","status":"open"}"#,
-            &["amount"],
-        ),
-    ];
-    dec_run(&mut cell, &cat, &[k1.clone(), k2.clone()], f1, vec![]).map_err(err)?;
-    assert!(rec.snapshot().transitions.is_empty());
-    assert_eq!(cnt(&rec, "obs.Ticket.positive_amount").0, 2);
+    norn_testkit::finite::check_oracle(["t-1", "t-3", "t-4"], |ticket| -> Result<(), String> {
+        let pack = pack_spec(TICKET)?;
+        let extra = [action_call_object_type()];
+        let cat = pack.type_catalog(&extra);
+        let (mut cell, rec) = open_obs(&pack)?;
+        let (k1, k2) = (fk("obs.Ticket", ticket), fk("obs.Ticket", "t-2"));
+        let cr = |t: &str, k: &str, jv: &str, d: &[&str]| FactChange::Create {
+            object_type: ObjectTypeName(t.into()),
+            key: k.into(),
+            values: rv(jv, d),
+        };
+        let tr = |k: &str, t: &str| FactChange::Transition {
+            object_type: ObjectTypeName("obs.Ticket".into()),
+            key: k.into(),
+            lifecycle: PropertyId("status".into()),
+            transition: TransitionId(t.into()),
+        };
+        let f1 = vec![
+            cr(
+                "obs.Ticket",
+                ticket,
+                &format!(r#"{{"ticket_id":"{ticket}","amount":"10.00","status":"open"}}"#),
+                &["amount"],
+            ),
+            cr(
+                "obs.Ticket",
+                "t-2",
+                r#"{"ticket_id":"t-2","amount":"20.00","status":"open"}"#,
+                &["amount"],
+            ),
+        ];
+        dec_run(&mut cell, &cat, &[k1.clone(), k2.clone()], f1, vec![]).map_err(err)?;
+        assert!(rec.snapshot().transitions.is_empty());
+        assert_eq!(cnt(&rec, "obs.Ticket.positive_amount").0, 2);
 
-    let f2 = vec![tr("t-1", "touch"), tr("t-2", "close")];
-    dec_run(&mut cell, &cat, &[k1, k2.clone()], f2, vec![]).map_err(err)?;
-    let sn = rec.snapshot();
-    for (t, to) in [("touch", "open"), ("close", "closed")] {
-        let tk = TransitionKey {
+        let f2 = vec![tr(ticket, "touch"), tr("t-2", "close")];
+        dec_run(&mut cell, &cat, &[k1, k2.clone()], f2, vec![]).map_err(err)?;
+        let sn = rec.snapshot();
+        for (t, to) in [("touch", "open"), ("close", "closed")] {
+            let tk = TransitionKey {
+                object_type: "obs.Ticket".into(),
+                lifecycle: "status".into(),
+                transition: t.into(),
+                from: "open".into(),
+                to: to.into(),
+            };
+            assert_eq!(sn.transitions.get(&tk), Some(&1));
+        }
+        assert_eq!(cnt(&rec, "obs.Ticket.positive_amount").0, 3);
+
+        let v99 = RuntimeValue::Number(Decimal::parse_wire("99.00").map_err(err)?);
+        let bad = vec![FactChange::Set {
+            object_type: ObjectTypeName("obs.Ticket".into()),
+            key: "t-2".into(),
+            property: PropertyId("amount".into()),
+            value: v99,
+        }];
+        let Err(refusal) = dec_run(&mut cell, &cat, &[k2], bad, vec![]) else {
+            return Err("refusal".into());
+        };
+        rec.record_decision_refusal(&refusal);
+        let ik = ImmutableRefusalKey {
             object_type: "obs.Ticket".into(),
             lifecycle: "status".into(),
-            transition: t.into(),
-            from: "open".into(),
-            to: to.into(),
+            state: "closed".into(),
         };
-        assert_eq!(sn.transitions.get(&tk), Some(&1));
-    }
-    assert_eq!(cnt(&rec, "obs.Ticket.positive_amount").0, 3);
+        assert_eq!(rec.snapshot().immutable_refusals.get(&ik), Some(&1));
 
-    let v99 = RuntimeValue::Number(Decimal::parse_wire("99.00").map_err(err)?);
-    let bad = vec![FactChange::Set {
-        object_type: ObjectTypeName("obs.Ticket".into()),
-        key: "t-2".into(),
-        property: PropertyId("amount".into()),
-        value: v99,
-    }];
-    let Err(refusal) = dec_run(&mut cell, &cat, &[k2], bad, vec![]) else {
-        return Err("refusal".into());
-    };
-    rec.record_decision_refusal(&refusal);
-    let ik = ImmutableRefusalKey {
-        object_type: "obs.Ticket".into(),
-        lifecycle: "status".into(),
-        state: "closed".into(),
-    };
-    assert_eq!(rec.snapshot().immutable_refusals.get(&ik), Some(&1));
-
-    let qrec = Arc::new(DomainCoverageRecorder::new());
-    let mut qc = ObsCell::open_in_memory(build_model(&pack)?, "org/dev", |c| c.payload.clone())
-        .map_err(err)?
-        .into_observed(Arc::clone(&qrec));
-    let kb = fk("obs.Ticket", "t-bad");
-    let qsl = load_slice(&qc, [kb.clone()]).map_err(err)?;
-    let vals = rv(r#"{"ticket_id":"t-bad","amount":"0.00"}"#, &["amount"]);
-    let prov: InstanceProvenance = serde_json::from_str(
+        let qrec = Arc::new(DomainCoverageRecorder::new());
+        let mut qc = ObsCell::open_in_memory(build_model(&pack)?, "org/dev", |c| c.payload.clone())
+            .map_err(err)?
+            .into_observed(Arc::clone(&qrec));
+        let kb = fk("obs.Ticket", "t-bad");
+        let qsl = load_slice(&qc, [kb.clone()]).map_err(err)?;
+        let vals = rv(r#"{"ticket_id":"t-bad","amount":"0.00"}"#, &["amount"]);
+        let prov: InstanceProvenance = serde_json::from_str(
         r#"{"source":{"system":"Jira","record":"TICKET-1"},"mappingVersion":"jira.ticket@1","recordedAt":"2026-01-15T12:00:00Z"}"#,
     ).map_err(err)?;
-    let turn = DecisionTurn {
-        id: "o".into(),
-        now: LogicalTime::EPOCH,
-        world: World::Main,
-        consumes: None,
-    };
-    let sin = ObservedSnapshot {
-        key: &kb,
-        values: &vals,
-        lifecycles: &[],
-        provenance: &prov,
-    };
-    commit_observed_snapshot(&mut qc, &cat, &qsl, &turn, sin).map_err(err)?;
-    let coverage = qrec.snapshot();
-    let positive_amount = "obs.Ticket.positive_amount";
-    assert_eq!(coverage.law_violations.get(positive_amount), Some(&1));
-    assert!(!coverage.law_holds.contains_key(positive_amount));
+        let turn = DecisionTurn {
+            id: "o".into(),
+            now: LogicalTime::EPOCH,
+            world: World::Main,
+            consumes: None,
+        };
+        let sin = ObservedSnapshot {
+            key: &kb,
+            values: &vals,
+            lifecycles: &[],
+            provenance: &prov,
+        };
+        commit_observed_snapshot(&mut qc, &cat, &qsl, &turn, sin).map_err(err)?;
+        let coverage = qrec.snapshot();
+        let positive_amount = "obs.Ticket.positive_amount";
+        assert_eq!(coverage.law_violations.get(positive_amount), Some(&1));
+        assert!(!coverage.law_holds.contains_key(positive_amount));
 
-    let inv = pack_spec(
-        r#"inv_law|[{"k":"e","ns":"obs","n":"Order","o":{"name":"obs.Order","properties":[{"id":"order_id","type":{"kind":"text"}},{"id":"total","type":{"kind":"decimal","scale":2}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"closed"}]}}],"invariants":[{"id":"positive_total","classification":"integrity","rule":{"ruleId":"positive_total","ruleVersion":"3","params":{},"output":{"kind":"bool"},"program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"read","path":{"alias":"self","property":"total"}}},{"id":1,"ty":{"kind":"decimal","scale":2,"lo":"0.00","hi":"0.00"},"op":{"kind":"const","value":{"kind":"decimal","value":"0.00"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}}],"result":2}}},"message":"total must be positive"}]}},{"k":"l","ns":"obs","a":"obs.Order.positive_total_law.law","id":"obs.Order.positive_total_law","s":"obs.Order","r":{"kind":"invariant","objectType":"obs.Order","invariantId":"positive_total"}}]"#,
-    )?;
-    let icat = inv.type_catalog(&extra);
-    let (mut icell, irec) = open_obs(&inv)?;
-    for (k, jv, ok) in [
-        (
-            "o-1",
-            r#"{"order_id":"o-1","total":"10.00","status":"open"}"#,
-            true,
-        ),
-        (
-            "o-2",
-            r#"{"order_id":"o-2","total":"0.00","status":"open"}"#,
-            false,
-        ),
-    ] {
-        let f = vec![cr("obs.Order", k, jv, &["total"])];
-        assert_eq!(
-            dec_run(&mut icell, &icat, &[fk("obs.Order", k)], f, vec![]).is_ok(),
-            ok
-        );
-        assert_eq!(cnt(&irec, "obs.Order.positive_total_law").0, 1);
-    }
+        let inv = pack_spec(
+            r#"inv_law|[{"k":"e","ns":"obs","n":"Order","o":{"name":"obs.Order","properties":[{"id":"order_id","type":{"kind":"text"}},{"id":"total","type":{"kind":"decimal","scale":2}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"closed"}]}}],"invariants":[{"id":"positive_total","classification":"integrity","rule":{"ruleId":"positive_total","ruleVersion":"3","params":{},"output":{"kind":"bool"},"program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"read","path":{"alias":"self","property":"total"}}},{"id":1,"ty":{"kind":"decimal","scale":2,"lo":"0.00","hi":"0.00"},"op":{"kind":"const","value":{"kind":"decimal","value":"0.00"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}}],"result":2}}},"message":"total must be positive"}]}},{"k":"l","ns":"obs","a":"obs.Order.positive_total_law.law","id":"obs.Order.positive_total_law","s":"obs.Order","r":{"kind":"invariant","objectType":"obs.Order","invariantId":"positive_total"}}]"#,
+        )?;
+        let icat = inv.type_catalog(&extra);
+        let (mut icell, irec) = open_obs(&inv)?;
+        for (k, jv, ok) in [
+            (
+                "o-1",
+                r#"{"order_id":"o-1","total":"10.00","status":"open"}"#,
+                true,
+            ),
+            (
+                "o-2",
+                r#"{"order_id":"o-2","total":"0.00","status":"open"}"#,
+                false,
+            ),
+        ] {
+            let f = vec![cr("obs.Order", k, jv, &["total"])];
+            assert_eq!(
+                dec_run(&mut icell, &icat, &[fk("obs.Order", k)], f, vec![]).is_ok(),
+                ok
+            );
+            assert_eq!(cnt(&irec, "obs.Order.positive_total_law").0, 1);
+        }
+        Ok(())
+    })?;
     Ok(())
 }
 
 #[test]
 fn law_example_parity_dst_faults_and_virtual_clock_reopen() -> Result<(), String> {
-    let stale = pack_spec(&TICKET.replace("self.status == 'open'", "self.status == 'closed'"))?;
-    for (name, jv, exp, use_stale, needle) in [
-        (
-            "viol",
-            r#"{"ticket_id":"T-BAD","amount":"0.00","status":"open"}"#,
-            Verdict::Violated,
-            false,
-            "parity mismatch",
-        ),
-        (
-            "miss",
-            r#"{"ticket_id":"T-OK","amount":"25.00","status":"open"}"#,
-            Verdict::Holds,
-            false,
-            "does not attach exact law pin",
-        ),
-        (
-            "stale",
-            r#"{"ticket_id":"T-STALE","amount":"25.00","status":"open"}"#,
-            Verdict::Holds,
-            true,
-            "does not attach exact law pin",
-        ),
-    ] {
-        let ex = vec![LawExampleCase {
-            name: name.into(),
-            law_id: "obs.Ticket.positive_amount".into(),
-            subject: rv(jv, &["amount"]),
-            expected: exp,
-        }];
-        let p = pack_spec(TICKET)?.with_law_examples(ex);
-        let laws: &[ArtifactEnvelope] = if use_stale { &stale.law_envelopes } else { &[] };
-        let m = run_pack_mbt(&p, |_| {
-            BareHost::open_with(&p, laws, false, Arc::new(DomainCoverageRecorder::new()))
+    norn_testkit::finite::check_oracle(0x11..=0x13, |seed| -> Result<(), String> {
+        let stale = pack_spec(&TICKET.replace("self.status == 'open'", "self.status == 'closed'"))?;
+        for (name, jv, exp, use_stale, needle) in [
+            (
+                "viol",
+                r#"{"ticket_id":"T-BAD","amount":"0.00","status":"open"}"#,
+                Verdict::Violated,
+                false,
+                "parity mismatch",
+            ),
+            (
+                "miss",
+                r#"{"ticket_id":"T-OK","amount":"25.00","status":"open"}"#,
+                Verdict::Holds,
+                false,
+                "does not attach exact law pin",
+            ),
+            (
+                "stale",
+                r#"{"ticket_id":"T-STALE","amount":"25.00","status":"open"}"#,
+                Verdict::Holds,
+                true,
+                "does not attach exact law pin",
+            ),
+        ] {
+            let ex = vec![LawExampleCase {
+                name: name.into(),
+                law_id: "obs.Ticket.positive_amount".into(),
+                subject: rv(jv, &["amount"]),
+                expected: exp,
+            }];
+            let p = pack_spec(TICKET)?.with_law_examples(ex);
+            let laws: &[ArtifactEnvelope] = if use_stale { &stale.law_envelopes } else { &[] };
+            let m = run_pack_mbt(&p, |_| {
+                BareHost::open_with(&p, laws, false, Arc::new(DomainCoverageRecorder::new()))
+            })
+            .err()
+            .ok_or(name)?;
+            assert!(m.contains(needle), "{name}: {m}");
+        }
+        let pd = pack_spec(TICKET)?;
+        let m4 = run_pack_dst(&pd, dst_cfg(seed, 24, 12), |_| {
+            BareHost::open(&pd, true, true)
         })
         .err()
-        .ok_or(name)?;
-        assert!(m.contains(needle), "{name}: {m}");
-    }
-    let pd = pack_spec(TICKET)?;
-    let m4 = run_pack_dst(&pd, dst_cfg(0x11, 24, 12), |_| {
-        BareHost::open(&pd, true, true)
-    })
-    .err()
-    .ok_or("dst")?;
-    assert!(m4.contains("did not persist") || m4.contains("did not bump version"));
-    assert!(m4.contains("minimal sequence"));
+        .ok_or("dst")?;
+        assert!(m4.contains("did not persist") || m4.contains("did not bump version"));
+        assert!(m4.contains("minimal sequence"));
 
-    let extra = [action_call_object_type()];
-    let cat = pd.type_catalog(&extra);
-    let mut host = BareHost::open(&pd, false, false)?;
-    let cr = vec![FactChange::Create {
-        object_type: ObjectTypeName("obs.Ticket".into()),
-        key: "t-timer".into(),
-        values: rv(
-            r#"{"ticket_id":"t-timer","amount":"15.00","status":"open"}"#,
-            &["amount"],
-        ),
-    }];
-    let tm = vec![rv(r#"{"timerId":"escalate-1","afterMillis":5000}"#, &[])];
-    dec_run(&mut host, &cat, &[fk("obs.Ticket", "t-timer")], cr, tm).map_err(err)?;
-    assert!(host.clock().map_err(err)?.is_none());
-    host.reopen()?;
-    host.advance_clock(4_999);
-    assert!(host.clock().map_err(err)?.is_none());
-    host.advance_clock(1);
-    assert_eq!(
-        host.clock().map_err(err)?.ok_or("due")?.timer.id.0,
-        "escalate-1"
-    );
-    host.verify_ledger()
+        let extra = [action_call_object_type()];
+        let cat = pd.type_catalog(&extra);
+        let mut host = BareHost::open(&pd, false, false)?;
+        let cr = vec![FactChange::Create {
+            object_type: ObjectTypeName("obs.Ticket".into()),
+            key: "t-timer".into(),
+            values: rv(
+                r#"{"ticket_id":"t-timer","amount":"15.00","status":"open"}"#,
+                &["amount"],
+            ),
+        }];
+        let tm = vec![rv(r#"{"timerId":"escalate-1","afterMillis":5000}"#, &[])];
+        dec_run(&mut host, &cat, &[fk("obs.Ticket", "t-timer")], cr, tm).map_err(err)?;
+        assert!(host.clock().map_err(err)?.is_none());
+        host.reopen()?;
+        host.advance_clock(4_999);
+        assert!(host.clock().map_err(err)?.is_none());
+        host.advance_clock(1);
+        assert_eq!(
+            host.clock().map_err(err)?.ok_or("due")?.timer.id.0,
+            "escalate-1"
+        );
+        host.verify_ledger()?;
+        Ok(())
+    })?;
+    Ok(())
 }
 
 #[test]
 fn static_gaps_guard_fallback_and_corrupt_linked_dst() -> Result<(), String> {
-    let fin = pack_spec(
-        r#"fin_edge|[{"k":"e","ns":"fin","n":"Payout","o":{"name":"fin.Payout","immutable":true,"properties":[{"id":"payout_id","type":{"kind":"text"}},{"id":"requester","type":{"kind":"text"}},{"id":"region","type":{"kind":"text"}}]}},{"k":"action","ns":"fin","a":"fin.payout.reverse.action","n":"Reverse payout","p":{"actionId":"fin.payout.reverse","scopeRequired":["orgId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","properties":{"payout_id":{"type":"string"}},"required":["payout_id"]},"outputSchema":{"type":"object","properties":{"payout_id":{"type":"string"}},"required":["payout_id"]},"writes":[{"entityKind":"fin.Payout","change":"created"}],"compensation":{"actionId":"fin.payout.nonexistent"}}},{"k":"policy","ns":"fin","a":"fin.access.policy","n":"Dual rule bypass","p":{"accessVersion":"0.1","policyId":"fin.access","rules":[{"ruleId":"reverse_with_sod","actions":["fin.payout.reverse"],"resourceType":"fin.Payout","scope":{"dimensions":["org"]},"allOf":[{"role":{"anyOf":["treasury"]}},{"resource":{"name":"requester","op":"ne","value":{"principalAttribute":"subject_id"}}}]},{"ruleId":"admin_bypass_without_sod","actions":["fin.payout.reverse"],"resourceType":"fin.Payout","scope":{"dimensions":["org"]},"allOf":[{"role":{"anyOf":["admin"]}},{"resource":{"name":"region","op":"ne","value":{"principalAttribute":"department"}}}]}]}}]"#,
-    )?;
-    let fr = analyze_static_gaps(&fin).gaps;
-    assert!(fr.iter().any(|g| matches!(g, G::ImmutableFinancialUnverifiedReversal { object_type: t, .. } if t == "fin.Payout" && g.severity() == GapSeverity::Question)));
-    assert!(fr.iter().any(|g| matches!(g, G::HighImpactActionMissingSod { action_id: a, .. } if a == "fin.payout.reverse")));
+    norn_testkit::finite::check_oracle(0x22..=0x24, |seed| -> Result<(), String> {
+        let fin = pack_spec(
+            r#"fin_edge|[{"k":"e","ns":"fin","n":"Payout","o":{"name":"fin.Payout","immutable":true,"properties":[{"id":"payout_id","type":{"kind":"text"}},{"id":"requester","type":{"kind":"text"}},{"id":"region","type":{"kind":"text"}}]}},{"k":"action","ns":"fin","a":"fin.payout.reverse.action","n":"Reverse payout","p":{"actionId":"fin.payout.reverse","scopeRequired":["orgId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","properties":{"payout_id":{"type":"string"}},"required":["payout_id"]},"outputSchema":{"type":"object","properties":{"payout_id":{"type":"string"}},"required":["payout_id"]},"writes":[{"entityKind":"fin.Payout","change":"created"}],"compensation":{"actionId":"fin.payout.nonexistent"}}},{"k":"policy","ns":"fin","a":"fin.access.policy","n":"Dual rule bypass","p":{"accessVersion":"0.1","policyId":"fin.access","rules":[{"ruleId":"reverse_with_sod","actions":["fin.payout.reverse"],"resourceType":"fin.Payout","scope":{"dimensions":["org"]},"allOf":[{"role":{"anyOf":["treasury"]}},{"resource":{"name":"requester","op":"ne","value":{"principalAttribute":"subject_id"}}}]},{"ruleId":"admin_bypass_without_sod","actions":["fin.payout.reverse"],"resourceType":"fin.Payout","scope":{"dimensions":["org"]},"allOf":[{"role":{"anyOf":["admin"]}},{"resource":{"name":"region","op":"ne","value":{"principalAttribute":"department"}}}]}]}}]"#,
+        )?;
+        let fr = analyze_static_gaps(&fin).gaps;
+        assert!(fr.iter().any(|g| matches!(g, G::ImmutableFinancialUnverifiedReversal { object_type: t, .. } if t == "fin.Payout" && g.severity() == GapSeverity::Question)));
+        assert!(fr.iter().any(|g| matches!(g, G::HighImpactActionMissingSod { action_id: a, .. } if a == "fin.payout.reverse")));
 
-    let gp = pack_spec(
-        r#"gap_pack|[{"k":"e","ns":"gap","n":"JournalEntry","o":{"name":"gap.JournalEntry","immutable":true,"properties":[{"id":"entry_id","type":{"kind":"text"}},{"id":"orphan_flag","type":{"kind":"boolean"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"stuck"},{"value":"ghost"},{"value":"closed"}]}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],"immutable":["closed"],"transitions":[{"id":"stall","from":["open"],"to":"stuck","guards":[{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"read","path":{"alias":"self","property":"orphan_flag"}}}],"result":0}}]},{"id":"close","from":["open"],"to":"closed"}]}]}},{"k":"action","ns":"gap","a":"gap.journal.post.action","n":"Post journal","p":{"actionId":"gap.journal.post","scopeRequired":["orgId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","additionalProperties":false,"properties":{"entry_id":{"type":"string"}},"required":["entry_id"]},"outputSchema":{"type":"object","additionalProperties":false,"properties":{"entry_id":{"type":"string"}},"required":["entry_id"]},"effectProgram":{"kind":"upsert_input_object","objectIdField":"entry_id","objectKind":"gap.JournalEntry","entityArtifactId":"gap.JournalEntry.entity","entityArtifactVersion":"1.0.0","writeMode":{"kind":"create_only"}},"writes":[{"entityKind":"gap.JournalEntry","change":"created"}]}}]"#,
-    )?;
-    let gr = analyze_static_gaps(&gp).gaps;
-    #[rustfmt::skip]
+        let gp = pack_spec(
+            r#"gap_pack|[{"k":"e","ns":"gap","n":"JournalEntry","o":{"name":"gap.JournalEntry","immutable":true,"properties":[{"id":"entry_id","type":{"kind":"text"}},{"id":"orphan_flag","type":{"kind":"boolean"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"stuck"},{"value":"ghost"},{"value":"closed"}]}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],"immutable":["closed"],"transitions":[{"id":"stall","from":["open"],"to":"stuck","guards":[{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"read","path":{"alias":"self","property":"orphan_flag"}}}],"result":0}}]},{"id":"close","from":["open"],"to":"closed"}]}]}},{"k":"action","ns":"gap","a":"gap.journal.post.action","n":"Post journal","p":{"actionId":"gap.journal.post","scopeRequired":["orgId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","additionalProperties":false,"properties":{"entry_id":{"type":"string"}},"required":["entry_id"]},"outputSchema":{"type":"object","additionalProperties":false,"properties":{"entry_id":{"type":"string"}},"required":["entry_id"]},"effectProgram":{"kind":"upsert_input_object","objectIdField":"entry_id","objectKind":"gap.JournalEntry","entityArtifactId":"gap.JournalEntry.entity","entityArtifactVersion":"1.0.0","writeMode":{"kind":"create_only"}},"writes":[{"entityKind":"gap.JournalEntry","change":"created"}]}}]"#,
+        )?;
+        let gr = analyze_static_gaps(&gp).gaps;
+        #[rustfmt::skip]
     let expected = [
         ("dead end", gr.iter().any(|g| matches!(g, G::DeadEndNonTerminalState {state, ..} if state == "stuck"))),
         ("unreachable state", gr.iter().any(|g| matches!(g, G::UnreachableState {state, ..} if state == "ghost"))),
@@ -599,111 +607,118 @@ fn static_gaps_guard_fallback_and_corrupt_linked_dst() -> Result<(), String> {
         ("missing segregation of duties", gr.iter().any(|g| matches!(g, G::HighImpactActionMissingSod {action_id, ..} if action_id == "gap.journal.post" && g.severity() == GapSeverity::Question))),
         ("transition without action", gr.iter().any(|g| matches!(g, G::TransitionWithoutAction {transition_id, ..} if transition_id == "close"))),
     ];
-    for (name, found) in expected {
-        assert!(found, "missing static gap {name}");
-    }
+        for (name, found) in expected {
+            assert!(found, "missing static gap {name}");
+        }
 
-    let fb = pack_spec(
-        r#"guard_fallback|[{"k":"e","ns":"fb","n":"Job","o":{"name":"fb.Job","properties":[{"id":"job_id","type":{"kind":"text"}},{"id":"ready","type":{"kind":"boolean"}},{"id":"status","default":"draft","type":{"kind":"enum","values":[{"value":"draft"},{"value":"mid"},{"value":"staged"},{"value":"done"}]}}],"lifecycles":[{"property":"status","initial":["draft"],"terminal":["done"],"transitions":[{"id":"to_mid","from":["draft"],"to":"mid"},{"id":"to_staged","from":["mid"],"to":"staged"},{"id":"finish","from":["staged"],"to":"done","guards":[{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"read","path":{"alias":"self","property":"ready"}}}],"result":0}}]}]}]}},{"k":"l","ns":"fb","a":"fb.Job.mid_ready.law","id":"fb.Job.mid_ready","s":"fb.Job","c":"self.status == 'mid'","r":{"kind":"predicate","expression":"self.ready"}}]"#,
-    )?;
-    let fbr = run_pack_mbt(&fb, |_| BareHost::open(&fb, true, false))?;
-    assert_eq!(fbr.uncovered_guard_refusals, Vec::<String>::new());
-    let ev = (
-        "lifecycle_walks_and_refusals",
-        EvidenceLevel::ExhaustiveFinite,
-    );
-    assert!(fbr.evidence.contains(&ev));
+        let fb = pack_spec(
+            r#"guard_fallback|[{"k":"e","ns":"fb","n":"Job","o":{"name":"fb.Job","properties":[{"id":"job_id","type":{"kind":"text"}},{"id":"ready","type":{"kind":"boolean"}},{"id":"status","default":"draft","type":{"kind":"enum","values":[{"value":"draft"},{"value":"mid"},{"value":"staged"},{"value":"done"}]}}],"lifecycles":[{"property":"status","initial":["draft"],"terminal":["done"],"transitions":[{"id":"to_mid","from":["draft"],"to":"mid"},{"id":"to_staged","from":["mid"],"to":"staged"},{"id":"finish","from":["staged"],"to":"done","guards":[{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"read","path":{"alias":"self","property":"ready"}}}],"result":0}}]}]}]}},{"k":"l","ns":"fb","a":"fb.Job.mid_ready.law","id":"fb.Job.mid_ready","s":"fb.Job","c":"self.status == 'mid'","r":{"kind":"predicate","expression":"self.ready"}}]"#,
+        )?;
+        let fbr = run_pack_mbt(&fb, |_| BareHost::open(&fb, true, false))?;
+        assert_eq!(fbr.uncovered_guard_refusals, Vec::<String>::new());
+        let ev = (
+            "lifecycle_walks_and_refusals",
+            EvidenceLevel::ExhaustiveFinite,
+        );
+        assert!(fbr.evidence.contains(&ev));
 
-    let lnk = pack_spec(
-        r#"linked_fault_dst|[{"k":"e","ns":"lnk","n":"Parent","o":{"name":"lnk.Parent","properties":[{"id":"parent_id","type":{"kind":"text"}}]}},{"k":"e","ns":"lnk","n":"Child","o":{"name":"lnk.Child","properties":[{"id":"child_id","type":{"kind":"text"}},{"id":"note","type":{"kind":"text"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"closed"}]}}],"links":[{"id":"parent","target":"lnk.Parent","cardinality":{"from":"many","to":"one","required":true}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],"transitions":[{"id":"close","from":["open"],"to":"closed"}]}]}}]"#,
-    )?;
-    let lm = run_pack_dst(&lnk, dst_cfg(0x22, 16, 8), |_| {
-        Ok(BareHost::open(&lnk, false, false)?.corrupt_linked())
-    })
-    .err()
-    .ok_or("corrupt")?;
-    assert!(lm.contains("oracle divergence") && lm.contains("CORRUPTED"));
-    assert!(lm.contains("minimal sequence"));
+        let lnk = pack_spec(
+            r#"linked_fault_dst|[{"k":"e","ns":"lnk","n":"Parent","o":{"name":"lnk.Parent","properties":[{"id":"parent_id","type":{"kind":"text"}}]}},{"k":"e","ns":"lnk","n":"Child","o":{"name":"lnk.Child","properties":[{"id":"child_id","type":{"kind":"text"}},{"id":"note","type":{"kind":"text"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"closed"}]}}],"links":[{"id":"parent","target":"lnk.Parent","cardinality":{"from":"many","to":"one","required":true}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],"transitions":[{"id":"close","from":["open"],"to":"closed"}]}]}}]"#,
+        )?;
+        let lm = run_pack_dst(&lnk, dst_cfg(seed, 16, 8), |_| {
+            Ok(BareHost::open(&lnk, false, false)?.corrupt_linked())
+        })
+        .err()
+        .ok_or("corrupt")?;
+        assert!(lm.contains("oracle divergence") && lm.contains("CORRUPTED"));
+        assert!(lm.contains("minimal sequence"));
+        Ok(())
+    })?;
     Ok(())
 }
 
 #[test]
 fn observed_cell_linked_laws_subtypes_inheritance_and_shadow_dst() -> Result<(), String> {
-    let mix = pack_spec(
-        r#"linked_and_inv|[{"k":"e","ns":"mix","n":"Account","o":{"name":"mix.Account","properties":[{"id":"account_id","type":{"kind":"text"}},{"id":"active","type":{"kind":"boolean"}}]}},{"k":"e","ns":"mix","n":"Charge","o":{"name":"mix.Charge","properties":[{"id":"charge_id","type":{"kind":"text"}},{"id":"total","type":{"kind":"decimal","scale":2}}],"links":[{"id":"account","target":"mix.Account","cardinality":{"from":"many","to":"one","required":true}}],"invariants":[{"id":"positive_total","classification":"integrity","rule":{"ruleId":"positive_total","ruleVersion":"3","params":{},"output":{"kind":"bool"},"program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"read","path":{"alias":"self","property":"total"}}},{"id":1,"ty":{"kind":"decimal","scale":2,"lo":"0.00","hi":"0.00"},"op":{"kind":"const","value":{"kind":"decimal","value":"0.00"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}}],"result":2}}},"message":"total must be positive"}]}},{"k":"l","ns":"mix","a":"mix.Charge.active_account.law","id":"mix.Charge.active_account","s":"mix.Charge","r":{"kind":"predicate","expression":"self.account.active == true"}},{"k":"l","ns":"mix","a":"mix.Charge.positive_total.law","id":"mix.Charge.positive_total_law","s":"mix.Charge","r":{"kind":"invariant","objectType":"mix.Charge","invariantId":"positive_total"}}]"#,
-    )?;
-    let (mut cell, rec) = open_obs(&mix)?;
-    cm_spec(
-        &mut cell,
-        r#"{"w":[{"t":"mix.Account","k":"acct-1","v":{"account_id":"acct-1","active":true}},{"t":"mix.Charge","k":"chg-1","v":{"charge_id":"chg-1","total":"42.00"},"d":["total"]}],"l":[{"ft":"mix.Charge","fk":"chg-1","r":"account","tt":"mix.Account","tk":"acct-1"}]}"#,
-    )?;
-    assert_eq!(cnt(&rec, "mix.Charge.positive_total_law").0, 1);
-    assert_eq!(cnt(&rec, "mix.Charge.active_account").0, 1);
+    norn_testkit::finite::check_oracle(0x33..=0x35, |seed| -> Result<(), String> {
+        let mix = pack_spec(
+            r#"linked_and_inv|[{"k":"e","ns":"mix","n":"Account","o":{"name":"mix.Account","properties":[{"id":"account_id","type":{"kind":"text"}},{"id":"active","type":{"kind":"boolean"}}]}},{"k":"e","ns":"mix","n":"Charge","o":{"name":"mix.Charge","properties":[{"id":"charge_id","type":{"kind":"text"}},{"id":"total","type":{"kind":"decimal","scale":2}}],"links":[{"id":"account","target":"mix.Account","cardinality":{"from":"many","to":"one","required":true}}],"invariants":[{"id":"positive_total","classification":"integrity","rule":{"ruleId":"positive_total","ruleVersion":"3","params":{},"output":{"kind":"bool"},"program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"read","path":{"alias":"self","property":"total"}}},{"id":1,"ty":{"kind":"decimal","scale":2,"lo":"0.00","hi":"0.00"},"op":{"kind":"const","value":{"kind":"decimal","value":"0.00"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}}],"result":2}}},"message":"total must be positive"}]}},{"k":"l","ns":"mix","a":"mix.Charge.active_account.law","id":"mix.Charge.active_account","s":"mix.Charge","r":{"kind":"predicate","expression":"self.account.active == true"}},{"k":"l","ns":"mix","a":"mix.Charge.positive_total.law","id":"mix.Charge.positive_total_law","s":"mix.Charge","r":{"kind":"invariant","objectType":"mix.Charge","invariantId":"positive_total"}}]"#,
+        )?;
+        let (mut cell, rec) = open_obs(&mix)?;
+        cm_spec(
+            &mut cell,
+            r#"{"w":[{"t":"mix.Account","k":"acct-1","v":{"account_id":"acct-1","active":true}},{"t":"mix.Charge","k":"chg-1","v":{"charge_id":"chg-1","total":"42.00"},"d":["total"]}],"l":[{"ft":"mix.Charge","fk":"chg-1","r":"account","tt":"mix.Account","tk":"acct-1"}]}"#,
+        )?;
+        assert_eq!(cnt(&rec, "mix.Charge.positive_total_law").0, 1);
+        assert_eq!(cnt(&rec, "mix.Charge.active_account").0, 1);
 
-    let lo = pack_spec(
-        r#"link_only_recheck|[{"k":"e","ns":"lo","n":"Account","o":{"name":"lo.Account","properties":[{"id":"account_id","type":{"kind":"text"}},{"id":"active","type":{"kind":"boolean"}}]}},{"k":"e","ns":"lo","n":"Charge","o":{"name":"lo.Charge","properties":[{"id":"charge_id","type":{"kind":"text"}},{"id":"total","type":{"kind":"decimal","scale":2}}],"links":[{"id":"account","target":"lo.Account","cardinality":{"from":"many","to":"one","required":false}},{"id":"memo_ref","target":"lo.Account","cardinality":{"from":"many","to":"one","required":false}}],"invariants":[{"id":"positive_total","classification":"integrity","rule":{"ruleId":"positive_total","ruleVersion":"3","params":{},"output":{"kind":"bool"},"program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"read","path":{"alias":"self","property":"total"}}},{"id":1,"ty":{"kind":"decimal","scale":2,"lo":"0.00","hi":"0.00"},"op":{"kind":"const","value":{"kind":"decimal","value":"0.00"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}}],"result":2}}},"message":"total must be positive"}]}},{"k":"l","ns":"lo","a":"lo.Charge.active_account.law","id":"lo.Charge.active_account","s":"lo.Charge","c":"self.account != null","r":{"kind":"predicate","expression":"self.account.active == true"}},{"k":"l","ns":"lo","a":"lo.Charge.positive_total.law","id":"lo.Charge.positive_total_law","s":"lo.Charge","r":{"kind":"invariant","objectType":"lo.Charge","invariantId":"positive_total"}},{"k":"e","ns":"lo","n":"PremiumCharge","o":{"name":"lo.PremiumCharge","extends":"lo.Charge","properties":[{"id":"tier","type":{"kind":"text"}}]}},{"k":"l","ns":"lo","a":"lo.PremiumCharge.subtype_active.law","id":"lo.PremiumCharge.subtype_active","s":"lo.PremiumCharge","c":"self.account != null","r":{"kind":"predicate","expression":"self.account.active == true"}}]"#,
-    )?;
-    let (mut c1, r1) = open_obs(&lo)?;
-    let (la, lp, ls) = (
-        "lo.Charge.active_account",
-        "lo.Charge.positive_total_law",
-        "lo.PremiumCharge.subtype_active",
-    );
-    cm_spec(
-        &mut c1,
-        r#"{"w":[{"t":"lo.Account","k":"acct-1","v":{"account_id":"acct-1","active":true}},{"t":"lo.Charge","k":"chg-1","v":{"charge_id":"chg-1","total":"15.00"},"d":["total"]}]}"#,
-    )?;
-    let seeded = r1.snapshot();
-    assert!(!seeded.law_holds.contains_key(la));
-    assert_eq!(seeded.law_holds.get(lp), Some(&1));
-    cm_spec(
-        &mut c1,
-        r#"{"l":[{"ft":"lo.Charge","fk":"chg-1","r":"account","tt":"lo.Account","tk":"acct-1"}]}"#,
-    )?;
-    assert_eq!((cnt(&r1, la).0, cnt(&r1, lp).0), (1, 1));
-    cm_spec(
-        &mut c1,
-        r#"{"l":[{"ft":"lo.Charge","fk":"chg-1","r":"memo_ref","tt":"lo.Account","tk":"acct-1"}]}"#,
-    )?;
-    assert_eq!(cnt(&r1, la).0, 1);
-    let (mut c2, r2) = open_obs(&lo)?;
-    cm_spec(
-        &mut c2,
-        r#"{"w":[{"t":"lo.Account","k":"acct-sub","v":{"account_id":"acct-sub","active":true}},{"t":"lo.PremiumCharge","k":"prem-1","v":{"charge_id":"prem-1","total":"25.00","tier":"gold"},"d":["total"]}]}"#,
-    )?;
-    assert!(!r2.snapshot().law_holds.contains_key(ls));
-    cm_spec(
-        &mut c2,
-        r#"{"l":[{"ft":"lo.Charge","fk":"prem-1","r":"account","tt":"lo.Account","tk":"acct-sub"}]}"#,
-    )?;
-    assert_eq!((cnt(&r2, ls).0, cnt(&r2, la).0), (1, 1));
+        let lo = pack_spec(
+            r#"link_only_recheck|[{"k":"e","ns":"lo","n":"Account","o":{"name":"lo.Account","properties":[{"id":"account_id","type":{"kind":"text"}},{"id":"active","type":{"kind":"boolean"}}]}},{"k":"e","ns":"lo","n":"Charge","o":{"name":"lo.Charge","properties":[{"id":"charge_id","type":{"kind":"text"}},{"id":"total","type":{"kind":"decimal","scale":2}}],"links":[{"id":"account","target":"lo.Account","cardinality":{"from":"many","to":"one","required":false}},{"id":"memo_ref","target":"lo.Account","cardinality":{"from":"many","to":"one","required":false}}],"invariants":[{"id":"positive_total","classification":"integrity","rule":{"ruleId":"positive_total","ruleVersion":"3","params":{},"output":{"kind":"bool"},"program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"read","path":{"alias":"self","property":"total"}}},{"id":1,"ty":{"kind":"decimal","scale":2,"lo":"0.00","hi":"0.00"},"op":{"kind":"const","value":{"kind":"decimal","value":"0.00"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}}],"result":2}}},"message":"total must be positive"}]}},{"k":"l","ns":"lo","a":"lo.Charge.active_account.law","id":"lo.Charge.active_account","s":"lo.Charge","c":"self.account != null","r":{"kind":"predicate","expression":"self.account.active == true"}},{"k":"l","ns":"lo","a":"lo.Charge.positive_total.law","id":"lo.Charge.positive_total_law","s":"lo.Charge","r":{"kind":"invariant","objectType":"lo.Charge","invariantId":"positive_total"}},{"k":"e","ns":"lo","n":"PremiumCharge","o":{"name":"lo.PremiumCharge","extends":"lo.Charge","properties":[{"id":"tier","type":{"kind":"text"}}]}},{"k":"l","ns":"lo","a":"lo.PremiumCharge.subtype_active.law","id":"lo.PremiumCharge.subtype_active","s":"lo.PremiumCharge","c":"self.account != null","r":{"kind":"predicate","expression":"self.account.active == true"}}]"#,
+        )?;
+        let (mut c1, r1) = open_obs(&lo)?;
+        let (la, lp, ls) = (
+            "lo.Charge.active_account",
+            "lo.Charge.positive_total_law",
+            "lo.PremiumCharge.subtype_active",
+        );
+        cm_spec(
+            &mut c1,
+            r#"{"w":[{"t":"lo.Account","k":"acct-1","v":{"account_id":"acct-1","active":true}},{"t":"lo.Charge","k":"chg-1","v":{"charge_id":"chg-1","total":"15.00"},"d":["total"]}]}"#,
+        )?;
+        let seeded = r1.snapshot();
+        assert!(!seeded.law_holds.contains_key(la));
+        assert_eq!(seeded.law_holds.get(lp), Some(&1));
+        cm_spec(
+            &mut c1,
+            r#"{"l":[{"ft":"lo.Charge","fk":"chg-1","r":"account","tt":"lo.Account","tk":"acct-1"}]}"#,
+        )?;
+        assert_eq!((cnt(&r1, la).0, cnt(&r1, lp).0), (1, 1));
+        cm_spec(
+            &mut c1,
+            r#"{"l":[{"ft":"lo.Charge","fk":"chg-1","r":"memo_ref","tt":"lo.Account","tk":"acct-1"}]}"#,
+        )?;
+        assert_eq!(cnt(&r1, la).0, 1);
+        let (mut c2, r2) = open_obs(&lo)?;
+        cm_spec(
+            &mut c2,
+            r#"{"w":[{"t":"lo.Account","k":"acct-sub","v":{"account_id":"acct-sub","active":true}},{"t":"lo.PremiumCharge","k":"prem-1","v":{"charge_id":"prem-1","total":"25.00","tier":"gold"},"d":["total"]}]}"#,
+        )?;
+        assert!(!r2.snapshot().law_holds.contains_key(ls));
+        cm_spec(
+            &mut c2,
+            r#"{"l":[{"ft":"lo.Charge","fk":"prem-1","r":"account","tt":"lo.Account","tk":"acct-sub"}]}"#,
+        )?;
+        assert_eq!((cnt(&r2, ls).0, cnt(&r2, la).0), (1, 1));
 
-    let inh = pack_spec(
-        r#"inh_pack|[{"k":"e","ns":"inh","n":"Account","o":{"name":"inh.Account","properties":[{"id":"account_id","type":{"kind":"text"}},{"id":"active","type":{"kind":"boolean"}}]}},{"k":"e","ns":"inh","n":"BaseOrder","o":{"name":"inh.BaseOrder","properties":[{"id":"order_id","type":{"kind":"text"}},{"id":"audit_note","type":{"kind":"text"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"done"}]}}],"links":[{"id":"account","target":"inh.Account","cardinality":{"from":"many","to":"one","required":true}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["done"],"transitions":[{"id":"complete","from":["open"],"to":"done"}]}]}},{"k":"e","ns":"inh","n":"SpecialOrder","o":{"name":"inh.SpecialOrder","extends":"inh.BaseOrder","properties":[{"id":"priority","type":{"kind":"text"}}]}},{"k":"l","ns":"inh","a":"inh.BaseOrder.audit_note.law","id":"inh.BaseOrder.audit_note","s":"inh.BaseOrder","r":{"kind":"predicate","expression":"self.audit_note != ''"}},{"k":"e","ns":"inh","n":"ImmParent","o":{"name":"inh.ImmParent","immutable":true,"properties":[{"id":"imm_id","type":{"kind":"text"}},{"id":"memo","type":{"kind":"text"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"closed"}]}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],"transitions":[{"id":"close","from":["open"],"to":"closed"}]}]}},{"k":"e","ns":"inh","n":"ImmChild","o":{"name":"inh.ImmChild","extends":"inh.ImmParent","properties":[{"id":"tag","type":{"kind":"text"}}]}}]"#,
-    )?;
-    assert!(run_pack_mbt(&inh, |_| BareHost::open(&inh, true, false))?.valid_transitions_run >= 2);
-    assert_eq!(
-        run_pack_dst(&inh, dst_cfg(0x33, 12, 10), |_| BareHost::open(
-            &inh, true, false
-        ))?
-        .cases_run,
-        12
-    );
-    assert!(analyze_static_gaps(&inh).defects().iter().any(|g| matches!(g, G::OrphanField { object_type, property, .. } if object_type == "inh.SpecialOrder" && property == "audit_note")));
+        let inh = pack_spec(
+            r#"inh_pack|[{"k":"e","ns":"inh","n":"Account","o":{"name":"inh.Account","properties":[{"id":"account_id","type":{"kind":"text"}},{"id":"active","type":{"kind":"boolean"}}]}},{"k":"e","ns":"inh","n":"BaseOrder","o":{"name":"inh.BaseOrder","properties":[{"id":"order_id","type":{"kind":"text"}},{"id":"audit_note","type":{"kind":"text"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"done"}]}}],"links":[{"id":"account","target":"inh.Account","cardinality":{"from":"many","to":"one","required":true}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["done"],"transitions":[{"id":"complete","from":["open"],"to":"done"}]}]}},{"k":"e","ns":"inh","n":"SpecialOrder","o":{"name":"inh.SpecialOrder","extends":"inh.BaseOrder","properties":[{"id":"priority","type":{"kind":"text"}}]}},{"k":"l","ns":"inh","a":"inh.BaseOrder.audit_note.law","id":"inh.BaseOrder.audit_note","s":"inh.BaseOrder","r":{"kind":"predicate","expression":"self.audit_note != ''"}},{"k":"e","ns":"inh","n":"ImmParent","o":{"name":"inh.ImmParent","immutable":true,"properties":[{"id":"imm_id","type":{"kind":"text"}},{"id":"memo","type":{"kind":"text"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"closed"}]}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],"transitions":[{"id":"close","from":["open"],"to":"closed"}]}]}},{"k":"e","ns":"inh","n":"ImmChild","o":{"name":"inh.ImmChild","extends":"inh.ImmParent","properties":[{"id":"tag","type":{"kind":"text"}}]}}]"#,
+        )?;
+        assert!(
+            run_pack_mbt(&inh, |_| BareHost::open(&inh, true, false))?.valid_transitions_run >= 2
+        );
+        assert_eq!(
+            run_pack_dst(&inh, dst_cfg(seed, 12, 10), |_| BareHost::open(
+                &inh, true, false
+            ))?
+            .cases_run,
+            12
+        );
+        assert!(analyze_static_gaps(&inh).defects().iter().any(|g| matches!(g, G::OrphanField { object_type, property, .. } if object_type == "inh.SpecialOrder" && property == "audit_note")));
 
-    let shd = pack_spec(
-        r#"shadow_link_dst|[{"k":"e","ns":"shd","n":"Account","o":{"name":"shd.Account","properties":[{"id":"account_id","type":{"kind":"text"}},{"id":"tier","type":{"kind":"text"}}]}},{"k":"e","ns":"shd","n":"Order","o":{"name":"shd.Order","properties":[{"id":"order_id","type":{"kind":"text"}},{"id":"note","type":{"kind":"text"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"done"}]}}],"links":[{"id":"account","target":"shd.Account","cardinality":{"from":"many","to":"one","required":true}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["done"],"transitions":[{"id":"complete","from":["open"],"to":"done"}]}]}},{"k":"e","ns":"shd","n":"Locked","o":{"name":"shd.Locked","immutable":true,"properties":[{"id":"locked_id","type":{"kind":"text"}},{"id":"ready","type":{"kind":"boolean"}},{"id":"memo","type":{"kind":"text"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"closed"}]}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],"immutable":["open","closed"],"transitions":[{"id":"reopen","from":["closed"],"to":"open"}]}]}},{"k":"l","ns":"shd","a":"shd.Order.has_account_id.law","id":"shd.Order.has_account_id","s":"shd.Order","c":"self.status == 'open'","r":{"kind":"predicate","expression":"self.account.account_id != ''"}},{"k":"l","ns":"shd","a":"shd.Order.enterprise_done.law","id":"shd.Order.enterprise_done","s":"shd.Order","c":"self.status == 'done'","r":{"kind":"predicate","expression":"self.account.tier == 'enterprise'"}}]"#,
-    )?;
-    let srec = Arc::new(DomainCoverageRecorder::new());
-    let sdst = run_pack_dst(&shd, dst_cfg(0x44, 24, 18), |_| {
-        BareHost::open_with(&shd, &shd.law_envelopes, false, Arc::clone(&srec))
+        let shd = pack_spec(
+            r#"shadow_link_dst|[{"k":"e","ns":"shd","n":"Account","o":{"name":"shd.Account","properties":[{"id":"account_id","type":{"kind":"text"}},{"id":"tier","type":{"kind":"text"}}]}},{"k":"e","ns":"shd","n":"Order","o":{"name":"shd.Order","properties":[{"id":"order_id","type":{"kind":"text"}},{"id":"note","type":{"kind":"text"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"done"}]}}],"links":[{"id":"account","target":"shd.Account","cardinality":{"from":"many","to":"one","required":true}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["done"],"transitions":[{"id":"complete","from":["open"],"to":"done"}]}]}},{"k":"e","ns":"shd","n":"Locked","o":{"name":"shd.Locked","immutable":true,"properties":[{"id":"locked_id","type":{"kind":"text"}},{"id":"ready","type":{"kind":"boolean"}},{"id":"memo","type":{"kind":"text"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"closed"}]}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],"immutable":["open","closed"],"transitions":[{"id":"reopen","from":["closed"],"to":"open"}]}]}},{"k":"l","ns":"shd","a":"shd.Order.has_account_id.law","id":"shd.Order.has_account_id","s":"shd.Order","c":"self.status == 'open'","r":{"kind":"predicate","expression":"self.account.account_id != ''"}},{"k":"l","ns":"shd","a":"shd.Order.enterprise_done.law","id":"shd.Order.enterprise_done","s":"shd.Order","c":"self.status == 'done'","r":{"kind":"predicate","expression":"self.account.tier == 'enterprise'"}}]"#,
+        )?;
+        let srec = Arc::new(DomainCoverageRecorder::new());
+        let sdst = run_pack_dst(&shd, dst_cfg(0x44, 24, 18), |_| {
+            BareHost::open_with(&shd, &shd.law_envelopes, false, Arc::clone(&srec))
+        })?;
+        assert!(sdst.cases_run == 24 && sdst.steps_run >= 24);
+        assert!(cnt(&srec, "shd.Order.has_account_id").0 >= 1);
+        assert!(cnt(&srec, "shd.Order.enterprise_done").1 >= 1);
+        assert!(sdst.immutable_object_transition_refusals >= 1);
+        assert!(sdst.immutable_object_mutation_refusals >= 1);
+        let dis = &sdst.coverage.disallowed_transitions;
+        assert!(dis.keys().all(|k| k.object_type != "shd.Locked"));
+        Ok(())
     })?;
-    assert!(sdst.cases_run == 24 && sdst.steps_run >= 24);
-    assert!(cnt(&srec, "shd.Order.has_account_id").0 >= 1);
-    assert!(cnt(&srec, "shd.Order.enterprise_done").1 >= 1);
-    assert!(sdst.immutable_object_transition_refusals >= 1);
-    assert!(sdst.immutable_object_mutation_refusals >= 1);
-    let dis = &sdst.coverage.disallowed_transitions;
-    assert!(dis.keys().all(|k| k.object_type != "shd.Locked"));
     Ok(())
 }

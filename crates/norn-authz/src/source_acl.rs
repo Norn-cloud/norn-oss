@@ -359,7 +359,7 @@ mod tests {
             "bindings": [bind("u-alice", "principal", "alice"), bind("u-bob", "principal", "bob"), bind("g-eng", "group", "eng")]});
         let mapping = serde_json::from_value(mapping).expect("mapping");
         let marking = BTreeSet::from([MarkingId("pii.contact".to_owned())]);
-        for mask in 0..256_u16 {
+        crate::check_property(0..256_u16, |mask| {
             let flag = |bit: u16| mask & bit != 0;
             let mut directory = SourceAclDirectory::from_mapping(&mapping).expect("admitted");
             directory.set_group_members("eng", ["alice", "bob"].map(str::to_owned).into());
@@ -432,6 +432,6 @@ mod tests {
                     }
                 }
             }
-        }
+        });
     }
 }

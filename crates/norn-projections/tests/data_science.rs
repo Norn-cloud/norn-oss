@@ -70,10 +70,10 @@ fn base_study(id: &str) -> Audit {
 }
 #[test]
 fn kaplan_meier_and_weibull_survival_match_analytic_lifecycles() -> TestResult {
-    for right in [None, Some("status == 'open'")] {
+    crate::check_property([None, Some("status == 'open'")], |right| {
         let rule = bounds("commerce.Invoice", "days_to_pay", right);
         assert_eq!(rule.validate().is_ok(), right.is_some());
-    }
+    });
     let obs = np::derive_lifecycle_observations(&[
         life("inv-1", 0.0, Some(10.0)),
         life("inv-2", 15.0, None),
@@ -124,16 +124,20 @@ fn bitemporal_tournament_guards_leakage_beats_naive_and_reconciles_mint() -> Tes
         .collect();
     let cfg = tcfg(4, 12);
     let mut leaked = seasonal.clone();
-    for (time, knowledge_cutoff, expected) in [(999, None, 27), (27, Some(27), 20)] {
-        leaked.get_mut(5).ok_or("training row")?.knowledge_time = time;
-        assert_eq!(np::validate_asof_knowledge(&leaked, 27).is_ok(), time <= 27);
-        let mut backtest = tcfg(4, 12);
-        backtest.knowledge_cutoff = knowledge_cutoff;
-        let result = np::run_bitemporal_tournament(&leaked, &backtest);
-        assert!(
-            matches!(result, Err(ForecastError::TemporalLeakage { cutoff, .. }) if cutoff == expected)
-        );
-    }
+    crate::check_oracle(
+        [(999, None, 27), (27, Some(27), 20)],
+        |(time, knowledge_cutoff, expected)| -> TestResult {
+            leaked.get_mut(5).ok_or("training row")?.knowledge_time = time;
+            assert_eq!(np::validate_asof_knowledge(&leaked, 27).is_ok(), time <= 27);
+            let mut backtest = tcfg(4, 12);
+            backtest.knowledge_cutoff = knowledge_cutoff;
+            let result = np::run_bitemporal_tournament(&leaked, &backtest);
+            assert!(
+                matches!(result, Err(ForecastError::TemporalLeakage { cutoff, .. }) if cutoff == expected)
+            );
+            Ok(())
+        },
+    )?;
     let res = np::run_bitemporal_tournament(&seasonal, &cfg)?;
     assert_eq!(res.winner, M::DampedHoltWinters);
     assert!(res.beats_seasonal_naive() && !res.intermittent_series);
@@ -195,9 +199,13 @@ fn split_conformal_aci_shift_coverage_and_drift_detection() -> TestResult {
     let preds = vec![10.0; actuals.len()];
     assert!(split.evaluate_coverage(&actuals, &preds)? < 0.35);
     let mut aci = AdaptiveConformalState::new(&cal, 0.10, 0.05, Some(80))?;
-    for (&y, &yhat) in actuals.iter().zip(preds.iter()) {
-        let _ = aci.update(yhat, y)?;
-    }
+    crate::check_oracle(
+        actuals.iter().zip(preds.iter()),
+        |(&y, &yhat)| -> TestResult {
+            let _ = aci.update(yhat, y)?;
+            Ok(())
+        },
+    )?;
     let cov = aci.empirical_coverage();
     assert!((cov - 0.90).abs() <= 0.07, "cov={cov}");
     let stream: Vec<f64> = (0_u32..80)
@@ -270,11 +278,12 @@ fn statistical_checker_refuses_all_six_failure_modes_and_emits_receipt() -> Test
         let hits = r.findings.iter().filter(|f| f.severity == Sev::Refusal);
         assert!(hits.map(|f| f.code).any(|c| c == code), "{code:?}");
     };
-    for (code, edit) in cases {
+    crate::check_oracle(cases, |(code, edit)| -> TestResult {
         let mut s = base_study("study-refused");
         edit(&mut s);
         check_refusal(&np::check_statistical_study(&s)?, code);
-    }
+        Ok(())
+    })?;
     let mut srm = base_study("srm");
     srm.experiment = Some(exp("srm-55-45", None, vec![1100, 900]));
     let srm_r = np::check_statistical_study(&srm)?;

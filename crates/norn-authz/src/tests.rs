@@ -157,7 +157,7 @@ fn verdict(allow: bool) -> Decision {
 fn order_access_conjuncts_scope_and_empty_policy_fail_closed() {
     let empty = compiled(r#"{ "accessVersion": "0.1", "policyId": "p", "rules": [] }"#);
     let order = compiled(ORDER_ACCESS);
-    for mask in 0..128_u8 {
+    crate::check_property(0..128_u8, |mask| {
         let flag = |n: u8| mask & n != 0;
         let mut patch = json!({"roles":[if flag(1){"intruder"}else{"approver"}],"mfa":!flag(2),"channel":if flag(4){"api \"legacy\""}else{"web"},
 "principal":{"org":if flag(8){"o2"}else{"o1"},"tenant":"t1","environment":"prod"},
@@ -171,7 +171,7 @@ fn order_access_conjuncts_scope_and_empty_policy_fail_closed() {
         }
         assert_eq!(decide(&order, &patch), verdict(mask == 0));
         assert_eq!(decide(&empty, &patch), Decision::Deny);
-    }
+    });
     let org = json!({"org":"o1","environment":"prod"});
     let missing = json!({"principal":org,"request":org,"resource":org});
     let watcher = json!({"action":"commerce.order.view","watchers":["alice"]});
@@ -199,7 +199,7 @@ fn relations_and_hostile_role_ids_enforce_projected_semantics() {
         .to_string(),
     );
     let policy = compiled(ORDER_ACCESS);
-    for roles in [vec![], vec!["auditor"], vec!["approver"]] {
+    crate::check_property([vec![], vec!["auditor"], vec!["approver"]], |roles| {
         for watchers in [vec![], vec!["alice"], vec!["bob"]] {
             for accounts in [vec![], vec!["so1"], vec!["so2"]] {
                 let patch = json!({"action":"commerce.order.view","roles":roles,"watchers":watchers,"accounts":accounts});
@@ -212,7 +212,7 @@ fn relations_and_hostile_role_ids_enforce_projected_semantics() {
                 assert_eq!(decide(&hostile, &patch), Decision::Deny);
             }
         }
-    }
+    });
 }
 
 mod pdp {
@@ -292,74 +292,80 @@ mod pdp {
 
     #[test]
     fn pdp_decide_and_explain_match_across_every_short_circuit_and_type_error() {
-        use ConjunctOutcome::{Allow as A, Deny as D, Error as E, NotEvaluated as N};
-        use DenyReason as R;
+        crate::check_property(1..=5, |object_id| {
+            use ConjunctOutcome::{Allow as A, Deny as D, Error as E, NotEvaluated as N};
+            use DenyReason as R;
 
-        let pdp = pdp();
-        let allow = approve(&["approver"], true);
-        let exp = pdp.explain(&allow);
-        assert_eq!(exp.decision, pdp.decide(&allow));
-        assert_eq!(exp.decision, PdpDecision::Allow);
-        assert_eq!(
-            (exp.scope, exp.capability, exp.delegation, exp.access),
-            (A, A, A, A)
-        );
-        assert_ne!(exp.determining_policies, []);
-        assert_eq!(
-            pdp.decide(&approve(&["approver", "approver"], true)),
-            PdpDecision::Allow
-        );
-
-        for (key, reason, outcomes) in [
-            ("intruder", R::Access, (A, A, A, D)),
-            ("no mfa", R::Access, (A, A, A, D)),
-            ("order.read", R::Capability, (A, D, N, N)),
-            ("no total", R::AccessError, (A, A, A, E)),
-            ("mfa string", R::AccessError, (A, A, A, E)),
-            ("biscuit", R::Delegation, (A, A, D, N)),
-            ("no scope", R::AbsentScope, (D, N, N, N)),
-            ("forged scope", R::InvalidRequest, (E, N, N, N)),
-            ("other tenant", R::Access, (A, A, A, D)),
-        ] {
-            let req = mutated(key);
-            let exp = pdp.explain(&req);
-            assert_eq!(exp.decision, pdp.decide(&req));
-            assert_eq!(exp.decision, PdpDecision::Deny(reason));
+            let pdp = pdp();
+            let allow = approve(&["approver"], true);
+            let exp = pdp.explain(&allow);
+            assert_eq!(exp.decision, pdp.decide(&allow));
+            assert_eq!(exp.decision, PdpDecision::Allow);
             assert_eq!(
                 (exp.scope, exp.capability, exp.delegation, exp.access),
-                outcomes
+                (A, A, A, A)
             );
-            if reason == R::AccessError {
-                assert_ne!(exp.diagnostics.len(), 0);
+            assert_ne!(exp.determining_policies, []);
+            assert_eq!(
+                pdp.decide(&approve(&["approver", "approver"], true)),
+                PdpDecision::Allow
+            );
+
+            for (key, reason, outcomes) in [
+                ("intruder", R::Access, (A, A, A, D)),
+                ("no mfa", R::Access, (A, A, A, D)),
+                ("order.read", R::Capability, (A, D, N, N)),
+                ("no total", R::AccessError, (A, A, A, E)),
+                ("mfa string", R::AccessError, (A, A, A, E)),
+                ("biscuit", R::Delegation, (A, A, D, N)),
+                ("no scope", R::AbsentScope, (D, N, N, N)),
+                ("forged scope", R::InvalidRequest, (E, N, N, N)),
+                ("other tenant", R::Access, (A, A, A, D)),
+            ] {
+                let mut req = mutated(key);
+                req.resource.id = format!("order-{object_id}");
+                let exp = pdp.explain(&req);
+                assert_eq!(exp.decision, pdp.decide(&req));
+                assert_eq!(exp.decision, PdpDecision::Deny(reason));
+                assert_eq!(
+                    (exp.scope, exp.capability, exp.delegation, exp.access),
+                    outcomes
+                );
+                if reason == R::AccessError {
+                    assert_ne!(exp.diagnostics.len(), 0);
+                }
             }
-        }
+        });
     }
 
     #[test]
     fn marking_decisions_use_exact_scoped_capability_and_access_condition() {
-        use PdpDecision::{Allow, Deny};
+        crate::check_property(1..=5, |object_id| {
+            use PdpDecision::{Allow, Deny};
 
-        let pdp = marking_pdp();
-        let request = approve(&["approver"], true);
-        let allowed = pdp.explain_marking(&request, "pii.contact", "norn.reveal");
-        assert_eq!(allowed.decision, Allow);
-        assert_eq!(allowed.access, ConjunctOutcome::Allow);
-        for (id, action, expected) in [
-            ("pii.health", "norn.reveal", Deny(DenyReason::Access)),
-            ("pii.health", "norn.declassify", Deny(DenyReason::Access)),
-            ("pii.contact", "norn.read", Deny(DenyReason::InvalidRequest)),
-            ("pii.contact", "norn.declassify", Allow),
-        ] {
-            assert_eq!(
-                pdp.decide_marking(&request, id, action),
-                expected,
-                "{id}/{action}"
-            );
-        }
+            let pdp = marking_pdp();
+            let mut request = approve(&["approver"], true);
+            request.resource.id = format!("order-{object_id}");
+            let allowed = pdp.explain_marking(&request, "pii.contact", "norn.reveal");
+            assert_eq!(allowed.decision, Allow);
+            assert_eq!(allowed.access, ConjunctOutcome::Allow);
+            for (id, action, expected) in [
+                ("pii.health", "norn.reveal", Deny(DenyReason::Access)),
+                ("pii.health", "norn.declassify", Deny(DenyReason::Access)),
+                ("pii.contact", "norn.read", Deny(DenyReason::InvalidRequest)),
+                ("pii.contact", "norn.declassify", Allow),
+            ] {
+                assert_eq!(
+                    pdp.decide_marking(&request, id, action),
+                    expected,
+                    "{id}/{action}"
+                );
+            }
 
-        let out_of_scope = mutated("other tenant");
-        let decision = pdp.decide_marking(&out_of_scope, "pii.contact", "norn.reveal");
-        assert_eq!(decision, Deny(DenyReason::Access));
+            let out_of_scope = mutated("other tenant");
+            let decision = pdp.decide_marking(&out_of_scope, "pii.contact", "norn.reveal");
+            assert_eq!(decision, Deny(DenyReason::Access));
+        });
     }
 
     #[test]
@@ -369,14 +375,14 @@ mod pdp {
         assert!(grant_err.has(crate::AuthzCode::GrantInvalid), "{grant_err}");
 
         let pdp = pdp();
-        for key in ["*subject", "*capability", "*action"] {
+        crate::check_property(["*subject", "*capability", "*action"], |key| {
             let decision = pdp.decide(&mutated(key));
             assert_eq!(
                 decision,
                 PdpDecision::Deny(DenyReason::InvalidRequest),
                 "{key}"
             );
-        }
+        });
 
         let generic_no_org = access_ir(serde_json::json!({
             "accessVersion": "0.1", "policyId": "core.entitlements", "rules": [],

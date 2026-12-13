@@ -139,7 +139,7 @@ mod tests {
 
     #[test]
     fn a_callee_cannot_report_more_than_it_borrowed() {
-        for limit in 0..=32 {
+        crate::check_property(0..=32, |limit| {
             for used in (0..=64).chain([u64::MAX]) {
                 let mut fuel = TurnFuel::new(limit);
                 let attempt = fuel.spend(|_| EvaluationAttempt {
@@ -152,7 +152,7 @@ mod tests {
                     EvaluationBudget::new(limit.saturating_sub(used))
                 );
             }
-        }
+        });
     }
 
     const FAILED: ExprError = ExprError::Evaluation {

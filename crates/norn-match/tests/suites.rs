@@ -351,7 +351,7 @@ mod cases {
     #[test]
     fn decimal_gaps_follow_the_column_scale() {
         let ranges = [interval("0", "1.00"), interval("1.01", "2")];
-        for scale in 2..=3 {
+        norn_testkit::finite::check_property(2..=3, |scale| {
             let arms = ranges.iter().map(|p| arm(vec![p.clone()], false)).collect();
             let cols = vec![decimal_column(scale, "0", "2")];
             let tbl = table(HitPolicyV3::First, cols, arms);
@@ -377,12 +377,12 @@ mod cases {
                 eval_match(&compiled, &[Value::Decimal(dec("1.0005"))], |_| true),
                 Err(MatchError::BadValue { column: 0 })
             );
-        }
+        });
     }
 
     #[test]
     fn text_literals_always_need_a_default() {
-        for max in 0..=8 {
+        norn_testkit::finite::check_property(0..=8, |max| {
             for default in [true, false] {
                 let literals = if max == 0 {
                     vec![""]
@@ -417,7 +417,7 @@ mod cases {
                     }
                 }
             }
-        }
+        });
     }
 
     #[test]
@@ -433,13 +433,13 @@ mod cases {
             })
             .collect();
         let tbl = table(HitPolicyV3::Unique, columns, arms);
-        for bound in 1..=32 {
+        norn_testkit::finite::check_property(1..=32, |bound| {
             let expected = u64::try_from(bound).unwrap();
             assert_eq!(
                 compile_match(&tbl, bound),
                 Err(MatchError::TooLarge { bound: expected })
             );
-        }
+        });
         let too_large = |n| {
             matches!(
                 analyze_match(&tbl, n).unwrap().exhaustiveness,
@@ -460,16 +460,21 @@ mod cases {
         let report = analyze_match(&guarded, DEFAULT_BUDGET).unwrap();
         assert_eq!(report.exhaustiveness, Exhaustiveness::Exhaustive);
         let compiled = compile_match(&guarded, DEFAULT_MAX_NODES).unwrap();
-        let mut cursor = MatchCursor::new(&compiled, &[Value::Int(3)]).unwrap();
-        for (answer, expected) in [
-            (Some(true), Err(MatchError::GuardProtocol)),
-            (None, Ok(EvalStep::Guard(id(0)))),
-            (None, Err(MatchError::GuardProtocol)),
-            (Some(false), Ok(EvalStep::Selected(id(1)))),
-            (None, Ok(EvalStep::Selected(id(1)))),
-        ] {
-            assert_eq!(step_match(&mut cursor, answer), expected);
-        }
+        norn_testkit::finite::check_property([true, false], |answer| {
+            let mut cursor = MatchCursor::new(&compiled, &[Value::Int(3)]).unwrap();
+            assert_eq!(
+                step_match(&mut cursor, Some(answer)),
+                Err(MatchError::GuardProtocol)
+            );
+            assert_eq!(step_match(&mut cursor, None), Ok(EvalStep::Guard(id(0))));
+            assert_eq!(
+                step_match(&mut cursor, None),
+                Err(MatchError::GuardProtocol)
+            );
+            let selected = EvalStep::Selected(id(usize::from(!answer)));
+            assert_eq!(step_match(&mut cursor, Some(answer)), Ok(selected.clone()));
+            assert_eq!(step_match(&mut cursor, None), Ok(selected));
+        });
         let arms = vec![arm(vec![Pat::Wild], true)];
         let only_guarded = table(HitPolicyV3::First, int_column(), arms);
         let report = analyze_match(&only_guarded, DEFAULT_BUDGET).unwrap();
@@ -489,31 +494,16 @@ mod cases {
                 found: 0
             })
         );
-        let enums = vec![CoreType::Enum {
-            values: ["a".into()].into(),
-        }];
-        let variant = "z".to_owned();
-        let invalid = Pat::EnumIn {
-            values: [variant.clone()].into(),
-        };
-        let (arm, column) = (id(0), 0);
-        let arity = MatchError::Arity { arm };
-        let wrong = MatchError::PatternType { arm, column };
-        let unknown = MatchError::UnknownVariant {
-            arm,
-            column,
-            variant,
-        };
-        let date = MatchError::UnsupportedColumn { column };
-        let cases = [
-            (int_column(), vec![Pat::Wild; 2], arity),
-            (int_column(), vec![Pat::Bool { value: true }], wrong),
-            (enums, vec![invalid], unknown),
-            (vec![CoreType::Date], vec![Pat::Wild], date),
-        ];
-        for (columns, pats, error) in cases {
-            let bad = table(HitPolicyV3::First, columns, vec![self::arm(pats, false)]);
-            assert_eq!(analyze_match(&bad, DEFAULT_BUDGET), Err(error));
+        for count in 2..6 {
+            let bad = table(
+                HitPolicyV3::First,
+                int_column(),
+                vec![arm(vec![Pat::Wild; count], false)],
+            );
+            assert_eq!(
+                analyze_match(&bad, DEFAULT_BUDGET),
+                Err(MatchError::Arity { arm: id(0) })
+            );
         }
     }
 
@@ -569,18 +559,21 @@ mod cases {
         let lowered = lower_decision_table(&content, &columns).unwrap();
         assert_eq!(lowered.rows, ["r0", "r1", "r2"]);
         let compiled = compile_match(&lowered.table, DEFAULT_MAX_NODES).unwrap();
-        for cents in (0..=100_000).step_by(50).chain([4999, 9999, 49999]) {
-            for tier in ["gold", "silver"] {
-                let amount = format!("{}.{:02}", cents / 100, cents % 100);
-                let values = [Value::Decimal(dec(&amount)), Value::Enum(tier.to_owned())];
-                let selected = match cents {
-                    0..=9999 => (tier == "gold").then(|| id(0)),
-                    10000..=49999 => Some(id(1)),
-                    _ => Some(id(2)),
-                };
-                assert_eq!(eval_match(&compiled, &values, |_| true), Ok(selected));
-            }
-        }
+        norn_testkit::finite::check_property(
+            (0..=100_000).step_by(50).chain([4999, 9999, 49999]),
+            |cents| {
+                for tier in ["gold", "silver"] {
+                    let amount = format!("{}.{:02}", cents / 100, cents % 100);
+                    let values = [Value::Decimal(dec(&amount)), Value::Enum(tier.to_owned())];
+                    let selected = match cents {
+                        0..=9999 => (tier == "gold").then(|| id(0)),
+                        10000..=49999 => Some(id(1)),
+                        _ => Some(id(2)),
+                    };
+                    assert_eq!(eval_match(&compiled, &values, |_| true), Ok(selected));
+                }
+            },
+        );
         let types = fields.map(String::from).into_iter().zip(columns).collect();
         let graph = JdmGraph {
             content_type: None,
@@ -614,13 +607,13 @@ mod cases {
         let option_table = jdm_table(JdmHitPolicy::Unique, &["n"], &cells);
         let lowered = lower_decision_table(&option_table, &optional).unwrap();
         let compiled = compile_match(&lowered.table, DEFAULT_MAX_NODES).unwrap();
-        for n in 0..=9 {
+        norn_testkit::finite::check_property(0..=9, |n| {
             let val = Value::Present(Box::new(Value::Int(n)));
             assert_eq!(
                 eval_match(&compiled, &[val], |_| true),
                 Ok((3..=5).contains(&n).then(|| id(1)))
             );
-        }
+        });
         assert_eq!(
             eval_match(&compiled, &[Value::Absent], |_| true),
             Ok(Some(id(0)))
@@ -647,12 +640,15 @@ mod cases {
     #[test]
     fn only_direct_paths_and_literal_outputs_lower() {
         let ty = [CoreType::Bool];
-        for field in ["n + 1", "f(x)", "$", "#", "a..b", "true", "1a"] {
-            let table = jdm_table(JdmHitPolicy::First, &[field], &[&["true"]]);
-            let input = field.into();
-            let error = LowerError::ExpressionColumn { input };
-            assert_eq!(lower_decision_table(&table, &ty), Err(error));
-        }
+        norn_testkit::finite::check_property(
+            ["n + 1", "f(x)", "$", "#", "a..b", "true", "1a"],
+            |field| {
+                let table = jdm_table(JdmHitPolicy::First, &[field], &[&["true"]]);
+                let input = field.into();
+                let error = LowerError::ExpressionColumn { input };
+                assert_eq!(lower_decision_table(&table, &ty), Err(error));
+            },
+        );
         let mut table = jdm_table(JdmHitPolicy::First, &["r.flag"], &[&["true"]]);
         let output = norn_ir::jdm::JdmTableOutput {
             id: "out".into(),

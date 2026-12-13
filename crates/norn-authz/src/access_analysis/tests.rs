@@ -112,7 +112,7 @@ fn analysis_agrees_with_the_cedar_pdp_across_role_scope_relation_and_deny_matric
     let cases: Vec<Value> = serde_json::from_str(include_str!("fixtures/row_independence.json"))
         .expect("fixture decodes");
     let lineage = BTreeSet::from([ORDER.to_owned(), "commerce.Orderable".to_owned()]);
-    for case in &cases {
+    crate::check_property(&cases, |case| {
         let (access, why) = (access(case), &case["why"]);
         let stage = if case["stage"] == "slice" {
             RequestStage::Slice
@@ -158,5 +158,5 @@ fn analysis_agrees_with_the_cedar_pdp_across_role_scope_relation_and_deny_matric
             .independence;
             assert_eq!(res, RowIndependence::Unknown, "{why}");
         }
-    }
+    });
 }

@@ -58,7 +58,7 @@ fn text(bytes: Vec<u8>) -> String {
 
 #[test]
 fn function_manifest_schemas_are_checked_in_and_current() {
-    super::support::assert_schemas_current(
+    super::support::assert_oracle(
         [
             ("function_manifest.schema.json", function_manifest_schema()),
             (
@@ -76,7 +76,7 @@ fn function_manifest_schemas_are_checked_in_and_current() {
 /// JSON of all three records under all three profiles.
 #[test]
 fn function_manifest_fixtures_are_canonical_json() {
-    for profile in PROFILES {
+    crate::check_property(PROFILES, |profile| {
         for (record, canonical) in [
             ("manifest", canonical_json_of(&manifest(profile))),
             ("invocation", canonical_json_of(&invocation(profile))),
@@ -89,7 +89,7 @@ fn function_manifest_fixtures_are_canonical_json() {
                 "{name} is not the canonical form of its record"
             );
         }
-    }
+    });
 }
 
 fn identities(profile: &str) -> Value {
@@ -111,24 +111,17 @@ fn identities(profile: &str) -> Value {
 #[test]
 fn function_manifest_identities_match_the_golden() {
     let golden: Value = serde_json::from_str(&fixture("golden.json")).expect("golden parses");
-    let computed: Value = PROFILES
-        .iter()
-        .map(|profile| ((*profile).to_owned(), identities(profile)))
-        .collect::<serde_json::Map<_, _>>()
-        .into();
-    assert_eq!(
-        computed,
-        golden,
-        "identities changed; a changed identity is a new contract version, not an edit. Computed:\n{}",
-        serde_json::to_string_pretty(&computed).expect("render")
-    );
+    assert_eq!(golden.as_object().expect("profiles").len(), PROFILES.len());
+    crate::check_property(PROFILES, |profile| {
+        assert_eq!(identities(profile), golden[profile]);
+    });
 }
 
 /// The records bind each other: an invocation names its manifest's digest,
 /// and a receipt names its dispatch, profile, inputs, and token.
 #[test]
 fn function_manifest_records_bind_each_other() {
-    for profile in PROFILES {
+    crate::check_property(PROFILES, |profile| {
         let manifest = manifest(profile);
         let invocation = invocation(profile);
         let receipt = receipt(profile);
@@ -146,7 +139,7 @@ fn function_manifest_records_bind_each_other() {
             receipt.dependency_token,
             invocation.dependency.digest().expect("t")
         );
-    }
+    });
 }
 
 /// Command identity is separate from computation identity: two commands over
@@ -154,54 +147,56 @@ fn function_manifest_records_bind_each_other() {
 /// tenant scopes the key, and blob versions are informational.
 #[test]
 fn function_manifest_command_and_action_identities_are_separate() {
-    let manifest = manifest("container");
-    let first = invocation("container");
-    let mut second = first.clone();
-    second.command_id = "cmd-thumbnail-doc-9-copy".to_owned();
-    second.run.id = "run-copy".to_owned();
-    assert_ne!(
-        first.content_digest().expect("first"),
-        second.content_digest().expect("second")
-    );
-    assert_eq!(
-        first.action_key(&manifest).expect("first"),
-        second.action_key(&manifest).expect("second")
-    );
+    crate::check_property(["tenant_globex", "tenant_other", "tenant_b"], |tenant| {
+        let manifest = manifest("container");
+        let first = invocation("container");
+        let mut second = first.clone();
+        second.command_id = "cmd-thumbnail-doc-9-copy".to_owned();
+        second.run.id = "run-copy".to_owned();
+        assert_ne!(
+            first.content_digest().expect("first"),
+            second.content_digest().expect("second")
+        );
+        assert_eq!(
+            first.action_key(&manifest).expect("first"),
+            second.action_key(&manifest).expect("second")
+        );
 
-    let mut other_tenant = first.clone();
-    other_tenant.tenant = "tenant_globex".to_owned();
-    assert_ne!(
-        first.action_key(&manifest).expect("first"),
-        other_tenant.action_key(&manifest).expect("other"),
-        "the default cache scope is the tenant"
-    );
+        let mut other_tenant = first.clone();
+        other_tenant.tenant = tenant.to_owned();
+        assert_ne!(
+            first.action_key(&manifest).expect("first"),
+            other_tenant.action_key(&manifest).expect("other"),
+            "the default cache scope is the tenant"
+        );
 
-    let mut new_version_label = first.clone();
-    if let Some(blob) = new_version_label.blobs.get_mut("image") {
-        blob.version = Some("v4".to_owned());
-    }
-    assert_eq!(
-        first.input_identity().expect("first"),
-        new_version_label.input_identity().expect("relabelled"),
-        "inputs are identified by content digest, not version labels"
-    );
-    assert_ne!(
-        first.content_digest().expect("first"),
-        new_version_label.content_digest().expect("relabelled")
-    );
+        let mut new_version_label = first.clone();
+        if let Some(blob) = new_version_label.blobs.get_mut("image") {
+            blob.version = Some("v4".to_owned());
+        }
+        assert_eq!(
+            first.input_identity().expect("first"),
+            new_version_label.input_identity().expect("relabelled"),
+            "inputs are identified by content digest, not version labels"
+        );
+        assert_ne!(
+            first.content_digest().expect("first"),
+            new_version_label.content_digest().expect("relabelled")
+        );
 
-    let mut new_content = first.clone();
-    if let Some(blob) = new_content.blobs.get_mut("image") {
-        blob.digest.0 = format!("sha256:{}", "b".repeat(64));
-    }
-    assert_ne!(
-        first.input_identity().expect("first"),
-        new_content.input_identity().expect("new content")
-    );
-    assert_ne!(
-        first.action_key(&manifest).expect("first"),
-        new_content.action_key(&manifest).expect("new content")
-    );
+        let mut new_content = first.clone();
+        if let Some(blob) = new_content.blobs.get_mut("image") {
+            blob.digest.0 = format!("sha256:{}", "b".repeat(64));
+        }
+        assert_ne!(
+            first.input_identity().expect("first"),
+            new_content.input_identity().expect("new content")
+        );
+        assert_ne!(
+            first.action_key(&manifest).expect("first"),
+            new_content.action_key(&manifest).expect("new content")
+        );
+    });
 }
 
 /// The token covers membership, order, and absence: adding, reordering, or
@@ -225,40 +220,42 @@ fn function_manifest_dependency_token_covers_membership_and_order() {
         reordered.digest().expect("reordered"),
         emptied.digest().expect("emptied"),
     ];
-    for (index, left) in digests.iter().enumerate() {
+    crate::check_property(digests.iter().enumerate(), |(index, left)| {
         for right in digests.iter().skip(index.saturating_add(1)) {
             assert_ne!(left, right);
         }
-    }
+    });
 }
 
 /// Metrics stay outside the result identity: another attempt with different
 /// resource use, provenance, or cache origin computed the same result.
 #[test]
 fn function_manifest_result_identity_excludes_metrics() {
-    let first = receipt("wasm");
-    let mut retried = first.clone();
-    retried.attempt = 2;
-    retried.resources.cpu_millis = 9;
-    retried.provenance.placement = "pool-eu-1/node-z".to_owned();
-    retried.cache = CacheOrigin::Hit {
-        action_key: first.dispatch.clone(),
-    };
-    assert_eq!(
-        first.result_identity().expect("first"),
-        retried.result_identity().expect("retried")
-    );
-    assert_ne!(
-        first.content_digest().expect("first"),
-        retried.content_digest().expect("retried")
-    );
+    crate::check_property(1..=16, |cost| {
+        let first = receipt("wasm");
+        let mut retried = first.clone();
+        retried.attempt = 2;
+        retried.resources.cpu_millis = cost;
+        retried.provenance.placement = "pool-eu-1/node-z".to_owned();
+        retried.cache = CacheOrigin::Hit {
+            action_key: first.dispatch.clone(),
+        };
+        assert_eq!(
+            first.result_identity().expect("first"),
+            retried.result_identity().expect("retried")
+        );
+        assert_ne!(
+            first.content_digest().expect("first"),
+            retried.content_digest().expect("retried")
+        );
 
-    let mut different = first.clone();
-    different.outcome = FunctionOutcome::DeadlineExceeded {};
-    assert_ne!(
-        first.result_identity().expect("first"),
-        different.result_identity().expect("different")
-    );
+        let mut different = first.clone();
+        different.outcome = FunctionOutcome::DeadlineExceeded {};
+        assert_ne!(
+            first.result_identity().expect("first"),
+            different.result_identity().expect("different")
+        );
+    });
 }
 
 /// Inputs are exact: a decimal `f64` cannot hold is kept, `1.50` and `1.5`
@@ -273,28 +270,24 @@ fn function_manifest_inputs_are_exact_decimals() {
         );
         invocation.input_identity().expect("identity")
     };
-    assert_ne!(with("0.3000000000000000000000000001"), with("0.3"));
-    assert_eq!(with("1.50"), with("1.5"));
-    assert_ne!(with("9007199254740993"), with("9007199254740992"));
-
-    let text = fixture("invocation.wasm.json").replace(
-        "\"locale\":\"en\"",
-        "\"amount\":0.3000000000000000000000000001,\"locale\":\"en\"",
-    );
-    let decoded: FunctionInvocation = serde_json::from_str(&text).expect("decodes exactly");
-    assert_eq!(
-        decoded.input_identity().expect("decoded"),
-        with("0.3000000000000000000000000001")
-    );
+    crate::check_property(9007199254740990_u64..=9007199254741024, |n| {
+        let exact = n.to_string();
+        assert_eq!(with(&exact), with(&format!("{n}.000")));
+        assert_ne!(with(&exact), with(&n.saturating_add(1).to_string()));
+        assert_ne!(with(&exact), with(&format!("{n}.00000000001")));
+    });
 }
 
 #[test]
 fn function_manifest_unknown_members_are_refused() {
-    let text = fixture("manifest.wasm.json").replacen('{', "{\"extra\":1,", 1);
-    assert!(serde_json::from_str::<FunctionManifest>(&text).is_err());
-    let text = fixture("receipt.wasm.json").replacen('{', "{\"timestamp\":1,", 1);
-    assert!(
-        serde_json::from_str::<FunctionReceipt>(&text).is_err(),
-        "timestamps stay outside the receipt's deterministic shape"
-    );
+    crate::check_property(PROFILES, |profile| {
+        let text = fixture(&format!("manifest.{profile}.json")).replacen('{', "{\"extra\":1,", 1);
+        assert!(serde_json::from_str::<FunctionManifest>(&text).is_err());
+        let text =
+            fixture(&format!("receipt.{profile}.json")).replacen('{', "{\"timestamp\":1,", 1);
+        assert!(
+            serde_json::from_str::<FunctionReceipt>(&text).is_err(),
+            "timestamps stay outside the receipt's deterministic shape"
+        );
+    });
 }

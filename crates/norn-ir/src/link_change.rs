@@ -256,7 +256,7 @@ mod tests {
 
     #[test]
     fn remove_rejects_values_and_add_rejects_null_values() {
-        for op in ["add", "remove", "other"] {
+        crate::check_property(["add", "remove", "other"], |op| {
             for values in [
                 None,
                 Some(serde_json::json!(null)),
@@ -278,6 +278,6 @@ mod tests {
                     expected
                 );
             }
-        }
+        });
     }
 }

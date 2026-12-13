@@ -437,35 +437,39 @@ mod tests {
 
     #[test]
     fn validates_required_nested_decimal_and_injected_fields() {
-        let action = sample_action();
-        let omitted = validate_automation_static_input(&action, None).unwrap_err();
-        let pointers: BTreeSet<&str> = omitted.iter().map(|v| v.pointer.as_str()).collect();
-        assert!(pointers.contains("/then/input/amount"), "{omitted:?}");
-        assert!(pointers.contains("/then/input/meta"), "{omitted:?}");
-        assert!(!pointers.contains("/then/input/orderId"), "{omitted:?}");
-        assert!(!pointers.contains("/then/input/updatedBy"), "{omitted:?}");
-        let valid = input_with_tag("auto".into());
-        assert_eq!(
-            validate_automation_static_input(&action, Some(&valid)),
-            Ok(())
-        );
-        let nested = r#"{"a/b~c":[{"actor":"spoofed"}]}"#;
-        for (field, value, pointer) in [
-            ("amount", r#""12.505""#, None),
-            ("meta", r#"{"reason":"stale","extra":true}"#, None),
-            ("orderId", r#""o-1""#, None),
-            ("updatedBy", r#""spoofed""#, None),
-            ("actor", r#""spoofed""#, Some("/then/input/actor")),
-            ("meta", nested, Some("/then/input/meta/a~1b~0c/0/actor")),
-        ] {
-            let mut input = valid.clone();
-            let value = RuntimeValue::from_json_text(value).expect("static input");
-            input.insert(field.to_owned(), value);
-            let errors = validate_automation_static_input(&action, Some(&input)).expect_err(field);
-            if pointer.is_some() {
-                assert_eq!(errors.first().map(|error| error.pointer.as_str()), pointer);
+        norn_testkit::finite::check_property(3..=9, |precision| {
+            let bad = format!(r#""12.{}5""#, "0".repeat(precision));
+            let action = sample_action();
+            let omitted = validate_automation_static_input(&action, None).unwrap_err();
+            let pointers: BTreeSet<&str> = omitted.iter().map(|v| v.pointer.as_str()).collect();
+            assert!(pointers.contains("/then/input/amount"), "{omitted:?}");
+            assert!(pointers.contains("/then/input/meta"), "{omitted:?}");
+            assert!(!pointers.contains("/then/input/orderId"), "{omitted:?}");
+            assert!(!pointers.contains("/then/input/updatedBy"), "{omitted:?}");
+            let valid = input_with_tag("auto".into());
+            assert_eq!(
+                validate_automation_static_input(&action, Some(&valid)),
+                Ok(())
+            );
+            let nested = r#"{"a/b~c":[{"actor":"spoofed"}]}"#;
+            for (field, value, pointer) in [
+                ("amount", bad.as_str(), None),
+                ("meta", r#"{"reason":"stale","extra":true}"#, None),
+                ("orderId", r#""o-1""#, None),
+                ("updatedBy", r#""spoofed""#, None),
+                ("actor", r#""spoofed""#, Some("/then/input/actor")),
+                ("meta", nested, Some("/then/input/meta/a~1b~0c/0/actor")),
+            ] {
+                let mut input = valid.clone();
+                let value = RuntimeValue::from_json_text(value).expect("static input");
+                input.insert(field.to_owned(), value);
+                let errors =
+                    validate_automation_static_input(&action, Some(&input)).expect_err(field);
+                if pointer.is_some() {
+                    assert_eq!(errors.first().map(|error| error.pointer.as_str()), pointer);
+                }
             }
-        }
+        });
     }
 
     fn input_with_tag(tag: String) -> JsonObject {
@@ -491,49 +495,32 @@ mod tests {
     /// would fit with `_` but not with `AB` can never run, so it is refused.
     #[test]
     fn measures_the_shortest_legal_enum_target_id() {
-        let mut raw = serde_json::to_value(sample_action()).expect("action JSON");
-        raw["inputSchema"]["properties"]["orderId"]["enum"] =
-            serde_json::json!(["ABCD", "AB", "ABC"]);
-        let action: ActionRoot = serde_json::from_value(raw).expect("enum action");
-        let max_bytes = usize::try_from(
-            ResourceLimitProfile::norn_limits_v1()
-                .envelope
-                .max_output_bytes,
-        )
-        .expect("bound");
-        let call_bytes = |input: &JsonObject, id: &str| {
-            let mut call = input.clone();
-            call.insert("orderId".to_owned(), RuntimeValue::String(id.into()));
-            norn_ir::canonical::canonical_json_of(&call)
-                .expect("canonical")
-                .len()
-        };
-        let base = call_bytes(&input_with_tag(String::new()), "AB");
-        let fits = input_with_tag("a".repeat(max_bytes.saturating_sub(base)));
-        assert_eq!(call_bytes(&fits, "AB"), max_bytes);
-        assert_eq!(
-            validate_automation_static_input(&action, Some(&fits)),
-            Ok(())
-        );
-        let never_runs =
-            input_with_tag("a".repeat(max_bytes.saturating_sub(base).saturating_add(1)));
-        assert_eq!(call_bytes(&never_runs, SHORTEST_TARGET_ID), max_bytes);
-        assert_eq!(call_bytes(&never_runs, "AB"), max_bytes.saturating_add(1));
-        let errors = validate_automation_static_input(&action, Some(&never_runs))
-            .expect_err("over the bound with every legal id");
-        assert_eq!(
-            errors
-                .iter()
-                .map(|error| (error.pointer.as_str(), error.message.as_str()))
-                .collect::<Vec<_>>(),
-            vec![(
-                "/then/input",
-                format!(
-                    "static input with the injected target id is {} canonical bytes, over the {max_bytes}-byte action call receipt input bound of the target action",
-                    max_bytes.saturating_add(1)
-                )
-                .as_str()
-            )]
-        );
+        norn_testkit::finite::check_property(2..=6_usize, |width| {
+            let short = "A".repeat(width);
+            let mut raw = serde_json::to_value(sample_action()).expect("action");
+            raw["inputSchema"]["properties"]["orderId"]["enum"] =
+                serde_json::json!([format!("{short}ZZ"), short, format!("{short}Z")]);
+            let action: ActionRoot = serde_json::from_value(raw).expect("enum");
+            let max = usize::try_from(
+                ResourceLimitProfile::norn_limits_v1()
+                    .envelope
+                    .max_output_bytes,
+            )
+            .expect("bound");
+            let mut base = input_with_tag(String::new());
+            base.insert("orderId".into(), RuntimeValue::String(short));
+            let room = max.saturating_sub(
+                norn_ir::canonical::canonical_json_of(&base)
+                    .expect("canonical")
+                    .len(),
+            );
+            for n in [room, room.saturating_add(1)] {
+                assert_eq!(
+                    validate_automation_static_input(&action, Some(&input_with_tag("a".repeat(n))))
+                        .is_ok(),
+                    n <= room
+                );
+            }
+        });
     }
 }

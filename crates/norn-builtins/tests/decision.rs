@@ -146,26 +146,6 @@ impl StateView for Unchanged {
     }
 }
 
-/// Reconcile `receipt` as the perform's result under the issued-only contract.
-fn deliver(
-    manifest: &Registered,
-    invocation: &FunctionInvocation,
-    issued: &BTreeSet<Digest>,
-    receipt: &FunctionReceipt,
-) -> Reconciliation {
-    let profile = manifest.manifest().execution_profile_digest().unwrap();
-    let dispatched = DispatchedCommand::pin(invocation.clone(), profile).unwrap();
-    reconcile_issued(
-        &dispatched,
-        &CommandState::dispatched(&dispatched),
-        manifest.digest(),
-        issued,
-        receipt,
-        5_000,
-        ReconcilePolicy::DEFAULT,
-    )
-}
-
 fn reconcile_issued(
     dispatched: &DispatchedCommand,
     state: &CommandState,
@@ -234,17 +214,33 @@ fn a_client_supplied_result_is_refused_however_well_formed() {
             norn_ir::function::output_manifest_digest(&success.outputs, &success.summary).unwrap();
     }
     let ledger = BTreeSet::from([issued.digest().clone()]);
-    for (receipt, ledger) in [(&forged, ledger), (issued.receipt(), BTreeSet::new())] {
-        let Reconciliation::Refused(refused) = deliver(&manifest, &invocation, &ledger, receipt)
-        else {
-            panic!("a receipt the cell did not issue is refused")
-        };
-        assert!(
-            format!("{:?}", refused.record.reason).contains("decision.receipt_not_cell_issued"),
-            "{:?}",
-            refused.record.reason
-        );
-    }
+    let profile = manifest.manifest().execution_profile_digest().unwrap();
+    let dispatched = DispatchedCommand::pin(invocation.clone(), profile).unwrap();
+    crate::check_property([issued.receipt(), &forged], |receipt| {
+        for ledger in [BTreeSet::new(), ledger.clone()] {
+            let result = reconcile_issued(
+                &dispatched,
+                &CommandState::dispatched(&dispatched),
+                manifest.digest(),
+                &ledger,
+                receipt,
+                5000,
+                ReconcilePolicy::DEFAULT,
+            );
+            if receipt == issued.receipt() && !ledger.is_empty() {
+                assert!(matches!(result, Reconciliation::Accepted(_)));
+                continue;
+            }
+            let Reconciliation::Refused(refused) = result else {
+                panic!("a receipt the cell did not issue is refused")
+            };
+            assert!(
+                format!("{:?}", refused.record.reason).contains("decision.receipt_not_cell_issued"),
+                "{:?}",
+                refused.record.reason
+            );
+        }
+    });
 }
 
 #[test]
@@ -253,37 +249,47 @@ fn a_non_decider_is_refused_before_any_receipt_exists() {
     let body = request(&json!({}));
     let invocation = invocation(&manifest, &body);
     let laws = roles(&["law.two_person"]);
-    let none = BTreeSet::new();
-    let approver = roles(&["finance.approver"]);
-    let agent = Authority {
-        kind: AuthorityKind::Service,
-        id: "agent:copilot".to_owned(),
-    };
-    for (actor, held, satisfied, refusal) in [
-        (
+    crate::check_property(
+        [
             ada(),
-            roles(&["finance.viewer"]),
-            laws.clone(),
-            DecisionRefusal::NotADecider,
-        ),
-        (agent, approver.clone(), laws, DecisionRefusal::NotADecider),
-        (ada(), approver, none, DecisionRefusal::LawNotSatisfied),
-    ] {
-        let refused = issue(
-            &manifest,
-            &invocation,
-            &body,
-            &DeciderEvidence {
-                actor: &actor,
-                roles: &held,
-                satisfied_laws: &satisfied,
+            Authority {
+                kind: AuthorityKind::Service,
+                id: "agent:copilot".to_owned(),
             },
-            &decide("publish"),
-            5_000,
-        )
-        .unwrap_err();
-        assert_eq!(refused, refusal, "{}", refused.code());
-    }
+        ],
+        |actor| {
+            for held in [roles(&["finance.viewer"]), roles(&["finance.approver"])] {
+                for satisfied in [BTreeSet::new(), laws.clone()] {
+                    let eligible = matches!(actor.kind, AuthorityKind::Actor)
+                        && held.contains("finance.approver");
+                    let result = issue(
+                        &manifest,
+                        &invocation,
+                        &body,
+                        &DeciderEvidence {
+                            actor: &actor,
+                            roles: &held,
+                            satisfied_laws: &satisfied,
+                        },
+                        &decide("publish"),
+                        5_000,
+                    );
+                    if eligible && !satisfied.is_empty() {
+                        assert!(result.is_ok());
+                    } else {
+                        assert_eq!(
+                            result.unwrap_err(),
+                            if eligible {
+                                DecisionRefusal::LawNotSatisfied
+                            } else {
+                                DecisionRefusal::NotADecider
+                            }
+                        );
+                    }
+                }
+            }
+        },
+    );
 }
 
 /// One cell-side attempt to resolve the decision at a logical time.

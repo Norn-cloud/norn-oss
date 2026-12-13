@@ -65,40 +65,45 @@ fn interop_exports_openlineage_run_events_validate() {
         serde_json::from_str(&interop_input("openlineage-2-0-2.schema.json")).expect("schema");
     let facets: Value = serde_json::from_str(NORN_FACETS).expect("facet schema");
     let facet_schema = json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "$ref": "#/$defs/NornCommitRunFacet", "$defs": facets["$defs"].clone()});
-    for event in &events {
+    crate::check_property(&events, |event| {
         assert_eq!(errors(&schema, event), Vec::<String>::new(), "{event:#}");
         let facet = &event["run"]["facets"]["nornCommit"];
         assert_eq!(errors(&facet_schema, facet), Vec::<String>::new());
-    }
+    });
 }
 #[test]
 fn interop_exports_scope_rejects_empty_whitespace_and_control_ids() {
     use norn_projections::InteropError as IE;
-    for id in (0..=u8::MAX)
-        .map(|c| format!("tenant{}cell", char::from(c)))
-        .chain([String::new()])
-    {
-        let expected = if id.is_empty() {
-            Some(IE::EmptyCellId)
-        } else if id.contains(char::is_whitespace) {
-            Some(IE::WhitespaceCellId)
-        } else if id.contains(char::is_control) {
-            Some(IE::ControlCharacterInCellId)
-        } else {
-            None
-        };
-        assert_eq!(ExportScope::new(&id).err(), expected);
-    }
+    crate::check_property(
+        (0..=u8::MAX)
+            .map(|c| format!("tenant{}cell", char::from(c)))
+            .chain([String::new()]),
+        |id| {
+            let expected = if id.is_empty() {
+                Some(IE::EmptyCellId)
+            } else if id.contains(char::is_whitespace) {
+                Some(IE::WhitespaceCellId)
+            } else if id.contains(char::is_control) {
+                Some(IE::ControlCharacterInCellId)
+            } else {
+                None
+            };
+            assert_eq!(ExportScope::new(&id).err(), expected);
+        },
+    );
 }
 #[test]
 fn interop_exports_scope_hashing_is_delimiter_safe_and_preserves_exact_unicode() {
     let mut seen = std::collections::BTreeSet::new();
-    for tenant in ["tenant/a", "tenant/a:b", "café", "cafe\u{301}"] {
-        let scope = ExportScope::new(tenant).expect("scope");
-        for key in ["b:c", "c", "commit:main/3"] {
-            assert!(seen.insert(scope.resource_id(key).expect("id")));
-        }
-    }
+    crate::check_property(
+        ["tenant/a", "tenant/a:b", "café", "cafe\u{301}"],
+        |tenant| {
+            let scope = ExportScope::new(tenant).expect("scope");
+            for key in ["b:c", "c", "commit:main/3"] {
+                assert!(seen.insert(scope.resource_id(key).expect("id")));
+            }
+        },
+    );
 }
 fn prov_schema() -> Value {
     let mut schema: Value =
@@ -135,7 +140,7 @@ fn interop_exports_prov_document_validates() {
     let context: Value =
         serde_json::from_str(&interop_input("prov-jsonld.context.jsonld")).expect("ctx");
     let terms = context["@context"].as_object().expect("terms");
-    for stmt in graph {
+    crate::check_property(graph, |stmt| {
         let obj = stmt.as_object().expect("stmt");
         let kind = obj["@type"].as_str().expect("@type");
         let entry = terms.get(kind).unwrap_or_else(|| panic!("{kind}"));
@@ -149,7 +154,7 @@ fn interop_exports_prov_document_validates() {
                 "{kind}.{name}"
             );
         }
-    }
+    });
 }
 #[test]
 fn interop_exports_all_four_formats_are_unique_per_cell() {
@@ -178,16 +183,19 @@ fn interop_exports_all_four_formats_are_unique_per_cell() {
     };
     let first = export(&a);
     assert_eq!(first, export(&a));
-    for ((a, b), pointers) in first.iter().zip(export(&b)).zip([
-        &["/@graph/0/@id"][..],
-        &["/@id", "/dcat:dataset/0/@id"],
-        &["/@graph/0/@id"],
-    ]) {
-        for pointer in pointers {
-            let id = a.pointer(pointer).expect(pointer);
-            assert_ne!(id, b.pointer(pointer).expect(pointer), "{pointer}");
-        }
-    }
+    crate::check_property(
+        first.iter().zip(export(&b)).zip([
+            &["/@graph/0/@id"][..],
+            &["/@id", "/dcat:dataset/0/@id"],
+            &["/@graph/0/@id"],
+        ]),
+        |((a, b), pointers)| {
+            for pointer in pointers {
+                let id = a.pointer(pointer).expect(pointer);
+                assert_ne!(id, b.pointer(pointer).expect(pointer), "{pointer}");
+            }
+        },
+    );
 }
 fn interop_input(name: &str) -> String {
     let dir = std::env::var_os("NORN_UPSTREAM_FIXTURE_DIR")

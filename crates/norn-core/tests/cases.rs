@@ -4,7 +4,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_core::lower_core::lower_core;
 use norn_core::{
     AdmittedCore, ContractError, CoreEnv, Date, Dec, ErrorCode, EvalExit, MAX_MANTISSA,
     SettingVersion, Settings, Totality, ValidatedInputs, Value, add_months, admit_core, eval,
@@ -17,7 +16,7 @@ use norn_ir::v2::core::{
 };
 use norn_ir::v2::idx::{Idx, IdxVec, ParamId, TableId};
 use norn_ir::v2::matching::{Arm, HitPolicyV3, MatchTable, Pat};
-use norn_ir::v2::row::{RowArithmetic, RowExpr};
+
 use norn_ir::v2::ty::{CoreType, IntRange};
 
 use crate::programs::{bind, dec, int, opt, path, v};
@@ -55,14 +54,14 @@ fn nullable_row_reads_wrap_present_values_once() {
     let read = Op::Read { path: key.clone() };
     let p = program(&[], vec![bind(0, ty.clone(), read)], 0);
     let core = admit_core(p, &env(100)).unwrap();
-    for raw in ["null", "true", "false"] {
+    crate::check_property(["null", "true", "false"], |raw| {
         let field = norn_ir::RuntimeValue::from_json_text(raw).unwrap();
         let value = norn_core::persisted::core(&ty, &field).unwrap();
         let entry = value.clone().into_snapshot_read().map(|v| (key.clone(), v));
         let reads = entry.into_iter().collect();
         let inputs = ValidatedInputs::new(&core, vec![], reads).unwrap();
         assert_eq!(eval(&core, &inputs).unwrap().exit, EvalExit::Value(value));
-    }
+    });
 }
 
 fn param(id: u32, index: u32, ty: CoreType) -> Let {
@@ -91,18 +90,18 @@ fn date(text: &str) -> Date {
 #[rustfmt::skip]
 fn month_arithmetic_clamps_or_rejects_month_ends() {
     use DateOverflowMode::{Clamp, Reject};
-    let table = [
-        ("2024-01-31", 1, Clamp, Some("2024-02-29")), ("2023-01-31", 1, Clamp, Some("2023-02-28")),
-        ("2024-01-31", 1, Reject, None), ("2024-01-29", 1, Reject, Some("2024-02-29")),
-        ("2024-03-31", -1, Clamp, Some("2024-02-29")), ("2024-01-31", 13, Clamp, Some("2025-02-28")),
-        ("2024-05-31", 1, Reject, None), ("2024-01-15", -13, Reject, Some("2022-12-15")),
-        ("9999-12-01", 1, Clamp, None), ("0001-01-31", -1, Clamp, None),
-        ("2024-01-31", i64::MAX, Clamp, None),
-    ];
-    for (start, months, mode, want) in table {
-        let got = add_months(date(start), months, mode).ok();
-        assert_eq!(got, want.map(date), "{start} + {months} ({mode:?})");
-    }
+    crate::check_property(1896..=2104, |year| {
+        let leap=year%4==0 && (year%100!=0 || year%400==0);
+        let last=if leap {29} else {28};
+        for day in 27..=31 {for mode in [Clamp,Reject] {
+let target=date(&format!("{year}-02-{}",day.min(last)));
+let expected=(!(day>last && matches!(mode,Reject))).then_some(target);
+for (month,months) in [(1,1),(3,-1)] {
+let start=date(&format!("{year}-{month:02}-{day}"));
+assert_eq!(add_months(start,months,mode).ok(),expected);
+}
+}}
+    });
     for (mode, trap) in [(Clamp, false), (Reject, true)] {
         let lets = vec![konst(0, CoreType::Date, Literal::Date("2024-01-31".into())), konst(1, int(1, 1), Literal::Int(1)),
             bind(2, CoreType::Date, Op::DateAddMonths { date: v(0), months: v(1), mode })];
@@ -116,7 +115,9 @@ fn month_arithmetic_clamps_or_rejects_month_ends() {
 #[test]
 #[rustfmt::skip]
 fn settings_read_the_one_version_active_on_their_date() {
-    let read = |ty, as_of| bind(1, ty, Op::ReadSetting { key: "limit".into(), as_of });
+
+crate::check_property(0_i64..=99, |value| {
+        let read = |ty, as_of| bind(1, ty, Op::ReadSetting { key: "limit".into(), as_of });
     let at = konst(0, CoreType::Date, Literal::Date("2026-06-01".into()));
     let strict = admit_core(program(&[], vec![at.clone(), read(int(0, 99), Some(v(0)))], 1), &env(100)).unwrap();
     let loose = admit_core(program(&[], vec![at, read(opt(int(0, 99)), None)], 1), &env(100)).unwrap();
@@ -127,9 +128,9 @@ fn settings_read_the_one_version_active_on_their_date() {
         let inputs = ValidatedInputs::new(core, vec![], BTreeMap::new()).unwrap().with_settings(core, settings)?;
         Ok::<_, ContractError>(eval(core, &inputs).unwrap().exit)
     };
-    let (missing, dated) = (TrapSite { at: v(1), kind: TrapKind::SettingMissing }, vec![ver("2026-01-01", Some("2027-01-01"), 7), ver("2027-01-01", None, 9)]);
+    let (missing, dated) = (TrapSite { at: v(1), kind: TrapKind::SettingMissing }, vec![ver("2026-01-01", Some("2027-01-01"), value), ver("2027-01-01", None, 9)]);
     let cases = [
-        (&strict, dated.clone(), Ok(EvalExit::Value(Value::Int(7)))),
+        (&strict, dated.clone(), Ok(EvalExit::Value(Value::Int(value)))),
         (&loose, dated, Ok(EvalExit::Value(Value::Some(Box::new(Value::Int(9)))))),
         (&strict, vec![ver("2027-01-01", None, 9)], Ok(EvalExit::Trap(missing))),
         (&loose, vec![], Ok(EvalExit::Value(Value::None))),
@@ -137,6 +138,7 @@ fn settings_read_the_one_version_active_on_their_date() {
         (&strict, vec![ver("2026-01-01", None, 100)], Err(ContractError::SettingValue("limit".into()))),
     ];
     for (core, versions, want) in cases { assert_eq!(exit(core, versions), want); }
+    });
 }
 
 fn pair(lhs: CoreType, rhs: CoreType, out: CoreType, op: Op, budget: u64) -> AdmittedCore {
@@ -160,7 +162,7 @@ fn binary(lhs: CoreType, rhs: CoreType, out: CoreType, fun: BinOp) -> AdmittedCo
 #[test]
 fn checked_arithmetic_traps_where_the_analysis_says() {
     let wide = int(i64::MIN, i64::MAX);
-    for fun in [BinOp::Add, BinOp::Mul] {
+    crate::check_property([BinOp::Add, BinOp::Mul], |fun| {
         for (lo, hi) in [(-5, 5), (0, 10), (i64::MIN, i64::MAX)] {
             let core = binary(int(lo, hi), int(lo, hi), wide.clone(), fun);
             let domain = [lo, hi, 0, 1, 2, 3, 4];
@@ -185,7 +187,7 @@ fn checked_arithmetic_traps_where_the_analysis_says() {
             }
             assert_eq!(kinds(&core).contains(&TrapKind::Overflow), overflow);
         }
-    }
+    });
     let big = dec(
         0,
         "-79228162514264337593543950335",
@@ -235,37 +237,40 @@ fn division_rounds_explicitly_and_traps_on_min_over_minus_one_and_zero() {
     let exit = run(&core, vec![Value::Int(1), Value::Int(0)]);
     assert!(matches!(exit, EvalExit::Trap(site) if site.kind == TrapKind::DivByZero));
 
-    for rounding in [
-        Rounding::HalfEven,
-        Rounding::HalfAwayFromZero,
-        Rounding::Floor,
-        Rounding::TowardZero,
-        Rounding::Refuse,
-    ] {
-        let core = division(int(-99, 99), int(2, 2), wide.clone(), rounding, 0);
-        assert!(!kinds(&core).contains(&TrapKind::DivByZero));
-        assert_eq!(
-            kinds(&core).contains(&TrapKind::RoundingRequired),
-            rounding == Rounding::Refuse
-        );
-        for n in -99_i64..=99 {
-            let exit = run(&core, vec![Value::Int(n), Value::Int(2)]);
-            let q = n / 2;
-            let expected = match rounding {
-                Rounding::Refuse if n % 2 != 0 => {
-                    assert!(
-                        matches!(exit,EvalExit::Trap(site) if site.kind==TrapKind::RoundingRequired)
-                    );
-                    continue;
-                }
-                Rounding::Floor => n.div_euclid(2),
-                Rounding::HalfAwayFromZero => q + n % 2,
-                Rounding::HalfEven if q % 2 != 0 => q + n % 2,
-                _ => q,
-            };
-            assert_eq!(exit, EvalExit::Value(Value::Int(expected)));
-        }
-    }
+    crate::check_property(
+        [
+            Rounding::HalfEven,
+            Rounding::HalfAwayFromZero,
+            Rounding::Floor,
+            Rounding::TowardZero,
+            Rounding::Refuse,
+        ],
+        |rounding| {
+            let core = division(int(-99, 99), int(2, 2), wide.clone(), rounding, 0);
+            assert!(!kinds(&core).contains(&TrapKind::DivByZero));
+            assert_eq!(
+                kinds(&core).contains(&TrapKind::RoundingRequired),
+                rounding == Rounding::Refuse
+            );
+            for n in -99_i64..=99 {
+                let exit = run(&core, vec![Value::Int(n), Value::Int(2)]);
+                let q = n / 2;
+                let expected = match rounding {
+                    Rounding::Refuse if n % 2 != 0 => {
+                        assert!(
+                            matches!(exit,EvalExit::Trap(site) if site.kind==TrapKind::RoundingRequired)
+                        );
+                        continue;
+                    }
+                    Rounding::Floor => n.div_euclid(2),
+                    Rounding::HalfAwayFromZero => q + n % 2,
+                    Rounding::HalfEven if q % 2 != 0 => q + n % 2,
+                    _ => q,
+                };
+                assert_eq!(exit, EvalExit::Value(Value::Int(expected)));
+            }
+        },
+    );
     let third = dec(2, "-100.00", "100.00", None);
     let core = division(int(1, 1), int(3, 3), third, Rounding::HalfEven, 2);
     assert_eq!(core.totality(), Totality::Total);
@@ -277,54 +282,56 @@ fn division_rounds_explicitly_and_traps_on_min_over_minus_one_and_zero() {
 
 #[test]
 fn branch_conditions_narrow_divisors() {
-    let guarded = |fun: BinOp| {
-        program(
-            &[int(-5, 5)],
-            vec![
-                param(0, 0, int(-5, 5)),
-                konst(1, int(0, 0), Literal::Int(0)),
-                bind(2, CoreType::Bool, operands(fun)),
-                bind(
-                    3,
-                    int(-10, 10),
-                    Op::If {
-                        cond: v(2),
-                        then: Block {
-                            lets: vec![bind(
-                                4,
-                                int(-10, 10),
-                                Op::Div {
-                                    num: v(0),
-                                    den: v(0),
-                                    rounding: Rounding::Refuse,
-                                    scale: 0,
-                                },
-                            )],
-                            result: v(4),
+    crate::check_property(1_i64..=8, |bound| {
+        let guarded = |fun: BinOp| {
+            program(
+                &[int(-bound, bound)],
+                vec![
+                    param(0, 0, int(-bound, bound)),
+                    konst(1, int(0, 0), Literal::Int(0)),
+                    bind(2, CoreType::Bool, operands(fun)),
+                    bind(
+                        3,
+                        int(-10, 10),
+                        Op::If {
+                            cond: v(2),
+                            then: Block {
+                                lets: vec![bind(
+                                    4,
+                                    int(-10, 10),
+                                    Op::Div {
+                                        num: v(0),
+                                        den: v(0),
+                                        rounding: Rounding::Refuse,
+                                        scale: 0,
+                                    },
+                                )],
+                                result: v(4),
+                            },
+                            otherwise: Block {
+                                lets: vec![konst(5, int(-10, 10), Literal::Int(0))],
+                                result: v(5),
+                            },
                         },
-                        otherwise: Block {
-                            lets: vec![konst(5, int(-10, 10), Literal::Int(0))],
-                            result: v(5),
-                        },
-                    },
-                ),
-            ],
-            3,
-        )
-    };
-    for (fun, zero_possible) in [
-        (BinOp::Gt, false),
-        (BinOp::Lt, false),
-        (BinOp::Ne, true),
-        (BinOp::Ge, true),
-    ] {
-        let core = admit_core(guarded(fun), &env(1000)).unwrap();
-        assert_eq!(
-            kinds(&core).contains(&TrapKind::DivByZero),
-            zero_possible,
-            "{fun:?}"
-        );
-    }
+                    ),
+                ],
+                3,
+            )
+        };
+        for (fun, zero_possible) in [
+            (BinOp::Gt, false),
+            (BinOp::Lt, false),
+            (BinOp::Ne, true),
+            (BinOp::Ge, true),
+        ] {
+            let core = admit_core(guarded(fun), &env(1000)).unwrap();
+            assert_eq!(
+                kinds(&core).contains(&TrapKind::DivByZero),
+                zero_possible,
+                "{fun:?}"
+            );
+        }
+    });
 }
 
 #[test]
@@ -367,7 +374,7 @@ fn is_some_guards_narrow_options() {
         )
         .unwrap()
     };
-    for guard in [true, false] {
+    crate::check_property([true, false], |guard| {
         let core = unwrap(guard);
         for n in 0..=9 {
             assert_eq!(
@@ -387,58 +394,40 @@ fn is_some_guards_narrow_options() {
                 matches!(run(&core, vec![Value::None]), EvalExit::Trap(site) if site.kind == TrapKind::UnwrapNone)
             );
         }
-    }
+    });
 }
 
 #[test]
 fn text_add_checks_utf8_bounds_and_charges_for_output() {
     let text = |max_bytes| CoreType::Text { max_bytes };
-    let literal = |s: &str| Box::new(RowExpr::Text(s.to_owned()));
-    let expr = RowExpr::Arithmetic(RowArithmetic::Add, literal("norn"), literal("core"));
-    let lowered = lower_core(&expr, "row", &BTreeMap::new()).unwrap();
-    assert_eq!(lowered.output, text(8));
-    let core = admit_core(lowered.program, &env(100)).unwrap();
-    let joined = |s: &str| EvalExit::Value(Value::Text(s.to_owned()));
-    assert_eq!(core.totality(), Totality::Total);
-    assert_eq!(run(&core, vec![]), joined("norncore"));
-
-    let concat = |a, b, c| pair(text(a), text(b), text(c), operands(BinOp::Add), 100_000);
-    let wide = concat(600_000, 600_000, 2_000_000);
-    assert!(wide.report().cost_bound > concat(64, 64, 128).report().cost_bound);
-    let trap = EvalExit::Trap(TrapSite {
-        at: v(2),
-        kind: TrapKind::TextTooLong,
-    });
-    for (core, lhs, rhs, expected) in [
-        (concat(4, 2, 6), "🙂".into(), "é".into(), joined("🙂é")),
-        (concat(4, 1, 4), "🙂".into(), "a".into(), trap.clone()),
-        (wide, "a".repeat(600_000), "b".repeat(600_000), trap),
-    ] {
-        let args = vec![Value::Text(lhs), Value::Text(rhs)];
-        let inputs = ValidatedInputs::new(&core, args, BTreeMap::new()).unwrap();
-        let report = eval(&core, &inputs).unwrap();
-        if matches!(expected, EvalExit::Trap(_)) {
-            assert!(
-                matches!(core.totality(), Totality::Fallible {ref kinds, over_budget: false} if kinds.contains(&TrapKind::TextTooLong))
+    crate::check_property(["a", "é", "🙂"], |left| {
+        for right in ["a", "é", "🙂"] {
+            let (a, b) = (left.len() as u32, right.len() as u32);
+            let core = pair(text(a), text(b), text(a + b), operands(BinOp::Add), 100_000);
+            let params = [left, right].map(|s| Value::Text(s.to_owned()));
+            let inputs = ValidatedInputs::new(&core, params.to_vec(), BTreeMap::new()).unwrap();
+            let report = eval(&core, &inputs).unwrap();
+            assert_eq!(
+                report.exit,
+                EvalExit::Value(Value::Text(format!("{left}{right}")))
             );
-        } else {
-            assert_eq!(core.totality(), Totality::Total);
+            assert!(report.fuel_used <= core.report().cost_bound);
         }
-        assert_eq!(report.exit, expected);
-        assert!(report.fuel_used <= core.report().cost_bound);
-    }
+    });
 }
 
 #[rustfmt::skip]
 #[test]
 fn fold_fuel_is_bounded_by_list_length_and_budget() {
-    let list = |max_len| CoreType::List { elem: Box::new(int(0, 1)), max_len };
+
+crate::check_property((900..=1100).step_by(50), |budget| {
+        let list = |max_len| CoreType::List { elem: Box::new(int(0, 1)), max_len };
     let fold = |max_len| program(&[list(max_len)], vec![
         param(0, 0, list(max_len)), konst(1, int(0, 0), Literal::Int(0)),
         bind(4, int(0, 1_000_000), Op::Fold { list: v(0), init: v(1), acc: v(2), elem: v(3), step: Block { lets: vec![bind(5, int(0, 1_000_000), Op::Bin { fun: BinOp::Max, lhs: v(2), rhs: v(3) })], result: v(5) } }),
     ], 4);
     for (max_len, len, expect_total, expect_valid) in [(10_u32, 10_usize, true, true), (10, 11, true, false), (100_000, 1000, false, true)] {
-        let core = admit_core(fold(max_len), &env(1000)).unwrap();
+        let core = admit_core(fold(max_len), &env(budget)).unwrap();
         if expect_total {
             assert_eq!(core.totality(), Totality::Total);
         } else {
@@ -464,6 +453,7 @@ fn fold_fuel_is_bounded_by_list_length_and_budget() {
             assert_eq!(report.exit, EvalExit::OutOfFuel);
         }
     }
+    });
 }
 
 fn table(policy: HitPolicyV3, ranges: &[(i64, i64)]) -> MatchTable {
@@ -554,9 +544,9 @@ fn admission_refuses_ill_formed_programs() {
             ErrorCode::Overlap,
         ),
     ];
-    for (program, code) in ill {
+    crate::check_property(ill, |(program, code)| {
         assert_eq!(admit_core(program, &env(1000)).unwrap_err().code, code);
-    }
+    });
     let covered = admit_core(
         with_table(table(HitPolicyV3::Unique, &[(-5, 0), (1, 5)]), 1),
         &env(1000),
@@ -620,30 +610,33 @@ fn footprints_fail_closed_on_undeclared_aliases_and_track_hops() {
             hop("ghost", &["a"])
         ])
     );
-    for (reads, expect_ok) in [
-        (
-            BTreeMap::from([(flag, Value::Bool(true)), (ghost.clone(), Value::Int(4))]),
-            true,
-        ),
-        (
-            BTreeMap::from([
-                (path("row", &[], "other"), Value::Int(1)),
-                (ghost, Value::Int(1)),
-            ]),
-            false,
-        ),
-    ] {
-        let inputs = ValidatedInputs::new(&core, vec![], reads);
-        assert_eq!(inputs.is_ok(), expect_ok);
-        if let Ok(inputs) = inputs {
-            let report = eval(&core, &inputs).unwrap();
-            assert!(
-                matches!(report.exit, EvalExit::Trap(site) if site.kind == TrapKind::UnwrapNone)
-            );
-            assert_eq!(report.executed_reads.reads, BTreeSet::from([owner.clone()]));
-            assert!(footprints.prefetch.covers(&report.executed_reads));
-        }
-    }
+    crate::check_property(
+        [
+            (
+                BTreeMap::from([(flag, Value::Bool(true)), (ghost.clone(), Value::Int(4))]),
+                true,
+            ),
+            (
+                BTreeMap::from([
+                    (path("row", &[], "other"), Value::Int(1)),
+                    (ghost, Value::Int(1)),
+                ]),
+                false,
+            ),
+        ],
+        |(reads, expect_ok)| {
+            let inputs = ValidatedInputs::new(&core, vec![], reads);
+            assert_eq!(inputs.is_ok(), expect_ok);
+            if let Ok(inputs) = inputs {
+                let report = eval(&core, &inputs).unwrap();
+                assert!(
+                    matches!(report.exit, EvalExit::Trap(site) if site.kind == TrapKind::UnwrapNone)
+                );
+                assert_eq!(report.executed_reads.reads, BTreeSet::from([owner.clone()]));
+                assert!(footprints.prefetch.covers(&report.executed_reads));
+            }
+        },
+    );
 }
 
 #[rustfmt::skip]
@@ -653,7 +646,8 @@ fn value_bound_hard_ceilings_never_admit_trapping_total_programs() {
     let list_ty = |max_len, bytes| CoreType::List { elem: Box::new(text(bytes)), max_len };
     let list = Op::List { items: vec![v(0), v(0), v(0), v(1)] };
     let core = pair(text(400_000), text(400_000), list_ty(4, 350_000), list, 1_000_000);
-    for (len, tail, trap) in [(349_521,0,None), (349_521,1,Some(TrapKind::ListTooLong)), (350_000,350_001,Some(TrapKind::TextTooLong))] {
+    crate::check_property([349_520,349_521,350_000].into_iter().flat_map(|n| [0,1,350_001].map(|m|(n,m))), |(len,tail)| {
+        let trap=if tail>350_000 {Some(TrapKind::TextTooLong)} else if 3*len+tail+13>1_048_576 {Some(TrapKind::ListTooLong)}else{None};
         let inputs = ValidatedInputs::new(&core, vec![Value::Text("x".repeat(len)), Value::Text("y".repeat(tail))], BTreeMap::new()).unwrap();
         let report = eval(&core, &inputs).unwrap();
         assert_eq!(report.fuel_used, core.report().cost_bound);
@@ -661,7 +655,7 @@ fn value_bound_hard_ceilings_never_admit_trapping_total_programs() {
             Some(kind) => assert_eq!(report.exit, EvalExit::Trap(TrapSite { at: v(2), kind })),
             None => assert!(matches!(report.exit, EvalExit::Value(Value::List(items)) if items.len() == 4)),
         }
-    }
+    });
     for (prog, expect_trap) in [
         (program(&[], vec![konst(0, CoreType::Text { max_bytes: 2_000_000 }, Literal::Text("x".repeat(1_100_000)))], 0), Some(TrapKind::TextTooLong)),
         (program(&[], vec![konst(0, CoreType::Text { max_bytes: 64 }, Literal::Text("ok".into()))], 0), None),

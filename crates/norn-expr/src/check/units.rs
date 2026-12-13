@@ -535,28 +535,31 @@ mod tests {
             links: Vec::new(),
             property: norn_ir::PropertyId("currency".into()),
         };
-        for (code, ok) in [
-            ("USD", true),
-            ("usd", false),
-            ("US", false),
-            ("USDD", false),
-            ("bad", false),
-        ] {
-            let env = ZenTypeEnv::input_only(BTreeMap::new(), crate::EnvOptions::default())
-                .unwrap()
-                .bind_operand(
-                    "currency",
-                    Type::Enum {
-                        values: vec![code.into()],
-                    },
-                )
-                .unwrap();
-            assert_eq!(
-                currency(&env, None, &path),
-                ok.then(|| code.to_owned()),
-                "{code}"
-            );
-        }
+        crate::check_property(
+            [
+                ("USD", true),
+                ("usd", false),
+                ("US", false),
+                ("USDD", false),
+                ("bad", false),
+            ],
+            |(code, ok)| {
+                let env = ZenTypeEnv::input_only(BTreeMap::new(), crate::EnvOptions::default())
+                    .unwrap()
+                    .bind_operand(
+                        "currency",
+                        Type::Enum {
+                            values: vec![code.into()],
+                        },
+                    )
+                    .unwrap();
+                assert_eq!(
+                    currency(&env, None, &path),
+                    ok.then(|| code.to_owned()),
+                    "{code}"
+                );
+            },
+        );
         let seg = |s: &str| vec![s.to_owned(), "currency".to_owned()];
         let (obs, pay, oth) = (seg("obs"), seg("payout"), seg("other"));
         let eq_c = [EqualsCode {

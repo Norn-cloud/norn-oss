@@ -316,16 +316,19 @@ mod tests {
 
     #[test]
     fn unknown_requires_reason_and_levels_never_accept_proved() {
-        for value in [
-            json!({"kind":"unknown"}),
-            json!({"kind":"proved"}),
-            json!({"kind":"bounded-pass","reason":"extra"}),
-        ] {
-            assert!(
-                serde_json::from_value::<GuaranteeVerdict>(value.clone()).is_err(),
-                "{value}"
-            );
-        }
+        crate::check_property(
+            [
+                json!({"kind":"unknown"}),
+                json!({"kind":"proved"}),
+                json!({"kind":"bounded-pass","reason":"extra"}),
+            ],
+            |value| {
+                assert!(
+                    serde_json::from_value::<GuaranteeVerdict>(value.clone()).is_err(),
+                    "{value}"
+                );
+            },
+        );
         assert!(serde_json::from_value::<GuaranteeLevel>(json!({"kind":"proved"})).is_err());
         assert_eq!(
             serde_json::from_value::<GuaranteeVerdict>(
@@ -358,11 +361,11 @@ mod tests {
 
     #[test]
     fn unknown_reasons_refuse_empty_and_whitespace() {
-        for reason in ["", " ", "\t\n", "\u{2003}"] {
+        crate::check_property(["", " ", "\t\n", "\u{2003}"], |reason| {
             let value = json!({"kind":"unknown", "reason":reason});
             assert!(serde_json::from_value::<GuaranteeVerdict>(value.clone()).is_err());
             assert!(serde_json::from_value::<GuaranteeLevel>(value).is_err());
-        }
+        });
         for coefficient in [i64::MIN, i64::MAX] {
             let value = GuaranteeScalar {
                 coefficient,
@@ -383,7 +386,7 @@ mod tests {
     fn ineligible_goals_require_unknown_on_both_wire_boundaries() {
         use super::GoalGuarantee;
         let unknown = json!({"kind":"unknown","reason":"outside qualified fragment"});
-        for eligible in [false, true] {
+        crate::check_property([false, true], |eligible| {
             for verdict in [
                 unknown.clone(),
                 json!({"kind":"bounded-pass"}),
@@ -406,7 +409,7 @@ mod tests {
                     assert_eq!(serde_json::to_value(&constructed).is_ok(), valid);
                 }
             }
-        }
+        });
     }
 
     fn valid_document() -> super::GuaranteesDocument {

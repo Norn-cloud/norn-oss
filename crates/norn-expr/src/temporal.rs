@@ -663,23 +663,26 @@ mod tests {
 
     #[test]
     fn naming_series_date_refuses_extreme_instants_without_panicking() {
-        for (epoch_millis, timezone) in [
-            (8_210_266_876_799_999, "Etc/GMT-14"),
-            (-8_334_601_315_200_000, "Etc/GMT+12"),
-            (i64::MAX, "UTC"),
-            (i64::MIN, "UTC"),
-        ] {
-            assert_eq!(
-                naming_series_date_at(epoch_millis, timezone),
-                Err(TemporalError::InstantOutOfRange),
-                "{epoch_millis} in {timezone}"
-            );
-        }
+        crate::check_property(
+            [
+                (8_210_266_876_799_999, "Etc/GMT-14"),
+                (-8_334_601_315_200_000, "Etc/GMT+12"),
+                (i64::MAX, "UTC"),
+                (i64::MIN, "UTC"),
+            ],
+            |(epoch_millis, timezone)| {
+                assert_eq!(
+                    naming_series_date_at(epoch_millis, timezone),
+                    Err(TemporalError::InstantOutOfRange),
+                    "{epoch_millis} in {timezone}"
+                );
+            },
+        );
     }
 
     #[test]
     fn the_zone_names_are_exactly_chrono_tz_0_10_4s() {
-        for bundle in [TzdbBundle::v2025b(), TzdbBundle::v2026c()] {
+        crate::check_property([TzdbBundle::v2025b(), TzdbBundle::v2026c()], |bundle| {
             let names: Vec<&str> = bundle.zone_names().collect();
             assert_eq!(names.len(), 597, "release {}", bundle.release());
             for name in &names {
@@ -706,12 +709,12 @@ mod tests {
                     "{name:?}"
                 );
             }
-        }
+        });
     }
 
     #[test]
     fn resolve_local_timestamp_refuses_year_0001_and_9999_utc_shift_overflow() {
-        for hour in 0..24_i32 {
+        crate::check_property(0..24_i32, |hour| {
             for (date, zone, delta) in [
                 ("0001-01-01", "Etc/GMT-9", -9),
                 ("9999-12-31", "Etc/GMT+5", 5),
@@ -730,6 +733,6 @@ mod tests {
                     );
                 }
             }
-        }
+        });
     }
 }

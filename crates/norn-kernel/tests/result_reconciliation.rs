@@ -398,55 +398,57 @@ fn completion_history_fences_old_generations_and_keeps_one_terminal_result() {
 }
 #[test]
 fn completion_fences_revocation_cancellation_generation_and_deadline() {
-    let case = Case::new("wasm");
-    let mut scope = context();
-    stationary(
-        case.deliver(&case.receipt, &scope, true),
-        &case,
-        Classification::Rejected,
-        RefusalReason::Unauthorized {
-            reason: "authority.revoked".into(),
-        },
-    );
-    let mut cancelled = case.clone();
-    cancelled.state = cancelled.state.cancel().unwrap();
-    stationary(
-        cancelled.run(),
-        &cancelled,
-        Classification::Superseded,
-        RefusalReason::Cancelled,
-    );
-    let mut reissued = case.clone();
-    reissued.repin(|i| i.run.generation = 2);
-    stationary(
-        reissued.deliver(&case.receipt, &scope, false),
-        &reissued,
-        Classification::Superseded,
-        RefusalReason::Fenced {
-            current: Generation(2),
-        },
-    );
-    accepted(reissued.run());
-    let mut future = case.receipt.clone();
-    future.run.generation = 5;
-    assert_eq!(
-        refused(case.deliver(&future, &scope, false)).reason,
-        RefusalReason::NotOwned
-    );
-    scope.now = LogicalTime::from_millis(DEADLINE.saturating_add(1));
-    stationary(
-        case.deliver(&case.receipt, &scope, false),
-        &case,
-        Classification::Superseded,
-        RefusalReason::DeadlinePassed { deadline: DEADLINE },
-    );
-    scope.policy.accept_late = true;
-    accepted(case.deliver(&case.receipt, &scope, false));
-    let mut effectful = Case::new("effectful");
-    effectful.view.set(CONVERSATION, "conv-42", 99);
-    effectful.view.epochs.insert(MESSAGE.into(), 1000);
-    let observation = accepted(effectful.run());
-    assert!(observation.reads.is_empty() && observation.destination.is_none());
+    norn_testkit::finite::check_property(1..=8, |late| {
+        let case = Case::new("wasm");
+        let mut scope = context();
+        stationary(
+            case.deliver(&case.receipt, &scope, true),
+            &case,
+            Classification::Rejected,
+            RefusalReason::Unauthorized {
+                reason: "authority.revoked".into(),
+            },
+        );
+        let mut cancelled = case.clone();
+        cancelled.state = cancelled.state.cancel().unwrap();
+        stationary(
+            cancelled.run(),
+            &cancelled,
+            Classification::Superseded,
+            RefusalReason::Cancelled,
+        );
+        let mut reissued = case.clone();
+        reissued.repin(|i| i.run.generation = 2);
+        stationary(
+            reissued.deliver(&case.receipt, &scope, false),
+            &reissued,
+            Classification::Superseded,
+            RefusalReason::Fenced {
+                current: Generation(2),
+            },
+        );
+        accepted(reissued.run());
+        let mut future = case.receipt.clone();
+        future.run.generation = 5;
+        assert_eq!(
+            refused(case.deliver(&future, &scope, false)).reason,
+            RefusalReason::NotOwned
+        );
+        scope.now = LogicalTime::from_millis(DEADLINE.saturating_add(late));
+        stationary(
+            case.deliver(&case.receipt, &scope, false),
+            &case,
+            Classification::Superseded,
+            RefusalReason::DeadlinePassed { deadline: DEADLINE },
+        );
+        scope.policy.accept_late = true;
+        accepted(case.deliver(&case.receipt, &scope, false));
+        let mut effectful = Case::new("effectful");
+        effectful.view.set(CONVERSATION, "conv-42", 99);
+        effectful.view.epochs.insert(MESSAGE.into(), 1000);
+        let observation = accepted(effectful.run());
+        assert!(observation.reads.is_empty() && observation.destination.is_none());
+    });
 }
 #[test]
 fn completion_requires_a_bound_authenticated_in_scope_receipt() {
@@ -485,7 +487,7 @@ fn completion_requires_a_bound_authenticated_in_scope_receipt() {
             invalid("function.receipt.output_manifest_mismatch"),
         ),
     ];
-    for profile in ["wasm", "container"] {
+    norn_testkit::finite::check_property(["wasm", "container"], |profile| {
         let case = Case::new(profile);
         let scope = context();
         for (edit, reason) in &edits {
@@ -523,11 +525,11 @@ fn completion_requires_a_bound_authenticated_in_scope_receipt() {
                 (case.state.clone(), None)
             );
         }
-    }
+    });
 }
 #[test]
 fn destination_cas_rejects_moved_owners_and_survives_acceptance() {
-    for version in [4, 5, 6] {
+    norn_testkit::finite::check_property([4, 5, 6], |version| {
         let mut case = Case::new("container");
         case.view.set("dam.Document", "doc-9", version);
         if version != 5 {
@@ -540,7 +542,7 @@ fn destination_cas_rejects_moved_owners_and_survives_acceptance() {
                     current: version,
                 },
             );
-            continue;
+            return;
         }
         let acceptance = accepted(case.run());
         let owner = pin("dam.Document", "doc-9", 5);
@@ -568,7 +570,7 @@ fn destination_cas_rejects_moved_owners_and_survives_acceptance() {
                 .reads,
             [owner]
         );
-    }
+    });
 }
 fn put(ty: &str, id: &str, version: u64, label: &str) -> FactWrite {
     put_fact(
@@ -579,7 +581,7 @@ fn put(ty: &str, id: &str, version: u64, label: &str) -> FactWrite {
 }
 #[test]
 fn reconciliation_cas_consumes_the_delivery_only_on_commit() {
-    for race in [false, true] {
+    norn_testkit::finite::check_property([false, true], |race| {
         let mut case = Case::new("wasm");
         case.repin(|i| i.dependency.facts[0].version = 1);
         let receipt = case.receipt.clone();
@@ -645,7 +647,7 @@ fn reconciliation_cas_consumes_the_delivery_only_on_commit() {
             result.unwrap();
             assert!(cell.perform().unwrap().is_none());
         }
-    }
+    });
 }
 struct ReceiptStore<'a>(ReceiptResolution<'a>, &'a Digest);
 impl AcceptedReceiptStore for ReceiptStore<'_> {

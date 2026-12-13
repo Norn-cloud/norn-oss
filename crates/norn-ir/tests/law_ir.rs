@@ -59,20 +59,24 @@ fn law_instance_contract_keeps_identity_and_diamond_paths_separate_from_law_ir()
     );
     assert!(serde_json::from_value::<LawIR>(wire.clone()).is_err());
     assert_eq!(wire["paths"].as_array().expect("paths").len(), 2);
-    for field in [
-        "lawDigest",
-        "subjectDigest",
-        "origin",
-        "paths",
-        "instancePaths",
-        "bindings",
-    ] {
-        let mut invalid = wire.clone();
-        invalid.as_object_mut().expect("instance").remove(field);
-        assert!(
-            serde_json::from_value::<norn_ir::verification::EffectiveLawInstance>(invalid).is_err()
-        );
-    }
+    crate::check_property(
+        [
+            "lawDigest",
+            "subjectDigest",
+            "origin",
+            "paths",
+            "instancePaths",
+            "bindings",
+        ],
+        |field| {
+            let mut invalid = wire.clone();
+            invalid.as_object_mut().expect("instance").remove(field);
+            assert!(
+                serde_json::from_value::<norn_ir::verification::EffectiveLawInstance>(invalid)
+                    .is_err()
+            );
+        },
+    );
     let mut invalid = wire;
     invalid["proved"] = serde_json::json!(true);
     assert!(
@@ -104,7 +108,7 @@ fn law_contained_contract_retains_exact_instance_paths_and_refuses_missing_pins(
             .expect("instance"),
         instance
     );
-    for field in ["instanceId", "pack"] {
+    crate::check_property(["instanceId", "pack"], |field| {
         let mut invalid = wire.clone();
         invalid["instancePaths"][0][1]
             .as_object_mut()
@@ -113,7 +117,7 @@ fn law_contained_contract_retains_exact_instance_paths_and_refuses_missing_pins(
         assert!(
             serde_json::from_value::<norn_ir::verification::EffectiveLawInstance>(invalid).is_err()
         );
-    }
+    });
     let mut invalid = wire;
     invalid["instancePaths"][0][1]["pack"]
         .as_object_mut()
@@ -204,7 +208,7 @@ fn every_repository_law_keeps_its_canonical_bytes_and_pin() {
     let golden_path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/law-pins.json");
     let mut pins = serde_json::Map::new();
-    for (key, raw) in repository_laws() {
+    crate::check_property(repository_laws(), |(key, raw)| {
         let law: LawIR = serde_json::from_value(raw.clone())
             .unwrap_or_else(|error| panic!("{key} decodes as LawIR: {error}"));
         let source = canonicalize_json(serde_json::to_vec(&raw).expect("raw bytes"))
@@ -218,7 +222,7 @@ fn every_repository_law_keeps_its_canonical_bytes_and_pin() {
                 HashProfile::Norn1.hash_canonical_bytes(&encoded)
             )),
         );
-    }
+    });
     assert!(
         pins.len() >= 10,
         "found only {} laws; the scan is broken",

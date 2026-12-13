@@ -98,89 +98,91 @@ fn spend_exists(cell: &Cell, code: &str) -> bool {
 }
 #[test]
 fn aggregate_edges_bounds_visibility_and_concurrency_table() {
-    let types = types();
-    let catalog = TypeCatalog::new(&types);
-    let mut cell = entries();
-    for (inc, pre, code, want_err) in [
-        (
-            false,
-            &["aggregates.total == 35.25", "aggregates.entries == 2"][..],
-            "S1",
-            None,
-        ),
-        (
-            true,
-            &["aggregates.total == 135.24", "aggregates.entries == 3"],
-            "S2",
-            None,
-        ),
-        (
-            false,
-            &["aggregates.total == 135.24"],
-            "S3",
-            Some("action.precondition_failed"),
-        ),
-    ] {
-        let act = action(inc, 10, pre);
-        let res = commit_action(&mut cell, &catalog, &call(&act, code), &ALLOW);
-        match want_err {
-            None => assert!(matches!(res.expect(code), ActionOutcome::Committed { .. })),
-            Some(err) => assert_eq!(res.expect_err(code).code(), err),
+    norn_testkit::finite::check_property(4..=12, |limit| {
+        let types = types();
+        let catalog = TypeCatalog::new(&types);
+        let mut cell = entries();
+        for (inc, pre, code, want_err) in [
+            (
+                false,
+                &["aggregates.total == 35.25", "aggregates.entries == 2"][..],
+                "S1",
+                None,
+            ),
+            (
+                true,
+                &["aggregates.total == 135.24", "aggregates.entries == 3"],
+                "S2",
+                None,
+            ),
+            (
+                false,
+                &["aggregates.total == 135.24"],
+                "S3",
+                Some("action.precondition_failed"),
+            ),
+        ] {
+            let act = action(inc, 10, pre);
+            let res = commit_action(&mut cell, &catalog, &call(&act, code), &ALLOW);
+            match want_err {
+                None => assert!(matches!(res.expect(code), ActionOutcome::Committed { .. })),
+                Some(err) => assert_eq!(res.expect_err(code).code(), err),
+            }
+            assert_eq!(spend_exists(&cell, code), want_err.is_none());
         }
-        assert_eq!(spend_exists(&cell, code), want_err.is_none());
-    }
-    let bounded = action(false, 1, &["aggregates.entries >= 0"]);
-    let open = action(false, 10, &["aggregates.entries >= 0"]);
-    let mut big = entries();
-    let pad = "x".repeat(100_000);
-    for id in ["E1", "E2", "E3"] {
-        put(
-            &mut big,
-            id,
-            json!({"account": "A", "booked_on": "2026-11-05", "amount": 1.00, "note": pad}),
-        );
-    }
-    let hidden = Authorizer(Some("E2"));
-    for (mut c, act, auth, err) in [
-        (
-            entries(),
-            &bounded,
-            &ALLOW,
-            "action.aggregate_bound_exceeded",
-        ),
-        (big, &open, &ALLOW, "action.aggregate_bytes_exceeded"),
-        (entries(), &open, &hidden, "action.target_not_found"),
-    ] {
-        assert_eq!(
-            commit_action(&mut c, &catalog, &call(act, "S1"), auth)
-                .expect_err(err)
-                .code(),
-            err
-        );
-        assert!(!spend_exists(&c, "S1"));
-    }
-    let exact = action(false, 10, &["aggregates.total == 35.25"]);
-    for (date, stale) in [("2026-11-20", true), ("2026-12-20", false)] {
-        let mut h = HookCell::on_commit_once(entries(), move |c| {
+        let bounded = action(false, 1, &["aggregates.entries >= 0"]);
+        let open = action(false, limit, &["aggregates.entries >= 0"]);
+        let mut big = entries();
+        let pad = "x".repeat(100_000);
+        for id in ["E1", "E2", "E3"] {
             put(
-                c,
-                "E9",
-                json!({"account": "A", "booked_on": date, "amount": 1.00}),
+                &mut big,
+                id,
+                json!({"account": "A", "booked_on": "2026-11-05", "amount": 1.00, "note": pad}),
             );
-        });
-        let res = commit_action(&mut h, &catalog, &call(&exact, "S1"), &ALLOW);
-        if stale {
-            assert_eq!(res.expect_err(date).code(), "action.aggregate_stale_read");
-        } else {
-            res.expect(date);
         }
-        assert_eq!(spend_exists(&h.cell(), "S1"), !stale);
-    }
-    let mut no_pred = HookCell::without_predicates(entries());
-    assert_eq!(
-        commit_action(&mut no_pred, &catalog, &call(&open, "S1"), &ALLOW)
-            .expect_err("no pred")
-            .code(),
-        "action.target_not_found"
-    );
+        let hidden = Authorizer(Some("E2"));
+        for (mut c, act, auth, err) in [
+            (
+                entries(),
+                &bounded,
+                &ALLOW,
+                "action.aggregate_bound_exceeded",
+            ),
+            (big, &open, &ALLOW, "action.aggregate_bytes_exceeded"),
+            (entries(), &open, &hidden, "action.target_not_found"),
+        ] {
+            assert_eq!(
+                commit_action(&mut c, &catalog, &call(act, "S1"), auth)
+                    .expect_err(err)
+                    .code(),
+                err
+            );
+            assert!(!spend_exists(&c, "S1"));
+        }
+        let exact = action(false, limit, &["aggregates.total == 35.25"]);
+        for (date, stale) in [("2026-11-20", true), ("2026-12-20", false)] {
+            let mut h = HookCell::on_commit_once(entries(), move |c| {
+                put(
+                    c,
+                    "E9",
+                    json!({"account": "A", "booked_on": date, "amount": 1.00}),
+                );
+            });
+            let res = commit_action(&mut h, &catalog, &call(&exact, "S1"), &ALLOW);
+            if stale {
+                assert_eq!(res.expect_err(date).code(), "action.aggregate_stale_read");
+            } else {
+                res.expect(date);
+            }
+            assert_eq!(spend_exists(&h.cell(), "S1"), !stale);
+        }
+        let mut no_pred = HookCell::without_predicates(entries());
+        assert_eq!(
+            commit_action(&mut no_pred, &catalog, &call(&open, "S1"), &ALLOW)
+                .expect_err("no pred")
+                .code(),
+            "action.target_not_found"
+        );
+    });
 }

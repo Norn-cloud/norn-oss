@@ -145,14 +145,19 @@ mod tests {
 
     #[test]
     fn keys_colliding_after_nfc_are_refused() {
-        let composed = Value::object([("\u{e9}", Value::from(1)), ("x", Value::from(2))]);
-        assert!(to_variable(&composed).is_ok());
-        let colliding = Value::object([("\u{e9}", Value::from(1)), ("e\u{301}", Value::from(2))]);
-        assert_eq!(
-            to_variable(&colliding).err(),
-            Some(ExprError::KeyCollision {
-                key: "\u{e9}".to_owned()
-            })
-        );
+        crate::check_property(["", "a", "b", "é"], |suffix| {
+            let a = format!("é{suffix}");
+            let b = format!("e\u{301}{suffix}");
+            let composed = Value::object([(a.as_str(), Value::from(1)), ("x", Value::from(2))]);
+            assert!(to_variable(&composed).is_ok());
+            let colliding =
+                Value::object([(a.as_str(), Value::from(1)), (b.as_str(), Value::from(2))]);
+            assert_eq!(
+                to_variable(&colliding).err(),
+                Some(ExprError::KeyCollision {
+                    key: a.as_str().to_owned()
+                })
+            );
+        });
     }
 }

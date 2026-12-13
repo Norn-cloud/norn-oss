@@ -23,11 +23,11 @@ fn scoped_goal_records_drive_graph_and_integer_solve() -> TestResult {
     let [mut goal, mut obj, mut limit]: [scoped::Fact; 3] = serde_json::from_str(include_str!("fixtures/goals.json"))?;
     let metric = "bi.CertifiedMetric.freshness_sla_ms";
     let text = "bi.CertifiedMetric.id";
-    for (target, field, predicate, expected) in [
+    crate::check_oracle([
         ("missing.metric", metric, "== 1", None), (metric, text, "== 1", None),
         (text, metric, "== 1", None), (metric, metric, "== 9007199254740993", None),
         (metric, metric, "== 7", Some(7)),
-    ] {
+    ], |(target, field, predicate, expected)| -> TestResult {
         obj.values.insert("metric_expr".into(), Text(target.into()));
         limit.values.insert("predicate_expr".into(), Text(format!("{field} {predicate}")));
         let facts = [goal.clone(), obj.clone(), limit.clone()];
@@ -39,7 +39,8 @@ fn scoped_goal_records_drive_graph_and_integer_solve() -> TestResult {
             let reason = if field == target { "no exact f64" } else { "declared integer" };
             assert!(result.is_err_and(|e| e.to_string().contains(reason)), "{target} {field} {predicate}");
         }
-    }
+        Ok(())
+})?;
     defs.push(serde_json::from_str(include_str!("../../../registry/packs/analytics/artifacts/bi.CertifiedMetric.freshness_sla_positive.law.json"))?);
     limit.values.insert("predicate_expr".into(), Text(format!("{metric} <= 10")));
     for seq in [4, 2, 1] {
@@ -64,7 +65,9 @@ fn scoped_goal_records_drive_graph_and_integer_solve() -> TestResult {
 #[test]
 #[rustfmt::skip]
 fn scoped_measure_and_plan_controls() -> TestResult {
-    let defs = [
+
+crate::check_oracle(["control","separation","audit"], |policy_id| -> TestResult {
+        let defs = [
         serde_json::from_str(include_str!("../../../registry/packs/cloud/artifacts/cloud.Organization.entity.json"))?,
         serde_json::from_str(include_str!("../../../registry/packs/compute-units/artifacts/units.compute.UnitDefinition.entity.json"))?,
     ];
@@ -73,7 +76,7 @@ fn scoped_measure_and_plan_controls() -> TestResult {
     let query = scoped::Projection::new(&defs, &scope, &history)?;
     let discovery = query.discover()?.evidence;
     assert_eq!((discovery.conformance.checked_transitions, discovery.conformance.violations.len()), (2, 0));
-    let policy = serde_json::from_value(json!({"id":"control","segregation_of_duties":[],"privileged_actions":{"close":"approve"}}))?;
+    let policy = serde_json::from_value(json!({"id":policy_id,"segregation_of_duties":[],"privileged_actions":{"close":"approve"}}))?;
     assert_eq!(query.compliance(&policy, "approval", 9)?.evidence.findings.len(), 1);
     let comparison = serde_json::from_value(json!({"kind":"cloud.Organization","price":"max_cells","quantity":"active_cells","currency":"display_name","unit":"plan","baseline_ms":1,"actual_ms":2}))?;
     let v = query.variance(&comparison)?.evidence;
@@ -91,7 +94,9 @@ fn scoped_measure_and_plan_controls() -> TestResult {
             assert!(matches!(result?.evidence.plan.decisions.as_slice(), [d] if (d.quantity - 10.0).abs() < 1e-6));
         }
     }
-    Ok(())
+        Ok(())
+})?;
+Ok(())
 }
 const MODEL: &str = r#"{"consumption": {"order": "linear"}, "lifecycles": {"order": {"property": "status", "initial": ["open"], "terminal": ["shipped"], "transitions": [{"id": "approve", "from": ["open"], "to": "approved"}, {"id": "ship", "from": ["approved"], "to": "shipped"}]}}}"#;
 const SNAPSHOT: &str = r#"{"sequence": 7, "definition_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#;
@@ -117,9 +122,11 @@ fn columnar_plan_ocel_conformance_and_replay() -> Result<(), Box<dyn std::error:
     let receipt = plan(&fc, &sup, &ops, &SolverConfig::default())?;
     let pl = &receipt.plan;
     assert!(matches!((pl.status, pl.forecast_bounds.as_slice(), pl.decisions.as_slice(), pl.markings == ops), ("optimal", [bound], [da, db], true) if bound.p50 > 10.0 && bound.upper < 25.0 && (da.quantity - 10.0).abs() < 1e-6 && (da.quantity + db.quantity - bound.upper).abs() < 1e-6));
-    for (clr, want) in [(ops.clone(), Ok(receipt)), (BTreeSet::new(), Err(MarkingNotCleared("ops".to_owned())))] {
+    crate::check_property([false,true], |cleared| {
+        let clr=if cleared {ops.clone()}else{BTreeSet::new()};
+        let want=if clr.is_superset(&ops){Ok(receipt.clone())}else{Err(MarkingNotCleared("ops".to_owned()))};
         assert_eq!(plan(&fc, &sup, &clr, &SolverConfig::default()), want);
-    }
+    });
     let (model, snapshot, base, fork) = (serde_json::from_str(MODEL)?, serde_json::from_str(SNAPSHOT)?, traces("b")?, traces("f")?);
     let found = ot::discover(&snapshot, &base, &model, &ops)?.evidence;
     let actual = serde_json::to_value((&found.directly_follows.bottleneck, found.directly_follows.variants.len(), &found.conformance.violations))?;

@@ -2786,7 +2786,7 @@ mod claim_standing_tests {
             seed ^= seed << 5;
             seed % bound
         };
-        for _round in 0..200 {
+        norn_testkit::finite::check_property(0..200, |_round| {
             let count = next(12) + 1;
             let mut claims = BTreeMap::new();
             for n in 0..count {
@@ -2809,7 +2809,7 @@ mod claim_standing_tests {
             }
             let fresh: BTreeSet<&FactKey> = claims.keys().filter(|_| next(2) == 0).collect();
             assert_eq!(standings_of(&claims, &fresh), reference(&claims, &fresh));
-        }
+        });
     }
 }
 
@@ -2823,22 +2823,24 @@ mod refused_view_tests {
     #[test]
     #[allow(clippy::unwrap_used, reason = "test fixtures require successful setup")]
     fn observed_delete_is_refused_when_the_effective_view_is_refused() {
-        let object: ObjectTypeDef = serde_json::from_value(serde_json::json!({
-            "name": "test.Counter", "properties": [{ "id": "total",
-                "type": { "kind": "integer" }, "protected": true }]
-        }))
-        .unwrap();
-        let key = FactKey::new("test.Counter", "one");
-        let resolved = TypeCatalog::new([&object]);
-        assert!(reject_protected_observed_delete(&resolved, &key).is_err());
-        let plain: ObjectTypeDef = serde_json::from_value(serde_json::json!({
-            "name": "test.Counter", "properties": [{ "id": "total",
-                "type": { "kind": "integer" } }]
-        }))
-        .unwrap();
-        assert!(reject_protected_observed_delete(&TypeCatalog::new([&plain]), &key).is_ok());
-        let refused = TypeCatalog::new([&plain]);
-        assert!(refused.refuse_effective_view_for_test());
-        assert!(reject_protected_observed_delete(&refused, &key).is_err());
+        norn_testkit::finite::check_property(["a", "actor-42", "tenant:other", "é"], |object_id| {
+            let object: ObjectTypeDef = serde_json::from_value(serde_json::json!({
+                "name": "test.Counter", "properties": [{ "id": "total",
+                    "type": { "kind": "integer" }, "protected": true }]
+            }))
+            .unwrap();
+            let key = FactKey::new("test.Counter", object_id);
+            let resolved = TypeCatalog::new([&object]);
+            assert!(reject_protected_observed_delete(&resolved, &key).is_err());
+            let plain: ObjectTypeDef = serde_json::from_value(serde_json::json!({
+                "name": "test.Counter", "properties": [{ "id": "total",
+                    "type": { "kind": "integer" } }]
+            }))
+            .unwrap();
+            assert!(reject_protected_observed_delete(&TypeCatalog::new([&plain]), &key).is_ok());
+            let refused = TypeCatalog::new([&plain]);
+            assert!(refused.refuse_effective_view_for_test());
+            assert!(reject_protected_observed_delete(&refused, &key).is_err());
+        });
     }
 }

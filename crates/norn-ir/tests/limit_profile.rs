@@ -5,8 +5,9 @@ use norn_ir::{
     ValueBoundViolation, ValueLimits,
 };
 
+#[rustfmt::skip]
 #[test]
-fn norn_limits_v1_hash_matches_golden() {
+fn value_limits_enforce_defaults_overrides_and_hard_ceilings() {
     let profile = ResourceLimitProfile::norn_limits_v1();
     let hash = profile.content_sha256().unwrap();
     assert_eq!(
@@ -18,16 +19,22 @@ fn norn_limits_v1_hash_matches_golden() {
         LimitProfileRef::norn_limits_v1()
     );
     assert_eq!(profile.value_limits(), ValueLimits::DEFAULT);
-}
 
-#[rustfmt::skip]
-#[test]
-fn value_limits_enforce_defaults_overrides_and_hard_ceilings() {
+    let golden = include_bytes!("golden/norn.limits.v1.canonical.json");
+    let bytes = ResourceLimitProfile::norn_limits_v1()
+        .canonical_json()
+        .unwrap();
+    assert_eq!(bytes.as_slice(), golden.as_slice());
+    assert_eq!(norn_canonical::canonicalize_json(golden).unwrap(), bytes);
+
     let lim = ValueLimits::DEFAULT;
-    for (exp, wc, wb) in [(None, u64::from(lim.default_string_max_chars), lim.default_string_max_bytes), (Some(32), 32, 128), (Some(100_000), 100_000, 400_000), (Some(u64::MAX), u64::from(lim.hard_string_max_chars), lim.hard_string_max_bytes)] {
+    crate::check_property((0..32).map(|shift|Some(1u32<<shift)).chain([Some(u32::MAX),None]), |size| {
+        let exp=size.map(u64::from);
+        let wc=u64::from(size.unwrap_or(lim.default_string_max_chars).min(lim.hard_string_max_chars));
+        let wb=if exp.is_none(){lim.default_string_max_bytes}else{(4*wc).min(lim.hard_string_max_bytes)};
         assert_eq!((lim.effective_string_max_chars(exp), lim.effective_string_max_bytes(exp)), (wc, wb));
-    }
-    for (exp, w) in [(None, lim.default_collection_max_items), (Some(16), 16), (Some(5_000), 5_000), (Some(u32::MAX), lim.hard_collection_max_items)] { assert_eq!(lim.effective_collection_max_items(exp), w); }
+        assert_eq!(lim.effective_collection_max_items(size),size.unwrap_or(lim.default_collection_max_items).min(lim.hard_collection_max_items));
+    });
     assert!(lim.check_text(&"a".repeat(65_536), None).is_ok());
     assert!(matches!(lim.check_text(&"a".repeat(65_537), None), Err(ValueBoundViolation::StringChars { .. })));
     assert!(matches!(lim.check_text(&"é".repeat(32_769), None), Err(ValueBoundViolation::StringBytes { .. })));
@@ -38,16 +45,4 @@ fn value_limits_enforce_defaults_overrides_and_hard_ceilings() {
     assert_eq!(serde_json::from_slice::<ResourceLimitProfile>(&custom.canonical_json().unwrap()).unwrap(), custom);
     custom.value = None;
     assert_eq!(custom.value_limits(), ValueLimits::DEFAULT);
-}
-
-/// The checked-in canonical bytes of `norn.limits/1`, so non-Rust hosts can
-/// verify the same hash without this crate.
-#[test]
-fn norn_limits_v1_canonical_bytes_match_golden_file() {
-    let golden = include_bytes!("golden/norn.limits.v1.canonical.json");
-    let bytes = ResourceLimitProfile::norn_limits_v1()
-        .canonical_json()
-        .unwrap();
-    assert_eq!(bytes.as_slice(), golden.as_slice());
-    assert_eq!(norn_canonical::canonicalize_json(golden).unwrap(), bytes);
 }

@@ -10,7 +10,7 @@ use norn_testkit::cell_host::{
 
 #[test]
 fn timer_selection_matches_host_after_cancellation_and_reschedule() {
-    for a in 13..=16 {
+    norn_testkit::finite::check_property(13..=16, |a| {
         for b in 13..=16 {
             let mut cell = MemoryCell::<LawEvent, LawCommand, LawInput>::sim_new();
             cell.advance_to(LogicalTime::from_millis(10));
@@ -61,7 +61,7 @@ fn timer_selection_matches_host_after_cancellation_and_reschedule() {
             }
             assert_eq!(pending, Vec::new());
         }
-    }
+    });
 }
 const fn get<T: Copy>(pair: (T, T), side: bool) -> T {
     if side { pair.1 } else { pair.0 }
@@ -137,7 +137,7 @@ fn apply_ov(rows: (Row, Row), link: Link, ov: Ov) -> Result<((Row, Row), Link), 
 }
 #[test]
 fn overlay_commits_match_the_row_and_edge_model() {
-    for value in 1..=16 {
+    norn_testkit::finite::check_property(1..=16, |value| {
         let new_cell = MemoryCell::<LawEvent, LawCommand, LawInput>::sim_new;
         let (mut cell_a, mut cell_b) = (new_cell(), new_cell());
         let (mut rows, mut link) = ((Row::Absent, Row::Absent), Link::Absent);
@@ -209,5 +209,5 @@ fn overlay_commits_match_the_row_and_edge_model() {
             let expected = (u64::from(lver(link)), matches!(link, Link::Live(_)));
             assert_eq!(actual, Some(expected));
         }
-    }
+    });
 }

@@ -112,33 +112,38 @@ mod tests {
 
     #[test]
     fn the_kernel_binds_only_norms_grounded_in_installed_types() {
-        let (slot, gone) = (super::NORMATIVE_SLOT, json!(["erpnext.Gone"]));
-        for (slot, edits, binds) in [
-            (slot, json!({}), true),
-            ("norn.normative/2.0.0", json!({}), false),
-            (slot, json!({"/source/pointer": "/x"}), false),
-            (
-                slot,
-                json!({"/source/artifactId": "erpnext.Other.entity"}),
-                false,
-            ),
-            (slot, json!({"/law/scope/objectTypes": []}), false),
-            (
-                slot,
-                json!({"/law/subject": "erpnext.Gone", "/law/scope/objectTypes": gone}),
-                false,
-            ),
-            (slot, json!({"/law": 1}), false),
-        ] {
-            let mut norm: Value = serde_json::from_str(NORM).expect("norm");
-            for (pointer, value) in edits.as_object().expect("edits") {
-                *norm.pointer_mut(pointer).expect("pointer") = value.clone();
-            }
-            let entities = include_str!("../../../fixtures/law-ir/entities.json");
-            let mut set: Value = serde_json::from_str(entities).expect("entities");
-            set[0]["payload"]["extensions"][slot] = json!([norm]);
-            let set = serde_json::from_value::<Vec<_>>(set).expect("envelopes");
-            assert_eq!(super::bind_norms(&set).is_ok(), binds, "{slot} {edits}");
-        }
+        norn_testkit::finite::check_property(
+            ["erpnext.Gone", "erpnext.Missing", "erpnext.None"],
+            |missing| {
+                let (slot, gone) = (super::NORMATIVE_SLOT, json!([missing]));
+                for (slot, edits, binds) in [
+                    (slot, json!({}), true),
+                    ("norn.normative/2.0.0", json!({}), false),
+                    (slot, json!({"/source/pointer": "/x"}), false),
+                    (
+                        slot,
+                        json!({"/source/artifactId": "erpnext.Other.entity"}),
+                        false,
+                    ),
+                    (slot, json!({"/law/scope/objectTypes": []}), false),
+                    (
+                        slot,
+                        json!({"/law/subject": missing, "/law/scope/objectTypes": gone}),
+                        false,
+                    ),
+                    (slot, json!({"/law": 1}), false),
+                ] {
+                    let mut norm: Value = serde_json::from_str(NORM).expect("norm");
+                    for (pointer, value) in edits.as_object().expect("edits") {
+                        *norm.pointer_mut(pointer).expect("pointer") = value.clone();
+                    }
+                    let entities = include_str!("../../../fixtures/law-ir/entities.json");
+                    let mut set: Value = serde_json::from_str(entities).expect("entities");
+                    set[0]["payload"]["extensions"][slot] = json!([norm]);
+                    let set = serde_json::from_value::<Vec<_>>(set).expect("envelopes");
+                    assert_eq!(super::bind_norms(&set).is_ok(), binds, "{slot} {edits}");
+                }
+            },
+        );
     }
 }

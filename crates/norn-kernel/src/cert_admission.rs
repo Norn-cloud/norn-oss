@@ -47,5 +47,9 @@ impl Refusable for SliceRefusal {
 #[cfg(test)]
 #[rustfmt::skip]
 mod tests {
-    #[test] fn admission_fails_closed_for_unproved_and_ambiguous_sites() { let s = |id: &str| norn_checker::LawSite { law_id: id.into(), program_digest: [1; 32], writer_set_digest: [2; 32], semantics_version: 1, arithmetic_scale: 0, expected_goals: std::collections::BTreeSet::new() }; for (sites, refused) in [(vec![s("a")], false), (vec![s("a"), s("a")], true)] { let got = super::admit_certified_laws(&norn_checker::ResidualPlan::default(), &sites); assert_eq!((got.runtime_checks.contains("a"), got.refused.is_some()), (true, refused)); } }
+    #[test] fn admission_fails_closed_for_unproved_and_ambiguous_sites() { let s = |id: &str| norn_checker::LawSite { law_id: id.into(), program_digest: [1; 32], writer_set_digest: [2; 32], semantics_version: 1, arithmetic_scale: 0, expected_goals: std::collections::BTreeSet::new() }; norn_testkit::finite::check_property(1..=12, |count| {
+                    let sites: Vec<_>=(0..count).map(|_|s("a")).collect();
+                    let got=super::admit_certified_laws(&norn_checker::ResidualPlan::default(), &sites);
+                    assert!(got.runtime_checks.contains("a")); assert_eq!(got.refused.is_some(),count>1);
+                });}
 }

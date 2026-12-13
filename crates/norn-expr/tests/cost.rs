@@ -63,10 +63,10 @@ fn independent_root_costs_bound_near_cap_reads_and_derived_values() {
     let (input, slice) = (Value::object([("body", Value::from("i".repeat(32 * 1024 - 64)))]), Value::object([("body", Value::from("s".repeat(256 * 1024 - 64)))]));
     assert!(canonical_bytes(&input) <= 32 * 1024 && canonical_bytes(&slice) <= 256 * 1024);
     let ctx = Value::object([("input", input), ("slice", slice)]);
-    for src in ["len(input.body) + len(slice.body)", "input.body + slice.body", "{a: input, b: slice}", "true ? input.body : slice.body", "map([1, 2], input.body + slice.body)"] {
+    crate::check_property(["len(input.body) + len(slice.body)", "input.body + slice.body", "{a: input, b: slice}", "true ? input.body : slice.body", "map([1, 2], input.body + slice.body)"], |src| {
         let used = root_metering(src, &env, &ctx, &roomy_limits(), &bounds);
         if src == "len(input.body) + len(slice.body)" { assert!(used > pooled_units(src, &env), "independent roots must add their bytes"); }
-    }
+    });
 }
 
 #[test]
@@ -74,20 +74,23 @@ fn input_record_lists_use_their_byte_cap_in_closures_and_result_copies() {
     let (env, bounds, input) = (independent_roots_environment(), independent_root_bounds(), Value::object([("items", input_items())]));
     assert!(canonical_bytes(&input) <= 32 * 1024);
     let ctx = Value::object([("input", input)]);
-    for src in ["count(input.items, #.ok)", "map(input.items, #.ok)", "filter(input.items, #.ok)"] {
+    crate::check_property(["count(input.items, #.ok)", "map(input.items, #.ok)", "filter(input.items, #.ok)"], |src| {
         let used = root_metering(src, &env, &ctx, &limits(), &bounds);
         if src == "count(input.items, #.ok)" { assert!(used > pooled_units(src, &env), "input allows more than 1,000 records"); }
-    }
+    });
 }
 
 #[test]
 fn record_list_bounds_remain_sound_after_a_conditional_loses_root_provenance() {
-    let recs = BTreeMap::from([("test.Item".into(), BTreeMap::from([("ok".into(), Type::Bool)])), ("test.Group".into(), BTreeMap::from([("items".into(), Type::Record("test.Item".into()).list())]))]);
+
+crate::check_property([true,false], |condition| {
+        let recs = BTreeMap::from([("test.Item".into(), BTreeMap::from([("ok".into(), Type::Bool)])), ("test.Group".into(), BTreeMap::from([("items".into(), Type::Record("test.Item".into()).list())]))]);
     let gty = Type::Record("test.Group".into());
     let env = ZenTypeEnv::input_only_with_records(recs, BTreeMap::from([("group".into(), gty.clone()), ("other".into(), gty)]), EnvOptions::default()).expect("env");
     let input = Value::object([("group", Value::object([("items", input_items())])), ("other", Value::object([("items", Value::Array(vec![]))]))]);
     assert!(canonical_bytes(&input) <= 32 * 1024);
-    root_metering("count((true ? input.group : input.other).items, #.ok)", &env, &Value::object([("input", input)]), &roomy_limits(), &independent_root_bounds());
+    root_metering(&format!("count(({condition} ? input.group : input.other).items, #.ok)"), &env, &Value::object([("input", input)]), &roomy_limits(), &independent_root_bounds());
+    });
 }
 
 fn compile_rejects(source: &str, code: &str) {
@@ -100,10 +103,12 @@ fn compile_rejects(source: &str, code: &str) {
 #[test]
 fn temporal_timestamp_copy_estimate_bounds_canonical_widths() {
     let ctx = Value::object::<String>([]);
-    for (frac, want) in [("", ""), (".123", ".123"), (".123456", ".123456"), (".123456789", ".123456789"), (".123000000", ".123")] {
+    crate::check_property(0..=999_u32, |ms| {
+        let frac=format!(".{ms:03}000000");
+        let want=if ms==0 {String::new()}else{format!(".{ms:03}")};
         let src = format!("timestamp('2026-01-01T00:00:00{frac}Z')");
         assert_eq!(evaluate_at_estimate(&src, &ctx).0.value(), &Value::from(format!("2026-01-01T00:00:00{want}Z")), "{src}");
-    }
+    });
     for (frac, secs) in [(".125", 2), (".999", 1)] {
         let src = format!("add_seconds(timestamp('2026-01-01T00:00:00{frac}Z'), {secs})");
         assert_eq!(evaluate_at_estimate(&src, &ctx).0.value(), &Value::from(format!("2026-01-01T00:00:0{secs}{frac}Z")), "{src}");
@@ -116,10 +121,10 @@ fn estimate_bounds_max_size_slice_strings() {
     let self_obj = Value::object([("sku_code", Value::from("S")), ("name", Value::from(name.as_str())), ("price", Value::Number(Number::from(1))), ("weight", Value::Null), ("status", Value::from("draft")), ("launched_at", Value::from("2024-02-29T00:00:00Z")), ("launch_date", Value::Null), ("shelf_life", Value::from("PT1S")), ("is_taxable", Value::Bool(true)), ("stock", Value::from(1_i64)), ("order_lines", Value::Array(Vec::new()))]);
     let ctx = Value::object([("self", self_obj)]);
     assert!(within_slice_limits(&ctx));
-    for src in ["self.name == self.name", "len(lower(self.name))", "len(split(self.name, '')) - 2", "contains(lower(self.name), self.sku_code)", "lower(self.name)"] {
+    crate::check_property(["self.name == self.name", "len(lower(self.name))", "len(split(self.name, '')) - 2", "contains(lower(self.name), self.sku_code)", "lower(self.name)"], |src| {
         let (used, _) = bound_and_use(src, &ctx);
         assert!(used > 200_000, "`{src}` should read the long name: {used}");
-    }
+    });
 }
 
 fn canonical_bytes(value: &Value) -> usize {
@@ -149,24 +154,30 @@ fn bound_and_use(source: &str, context: &Value) -> (u64, u64) { let (ev, b) = ev
 
 #[test]
 fn evaluator_inputs_are_nfc_normalized_so_canonical_bytes_bound_them() {
-    let decomposed = "e\u{301}".repeat(100_000);
+
+crate::check_property(100_000..=100_002, |count| {
+        let decomposed = "e\u{301}".repeat(count);
     let ctx = actor_with(&decomposed, Vec::new());
     let canonical = canonical_bytes(&ctx);
     assert!(canonical as u64 <= limits().slice.max_canonical_bytes && decomposed.len() > canonical);
     let (used, bound) = bound_and_use("actor.authMethod == actor.authMethod", &ctx);
     assert!(used <= bound && used > 400_000, "metered {used}, bound {bound}");
-    assert_eq!(Expression::compile("actor.authMethod").expect("c").evaluate(&ctx, EvaluationBudget::default()).expect("e").into_value(), Value::from("\u{e9}".repeat(100_000)));
+    assert_eq!(Expression::compile("actor.authMethod").expect("c").evaluate(&ctx, EvaluationBudget::default()).expect("e").into_value(), Value::from("\u{e9}".repeat(count)));
+    });
 }
 
 #[test]
 fn result_copies_charge_every_value() {
-    let expr = Expression::compile("map(xs, xs)").expect("compile");
-    let ctx = Value::object([("xs", Value::Array(vec![Value::from(""); 1_000]))]);
+
+crate::check_property(1000..=1002, |count| {
+        let expr = Expression::compile("map(xs, xs)").expect("compile");
+    let ctx = Value::object([("xs", Value::Array(vec![Value::from(""); count]))]);
     assert!(matches!(expr.evaluate(&ctx, EvaluationBudget::default()), Err(ExprError::BudgetExhausted { .. })));
     let ctx = actor_with("token", vec![Value::from(""); 60_000]);
     assert!(canonical_bytes(&ctx) as u64 <= limits().slice.max_canonical_bytes);
     let (used, bound) = bound_and_use("actor.roles", &ctx);
     assert!(used > 60_000 && used <= bound, "metered {used}, estimated {bound}");
+    });
 }
 
 #[test]
@@ -174,12 +185,12 @@ fn recursive_syntax_is_bounded_before_parsing_on_a_small_stack() {
     std::thread::Builder::new().stack_size(2 * 1024 * 1024).spawn(|| {
         let (env, chain) = (env_for(SKU), format!("a{}", ".a".repeat(8_191)));
         assert_eq!(chain.len(), 16_383);
-        for src in [chain, format!("{}1", "-".repeat(2_000)), format!("{}true", "not ".repeat(1_000)), vec!["1"; 2_000].join(" + "), format!("a{}", "[0]".repeat(5_000)), format!("{}0..1[", "]".repeat(5_000)), format!("`'` + {}1", "-".repeat(4_200)), format!("'\\\\' + {}1", "-".repeat(4_200)), format!("'\\'' + {}1", "-".repeat(4_200)), format!("a{}", "[0:1]".repeat(3_000)), format!("a{}", ".b[0](1)".repeat(1_500)), format!("{}1{}", "abs(".repeat(130), ")".repeat(130)), format!("{}1{}", "abs(".repeat(120), ")".repeat(120)).repeat(20), format!("self{}", ".a".repeat(500)), format!("{}1", "-".repeat(500)), format!("{}true", "not ".repeat(500)), vec!["1"; 250].join(" + "), format!("{}1{}", "(".repeat(128), ")".repeat(128)), format!("self{}", "[0]".repeat(250)), format!("self{}", "[0:1]".repeat(150)), format!("self{}", ".a[0]".repeat(160))] {
-            if let Ok(expr) = Expression::compile(&src) {
+        crate::check_property([chain, format!("{}1", "-".repeat(2_000)), format!("{}true", "not ".repeat(1_000)), vec!["1"; 2_000].join(" + "), format!("a{}", "[0]".repeat(5_000)), format!("{}0..1[", "]".repeat(5_000)), format!("`'` + {}1", "-".repeat(4_200)), format!("'\\\\' + {}1", "-".repeat(4_200)), format!("'\\'' + {}1", "-".repeat(4_200)), format!("a{}", "[0:1]".repeat(3_000)), format!("a{}", ".b[0](1)".repeat(1_500)), format!("{}1{}", "abs(".repeat(130), ")".repeat(130)), format!("{}1{}", "abs(".repeat(120), ")".repeat(120)).repeat(20), format!("self{}", ".a".repeat(500)), format!("{}1", "-".repeat(500)), format!("{}true", "not ".repeat(500)), vec!["1"; 250].join(" + "), format!("{}1{}", "(".repeat(128), ")".repeat(128)), format!("self{}", "[0]".repeat(250)), format!("self{}", "[0:1]".repeat(150)), format!("self{}", ".a[0]".repeat(160))], |src| {
+        if let Ok(expr) = Expression::compile(&src) {
                 let found = check_expression_with(&expr, &env, &Type::Json, &limits()).expect_err("depth");
                 assert!(found.iter().any(|d| d.code == codes::BOUND_DEPTH), "{found:?}");
             } else { compile_rejects(&src, codes::BOUND_DEPTH); }
-        }
+    });
         for count in [2_000_usize, 500] {
             let parts = vec!["1"; count].join(", ");
             assert!(norn_expr::check_unary_syntax(&parts).is_err());
@@ -196,7 +207,9 @@ fn bounded_string_precharges_and_result_copies_fit_the_static_bound() {
     let name = "FASHION / SS24 / Élite 😀 ".repeat(2_000);
     let ctx = Value::object([("self", Value::object([("name", Value::from(name.as_str()))]))]);
     assert!(within_slice_limits(&ctx));
-    for src in ["tokens(self.name, 'alnum', 24, 8)", "join(tokens(self.name, 'alnum', 24, 8), '-')", "take(upper(join(tokens(self.name, 'alnum', 24, 8), '-')), 128)", "map(tokens(self.name, 'alnum', 24, 8), take(#, 3))"] { evaluate_at_estimate(src, &ctx); }
+    crate::check_property(["tokens(self.name, 'alnum', 24, 8)", "join(tokens(self.name, 'alnum', 24, 8), '-')", "take(upper(join(tokens(self.name, 'alnum', 24, 8), '-')), 128)", "map(tokens(self.name, 'alnum', 24, 8), take(#, 3))"], |src| {
+        evaluate_at_estimate(src, &ctx);
+    });
 }
 
 #[test]
@@ -208,9 +221,9 @@ fn fuel_certificate_replay_refuses_mutated_evidence_and_authority() {
     let (mut forged, mut stale, mut changed_p) = (cert.clone(), cert.clone(), profile.clone());
     (forged.units, stale.semantics, changed_p.slice.max_canonical_bytes) = (forged.units - 1, "0".repeat(64), changed_p.slice.max_canonical_bytes - 1);
     let changed = Expression::compile("len(input.body) + 0").expect("c");
-    for (label, ev, cand, lim) in [("units", &forged, &expr, &profile), ("semantics", &stale, &expr, &profile), ("expression", &cert, &changed, &profile), ("slice limits", &cert, &expr, &changed_p)] {
+    crate::check_property([("units", &forged, &expr, &profile), ("semantics", &stale, &expr, &profile), ("expression", &cert, &changed, &profile), ("slice limits", &cert, &expr, &changed_p)], |(label, ev, cand, lim)| {
         assert!(ev.verify(cand, &env, &Type::Number, lim).is_err(), "{label}");
-    }
+    });
     let mut small = profile;
     small.decide.fuel_units = cert.units - 1;
     assert!(certify_expression(&expr, &env, &Type::Number, &small).is_err());
@@ -228,13 +241,13 @@ fn certified_fuel_bounds_exhaustive_small_inputs_and_detects_quadratic_mutant() 
     let mut restricted = profile;
     restricted.decide.fuel_units = ev.units;
     assert!(certify_expression(&lin, &env, &Type::Number, &restricted).is_ok() && certify_expression(&quad, &env, &Type::Number, &restricted).is_err());
-    for count in 0..=4 {
+    crate::check_property(0..=4, |count| {
         for bits in 0..(1_u32 << count) {
             let items = (0..count).map(|i| Value::object([("ok", Value::Bool(bits & (1 << i) != 0))])).collect();
             let input = Value::object([("body", Value::String(String::new())), ("items", Value::Array(items))]);
             for (e, b) in [(&lin, ev.units), (&quad, mut_ev.units)] { metered_at_bound(e, &Value::object([("input", input.clone())]), b); }
         }
-    }
+    });
 }
 
 fn text_env(names: &[&str]) -> ZenTypeEnv { ZenTypeEnv::input_only(names.iter().map(|n| ((*n).to_owned(), Type::text())).collect(), EnvOptions::default()).expect("env") }
@@ -244,7 +257,9 @@ fn literal_table_lookup_stays_within_decide_fuel_and_bounds_runtime() {
     let (env, expr) = (text_env(&["uom"]), Expression::compile("({'Nos': 'each', 'Kg': 'kg', 'Litre': 'l', 'Box': 'each', 'Gram': 'kg', 'Ml': 'l'})[input.uom] ?? input.uom").expect("c"));
     let bound = check_expression_with(&expr, &env, &Type::text(), &limits()).expect("ok").cost().units();
     assert!(bound < limits().decide.fuel_units, "bound {bound} exceeded decide fuel");
-    for uom in ["Nos".into(), "Litre".into(), "PALLET".into(), "x".repeat(4096)] { metered_at_bound(&expr, &Value::object([("input", Value::object([("uom", Value::String(uom))]))]), bound); }
+    crate::check_property(["Nos".into(), "Litre".into(), "PALLET".into(), "x".repeat(4096)], |uom| {
+        metered_at_bound(&expr, &Value::object([("input", Value::object([("uom", Value::String(uom))]))]), bound);
+    });
     let rec_expr = Expression::compile("({'a': {'x': input.s}})[input.k] ?? {'x': ''}").expect("c");
     let rec_bound = check_expression_with(&rec_expr, &text_env(&["k", "s"]), &Type::Json, &limits()).expect("ok").cost().units();
     for (k, s) in [("a", "x".repeat(4096)), ("miss", "x".repeat(4096))] { metered_at_bound(&rec_expr, &Value::object([("input", Value::object([("k", Value::from(k)), ("s", Value::String(s))]))]), rec_bound); }
@@ -254,18 +269,21 @@ fn literal_table_lookup_stays_within_decide_fuel_and_bounds_runtime() {
 fn heterogeneous_literal_patches_keep_individual_copy_bounds() {
     let expr = Expression::compile("[{op: 'set', objectType: 'Invoice', key: input.id, property: 'paid', value: 1}, {op: 'set', objectType: 'Settlement', key: input.id, property: 'used', value: 2}, {op: 'set', objectType: 'Invoice', key: input.id, property: 'count', value: 3}, {op: 'set', objectType: 'Invoice', key: 'invoice', property: 'remaining', value: 4}, {op: 'set', objectType: 'Settlement', key: 'settlement', property: 'balance', value: 5}]").expect("c");
     let units = check_expression_with(&expr, &text_env(&["id"]), &Type::Json, &limits()).expect("ok").cost().units();
-    for size in [0, 1, 1000, 100_000] {
+    crate::check_property([0, 1, 1000, 100_000], |size| {
         let ctx = Value::object([("input", Value::object([("id", Value::String("x".repeat(size)))]))]);
         assert!(expr.evaluate_metered(&ctx, EvaluationBudget::new(units)).result.is_ok(), "{size}");
-    }
+    });
 }
 
 #[test]
 fn nullable_nested_record_join_keeps_recursive_copy_bounds() {
-    let expr = Expression::compile("map([{a: {text: input.id}}, {b: 1}], #.a ?? {text: ''})").expect("c");
+
+crate::check_property([0,1,1000,100_000], |count| {
+        let expr = Expression::compile("map([{a: {text: input.id}}, {b: 1}], #.a ?? {text: ''})").expect("c");
     let units = check_expression_with(&expr, &text_env(&["id"]), &Type::Json, &limits()).expect("ok").cost().units();
-    let ctx = Value::object([("input", Value::object([("id", Value::String("x".repeat(100_000)))]))]);
+    let ctx = Value::object([("input", Value::object([("id", Value::String("x".repeat(count)))]))]);
     assert!(expr.evaluate_metered(&ctx, EvaluationBudget::new(units)).result.is_ok());
+    });
 }
 
 #[test]
@@ -276,10 +294,13 @@ fn wide_shallow_multi_bracket_expression_admits_while_deep_nesting_fails() {
     assert!(source.bytes().filter(|b| b"().+-?:<>=".contains(b)).count() > 512);
     let expr = Expression::compile(&source).expect("c");
     let units = check_expression_with(&expr, &env, &Type::Bool, &limits()).expect("ok").cost().units();
-    for (taxable, expected, holds) in [(0, 0, true), (5_500, 5_500, true), (50_000, 40_000, true), (5_500, 5_000, false)] {
+    crate::check_property((-500..=50_000_i32).step_by(500), |taxable| {
+        for expected in [taxable,taxable.clamp(0,40_000),taxable+1] {
+        let holds=expected==taxable.clamp(0,40_000);
         let ctx = Value::object([("input", Value::object([("taxable", Value::Number(Number::from(taxable))), ("expected", Value::Number(Number::from(expected)))]))]);
         assert_eq!(metered_at_bound(&expr, &ctx, units).value(), &Value::Bool(holds));
-    }
+        }
+    });
     for bad in [format!("{}1{}", "(".repeat(130), ")".repeat(130)), format!("{}1", "-".repeat(130)), format!("input{}", ".taxable".repeat(130))] { compile_rejects(&bad, codes::BOUND_DEPTH); }
 }
 
@@ -309,7 +330,7 @@ fn fifteen_and_thirty_three_conjunct_exact_preconditions_need_tight_root_bounds(
     let (lim, bud) = (limits(), EvaluationBudget::decide(&limits()));
     let sb = lim.slice.max_canonical_bytes;
     let wide = BTreeMap::from([("input".into(), RootCostBounds { max_canonical_bytes: sb, max_records: u64::MAX }), ("slice".into(), RootCostBounds { max_canonical_bytes: sb, max_records: u64::from(lim.slice.max_records) })]);
-    for count in [15_usize, 33_usize] {
+    crate::check_property([15_usize, 33_usize], |count| {
         let nf = count - 5;
         let (env, src) = (exact_env(nf), exact_parts(count).join(" and "));
         let (bounds, expr) = (action_expression_root_bounds(&env, &lim), Expression::compile(&src).expect("c"));
@@ -326,7 +347,7 @@ fn fifteen_and_thirty_three_conjunct_exact_preconditions_need_tight_root_bounds(
         assert_eq!(evp(&env, &Type::Bool, &bounds).expect("p").value(), &Value::Bool(true));
         let other = exact_env(nf + 1);
         for res in [evp(&env, &Type::Bool, &wide), evp(&other, &Type::Bool, &bounds), evp(&env, &Type::Json, &bounds)] { assert!(matches!(res, Err(ExprError::Compile { .. }))); }
-    }
+    });
 }
 
 #[cfg(not(target_arch = "wasm32"))]

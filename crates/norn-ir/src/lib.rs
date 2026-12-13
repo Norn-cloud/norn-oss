@@ -2122,41 +2122,45 @@ mod tests {
     /// `serde_json/arbitrary_precision` is enabled (CI runs both).
     #[test]
     fn json_value_numbers_decode_independently_of_serde_json_features() {
-        let source = r#"{"a":1.50,"b":1e2,"c":-0,"d":9007199254740993,"e":[0.1,-7],"f":{"g":3}}"#;
-        let expected = JsonValue::Object(BTreeMap::from([
-            ("a".to_owned(), JsonValue::Number(1.5)),
-            ("b".to_owned(), JsonValue::Number(100.0)),
-            ("c".to_owned(), JsonValue::Number(0.0)),
-            ("d".to_owned(), JsonValue::Number(9_007_199_254_740_992.0)),
-            (
-                "e".to_owned(),
-                JsonValue::Array(vec![JsonValue::Number(0.1), JsonValue::Number(-7.0)]),
-            ),
-            (
-                "f".to_owned(),
-                JsonValue::Object(BTreeMap::from([("g".to_owned(), JsonValue::Number(3.0))])),
-            ),
-        ]));
-        let from_bytes: JsonValue = serde_json::from_str(source).expect("bytes decode");
-        let value: serde_json::Value = serde_json::from_str(source).expect("value decode");
-        let from_value: JsonValue = serde_json::from_value(value).expect("from_value decode");
-        let in_memory: JsonValue = json_tree_from_value(json!({
-            "a": 1.5, "b": 100.0, "c": -0.0, "d": 9_007_199_254_740_992_u64,
-            "e": [0.1, -7], "f": { "g": 3 }
-        }))
-        .expect("in-memory decode");
-        assert_eq!(in_memory, expected);
-        assert_eq!(from_bytes, expected);
-        assert_eq!(from_value, expected);
-        let JsonValue::Number(zero) = &from_bytes.as_object().expect("object")["c"] else {
-            panic!("c must be a number");
-        };
-        assert!(zero.is_sign_positive(), "negative zero collapses to 0");
-        assert_eq!(
-            serde_json::to_string(&from_bytes).expect("serialize"),
-            r#"{"a":1.5,"b":100,"c":0,"d":9007199254740992,"e":[0.1,-7],"f":{"g":3}}"#
-        );
-        assert!(serde_json::from_str::<JsonValue>("1e400").is_err());
+        crate::check_property(1..=8, |zeros| {
+            let source =
+                r#"{"a":1.50,"b":1e2,"c":-0,"d":9007199254740993,"e":[0.1,-7],"f":{"g":3}}"#;
+            let expected = JsonValue::Object(BTreeMap::from([
+                ("a".to_owned(), JsonValue::Number(1.5)),
+                ("b".to_owned(), JsonValue::Number(100.0)),
+                ("c".to_owned(), JsonValue::Number(0.0)),
+                ("d".to_owned(), JsonValue::Number(9_007_199_254_740_992.0)),
+                (
+                    "e".to_owned(),
+                    JsonValue::Array(vec![JsonValue::Number(0.1), JsonValue::Number(-7.0)]),
+                ),
+                (
+                    "f".to_owned(),
+                    JsonValue::Object(BTreeMap::from([("g".to_owned(), JsonValue::Number(3.0))])),
+                ),
+            ]));
+            let spelling = source.replace("1.50", &format!("1.5{}", "0".repeat(zeros)));
+            let from_bytes: JsonValue = serde_json::from_str(&spelling).expect("bytes decode");
+            let value: serde_json::Value = serde_json::from_str(source).expect("value decode");
+            let from_value: JsonValue = serde_json::from_value(value).expect("from_value decode");
+            let in_memory: JsonValue = json_tree_from_value(json!({
+                "a": 1.5, "b": 100.0, "c": -0.0, "d": 9_007_199_254_740_992_u64,
+                "e": [0.1, -7], "f": { "g": 3 }
+            }))
+            .expect("in-memory decode");
+            assert_eq!(in_memory, expected);
+            assert_eq!(from_bytes, expected);
+            assert_eq!(from_value, expected);
+            let JsonValue::Number(zero) = &from_bytes.as_object().expect("object")["c"] else {
+                panic!("c must be a number");
+            };
+            assert!(zero.is_sign_positive(), "negative zero collapses to 0");
+            assert_eq!(
+                serde_json::to_string(&from_bytes).expect("serialize"),
+                r#"{"a":1.5,"b":100,"c":0,"d":9007199254740992,"e":[0.1,-7],"f":{"g":3}}"#
+            );
+            assert!(serde_json::from_str::<JsonValue>("1e400").is_err());
+        });
     }
 
     /// review: a constructed near-halfway float keeps its bits through
@@ -2166,32 +2170,52 @@ mod tests {
     fn constructed_floats_keep_their_bits_under_both_serde_json_profiles() {
         use serde::de::IntoDeserializer;
 
-        for value in [
-            9.1417e60,
-            7_841_115_271_120_439.0,
-            -3_618_697_969_859_606.0,
-            0.1 + 0.2,
-        ] {
-            let source = JsonValue::Array(vec![JsonValue::Number(value)]);
-            let serialized = serde_json::to_value(&source).expect("serialize");
-            let via_from_value: JsonValue =
-                serde_json::from_value(serialized.clone()).expect("from_value decode");
-            assert_eq!(via_from_value, source, "{value:e}");
-            let decoded: JsonValue = json_tree_from_value(serialized).expect("in-memory decode");
-            let JsonValue::Array(items) = &decoded else {
-                panic!("array expected");
-            };
-            let [JsonValue::Number(number)] = items.as_slice() else {
-                panic!("one number expected");
-            };
-            assert_eq!(number.to_bits(), value.to_bits(), "{value:e}");
+        crate::check_property(
+            [
+                9.1417e60,
+                7_841_115_271_120_439.0,
+                -3_618_697_969_859_606.0,
+                0.1 + 0.2,
+            ],
+            |value| {
+                let source = JsonValue::Array(vec![JsonValue::Number(value)]);
+                let serialized = serde_json::to_value(&source).expect("serialize");
+                let via_from_value: JsonValue =
+                    serde_json::from_value(serialized.clone()).expect("from_value decode");
+                assert_eq!(via_from_value, source, "{value:e}");
+                let decoded: JsonValue =
+                    json_tree_from_value(serialized).expect("in-memory decode");
+                let JsonValue::Array(items) = &decoded else {
+                    panic!("array expected");
+                };
+                let [JsonValue::Number(number)] = items.as_slice() else {
+                    panic!("one number expected");
+                };
+                assert_eq!(number.to_bits(), value.to_bits(), "{value:e}");
 
-            let typed: Vec<f64> =
-                serde::Deserialize::deserialize(
-                    IntoDeserializer::<serde::de::value::Error>::into_deserializer(source),
-                )
-                .expect("typed decode");
-            assert_eq!(typed[0].to_bits(), value.to_bits(), "{value:e}");
-        }
+                let typed: Vec<f64> =
+                    serde::Deserialize::deserialize(
+                        IntoDeserializer::<serde::de::value::Error>::into_deserializer(source),
+                    )
+                    .expect("typed decode");
+                assert_eq!(typed[0].to_bits(), value.to_bits(), "{value:e}");
+            },
+        );
     }
+}
+
+#[cfg(test)]
+fn check_property<T>(domain: impl IntoIterator<Item = T>, law: impl FnMut(T)) {
+    let mut cases = domain.into_iter().peekable();
+    assert!(cases.peek().is_some(), "empty property domain");
+    cases.for_each(law);
+}
+#[cfg(test)]
+fn check_oracle<T, E>(
+    domain: impl IntoIterator<Item = T>,
+    law: impl FnMut(T) -> Result<(), E>,
+) -> Result<(), E> {
+    let mut cases = domain.into_iter().peekable();
+    assert!(cases.peek().is_some(), "empty oracle domain");
+    cases.try_for_each(law)
 }

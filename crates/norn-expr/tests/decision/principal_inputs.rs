@@ -36,10 +36,11 @@ fn declared_principal_columns_require_a_typed_binding() -> TestResult {
     assert_eq!(decision.principal_inputs().len(), 1);
     let error = evaluate(&decision, &slice, &event, budget).expect_err("missing binding");
     assert!(matches!(error, DecisionError::PrincipalInputUnavailable { .. }) && error.to_string().starts_with("decision.principal_input_unavailable"));
-    for held in [true, false] {
+    crate::check_oracle([true, false], |held| -> TestResult {
         let bound = decision.bind_principal(event.clone(), Value::object([("isReviewer", Value::Bool(held))]))?;
         assert!(matches!(evaluate(&decision, &slice, &bound, budget)?.output.facts.as_slice(), [FactChange::Set { value, .. }] if *value == RuntimeValue::Bool(held)));
-    }
+        Ok(())
+})?;
     let secret = Value::from("secret-role-list");
     for principal in [Value::object([("isReviewer", secret.clone())]), Value::object([("isReviewer", Value::Bool(true)), ("ownerOf", secret)]), Value::object::<&str>([])] {
         let error = decision.bind_principal(event.clone(), principal).expect_err("invalid binding");
@@ -51,10 +52,10 @@ fn declared_principal_columns_require_a_typed_binding() -> TestResult {
 #[test]
 #[allow(clippy::unwrap_in_result, reason = "assertion-only refusal fixtures")]
 fn admission_requires_matching_declarations_and_schema() -> TestResult {
-    for (decl, col) in [(None, REVIEWER), (REVIEWER, None), (Some("isOwner"), REVIEWER)] {
+    crate::check_property([(None, REVIEWER), (REVIEWER, None), (Some("isOwner"), REVIEWER)], |(decl, col)| {
         let error = admit(ID, decl, col).expect_err("unpaired declaration");
         assert!(matches!(&error, AdmissionError::InvalidSchema { path, .. } if path.contains("principal")));
-    }
+    });
     let decision = admit(ID, None, None)?;
     assert_eq!(decision.principal_inputs(), []);
     let (slice, event) = typed(&decision)?;
@@ -66,7 +67,7 @@ fn admission_requires_matching_declarations_and_schema() -> TestResult {
 #[test]
 fn bindings_are_scoped_to_the_decision_and_principal_schema() -> TestResult {
     let decision = admit(ID, REVIEWER, REVIEWER)?;
-    for (case, other_id, field) in [("foreign_rule", "document.other.decide", "isReviewer"), ("updated_schema", ID, "isOwner")] {
+    crate::check_oracle([("foreign_rule", "document.other.decide", "isReviewer"), ("updated_schema", ID, "isOwner")], |(case, other_id, field)| -> TestResult {
         let other = admit(other_id, Some(field), Some(field))?;
         if case == "foreign_rule" {
             let (_, foreign_event) = typed(&other)?;
@@ -76,6 +77,7 @@ fn bindings_are_scoped_to_the_decision_and_principal_schema() -> TestResult {
             let event = other.bind_principal(event, Value::object([(field, Value::Bool(true))]))?;
             assert!(matches!(evaluate(&decision, &slice, &event, EvaluationBudget::default()), Err(DecisionError::InputBinding { .. })));
         }
-    }
+        Ok(())
+})?;
     Ok(())
 }

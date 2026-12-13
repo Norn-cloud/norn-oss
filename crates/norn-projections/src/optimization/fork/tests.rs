@@ -61,20 +61,24 @@ fn optimization_fork_slack_warm_basis_reopt_and_milp_infeasibility() -> Result<(
     assert_eq!(diff.newly_binding_constraints, vec!["cap".to_owned()]);
     assert_eq!(b.receipt().objective_value, Some(24.0));
 
-    for (raw, exp) in [
-        (r#"{"rhsOverrides":{"budget":10}}"#, Some(28.0)),
-        (r#"{"weightOverrides":{"y":5}}"#, Some(38.0)),
-        (r#"{"maskedObjectIds":["item-x"]}"#, Some(7.0)),
-        (r#"{"boundOverrides":{"x":{"upper":6}}}"#, Some(20.0)),
-    ] {
-        let o = ov(raw)?;
-        let f = b.fork(&o)?;
-        assert_eq!(f.receipt.objective_value, exp);
-        let eff = b.edited_problem(&b.compile_edits(&o)?, &o);
-        let cold_m = solve_milp(&eff, &SolverConfig::default())?;
-        assert_eq!(f.receipt.solution, cold_m.solution);
-        assert!(f.receipt.max_constraint_violation <= 1e-8);
-    }
+    crate::check_oracle(
+        [
+            (r#"{"rhsOverrides":{"budget":10}}"#, Some(28.0)),
+            (r#"{"weightOverrides":{"y":5}}"#, Some(38.0)),
+            (r#"{"maskedObjectIds":["item-x"]}"#, Some(7.0)),
+            (r#"{"boundOverrides":{"x":{"upper":6}}}"#, Some(20.0)),
+        ],
+        |(raw, exp)| -> Result<(), SolveError> {
+            let o = ov(raw)?;
+            let f = b.fork(&o)?;
+            assert_eq!(f.receipt.objective_value, exp);
+            let eff = b.edited_problem(&b.compile_edits(&o)?, &o);
+            let cold_m = solve_milp(&eff, &SolverConfig::default())?;
+            assert_eq!(f.receipt.solution, cold_m.solution);
+            assert!(f.receipt.max_constraint_violation <= 1e-8);
+            Ok(())
+        },
+    )?;
     let bad_mask = ov(r#"{"maskedObjectIds":["unknown"]}"#)?;
     assert!(b.fork(&bad_mask).is_err());
 
@@ -92,65 +96,68 @@ fn optimization_fork_slack_warm_basis_reopt_and_milp_infeasibility() -> Result<(
 
 #[test]
 fn route_policy_and_tier0_sensitivity_patch_certify_basis_box() -> Result<(), SolveError> {
-    use OptimizationRoutePolicy as R;
-    let (t0, t1) = (R::Tier0Sensitivity, R::Tier1WasmExact);
-    let t2 = R::Tier2ServerWithRelaxedPreview;
-    for (n_vars, n_constraints, nnz, n_integer_vars, in_box, ms, exp) in [
-        (5_000, 5_000, 99_000, 0, true, Some(99.0), t0),
-        (2_000, 2_000, 25_000, 0, false, Some(20.0), t1),
-        (2_001, 2_000, 25_000, 0, false, None, t2),
-        (2_000, 2_001, 25_000, 0, false, None, t2),
-        (2_000, 2_000, 25_001, 0, false, None, t2),
-        (500, 800, 5_000, 30, false, Some(15.0), t1),
-        (500, 800, 5_000, 31, false, None, t2),
-        (501, 800, 5_000, 1, false, None, t2),
-        (500, 800, 5_001, 1, false, None, t2),
-        (10, 10, 20, 0, false, Some(20.1), t2),
-    ] {
-        let s = ProblemStructure {
-            n_vars,
-            n_constraints,
-            nnz,
-            n_integer_vars,
-        };
-        assert_eq!(R::classify(s, in_box, ms, DEFAULT_FRAME_BUDGET_MS), exp);
-    }
+    crate::check_oracle(10..=18, |rhs| -> Result<(), SolveError> {
+        use OptimizationRoutePolicy as R;
+        let (t0, t1) = (R::Tier0Sensitivity, R::Tier1WasmExact);
+        let t2 = R::Tier2ServerWithRelaxedPreview;
+        for (n_vars, n_constraints, nnz, n_integer_vars, in_box, ms, exp) in [
+            (5_000, 5_000, 99_000, 0, true, Some(99.0), t0),
+            (2_000, 2_000, 25_000, 0, false, Some(20.0), t1),
+            (2_001, 2_000, 25_000, 0, false, None, t2),
+            (2_000, 2_001, 25_000, 0, false, None, t2),
+            (2_000, 2_000, 25_001, 0, false, None, t2),
+            (500, 800, 5_000, 30, false, Some(15.0), t1),
+            (500, 800, 5_000, 31, false, None, t2),
+            (501, 800, 5_000, 1, false, None, t2),
+            (500, 800, 5_001, 1, false, None, t2),
+            (10, 10, 20, 0, false, Some(20.1), t2),
+        ] {
+            let s = ProblemStructure {
+                n_vars,
+                n_constraints,
+                nnz,
+                n_integer_vars,
+            };
+            assert_eq!(R::classify(s, in_box, ms, DEFAULT_FRAME_BUDGET_MS), exp);
+        }
 
-    let b = base_of(BASE)?;
-    let p = b.sensitivity_patch().ok_or_else(|| invalid("patch"))?;
-    let r0 = p.rows().first().ok_or_else(|| invalid("row 0"))?;
-    assert_eq!((r0.rhs_min, r0.rhs_max, r0.objective_rate), (0.0, 9.0, 3.0));
-    let ev = b
-        .evaluate_sensitivity_indexed(&[(0, 5.5)])
-        .ok_or_else(|| invalid("t0"))?;
-    assert_eq!(
-        (ev.route, ev.objective_value, ev.objective_delta),
-        (t0, 16.5, -7.5)
-    );
-    let fk = b.fork(&ov(r#"{"rhsOverrides":{"budget":5.5}}"#)?)?;
-    assert_eq!(ev.solution_map(p), fk.receipt.solution);
-    let slack_rhs = BTreeMap::from([("buffer".into(), 9.5), ("idle".into(), 0.0)]);
-    let sev = b
-        .evaluate_sensitivity(&slack_rhs)
-        .ok_or_else(|| invalid("slack"))?;
-    assert!(sev.changed_variables.is_empty());
-    assert_eq!(sev.newly_binding_constraints, vec!["idle".to_owned()]);
-    let oob = BTreeMap::from([("budget".into(), 10.0)]);
-    assert!(b.evaluate_sensitivity(&oob).is_none());
-    let o5 = ov(r#"{"rhsOverrides":{"budget":5.5}}"#)?;
-    let o10 = ov(r#"{"rhsOverrides":{"budget":10}}"#)?;
-    assert_eq!(b.classify_route(&o5, None, DEFAULT_FRAME_BUDGET_MS), t0);
-    assert_eq!(b.classify_route(&o10, None, DEFAULT_FRAME_BUDGET_MS), t1);
+        let b = base_of(BASE)?;
+        let p = b.sensitivity_patch().ok_or_else(|| invalid("patch"))?;
+        let r0 = p.rows().first().ok_or_else(|| invalid("row 0"))?;
+        assert_eq!((r0.rhs_min, r0.rhs_max, r0.objective_rate), (0.0, 9.0, 3.0));
+        let ev = b
+            .evaluate_sensitivity_indexed(&[(0, 5.5)])
+            .ok_or_else(|| invalid("t0"))?;
+        assert_eq!(
+            (ev.route, ev.objective_value, ev.objective_delta),
+            (t0, 16.5, -7.5)
+        );
+        let fk = b.fork(&ov(r#"{"rhsOverrides":{"budget":5.5}}"#)?)?;
+        assert_eq!(ev.solution_map(p), fk.receipt.solution);
+        let slack_rhs = BTreeMap::from([("buffer".into(), 9.5), ("idle".into(), 0.0)]);
+        let sev = b
+            .evaluate_sensitivity(&slack_rhs)
+            .ok_or_else(|| invalid("slack"))?;
+        assert!(sev.changed_variables.is_empty());
+        assert_eq!(sev.newly_binding_constraints, vec!["idle".to_owned()]);
+        let oob = BTreeMap::from([("budget".into(), f64::from(rhs))]);
+        assert!(b.evaluate_sensitivity(&oob).is_none());
+        let o5 = ov(r#"{"rhsOverrides":{"budget":5.5}}"#)?;
+        let o10 = ov(r#"{"rhsOverrides":{"budget":10}}"#)?;
+        assert_eq!(b.classify_route(&o5, None, DEFAULT_FRAME_BUDGET_MS), t0);
+        assert_eq!(b.classify_route(&o10, None, DEFAULT_FRAME_BUDGET_MS), t1);
 
-    let c = base_of(COUPLED)?;
-    let cp = c.sensitivity_patch().ok_or_else(|| invalid("coupled"))?;
-    let both = c.evaluate_sensitivity_indexed(&[(0, 8.5), (1, 10.5)]);
-    let both = both.ok_or_else(|| invalid("joint"))?;
-    let cf = c.fork(&ov(r#"{"rhsOverrides":{"c1":8.5,"c2":10.5}}"#)?)?;
-    assert_eq!(both.solution_map(cp), cf.receipt.solution);
-    assert!(
-        c.evaluate_sensitivity_indexed(&[(0, 9.5), (1, 9.0)])
-            .is_none()
-    );
+        let c = base_of(COUPLED)?;
+        let cp = c.sensitivity_patch().ok_or_else(|| invalid("coupled"))?;
+        let both = c.evaluate_sensitivity_indexed(&[(0, 8.5), (1, 10.5)]);
+        let both = both.ok_or_else(|| invalid("joint"))?;
+        let cf = c.fork(&ov(r#"{"rhsOverrides":{"c1":8.5,"c2":10.5}}"#)?)?;
+        assert_eq!(both.solution_map(cp), cf.receipt.solution);
+        assert!(
+            c.evaluate_sensitivity_indexed(&[(0, 9.5), (1, 9.0)])
+                .is_none()
+        );
+        Ok(())
+    })?;
     Ok(())
 }

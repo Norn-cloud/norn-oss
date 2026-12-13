@@ -102,7 +102,7 @@ fn mixed_decision_graphs_are_refused() -> Result<(), &'static str> {
         .and_then(|subs| subs.get(key))
         .ok_or("missing priority decision")?;
     assert!(admit(&rule(&fixture), rule(helper)).is_ok());
-    for raw in ["", "false"] {
+    crate::check_oracle(["", "false"], |raw| -> Result<(), &'static str> {
         let mut root = rule(&fixture);
         let table = root
             .graph
@@ -124,7 +124,8 @@ fn mixed_decision_graphs_are_refused() -> Result<(), &'static str> {
         assert!(
             matches!(admit(&root, rule(helper)), Err(AdmissionError::InvalidSchema {path,..}) if path.ends_with("rules[0].c_totla"))
         );
-    }
+        Ok(())
+    })?;
     for at_root in [true, false] {
         let mut root = rule(&fixture);
         let mut child = rule(helper);
@@ -138,4 +139,18 @@ fn mixed_decision_graphs_are_refused() -> Result<(), &'static str> {
         );
     }
     Ok(())
+}
+
+fn check_property<T>(domain: impl IntoIterator<Item = T>, law: impl FnMut(T)) {
+    let mut cases = domain.into_iter().peekable();
+    assert!(cases.peek().is_some(), "empty property domain");
+    cases.for_each(law);
+}
+fn check_oracle<T, E>(
+    domain: impl IntoIterator<Item = T>,
+    law: impl FnMut(T) -> Result<(), E>,
+) -> Result<(), E> {
+    let mut cases = domain.into_iter().peekable();
+    assert!(cases.peek().is_some(), "empty oracle domain");
+    cases.try_for_each(law)
 }

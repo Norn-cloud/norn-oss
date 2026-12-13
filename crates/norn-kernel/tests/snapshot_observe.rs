@@ -108,7 +108,7 @@ fn chain(steps: usize) -> ObjectTypeDef {
 }
 #[test]
 fn protected_delete_and_defaultless_initialization() {
-    for protected_status in [false, true] {
+    norn_testkit::finite::check_property([false, true], |protected_status| {
         let mut ty = chain(1);
         ty.properties[0].protected = protected_status;
         let mut initial = ty.clone();
@@ -158,7 +158,7 @@ fn protected_delete_and_defaultless_initialization() {
             assert_eq!(cell.ledger(), ledger);
             assert!(!cell.load(&tombstone_key(&key)).unwrap().exists());
         }
-    }
+    });
 }
 fn delete(
     cell: &mut Cell,
@@ -309,7 +309,7 @@ fn snapshot_event_chunks_require_authority_and_bind_the_atomic_batch() {
     let mut commit = Commit::empty().consuming(delivery.consumes.unwrap());
     let mut auth = ObservationAuthorization::empty();
     let keys: Vec<_> = (0..32).map(|i| fk(ORDER, &format!("batch-{i}"))).collect();
-    for key in &keys {
+    norn_testkit::finite::check_property(&keys, |key| {
         let prepared = prepare_observed_snapshot(
             &catalog,
             &slice(&cell, key),
@@ -322,7 +322,7 @@ fn snapshot_event_chunks_require_authority_and_bind_the_atomic_batch() {
         commit.writes.extend(prepared.writes);
         commit.events.extend(prepared.events);
         auth.merge(authority);
-    }
+    });
     commit.events.insert(0, commit.events[0].clone());
     let mut fake = Commit::empty();
     fake.consumes = commit.consumes.clone();
@@ -358,56 +358,58 @@ fn snapshot_event_chunks_require_authority_and_bind_the_atomic_batch() {
 }
 #[test]
 fn observation_authorization_validates_seals_and_preserves_predicate_reads() {
-    let mut order = model(&[]);
-    order.links = j(
-        r#"[{"id":"customer","target":"test.Customer","cardinality":{"from":"many","to":"one"}}]"#,
-    );
-    let customer: ObjectTypeDef =
-        j(r#"{"name":"test.Customer","properties":[{"id":"name","type":{"kind":"text"}}]}"#);
-    let catalog = TypeCatalog::new([&order, &customer]);
-    let (key, target) = (fk(ORDER, "SO-PRED-1"), fk("test.Customer", "CUST-1"));
-    let values = rec(json!({"amount":10}));
-    let prov = provenance("predicate_reads");
-    let mut cell = cell().with_types(vec![order.clone(), customer.clone()]);
-    let turn = turn(&mut cell, "pred-1");
-    let slice = slice(&cell, &key);
-    let prepare = || {
-        prepare_observed_snapshot(
-            &catalog,
-            &slice,
-            &turn,
-            observed_snapshot(&key, &values, &[], &prov),
-        )
-        .unwrap()
-    };
-    let (mut commit, mut auth) = prepare().into_parts();
-    commit.reads.push(FactExpectation {
-        key: target.clone(),
-        expected: ABSENT,
+    norn_testkit::finite::check_property(1..=8, |amount| {
+        let mut order = model(&[]);
+        order.links = j(
+            r#"[{"id":"customer","target":"test.Customer","cardinality":{"from":"many","to":"one"}}]"#,
+        );
+        let customer: ObjectTypeDef =
+            j(r#"{"name":"test.Customer","properties":[{"id":"name","type":{"kind":"text"}}]}"#);
+        let catalog = TypeCatalog::new([&order, &customer]);
+        let (key, target) = (fk(ORDER, "SO-PRED-1"), fk("test.Customer", "CUST-1"));
+        let values = rec(json!({"amount":amount}));
+        let prov = provenance("predicate_reads");
+        let mut cell = cell().with_types(vec![order.clone(), customer.clone()]);
+        let turn = turn(&mut cell, "pred-1");
+        let slice = slice(&cell, &key);
+        let prepare = || {
+            prepare_observed_snapshot(
+                &catalog,
+                &slice,
+                &turn,
+                observed_snapshot(&key, &values, &[], &prov),
+            )
+            .unwrap()
+        };
+        let (mut commit, mut auth) = prepare().into_parts();
+        commit.reads.push(FactExpectation {
+            key: target.clone(),
+            expected: ABSENT,
+        });
+        auth.seal_link_intent(&catalog, &key, "customer", Some(&target), &[])
+            .unwrap();
+        auth.seal_link_reference_reads(&commit).unwrap();
+        assert!(auth.validates(&commit));
+        assert_eq!(auth.reference_reads(&commit).len(), 1);
+        let read = PredicateReadExpectation {
+            predicate: PredicateQuery {
+                object_type: key.object_type.clone(),
+                filter: BTreeMap::new(),
+                window: None,
+            },
+            members: vec![],
+        };
+        commit.predicate_reads.push(read.clone());
+        assert!(!auth.validates(&commit));
+        assert_eq!(auth.reference_reads(&commit), []);
+        let mut prepared = prepare();
+        prepared.predicate_reads.push(read.clone());
+        let mut combined = Commit::empty().consuming(turn.consumes.unwrap());
+        let mut auth = ObservationAuthorization::empty();
+        prepared.append_to(&mut combined, &mut auth).unwrap();
+        assert_eq!(combined.predicate_reads, [read]);
+        assert!(!auth.validates(&combined));
     });
-    auth.seal_link_intent(&catalog, &key, "customer", Some(&target), &[])
-        .unwrap();
-    auth.seal_link_reference_reads(&commit).unwrap();
-    assert!(auth.validates(&commit));
-    assert_eq!(auth.reference_reads(&commit).len(), 1);
-    let read = PredicateReadExpectation {
-        predicate: PredicateQuery {
-            object_type: key.object_type.clone(),
-            filter: BTreeMap::new(),
-            window: None,
-        },
-        members: vec![],
-    };
-    commit.predicate_reads.push(read.clone());
-    assert!(!auth.validates(&commit));
-    assert_eq!(auth.reference_reads(&commit), []);
-    let mut prepared = prepare();
-    prepared.predicate_reads.push(read.clone());
-    let mut combined = Commit::empty().consuming(turn.consumes.unwrap());
-    let mut auth = ObservationAuthorization::empty();
-    prepared.append_to(&mut combined, &mut auth).unwrap();
-    assert_eq!(combined.predicate_reads, [read]);
-    assert!(!auth.validates(&combined));
 }
 #[test]
 fn pointwise_recovery_tracks_rule_failure_not_original_outcome() {

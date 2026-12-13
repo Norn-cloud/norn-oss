@@ -207,7 +207,7 @@ fn action_authorizer_maps_pdp_verdicts_and_rejects_mapper_mismatches() {
         }),
         ("scope", |mapped| mapped.scope.org = "other-org".to_owned()),
     ];
-    for (label, change) in mismatches {
+    norn_testkit::finite::check_property(mismatches, |(label, change)| {
         let authorizer = PdpActionAuthorizer::new(pdp(&["doc.approve"]), move |request| {
             let mut mapped = mapper_claims(request, "doc.approve");
             change(&mut mapped);
@@ -220,7 +220,7 @@ fn action_authorizer_maps_pdp_verdicts_and_rejects_mapper_mismatches() {
             }),
             "{label}"
         );
-    }
+    });
     let mut unknown_dimension = call.scope.clone();
     unknown_dimension.insert("divisionId".to_owned(), "x".to_owned());
     let request = action_request(

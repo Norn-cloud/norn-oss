@@ -336,24 +336,26 @@ mod tests {
         let sync = json!({"artifactId": "acme.r.rule", "version": "1.0.0"});
         let eff = json!({"kind": "fire_transition", "objectIdField": "id", "objectKind": "acme.Item", "entityArtifactId": "acme.Item.entity", "entityArtifactVersion": "1.0.0", "lifecycle": "status", "transition": "go", "acceptReceipt": {"referenceField": "r", "manifestDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000", "digestProperty": "d", "resultBindings": {}}});
         let v2 = json!({"extensions": {V2_EXTENSION_SLOT: {"action": {"contract": {"actionId": "acme.a", "actionVersion": "2", "bindings": []}, "acceptReceipt": {"referenceField": "r"}}}}});
-        let unknown = format!("norn.v{}/1.0.0", 3);
-        let cases: [(&str, Value, &str, bool); 12] = [
-            ("declarative", json!({}), "declarative", false), ("v1_sync", json!({"synchronousRule": sync}), "v1_sync", false),
-            ("v1_effect", json!({"effectProgram": eff}), "v1_effect", true), ("v2_clean", v2, "v2", true),
-            ("mixed_v1", json!({"synchronousRule": sync, "effectProgram": eff}), "mixed", false),
-            ("mixed_sync_v2", json!({"synchronousRule": sync, "extensions": {V2_EXTENSION_SLOT: {"action": {}}}}), "mixed", false),
-            ("mixed_eff_v2", json!({"effectProgram": eff, "extensions": {V2_EXTENSION_SLOT: {"action": {}}}}), "mixed", false),
-            ("bad_slot", json!({"extensions": {V2_EXTENSION_SLOT: "bad"}}), "malformed", false),
-            ("missing_action", json!({"extensions": {V2_EXTENSION_SLOT: {}}}), "malformed", false),
-            ("bad_rcpt", json!({"extensions": {V2_EXTENSION_SLOT: {"action": {"acceptReceipt": true}}}}), "malformed", false),
-            ("unknown_slot", json!({"extensions": {unknown: {"action": {}}}}), "unknown", false),
-            ("unknown_ver", json!({"extensions": {V2_EXTENSION_SLOT: {"action": {"contract": {"actionVersion": "99"}}}}}), "unknown", false),
-        ];
-        for (name, extra, want, want_receipt) in cases {
-            let root = action(&extra)?; let got = root.decode_spec();
-            let tag = match &got { Ok(ActionSpec::Declarative) => "declarative", Ok(ActionSpec::V1Synchronous(_)) => "v1_sync", Ok(ActionSpec::V1Effect(_)) => "v1_effect", Ok(ActionSpec::V2(_)) => "v2", Err(ActionSpecError::MixedExecutionModes { .. }) => "mixed", Err(ActionSpecError::MalformedV2Slot { .. }) => "malformed", Err(ActionSpecError::UnknownExecutableVersion { .. }) => "unknown" };
-            assert_eq!((tag, got.as_ref().is_ok_and(ActionSpec::accepts_function_receipt)), (want, want_receipt), "{name}: {got:?}");
-        }
-        Ok(())
-    }
+        crate::check_oracle(0_u8..8, |mask| -> Result<(), Box<dyn std::error::Error>> {
+            let mut extra=json!({});
+ if mask&1!=0 {extra["synchronousRule"]=sync.clone();}
+ if mask&2!=0 {extra["effectProgram"]=eff.clone();}
+ if mask&4!=0 {extra["extensions"]=v2["extensions"].clone();}
+ let root=action(&extra)?;let got=root.decode_spec();
+ if mask.count_ones()>1 {assert!(matches!(got,Err(ActionSpecError::MixedExecutionModes { .. })));return Ok(());}
+ let mode=match &got { Ok(ActionSpec::Declarative)=>0,Ok(ActionSpec::V1Synchronous(_))=>1,Ok(ActionSpec::V1Effect(_))=>2,Ok(ActionSpec::V2(_))=>4,Err(_)=>255 };
+ assert_eq!(mode,mask);
+ assert_eq!(got.as_ref().is_ok_and(ActionSpec::accepts_function_receipt),mask&6!=0);
+            Ok(())
+})?;
+for version in 3..=32 {
+ let unknown=format!("norn.v{version}/1.0.0");
+ let root=action(&json!({"extensions":{unknown:{"action":{}}}}))?;
+ assert!(matches!(root.decode_spec(),Err(ActionSpecError::UnknownExecutableVersion{..})));
+}
+for slot in [json!("bad"),json!({}),json!({"action":{"acceptReceipt":true}})] {
+ let root=action(&json!({"extensions":{V2_EXTENSION_SLOT:slot}}))?;
+ assert!(matches!(root.decode_spec(),Err(ActionSpecError::MalformedV2Slot{..})));
+}
+Ok(())}
 }

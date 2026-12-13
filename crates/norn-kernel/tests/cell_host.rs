@@ -135,41 +135,38 @@ fn link_read<E, C, I>(
     });
     commit
 }
-#[test]
-fn memory_cell_rejects_undeclared_empty_link_read() {
-    let mut cell = LawCell::sim_new();
-    let source = law_key(0);
-    let error = cell
-        .commit(link_read(source.clone(), LAW_STRAY, vec![]))
-        .expect_err("an empty read set must still name a declared link");
-    assert_eq!(
-        error,
-        CommitError::InvalidLinkRead {
-            source_key: source,
-            link: LAW_STRAY.to_owned(),
-        }
-    );
-}
+
 #[test]
 fn memory_cell_link_read_preserves_concrete_subtype_source_and_cas() {
-    let mut cell = LawCell::sim_new();
-    cell.commit(commit_writes_and_links(
-        vec![put(0, 0, 0), put(2, 0, 0)],
-        vec![add_link(law_link_key(2), ABSENT, JsonObject::new())],
-    ))
-    .expect("creates a child source and its declared relation");
-    let source = law_key(2);
-    let targets = cell
-        .read_link_targets(&source, LAW_LINK, 4, 1024)
-        .expect("reads link targets")
-        .expect("the bounded link set is available");
-    assert_eq!(targets.len(), 1);
-    assert_eq!(targets[0].key.source, source);
-    assert_eq!(targets[0].key.link, LAW_LINK);
-    assert_eq!(targets[0].key.target, law_key(0));
-    assert_eq!(targets[0].version, FactVersion(1));
-    cell.commit(link_read(source, LAW_LINK, targets))
-        .expect("the returned concrete source identity canonicalizes for CAS");
+    norn_testkit::finite::check_property(1..=8, |limit| {
+        let mut cell = LawCell::sim_new();
+        let source = law_key(2);
+        let undeclared = link_read(source.clone(), LAW_STRAY, vec![]);
+        assert_eq!(
+            cell.commit(undeclared).unwrap_err(),
+            CommitError::InvalidLinkRead {
+                source_key: source,
+                link: LAW_STRAY.to_owned()
+            }
+        );
+        cell.commit(commit_writes_and_links(
+            vec![put(0, 0, 0), put(2, 0, 0)],
+            vec![add_link(law_link_key(2), ABSENT, JsonObject::new())],
+        ))
+        .expect("creates a child source and its declared relation");
+        let source = law_key(2);
+        let targets = cell
+            .read_link_targets(&source, LAW_LINK, limit, 1024)
+            .expect("reads link targets")
+            .expect("the bounded link set is available");
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].key.source, source);
+        assert_eq!(targets[0].key.link, LAW_LINK);
+        assert_eq!(targets[0].key.target, law_key(0));
+        assert_eq!(targets[0].version, FactVersion(1));
+        cell.commit(link_read(source, LAW_LINK, targets))
+            .expect("the returned concrete source identity canonicalizes for CAS");
+    });
 }
 /// Live subtype identities must retain owned-row protection through ancestor keys.
 #[test]
@@ -184,7 +181,7 @@ fn raw_links_cannot_address_owned_children_through_ancestors() {
         fk("test.Base", "row"),
     );
     let add = add_link(key.clone(), LIVE, JsonObject::new());
-    for write in [add, remove_link(key, LIVE)] {
+    norn_testkit::finite::check_property([add, remove_link(key, LIVE)], |write| {
         let commit = commit_links::<(), (), ()>(vec![write]);
         let model = CommitModel::new(&catalog);
         let result = check_commit(&commit, &model, &LinkView::live("test.Child"));
@@ -192,7 +189,7 @@ fn raw_links_cannot_address_owned_children_through_ancestors() {
             result,
             Err(CommitError::OwnedRowsProtected { .. })
         ));
-    }
+    });
 }
 #[test]
 fn scalar_put_still_checks_required_inherited_owned_links() {
@@ -223,14 +220,14 @@ fn scalar_put_still_checks_required_inherited_owned_links() {
         let put = put_fact(fk("law.ParentSubtype", key), LIVE, law_values(7));
         commit_writes::<(), (), ()>(vec![put])
     };
-    for (key, required) in [("k0", true), ("k1", false)] {
+    norn_testkit::finite::check_property([("k0", true), ("k1", false)], |(key, required)| {
         let result = check_commit(&commit(key), &CommitModel::new(&catalog), &view);
         if required {
             assert!(matches!(result, Err(CommitError::LinkRequired { .. })));
         } else {
             assert!(result.is_ok());
         }
-    }
+    });
     let plain = law_object_types();
     let catalog = TypeCatalog::new(&plain);
     let model = CommitModel::new(&catalog);
@@ -251,7 +248,7 @@ fn extension_links_share_declaration_owner_and_empty_fence_admission()
     let extension = extension_link(false)?;
     let catalog = TypeCatalog::new(&types).with_extensions([&extension]);
     let model = CommitModel::new(&catalog);
-    for source_type in [LAW_THING, LAW_CHILD] {
+    norn_testkit::finite::check_property([LAW_THING, LAW_CHILD], |source_type| {
         let source = FactKey::new(source_type, "source");
         let ty = &source.object_type;
         let target = model
@@ -269,7 +266,7 @@ fn extension_links_share_declaration_owner_and_empty_fence_admission()
             check("demo__missing"),
             Err(CommitError::InvalidLinkRead { .. })
         ));
-    }
+    });
     Ok(())
 }
 #[test]
@@ -279,62 +276,72 @@ fn required_extension_links_refuse_missing_or_removed_last_targets()
     let required = extension_link(true)?;
     let required_catalog = TypeCatalog::new(&types).with_extensions([&required]);
     let required_model = CommitModel::new(&required_catalog);
-    for source_type in [LAW_THING, LAW_CHILD] {
-        let source = FactKey::new(source_type, "source");
-        let put = put_fact(source.clone(), ABSENT, law_values(7));
-        let edge = LinkKey::new(source, "demo__peer", fk(LAW_THING, "target"));
-        let remove = remove_link(edge.clone(), LIVE);
-        let live = LinkView {
-            concrete: Some(source_type),
-            edges: Some(vec![edge]),
-        };
-        for (commit, view) in [
-            (commit_writes::<(), (), ()>(vec![put]), LinkView::empty()),
-            (commit_links(vec![remove]), live),
-        ] {
-            let checked = check_commit(&commit, &required_model, &view);
-            assert!(
-                matches!(&checked, Err(CommitError::EffectiveValues { reason, .. }) if reason.contains("required link `demo__peer`") && reason.contains("no target")),
-                "POST-LINK-REQUIRED: {checked:?}"
-            );
-        }
-    }
+    norn_testkit::finite::check_oracle(
+        [LAW_THING, LAW_CHILD],
+        |source_type| -> Result<(), Box<dyn std::error::Error>> {
+            let source = FactKey::new(source_type, "source");
+            let put = put_fact(source.clone(), ABSENT, law_values(7));
+            let edge = LinkKey::new(source, "demo__peer", fk(LAW_THING, "target"));
+            let remove = remove_link(edge.clone(), LIVE);
+            let live = LinkView {
+                concrete: Some(source_type),
+                edges: Some(vec![edge]),
+            };
+            for (commit, view) in [
+                (commit_writes::<(), (), ()>(vec![put]), LinkView::empty()),
+                (commit_links(vec![remove]), live),
+            ] {
+                let checked = check_commit(&commit, &required_model, &view);
+                assert!(
+                    matches!(&checked, Err(CommitError::EffectiveValues { reason, .. }) if reason.contains("required link `demo__peer`") && reason.contains("no target")),
+                    "POST-LINK-REQUIRED: {checked:?}"
+                );
+            }
+            Ok(())
+        },
+    )?;
     Ok(())
 }
 #[test]
 fn incoming_cardinality_probe_scopes_by_declaring_source_type()
 -> Result<(), Box<dyn std::error::Error>> {
-    let put = |key: &FactKey| put_fact(key.clone(), FactVersion::ABSENT, JsonObject::new());
-    let add_sku = |src: &FactKey, dst: &FactKey| {
-        let key = LinkKey::new(src.clone(), "sku", dst.clone());
-        add_link(key, ABSENT, JsonObject::new())
-    };
-    let types: Vec<ObjectTypeDef> = j(r#"[
+    norn_testkit::finite::check_oracle(
+        ["a", "actor-42", "tenant:other", "é"],
+        |sku_id| -> Result<(), Box<dyn std::error::Error>> {
+            let put = |key: &FactKey| put_fact(key.clone(), FactVersion::ABSENT, JsonObject::new());
+            let add_sku = |src: &FactKey, dst: &FactKey| {
+                let key = LinkKey::new(src.clone(), "sku", dst.clone());
+                add_link(key, ABSENT, JsonObject::new())
+            };
+            let types: Vec<ObjectTypeDef> = j(r#"[
         {"name":"supply.Sku"},
         {"name":"supply.OrderLine","links":[{"id":"sku","target":"supply.Sku","cardinality":{"to":"one","from":"many"}}]},
         {"name":"plan.SkuProfile","links":[{"id":"sku","target":"supply.Sku","cardinality":{"to":"one","from":"one"}}]}
     ]"#);
-    let mut cell = MemoryCell::<(), (), ()>::new(|_| ()).with_types(types);
-    let sku = FactKey::new("supply.Sku", "SKU-1");
-    let line1 = FactKey::new("supply.OrderLine", "PO-1/1");
-    let line2 = FactKey::new("supply.OrderLine", "PO-1/2");
-    let profile1 = FactKey::new("plan.SkuProfile", "SKU-1");
-    let profile2 = FactKey::new("plan.SkuProfile", "SKU-1-DUP");
-    cell.commit(commit_writes_and_links(
-        vec![put(&sku), put(&line1)],
-        vec![add_sku(&line1, &sku)],
-    ))?;
-    cell.commit(commit_writes_and_links(
-        vec![put(&line2), put(&profile1)],
-        vec![add_sku(&line2, &sku), add_sku(&profile1, &sku)],
-    ))?;
-    let duplicate = cell.commit(commit_writes_and_links(
-        vec![put(&profile2)],
-        vec![add_sku(&profile2, &sku)],
-    ));
-    assert!(
-        matches!(duplicate, Err(CommitError::LinkCardinality { .. })),
-        "second SkuProfile.sku on same Sku must refuse with LinkCardinality, got {duplicate:?}"
-    );
+            let mut cell = MemoryCell::<(), (), ()>::new(|_| ()).with_types(types);
+            let sku = FactKey::new("supply.Sku", sku_id);
+            let line1 = FactKey::new("supply.OrderLine", "PO-1/1");
+            let line2 = FactKey::new("supply.OrderLine", "PO-1/2");
+            let profile1 = FactKey::new("plan.SkuProfile", sku_id);
+            let profile2 = FactKey::new("plan.SkuProfile", "SKU-1-DUP");
+            cell.commit(commit_writes_and_links(
+                vec![put(&sku), put(&line1)],
+                vec![add_sku(&line1, &sku)],
+            ))?;
+            cell.commit(commit_writes_and_links(
+                vec![put(&line2), put(&profile1)],
+                vec![add_sku(&line2, &sku), add_sku(&profile1, &sku)],
+            ))?;
+            let duplicate = cell.commit(commit_writes_and_links(
+                vec![put(&profile2)],
+                vec![add_sku(&profile2, &sku)],
+            ));
+            assert!(
+                matches!(duplicate, Err(CommitError::LinkCardinality { .. })),
+                "second SkuProfile.sku on same Sku must refuse with LinkCardinality, got {duplicate:?}"
+            );
+            Ok(())
+        },
+    )?;
     Ok(())
 }

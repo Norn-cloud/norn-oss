@@ -2324,7 +2324,7 @@ mod tests {
 
     #[test]
     fn norn1_rejects_duplicate_keys_and_non_finite_numbers() {
-        for i in 0..=64 {
+        crate::check_property(0..=64, |i| {
             for key in ["é", "e\\u0301"] {
                 let input = format!(r#"{{"{i}é":1,"{i}{key}":2}}"#);
                 assert!(matches!(
@@ -2332,7 +2332,7 @@ mod tests {
                     Err(CanonicalJsonError::DuplicateKey { .. })
                 ));
             }
-        }
+        });
         for sign in ["", "-"] {
             for token in ["NaN", "Infinity"] {
                 let text = format!("{sign}{token}");
@@ -2350,7 +2350,7 @@ mod tests {
 
     #[test]
     fn norn1_bounds_parse_and_serialize_nesting() {
-        for depth in 1..=MAX_JSON_NESTING_DEPTH + 2 {
+        crate::check_property(1..=MAX_JSON_NESTING_DEPTH + 2, |depth| {
             let input = nested_array_json(depth);
             let output = serialize(&nested_array_value(depth));
             let parsed = parse(&input);
@@ -2364,27 +2364,30 @@ mod tests {
                     );
                 }
             }
-        }
+        });
     }
     #[test]
     fn norn1_rejects_cumulative_decimal_expansion_amplification() {
-        for width in MAX_CANONICAL_NUMBER_BYTES - 1..=MAX_CANONICAL_NUMBER_BYTES + 1 {
-            for count in [1, 4, 5] {
-                let number = format!("1e{}", width.saturating_sub(1));
-                let input = format!("[{}]", vec![number; count].join(","));
-                let parsed = parse(input);
-                if width > MAX_CANONICAL_NUMBER_BYTES
-                    || width.saturating_mul(count) > MAX_DOCUMENT_NUMBER_BYTES
-                {
-                    assert!(matches!(
-                        parsed,
-                        Err(CanonicalJsonError::NumberTooLarge { .. })
-                    ));
-                } else {
-                    assert!(parsed.is_ok());
+        crate::check_property(
+            MAX_CANONICAL_NUMBER_BYTES - 1..=MAX_CANONICAL_NUMBER_BYTES + 1,
+            |width| {
+                for count in [1, 4, 5] {
+                    let number = format!("1e{}", width.saturating_sub(1));
+                    let input = format!("[{}]", vec![number; count].join(","));
+                    let parsed = parse(input);
+                    if width > MAX_CANONICAL_NUMBER_BYTES
+                        || width.saturating_mul(count) > MAX_DOCUMENT_NUMBER_BYTES
+                    {
+                        assert!(matches!(
+                            parsed,
+                            Err(CanonicalJsonError::NumberTooLarge { .. })
+                        ));
+                    } else {
+                        assert!(parsed.is_ok());
+                    }
                 }
-            }
-        }
+            },
+        );
     }
 }
 
@@ -2490,18 +2493,21 @@ mod direct_equivalence {
         };
         assert!(accepted(&record));
         assert!(agrees(&record));
-        for value in [
-            0.0,
-            "-0.0".parse::<f64>().unwrap(),
-            1.5e-7,
-            123_456_789.125,
-            f64::MAX,
-            f64::NAN,
-            f64::INFINITY,
-        ] {
-            assert!(agrees(&value));
-            assert!(agrees(&vec![value]));
-        }
+        crate::check_property(
+            [
+                0.0,
+                "-0.0".parse::<f64>().unwrap(),
+                1.5e-7,
+                123_456_789.125,
+                f64::MAX,
+                f64::NAN,
+                f64::INFINITY,
+            ],
+            |value| {
+                assert!(agrees(&value));
+                assert!(agrees(&vec![value]));
+            },
+        );
         assert!(agrees(&Tagged::One { value: 1 }));
         assert!(agrees(&Wrapper("w".to_owned())));
         assert!(agrees(&(1_u8, "two", [3_u64], Option::<u8>::None)));
@@ -2525,9 +2531,9 @@ mod direct_equivalence {
         let raw_object = serde_json::value::RawValue::from_string("{\"a\":1}".to_owned()).unwrap();
         assert!(direct::to_value(&raw_object).is_none());
         let mut deep = Value::Null;
-        for _ in 0..300 {
+        crate::check_property(0..300, |_| {
             deep = Value::Array(vec![deep]);
-        }
+        });
         assert!(direct::to_value(&deep).is_none());
         assert!(canonical_json_of(&deep).is_err());
     }
@@ -2634,4 +2640,11 @@ mod direct_equivalence {
         .settings(Settings::new().test_cases(2_000))
         .run();
     }
+}
+
+#[cfg(test)]
+fn check_property<T>(domain: impl IntoIterator<Item = T>, law: impl FnMut(T)) {
+    let mut cases = domain.into_iter().peekable();
+    assert!(cases.peek().is_some(), "empty property domain");
+    cases.for_each(law);
 }

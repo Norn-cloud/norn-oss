@@ -226,21 +226,22 @@ mod tests {
 
     #[test]
     fn finds_nested_objects_and_tells_literals_from_computed() {
-        let found = object_literals(
-            "x > 1 ? [{kind: 'perform', function: 'a.b', functionVersion: '1'}] : [{kind: 'perform', function: input.name, functionVersion: '2'}]",
-        )
-        .unwrap();
-        assert_eq!(found.len(), 2);
-        assert_eq!(
-            found[0].fields["function"],
-            FieldValue::String("a.b".into())
-        );
-        assert_eq!(found[1].fields["function"], FieldValue::Other);
-        assert_eq!(
-            found[1].fields["functionVersion"],
-            FieldValue::String("2".into())
-        );
-        assert!(object_literals("{").is_err());
+        crate::check_property(["a.b", "other.name", "test.run"], |function| {
+            let source=
+            "x > 1 ? [{kind: 'perform', function: 'a.b', functionVersion: '1'}] : [{kind: 'perform', function: input.name, functionVersion: '2'}]".replace("a.b",function);
+            let found = object_literals(&source).unwrap();
+            assert_eq!(found.len(), 2);
+            assert_eq!(
+                found[0].fields["function"],
+                FieldValue::String(function.into())
+            );
+            assert_eq!(found[1].fields["function"], FieldValue::Other);
+            assert_eq!(
+                found[1].fields["functionVersion"],
+                FieldValue::String("2".into())
+            );
+            assert!(object_literals("{").is_err());
+        });
     }
 
     #[test]
@@ -256,19 +257,22 @@ mod tests {
             command_records("[{['kind']: 'perform', function: 'a', functionVersion: '1'}]"),
             Ok(Some(records)) if records.len() == 1
         ));
-        for constructed in [
-            "[merge([{kind: 'timer', function: 'uninstalled', functionVersion: '1'}, {['ki' + 'nd']: 'perform'}])]",
-            "merge([{kind: 'perform'}], [])",
-            "[event.command]",
-            "event.commands",
-            "[{kind: input.kind, function: 'a', functionVersion: '1'}]",
-            "map([1], {kind: 'perform', function: 'a', functionVersion: '1'})",
-            "x ? [{kind: 'perform', function: 'a', functionVersion: '1'}] : event.more",
-        ] {
-            assert!(
-                !matches!(command_records(constructed), Ok(Some(_))),
-                "{constructed}"
-            );
-        }
+        crate::check_property(
+            [
+                "[merge([{kind: 'timer', function: 'uninstalled', functionVersion: '1'}, {['ki' + 'nd']: 'perform'}])]",
+                "merge([{kind: 'perform'}], [])",
+                "[event.command]",
+                "event.commands",
+                "[{kind: input.kind, function: 'a', functionVersion: '1'}]",
+                "map([1], {kind: 'perform', function: 'a', functionVersion: '1'})",
+                "x ? [{kind: 'perform', function: 'a', functionVersion: '1'}] : event.more",
+            ],
+            |constructed| {
+                assert!(
+                    !matches!(command_records(constructed), Ok(Some(_))),
+                    "{constructed}"
+                );
+            },
+        );
     }
 }

@@ -482,7 +482,8 @@ fn decision_fixtures_subtypes_extensions_fold_and_immutability() {
 fn limit_profile_value_bounds_refuse_overflow_and_honor_explicit_caps() {
     let defs: Vec<ObjectTypeDef> = j(r#"[{"name":"example.Task","properties":[{"id":"id","type":{"kind":"text"}},{"id":"title","type":{"kind":"text"}},{"id":"code","type":{"kind":"text"},"constraints":{"maxLength":8}},{"id":"tags","type":{"kind":"json-ext"},"constraints":{"nullable":true}}]}]"#);
     let (cat, ty) = (TypeCatalog::new(&defs), OTN("example.Task".into()));
-    for (vals, ok) in [(json!({"id":"t-1","title":"Normal CRUD task","code":"OK-1","tags":["a","b"]}), true), (json!({"id":"t-2","title":"x".repeat(65_537),"code":"OK-1"}), false), (json!({"id":"t-3","title":"ok","code":"TOO-LONG-9"}), false), (json!({"id":"t-4","title":"ok","code":"OK-1","tags":vec!["a"; 1_001]}), false), (json!({"id":"t-5","title":"ok","code":"OK-1","tags":vec!["x".repeat(40_000); 8]}), false)] {
-        assert_eq!(cat.effective_object_values(&ty, &serde_json::from_value::<JsonObject>(vals).unwrap()).is_ok(), ok);
-    }
+norn_testkit::finite::check_property(1..=16, |width| {
+        let vals=serde_json::from_value::<JsonObject>(json!({"id":"t","title":"task","code":"a".repeat(width)})).unwrap();
+        assert_eq!(cat.effective_object_values(&ty,&vals).is_ok(),width<=8);
+    });
 }

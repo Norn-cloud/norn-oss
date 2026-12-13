@@ -339,7 +339,7 @@ fn assert_batch(cell: &Cell, count: usize, roles: &[(&str, &str, &str)], committ
 fn predicate_slice_phantoms_and_combined_link_budget() {
     let types = types();
     let endpoints = [("for_agent", AGENT, "A1"), ("for_plan", PLAN, "P1")];
-    for (count, two_roles) in [(10, true), (18, false)] {
+    norn_testkit::finite::check_property([(10, true), (18, false)], |(count, two_roles)| {
         let rules = [batch_rule(count, two_roles)];
         let catalog = TypeCatalog::new(&types).with_action_rules(&rules);
         let action = action(50, true, true);
@@ -373,7 +373,7 @@ fn predicate_slice_phantoms_and_combined_link_budget() {
             commit_action_with_meter(&mut cell, &catalog, &invocation, &ALLOW, &mut meter).unwrap();
             assert_eq!(meter.used().events, 38);
         }
-    }
+    });
     let rules = [batch_rule(3, false)];
     let catalog = TypeCatalog::new(&types).with_action_rules(&rules);
     let action = action(50, true, false);
@@ -410,61 +410,64 @@ fn predicate_slice_phantoms_and_combined_link_budget() {
 fn predicates_and_aggregates_conceal_hidden_members_before_limits() {
     let types = types();
     let rules = [batch_rule(1, false)];
-    for (predicate, max, ids, bytes, hidden, expected) in [
-        (
-            true,
-            2,
-            &["C1", "C2"][..],
-            0,
-            None,
-            "action.slice_unavailable",
-        ),
-        (true, 1, &["C1"][..], 0, Some("C1"), HIDDEN),
-        (
-            true,
-            50,
-            &["C0", "C1", "C2"][..],
-            100_000,
-            None,
-            "action.slice_unavailable",
-        ),
-        (true, 50, &[][..], 0, Some("C0"), HIDDEN),
-        (false, 1, &["C1"][..], 0, Some("C1"), HIDDEN),
-        (false, 10, &["C1"][..], 300_000, Some("C1"), HIDDEN),
-    ] {
-        let catalog = TypeCatalog::new(&types);
-        let catalog = if predicate {
-            catalog.with_action_rules(&rules)
-        } else {
-            catalog
-        };
-        let mut cell = seeded(&types);
-        for id in ids {
-            put_item(&mut cell, id, "2026-11-23", "08:00", "08:30", bytes);
-        }
-        let before = cell.load(&fk(PLAN, "P1")).unwrap();
-        let ledger = cell.ledger().len();
-        let action = action(max, predicate, !predicate);
-        let request = if predicate {
-            standard_call(&action)
-        } else {
-            plan_call(&action, None)
-        };
-        let refusal = commit_action(
-            &mut cell,
-            &catalog,
-            &request,
-            &Authority { hidden, ..ALLOW },
-        )
-        .unwrap_err();
-        assert_eq!(refusal.code(), expected);
-        if hidden.is_some() {
-            assert!(matches!(refusal, ActionRefusal::TargetNotFound));
-        }
-        assert_eq!(cell.load(&fk(PLAN, "P1")).unwrap(), before);
-        assert_eq!(cell.ledger().len(), ledger);
-        assert_batch(&cell, 1, &[], false);
-    }
+    norn_testkit::finite::check_property(
+        [
+            (
+                true,
+                2,
+                &["C1", "C2"][..],
+                0,
+                None,
+                "action.slice_unavailable",
+            ),
+            (true, 1, &["C1"][..], 0, Some("C1"), HIDDEN),
+            (
+                true,
+                50,
+                &["C0", "C1", "C2"][..],
+                100_000,
+                None,
+                "action.slice_unavailable",
+            ),
+            (true, 50, &[][..], 0, Some("C0"), HIDDEN),
+            (false, 1, &["C1"][..], 0, Some("C1"), HIDDEN),
+            (false, 10, &["C1"][..], 300_000, Some("C1"), HIDDEN),
+        ],
+        |(predicate, max, ids, bytes, hidden, expected)| {
+            let catalog = TypeCatalog::new(&types);
+            let catalog = if predicate {
+                catalog.with_action_rules(&rules)
+            } else {
+                catalog
+            };
+            let mut cell = seeded(&types);
+            for id in ids {
+                put_item(&mut cell, id, "2026-11-23", "08:00", "08:30", bytes);
+            }
+            let before = cell.load(&fk(PLAN, "P1")).unwrap();
+            let ledger = cell.ledger().len();
+            let action = action(max, predicate, !predicate);
+            let request = if predicate {
+                standard_call(&action)
+            } else {
+                plan_call(&action, None)
+            };
+            let refusal = commit_action(
+                &mut cell,
+                &catalog,
+                &request,
+                &Authority { hidden, ..ALLOW },
+            )
+            .unwrap_err();
+            assert_eq!(refusal.code(), expected);
+            if hidden.is_some() {
+                assert!(matches!(refusal, ActionRefusal::TargetNotFound));
+            }
+            assert_eq!(cell.load(&fk(PLAN, "P1")).unwrap(), before);
+            assert_eq!(cell.ledger().len(), ledger);
+            assert_batch(&cell, 1, &[], false);
+        },
+    );
     let mut host = HookCell::without_predicates(seeded(&types));
     let catalog = TypeCatalog::new(&types).with_action_rules(&rules);
     assert!(matches!(
@@ -484,9 +487,9 @@ fn hidden_members_past_the_scan_prefix_still_conceal() {
     );
     let catalog = TypeCatalog::new(&types);
     let mut host = new_cell().with_types(types.clone());
-    for id in ["R1", "R2", "R3"] {
+    norn_testkit::finite::check_property(["R1", "R2", "R3"], |id| {
         put(&mut host, "doc.Item", id, json!({"item_id":id,"grp":"g"}));
-    }
+    });
     for aggregate in [false, true] {
         let mut doc = json!({"actionId":if aggregate {"doc.item.agg_check"} else {"doc.item.pred_check"},
             "scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,
@@ -521,7 +524,7 @@ fn hidden_members_past_the_scan_prefix_still_conceal() {
 fn decision_writer_enforces_target_cardinality_and_source_write_permission() {
     let types = types();
     let (facts, _) = batch(2, false);
-    for cardinality in [false, true] {
+    norn_testkit::finite::check_property([false, true], |cardinality| {
         let mut cell = seeded(&types);
         let mut doc = serde_json::to_value(action(50, true, false)).unwrap();
         let link = |id| link_expr("add", "'C-batch-01'", "for_agent", AGENT, id);
@@ -543,7 +546,7 @@ fn decision_writer_enforces_target_cardinality_and_source_write_permission() {
             assert!(refusal.to_string().contains("cardinality"));
         }
         assert_batch(&cell, 1, &[], false);
-    }
+    });
     let action = action(50, true, false);
     let invocation = standard_call(&action);
     let edge = LinkKey::new(fk(ITEM, "C0"), "for_agent", fk(AGENT, "A1"));
@@ -610,9 +613,9 @@ fn decision_links_refuse_untrusted_properties_and_uncaptured_endpoints() {
     ]"#);
     let catalog = TypeCatalog::new(&types);
     let mut cell = new_cell().with_types(types.clone());
-    for id in ["N1", "N2"] {
+    norn_testkit::finite::check_property(["N1", "N2"], |id| {
         put(&mut cell, DOCUMENT, id, json!({"node_id":id}));
-    }
+    });
     for (ty, id) in [
         ("hier.Base", "B1"),
         ("hier.Base", "B2"),
@@ -673,14 +676,16 @@ fn decision_links_refuse_untrusted_properties_and_uncaptured_endpoints() {
 }
 #[test]
 fn approved_intent_binds_predicate_membership() {
-    let types = types();
-    let rules = [batch_rule(1, false)];
-    let catalog = TypeCatalog::new(&types).with_action_rules(&rules);
-    let action = action(50, true, false);
-    let mut request = standard_call(&action);
-    let mut cell = seeded(&types);
-    crate::support::grant(&cell, &catalog, &mut request, &ALLOW);
-    put_item(&mut cell, "C9", "2026-11-23", "14:00", "15:00", 0);
-    let err = commit_action(&mut cell, &catalog, &request, &ALLOW).unwrap_err();
-    assert_eq!(err.code(), "action.approved_intent_changed");
+    norn_testkit::finite::check_property(["C9", "C10", "C11"], |member| {
+        let types = types();
+        let rules = [batch_rule(1, false)];
+        let catalog = TypeCatalog::new(&types).with_action_rules(&rules);
+        let action = action(50, true, false);
+        let mut request = standard_call(&action);
+        let mut cell = seeded(&types);
+        crate::support::grant(&cell, &catalog, &mut request, &ALLOW);
+        put_item(&mut cell, member, "2026-11-23", "14:00", "15:00", 0);
+        let err = commit_action(&mut cell, &catalog, &request, &ALLOW).unwrap_err();
+        assert_eq!(err.code(), "action.approved_intent_changed");
+    });
 }

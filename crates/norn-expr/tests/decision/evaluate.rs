@@ -399,8 +399,9 @@ fn core_admission_refusal_replay_sub_decisions_and_defaults() -> Built<()> {
         check_average_rounding_and_rates,
         check_jewelry_and_temporal_tzdb,
     ];
-    for section in sections {
+    crate::check_oracle(sections, |section| -> Built<()> {
         section()?;
-    }
+        Ok(())
+})?;
     Ok(())
 }

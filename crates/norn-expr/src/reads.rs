@@ -908,56 +908,58 @@ mod tests {
     /// by `#` or by alias; anything it cannot resolve is the empty path.
     #[test]
     fn element_paths_name_what_a_closure_reads_from_each_element() {
-        let read = |source: &str| {
-            expression_element_paths(source, "self")
-                .expect("parses")
-                .into_iter()
-                .map(|(collection, reads)| {
-                    (
-                        collection.join("."),
-                        reads
-                            .into_iter()
-                            .map(|read| read.join("."))
-                            .collect::<Vec<_>>(),
-                    )
-                })
-                .collect::<Vec<_>>()
-        };
-        let one = |collection: &str, reads: &[&str]| {
-            vec![(
-                collection.to_owned(),
-                reads
-                    .iter()
-                    .map(|read| (*read).to_owned())
-                    .collect::<Vec<_>>(),
-            )]
-        };
-        assert_eq!(
-            read("self.total == sum(map(self.lines, #.amount))"),
-            one("lines", &["amount"])
-        );
-        assert_eq!(
-            read("all(self.lines as line, line.amount > 0)"),
-            one("lines", &["amount"])
-        );
-        assert_eq!(
-            read("sum(map(self.lines, #.document.total)) > 0"),
-            one("lines", &["document.total"])
-        );
-        assert_eq!(read("len(map(self.lines, #)) > 0"), one("lines", &[""]));
-        assert_eq!(
-            read("len(map(self.lines, map(#.parts, #.x))) > 0"),
-            one("lines", &["", "parts"])
-        );
-        assert_eq!(
-            read("all(filter(self.lines, true), #.document != null)"),
-            one("lines", &["document"])
-        );
-        assert_eq!(
-            read("all(map(self.lines, #.amount), # > 0)"),
-            one("lines", &["amount"])
-        );
-        assert_eq!(read("len(self.lines) > 0"), []);
+        crate::check_property(["lines", "items", "rows"], |collection| {
+            let read = |source: &str| {
+                expression_element_paths(&source.replace("lines", collection), "self")
+                    .expect("parses")
+                    .into_iter()
+                    .map(|(collection, reads)| {
+                        (
+                            collection.join("."),
+                            reads
+                                .into_iter()
+                                .map(|read| read.join("."))
+                                .collect::<Vec<_>>(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let one = |collection: &str, reads: &[&str]| {
+                vec![(
+                    collection.to_owned(),
+                    reads
+                        .iter()
+                        .map(|read| (*read).to_owned())
+                        .collect::<Vec<_>>(),
+                )]
+            };
+            assert_eq!(
+                read("self.total == sum(map(self.lines, #.amount))"),
+                one(collection, &["amount"])
+            );
+            assert_eq!(
+                read("all(self.lines as line, line.amount > 0)"),
+                one(collection, &["amount"])
+            );
+            assert_eq!(
+                read("sum(map(self.lines, #.document.total)) > 0"),
+                one(collection, &["document.total"])
+            );
+            assert_eq!(read("len(map(self.lines, #)) > 0"), one(collection, &[""]));
+            assert_eq!(
+                read("len(map(self.lines, map(#.parts, #.x))) > 0"),
+                one(collection, &["", "parts"])
+            );
+            assert_eq!(
+                read("all(filter(self.lines, true), #.document != null)"),
+                one(collection, &["document"])
+            );
+            assert_eq!(
+                read("all(map(self.lines, #.amount), # > 0)"),
+                one(collection, &["amount"])
+            );
+            assert_eq!(read("len(self.lines) > 0"), []);
+        });
     }
 
     fn fields(values: &[&str]) -> ExpressionReads {
@@ -972,14 +974,17 @@ mod tests {
 
     #[test]
     fn unary_tests_read_only_what_they_name_and_never_the_subject() {
-        for source in ["'principal', 'interest'", "> slice.principal_cap", "[1..5]"] {
-            assert_eq!(
-                super::unary_test_reads(source, "principal").expect("a unary test"),
-                ExpressionReads::default(),
-                "{source}"
-            );
-            assert!(expression_reads("> 5", "principal").is_err());
-        }
+        crate::check_property(
+            ["'principal', 'interest'", "> slice.principal_cap", "[1..5]"],
+            |source| {
+                assert_eq!(
+                    super::unary_test_reads(source, "principal").expect("a unary test"),
+                    ExpressionReads::default(),
+                    "{source}"
+                );
+                assert!(expression_reads("> 5", "principal").is_err());
+            },
+        );
         let reads = super::unary_test_reads("< principal.limit, > principal.floor", "principal")
             .expect("a unary test");
         assert_eq!(
@@ -991,16 +996,25 @@ mod tests {
 
     #[test]
     fn intermediate_dynamic_index_is_collected() {
-        let reads = expression_reads("self.a[self.b].c", "self").expect("nested index parses");
-        assert_eq!(reads, fields(&["a", "b"]));
+        crate::check_property(
+            [
+                "self.a[self.b].c",
+                "self.a[ self.b ].c",
+                "(self.a)[self.b].c",
+            ],
+            |source| {
+                let reads = expression_reads(source, "self").expect("nested index parses");
+                assert_eq!(reads, fields(&["a", "b"]));
 
-        let chained = expression_reads("self.a[self.b][self.c].d", "self")
-            .expect("multi-level nested index parses");
-        assert_eq!(chained, fields(&["a", "b", "c"]));
+                let chained = expression_reads("self.a[self.b][self.c].d", "self")
+                    .expect("multi-level nested index parses");
+                assert_eq!(chained, fields(&["a", "b", "c"]));
 
-        let whole = expression_reads("self[self.k].x", "self").expect("root index parses");
-        assert!(whole.whole_root);
-        assert_eq!(whole.fields, BTreeSet::from(["k".to_owned()]));
+                let whole = expression_reads("self[self.k].x", "self").expect("root index parses");
+                assert!(whole.whole_root);
+                assert_eq!(whole.fields, BTreeSet::from(["k".to_owned()]));
+            },
+        );
     }
 
     #[test]
@@ -1017,19 +1031,22 @@ mod tests {
                 vec!["invoice".to_owned(), "status".to_owned()],
             ])
         );
-        for source in [
-            "slice",
-            "$root",
-            "slice[input.alias].status",
-            "map([slice.invoice] as row, row.status)",
-        ] {
-            assert!(
-                expression_read_paths(source, "slice")
-                    .expect("bounded expression")
-                    .contains(&Vec::new()),
-                "{source}"
-            );
-        }
+        crate::check_property(
+            [
+                "slice",
+                "$root",
+                "slice[input.alias].status",
+                "map([slice.invoice] as row, row.status)",
+            ],
+            |source| {
+                assert!(
+                    expression_read_paths(source, "slice")
+                        .expect("bounded expression")
+                        .contains(&Vec::new()),
+                    "{source}"
+                );
+            },
+        );
         assert_eq!(
             expression_read_paths("slice.invoice[input.property]", "slice")
                 .expect("dynamic property"),
@@ -1048,55 +1065,60 @@ mod tests {
     /// base reads.
     #[test]
     fn member_chains_resolve_from_their_base() {
-        let paths = |source: &str| {
-            expression_read_paths(source, "slice")
-                .expect("bounded expression")
-                .into_iter()
-                .map(|path| path.join("."))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(paths("(slice.invoice).status"), ["invoice.status"]);
-        assert_eq!(
-            paths("len((slice.use_primary ? slice.primary : slice.backup).invoices) == 0"),
-            [
-                "backup",
-                "backup.invoices",
-                "primary",
-                "primary.invoices",
-                "use_primary"
-            ]
-        );
-        assert_eq!(paths("(slice.a ?? slice.b).invoice"), ["", "a", "b"]);
-        assert_eq!(paths("(slice['invoice'])['status']"), ["invoice.status"]);
-        assert_eq!(paths("slice.invoice[input.key].status"), ["invoice"]);
-        assert_eq!(paths("slice[input.key].invoice.status"), [""]);
-        assert_eq!(
-            paths("(input.invoice).status == 'Paid'"),
-            Vec::<String>::new()
-        );
-        assert_eq!(
-            paths("len([slice.invoice.lines]) > input.floor.count"),
-            ["invoice.lines"]
-        );
-        assert_eq!(
-            super::expression_read_paths_with_closures(
-                "all(slice.rules, #.limit.amount <= slice.emp.salary)",
-                "slice"
-            )
-            .expect("closure over slice collection"),
-            BTreeSet::from([
-                vec!["emp".to_owned(), "salary".to_owned()],
-                vec!["rules".to_owned()],
-            ])
-        );
-        assert_eq!(
-            expression_element_paths("sum(map(self.lines, (#.document).total)) > 0", "self")
-                .expect("parses"),
-            std::collections::BTreeMap::from([(
-                vec!["lines".to_owned()],
-                BTreeSet::from([vec!["document".to_owned(), "total".to_owned()]]),
-            )])
-        );
+        crate::check_property(["status", "value", "state"], |field| {
+            let paths = |source: &str| {
+                expression_read_paths(source, "slice")
+                    .expect("bounded expression")
+                    .into_iter()
+                    .map(|path| path.join("."))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                paths(&format!("(slice.invoice).{field}")),
+                [format!("invoice.{field}")]
+            );
+            assert_eq!(
+                paths("len((slice.use_primary ? slice.primary : slice.backup).invoices) == 0"),
+                [
+                    "backup",
+                    "backup.invoices",
+                    "primary",
+                    "primary.invoices",
+                    "use_primary"
+                ]
+            );
+            assert_eq!(paths("(slice.a ?? slice.b).invoice"), ["", "a", "b"]);
+            assert_eq!(paths("(slice['invoice'])['status']"), ["invoice.status"]);
+            assert_eq!(paths("slice.invoice[input.key].status"), ["invoice"]);
+            assert_eq!(paths("slice[input.key].invoice.status"), [""]);
+            assert_eq!(
+                paths("(input.invoice).status == 'Paid'"),
+                Vec::<String>::new()
+            );
+            assert_eq!(
+                paths("len([slice.invoice.lines]) > input.floor.count"),
+                ["invoice.lines"]
+            );
+            assert_eq!(
+                super::expression_read_paths_with_closures(
+                    "all(slice.rules, #.limit.amount <= slice.emp.salary)",
+                    "slice"
+                )
+                .expect("closure over slice collection"),
+                BTreeSet::from([
+                    vec!["emp".to_owned(), "salary".to_owned()],
+                    vec!["rules".to_owned()],
+                ])
+            );
+            assert_eq!(
+                expression_element_paths("sum(map(self.lines, (#.document).total)) > 0", "self")
+                    .expect("parses"),
+                std::collections::BTreeMap::from([(
+                    vec!["lines".to_owned()],
+                    BTreeSet::from([vec!["document".to_owned(), "total".to_owned()]]),
+                )])
+            );
+        });
     }
 
     #[test]
@@ -1134,19 +1156,22 @@ mod tests {
         .expect("pointer closure over slice collection");
         assert_eq!(pointer_ok, BTreeSet::from([vec!["rules".to_owned()]]));
 
-        for fail_closed in [
-            "all(slice.rules as slice, slice.active == true)",
-            "all([slice.emp] as r, r.status == 'active')",
-            "all(slice.rules as r, $root.secret == r.id)",
-            "all(slice.rules as r, some(r.nested as n, n.flag == true))",
-            "slice[input.key].status == 'active'",
-        ] {
-            assert!(
-                super::expression_read_paths_with_closures(fail_closed, "slice")
-                    .expect("bounded expression")
-                    .contains(&Vec::new()),
-                "expected fail-closed empty path for: {fail_closed}"
-            );
-        }
+        crate::check_property(
+            [
+                "all(slice.rules as slice, slice.active == true)",
+                "all([slice.emp] as r, r.status == 'active')",
+                "all(slice.rules as r, $root.secret == r.id)",
+                "all(slice.rules as r, some(r.nested as n, n.flag == true))",
+                "slice[input.key].status == 'active'",
+            ],
+            |fail_closed| {
+                assert!(
+                    super::expression_read_paths_with_closures(fail_closed, "slice")
+                        .expect("bounded expression")
+                        .contains(&Vec::new()),
+                    "expected fail-closed empty path for: {fail_closed}"
+                );
+            },
+        );
     }
 }
