@@ -540,10 +540,12 @@ impl PropertyType {
     }
 }
 
-/// Resolves a pinned registry value type name (`core.*`, `iso8601.*`, etc.),
-/// returning `None` for local or unknown names.
+/// Resolves a pinned registry value type name (`core.*`,
+/// `core.time.{date,instant,dst_policy}`, `iso8601.*`, etc.), returning `None`
+/// for local or unknown names.
 ///
-/// Mirrors `REGISTRY_VALUE_TYPES` in `tools/norn-ts/src/compiler/value-types.ts`.
+/// Mirrors `REGISTRY_VALUE_TYPES` in `tools/norn-ts/src/compiler/value-types.ts`, plus the
+/// UTC instant, calendar date, and DST policy enum in `registry/core/artifacts/core.time.json`.
 #[must_use]
 pub(crate) fn registry_value_type(name: &str) -> Option<PropertyType> {
     match name {
@@ -563,9 +565,18 @@ pub(crate) fn registry_value_type(name: &str) -> Option<PropertyType> {
         | "isco08.occupation_code"
         | "esco.occupation_uri" => Some(PropertyType::text()),
         "core.money_amount" | "core.quantity" => Some(PropertyType::decimal(6, None)),
-        "iso8601.date" => Some(PropertyType::Date),
-        "iso8601.timestamp" => Some(PropertyType::Timestamp {
+        "iso8601.date" | "core.time.date" => Some(PropertyType::Date),
+        "iso8601.timestamp" | "core.time.instant" => Some(PropertyType::Timestamp {
             timezone: TimezonePolicy::Utc,
+        }),
+        "core.time.dst_policy" => Some(PropertyType::Enum {
+            values: ["reject", "earlier", "later"]
+                .into_iter()
+                .map(|value| EnumValue {
+                    value: value.to_owned(),
+                    description: None,
+                })
+                .collect(),
         }),
         _ => None,
     }
@@ -622,4 +633,56 @@ fn decimal_bytes(dec: &DecimalType) -> usize {
             .saturating_add(1);
     }
     bytes
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use serde_json::Value;
+
+    use super::{EnumValue, PropertyType, TimezonePolicy, registry_value_type};
+
+    #[test]
+    fn registry_time_refs_resolve_to_declared_core_time_scalars()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let doc: Value = serde_json::from_str(include_str!(
+            "../../../../registry/core/artifacts/core.time.json"
+        ))?;
+        let defs: BTreeMap<_, _> = doc
+            .pointer("/payload/propertyTypes")
+            .and_then(Value::as_array)
+            .ok_or("propertyTypes")?
+            .iter()
+            .filter_map(|d| Some((d.get("name")?.as_str()?, d.get("type")?)))
+            .collect();
+        let utc = PropertyType::Timestamp {
+            timezone: TimezonePolicy::Utc,
+        };
+        let dst = PropertyType::Enum {
+            values: ["reject", "earlier", "later"]
+                .into_iter()
+                .map(|value| EnumValue {
+                    value: value.to_owned(),
+                    description: None,
+                })
+                .collect(),
+        };
+        for (name, want) in [
+            ("core.time.instant", utc.clone()),
+            ("core.time.date", PropertyType::Date),
+            ("core.time.dst_policy", dst),
+            ("iso8601.timestamp", utc),
+            ("iso8601.date", PropertyType::Date),
+        ] {
+            assert_eq!(registry_value_type(name), Some(want.clone()), "{name}");
+            if name.starts_with("core.time.") {
+                assert_eq!(&want.to_json(), *defs.get(name).ok_or(name)?, "{name}");
+            }
+        }
+        for name in "core.time.duration core.time.iana_timezone core.time.proper_interval core.time.date_interval core.time.unknown".split_whitespace() {
+            assert_eq!(registry_value_type(name), None, "{name}");
+        }
+        Ok(())
+    }
 }

@@ -17,6 +17,7 @@ use crate::{BoundedVfs, ProfileDiagnostic};
 
 use super::expr::TemporalKind;
 use super::flow_source_map::SourceLocation;
+use super::law_core::{LawSettingCore, SubjectCoreMember};
 use super::schema::{ProjectedProperty, SchemaProjection};
 use super::types::{
     CompileError, CompilerInstant, CompilerLimits, DependencyPin, is_string_literal_like,
@@ -257,12 +258,15 @@ pub(crate) struct MemberLabelsData {
     pub(crate) value_labels: Option<ValueLabelEntries>,
 }
 
-/// A law subject's expression schema, temporal property path map, and optional settings schema.
+/// A law subject's expression schema, temporal property path map, optional settings schema,
+/// and typed Core member metadata.
 #[derive(Clone, Debug)]
 pub(crate) struct SubjectSchema {
     pub(crate) schema: ValueSchema,
     pub(crate) temporal: BTreeMap<String, TemporalKind>,
     pub(crate) settings: Option<ObjectSchema>,
+    pub(crate) core_fields: BTreeMap<String, SubjectCoreMember>,
+    pub(crate) core_settings: BTreeMap<String, LawSettingCore>,
 }
 
 /// Common lowered fields for `Norn.type` and `Norn.interfaceType`.

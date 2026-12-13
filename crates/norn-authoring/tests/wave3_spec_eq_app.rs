@@ -2,10 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use norn_authoring::{
-    DefinitionsCompileOptions, DefinitionsCompileOutcome, EnvelopeOptions,
-    PINNED_EFFECT_DIST_PREFIX, Profile, ProfileChecker, compile_definitions_vfs,
-};
+use norn_authoring as na;
 use serde_json::Value;
 
 use super::support::mount_pinned_packages;
@@ -13,65 +10,61 @@ use super::support::mount_pinned_packages;
 #[test]
 fn wave3_spec_eq_app_compiles_all_boilerplate_elimination_features()
 -> Result<(), Box<dyn std::error::Error>> {
-    let profile = Profile::load()?;
+    let profile = na::Profile::load()?;
     let (_, mut vfs) = mount_pinned_packages(&profile)?;
     vfs.add_file("/app/spec.ts", include_str!("fixtures/wave3-spec.ts"))?;
-    let checker = ProfileChecker::new(profile);
     let scope = BTreeMap::from([
         ("environmentId".into(), "dev".into()),
         ("orgId".into(), "org_demo".into()),
     ]);
-    let outcomes = compile_definitions_vfs(
+    let opts = na::DefinitionsCompileOptions {
+        envelope: na::EnvelopeOptions {
+            scope,
+            source_path: "app/spec.ts".into(),
+            registry_package_path: None,
+        },
+        ..na::DefinitionsCompileOptions::default()
+    };
+    let checker = na::ProfileChecker::new(profile);
+    let outcomes = na::compile_definitions_vfs(
         &checker,
         vfs,
         &["/app/spec.ts"],
-        Some(PINNED_EFFECT_DIST_PREFIX),
-        |_| DefinitionsCompileOptions {
-            envelope: EnvelopeOptions {
-                scope: scope.clone(),
-                source_path: "app/spec.ts".into(),
-                registry_package_path: None,
-            },
-            ..DefinitionsCompileOptions::default()
-        },
+        Some(na::PINNED_EFFECT_DIST_PREFIX),
+        |_| opts.clone(),
     )?;
-    let outcome = outcomes.into_iter().next().ok_or("no outcome")?;
-    let DefinitionsCompileOutcome::Ok(ok) = outcome else {
-        return Err(format!("wave3-spec.ts failed: {outcome:?}").into());
+    let Some(na::DefinitionsCompileOutcome::Ok(ok)) = outcomes.into_iter().next() else {
+        return Err("wave3-spec.ts failed".into());
     };
-    let art = |id: &str| -> Result<&Value, Box<dyn std::error::Error>> {
+    let art = |id| {
         ok.artifacts
             .iter()
-            .find(|a| a["artifactId"].as_str() == Some(id))
-            .ok_or_else(|| format!("missing {id}").into())
+            .find(|a| a["artifactId"] == id)
+            .ok_or("missing")
     };
     let spec: Value = serde_json::from_str(include_str!("fixtures/wave3-spec-assertions.json"))?;
     for row in spec["deps"].as_array().ok_or("deps")? {
         let [o, dep, kind] = row.as_array().ok_or("row")?.as_slice() else {
-            return Err("dep row".into());
+            return Err("dep".into());
         };
-        let deps = art(o.as_str().ok_or("owner")?)?["dependencies"]
-            .as_array()
-            .ok_or("deps")?;
-        assert!(
-            deps.iter()
+        let deps = art(o.as_str().ok_or("o")?)?["dependencies"].as_array();
+        assert!(deps.is_some_and(|ds| {
+            ds.iter()
                 .any(|d| d["artifactId"] == *dep && d["kind"] == *kind)
-        );
+        }));
     }
     for row in spec["pointers"].as_array().ok_or("pointers")? {
         let [id, ptr, want] = row.as_array().ok_or("row")?.as_slice() else {
-            return Err("ptr row".into());
+            return Err("ptr".into());
         };
-        let got = art(id.as_str().ok_or("id")?)?.pointer(ptr.as_str().ok_or("ptr")?);
+        let got = art(id.as_str().ok_or("id")?)?.pointer(ptr.as_str().ok_or("p")?);
         assert_eq!(got, Some(want), "{id}{ptr}");
     }
-    assert!(
-        art("shop.order.tag.action")?
-            .pointer("/payload/createLinks/0/targetIdField")
-            .is_none()
-    );
-    let sreq = art("shop.order.pricing.rule")?
-        .pointer("/payload/inputSchema/properties/slice/required")
+    let tag = &art("shop.order.tag.action")?["payload"];
+    assert!(tag.pointer("/createLinks/0/targetIdField").is_none());
+    let rule = &art("shop.order.pricing.rule")?["payload"];
+    let sreq = rule
+        .pointer("/inputSchema/properties/slice/required")
         .and_then(Value::as_array)
         .ok_or("sreq")?;
     assert!(sreq.iter().any(|v| v == "order") && !sreq.iter().any(|v| v == "optional_tag"));
@@ -92,13 +85,17 @@ fn wave3_spec_eq_app_compiles_all_boilerplate_elimination_features()
         "unit_precision",
         "amount_unscaled",
     ] {
-        assert!(props.iter().any(|p| p["id"] == col));
-        assert!(!req.iter().any(|r| r == col));
+        assert!(props.iter().any(|p| p["id"] == col) && !req.iter().any(|r| r == col));
         assert!(
             derives
                 .iter()
                 .any(|d| d["field"] == col && d["inputRequired"] == false)
         );
     }
+    let law = &art("fin.Lot.rate_under_cap.law")?["payload"];
+    let op = &law["response"]["expression"]["body"]["lets"][1]["op"];
+    assert!(op["key"] == "cap" && op.get("asOf").is_none());
+    let parsed = na::parse_statement(&na::serialize_statement(&na::to_statement(law)?)?)?;
+    assert_eq!(na::from_statement(&parsed)?["response"], law["response"]);
     Ok(())
 }
