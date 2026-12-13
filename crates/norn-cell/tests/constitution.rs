@@ -14,6 +14,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use norn_checker::{EntityArtifactSetContext, check_artifact_set};
+use norn_ir::canonical::canonical_json_pretty_of;
 use norn_ir::function::Digest;
 use norn_ir::{ArtifactEnvelope, PropertyTypeName, RuntimeValue};
 use norn_kernel::authz::{ActorKind, Delegation, VerifiedPrincipal};
@@ -90,19 +91,13 @@ fn generated() -> Vec<Value> {
 fn committed_constitution_artifacts_are_exactly_the_generated_ones() {
     for (file, value) in generator::artifacts() {
         let path = core_dir().join(file);
+        let rendered = ok(canonical_json_pretty_of(&value));
         if std::env::var_os("NORN_CORE_UPDATE_GOLDENS").is_some() {
-            let cur: Option<Value> = fs::read_to_string(&path)
-                .ok()
-                .and_then(|t| serde_json::from_str(&t).ok());
-            if cur.as_ref() != Some(&value) {
-                let text = serde_json::to_string_pretty(&value).expect("serializes");
-                fs::write(&path, format!("{text}\n")).expect("regenerate");
-            }
+            fs::write(&path, &rendered).expect("regenerate");
         }
         let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{file} committed: {e}"));
-        let committed: Value = serde_json::from_str(&text).expect("committed JSON");
         assert_eq!(
-            committed, value,
+            text, rendered,
             "{file} drifted; regenerate with NORN_CORE_UPDATE_GOLDENS=1"
         );
     }
@@ -127,16 +122,13 @@ fn dir_members(dir: &Path, exclude_file: &str) -> Vec<ArtifactEnvelope> {
 }
 fn assert_committed_pin(dir: &Path, pin_file: &str, value: &Value) {
     let path = dir.join(pin_file);
+    let rendered = ok(canonical_json_pretty_of(value));
     if std::env::var_os("NORN_CORE_UPDATE_GOLDENS").is_some() {
-        ok(fs::write(
-            &path,
-            format!("{}\n", ok(serde_json::to_string_pretty(value))),
-        ));
+        ok(fs::write(&path, &rendered));
     }
-    let committed: Value = ok(serde_json::from_str(&ok(fs::read_to_string(&path))));
     assert_eq!(
-        &committed,
-        value,
+        ok(fs::read_to_string(&path)),
+        rendered,
         "{pin_file} drifted from {}",
         dir.display()
     );

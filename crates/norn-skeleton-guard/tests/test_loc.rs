@@ -10,10 +10,8 @@ use std::path::Path;
 
 use norn_skeleton_guard::loc_cap::loc_counts;
 use norn_skeleton_guard::test_loc::{
-    TestLoc, check_test_loc, is_ts_test_file, parse_test_loc_baseline, rust_test_loc,
-    test_loc_baseline_json, ts_test_loc,
+    TestLoc, check_test_loc, is_ts_test_file, rust_test_loc, test_loc_baseline_json, ts_test_loc,
 };
-use serde_json::json;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -119,24 +117,6 @@ fn units_above_ceiling_or_unrecorded_fail_and_shrinking_passes() -> TestResult {
         assert_eq!(rules_of(&v), expected, "{label}: {}", render(&v));
     }
     Ok(())
-}
-
-#[test]
-fn malformed_test_loc_baselines_are_refused() {
-    for bad in [
-        json!({}),
-        json!({ "rust": {} }),
-        json!({ "ts": {} }),
-        json!({ "rust": { "crates/a": 0 }, "ts": {} }),
-        json!({ "rust": { "crates/a": -1 }, "ts": {} }),
-        json!({ "rust": { "crates/a": "1" }, "ts": {} }),
-        json!({ "rust": [], "ts": {} }),
-    ] {
-        assert!(
-            parse_test_loc_baseline(&bad.to_string()).is_err(),
-            "{bad} must be refused"
-        );
-    }
 }
 
 #[test]

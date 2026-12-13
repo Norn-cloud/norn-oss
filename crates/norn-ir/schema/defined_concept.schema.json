@@ -1,739 +1,11 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "DefinedConceptPayload",
-  "description": "Pack-owned classification; never a writable object store.",
-  "type": "object",
-  "properties": {
-    "id": {
-      "description": "Qualified classification identity, distinct from the base object kind.",
-      "type": "string"
-    },
-    "version": {
-      "description": "Definition version; must match its artifact envelope.",
-      "type": "string"
-    },
-    "base": {
-      "description": "Exact type member in an entity artifact required by this artifact.",
-      "$ref": "#/$defs/MemberRef"
-    },
-    "predicate": {
-      "description": "A total Boolean Core program over the authorized base snapshot.",
-      "$ref": "#/$defs/CoreProgram"
-    },
-    "dependencies": {
-      "description": "Exact member dependencies, including other classifications.",
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/MemberRef"
-      }
-    },
-    "bounds": {
-      "description": "Existing resource vocabulary and units, capped by the admitted profile.",
-      "$ref": "#/$defs/ResourceLimitProfile"
-    },
-    "extensions": {
-      "description": "Reserved versioned extension slots, as on other artifact roots.",
-      "type": "object",
-      "additionalProperties": {
-        "$ref": "#/$defs/JsonValue"
-      }
-    }
-  },
-  "additionalProperties": false,
-  "required": [
-    "id",
-    "version",
-    "base",
-    "predicate",
-    "dependencies",
-    "bounds"
-  ],
   "$defs": {
-    "MemberRef": {
-      "description": "A member of one exact artifact.",
-      "type": "object",
-      "properties": {
-        "artifactId": {
-          "type": "string"
-        },
-        "version": {
-          "type": "string"
-        },
-        "member": {
-          "$ref": "#/$defs/Member"
-        }
-      },
+    "Arm": {
       "additionalProperties": false,
-      "required": [
-        "artifactId",
-        "version",
-        "member"
-      ]
-    },
-    "Member": {
-      "description": "A member of a definition. Names are the IR's own: an object type or\ninterface name, a property, link, lifecycle-property, or transition id,\nan object-map id, a law id.",
-      "oneOf": [
-        {
-          "description": "The artifact as a whole (an action, a decision, a mapping).",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "artifact"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind"
-          ]
-        },
-        {
-          "description": "An object type or interface.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "type"
-            },
-            "typeName": {
-              "type": "string"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "typeName"
-          ]
-        },
-        {
-          "description": "A property of a type.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "property"
-            },
-            "typeName": {
-              "type": "string"
-            },
-            "property": {
-              "type": "string"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "typeName",
-            "property"
-          ]
-        },
-        {
-          "description": "A link of a type.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "link"
-            },
-            "typeName": {
-              "type": "string"
-            },
-            "link": {
-              "type": "string"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "typeName",
-            "link"
-          ]
-        },
-        {
-          "description": "A state of a type's lifecycle (a value of its lifecycle property).",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "state"
-            },
-            "typeName": {
-              "type": "string"
-            },
-            "lifecycle": {
-              "type": "string"
-            },
-            "state": {
-              "type": "string"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "typeName",
-            "lifecycle",
-            "state"
-          ]
-        },
-        {
-          "description": "A declared transition of a type's lifecycle.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "transition"
-            },
-            "typeName": {
-              "type": "string"
-            },
-            "lifecycle": {
-              "type": "string"
-            },
-            "transition": {
-              "type": "string"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "typeName",
-            "lifecycle",
-            "transition"
-          ]
-        },
-        {
-          "description": "An object map of a mapping.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "object_map"
-            },
-            "map": {
-              "type": "string"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "map"
-          ]
-        },
-        {
-          "description": "A law.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "law"
-            },
-            "law": {
-              "type": "string"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "law"
-          ]
-        }
-      ]
-    },
-    "CoreProgram": {
-      "description": "A typed core program: parameters, match tables and one body block.",
-      "type": "object",
+      "description": "One row of a match table: a pattern per column, an optional guard, and the body it selects.",
       "properties": {
-        "params": {
-          "$ref": "#/$defs/IdxVec"
-        },
-        "tables": {
-          "$ref": "#/$defs/IdxVec2"
-        },
         "body": {
           "$ref": "#/$defs/Block"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "params",
-        "body"
-      ]
-    },
-    "IdxVec": {
-      "description": "A vector addressed by one id type. Reads are checked: there is no `Index`.",
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/Param"
-      }
-    },
-    "Param": {
-      "description": "A named, typed program input.",
-      "type": "object",
-      "properties": {
-        "name": {
-          "type": "string"
-        },
-        "ty": {
-          "$ref": "#/$defs/CoreType"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "name",
-        "ty"
-      ]
-    },
-    "CoreType": {
-      "description": "A refined core type, tagged by `kind`.",
-      "oneOf": [
-        {
-          "description": "`true` or `false`.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "bool"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "description": "A bounded integer.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "int"
-            },
-            "lo": {
-              "$ref": "#/$defs/CoreInteger"
-            },
-            "hi": {
-              "$ref": "#/$defs/CoreInteger"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "lo",
-            "hi"
-          ]
-        },
-        {
-          "description": "A bounded exact decimal.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "decimal"
-            },
-            "scale": {
-              "type": "integer",
-              "format": "uint8",
-              "minimum": 0,
-              "maximum": 255
-            },
-            "lo": {
-              "$ref": "#/$defs/DecimalLiteral"
-            },
-            "hi": {
-              "$ref": "#/$defs/DecimalLiteral"
-            },
-            "rounding": {
-              "description": "VAL-ROUND: explicit store/rescale mode; omission means exact/refuse.",
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/Rounding"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "scale",
-            "lo",
-            "hi"
-          ]
-        },
-        {
-          "description": "A bounded exact decimal of one unit.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "quantity"
-            },
-            "amount": {
-              "$ref": "#/$defs/DecimalTy"
-            },
-            "unit": {
-              "$ref": "#/$defs/UnitRef"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "amount",
-            "unit"
-          ]
-        },
-        {
-          "description": "An ISO 4217 currency code.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "currency"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "description": "Text of at most `max_bytes` UTF-8 bytes.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "text"
-            },
-            "maxBytes": {
-              "type": "integer",
-              "format": "uint32",
-              "minimum": 0
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "maxBytes"
-          ]
-        },
-        {
-          "description": "One of a closed set of values.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "enum"
-            },
-            "values": {
-              "type": "array",
-              "uniqueItems": true,
-              "items": {
-                "type": "string"
-              }
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "values"
-          ]
-        },
-        {
-          "description": "An instant with an explicit offset.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "instant"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "description": "A calendar date with no time and no zone.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "date"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "description": "An exact elapsed duration.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "duration"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "description": "An absent or present value.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "option"
-            },
-            "inner": {
-              "$ref": "#/$defs/CoreType"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "inner"
-          ]
-        },
-        {
-          "description": "A list of at most `max_len` elements.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "list"
-            },
-            "elem": {
-              "$ref": "#/$defs/CoreType"
-            },
-            "maxLen": {
-              "type": "integer",
-              "format": "uint32",
-              "minimum": 0
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "elem",
-            "maxLen"
-          ]
-        },
-        {
-          "description": "A closed record; every member is present.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "record"
-            },
-            "members": {
-              "type": "object",
-              "additionalProperties": {
-                "$ref": "#/$defs/CoreType"
-              }
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "members"
-          ]
-        },
-        {
-          "description": "Opaque JSON the checker does not interpret.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "json-ext"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "additionalProperties": false
-        }
-      ]
-    },
-    "CoreInteger": {
-      "oneOf": [
-        {
-          "type": "integer",
-          "minimum": -9007199254740991,
-          "maximum": 9007199254740991
-        },
-        {
-          "allOf": [
-            {
-              "type": "string",
-              "pattern": "^(0|([1-9][0-9]{0,17}|9223372036854775807|[1-8][0-9]{18}|9[0-1][0-9]{17}|92[0-1][0-9]{16}|922[0-2][0-9]{15}|9223[0-2][0-9]{14}|92233[0-6][0-9]{13}|922337[0-1][0-9]{12}|92233720[0-2][0-9]{10}|922337203[0-5][0-9]{9}|9223372036[0-7][0-9]{8}|92233720368[0-4][0-9]{7}|922337203685[0-3][0-9]{6}|9223372036854[0-6][0-9]{5}|92233720368547[0-6][0-9]{4}|922337203685477[0-4][0-9]{3}|9223372036854775[0-7][0-9]{2}|922337203685477580[0-6][0-9]{0})|-([1-9][0-9]{0,17}|9223372036854775808|[1-8][0-9]{18}|9[0-1][0-9]{17}|92[0-1][0-9]{16}|922[0-2][0-9]{15}|9223[0-2][0-9]{14}|92233[0-6][0-9]{13}|922337[0-1][0-9]{12}|92233720[0-2][0-9]{10}|922337203[0-5][0-9]{9}|9223372036[0-7][0-9]{8}|92233720368[0-4][0-9]{7}|922337203685[0-3][0-9]{6}|9223372036854[0-6][0-9]{5}|92233720368547[0-6][0-9]{4}|922337203685477[0-4][0-9]{3}|9223372036854775[0-7][0-9]{2}|922337203685477580[0-7][0-9]{0}))(?![\\s\\S])"
-            },
-            {
-              "not": {
-                "pattern": "^-?(0|([1-9][0-9]{0,14}|9007199254740991|[1-8][0-9]{15}|900[0-6][0-9]{12}|9007[0-0][0-9]{11}|90071[0-8][0-9]{10}|900719[0-8][0-9]{9}|9007199[0-1][0-9]{8}|90071992[0-4][0-9]{7}|900719925[0-3][0-9]{6}|9007199254[0-6][0-9]{5}|90071992547[0-3][0-9]{4}|9007199254740[0-8][0-9]{2}|90071992547409[0-8][0-9]{1}|900719925474099[0-0][0-9]{0}))(?![\\s\\S])"
-              }
-            }
-          ]
-        }
-      ]
-    },
-    "DecimalLiteral": {
-      "description": "An exact decimal number written as a JSON string: an optional `-`, an\ninteger part without leading zeros, and an optional fraction\n(`\"0\"`, `\"-12\"`, `\"19.990\"`). No exponent, no `+`.\n\nTrailing fraction zeros are kept: they carry the literal's scale.",
-      "type": "string",
-      "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"
-    },
-    "Rounding": {
-      "description": "FOLD-ARITHMETIC / VAL-ROUND: a rounding site declares its mode explicitly.",
-      "type": "string",
-      "enum": [
-        "refuse",
-        "toward_zero",
-        "half_even",
-        "half_away_from_zero",
-        "floor"
-      ]
-    },
-    "DecimalTy": {
-      "description": "An exact decimal held at `scale` fraction digits within `[lo, hi]`.",
-      "type": "object",
-      "properties": {
-        "scale": {
-          "type": "integer",
-          "format": "uint8",
-          "minimum": 0,
-          "maximum": 255
-        },
-        "lo": {
-          "$ref": "#/$defs/DecimalLiteral"
-        },
-        "hi": {
-          "$ref": "#/$defs/DecimalLiteral"
-        },
-        "rounding": {
-          "description": "VAL-ROUND: explicit store/rescale mode; omission means exact/refuse.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Rounding"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "scale",
-        "lo",
-        "hi"
-      ]
-    },
-    "UnitRef": {
-      "description": "A reference to a unit of measure in a standard unit vocabulary.\nThe code is not interpreted here; resolving it against the\nvocabulary is registry work.",
-      "type": "object",
-      "properties": {
-        "system": {
-          "$ref": "#/$defs/UnitSystem"
-        },
-        "code": {
-          "description": "The unit's code in `system` (UCUM `kg`, `m/s`; QUDT `unit:KiloGM`).",
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "system",
-        "code"
-      ]
-    },
-    "UnitSystem": {
-      "description": "A standard unit vocabulary.",
-      "oneOf": [
-        {
-          "description": "The Unified Code for Units of Measure (case-sensitive codes).",
-          "type": "string",
-          "const": "ucum"
-        },
-        {
-          "description": "A QUDT unit (`unit:` local name).",
-          "type": "string",
-          "const": "qudt"
-        }
-      ]
-    },
-    "IdxVec2": {
-      "description": "A vector addressed by one id type. Reads are checked: there is no `Index`.",
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/MatchTable"
-      }
-    },
-    "MatchTable": {
-      "description": "A match table: typed columns, a hit policy and arms in order.",
-      "type": "object",
-      "properties": {
-        "hitPolicy": {
-          "$ref": "#/$defs/HitPolicyV3"
-        },
-        "columns": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/CoreType"
-          }
-        },
-        "arms": {
-          "$ref": "#/$defs/IdxVec3"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "hitPolicy",
-        "columns",
-        "arms"
-      ]
-    },
-    "HitPolicyV3": {
-      "description": "Which matching arms a table evaluates.",
-      "oneOf": [
-        {
-          "description": "Exactly one arm may match; an overlap is a checker error.",
-          "type": "string",
-          "const": "unique"
-        },
-        {
-          "description": "The first matching arm in arm order.",
-          "type": "string",
-          "const": "first"
-        },
-        {
-          "description": "Every matching arm, in arm order.",
-          "type": "string",
-          "const": "collect"
-        }
-      ]
-    },
-    "IdxVec3": {
-      "description": "A vector addressed by one id type. Reads are checked: there is no `Index`.",
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/Arm"
-      }
-    },
-    "Arm": {
-      "description": "One row of a match table: a pattern per column, an optional guard, and the body it selects.",
-      "type": "object",
-      "properties": {
-        "pats": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/Pat"
-          }
         },
         "guard": {
           "anyOf": [
@@ -745,810 +17,21 @@
             }
           ]
         },
-        "body": {
-          "$ref": "#/$defs/Block"
+        "pats": {
+          "items": {
+            "$ref": "#/$defs/Pat"
+          },
+          "type": "array"
         }
       },
-      "additionalProperties": false,
       "required": [
         "pats",
         "body"
-      ]
-    },
-    "Pat": {
-      "description": "A pattern over one scrutinee, tagged by `kind`.",
-      "oneOf": [
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "bool"
-            },
-            "value": {
-              "type": "boolean"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "value"
-          ]
-        },
-        {
-          "description": "An inclusive `i64` range. Bounds outside the safe JSON integer range use canonical decimal strings.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "int-range"
-            },
-            "lo": {
-              "$ref": "#/$defs/CoreInteger"
-            },
-            "hi": {
-              "$ref": "#/$defs/CoreInteger"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "lo",
-            "hi"
-          ]
-        },
-        {
-          "description": "An inclusive decimal interval with both bounds at `scale` digits.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "dec-interval"
-            },
-            "scale": {
-              "type": "integer",
-              "format": "uint8",
-              "minimum": 0,
-              "maximum": 255
-            },
-            "lo": {
-              "$ref": "#/$defs/DecimalLiteral"
-            },
-            "hi": {
-              "$ref": "#/$defs/DecimalLiteral"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "scale",
-            "lo",
-            "hi"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "enum-in"
-            },
-            "values": {
-              "type": "array",
-              "uniqueItems": true,
-              "items": {
-                "type": "string"
-              }
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "values"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "text-in"
-            },
-            "values": {
-              "type": "array",
-              "uniqueItems": true,
-              "items": {
-                "type": "string"
-              }
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "values"
-          ]
-        },
-        {
-          "description": "An absent optional value.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "none"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "description": "A present optional value matching `inner`.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "some"
-            },
-            "inner": {
-              "$ref": "#/$defs/Pat"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "inner"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "wild"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "additionalProperties": false
-        }
-      ]
-    },
-    "Block": {
-      "description": "A sequence of bindings and the value it yields.",
-      "type": "object",
-      "properties": {
-        "lets": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/Let"
-          }
-        },
-        "result": {
-          "$ref": "#/$defs/ValueId"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "lets",
-        "result"
-      ]
-    },
-    "Let": {
-      "description": "One binding: `id: ty = op`.",
-      "type": "object",
-      "properties": {
-        "id": {
-          "$ref": "#/$defs/ValueId"
-        },
-        "ty": {
-          "$ref": "#/$defs/CoreType"
-        },
-        "op": {
-          "$ref": "#/$defs/Op"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "id",
-        "ty",
-        "op"
-      ]
-    },
-    "ValueId": {
-      "description": "A let-bound value of a core program.",
-      "type": "integer",
-      "format": "uint32",
-      "minimum": 0
-    },
-    "Op": {
-      "description": "One operation over earlier values, tagged by `kind`.",
-      "oneOf": [
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "const"
-            },
-            "value": {
-              "$ref": "#/$defs/Literal"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "value"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "param"
-            },
-            "param": {
-              "$ref": "#/$defs/ParamId"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "param"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "read"
-            },
-            "path": {
-              "$ref": "#/$defs/ReadPath"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "path"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "exists"
-            },
-            "path": {
-              "$ref": "#/$defs/ReadPath"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "path"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "un"
-            },
-            "fun": {
-              "$ref": "#/$defs/UnOp"
-            },
-            "arg": {
-              "$ref": "#/$defs/ValueId"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "fun",
-            "arg"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "bin"
-            },
-            "fun": {
-              "$ref": "#/$defs/BinOp"
-            },
-            "lhs": {
-              "$ref": "#/$defs/ValueId"
-            },
-            "rhs": {
-              "$ref": "#/$defs/ValueId"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "fun",
-            "lhs",
-            "rhs"
-          ]
-        },
-        {
-          "description": "Exact division quantized to `scale` digits by `rounding`.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "div"
-            },
-            "num": {
-              "$ref": "#/$defs/ValueId"
-            },
-            "den": {
-              "$ref": "#/$defs/ValueId"
-            },
-            "rounding": {
-              "$ref": "#/$defs/Rounding"
-            },
-            "scale": {
-              "type": "integer",
-              "format": "uint8",
-              "minimum": 0,
-              "maximum": 255
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "num",
-            "den",
-            "rounding",
-            "scale"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "date-add-months"
-            },
-            "date": {
-              "$ref": "#/$defs/ValueId"
-            },
-            "months": {
-              "$ref": "#/$defs/ValueId"
-            },
-            "mode": {
-              "$ref": "#/$defs/DateOverflowMode"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "date",
-            "months",
-            "mode"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "if"
-            },
-            "cond": {
-              "$ref": "#/$defs/ValueId"
-            },
-            "then": {
-              "$ref": "#/$defs/Block"
-            },
-            "otherwise": {
-              "$ref": "#/$defs/Block"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "cond",
-            "then",
-            "otherwise"
-          ]
-        },
-        {
-          "description": "The first (or every, per the table's hit policy) arm of `table` whose\npatterns match `scrutinees`.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "match"
-            },
-            "table": {
-              "$ref": "#/$defs/TableId"
-            },
-            "scrutinees": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/ValueId"
-              }
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "table",
-            "scrutinees"
-          ]
-        },
-        {
-          "description": "A left fold over a bounded list; `acc` and `elem` are bound in `step`.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "fold"
-            },
-            "list": {
-              "$ref": "#/$defs/ValueId"
-            },
-            "init": {
-              "$ref": "#/$defs/ValueId"
-            },
-            "acc": {
-              "$ref": "#/$defs/ValueId"
-            },
-            "elem": {
-              "$ref": "#/$defs/ValueId"
-            },
-            "step": {
-              "$ref": "#/$defs/Block"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "list",
-            "init",
-            "acc",
-            "elem",
-            "step"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "unwrap"
-            },
-            "value": {
-              "$ref": "#/$defs/ValueId"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "value"
-          ]
-        },
-        {
-          "description": "Construct a closed record from earlier bindings. Keys must exactly\nmatch the declared members. No implicit reads or computed keys.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "record"
-            },
-            "fields": {
-              "type": "object",
-              "additionalProperties": {
-                "$ref": "#/$defs/ValueId"
-              }
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "fields"
-          ]
-        },
-        {
-          "description": "Construct a bounded list in declared order, including repeated values.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "list"
-            },
-            "items": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/ValueId"
-              }
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "items"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "field"
-            },
-            "record": {
-              "$ref": "#/$defs/ValueId"
-            },
-            "field": {
-              "type": "string"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "record",
-            "field"
-          ]
-        },
-        {
-          "description": "Lower `value`'s label under the named declassification rule.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "declassify"
-            },
-            "value": {
-              "$ref": "#/$defs/ValueId"
-            },
-            "rule": {
-              "type": "string"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "value",
-            "rule"
-          ]
-        },
-        {
-          "description": "Raise `value`'s integrity to trusted under the named\n`\"<boundary>/<justification>\"` endorsement rule; the value is unchanged.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "endorse"
-            },
-            "value": {
-              "$ref": "#/$defs/ValueId"
-            },
-            "rule": {
-              "type": "string"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "value",
-            "rule"
-          ]
-        },
-        {
-          "description": "The reviewed, effective-dated version of setting `key` active on the\ndate `as_of`, or on the evaluation's own date when `as_of` is absent.\nA non-optional binding traps with [`TrapKind::SettingMissing`] when no\nversion is active.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "read-setting"
-            },
-            "key": {
-              "type": "string"
-            },
-            "asOf": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/ValueId"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "key"
-          ]
-        }
-      ]
-    },
-    "Literal": {
-      "description": "An exact constant.",
-      "oneOf": [
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "bool"
-            },
-            "value": {
-              "type": "boolean"
-            }
-          },
-          "required": [
-            "kind",
-            "value"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "int"
-            },
-            "value": {
-              "$ref": "#/$defs/CoreInteger"
-            }
-          },
-          "required": [
-            "kind",
-            "value"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "decimal"
-            },
-            "value": {
-              "$ref": "#/$defs/DecimalLiteral"
-            }
-          },
-          "required": [
-            "kind",
-            "value"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "text"
-            },
-            "value": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "value"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "enum"
-            },
-            "value": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "value"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "description": "An ISO 8601 calendar date (`YYYY-MM-DD`).",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "date"
-            },
-            "value": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "value"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "none"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "additionalProperties": false
-        }
-      ]
-    },
-    "ParamId": {
-      "description": "A parameter of a core program.",
-      "type": "integer",
-      "format": "uint32",
-      "minimum": 0
-    },
-    "ReadPath": {
-      "description": "A stored property reached from a slice alias through zero or more link hops.",
-      "type": "object",
-      "properties": {
-        "alias": {
-          "type": "string"
-        },
-        "hops": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/LinkId"
-          }
-        },
-        "property": {
-          "$ref": "#/$defs/PropertyId"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "alias",
-        "property"
-      ]
-    },
-    "LinkId": {
-      "description": "A role name of a link: the link id on the source type, or the inverse\non the target type. Same grammar as a property id\n([`MEMBER_ID_PATTERN`]); properties, links, and inverse roles share one\nmember name space per object type.",
-      "type": "string",
-      "pattern": "^[a-z][a-z0-9_]*$"
-    },
-    "PropertyId": {
-      "description": "Id of a property within its object type (`sku_code`), unique there.",
-      "type": "string",
-      "pattern": "^[a-z][a-z0-9_]*$"
-    },
-    "UnOp": {
-      "description": "A unary operator.",
-      "type": "string",
-      "enum": [
-        "not",
-        "neg",
-        "abs",
-        "is-some",
-        "len"
-      ]
+      ],
+      "type": "object"
     },
     "BinOp": {
       "description": "A binary operator; arithmetic is checked and traps instead of wrapping.\n`Add` also concatenates two text operands, with the result checked against\nits declared UTF-8 byte limit and charged in proportion to its bound.",
-      "type": "string",
       "enum": [
         "add",
         "sub",
@@ -1563,369 +46,541 @@
         "ge",
         "and",
         "or"
+      ],
+      "type": "string"
+    },
+    "Block": {
+      "additionalProperties": false,
+      "description": "A sequence of bindings and the value it yields.",
+      "properties": {
+        "lets": {
+          "items": {
+            "$ref": "#/$defs/Let"
+          },
+          "type": "array"
+        },
+        "result": {
+          "$ref": "#/$defs/ValueId"
+        }
+      },
+      "required": [
+        "lets",
+        "result"
+      ],
+      "type": "object"
+    },
+    "CoreInteger": {
+      "oneOf": [
+        {
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        {
+          "allOf": [
+            {
+              "pattern": "^(0|([1-9][0-9]{0,17}|9223372036854775807|[1-8][0-9]{18}|9[0-1][0-9]{17}|92[0-1][0-9]{16}|922[0-2][0-9]{15}|9223[0-2][0-9]{14}|92233[0-6][0-9]{13}|922337[0-1][0-9]{12}|92233720[0-2][0-9]{10}|922337203[0-5][0-9]{9}|9223372036[0-7][0-9]{8}|92233720368[0-4][0-9]{7}|922337203685[0-3][0-9]{6}|9223372036854[0-6][0-9]{5}|92233720368547[0-6][0-9]{4}|922337203685477[0-4][0-9]{3}|9223372036854775[0-7][0-9]{2}|922337203685477580[0-6][0-9]{0})|-([1-9][0-9]{0,17}|9223372036854775808|[1-8][0-9]{18}|9[0-1][0-9]{17}|92[0-1][0-9]{16}|922[0-2][0-9]{15}|9223[0-2][0-9]{14}|92233[0-6][0-9]{13}|922337[0-1][0-9]{12}|92233720[0-2][0-9]{10}|922337203[0-5][0-9]{9}|9223372036[0-7][0-9]{8}|92233720368[0-4][0-9]{7}|922337203685[0-3][0-9]{6}|9223372036854[0-6][0-9]{5}|92233720368547[0-6][0-9]{4}|922337203685477[0-4][0-9]{3}|9223372036854775[0-7][0-9]{2}|922337203685477580[0-7][0-9]{0}))(?![\\s\\S])",
+              "type": "string"
+            },
+            {
+              "not": {
+                "pattern": "^-?(0|([1-9][0-9]{0,14}|9007199254740991|[1-8][0-9]{15}|900[0-6][0-9]{12}|9007[0-0][0-9]{11}|90071[0-8][0-9]{10}|900719[0-8][0-9]{9}|9007199[0-1][0-9]{8}|90071992[0-4][0-9]{7}|900719925[0-3][0-9]{6}|9007199254[0-6][0-9]{5}|90071992547[0-3][0-9]{4}|9007199254740[0-8][0-9]{2}|90071992547409[0-8][0-9]{1}|900719925474099[0-0][0-9]{0}))(?![\\s\\S])"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "CoreProgram": {
+      "additionalProperties": false,
+      "description": "A typed core program: parameters, match tables and one body block.",
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/Block"
+        },
+        "params": {
+          "$ref": "#/$defs/IdxVec"
+        },
+        "tables": {
+          "$ref": "#/$defs/IdxVec2"
+        }
+      },
+      "required": [
+        "params",
+        "body"
+      ],
+      "type": "object"
+    },
+    "CoreType": {
+      "description": "A refined core type, tagged by `kind`.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "`true` or `false`.",
+          "properties": {
+            "kind": {
+              "const": "bool",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A bounded integer.",
+          "properties": {
+            "hi": {
+              "$ref": "#/$defs/CoreInteger"
+            },
+            "kind": {
+              "const": "int",
+              "type": "string"
+            },
+            "lo": {
+              "$ref": "#/$defs/CoreInteger"
+            }
+          },
+          "required": [
+            "kind",
+            "lo",
+            "hi"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A bounded exact decimal.",
+          "properties": {
+            "hi": {
+              "$ref": "#/$defs/DecimalLiteral"
+            },
+            "kind": {
+              "const": "decimal",
+              "type": "string"
+            },
+            "lo": {
+              "$ref": "#/$defs/DecimalLiteral"
+            },
+            "rounding": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rounding"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "VAL-ROUND: explicit store/rescale mode; omission means exact/refuse."
+            },
+            "scale": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "scale",
+            "lo",
+            "hi"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A bounded exact decimal of one unit.",
+          "properties": {
+            "amount": {
+              "$ref": "#/$defs/DecimalTy"
+            },
+            "kind": {
+              "const": "quantity",
+              "type": "string"
+            },
+            "unit": {
+              "$ref": "#/$defs/UnitRef"
+            }
+          },
+          "required": [
+            "kind",
+            "amount",
+            "unit"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An ISO 4217 currency code.",
+          "properties": {
+            "kind": {
+              "const": "currency",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Text of at most `max_bytes` UTF-8 bytes.",
+          "properties": {
+            "kind": {
+              "const": "text",
+              "type": "string"
+            },
+            "maxBytes": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "maxBytes"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "One of a closed set of values.",
+          "properties": {
+            "kind": {
+              "const": "enum",
+              "type": "string"
+            },
+            "values": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array",
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "kind",
+            "values"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An instant with an explicit offset.",
+          "properties": {
+            "kind": {
+              "const": "instant",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A calendar date with no time and no zone.",
+          "properties": {
+            "kind": {
+              "const": "date",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An exact elapsed duration.",
+          "properties": {
+            "kind": {
+              "const": "duration",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An absent or present value.",
+          "properties": {
+            "inner": {
+              "$ref": "#/$defs/CoreType"
+            },
+            "kind": {
+              "const": "option",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "inner"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A list of at most `max_len` elements.",
+          "properties": {
+            "elem": {
+              "$ref": "#/$defs/CoreType"
+            },
+            "kind": {
+              "const": "list",
+              "type": "string"
+            },
+            "maxLen": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "elem",
+            "maxLen"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A closed record; every member is present.",
+          "properties": {
+            "kind": {
+              "const": "record",
+              "type": "string"
+            },
+            "members": {
+              "additionalProperties": {
+                "$ref": "#/$defs/CoreType"
+              },
+              "type": "object"
+            }
+          },
+          "required": [
+            "kind",
+            "members"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Opaque JSON the checker does not interpret.",
+          "properties": {
+            "kind": {
+              "const": "json-ext",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
       ]
     },
     "DateOverflowMode": {
       "description": "What [`Op::DateAddMonths`] does when the day does not exist in the target month.",
       "oneOf": [
         {
+          "const": "clamp",
           "description": "Clamp to the month's last day.",
-          "type": "string",
-          "const": "clamp"
-        },
-        {
-          "description": "Trap with [`TrapKind::DateOverflow`].",
-          "type": "string",
-          "const": "reject"
-        }
-      ]
-    },
-    "TableId": {
-      "description": "A match table of a core program.",
-      "type": "integer",
-      "format": "uint32",
-      "minimum": 0
-    },
-    "ResourceLimitProfile": {
-      "description": "A versioned resource-limit profile.\n\nAll values are v1 qualification targets pending measurement.",
-      "type": "object",
-      "properties": {
-        "id": {
-          "description": "Profile family identifier, e.g. `norn.limits`.",
           "type": "string"
         },
-        "version": {
-          "description": "Profile version within the family. Any changed value is a new version.",
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0
-        },
-        "decide": {
-          "description": "One warm `decide`.",
-          "$ref": "#/$defs/DecideBudget"
-        },
-        "turn": {
-          "description": "The whole synchronous cell turn: one aggregate budget.",
-          "$ref": "#/$defs/TurnBudget"
-        },
-        "slice": {
-          "description": "The declared input slice.",
-          "$ref": "#/$defs/SliceLimits"
-        },
-        "memory": {
-          "description": "Working memory.",
-          "$ref": "#/$defs/MemoryLimits"
-        },
-        "envelope": {
-          "description": "The per-decision output envelope.",
-          "$ref": "#/$defs/EnvelopeLimits"
-        },
-        "helper": {
-          "description": "An inline custom helper, only if ever admits one.",
-          "$ref": "#/$defs/HelperLimits"
-        },
-        "question": {
-          "description": "Bounds on an analytical question. Absent from `norn.limits/1`, whose\nbytes and hash are unchanged; a profile without them bounds questions\nby [`QuestionLimits::DEFAULT`] (see\n[`ResourceLimitProfile::question_limits`]).",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/QuestionLimits"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "value": {
-          "description": "Default and hard-ceiling bounds on runtime string and collection field\nvalues. Absent from `norn.limits/1`, whose bytes and hash are unchanged;\na profile without them bounds values by [`ValueLimits::DEFAULT`] (see\n[`ResourceLimitProfile::value_limits`]).",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ValueLimits"
-            },
-            {
-              "type": "null"
-            }
-          ]
+        {
+          "const": "reject",
+          "description": "Trap with [`TrapKind::DateOverflow`].",
+          "type": "string"
         }
-      },
-      "additionalProperties": false,
-      "required": [
-        "id",
-        "version",
-        "decide",
-        "turn",
-        "slice",
-        "memory",
-        "envelope",
-        "helper"
       ]
     },
     "DecideBudget": {
+      "additionalProperties": false,
       "description": "Budget for one warm `decide` (§1 row 1).",
-      "type": "object",
       "properties": {
         "cpu_p99_micros": {
           "description": "Target p99 CPU per decision, in microseconds (qualification target;\nnot enforceable by a clock inside the kernel).",
-          "type": "integer",
           "format": "uint64",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "fuel_envelope_micros": {
           "description": "The CPU envelope the fuel budget is calibrated against, in\nmicroseconds.",
-          "type": "integer",
           "format": "uint64",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "fuel_units": {
           "description": "Deterministic fuel per decision, in Norn ZEN metering units.\nProvisional and uncalibrated.",
-          "type": "integer",
           "format": "uint64",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         }
       },
-      "additionalProperties": false,
       "required": [
         "cpu_p99_micros",
         "fuel_envelope_micros",
         "fuel_units"
-      ]
+      ],
+      "type": "object"
     },
-    "TurnBudget": {
-      "description": "Budget for one synchronous cell turn (§1 row 2): one aggregate budget that\nevery triggered decision, validation, and helper debits.",
-      "type": "object",
+    "DecimalLiteral": {
+      "description": "An exact decimal number written as a JSON string: an optional `-`, an\ninteger part without leading zeros, and an optional fraction\n(`\"0\"`, `\"-12\"`, `\"19.990\"`). No exponent, no `+`.\n\nTrailing fraction zeros are kept: they carry the literal's scale.",
+      "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+      "type": "string"
+    },
+    "DecimalTy": {
+      "additionalProperties": false,
+      "description": "An exact decimal held at `scale` fraction digits within `[lo, hi]`.",
       "properties": {
-        "cpu_p99_micros": {
-          "description": "Target p99 active CPU per turn, in microseconds.",
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
+        "hi": {
+          "$ref": "#/$defs/DecimalLiteral"
         },
-        "fuel_units": {
-          "description": "Deterministic fuel per turn, in Norn ZEN metering units, shared by every\ndecision in the turn. Provisional and uncalibrated.",
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
+        "lo": {
+          "$ref": "#/$defs/DecimalLiteral"
+        },
+        "rounding": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Rounding"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "VAL-ROUND: explicit store/rescale mode; omission means exact/refuse."
+        },
+        "scale": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
         }
       },
-      "additionalProperties": false,
       "required": [
-        "cpu_p99_micros",
-        "fuel_units"
-      ]
-    },
-    "SliceLimits": {
-      "description": "Bounds on the declared input slice (§1 row 3), enforced while reading.",
-      "type": "object",
-      "properties": {
-        "max_canonical_bytes": {
-          "description": "Maximum canonical input bytes of the slice.",
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
-        "max_records": {
-          "description": "Maximum selected records.",
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0
-        },
-        "max_relation_depth": {
-          "description": "Maximum relation depth.",
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0
-        },
-        "qualification_ceiling_bytes": {
-          "description": "The byte ceiling a later, measured profile may raise\n`max_canonical_bytes` to. Informational: never enforced in place of\n`max_canonical_bytes`.",
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "max_canonical_bytes",
-        "max_records",
-        "max_relation_depth",
-        "qualification_ceiling_bytes"
-      ]
-    },
-    "MemoryLimits": {
-      "description": "Working-memory targets (§1 row 4). Allocation metering.",
-      "type": "object",
-      "properties": {
-        "max_turn_working_bytes": {
-          "description": "Maximum incremental working allocation per admitted turn, in bytes.",
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
-        "live_footprint_target_bytes": {
-          "description": "Integrated live-footprint target under the concurrency fixture, in\nbytes.",
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "max_turn_working_bytes",
-        "live_footprint_target_bytes"
-      ]
+        "scale",
+        "lo",
+        "hi"
+      ],
+      "type": "object"
     },
     "EnvelopeLimits": {
+      "additionalProperties": false,
       "description": "Per-decision envelope caps (§1 row 5).\n\nCounts are `u32` and sizes `u64` so the serialized profile is identical on\nnative and `wasm32` hosts. `norn-kernel`'s `step` enforces the counts; the\nhost checks `max_output_bytes` against the bytes it serializes.",
-      "type": "object",
       "properties": {
-        "max_output_bytes": {
-          "description": "Maximum serialized metadata/output bytes per decision.",
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
+        "max_commands": {
+          "description": "Maximum `perform` effects per decision.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
         },
         "max_events": {
           "description": "Maximum events (facts) per decision.",
-          "type": "integer",
           "format": "uint32",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
-        "max_commands": {
-          "description": "Maximum `perform` effects per decision.",
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0
+        "max_output_bytes": {
+          "description": "Maximum serialized metadata/output bytes per decision.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
         },
         "max_timers": {
           "description": "Maximum timer effects (schedule + cancel) per decision.",
-          "type": "integer",
           "format": "uint32",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         }
       },
-      "additionalProperties": false,
       "required": [
         "max_output_bytes",
         "max_events",
         "max_commands",
         "max_timers"
-      ]
+      ],
+      "type": "object"
     },
     "HelperLimits": {
+      "additionalProperties": false,
       "description": "Limits for an inline custom helper (§1 row 6). admits none in v1, so\nthese only bind a future admission; the helper's fuel is charged to the\nenclosing decision and turn budget.",
-      "type": "object",
       "properties": {
-        "cpu_p99_micros": {
-          "description": "Target p99 CPU per helper call, in microseconds.",
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
         "aggregate_micros_per_decision": {
           "description": "Aggregate helper CPU per decision, in microseconds.",
-          "type": "integer",
           "format": "uint64",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cpu_p99_micros": {
+          "description": "Target p99 CPU per helper call, in microseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
         },
         "max_guest_memory_bytes": {
           "description": "Maximum guest memory, in bytes.",
-          "type": "integer",
           "format": "uint64",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         }
       },
-      "additionalProperties": false,
       "required": [
         "cpu_p99_micros",
         "aggregate_micros_per_decision",
         "max_guest_memory_bytes"
+      ],
+      "type": "object"
+    },
+    "HitPolicyV3": {
+      "description": "Which matching arms a table evaluates.",
+      "oneOf": [
+        {
+          "const": "unique",
+          "description": "Exactly one arm may match; an overlap is a checker error.",
+          "type": "string"
+        },
+        {
+          "const": "first",
+          "description": "The first matching arm in arm order.",
+          "type": "string"
+        },
+        {
+          "const": "collect",
+          "description": "Every matching arm, in arm order.",
+          "type": "string"
+        }
       ]
     },
-    "QuestionLimits": {
-      "description": "Bounds on an analytical question. A question returns a\nhandful of aggregate rows but scans many source records, so the records it\nscans are bounded apart from [`SliceLimits::max_records`], which bounds the\nrecords a read returns. Over the bound a question is refused\n(`core.compute.bound_exceeded`), never truncated.",
-      "type": "object",
-      "properties": {
-        "max_scanned_records": {
-          "description": "Maximum source records one evaluation of a question may scan.",
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0
-        },
-        "max_scanned_bytes": {
-          "description": "Maximum stored bytes those records may decode to: the scan's memory\nbound.",
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        }
+    "IdxVec": {
+      "description": "A vector addressed by one id type. Reads are checked: there is no `Index`.",
+      "items": {
+        "$ref": "#/$defs/Param"
       },
-      "additionalProperties": false,
-      "required": [
-        "max_scanned_records",
-        "max_scanned_bytes"
-      ]
+      "type": "array"
     },
-    "ValueLimits": {
-      "description": "Default and hard-ceiling bounds for runtime string and collection/array\nfield values, distinguishing element counts (`u32`) from canonical/UTF-8\nbyte sizes (`u64`).\n\nUnannotated fields inherit the `default_*` caps. Explicit author bounds\n(`maxLength`, `maxItems`, `maxBytes`, `maxLen`) override the default when\ntighter or higher, up to the `hard_*` profile ceiling:\n`min(explicit_author_bound, hard_ceiling)`. Overflow is always refused\nwithout silent truncation.",
-      "type": "object",
-      "properties": {
-        "default_string_max_chars": {
-          "description": "Default maximum Unicode scalar values for an unannotated string field.",
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0
-        },
-        "default_string_max_bytes": {
-          "description": "Default maximum UTF-8 bytes for an unannotated string field.",
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
-        "hard_string_max_chars": {
-          "description": "Hard ceiling on Unicode scalar values for an explicitly annotated string field.",
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0
-        },
-        "hard_string_max_bytes": {
-          "description": "Hard ceiling on UTF-8 bytes for an explicitly annotated string field.",
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
-        "default_collection_max_items": {
-          "description": "Default maximum element count for an unannotated collection or array field.",
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0
-        },
-        "default_collection_max_canonical_bytes": {
-          "description": "Default maximum canonical JSON bytes for an unannotated collection or array field.",
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
-        "hard_collection_max_items": {
-          "description": "Hard ceiling on element count for an explicitly annotated collection or array field.",
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0
-        },
-        "hard_collection_max_canonical_bytes": {
-          "description": "Hard ceiling on canonical JSON bytes for an explicitly annotated collection or array field.",
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        }
+    "IdxVec2": {
+      "description": "A vector addressed by one id type. Reads are checked: there is no `Index`.",
+      "items": {
+        "$ref": "#/$defs/MatchTable"
       },
-      "additionalProperties": false,
-      "required": [
-        "default_string_max_chars",
-        "default_string_max_bytes",
-        "hard_string_max_chars",
-        "hard_string_max_bytes",
-        "default_collection_max_items",
-        "default_collection_max_canonical_bytes",
-        "hard_collection_max_items",
-        "hard_collection_max_canonical_bytes"
-      ]
+      "type": "array"
+    },
+    "IdxVec3": {
+      "description": "A vector addressed by one id type. Reads are checked: there is no `Index`.",
+      "items": {
+        "$ref": "#/$defs/Arm"
+      },
+      "type": "array"
     },
     "JsonValue": {
       "anyOf": [
@@ -1936,25 +591,1370 @@
           "type": "boolean"
         },
         {
-          "type": "number",
-          "format": "double"
+          "format": "double",
+          "type": "number"
         },
         {
           "type": "string"
         },
         {
-          "type": "array",
           "items": {
             "$ref": "#/$defs/JsonValue"
-          }
+          },
+          "type": "array"
         },
         {
-          "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/JsonValue"
-          }
+          },
+          "type": "object"
         }
       ]
+    },
+    "Let": {
+      "additionalProperties": false,
+      "description": "One binding: `id: ty = op`.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ValueId"
+        },
+        "op": {
+          "$ref": "#/$defs/Op"
+        },
+        "ty": {
+          "$ref": "#/$defs/CoreType"
+        }
+      },
+      "required": [
+        "id",
+        "ty",
+        "op"
+      ],
+      "type": "object"
+    },
+    "LinkId": {
+      "description": "A role name of a link: the link id on the source type, or the inverse\non the target type. Same grammar as a property id\n([`MEMBER_ID_PATTERN`]); properties, links, and inverse roles share one\nmember name space per object type.",
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "type": "string"
+    },
+    "Literal": {
+      "description": "An exact constant.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "bool",
+              "type": "string"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "int",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/CoreInteger"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "decimal",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/DecimalLiteral"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "text",
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "enum",
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An ISO 8601 calendar date (`YYYY-MM-DD`).",
+          "properties": {
+            "kind": {
+              "const": "date",
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "none",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "MatchTable": {
+      "additionalProperties": false,
+      "description": "A match table: typed columns, a hit policy and arms in order.",
+      "properties": {
+        "arms": {
+          "$ref": "#/$defs/IdxVec3"
+        },
+        "columns": {
+          "items": {
+            "$ref": "#/$defs/CoreType"
+          },
+          "type": "array"
+        },
+        "hitPolicy": {
+          "$ref": "#/$defs/HitPolicyV3"
+        }
+      },
+      "required": [
+        "hitPolicy",
+        "columns",
+        "arms"
+      ],
+      "type": "object"
+    },
+    "Member": {
+      "description": "A member of a definition. Names are the IR's own: an object type or\ninterface name, a property, link, lifecycle-property, or transition id,\nan object-map id, a law id.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The artifact as a whole (an action, a decision, a mapping).",
+          "properties": {
+            "kind": {
+              "const": "artifact",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An object type or interface.",
+          "properties": {
+            "kind": {
+              "const": "type",
+              "type": "string"
+            },
+            "typeName": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "typeName"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A property of a type.",
+          "properties": {
+            "kind": {
+              "const": "property",
+              "type": "string"
+            },
+            "property": {
+              "type": "string"
+            },
+            "typeName": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "typeName",
+            "property"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A link of a type.",
+          "properties": {
+            "kind": {
+              "const": "link",
+              "type": "string"
+            },
+            "link": {
+              "type": "string"
+            },
+            "typeName": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "typeName",
+            "link"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A state of a type's lifecycle (a value of its lifecycle property).",
+          "properties": {
+            "kind": {
+              "const": "state",
+              "type": "string"
+            },
+            "lifecycle": {
+              "type": "string"
+            },
+            "state": {
+              "type": "string"
+            },
+            "typeName": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "typeName",
+            "lifecycle",
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A declared transition of a type's lifecycle.",
+          "properties": {
+            "kind": {
+              "const": "transition",
+              "type": "string"
+            },
+            "lifecycle": {
+              "type": "string"
+            },
+            "transition": {
+              "type": "string"
+            },
+            "typeName": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "typeName",
+            "lifecycle",
+            "transition"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An object map of a mapping.",
+          "properties": {
+            "kind": {
+              "const": "object_map",
+              "type": "string"
+            },
+            "map": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "map"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A law.",
+          "properties": {
+            "kind": {
+              "const": "law",
+              "type": "string"
+            },
+            "law": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "law"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "MemberRef": {
+      "additionalProperties": false,
+      "description": "A member of one exact artifact.",
+      "properties": {
+        "artifactId": {
+          "type": "string"
+        },
+        "member": {
+          "$ref": "#/$defs/Member"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "artifactId",
+        "version",
+        "member"
+      ],
+      "type": "object"
+    },
+    "MemoryLimits": {
+      "additionalProperties": false,
+      "description": "Working-memory targets (§1 row 4). Allocation metering.",
+      "properties": {
+        "live_footprint_target_bytes": {
+          "description": "Integrated live-footprint target under the concurrency fixture, in\nbytes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_turn_working_bytes": {
+          "description": "Maximum incremental working allocation per admitted turn, in bytes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max_turn_working_bytes",
+        "live_footprint_target_bytes"
+      ],
+      "type": "object"
+    },
+    "Op": {
+      "description": "One operation over earlier values, tagged by `kind`.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "const",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/Literal"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "param",
+              "type": "string"
+            },
+            "param": {
+              "$ref": "#/$defs/ParamId"
+            }
+          },
+          "required": [
+            "kind",
+            "param"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "read",
+              "type": "string"
+            },
+            "path": {
+              "$ref": "#/$defs/ReadPath"
+            }
+          },
+          "required": [
+            "kind",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "exists",
+              "type": "string"
+            },
+            "path": {
+              "$ref": "#/$defs/ReadPath"
+            }
+          },
+          "required": [
+            "kind",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "arg": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "fun": {
+              "$ref": "#/$defs/UnOp"
+            },
+            "kind": {
+              "const": "un",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "fun",
+            "arg"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "fun": {
+              "$ref": "#/$defs/BinOp"
+            },
+            "kind": {
+              "const": "bin",
+              "type": "string"
+            },
+            "lhs": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "rhs": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "fun",
+            "lhs",
+            "rhs"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Exact division quantized to `scale` digits by `rounding`.",
+          "properties": {
+            "den": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "kind": {
+              "const": "div",
+              "type": "string"
+            },
+            "num": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "rounding": {
+              "$ref": "#/$defs/Rounding"
+            },
+            "scale": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "num",
+            "den",
+            "rounding",
+            "scale"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "date": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "kind": {
+              "const": "date-add-months",
+              "type": "string"
+            },
+            "mode": {
+              "$ref": "#/$defs/DateOverflowMode"
+            },
+            "months": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "date",
+            "months",
+            "mode"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "cond": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "kind": {
+              "const": "if",
+              "type": "string"
+            },
+            "otherwise": {
+              "$ref": "#/$defs/Block"
+            },
+            "then": {
+              "$ref": "#/$defs/Block"
+            }
+          },
+          "required": [
+            "kind",
+            "cond",
+            "then",
+            "otherwise"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The first (or every, per the table's hit policy) arm of `table` whose\npatterns match `scrutinees`.",
+          "properties": {
+            "kind": {
+              "const": "match",
+              "type": "string"
+            },
+            "scrutinees": {
+              "items": {
+                "$ref": "#/$defs/ValueId"
+              },
+              "type": "array"
+            },
+            "table": {
+              "$ref": "#/$defs/TableId"
+            }
+          },
+          "required": [
+            "kind",
+            "table",
+            "scrutinees"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A left fold over a bounded list; `acc` and `elem` are bound in `step`.",
+          "properties": {
+            "acc": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "elem": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "init": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "kind": {
+              "const": "fold",
+              "type": "string"
+            },
+            "list": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "step": {
+              "$ref": "#/$defs/Block"
+            }
+          },
+          "required": [
+            "kind",
+            "list",
+            "init",
+            "acc",
+            "elem",
+            "step"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "unwrap",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Construct a closed record from earlier bindings. Keys must exactly\nmatch the declared members. No implicit reads or computed keys.",
+          "properties": {
+            "fields": {
+              "additionalProperties": {
+                "$ref": "#/$defs/ValueId"
+              },
+              "type": "object"
+            },
+            "kind": {
+              "const": "record",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "fields"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Construct a bounded list in declared order, including repeated values.",
+          "properties": {
+            "items": {
+              "items": {
+                "$ref": "#/$defs/ValueId"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "list",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "items"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "field": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "field",
+              "type": "string"
+            },
+            "record": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "record",
+            "field"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Lower `value`'s label under the named declassification rule.",
+          "properties": {
+            "kind": {
+              "const": "declassify",
+              "type": "string"
+            },
+            "rule": {
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "value",
+            "rule"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Raise `value`'s integrity to trusted under the named\n`\"<boundary>/<justification>\"` endorsement rule; the value is unchanged.",
+          "properties": {
+            "kind": {
+              "const": "endorse",
+              "type": "string"
+            },
+            "rule": {
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "value",
+            "rule"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The reviewed, effective-dated version of setting `key` active on the\ndate `as_of`, or on the evaluation's own date when `as_of` is absent.\nA non-optional binding traps with [`TrapKind::SettingMissing`] when no\nversion is active.",
+          "properties": {
+            "asOf": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ValueId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "key": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "read-setting",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "key"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Param": {
+      "additionalProperties": false,
+      "description": "A named, typed program input.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "ty": {
+          "$ref": "#/$defs/CoreType"
+        }
+      },
+      "required": [
+        "name",
+        "ty"
+      ],
+      "type": "object"
+    },
+    "ParamId": {
+      "description": "A parameter of a core program.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "Pat": {
+      "description": "A pattern over one scrutinee, tagged by `kind`.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "bool",
+              "type": "string"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An inclusive `i64` range. Bounds outside the safe JSON integer range use canonical decimal strings.",
+          "properties": {
+            "hi": {
+              "$ref": "#/$defs/CoreInteger"
+            },
+            "kind": {
+              "const": "int-range",
+              "type": "string"
+            },
+            "lo": {
+              "$ref": "#/$defs/CoreInteger"
+            }
+          },
+          "required": [
+            "kind",
+            "lo",
+            "hi"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An inclusive decimal interval with both bounds at `scale` digits.",
+          "properties": {
+            "hi": {
+              "$ref": "#/$defs/DecimalLiteral"
+            },
+            "kind": {
+              "const": "dec-interval",
+              "type": "string"
+            },
+            "lo": {
+              "$ref": "#/$defs/DecimalLiteral"
+            },
+            "scale": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "scale",
+            "lo",
+            "hi"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "enum-in",
+              "type": "string"
+            },
+            "values": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array",
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "kind",
+            "values"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "text-in",
+              "type": "string"
+            },
+            "values": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array",
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "kind",
+            "values"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An absent optional value.",
+          "properties": {
+            "kind": {
+              "const": "none",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A present optional value matching `inner`.",
+          "properties": {
+            "inner": {
+              "$ref": "#/$defs/Pat"
+            },
+            "kind": {
+              "const": "some",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "inner"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "wild",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PropertyId": {
+      "description": "Id of a property within its object type (`sku_code`), unique there.",
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "type": "string"
+    },
+    "QuestionLimits": {
+      "additionalProperties": false,
+      "description": "Bounds on an analytical question. A question returns a\nhandful of aggregate rows but scans many source records, so the records it\nscans are bounded apart from [`SliceLimits::max_records`], which bounds the\nrecords a read returns. Over the bound a question is refused\n(`core.compute.bound_exceeded`), never truncated.",
+      "properties": {
+        "max_scanned_bytes": {
+          "description": "Maximum stored bytes those records may decode to: the scan's memory\nbound.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_scanned_records": {
+          "description": "Maximum source records one evaluation of a question may scan.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max_scanned_records",
+        "max_scanned_bytes"
+      ],
+      "type": "object"
+    },
+    "ReadPath": {
+      "additionalProperties": false,
+      "description": "A stored property reached from a slice alias through zero or more link hops.",
+      "properties": {
+        "alias": {
+          "type": "string"
+        },
+        "hops": {
+          "items": {
+            "$ref": "#/$defs/LinkId"
+          },
+          "type": "array"
+        },
+        "property": {
+          "$ref": "#/$defs/PropertyId"
+        }
+      },
+      "required": [
+        "alias",
+        "property"
+      ],
+      "type": "object"
+    },
+    "ResourceLimitProfile": {
+      "additionalProperties": false,
+      "description": "A versioned resource-limit profile.\n\nAll values are v1 qualification targets pending measurement.",
+      "properties": {
+        "decide": {
+          "$ref": "#/$defs/DecideBudget",
+          "description": "One warm `decide`."
+        },
+        "envelope": {
+          "$ref": "#/$defs/EnvelopeLimits",
+          "description": "The per-decision output envelope."
+        },
+        "helper": {
+          "$ref": "#/$defs/HelperLimits",
+          "description": "An inline custom helper, only if ever admits one."
+        },
+        "id": {
+          "description": "Profile family identifier, e.g. `norn.limits`.",
+          "type": "string"
+        },
+        "memory": {
+          "$ref": "#/$defs/MemoryLimits",
+          "description": "Working memory."
+        },
+        "question": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuestionLimits"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Bounds on an analytical question. Absent from `norn.limits/1`, whose\nbytes and hash are unchanged; a profile without them bounds questions\nby [`QuestionLimits::DEFAULT`] (see\n[`ResourceLimitProfile::question_limits`])."
+        },
+        "slice": {
+          "$ref": "#/$defs/SliceLimits",
+          "description": "The declared input slice."
+        },
+        "turn": {
+          "$ref": "#/$defs/TurnBudget",
+          "description": "The whole synchronous cell turn: one aggregate budget."
+        },
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ValueLimits"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Default and hard-ceiling bounds on runtime string and collection field\nvalues. Absent from `norn.limits/1`, whose bytes and hash are unchanged;\na profile without them bounds values by [`ValueLimits::DEFAULT`] (see\n[`ResourceLimitProfile::value_limits`])."
+        },
+        "version": {
+          "description": "Profile version within the family. Any changed value is a new version.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "decide",
+        "turn",
+        "slice",
+        "memory",
+        "envelope",
+        "helper"
+      ],
+      "type": "object"
+    },
+    "Rounding": {
+      "description": "FOLD-ARITHMETIC / VAL-ROUND: a rounding site declares its mode explicitly.",
+      "enum": [
+        "refuse",
+        "toward_zero",
+        "half_even",
+        "half_away_from_zero",
+        "floor"
+      ],
+      "type": "string"
+    },
+    "SliceLimits": {
+      "additionalProperties": false,
+      "description": "Bounds on the declared input slice (§1 row 3), enforced while reading.",
+      "properties": {
+        "max_canonical_bytes": {
+          "description": "Maximum canonical input bytes of the slice.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_records": {
+          "description": "Maximum selected records.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_relation_depth": {
+          "description": "Maximum relation depth.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "qualification_ceiling_bytes": {
+          "description": "The byte ceiling a later, measured profile may raise\n`max_canonical_bytes` to. Informational: never enforced in place of\n`max_canonical_bytes`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max_canonical_bytes",
+        "max_records",
+        "max_relation_depth",
+        "qualification_ceiling_bytes"
+      ],
+      "type": "object"
+    },
+    "TableId": {
+      "description": "A match table of a core program.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "TurnBudget": {
+      "additionalProperties": false,
+      "description": "Budget for one synchronous cell turn (§1 row 2): one aggregate budget that\nevery triggered decision, validation, and helper debits.",
+      "properties": {
+        "cpu_p99_micros": {
+          "description": "Target p99 active CPU per turn, in microseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "fuel_units": {
+          "description": "Deterministic fuel per turn, in Norn ZEN metering units, shared by every\ndecision in the turn. Provisional and uncalibrated.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "cpu_p99_micros",
+        "fuel_units"
+      ],
+      "type": "object"
+    },
+    "UnOp": {
+      "description": "A unary operator.",
+      "enum": [
+        "not",
+        "neg",
+        "abs",
+        "is-some",
+        "len"
+      ],
+      "type": "string"
+    },
+    "UnitRef": {
+      "additionalProperties": false,
+      "description": "A reference to a unit of measure in a standard unit vocabulary.\nThe code is not interpreted here; resolving it against the\nvocabulary is registry work.",
+      "properties": {
+        "code": {
+          "description": "The unit's code in `system` (UCUM `kg`, `m/s`; QUDT `unit:KiloGM`).",
+          "type": "string"
+        },
+        "system": {
+          "$ref": "#/$defs/UnitSystem"
+        }
+      },
+      "required": [
+        "system",
+        "code"
+      ],
+      "type": "object"
+    },
+    "UnitSystem": {
+      "description": "A standard unit vocabulary.",
+      "oneOf": [
+        {
+          "const": "ucum",
+          "description": "The Unified Code for Units of Measure (case-sensitive codes).",
+          "type": "string"
+        },
+        {
+          "const": "qudt",
+          "description": "A QUDT unit (`unit:` local name).",
+          "type": "string"
+        }
+      ]
+    },
+    "ValueId": {
+      "description": "A let-bound value of a core program.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "ValueLimits": {
+      "additionalProperties": false,
+      "description": "Default and hard-ceiling bounds for runtime string and collection/array\nfield values, distinguishing element counts (`u32`) from canonical/UTF-8\nbyte sizes (`u64`).\n\nUnannotated fields inherit the `default_*` caps. Explicit author bounds\n(`maxLength`, `maxItems`, `maxBytes`, `maxLen`) override the default when\ntighter or higher, up to the `hard_*` profile ceiling:\n`min(explicit_author_bound, hard_ceiling)`. Overflow is always refused\nwithout silent truncation.",
+      "properties": {
+        "default_collection_max_canonical_bytes": {
+          "description": "Default maximum canonical JSON bytes for an unannotated collection or array field.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "default_collection_max_items": {
+          "description": "Default maximum element count for an unannotated collection or array field.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "default_string_max_bytes": {
+          "description": "Default maximum UTF-8 bytes for an unannotated string field.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "default_string_max_chars": {
+          "description": "Default maximum Unicode scalar values for an unannotated string field.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hard_collection_max_canonical_bytes": {
+          "description": "Hard ceiling on canonical JSON bytes for an explicitly annotated collection or array field.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hard_collection_max_items": {
+          "description": "Hard ceiling on element count for an explicitly annotated collection or array field.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hard_string_max_bytes": {
+          "description": "Hard ceiling on UTF-8 bytes for an explicitly annotated string field.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hard_string_max_chars": {
+          "description": "Hard ceiling on Unicode scalar values for an explicitly annotated string field.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "default_string_max_chars",
+        "default_string_max_bytes",
+        "hard_string_max_chars",
+        "hard_string_max_bytes",
+        "default_collection_max_items",
+        "default_collection_max_canonical_bytes",
+        "hard_collection_max_items",
+        "hard_collection_max_canonical_bytes"
+      ],
+      "type": "object"
     }
-  }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Pack-owned classification; never a writable object store.",
+  "properties": {
+    "base": {
+      "$ref": "#/$defs/MemberRef",
+      "description": "Exact type member in an entity artifact required by this artifact."
+    },
+    "bounds": {
+      "$ref": "#/$defs/ResourceLimitProfile",
+      "description": "Existing resource vocabulary and units, capped by the admitted profile."
+    },
+    "dependencies": {
+      "description": "Exact member dependencies, including other classifications.",
+      "items": {
+        "$ref": "#/$defs/MemberRef"
+      },
+      "type": "array"
+    },
+    "extensions": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "description": "Reserved versioned extension slots, as on other artifact roots.",
+      "type": "object"
+    },
+    "id": {
+      "description": "Qualified classification identity, distinct from the base object kind.",
+      "type": "string"
+    },
+    "predicate": {
+      "$ref": "#/$defs/CoreProgram",
+      "description": "A total Boolean Core program over the authorized base snapshot."
+    },
+    "version": {
+      "description": "Definition version; must match its artifact envelope.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "version",
+    "base",
+    "predicate",
+    "dependencies",
+    "bounds"
+  ],
+  "title": "DefinedConceptPayload",
+  "type": "object"
 }

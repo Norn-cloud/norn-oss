@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -9,8 +9,9 @@ use crate::ci::cache::load_files;
 use crate::workspace_files::Entry;
 use crate::{Violation, violation};
 
-mod backlog;
+mod generators;
 mod layout;
+mod ontology;
 pub(crate) mod raw_bytes;
 #[expect(
     dead_code,
@@ -21,7 +22,6 @@ mod schema;
 use schema::Schema;
 
 pub(crate) const GUARD: &str = "json-kinds";
-const BACKLOG: &str = "json_kinds/backlog.rs";
 const VERSION: u32 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -30,6 +30,8 @@ pub(crate) enum JsonKind {
     VerificationManifest,
     ToolConfig,
     Generated,
+    GeneratorOwned,
+    Authored,
     Lockfile,
     TestFixture,
     Vendored,
@@ -71,7 +73,7 @@ impl Pattern {
 const RULES: &[(Pattern, JsonKind, Check)] = {
     use Check::{Canonical, Parse, ToolOwned, Typed};
     use JsonKind::{
-        Generated, GuardBaseline, Lockfile, TestFixture, ToolConfig, Vendored,
+        Authored, Generated, GuardBaseline, Lockfile, TestFixture, ToolConfig, Vendored,
         VerificationManifest,
     };
     use Pattern::{Dir, Exact, NameContains, NamePrefix, Prefix, Suffix};
@@ -108,6 +110,40 @@ const RULES: &[(Pattern, JsonKind, Check)] = {
         (NamePrefix("tsconfig"), ToolConfig, Typed(Schema::TsConfig)),
         (Suffix(".jsonc"), ToolConfig, ToolOwned),
         (Exact("tools/lint/oxlint.json"), ToolConfig, Parse),
+        (Exact("crates/norn-api/tests/fixtures/retained-receipt-mutations.json"), TestFixture, Parse),
+        (Exact("crates/norn-api/tests/function_receipt_set.json"), TestFixture, Parse),
+        (Exact("fixtures/refusal/receipt.admin.json"), TestFixture, Parse),
+        (Prefix("crates/norn-builtins/src/schemas/"), Authored, Parse),
+        (Prefix("crates/norn-checker/conformance/diagnostic-codes/"), Authored, Parse),
+        (Prefix("crates/norn-checker/conformance/messages/"), Authored, Parse),
+        (Exact("crates/norn-ir/schema/source_schema_ir.schema.json"), Authored, Parse),
+        (Prefix("crates/norn-kernel/schema/"), Authored, Parse),
+        (Prefix("crates/norn-formats/tables/"), Authored, Parse),
+        (Exact("crates/norn-ir/tests/golden/runtime-decimals.json"), Authored, Parse),
+        (Exact("crates/norn-ir/tests/golden/runtime-decimals-document.json"), Authored, Parse),
+        (Exact("formal/spock/trace.schema.json"), Authored, Parse),
+        (Prefix("crates/norn-projections/schemas/"), Authored, Parse),
+        (Prefix("crates/norn-ui-checker/catalog/"), Authored, Parse),
+        (Prefix("tools/norn-ts/profile/"), Authored, Parse),
+        (Prefix("tools/norn-ts/schema/"), Authored, Parse),
+        (Prefix("tools/norn-ts/templates/"), Authored, Parse),
+        (Prefix("verification/ontology/"), Authored, Parse),
+        (Exact("registry/builtins/norn-builtins.json"), Authored, Parse),
+        (Exact("registry/catalog.json"), Authored, Parse),
+        (Exact("registry/core/trusted-base.json"), Authored, Parse),
+        (Prefix("registry/connections/"), Authored, Parse),
+        (Prefix("registry/features/"), Authored, Parse),
+        (Prefix("registry/standards/"), Authored, Parse),
+        (Exact("registry/packs/agreements/artifacts/agreements.profile.json"), Authored, Parse),
+        (Exact("registry/packs/goals/artifacts/goals.profile.json"), Authored, Parse),
+        (Exact("registry/packs/governance/artifacts/governance.profile.json"), Authored, Parse),
+        (Exact("registry/packs/quantity-units/artifacts/norn.ontology-pack.quantity-units.json"), Authored, Parse),
+        (Exact("registry/packs/business-treasury/src/treasury.amounts.json"), Authored, Parse),
+        (Exact("registry/packs/ml/promote.approval.json"), Authored, Parse),
+        (Exact("registry/packs/sources/report.json"), Authored, Parse),
+        (Suffix("/synthetic.json"), Authored, Parse),
+        (Suffix("/norn.json"), Authored, Parse),
+        (Dir("scenarios"), Authored, Parse),
         (Dir("golden"), Generated, Canonical),
         (Dir("snapshots"), Generated, Canonical),
         (Prefix("crates/norn-checker/conformance/"), Generated, Canonical),
@@ -118,13 +154,6 @@ const RULES: &[(Pattern, JsonKind, Check)] = {
         (NameContains("receipt"), Generated, Canonical),
         (Prefix("registry/"), Generated, Canonical),
         (Prefix("sdks/openapi/"), Generated, Canonical),
-        (Prefix("tools/norn-ts/profile/"), Generated, Canonical),
-        (Prefix("tools/norn-ts/templates/"), Generated, Canonical),
-        (Exact("crates/norn-cli/cli.contract.json"), Generated, Canonical),
-        (Prefix("crates/norn-ui-checker/catalog/"), Generated, Canonical),
-        (Prefix("crates/norn-formats/tables/"), Generated, Canonical),
-        (Prefix("verification/ontology/packs/"), Generated, Canonical),
-        (Exact("verification/ontology/registry-v0.json"), Generated, Canonical),
         (Prefix("fixtures/"), TestFixture, Parse),
         (Dir("fixtures"), TestFixture, Parse),
         (Dir("tests"), TestFixture, Parse),
@@ -143,6 +172,14 @@ fn json(path: &str) -> bool {
 }
 
 fn classify(path: &str) -> Option<(JsonKind, Check)> {
+    if let Some(generator) = generators::owner(path) {
+        let check = if generator.exactness == generators::Exactness::CanonicalBytes {
+            Check::Canonical
+        } else {
+            Check::Parse
+        };
+        return Some((JsonKind::GeneratorOwned, check));
+    }
     RULES
         .iter()
         .find(|(pattern, _, _)| pattern.matches(path))
@@ -189,12 +226,17 @@ fn judge(rel: &Path, text: &str) -> Verdict {
     }
 }
 
-const SOURCES: [&str; 5] = [
+const SOURCES: [&str; 10] = [
     include_str!("json_kinds.rs"),
+    include_str!("json_kinds/generators.rs"),
     include_str!("json_kinds/schema.rs"),
     include_str!("json_kinds/layout.rs"),
+    include_str!("json_kinds/ontology.rs"),
+    include_str!("json_kinds/ontology/projection.rs"),
+    include_str!("json_kinds/ontology/obligations.rs"),
     include_str!("../../norn-canonical/src/lib.rs"),
     include_str!("../../norn-canonical/src/number.rs"),
+    include_str!("../../norn-canonical/src/pretty.rs"),
 ];
 
 fn fingerprint() -> &'static str {
@@ -236,15 +278,14 @@ fn present(root: &Path, path: &str) -> Result<bool, String> {
 
 pub(crate) fn check(
     root: &Path,
-    base: Option<&str>,
     cache: Option<&Path>,
     jobs: Option<usize>,
     entries: &[Entry],
 ) -> Result<Report, String> {
-    crate::baseline_shrink::frozen_lines(root, base, BACKLOG)?;
     let mut findings = Vec::new();
     let mut counts = BTreeMap::new();
     let mut files = Vec::new();
+    let mut owned = BTreeMap::new();
     for entry in entries {
         let path = entry.path.as_str();
         if !json(path) || !present(root, path)? {
@@ -261,6 +302,19 @@ pub(crate) fn check(
         };
         let count = counts.entry(format!("{kind:?}")).or_insert(0_usize);
         *count = count.saturating_add(1);
+        if let Some(generator) = generators::owner(path) {
+            owned
+                .entry(generator.name)
+                .or_default()
+                .push(path.to_owned());
+            let count = counts
+                .entry(format!(
+                    "{kind:?}/{} ({:?})",
+                    generator.name, generator.exactness
+                ))
+                .or_insert(0_usize);
+            *count = count.saturating_add(1);
+        }
         if check != Check::ToolOwned {
             files.push(root.join(path));
         }
@@ -280,29 +334,19 @@ pub(crate) fn check(
         if let Some(problem) = &verdict.problem {
             findings.push(violation(GUARD, format!("{path}: {problem}")));
         }
-        let listed = backlog::NONCANONICAL
-            .iter()
-            .any(|listed| Path::new(listed) == rel.as_path());
-        match (verdict.stable, listed) {
-            (false, false) => findings.push(violation(
-                GUARD,
-                format!("{path}: not byte-stable; write sorted two-space JSON or Norn1 bytes"),
-            )),
-            (true, true) => findings.push(violation(
-                GUARD,
-                format!("{path}: remove the stale non-canonical exception"),
-            )),
-            _ => {}
-        }
-    }
-    let present: Vec<PathBuf> = verdicts.into_keys().collect();
-    for listed in backlog::NONCANONICAL {
-        if !present.iter().any(|rel| rel == Path::new(listed)) {
+        if !verdict.stable {
             findings.push(violation(
                 GUARD,
-                format!("{listed}: remove the stale non-canonical exception"),
+                format!("{path}: not byte-stable; write sorted two-space JSON or Norn1 bytes"),
             ));
         }
+    }
+    let ontology = ontology::check(root)?;
+    for problem in ontology.problems {
+        findings.push(violation(GUARD, problem));
+    }
+    for problem in generators::prove(root, cache, jobs, &owned, &ontology.covered, fingerprint())? {
+        findings.push(violation(GUARD, problem));
     }
     Ok(Report { findings, counts })
 }

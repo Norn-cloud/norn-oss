@@ -23,8 +23,6 @@ test("checker_code_mentioned_only_in_ts_does_not_count", () => {
 })
 
 test("cli_diagnostics_snapshot_is_the_registry", () => {
-  // `generated/diagnostics.json` is what the CLI prints tiers and guidance
-  // from. It must be exactly the registry: every code record with its guidance.
   const conformance = resolve(TOOL_ROOT, "../../crates/norn-checker/conformance")
   const guidance = new Map((JSON.parse(readFileSync(resolve(conformance, "diagnostic-guidance.json"), "utf8")) as Array<{ code: string; fix?: string; no_fix?: string }>)
     .map((entry) => [entry.code, entry] as const))
@@ -33,10 +31,11 @@ test("cli_diagnostics_snapshot_is_the_registry", () => {
     .map((record) => ({ code: record.code, tier: record.tier, severity: record.severity, message: record.message,
       fix: guidance.get(record.code)?.fix ?? null, no_fix: guidance.get(record.code)?.no_fix ?? null }))
   const snapshot = resolve(TOOL_ROOT, "generated/diagnostics.json")
-  if (process.env.NORN_BLESS === "1") writeFileSync(snapshot, `${JSON.stringify({ codes: expected }, null, 2)}\n`)
-  expect(JSON.parse(readFileSync(snapshot, "utf8"))).toEqual({ codes: expected })
+  const sorted = (value: unknown): unknown => Array.isArray(value) ? value.map(sorted) : value !== null && typeof value === "object" ? Object.fromEntries(Object.entries(value).sort(([left], [right]) => Buffer.compare(Buffer.from(left), Buffer.from(right))).map(([key, item]) => [key, sorted(item)])) : value
+  const rendered = `${JSON.stringify(sorted({ codes: expected }), null, 2)}\n`
+  if (process.env.NORN_BLESS === "1") writeFileSync(snapshot, rendered)
+  expect(readFileSync(snapshot, "utf8")).toBe(rendered)
   expect(registeredCodes().size).toBe(expected.length)
-  // Every code the CLI can emit is registered and has guidance to print.
   for (const code of toolEmissions()) {
     const entry = registeredCodes().get(code)
     expect(typeof entry?.fix === "string" || typeof entry?.no_fix === "string", code).toBe(true)

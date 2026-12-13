@@ -53,10 +53,8 @@ pub(crate) fn assert_schemas_current<const N: usize>(
     let mut stale = Vec::new();
     for (filename, schema) in cases {
         let path = schema_dir.join(filename);
-        let rendered = format!(
-            "{}\n",
-            serde_json::to_string_pretty(&schema).expect("schema should serialize")
-        );
+        let rendered = norn_canonical::canonical_json_pretty_of(&schema)
+            .expect("schema should serialize canonically");
         let previous = fs::read_to_string(&path).ok();
         if update {
             if previous.as_deref() != Some(&rendered) {
@@ -64,15 +62,12 @@ pub(crate) fn assert_schemas_current<const N: usize>(
             }
             fs::write(&path, &rendered).expect("schema should write");
         }
-        let checked_in: Option<serde_json::Value> = if update {
+        let checked_in = if update {
             fs::read_to_string(&path).ok()
         } else {
             previous
-        }
-        .and_then(|text| serde_json::from_str(&text).ok());
-        let current: serde_json::Value =
-            serde_json::from_str(&rendered).expect("schema should parse");
-        if checked_in.as_ref() != Some(&current) {
+        };
+        if checked_in.as_deref() != Some(rendered.as_str()) {
             stale.push(format!(
                 "---BEGIN {filename}---\n{rendered}---END {filename}---"
             ));

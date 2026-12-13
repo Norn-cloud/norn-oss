@@ -30,7 +30,7 @@
       "status": "partial_executable",
       "implementedBy": ["closed ontology pack validator", "semanticAuthority=semantic_only"],
       "evidence": [
-        "crates/norn-checker/tests/ontology_pack.rs",
+        "crates/norn-checker/tests/ontology_refusals.rs",
         "verification/ontology/packs/company-commerce-v0/projection-contract.json"
       ],
       "residual": "The closed pack schema rejects authority-shaped fields, but no engine/API integration test yet establishes that an inferred triple cannot invoke a privileged transition."
@@ -41,7 +41,8 @@
       "status": "implemented_executable",
       "implementedBy": ["closed ontology pack validator"],
       "evidence": [
-        "crates/norn-checker/tests/ontology_pack.rs"
+        "crates/norn-checker/tests/ontology_pack.rs",
+        "crates/norn-checker/tests/ontology_refusals.rs"
       ]
     },
     {
@@ -50,22 +51,23 @@
       "status": "implemented_executable",
       "implementedBy": [
         "norn_checker::validate_ontology_pack",
-        "verification/ontology/scripts/validate.py"
+        "crates/norn-skeleton-guard/src/json_kinds/ontology/obligations.rs"
       ],
       "evidence": [
         "verification/ontology/packs/company-commerce-v0/pack.json",
         "crates/norn-checker/tests/ontology_pack.rs",
-        "verification/ontology/scripts/validate.py"
+        "crates/norn-checker/tests/ontology_refusals.rs",
+        "crates/norn-skeleton-guard/src/json_kinds/ontology/obligations.rs"
       ]
     },
     {
       "obligationId": "ontology.projection-static-reproducibility",
       "claim": "Pinned OWL and SHACL files have complete identity mappings and contain the declared class, parent, shape, and term-reference range statements checked by the bounded static profile.",
       "status": "implemented_bounded_static_checker",
-      "implementedBy": ["verification/ontology/scripts/validate.py", "projection-contract.json"],
+      "implementedBy": ["crates/norn-skeleton-guard/src/json_kinds/ontology/projection.rs", "projection-contract.json"],
       "evidence": [
         "verification/ontology/packs/company-commerce-v0/projection-contract.json",
-        "verification/ontology/scripts/validate.py"
+        "crates/norn-skeleton-guard/src/json_kinds/ontology/projection.rs"
       ]
     },
     {

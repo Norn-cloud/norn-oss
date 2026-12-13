@@ -1,123 +1,108 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "PolicyPayload",
-  "description": "The payload of a `policy` (Access) artifact: the `AccessIR` form\n(`accessVersion` present), the versioned obligations form (any of\n`policyVersion`, `obligations`, `scopeRequired` present), or the\npre-versioned approval form.",
-  "oneOf": [
-    {
-      "$ref": "#/$defs/ObligationPolicyRoot"
-    },
-    {
-      "$ref": "#/$defs/ApprovalPolicyRoot"
-    },
-    {
-      "description": "Restricted `AccessIR`, selected by `accessVersion`; compiled to\nCedar by `norn-authz` at admission.",
-      "$ref": "#/$defs/AccessIr"
-    }
-  ],
   "$defs": {
     "AccessCondition": {
       "description": "One typed conjunct of [`AccessRule::all_of`]. Externally tagged and closed:\nan unknown node (for example `{\"expression\": \"...\"}`) fails to decode.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "The principal holds at least one of the roles.",
-          "type": "object",
           "properties": {
             "role": {
               "$ref": "#/$defs/RoleCondition"
             }
           },
-          "additionalProperties": false,
           "required": [
             "role"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Directional relation: the other endpoint is reached from `from` by the\nlink role `role` (a link id or inverse role on the starting type).",
-          "type": "object",
           "properties": {
             "rel": {
               "$ref": "#/$defs/RelCondition"
             }
           },
-          "additionalProperties": false,
           "required": [
             "rel"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A typed context value, computed outside Cedar, compared to a literal.",
-          "type": "object",
           "properties": {
             "context": {
               "$ref": "#/$defs/ContextCondition"
             }
           },
-          "additionalProperties": false,
           "required": [
             "context"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A projected scalar property of the resource, compared to a literal or\nto a trusted principal attribute. This condition requires schema\nprojection metadata so admission can reject unsupported property types\n(including decimals and links) before lowering.",
-          "type": "object",
           "properties": {
             "resource": {
               "$ref": "#/$defs/ResourceCondition"
             }
           },
-          "additionalProperties": false,
           "required": [
             "resource"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "The synthetic marking resource is one of the listed markings. This is\nreserved for the `norn.reveal` and `norn.declassify` actions on\n`norn.Marking`; admission rejects it on every other resource or action.",
-          "type": "object",
           "properties": {
             "marking": {
               "$ref": "#/$defs/MarkingCondition"
             }
           },
-          "additionalProperties": false,
           "required": [
             "marking"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Matching trusted entitlement kind.",
-          "type": "object",
           "properties": {
             "entitlement": {
               "$ref": "#/$defs/EntitlementMatchKind"
             }
           },
-          "additionalProperties": false,
           "required": [
             "entitlement"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
     "AccessIr": {
+      "additionalProperties": false,
       "description": "Restricted `AccessIR` v1 is the typed access predicate that\n`norn-authz` compiles to Cedar.\n\nThe grammar is closed. A rule is a conjunction (`allOf`) of typed\nconditions under a **mandatory structural `scope` conjunct**; there is no\nexpression node, so an arbitrary ZEN Expression (or Cedar text) cannot be\ncarried here. Expressions may only compute typed context values outside\nCedar; a rule compares such a value through [`AccessCondition::Context`].\n\nThe [`PolicyRoot::Access`] form of a `policy` artifact.",
-      "type": "object",
       "properties": {
         "accessVersion": {
           "$ref": "#/$defs/IrVersion01"
         },
         "extensions": {
-          "description": "Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.",
-          "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/JsonValue"
-          }
+          },
+          "description": "Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.",
+          "type": "object"
         },
         "genericRules": {
           "description": "Closed rules expanded over the admitted entitlement target/action\ncatalog. These are templates, never one rule per entitlement row.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/GenericAccessRule"
-          }
+          },
+          "type": "array"
         },
         "policyId": {
           "description": "Identity of the policy artifact; prefixes every compiled Cedar policy id.",
@@ -125,115 +110,115 @@
         },
         "principalCatalog": {
           "description": "Declared entries of the principal attribute catalog: the\nroles, role profiles and scoped attributes a decision may read as\ntyped principal inputs. A scoped attribute's type must agree with\nevery `principalAttribute` use `norn-authz` infers for it.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/PrincipalCatalogEntry"
-          }
+          },
+          "type": "array"
         },
         "rules": {
           "description": "Permit rules. Authorization is default-deny: no rule, no permit.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/AccessRule"
-          }
+          },
+          "type": "array"
         }
       },
-      "additionalProperties": false,
       "required": [
         "accessVersion",
         "policyId",
         "rules"
-      ]
+      ],
+      "type": "object"
     },
     "AccessLiteral": {
-      "description": "A typed literal: boolean, 64-bit integer, or string. No expression form.",
       "anyOf": [
         {
           "type": "boolean"
         },
         {
-          "type": "integer",
-          "format": "int64"
+          "format": "int64",
+          "type": "integer"
         },
         {
           "type": "string"
         }
-      ]
+      ],
+      "description": "A typed literal: boolean, 64-bit integer, or string. No expression form."
     },
     "AccessRule": {
+      "additionalProperties": false,
       "description": "One permit rule: `principal` may perform any of `actions` on a `resource`\nof `resourceType` when the scope conjunct and every `allOf` condition hold.",
-      "type": "object",
       "properties": {
         "actions": {
           "description": "`ActionIR` ids this rule permits; at least one.",
-          "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         },
         "allOf": {
           "description": "Further conjuncts; empty means the scope conjunct alone.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/AccessCondition"
-          }
+          },
+          "type": "array"
         },
         "resourceType": {
-          "description": "The `EntityIR` v2 object type of the resource.",
-          "$ref": "#/$defs/ObjectTypeName"
+          "$ref": "#/$defs/ObjectTypeName",
+          "description": "The `EntityIR` v2 object type of the resource."
         },
         "ruleId": {
           "description": "Unique within the policy.",
           "type": "string"
         },
         "scope": {
-          "description": "The mandatory structural scope conjunct. Required on the wire: a rule\nwithout it fails to decode.",
-          "$ref": "#/$defs/AccessScope"
+          "$ref": "#/$defs/AccessScope",
+          "description": "The mandatory structural scope conjunct. Required on the wire: a rule\nwithout it fails to decode."
         }
       },
-      "additionalProperties": false,
       "required": [
         "ruleId",
         "actions",
         "resourceType",
         "scope"
-      ]
+      ],
+      "type": "object"
     },
     "AccessScope": {
+      "additionalProperties": false,
       "description": "The structural scope conjunct. The principal's scope, the resource's scope,\nand the request scope must be exactly equal (an absent dimension matches\nonly an absent dimension, never as a wildcard), and every listed dimension\nmust be present in the request scope. `org` must be listed.",
-      "type": "object",
       "properties": {
         "dimensions": {
-          "type": "array",
           "items": {
             "$ref": "#/$defs/ScopeDimension"
-          }
+          },
+          "type": "array"
         }
       },
-      "additionalProperties": false,
       "required": [
         "dimensions"
-      ]
+      ],
+      "type": "object"
     },
     "ApprovalPolicyRoot": {
+      "additionalProperties": false,
       "description": "Pre-versioned approval policy: who must approve what, and when.",
-      "type": "object",
       "properties": {
         "appliesTo": {
           "type": "string"
         },
         "approvalRoles": {
-          "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         },
         "extensions": {
-          "description": "Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.",
-          "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/JsonValue"
-          }
+          },
+          "description": "Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.",
+          "type": "object"
         },
         "policyId": {
           "type": "string"
@@ -242,17 +227,16 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "policyId",
         "appliesTo",
         "reviewRequiredWhen",
         "approvalRoles"
-      ]
+      ],
+      "type": "object"
     },
     "CompareOp": {
       "description": "Comparison operator of a [`ContextCondition`].",
-      "type": "string",
       "enum": [
         "eq",
         "ne",
@@ -260,11 +244,12 @@
         "le",
         "gt",
         "ge"
-      ]
+      ],
+      "type": "string"
     },
     "ContextCondition": {
+      "additionalProperties": false,
       "description": "`context.<name> <op> <value>` over a typed context value.",
-      "type": "object",
       "properties": {
         "name": {
           "type": "string"
@@ -276,113 +261,113 @@
           "$ref": "#/$defs/AccessLiteral"
         }
       },
-      "additionalProperties": false,
       "required": [
         "name",
         "op",
         "value"
-      ]
+      ],
+      "type": "object"
     },
     "EntitlementMatchKind": {
       "description": "The relationship condition selected by a fixed entitlement policy rule.\nLink ids and target references belong to entitlement data, not this rule.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "No extra resource relationship is required.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "none"
+              "const": "none",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "The resource's configured owner link must identify the principal.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "ownerOnly"
+              "const": "ownerOnly",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "The resource's configured link must match the exact linked object.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "linkedRecord"
+              "const": "linkedRecord",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
     "GenericAccessRule": {
+      "additionalProperties": false,
       "description": "A fixed, typed rule template compiled once for each admitted target type and\neligible action. It cannot name arbitrary Cedar source or imported rows.",
-      "type": "object",
       "properties": {
         "actions": {
-          "description": "The closed action catalog selector.",
-          "$ref": "#/$defs/GenericActionSelector"
+          "$ref": "#/$defs/GenericActionSelector",
+          "description": "The closed action catalog selector."
         },
         "allOf": {
           "description": "Further typed conjuncts; entitlement templates require at least one.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/AccessCondition"
-          }
+          },
+          "type": "array"
         },
         "ruleId": {
           "description": "Unique within the policy.",
           "type": "string"
         },
         "scope": {
-          "description": "The mandatory structural scope conjunct.",
-          "$ref": "#/$defs/AccessScope"
+          "$ref": "#/$defs/AccessScope",
+          "description": "The mandatory structural scope conjunct."
         },
         "target": {
-          "description": "The closed target catalog selector.",
-          "$ref": "#/$defs/GenericTargetSelector"
+          "$ref": "#/$defs/GenericTargetSelector",
+          "description": "The closed target catalog selector."
         }
       },
-      "additionalProperties": false,
       "required": [
         "ruleId",
         "target",
         "actions",
         "scope",
         "allOf"
-      ]
+      ],
+      "type": "object"
     },
     "GenericActionSelector": {
       "description": "Closed catalog selectors for generic AccessIR templates.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "Every action in the explicit entitlement-eligible action catalog.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "allAdmittedActions"
+              "const": "allAdmittedActions",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
@@ -390,27 +375,27 @@
       "description": "Closed catalog selectors for generic AccessIR templates.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "Every object type in the explicit admitted business catalog.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "allAdmittedObjectTypes"
+              "const": "allAdmittedObjectTypes",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
     "IrVersion01": {
       "description": "The only IR `0.1` version literal of the connector, widget, customization,\npolicy, derived, and setting roots and of ontology business packs.",
-      "type": "string",
       "enum": [
         "0.1"
-      ]
+      ],
+      "type": "string"
     },
     "JsonValue": {
       "anyOf": [
@@ -421,61 +406,61 @@
           "type": "boolean"
         },
         {
-          "type": "number",
-          "format": "double"
+          "format": "double",
+          "type": "number"
         },
         {
           "type": "string"
         },
         {
-          "type": "array",
           "items": {
             "$ref": "#/$defs/JsonValue"
-          }
+          },
+          "type": "array"
         },
         {
-          "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/JsonValue"
-          }
+          },
+          "type": "object"
         }
       ]
     },
     "LinkId": {
       "description": "A role name of a link: the link id on the source type, or the inverse\non the target type. Same grammar as a property id\n([`MEMBER_ID_PATTERN`]); properties, links, and inverse roles share one\nmember name space per object type.",
-      "type": "string",
-      "pattern": "^[a-z][a-z0-9_]*$"
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "type": "string"
     },
     "MarkingCondition": {
+      "additionalProperties": false,
       "description": "`resource.id` is a member of at least one of `anyOf` for a synthetic\n`norn.Marking` resource.",
-      "type": "object",
       "properties": {
         "anyOf": {
           "description": "Marking ids this rule may reveal or declassify.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/MarkingId"
-          }
+          },
+          "type": "array"
         }
       },
-      "additionalProperties": false,
       "required": [
         "anyOf"
-      ]
+      ],
+      "type": "object"
     },
     "MarkingId": {
       "description": "Stable identity of a data marking.",
-      "type": "string",
-      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$",
+      "type": "string"
     },
     "ObjectTypeName": {
       "description": "Qualified name of an object type: dotted lower-case namespace segments and\na PascalCase type name (`retail.Sku`, `hr.Employee`), the form v1\n`objectKind` already uses. The namespace segments are the type's domain\nnamespace ([`Self::domain`]).",
-      "type": "string",
-      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*\\.[A-Z][A-Za-z0-9]*$"
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*\\.[A-Z][A-Za-z0-9]*$",
+      "type": "string"
     },
     "ObligationPolicyRoot": {
+      "additionalProperties": false,
       "description": "Versioned policy: scope-bearing obligations with evidence and review roles.",
-      "type": "object",
       "properties": {
         "appliesTo": {
           "description": "What the policy applies to. An approval-form member; in the obligations\nform it is optional and, when present, a non-empty string (checker rule).",
@@ -483,23 +468,23 @@
         },
         "approvalRoles": {
           "description": "Roles that may approve. An approval-form member; in the obligations form\nit is optional and, when present, a non-empty list of non-empty strings\n(checker rule).",
-          "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         },
         "extensions": {
-          "description": "Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.",
-          "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/JsonValue"
-          }
+          },
+          "description": "Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.",
+          "type": "object"
         },
         "obligations": {
-          "type": "array",
           "items": {
             "$ref": "#/$defs/PolicyObligation"
-          }
+          },
+          "type": "array"
         },
         "policyId": {
           "type": "string"
@@ -513,118 +498,118 @@
         },
         "scopeRequired": {
           "description": "Scope dimensions the caller must supply (fail closed).",
-          "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         }
       },
-      "additionalProperties": false,
       "required": [
         "policyVersion",
         "policyId",
         "scopeRequired",
         "obligations"
-      ]
+      ],
+      "type": "object"
     },
     "PolicyObligation": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
       "description": "One obligation of an [`ObligationPolicyRoot`].",
-      "type": "object",
       "properties": {
         "appliesTo": {
           "type": "string"
         },
         "evidenceRequired": {
-          "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         },
         "obligationId": {
           "type": "string"
         },
         "reviewRoles": {
-          "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         }
-      },
-      "additionalProperties": {
-        "$ref": "#/$defs/JsonValue"
       },
       "required": [
         "obligationId",
         "appliesTo",
         "evidenceRequired",
         "reviewRoles"
-      ]
+      ],
+      "type": "object"
     },
     "PrincipalAttributeOperand": {
+      "additionalProperties": false,
       "description": "The name of a trusted principal attribute, represented on the wire as\n`{ \"principalAttribute\": \"...\" }`.",
-      "type": "object",
       "properties": {
         "principalAttribute": {
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "principalAttribute"
-      ]
+      ],
+      "type": "object"
     },
     "PrincipalAttributeSource": {
       "description": "Where a catalog entry's value comes from.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "A role, named by the entry: a boolean the PDP evaluates.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "role"
+              "const": "role",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A named role bundle: the set of its roles the principal holds.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "roleProfile"
+              "const": "roleProfile",
+              "type": "string"
             },
             "roles": {
               "description": "The bundled role ids; at least one.",
-              "type": "array",
               "items": {
                 "type": "string"
-              }
+              },
+              "type": "array"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "roles"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A scoped attribute supplied by the trusted resolver.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "attribute"
+              "const": "attribute",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
@@ -632,47 +617,47 @@
       "description": "The closed set of principal attribute types.",
       "oneOf": [
         {
-          "type": "string",
           "enum": [
             "bool",
             "long",
             "string"
-          ]
+          ],
+          "type": "string"
         },
         {
+          "const": "stringSet",
           "description": "`set<string>`.",
-          "type": "string",
-          "const": "stringSet"
+          "type": "string"
         }
       ]
     },
     "PrincipalCatalogEntry": {
+      "additionalProperties": false,
       "description": "One declared entry of the principal attribute catalog: a name, a\ntype and a source.",
-      "type": "object",
       "properties": {
         "name": {
           "description": "The role id, role profile name or scoped attribute name.",
           "type": "string"
         },
         "source": {
-          "description": "Where the trusted resolver takes the value from.",
-          "$ref": "#/$defs/PrincipalAttributeSource"
+          "$ref": "#/$defs/PrincipalAttributeSource",
+          "description": "Where the trusted resolver takes the value from."
         },
         "type": {
-          "description": "The type a decision reads the entry at.",
-          "$ref": "#/$defs/PrincipalAttributeType"
+          "$ref": "#/$defs/PrincipalAttributeType",
+          "description": "The type a decision reads the entry at."
         }
       },
-      "additionalProperties": false,
       "required": [
         "name",
         "type",
         "source"
-      ]
+      ],
+      "type": "object"
     },
     "RelCondition": {
+      "additionalProperties": false,
       "description": "Directional `rel(from, role)`.",
-      "type": "object",
       "properties": {
         "from": {
           "$ref": "#/$defs/RelEndpoint"
@@ -681,24 +666,24 @@
           "$ref": "#/$defs/LinkId"
         }
       },
-      "additionalProperties": false,
       "required": [
         "from",
         "role"
-      ]
+      ],
+      "type": "object"
     },
     "RelEndpoint": {
       "description": "Which endpoint a [`RelCondition`] starts from.",
       "oneOf": [
         {
+          "const": "resource",
           "description": "`principal in resource.<role>`.",
-          "type": "string",
-          "const": "resource"
+          "type": "string"
         },
         {
+          "const": "principal",
           "description": "`resource in principal.<role>`.",
-          "type": "string",
-          "const": "principal"
+          "type": "string"
         }
       ]
     },
@@ -706,7 +691,6 @@
       "description": "Comparison operator of a [`ResourceCondition`].",
       "oneOf": [
         {
-          "type": "string",
           "enum": [
             "eq",
             "ne",
@@ -714,18 +698,19 @@
             "le",
             "gt",
             "ge"
-          ]
+          ],
+          "type": "string"
         },
         {
+          "const": "in",
           "description": "The resource scalar is a member of the named principal attribute set.",
-          "type": "string",
-          "const": "in"
+          "type": "string"
         }
       ]
     },
     "ResourceCondition": {
+      "additionalProperties": false,
       "description": "`resource.<name> <op> <operand>` over a projected resource scalar.\nLiteral operands preserve the existing AccessIR wire form. The closed\nprincipal attribute operand is resolved against the Cedar schema inferred\nfrom all resource conditions in the policy set.",
-      "type": "object",
       "properties": {
         "name": {
           "type": "string"
@@ -737,52 +722,67 @@
           "$ref": "#/$defs/ResourceOperand"
         }
       },
-      "additionalProperties": false,
       "required": [
         "name",
         "op",
         "value"
-      ]
+      ],
+      "type": "object"
     },
     "ResourceOperand": {
-      "description": "A resource comparison's literal or trusted principal attribute reference.",
       "anyOf": [
         {
-          "description": "The existing boolean, exact signed 64-bit integer, or string literal.",
-          "$ref": "#/$defs/AccessLiteral"
+          "$ref": "#/$defs/AccessLiteral",
+          "description": "The existing boolean, exact signed 64-bit integer, or string literal."
         },
         {
-          "description": "A principal attribute name supplied by the trusted resolver.",
-          "$ref": "#/$defs/PrincipalAttributeOperand"
+          "$ref": "#/$defs/PrincipalAttributeOperand",
+          "description": "A principal attribute name supplied by the trusted resolver."
         }
-      ]
+      ],
+      "description": "A resource comparison's literal or trusted principal attribute reference."
     },
     "RoleCondition": {
+      "additionalProperties": false,
       "description": "`principal` is a member of at least one of `anyOf`.",
-      "type": "object",
       "properties": {
         "anyOf": {
-          "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         }
       },
-      "additionalProperties": false,
       "required": [
         "anyOf"
-      ]
+      ],
+      "type": "object"
     },
     "ScopeDimension": {
       "description": "A structural scope dimension (the kernel's five-dimension scope key).",
-      "type": "string",
       "enum": [
         "org",
         "tenant",
         "workspace",
         "environment",
         "businessUnit"
-      ]
+      ],
+      "type": "string"
     }
-  }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The payload of a `policy` (Access) artifact: the `AccessIR` form\n(`accessVersion` present), the versioned obligations form (any of\n`policyVersion`, `obligations`, `scopeRequired` present), or the\npre-versioned approval form.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/ObligationPolicyRoot"
+    },
+    {
+      "$ref": "#/$defs/ApprovalPolicyRoot"
+    },
+    {
+      "$ref": "#/$defs/AccessIr",
+      "description": "Restricted `AccessIR`, selected by `accessVersion`; compiled to\nCedar by `norn-authz` at admission."
+    }
+  ],
+  "title": "PolicyPayload"
 }

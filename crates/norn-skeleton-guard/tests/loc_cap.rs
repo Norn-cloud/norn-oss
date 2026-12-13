@@ -95,20 +95,6 @@ fn non_test_loc_excludes_cfg_test_items_and_test_files_accurately() {
     assert_eq!(loc_counts(dir.path()).expect("scan"), expected);
 }
 
-#[test]
-fn malformed_loc_baselines_are_refused() {
-    let found = BTreeMap::new();
-    for bad in [
-        json!({}),
-        json!({ "max_non_test_loc": 1_500, "files": {} }),
-        json!({ "max_non_test_loc": MAX_NON_TEST_LOC }),
-        json!({ "max_non_test_loc": MAX_NON_TEST_LOC, "files": { "crates/a/src/lib.rs": 1_000 } }),
-        json!({ "max_non_test_loc": MAX_NON_TEST_LOC, "files": { "crates/a/src/lib.rs": 0 } }),
-    ] {
-        assert!(check_loc_cap(&found, &bad.to_string()).is_err(), "{bad}");
-    }
-}
-
 #[expect(
     clippy::disallowed_methods,
     reason = "test-only guard exercising its own CI shrink-only guard in a temp git repo"

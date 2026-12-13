@@ -1,89 +1,32 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "DerivedPayload",
-  "type": "object",
-  "properties": {
-    "calc": {
-      "$ref": "#/$defs/CalcExpr"
-    },
-    "extensions": {
-      "description": "Reserved extension slots keyed by `<name>/<semver>`.",
-      "type": "object",
-      "additionalProperties": {
-        "$ref": "#/$defs/JsonValue"
-      }
-    },
-    "inputs": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/ViewInputRef"
-      }
-    },
-    "maintenance": {
-      "$ref": "#/$defs/ViewMaintenance"
-    },
-    "outputSchema": {
-      "type": "object",
-      "additionalProperties": {
-        "$ref": "#/$defs/JsonValue"
-      }
-    },
-    "refresh": {
-      "$ref": "#/$defs/ViewRefresh"
-    },
-    "scopeRequired": {
-      "type": "array",
-      "items": {
-        "type": "string"
-      }
-    },
-    "temporalScope": {
-      "$ref": "#/$defs/TemporalScope"
-    },
-    "viewId": {
-      "type": "string"
-    },
-    "viewVersion": {
-      "$ref": "#/$defs/IrVersion01"
-    }
-  },
-  "additionalProperties": false,
-  "required": [
-    "viewVersion",
-    "viewId",
-    "inputs",
-    "calc",
-    "outputSchema",
-    "maintenance"
-  ],
   "$defs": {
     "AggregateFn": {
       "description": "An aggregate function.",
       "oneOf": [
         {
+          "const": "sum",
           "description": "Exact sum of an additive column.",
-          "type": "string",
-          "const": "sum"
+          "type": "string"
         },
         {
+          "const": "count",
           "description": "Rows, or non-null values of `column`.",
-          "type": "string",
-          "const": "count"
+          "type": "string"
         },
         {
+          "const": "count_distinct",
           "description": "Distinct non-null values of `column`.",
-          "type": "string",
-          "const": "count_distinct"
+          "type": "string"
         },
         {
+          "const": "min",
           "description": "Least non-null value.",
-          "type": "string",
-          "const": "min"
+          "type": "string"
         },
         {
+          "const": "max",
           "description": "Greatest non-null value.",
-          "type": "string",
-          "const": "max"
+          "type": "string"
         }
       ]
     },
@@ -91,35 +34,34 @@
       "description": "Serializable calc expression leaf for a Derived view.\n\nViewIR v0 admits the `field_projection` form; ViewIR v1 adds `relational`\n(a closed, typed operator plan). `effectful_ts` is decodable so the checker\ncan reject it (IO belongs in an Effect artifact); `raw_promise` is never\nadmitted.",
       "oneOf": [
         {
-          "description": "Simple field projection: select a non-empty subset of named fields from the primary input.",
-          "type": "object",
-          "properties": {
-            "fields": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
-            },
-            "kind": {
-              "type": "string",
-              "const": "field_projection"
-            }
-          },
           "additionalProperties": {
             "$ref": "#/$defs/JsonValue"
+          },
+          "description": "Simple field projection: select a non-empty subset of named fields from the primary input.",
+          "properties": {
+            "fields": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "field_projection",
+              "type": "string"
+            }
           },
           "required": [
             "kind",
             "fields"
-          ]
+          ],
+          "type": "object"
         },
         {
           "description": "Effectful TS leaf reference. Rejected inside a Derived view.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "effectful_ts"
+              "const": "effectful_ts",
+              "type": "string"
             },
             "sourceRef": {
               "type": "string"
@@ -128,34 +70,35 @@
           "required": [
             "kind",
             "sourceRef"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "ViewIR v1: a closed relational plan over the declared\ninputs. Every node is typed by the checker against the effective\ncatalog; nothing in it is executed raw.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "relational"
+              "const": "relational",
+              "type": "string"
             },
             "nodes": {
-              "description": "Operators by node id.",
-              "type": "object",
               "additionalProperties": {
                 "$ref": "#/$defs/ViewNode"
-              }
+              },
+              "description": "Operators by node id.",
+              "type": "object"
             },
             "output": {
               "description": "The node whose rows are the view's rows.",
               "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "nodes",
             "output"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
@@ -163,58 +106,58 @@
       "description": "Which row of a key a dedupe keeps.",
       "oneOf": [
         {
+          "const": "first",
           "description": "The first row in order.",
-          "type": "string",
-          "const": "first"
+          "type": "string"
         },
         {
+          "const": "last",
           "description": "The last row in order.",
-          "type": "string",
-          "const": "last"
+          "type": "string"
         }
       ]
     },
     "GroupKey": {
+      "additionalProperties": false,
       "description": "One grouping key.",
-      "type": "object",
       "properties": {
         "column": {
           "description": "The grouped column.",
           "type": "string"
         },
         "grain": {
-          "description": "A calendar bucket for a date or timestamp column (ISO/UTC).",
-          "$ref": "#/$defs/TimeGrain"
+          "$ref": "#/$defs/TimeGrain",
+          "description": "A calendar bucket for a date or timestamp column (ISO/UTC)."
         },
         "label": {
           "description": "What readers call the column (Studio's Business view); `name` stays\nits id. Kept wherever the column passes through unchanged.",
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "column"
-      ]
+      ],
+      "type": "object"
     },
     "IrVersion01": {
       "description": "The only IR `0.1` version literal of the connector, widget, customization,\npolicy, derived, and setting roots and of ontology business packs.",
-      "type": "string",
       "enum": [
         "0.1"
-      ]
+      ],
+      "type": "string"
     },
     "JoinKind": {
       "description": "Inner or left outer.",
       "oneOf": [
         {
+          "const": "inner",
           "description": "Only matched pairs.",
-          "type": "string",
-          "const": "inner"
+          "type": "string"
         },
         {
+          "const": "left",
           "description": "Every left row; unmatched right columns are null.",
-          "type": "string",
-          "const": "left"
+          "type": "string"
         }
       ]
     },
@@ -222,30 +165,30 @@
       "description": "How a join pairs rows. Ad-hoc joins on arbitrary columns do not exist.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "Along a declared link of the type whose ids a left column holds.",
-          "type": "object",
           "properties": {
             "link": {
               "$ref": "#/$defs/LinkJoin"
             }
           },
-          "additionalProperties": false,
           "required": [
             "link"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A declared key equivalence: left columns equal, under the key's own\nnormalization, a declared unique key (or the id) of the right type.",
-          "type": "object",
           "properties": {
             "key": {
               "$ref": "#/$defs/KeyJoin"
             }
           },
-          "additionalProperties": false,
           "required": [
             "key"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
@@ -258,51 +201,51 @@
           "type": "boolean"
         },
         {
-          "type": "number",
-          "format": "double"
+          "format": "double",
+          "type": "number"
         },
         {
           "type": "string"
         },
         {
-          "type": "array",
           "items": {
             "$ref": "#/$defs/JsonValue"
-          }
+          },
+          "type": "array"
         },
         {
-          "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/JsonValue"
-          }
+          },
+          "type": "object"
         }
       ]
     },
     "KeyJoin": {
+      "additionalProperties": false,
       "description": "A join on a declared key of the right type.",
-      "type": "object",
       "properties": {
         "left": {
           "description": "Left columns, in the key's component order.",
-          "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         },
         "right": {
           "description": "A key declared by the right type, or `id` for its identity.",
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "left",
         "right"
-      ]
+      ],
+      "type": "object"
     },
     "LinkJoin": {
+      "additionalProperties": false,
       "description": "A join along a declared forward link role.",
-      "type": "object",
       "properties": {
         "column": {
           "description": "The left column holding the link's source object ids.",
@@ -313,23 +256,23 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "column",
         "link"
-      ]
+      ],
+      "type": "object"
     },
     "Measure": {
+      "additionalProperties": false,
       "description": "One measure of an aggregate.",
-      "type": "object",
       "properties": {
         "column": {
           "description": "The measured column; omitted only for a row `count`.",
           "type": "string"
         },
         "fn": {
-          "description": "The function.",
-          "$ref": "#/$defs/AggregateFn"
+          "$ref": "#/$defs/AggregateFn",
+          "description": "The function."
         },
         "label": {
           "description": "What readers call the column (Studio's Business view); `name` stays\nits id. Kept wherever the column passes through unchanged.",
@@ -340,34 +283,34 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "name",
         "fn"
-      ]
+      ],
+      "type": "object"
     },
     "OrderKey": {
+      "additionalProperties": false,
       "description": "One order key.",
-      "type": "object",
       "properties": {
         "column": {
           "description": "The ordered column.",
           "type": "string"
         },
         "direction": {
-          "description": "Its direction.",
-          "$ref": "#/$defs/SortDirection"
+          "$ref": "#/$defs/SortDirection",
+          "description": "Its direction."
         }
       },
-      "additionalProperties": false,
       "required": [
         "column",
         "direction"
-      ]
+      ],
+      "type": "object"
     },
     "ProjectColumn": {
+      "additionalProperties": false,
       "description": "One output column of a projection.",
-      "type": "object",
       "properties": {
         "expression": {
           "description": "A ZEN expression over `input.<column>`; `input.c` alone passes the\ncolumn through with its full contract.",
@@ -382,24 +325,24 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "name",
         "expression"
-      ]
+      ],
+      "type": "object"
     },
     "RefreshPolicy": {
       "description": "VIEW-MAT-1: when a materialized transform's stored result is refreshed.",
       "oneOf": [
         {
+          "const": "on_read",
           "description": "A read that finds the inputs changed refreshes, unless the stored\nresult is younger than `maxAgeMs`.",
-          "type": "string",
-          "const": "on_read"
+          "type": "string"
         },
         {
+          "const": "manual",
           "description": "Only `POST /v1/transforms/{transform}:refresh` refreshes.",
-          "type": "string",
-          "const": "manual"
+          "type": "string"
         }
       ]
     },
@@ -407,82 +350,84 @@
       "description": "Sort direction. Nulls sort last in both directions.",
       "oneOf": [
         {
+          "const": "asc",
           "description": "Ascending.",
-          "type": "string",
-          "const": "asc"
+          "type": "string"
         },
         {
+          "const": "desc",
           "description": "Descending.",
-          "type": "string",
-          "const": "desc"
+          "type": "string"
         }
       ]
     },
     "TemporalScope": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
       "description": "Optional time-dimension declaration for a Derived view.",
-      "type": "object",
       "properties": {
         "mode": {
           "$ref": "#/$defs/TemporalScopeMode"
         }
       },
-      "additionalProperties": {
-        "$ref": "#/$defs/JsonValue"
-      },
       "required": [
         "mode"
-      ]
+      ],
+      "type": "object"
     },
     "TemporalScopeMode": {
       "description": "`mode: \"current\"` — resolve against latest committed facts (default).\n`mode: \"as_of_param\"` — resolve against the fact log up to a caller-supplied timestamp.\n  Views with this mode MUST list an input named \"`as_of`\" in their read-set.",
-      "type": "string",
       "enum": [
         "current",
         "as_of_param"
-      ]
+      ],
+      "type": "string"
     },
     "TimeGrain": {
       "description": "Calendar bucket grain.",
       "oneOf": [
         {
+          "const": "day",
           "description": "Day.",
-          "type": "string",
-          "const": "day"
+          "type": "string"
         },
         {
+          "const": "week",
           "description": "Week.",
-          "type": "string",
-          "const": "week"
+          "type": "string"
         },
         {
+          "const": "month",
           "description": "Month.",
-          "type": "string",
-          "const": "month"
+          "type": "string"
         },
         {
+          "const": "quarter",
           "description": "Quarter.",
-          "type": "string",
-          "const": "quarter"
+          "type": "string"
         },
         {
+          "const": "year",
           "description": "Year.",
-          "type": "string",
-          "const": "year"
+          "type": "string"
         }
       ]
     },
     "ViewInputKind": {
       "description": "Artifact kinds a derived view may read.",
-      "type": "string",
       "enum": [
         "entity",
         "relation",
         "derived"
-      ]
+      ],
+      "type": "string"
     },
     "ViewInputRef": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
       "description": "Identifies a Source-bearing entity or relation, or another Derived view, that a\nDerived view reads. References are exact-versioned to make the read-set computable.",
-      "type": "object",
       "properties": {
         "alias": {
           "description": "Alias used in the calc expression (e.g. \"invoice\", \"`tax_rate`\"); unique per view.",
@@ -493,42 +438,40 @@
           "type": "string"
         },
         "kind": {
-          "description": "Kind of the referenced artifact.",
-          "$ref": "#/$defs/ViewInputKind"
+          "$ref": "#/$defs/ViewInputKind",
+          "description": "Kind of the referenced artifact."
         },
         "version": {
           "description": "Exact version of the referenced artifact.",
           "type": "string"
         }
       },
-      "additionalProperties": {
-        "$ref": "#/$defs/JsonValue"
-      },
       "required": [
         "artifactId",
         "kind",
         "version",
         "alias"
-      ]
+      ],
+      "type": "object"
     },
     "ViewMaintenance": {
       "description": "Maintenance strategy. `recompute_on_read` evaluates on every read;\n`materialized` (VIEW-MAT-1, relational calcs only) keeps one stored result\nrefreshed by the payload's `refresh`. `incremental` is reserved for a\nfuture IVM phase and MUST be rejected at extraction.",
       "oneOf": [
         {
-          "type": "string",
           "enum": [
             "recompute_on_read"
-          ]
+          ],
+          "type": "string"
         },
         {
+          "const": "incremental",
           "description": "Reserved — not implemented. The checker rejects artifacts carrying this value.",
-          "type": "string",
-          "const": "incremental"
+          "type": "string"
         },
         {
+          "const": "materialized",
           "description": "VIEW-MAT-1: the cell stores the result with its frontier.",
-          "type": "string",
-          "const": "materialized"
+          "type": "string"
         }
       ]
     },
@@ -536,94 +479,94 @@
       "description": "One closed relational operator. No arbitrary function node.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "Every readable row of one declared input; its grain is the object id.",
-          "type": "object",
           "properties": {
             "input": {
               "description": "The `inputs[].alias` read.",
               "type": "string"
             },
             "op": {
-              "type": "string",
-              "const": "scan"
+              "const": "scan",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "op",
             "input"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Rows whose ZEN predicate is `true`.",
-          "type": "object",
           "properties": {
             "input": {
               "description": "The node filtered.",
               "type": "string"
             },
             "op": {
-              "type": "string",
-              "const": "filter"
+              "const": "filter",
+              "type": "string"
             },
             "predicate": {
               "description": "A Boolean ZEN expression over `input.<column>`.",
               "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "op",
             "input",
             "predicate"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Exactly the listed columns, each a typed ZEN expression over the row.",
-          "type": "object",
           "properties": {
             "columns": {
               "description": "The output columns, in order.",
-              "type": "array",
               "items": {
                 "$ref": "#/$defs/ProjectColumn"
-              }
+              },
+              "type": "array"
             },
             "input": {
               "description": "The node projected.",
               "type": "string"
             },
             "op": {
-              "type": "string",
-              "const": "project"
+              "const": "project",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "op",
             "input",
             "columns"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A join along a declared link or a declared key equivalence.",
-          "type": "object",
           "properties": {
             "kind": {
-              "description": "Inner or left.",
-              "$ref": "#/$defs/JoinKind"
+              "$ref": "#/$defs/JoinKind",
+              "description": "Inner or left."
             },
             "left": {
               "description": "The left node.",
               "type": "string"
             },
             "on": {
-              "description": "The declared relationship.",
-              "$ref": "#/$defs/JoinOn"
+              "$ref": "#/$defs/JoinOn",
+              "description": "The declared relationship."
             },
             "op": {
-              "type": "string",
-              "const": "join"
+              "const": "join",
+              "type": "string"
             },
             "prefix": {
               "description": "Prefix for every right column; output names must stay unique.",
@@ -634,7 +577,6 @@
               "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "op",
             "left",
@@ -642,18 +584,19 @@
             "on",
             "kind",
             "prefix"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Grouped measures under the metric layer's additivity laws.",
-          "type": "object",
           "properties": {
             "groupBy": {
               "description": "Group keys; empty means one row over the whole input.",
-              "type": "array",
               "items": {
                 "$ref": "#/$defs/GroupKey"
-              }
+              },
+              "type": "array"
             },
             "input": {
               "description": "The node aggregated.",
@@ -661,70 +604,70 @@
             },
             "measures": {
               "description": "Non-empty measures.",
-              "type": "array",
               "items": {
                 "$ref": "#/$defs/Measure"
-              }
+              },
+              "type": "array"
             },
             "op": {
-              "type": "string",
-              "const": "aggregate"
+              "const": "aggregate",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "op",
             "input",
             "groupBy",
             "measures"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Ranking, offsets and running totals over a total order.",
-          "type": "object",
           "properties": {
             "columns": {
               "description": "Non-empty window columns.",
-              "type": "array",
               "items": {
                 "$ref": "#/$defs/WindowColumn"
-              }
+              },
+              "type": "array"
             },
             "input": {
               "description": "The node windowed.",
               "type": "string"
             },
             "op": {
-              "type": "string",
-              "const": "window"
+              "const": "window",
+              "type": "string"
             },
             "orderBy": {
               "description": "Order keys; with the partition they must cover the input grain.",
-              "type": "array",
               "items": {
                 "$ref": "#/$defs/OrderKey"
-              }
+              },
+              "type": "array"
             },
             "partitionBy": {
               "description": "Partition columns.",
-              "type": "array",
               "items": {
                 "type": "string"
-              }
+              },
+              "type": "array"
             }
           },
-          "additionalProperties": false,
           "required": [
             "op",
             "input",
             "partitionBy",
             "orderBy",
             "columns"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Same-shaped inputs, tagged by branch.",
-          "type": "object",
           "properties": {
             "branch": {
               "description": "The output column holding each row's input node id.",
@@ -732,101 +675,101 @@
             },
             "inputs": {
               "description": "Two or more node ids.",
-              "type": "array",
               "items": {
                 "type": "string"
-              }
+              },
+              "type": "array"
             },
             "op": {
-              "type": "string",
-              "const": "union"
+              "const": "union",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "op",
             "inputs",
             "branch"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "One row per key, chosen by a total order.",
-          "type": "object",
           "properties": {
             "input": {
               "description": "The node deduplicated.",
               "type": "string"
             },
             "keep": {
-              "description": "Which row is kept.",
-              "$ref": "#/$defs/DedupeKeep"
+              "$ref": "#/$defs/DedupeKeep",
+              "description": "Which row is kept."
             },
             "key": {
               "description": "The key columns; the output grain.",
-              "type": "array",
               "items": {
                 "type": "string"
-              }
+              },
+              "type": "array"
             },
             "op": {
-              "type": "string",
-              "const": "dedupe"
+              "const": "dedupe",
+              "type": "string"
             },
             "orderBy": {
               "description": "Order keys; with the key they must cover the input grain.",
-              "type": "array",
               "items": {
                 "$ref": "#/$defs/OrderKey"
-              }
+              },
+              "type": "array"
             }
           },
-          "additionalProperties": false,
           "required": [
             "op",
             "input",
             "key",
             "orderBy",
             "keep"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
     "ViewRefresh": {
+      "additionalProperties": false,
       "description": "VIEW-MAT-1: a materialized transform's refresh policy.",
-      "type": "object",
       "properties": {
         "maxAgeMs": {
-          "description": "`on_read` only: a stored result younger than this is served (labelled\nstale) instead of refreshed.",
-          "$ref": "#/$defs/WholeNumber"
+          "$ref": "#/$defs/WholeNumber",
+          "description": "`on_read` only: a stored result younger than this is served (labelled\nstale) instead of refreshed."
         },
         "policy": {
-          "description": "When the stored result is refreshed.",
-          "$ref": "#/$defs/RefreshPolicy"
+          "$ref": "#/$defs/RefreshPolicy",
+          "description": "When the stored result is refreshed."
         }
       },
-      "additionalProperties": false,
       "required": [
         "policy"
-      ]
+      ],
+      "type": "object"
     },
     "WholeNumber": {
       "description": "A non-negative integral JSON number.\n\nIR JSON numbers are binary64 ([`JsonValue::Number`]), so a count written\nas `3` and one decoded as `3.0` are the same value. This accepts any\nintegral, non-negative number up to 2^53 (the exact-integer range of\nbinary64), matching the validators' `fract() == 0.0` checks; each member's\nlower bound stays a checker rule.",
-      "type": "integer",
       "format": "uint64",
       "maximum": 9007199254740992,
-      "minimum": 0
+      "minimum": 0,
+      "type": "integer"
     },
     "WindowColumn": {
+      "additionalProperties": false,
       "description": "One window column.",
-      "type": "object",
       "properties": {
         "column": {
           "description": "The column read by `lag`, `lead` and `running_sum`.",
           "type": "string"
         },
         "fn": {
-          "description": "The function.",
-          "$ref": "#/$defs/WindowFn"
+          "$ref": "#/$defs/WindowFn",
+          "description": "The function."
         },
         "label": {
           "description": "What readers call the column (Studio's Business view); `name` stays\nits id. Kept wherever the column passes through unchanged.",
@@ -837,50 +780,107 @@
           "type": "string"
         },
         "offset": {
-          "description": "Rows back or ahead for `lag`/`lead` (default 1).",
-          "$ref": "#/$defs/WholeNumber"
+          "$ref": "#/$defs/WholeNumber",
+          "description": "Rows back or ahead for `lag`/`lead` (default 1)."
         }
       },
-      "additionalProperties": false,
       "required": [
         "name",
         "fn"
-      ]
+      ],
+      "type": "object"
     },
     "WindowFn": {
       "description": "A window function.",
       "oneOf": [
         {
+          "const": "row_number",
           "description": "1, 2, 3, … in order.",
-          "type": "string",
-          "const": "row_number"
+          "type": "string"
         },
         {
+          "const": "rank",
           "description": "Rank with gaps over equal order values.",
-          "type": "string",
-          "const": "rank"
+          "type": "string"
         },
         {
+          "const": "dense_rank",
           "description": "Rank without gaps.",
-          "type": "string",
-          "const": "dense_rank"
+          "type": "string"
         },
         {
+          "const": "lag",
           "description": "`column` of the row `offset` rows earlier; null before the first.",
-          "type": "string",
-          "const": "lag"
+          "type": "string"
         },
         {
+          "const": "lead",
           "description": "`column` of the row `offset` rows later; null after the last.",
-          "type": "string",
-          "const": "lead"
+          "type": "string"
         },
         {
+          "const": "running_sum",
           "description": "Exact sum of an additive column from the partition start to this row.",
-          "type": "string",
-          "const": "running_sum"
+          "type": "string"
         }
       ]
     }
-  }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "calc": {
+      "$ref": "#/$defs/CalcExpr"
+    },
+    "extensions": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "description": "Reserved extension slots keyed by `<name>/<semver>`.",
+      "type": "object"
+    },
+    "inputs": {
+      "items": {
+        "$ref": "#/$defs/ViewInputRef"
+      },
+      "type": "array"
+    },
+    "maintenance": {
+      "$ref": "#/$defs/ViewMaintenance"
+    },
+    "outputSchema": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "type": "object"
+    },
+    "refresh": {
+      "$ref": "#/$defs/ViewRefresh"
+    },
+    "scopeRequired": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "temporalScope": {
+      "$ref": "#/$defs/TemporalScope"
+    },
+    "viewId": {
+      "type": "string"
+    },
+    "viewVersion": {
+      "$ref": "#/$defs/IrVersion01"
+    }
+  },
+  "required": [
+    "viewVersion",
+    "viewId",
+    "inputs",
+    "calc",
+    "outputSchema",
+    "maintenance"
+  ],
+  "title": "DerivedPayload",
+  "type": "object"
 }

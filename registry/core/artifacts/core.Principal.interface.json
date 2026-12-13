@@ -1,22 +1,16 @@
 {
-  "irVersion": "0.1",
   "artifactId": "core.Principal.interface",
-  "kind": "entity",
-  "namespace": "core",
-  "name": "Principal",
-  "version": "0.1.0",
-  "lifecycle": "active",
-  "scope": {},
   "dependencies": [],
-  "provenance": {
-    "source": "system",
-    "sourcePath": "registry/core/src/constitution.rs"
-  },
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Principal",
+  "namespace": "core",
   "payload": {
+    "entityVersion": "2.0",
     "interface": {
-      "name": "core.Principal",
       "description": "L1 constitution: an authenticated principal, its actor kind, optional acting session, optional accountable delegator and verified delegation chain (C3). Generated from norn_kernel::constitution::CommitAttribution; read-only.",
-      "role": "thing",
+      "name": "core.Principal",
       "properties": [
         {
           "id": "principal",
@@ -51,25 +45,31 @@
           }
         },
         {
+          "constraints": {
+            "nullable": true
+          },
           "id": "acting_session",
           "type": {
             "kind": "text"
-          },
-          "constraints": {
-            "nullable": true
           }
         },
         {
+          "constraints": {
+            "nullable": true
+          },
           "id": "accountable_delegator",
           "type": {
             "kind": "text"
-          },
-          "constraints": {
-            "nullable": true
           }
         }
-      ]
-    },
-    "entityVersion": "2.0"
-  }
+      ],
+      "role": "thing"
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/core/src/constitution.rs"
+  },
+  "scope": {},
+  "version": "0.1.0"
 }

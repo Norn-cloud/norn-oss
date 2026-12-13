@@ -743,7 +743,6 @@ impl Workspace<'_> {
     fn check_json(&self, inputs: &Inputs<'_>) -> Findings {
         let report = crate::json_kinds::check(
             self.root,
-            self.options.base,
             self.options.cache,
             self.options.jobs,
             inputs.files,

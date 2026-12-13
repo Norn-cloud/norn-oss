@@ -1,22 +1,19 @@
 {
-  "irVersion": "0.1",
   "artifactId": "core.Observation.interface",
-  "kind": "entity",
-  "namespace": "core",
-  "name": "Observation",
-  "version": "0.1.0",
-  "lifecycle": "active",
-  "scope": {},
   "dependencies": [],
-  "provenance": {
-    "source": "system",
-    "sourcePath": "registry/core/src/constitution.rs"
-  },
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Observation",
+  "namespace": "core",
   "payload": {
+    "entityVersion": "2.0",
     "interface": {
-      "name": "core.Observation",
       "description": "L1 constitution: an immutable observed record, the source record it came from and its C2 time roles (phenomenon time, result time, knowledge frontier). Generated from norn_kernel::ObservationId, norn_kernel::snapshot_observe::ObservationEvent, norn_kernel::constitution::ObservationTimeRoles and norn_ir::provenance::SourceRecordRef; read-only. C1: never also a Change.",
-      "role": "happening",
+      "disjointWith": [
+        "core.Change"
+      ],
+      "name": "core.Observation",
       "properties": [
         {
           "id": "observation_id",
@@ -37,37 +34,40 @@
           }
         },
         {
+          "constraints": {
+            "nullable": true
+          },
           "id": "phenomenon_time",
           "type": {
             "kind": "json-ext"
-          },
-          "constraints": {
-            "nullable": true
           }
         },
         {
+          "constraints": {
+            "nullable": true
+          },
           "id": "result_time",
           "type": {
             "kind": "integer"
-          },
-          "constraints": {
-            "nullable": true
           }
         },
         {
+          "constraints": {
+            "nullable": true
+          },
           "id": "knowledge_frontier",
           "type": {
             "kind": "integer"
-          },
-          "constraints": {
-            "nullable": true
           }
         }
       ],
-      "disjointWith": [
-        "core.Change"
-      ]
-    },
-    "entityVersion": "2.0"
-  }
+      "role": "happening"
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/core/src/constitution.rs"
+  },
+  "scope": {},
+  "version": "0.1.0"
 }
