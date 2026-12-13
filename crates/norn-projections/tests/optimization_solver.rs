@@ -76,9 +76,12 @@ fn shift_rostering_milp_finds_exact_optimal_binary_schedule() {
                 best = best.min(cost);
             }
         }
-        assert_eq!(out.status == S::Optimal, best.is_finite());
-        assert!(!best.is_finite() || out.max_constraint_violation <= 1e-8);
-        close(out.objective_value.unwrap_or(best), best, "roster");
+        if best.is_finite() {
+            assert!(out.status == S::Optimal && out.max_constraint_violation <= 1e-8);
+            close(out.objective_value.expect("objective"), best, "roster");
+        } else {
+            assert!(out.status == S::Infeasible && out.objective_value.is_none());
+        }
     });
 }
 #[test]

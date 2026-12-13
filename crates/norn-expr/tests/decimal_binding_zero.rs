@@ -23,7 +23,7 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 #[rustfmt::skip]
 fn decimal_rescale_and_interface_decimal_binding_reads() -> TestResult {
     let site = PropertyType::Decimal { additivity: PropertyAdditivity::default(), scale: WholeNumber(6), rounding: Some(Rounding::Refuse), unit: None, currency_source: None, per_unit: None, unit_source: Vec::new() };
-    crate::check_oracle([("10", Some("10")), ("0", Some("0")), ("0.00", Some("0")), ("-0.0", Some("0")), ("1.20", Some("1.2")), ("-1.200000", Some("-1.2")), ("-1.240001", Some("-1.240001")), ("-0.000001", Some("-0.000001")), ("0.01", Some("0.01")), ("1.0000001", None), ("-0.0000001", None), ("79228162514264337593543950335", Some("79228162514264337593543950335"))], |(input, want)| -> TestResult {
+    crate::check_oracle([("10", Some("10")), ("0", Some("0")), ("0.00", Some("0")), ("-0.0", Some("0")), ("1.20", Some("1.2")), ("-1.200000", Some("-1.2")), ("-1.240001", Some("-1.240001")), ("-0.000001", Some("-0.000001")), ("0.01", Some("0.01")), ("1.0000001", None), ("-0.0000001", None), ("79228162514264337593543.950335", Some("79228162514264337593543.950335")), ("79228162514264337593543.950336", None), ("79228162514264337593543950335", None)], |(input, want)| -> TestResult {
         let parsed: Number = input.parse()?;
         assert_eq!(rescale_decimal(&site, &parsed).ok().as_ref().map(Number::as_str), want);
         Ok(())

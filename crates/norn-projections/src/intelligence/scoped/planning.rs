@@ -37,6 +37,77 @@ pub struct Supply {
     pub unit: String,
 }
 
+fn integer_law_bound(
+    program: &norn_ir::v2::core::CoreProgram,
+) -> Option<(&str, Option<i128>, Option<i128>)> {
+    use norn_ir::v2::core::{BinOp, Literal, Op};
+    use norn_ir::v2::ty::CoreType;
+    let [a, b, result] = program.body.lets.as_slice() else {
+        return None;
+    };
+    if !program.params.is_empty()
+        || !program.tables.is_empty()
+        || result.id != program.body.result
+        || a.id == b.id
+        || a.id == result.id
+        || b.id == result.id
+        || result.ty != CoreType::Bool
+    {
+        return None;
+    }
+    let Op::Bin { fun, lhs, rhs } = &result.op else {
+        return None;
+    };
+    let (read, constant) = if matches!(a.op, Op::Read { .. }) {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    let (
+        Op::Read { path },
+        CoreType::Int(domain),
+        Op::Const {
+            value: Literal::Int(n),
+        },
+        CoreType::Int(range),
+    ) = (&read.op, &read.ty, &constant.op, &constant.ty)
+    else {
+        return None;
+    };
+    if path.alias != "self"
+        || !path.hops.is_empty()
+        || domain.lo != i64::MIN
+        || domain.hi != i64::MAX
+        || !(range.lo..=range.hi).contains(n)
+    {
+        return None;
+    }
+    let reverse = (*lhs, *rhs) == (constant.id, read.id);
+    if !reverse && (*lhs, *rhs) != (read.id, constant.id) {
+        return None;
+    }
+    let n = i128::from(*n);
+    let bounds = match (fun, reverse) {
+        (BinOp::Eq, _) => (Some(n), Some(n)),
+        (BinOp::Ge, false) | (BinOp::Le, true) => (Some(n), None),
+        (BinOp::Le, false) | (BinOp::Ge, true) => (None, Some(n)),
+        (BinOp::Gt, false) | (BinOp::Lt, true) => (Some(n.checked_add(1)?), None),
+        (BinOp::Lt, false) | (BinOp::Gt, true) => (None, Some(n.checked_sub(1)?)),
+        (
+            BinOp::Ne
+            | BinOp::Add
+            | BinOp::Sub
+            | BinOp::Mul
+            | BinOp::Min
+            | BinOp::Max
+            | BinOp::And
+            | BinOp::Or,
+            _,
+        ) => return None,
+    };
+    Some((path.property.as_str(), bounds.0, bounds.1))
+}
+
 fn error(e: impl std::fmt::Display) -> IntelligenceError {
     IntelligenceError::Solver(e.to_string())
 }
@@ -88,12 +159,8 @@ impl Projection<'_> {
                 .ok()
                 .and_then(|bytes| String::from_utf8(bytes).ok())
                 .ok_or_else(refuse)?;
-            let (metric, lower_bound, upper_bound) =
-                crate::optimization::json::parse_predicate_bounds(&predicate_expr);
-            let field = metric
-                .as_deref()
-                .and_then(|m| m.strip_prefix("self."))
-                .ok_or_else(refuse)?;
+            let (field, lower_bound, upper_bound) =
+                integer_law_bound(expression).ok_or_else(refuse)?;
             self.integer_property(&law.subject, field)?;
             let key = format!("{}.{field}", law.subject);
             let objective = objectives.get(key.as_str()).ok_or_else(refuse)?;

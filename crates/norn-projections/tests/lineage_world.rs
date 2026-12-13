@@ -46,9 +46,9 @@ fn lineage_explicit_fork_queries_stay_in_the_selected_world() {
         let chain = explain_latest(&input, &order, "1001").expect("explainable");
         assert_eq!(chain.root, "fact:commerce.SalesOrder/1001@v2");
         let main = explain_latest(&super::lineage::input(), &order, "1001").expect("main");
-        let renamed = |id: &str| id.replace("commit:main/", &format!("commit:{}/", input.world));
+        let renamed = |id: &str| id.replace(":main/", &format!(":{}/", input.world));
         let ids = |c: &CausalChain| c.nodes.iter().map(|n| renamed(&n.id)).collect::<Vec<_>>();
-        assert_eq!(ids(&chain), ids(&main));
+        assert!(chain.nodes.iter().map(|n| &n.id).eq(ids(&main).iter()));
     })
     .run();
 }
