@@ -656,7 +656,7 @@ pub fn lower_declared_order(
 
 type AdmittedRule<'a> = (
     Option<norn_core::AdmittedCore>,
-    &'a [norn_ir::deontic::LawException],
+    &'a [norn_ir::LawException],
     Vec<norn_core::AdmittedCore>,
 );
 
