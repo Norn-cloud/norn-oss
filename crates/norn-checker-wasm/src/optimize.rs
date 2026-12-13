@@ -411,38 +411,35 @@ fn encode(result: Result<String, String>) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn optimize_preview_fork_and_tier0_slider_patch_preserve_parity()
-    -> Result<(), Box<dyn std::error::Error>> {
-        fn s<'a>(v: &'a serde_json::Value, p: &str) -> Option<&'a str> {
-            v.pointer(p).and_then(serde_json::Value::as_str)
-        }
-        let input = r#"{"variables":[{"name":"units","upper":10}],"constraints":[{"name":"capacity","sense":"le","rhs":8,"terms":{"units":1}}],"objective":{"sense":"max","terms":{"units":2}}}"#;
-        let pv = |raw: &str| serde_json::from_str::<serde_json::Value>(raw);
-        let f = |v: &serde_json::Value, p: &str| v.pointer(p).and_then(serde_json::Value::as_f64);
-        let json = pv(&optimize_preview(input))?;
-        let d = s(&json, "/basePlanSha256").ok_or("digest")?;
-        let base = BasePlanRequest::from_json(&serde_json::from_str(input)?)?.solve()?;
-        for capacity in 1..=16 {
-            let override_json = serde_json::json!({"rhsOverrides":{"capacity":capacity}});
-            let overlay = override_json.to_string();
+    fn optimize_preview_fork_and_tier0_slider_patch_preserve_parity() {
+        use norn_testkit::hegel::{Hegel, generators as gs};
+        let pv = |raw: &str| serde_json::from_str::<serde_json::Value>(raw).expect("json");
+        Hegel::new(|tc| {
+            let int = |lo, hi| tc.draw(gs::integers::<u32>().min_value(lo).max_value(hi));
+            let (upper, rhs, gain, capacity) = (int(1, 20), int(1, 20), int(1, 9), int(1, 30));
+            let input = format!(
+                r#"{{"variables":[{{"name":"units","upper":{upper}}}],"constraints":[{{"name":"capacity","sense":"le","rhs":{rhs},"terms":{{"units":1}}}}],"objective":{{"sense":"max","terms":{{"units":{gain}}}}}}}"#
+            );
+            let json = pv(&optimize_preview(&input));
+            let d = json["basePlanSha256"].as_str().expect("digest");
+            let request = BasePlanRequest::from_json(&serde_json::from_str(&input).expect("input"));
+            let base = request.expect("request").solve().expect("base plan");
+            let overlay = serde_json::json!({"rhsOverrides": {"capacity": capacity}}).to_string();
             let fork = optimize_fork_preview(d, &overlay);
-            let solved = base.fork(&OptimizationForkOverlay::from_json(&parse(&overlay)?)?)?;
-            assert_eq!(fork, session_json(d, &solved.receipt, Some(&solved))?);
-            assert_eq!(fork, optimize_fork_preview(input, &overlay));
-            let preview = pv(&optimize_slider_delta(d, 0, f64::from(capacity)))?;
-            assert_eq!(
-                f(&preview, "/objectiveValue"),
-                solved.receipt.objective_value
-            );
-            assert_eq!(
-                preview,
-                pv(&optimize_slider_patch(
-                    d,
-                    &serde_json::json!({"capacity":capacity}).to_string()
-                ))?
-            );
-        }
-        Ok(())
+            let delta = OptimizationForkOverlay::from_json(&parse(&overlay).expect("overlay"));
+            let solved = base.fork(&delta.expect("overlay")).expect("fork");
+            assert_eq!(fork, session_json(d, &solved.receipt, Some(&solved)).expect("session"));
+            assert_eq!(fork, optimize_fork_preview(&input, &overlay));
+            let preview = pv(&optimize_slider_delta(d, 0, f64::from(capacity)));
+            let objective = preview["objectiveValue"].as_f64();
+            assert_eq!(objective, solved.receipt.objective_value);
+            let reference = f64::from(gain.saturating_mul(upper.min(capacity)));
+            assert!(objective.is_some_and(|value| (value - reference).abs() < 1e-9));
+            let patch = serde_json::json!({"capacity": capacity}).to_string();
+            assert_eq!(preview, pv(&optimize_slider_patch(d, &patch)));
+        })
+        .run();
     }
 }

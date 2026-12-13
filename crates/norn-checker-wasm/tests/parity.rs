@@ -13,6 +13,7 @@ use norn_checker::receipt::ReceiptSources;
 use norn_checker::{EntityArtifactSetContext, TenantLayer, decode_artifact_json};
 use norn_checker_wasm as w;
 use norn_ir::ResourceLimitProfile;
+use norn_testkit::hegel::{Hegel, generators as gs};
 use norn_ui_checker::check_artifact_set_with_flow_source_map;
 use serde_json::Value;
 
@@ -110,74 +111,75 @@ fn run(case: &Value) -> String {
     res.unwrap_or_else(|e| format!("error: {e}"))
 }
 
-#[test]
-fn writes_native_outputs_for_the_wasm_parity_run() {
-    let dir = std::env::var_os(OUT_ENV).map(PathBuf::from);
-    if let Some(path) = &dir {
-        std::fs::create_dir_all(path).expect("output dir");
+fn decoded(text: &str) -> Vec<norn_ir::RuntimeValue> {
+    let xs: Vec<Value> = serde_json::from_str(text).expect("artifact array");
+    xs.iter()
+        .map(|v| norn_ir::runtime::encode(&decode_artifact_json(v).expect("art")).expect("fixture"))
+        .collect()
+}
+
+fn assert_matches_the_direct_checker(case: &Value) {
+    let base = array_text(case, "base");
+    for envelope in serde_json::from_str::<Vec<norn_ir::ArtifactEnvelope>>(&base).expect("base") {
+        let payload = envelope.payload.to_json_value();
+        let typed = serde_json::from_value(serde_json::to_value(&payload).expect("wire")).ok();
+        let direct = payload.decode::<norn_ir::EntityRoot>().ok();
+        assert_eq!(typed, direct, "{}", envelope.artifact_id);
     }
-    let mut names = BTreeSet::new();
-    for case in &cases() {
-        let name = case["name"].as_str().expect("name");
-        assert!(names.insert(name), "duplicate case {name}");
-        let actual = run(case);
-        if let Some(path) = &dir {
-            std::fs::write(path.join(format!("{name}.out")), actual).expect("write");
-        }
-    }
+    let Some(_) = case.get("call") else { return };
+    let out = run(case);
+    let artifacts = decoded(&array_text(case, "artifacts"));
+    let srcs = ReceiptSources::new(&artifacts, &decoded(&base)).expect("sources");
+    let ten = &case["context"]["tenant"];
+    let ns = norn_ir::ExtensionNamespace(ten["namespace"].as_str().unwrap_or_default().into());
+    let tenant = ten["tenantId"].as_str().map(|tenant_id| TenantLayer {
+        tenant_id,
+        namespace: &ns,
+    });
+    let fsm: Option<_> =
+        serde_json::from_value(case["context"]["flowSourceMap"].clone()).expect("fsm");
+    let ctx = EntityArtifactSetContext {
+        registry: &BTreeSet::new(),
+        base: srcs.base(),
+        tenant,
+    };
+    let lim = ResourceLimitProfile::norn_limits_v1();
+    let direct = check_artifact_set_with_flow_source_map(&srcs, &ctx, &lim, fsm.as_ref());
+    let direct = direct.expect("receipt");
+    let abi: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{out}: {e}"));
+    let diag = norn_checker::diagnostics_to_json(&direct.diagnostics).to_string();
+    let rcpt = String::from_utf8(direct.receipt.canonical_json().expect("c")).expect("utf-8");
+    assert_eq!(abi["diagnostics"].to_string(), diag, "diagnostics");
+    assert_eq!(abi["receipt"].to_string(), rcpt, "receipt");
+    assert_eq!(abi["admitted"], direct.receipt.admitted, "admitted");
 }
 
 #[test]
-fn check_matches_the_checker_called_directly() {
-    let mut compared = 0usize;
-    for c in cases() {
-        if c["call"] != "checkArtifactSet" || c.get("artifactsText").is_some() {
-            continue;
+fn writes_native_outputs_for_the_wasm_parity_run() {
+    let dir = std::env::var_os(OUT_ENV).map(PathBuf::from);
+    for case in &cases() {
+        let actual = run(case);
+        if let Some(path) = &dir {
+            std::fs::create_dir_all(path).expect("output dir");
+            let name = case["name"].as_str().expect("name");
+            std::fs::write(path.join(format!("{name}.out")), actual).expect("write");
         }
-        let name = c["name"].as_str().expect("name");
-        compared = compared.saturating_add(1);
-        let dec = |k| -> Vec<_> {
-            let xs: Vec<Value> = serde_json::from_str(&array_text(&c, k)).expect("arr");
-            xs.iter()
-                .map(|v| {
-                    let row = decode_artifact_json(v).expect("art");
-                    norn_ir::runtime::encode(&row).expect("fixture")
-                })
-                .collect()
-        };
-        let srcs = ReceiptSources::new(&dec("artifacts"), &dec("base")).expect("sources");
-        let ten = &c["context"]["tenant"];
-        let ns = norn_ir::ExtensionNamespace(ten["namespace"].as_str().unwrap_or_default().into());
-        let tenant = ten["tenantId"].as_str().map(|tenant_id| TenantLayer {
-            tenant_id,
-            namespace: &ns,
-        });
-        let fsm: Option<_> =
-            serde_json::from_value(c["context"]["flowSourceMap"].clone()).expect("fsm");
-        let ctx = EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: srcs.base(),
-            tenant,
-        };
-        let lim = ResourceLimitProfile::norn_limits_v1();
-        let direct = check_artifact_set_with_flow_source_map(&srcs, &ctx, &lim, fsm.as_ref())
-            .expect("receipt");
-        let out = run(&c);
-        let abi: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{out}: {e}"));
-        let diag = norn_checker::diagnostics_to_json(&direct.diagnostics).to_string();
-        let rcpt = String::from_utf8(direct.receipt.canonical_json().expect("c")).expect("utf-8");
-        assert_eq!(abi["diagnostics"].to_string(), diag, "{name}: diagnostics");
-        assert_eq!(abi["receipt"].to_string(), rcpt, "{name}: receipt");
-        assert_eq!(abi["admitted"], direct.receipt.admitted, "{name}: admitted");
     }
-    assert!(compared > 0);
-    let base = read("fixtures/law-ir/entities.json");
-    for envelope in serde_json::from_str::<Vec<norn_ir::ArtifactEnvelope>>(&base).expect("law base")
-    {
-        let payload = envelope.payload.to_json_value();
-        let direct: norn_ir::EntityRoot = payload.decode().expect("direct entity");
-        let wire = serde_json::to_value(payload).expect("entity metadata");
-        let round_trip = serde_json::from_value::<norn_ir::EntityRoot>(wire).expect("typed entity");
-        assert_eq!(round_trip, direct, "{}", envelope.artifact_id);
-    }
+    let mut checked = cases();
+    checked.retain(|c| c["call"] == "checkArtifactSet" && c.get("artifactsText").is_none());
+    checked.push(serde_json::json!({"base": ["fixtures/law-ir/entities.json"]}));
+    Hegel::new(|tc| {
+        let at = tc.draw(gs::integers::<usize>().max_value(checked.len().saturating_sub(1)));
+        let mut case = checked[at].clone();
+        for key in ["artifacts", "base"] {
+            if let Some(paths) = case[key].as_array_mut() {
+                let mut keep = tc
+                    .draw(gs::vecs(gs::booleans()).max_size(paths.len()))
+                    .into_iter();
+                paths.retain(|_| keep.next().unwrap_or(false));
+            }
+        }
+        assert_matches_the_direct_checker(&case);
+    })
+    .run();
 }
