@@ -53,6 +53,7 @@
 //! opaque), nullable unless the source declares it required.
 
 mod compile;
+mod entitlement_core;
 pub mod evidence;
 pub mod lens;
 mod patch;
@@ -344,11 +345,11 @@ fn check_mapping_with_source(
                 entitlement_at(index, &["requiredSnapshot"]),
             ));
         }
-        for (expression, location) in entitlement_expressions(map, index) {
-            if let Err(compile) = Expression::compile(expression.as_str()) {
+        for (expression, output, location) in entitlement_expressions(map, index) {
+            if let Err(compile) = entitlement_core::admit(expression, output, None) {
                 out.push(error(
                     codes::INVALID_EXPRESSION,
-                    format!("{:?} does not compile: {compile}", expression.as_str()),
+                    format!("invalid entitlement program: {compile}"),
                     location,
                 ));
             }
@@ -1059,29 +1060,10 @@ fn check_entitlement_map(
         ));
     }
     check_entitlement_link(&map.condition, target_record, model, index, out);
-    let env = match ZenTypeEnv::input_only(fields, EnvOptions::default()) {
-        Ok(env) => env,
-        Err(reason) => {
-            out.push(error(
-                ENVIRONMENT_UNDERIVABLE,
-                format!(
-                    "entitlement map {:?} cannot bind its joined input: {reason}",
-                    map.id
-                ),
-                entitlement_at(index, &["source"]),
-            ));
-            return;
+    for (program, output, location) in entitlement_expressions(map, index) {
+        if let Err(reason) = entitlement_core::admit(program, output, Some(&fields)) {
+            out.push(error(codes::EXPRESSION_TYPE, reason, location));
         }
-    };
-    let boolean = Type::Bool;
-    for (expr_index, expression) in map.eligibility.iter().enumerate() {
-        typed(
-            expression,
-            &boolean,
-            &env,
-            &entitlement_at(index, &["eligibility", &expr_index.to_string()]),
-            out,
-        );
     }
     for (action_index, action) in map.actions.iter().enumerate() {
         if !valid_action_id(&action.action) {
@@ -1094,15 +1076,8 @@ fn check_entitlement_map(
                 entitlement_at(index, &["actions", &action_index.to_string(), "action"]),
             ));
         }
-        typed(
-            &action.when,
-            &boolean,
-            &env,
-            &entitlement_at(index, &["actions", &action_index.to_string(), "when"]),
-            out,
-        );
     }
-    for (attribute, expression) in &map.scope_attributes {
+    for attribute in map.scope_attributes.keys() {
         if !member_id(attribute) {
             out.push(error(
                 codes::INVALID_ENTITLEMENT_MAP,
@@ -1122,13 +1097,6 @@ fn check_entitlement_map(
                 entitlement_at(index, &["scopeAttributes", attribute]),
             ));
         }
-        typed(
-            expression,
-            &Type::text(),
-            &env,
-            &entitlement_at(index, &["scopeAttributes", attribute]),
-            out,
-        );
     }
 }
 
@@ -1211,25 +1179,35 @@ fn projected_string_compatible(ty: &Type) -> bool {
     }
 }
 
-fn entitlement_expressions(map: &EntitlementMap, index: usize) -> Vec<(&ZenExpression, Span)> {
+fn entitlement_expressions(
+    map: &EntitlementMap,
+    index: usize,
+) -> Vec<(
+    &norn_ir::v2::core::CoreProgram,
+    entitlement_core::Output,
+    Span,
+)> {
     map.eligibility
         .iter()
         .enumerate()
         .map(|(rule, expression)| {
             (
                 expression,
+                entitlement_core::Output::Predicate,
                 entitlement_at(index, &["eligibility", &rule.to_string()]),
             )
         })
         .chain(map.actions.iter().enumerate().map(|(rule, action)| {
             (
                 &action.when,
+                entitlement_core::Output::Predicate,
                 entitlement_at(index, &["actions", &rule.to_string(), "when"]),
             )
         }))
         .chain(map.scope_attributes.iter().map(|(attribute, expression)| {
             (
                 expression,
+                entitlement_core::Output::Scope,
                 entitlement_at(index, &["scopeAttributes", attribute]),
             )
         }))

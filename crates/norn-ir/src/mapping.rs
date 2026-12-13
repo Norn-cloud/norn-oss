@@ -6,6 +6,7 @@ use crate::entitlement::EntitlementStatus;
 use crate::members::present_non_null;
 use crate::provenance::InstanceProvenance;
 use crate::rule::JsonObject;
+use crate::v2::core::CoreProgram;
 use crate::{LinkId, ObjectTypeName, PropertyId, RuntimeObject, ZenExpression};
 
 pub mod source_acl;
@@ -171,6 +172,10 @@ pub struct PathMappingBinding {
 /// canonical entitlement record. It contains no source-specific Rust logic:
 /// the source's joins, supported action meanings, identity bindings, and
 /// unsupported-row coverage are all data.
+/// Eligibility and action predicates return Boolean. Scope programs return
+/// text. All three are total Core programs over a single joined snapshot.
+/// Read each field as `self.<alias>_<field>` including the primary alias.
+/// Anti-join rows are never readable. There is no expression source form.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EntitlementMap {
@@ -196,14 +201,14 @@ pub struct EntitlementMap {
     /// All predicates that must hold for this source row to be representable.
     /// False predicates produce no entitlement, never a widened one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub eligibility: Vec<ZenExpression>,
+    pub eligibility: Vec<CoreProgram>,
     /// A closed list of recognized action meanings and their source guards.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<EntitlementActionMap>,
     /// Exact scalar resource attributes. Each value is a checked expression
     /// over the joined row; an empty map means no additional scope constraint.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub scope_attributes: BTreeMap<String, ZenExpression>,
+    pub scope_attributes: BTreeMap<String, CoreProgram>,
     /// The one relationship condition expressible by this source row.
     pub condition: EntitlementConditionMap,
     /// Source record id and version fields from the primary row. Joined row
@@ -333,7 +338,7 @@ pub struct EntitlementActionMap {
     /// Exact Norn action id.
     pub action: String,
     /// Boolean predicate over the joined source row.
-    pub when: ZenExpression,
+    pub when: CoreProgram,
 }
 
 /// A typed canonical entitlement condition whose dynamic key is sourced from

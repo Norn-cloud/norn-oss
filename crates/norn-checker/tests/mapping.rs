@@ -169,23 +169,6 @@ fn document(dataset: &str, data: &Value) -> SourceDocument {
     .expect("source document")
 }
 
-fn item(
-    name: &str,
-    title: &str,
-    template: Option<&str>,
-    attributes: &[(&str, &str, &str)],
-) -> Value {
-    let rows = attributes
-        .iter()
-        .map(|(id, attribute, value)| {
-            json!({
-                "name":id, "parent":name, "attribute":attribute, "attribute_value":value
-            })
-        })
-        .collect::<Vec<_>>();
-    json!({"name":name,"item_code":name,"item_name":title,"variant_of":template,"attributes":rows})
-}
-
 fn order(name: &str, customer: &str, total: &Value, status: u8, items: &Value) -> Value {
     json!({"doctype":"Sales Order","name":name,"customer":customer,"transaction_date":"2026-09-29",
         "grand_total":total,"docstatus":status,"items":items})
@@ -239,35 +222,9 @@ fn compiled_fixtures() {
         []
     );
 
-    let customer = document(
-        "Customer",
-        &json!({"doctype":"Customer","name":"CUST-0001",
-        "customer_name":"  Acme Trading ","customer_type":"Company","custom_loyalty_tier":""}),
-    );
-    let order = document(
-        "Sales Order",
-        &order(
-            "SAL-ORD-0001",
-            "CUST-0001",
-            &json!(1250.5),
-            1,
-            &json!([{"name":"row-1","parent":"SAL-ORD-0001","item_code":"SKU-1","qty":2}]),
-        ),
-    );
     let fashion = FASHION.compile(FASHION.payload(), &FASHION.schema(), models());
-    let template = document("Item", &item("ONE-DRS-001", "One Dress", None, &[]));
-    let variant = document(
-        "Item",
-        &item(
-            "ONE-DRS-001-S-BLK",
-            "  ONE-DRS-001-S-BLK  ",
-            Some("ONE-DRS-001"),
-            &[
-                ("ONE-DRS-001-S-BLK-Size", "Size", "S"),
-                ("ONE-DRS-001-S-BLK-Color", "Color", "Black"),
-            ],
-        ),
-    );
+    let rows: [(&str, Value); 4] = serde_json::from_str(include_str!("fixtures/mapping/compiled-inputs.json")).expect("mapping rows");
+    let [customer, order, template, variant] = rows.map(|(dataset, row)| document(dataset, &row));
     for (mapping, docs, golden) in [
         (compiled, [customer, order], include_str!("fixtures/mapping/compiled-records.json")),
         (fashion, [template, variant], include_str!("fixtures/mapping/fashion-size-color-records.json")),

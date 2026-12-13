@@ -37,6 +37,8 @@ use std::sync::LazyLock;
 
 pub(super) use self::link::{CompiledLink, LinkBindingKind, LinkTargetResolution};
 
+use super::entitlement_core::{self, Output};
+use norn_core::AdmittedCore;
 use norn_expr::{EvaluationBudget, Expression, FieldSource, Type, Value, expression_reads};
 use norn_ir::entitlement::{
     Entitlement, EntitlementCondition, EntitlementGrantee, EntitlementSource, EntitlementStatus,
@@ -229,9 +231,9 @@ struct CompiledEntitlementMap {
     grantee_kind: EntitlementGranteeKind,
     grantee_type: ObjectTypeName,
     grantee_key: EntitlementFieldPath,
-    eligibility: Vec<Expression>,
-    actions: Vec<(String, Expression)>,
-    scope_attributes: BTreeMap<String, Expression>,
+    eligibility: Vec<AdmittedCore>,
+    actions: Vec<(String, AdmittedCore)>,
+    scope_attributes: BTreeMap<String, AdmittedCore>,
     condition: EntitlementConditionMap,
     source_record: String,
     source_version: String,
@@ -606,11 +608,11 @@ fn compile_entitlement_map(
             );
         }
     }
-    let compile = |expression: &norn_ir::ZenExpression| {
-        Expression::compile(expression.as_str()).map_err(|failure| {
+    let compile = |expression: &norn_ir::v2::core::CoreProgram, output| {
+        entitlement_core::admit(expression, output, None).map_err(|failure| {
             Box::new(error(
                 codes::INVALID_EXPRESSION,
-                format!("entitlement expression does not compile: {failure}"),
+                format!("entitlement program does not compile: {failure}"),
                 at(),
             ))
         })
@@ -618,17 +620,22 @@ fn compile_entitlement_map(
     let eligibility = map
         .eligibility
         .iter()
-        .map(compile)
+        .map(|program| compile(program, Output::Predicate))
         .collect::<Result<Vec<_>, _>>()?;
     let actions = map
         .actions
         .iter()
-        .map(|action| Ok((action.action.clone(), compile(&action.when)?)))
+        .map(|action| {
+            Ok((
+                action.action.clone(),
+                compile(&action.when, Output::Predicate)?,
+            ))
+        })
         .collect::<Result<Vec<_>, Box<Diagnostic>>>()?;
     let scope_attributes = map
         .scope_attributes
         .iter()
-        .map(|(attribute, expression)| Ok((attribute.clone(), compile(expression)?)))
+        .map(|(attribute, expression)| Ok((attribute.clone(), compile(expression, Output::Scope)?)))
         .collect::<Result<BTreeMap<_, _>, Box<Diagnostic>>>()?;
     let action_id = format!("{}.{}.observe", artifact.artifact_id, map.id);
     let action = if map.coverage.status == EntitlementCoverageStatus::Missing {
@@ -1979,7 +1986,7 @@ impl CompiledMapping {
     ) -> Result<Option<MappedRecord>, String> {
         let context = entitlement_context(map, row)?;
         for expression in &map.eligibility {
-            if !evaluate_bool(expression, &context)? {
+            if !entitlement_core::predicate(expression, &context)? {
                 return Ok(None);
             }
         }
@@ -2030,7 +2037,7 @@ impl CompiledMapping {
         };
         let mut actions = Vec::new();
         for (action, condition) in &map.actions {
-            if evaluate_bool(condition, &context)? && !actions.contains(action) {
+            if entitlement_core::predicate(condition, &context)? && !actions.contains(action) {
                 actions.push(action.clone());
             }
         }
@@ -2040,7 +2047,7 @@ impl CompiledMapping {
         }
         let mut scope_attributes = BTreeMap::new();
         for (attribute, expression) in &map.scope_attributes {
-            let value = text(expression, &context).map_err(|(_, message)| message)?;
+            let value = entitlement_core::scope(expression, &context)?;
             if !super::exact_entitlement_value(&value) {
                 return Ok(None);
             }
@@ -2654,7 +2661,7 @@ fn row_text(
 fn entitlement_context(
     map: &CompiledEntitlementMap,
     row: &BTreeMap<String, &SourceDocument>,
-) -> Result<Value, String> {
+) -> Result<BTreeMap<String, Value>, String> {
     let mut input = BTreeMap::new();
     for (alias, fields) in &map.alias_types {
         let document = row
@@ -2669,18 +2676,7 @@ fn entitlement_context(
             input.insert(format!("{alias}_{field}"), value);
         }
     }
-    Ok(Value::object([("input", Value::Object(input))]))
-}
-
-fn evaluate_bool(expression: &Expression, context: &Value) -> Result<bool, String> {
-    match evaluate(expression, context).map_err(|(_, message)| message)? {
-        Value::Bool(value) => Ok(value),
-        value @ (Value::Null
-        | Value::Number(_)
-        | Value::String(_)
-        | Value::Array(_)
-        | Value::Object(_)) => Err(format!("predicate yielded {value:?}, not a boolean")),
-    }
+    Ok(input)
 }
 
 fn entitlement_source_identity(

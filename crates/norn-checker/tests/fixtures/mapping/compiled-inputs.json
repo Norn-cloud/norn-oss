@@ -1,0 +1,64 @@
+[
+  [
+    "Customer",
+    {
+      "doctype": "Customer",
+      "name": "CUST-0001",
+      "customer_name": "  Acme Trading ",
+      "customer_type": "Company",
+      "custom_loyalty_tier": ""
+    }
+  ],
+  [
+    "Sales Order",
+    {
+      "doctype": "Sales Order",
+      "name": "SAL-ORD-0001",
+      "customer": "CUST-0001",
+      "transaction_date": "2026-09-29",
+      "grand_total": 1250.5,
+      "docstatus": 1,
+      "items": [
+        {
+          "name": "row-1",
+          "parent": "SAL-ORD-0001",
+          "item_code": "SKU-1",
+          "qty": 2
+        }
+      ]
+    }
+  ],
+  [
+    "Item",
+    {
+      "name": "ONE-DRS-001",
+      "item_code": "ONE-DRS-001",
+      "item_name": "One Dress",
+      "variant_of": null,
+      "attributes": []
+    }
+  ],
+  [
+    "Item",
+    {
+      "name": "ONE-DRS-001-S-BLK",
+      "item_code": "ONE-DRS-001-S-BLK",
+      "item_name": "  ONE-DRS-001-S-BLK  ",
+      "variant_of": "ONE-DRS-001",
+      "attributes": [
+        {
+          "name": "ONE-DRS-001-S-BLK-Size",
+          "parent": "ONE-DRS-001-S-BLK",
+          "attribute": "Size",
+          "attribute_value": "S"
+        },
+        {
+          "name": "ONE-DRS-001-S-BLK-Color",
+          "parent": "ONE-DRS-001-S-BLK",
+          "attribute": "Color",
+          "attribute_value": "Black"
+        }
+      ]
+    }
+  ]
+]

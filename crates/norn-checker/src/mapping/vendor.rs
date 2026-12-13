@@ -184,13 +184,10 @@ fn entitlement_fields(
             path(&join.alias, field)?;
         }
     }
-    for (expression, _) in super::entitlement_expressions(map, index) {
-        let read = norn_expr::expression_reads(expression.as_str(), "input")
-            .map_err(|error| format!("invalid entitlement expression: {error:?}"))?;
-        if read.whole_root {
-            return Err("vendor entitlement mappings must name source fields explicitly".into());
-        }
-        for field in read.fields {
+    for (program, output, _) in super::entitlement_expressions(map, index) {
+        let admitted = super::entitlement_core::admit(program, output, None)?;
+        for read in admitted.read_types().keys() {
+            let field = read.property.as_str();
             let matches = aliases
                 .iter()
                 .filter_map(|(alias, dataset)| {
