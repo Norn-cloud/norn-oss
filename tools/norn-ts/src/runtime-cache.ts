@@ -1,3 +1,4 @@
+import { ValidationError } from "./validation.ts"
 import { Result } from "effect"
 import { runtimeEnvironment } from "./environment.ts"
 /**
@@ -22,7 +23,7 @@ import { runtimeEnvironment } from "./environment.ts"
  * `<cacheRoot>/runtime/{checker-wasm,bin,manifest.json}`.
  */
 import { spawnSync } from "node:child_process"
-import { lstatSync, readFileSync, statSync } from "node:fs"
+import { lstatSync, readFileSync, statSync } from "./file-system.ts"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
@@ -63,22 +64,24 @@ export function detectPlatform(
   platform: string = process.platform,
   arch: string = process.arch,
 ): string {
-  let os: string
-  if (platform === "linux") os = "linux"
-  else if (platform === "darwin" || platform === "macos") os = "macos"
-  else throw new Error(`unsupported OS ${platform}: Linux and macOS only`)
+  return Result.getOrThrowWith(Result.gen(function* () {
+    let os: string
+    if (platform === "linux") os = "linux"
+    else if (platform === "darwin" || platform === "macos") os = "macos"
+    else return yield* Result.fail(new ValidationError(`unsupported OS ${platform}: Linux and macOS only`))
 
-  let cpu: string
-  if (arch === "x64" || arch === "x86_64" || arch === "amd64") cpu = "x64"
-  else if (arch === "arm64" || arch === "aarch64") cpu = "arm64"
-  else throw new Error(`unsupported CPU ${arch}: x64 and arm64 only`)
+    let cpu: string
+    if (arch === "x64" || arch === "x86_64" || arch === "amd64") cpu = "x64"
+    else if (arch === "arm64" || arch === "aarch64") cpu = "arm64"
+    else return yield* Result.fail(new ValidationError(`unsupported CPU ${arch}: x64 and arm64 only`))
 
-  // Match scripts/release/install.sh: a Rosetta shell on Apple Silicon reports x64.
-  if (os === "macos" && cpu === "x64" && platform === process.platform && arch === process.arch) {
-    const check = spawnSync("sysctl", ["-n", "sysctl.proc_translated"], { encoding: "utf8" })
-    if (check.status === 0 && check.stdout.trim() === "1") cpu = "arm64"
-  }
-  return `${os}-${cpu}`
+    // Match scripts/release/install.sh: a Rosetta shell on Apple Silicon reports x64.
+    if (os === "macos" && cpu === "x64" && platform === process.platform && arch === process.arch) {
+      const check = spawnSync("sysctl", ["-n", "sysctl.proc_translated"], { encoding: "utf8" })
+      if (check.status === 0 && check.stdout.trim() === "1") cpu = "arm64"
+    }
+    return `${os}-${cpu}`
+  }), error => error)
 }
 
 /**
@@ -86,11 +89,13 @@ export function detectPlatform(
  * `linux-x64`) through the shared `detectPlatform` logic.
  */
 export function releasePlatformFor(nodePlatform: string): string {
-  const dash = nodePlatform.indexOf("-")
-  if (dash <= 0 || dash === nodePlatform.length - 1) {
-    throw new Error(`unsupported platform '${nodePlatform}'`)
-  }
-  return detectPlatform(nodePlatform.slice(0, dash), nodePlatform.slice(dash + 1))
+  return Result.getOrThrowWith(Result.gen(function* () {
+    const dash = nodePlatform.indexOf("-")
+    if (dash <= 0 || dash === nodePlatform.length - 1) {
+      return yield* Result.fail(new ValidationError(`unsupported platform '${nodePlatform}'`))
+    }
+    return detectPlatform(nodePlatform.slice(0, dash), nodePlatform.slice(dash + 1))
+  }), error => error)
 }
 
 /**

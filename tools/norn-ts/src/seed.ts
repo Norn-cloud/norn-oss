@@ -1,6 +1,6 @@
-import { Cause, Effect, Option, Schema } from "effect"
+import { Result, Cause, Effect, Option, Schema } from "effect"
 import { parseArtifactJson } from "./canonical.ts"
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
+import { existsSync, readFileSync, realpathSync, statSync } from "./file-system.ts"
 import { isAbsolute, join, relative, resolve, sep } from "node:path"
 import { ProjectError, readProject } from "./project.ts"
 
@@ -21,8 +21,10 @@ const decodeBody = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unkno
 /** Whether `path`, with every symlink resolved, is inside the project root `realRoot`. */
 function insideProject(realRoot: string, path: string): boolean {
   let real: string
-  try { real = realpathSync(path) }
-  catch { return false } // a dangling link resolves nowhere, so not inside the project
+  const realResult = Result.try(() => realpathSync(path))
+  if (Result.isFailure(realResult)) {
+    return false
+  } else { real = realResult.success } // a dangling link resolves nowhere, so not inside the project
   return real.startsWith(realRoot + sep)
 }
 
@@ -32,41 +34,45 @@ function insideProject(realRoot: string, path: string): boolean {
  * project: a bearer token is never read from anywhere else.
  */
 export function seedSession(root: string): SeedSession {
-  const path = join(root, ".norn/dev.json")
-  if (!existsSync(path)) throw new ProjectError("cli.project.io", `No running norn dev in ${root}: start it there first (${path} is missing).`, 3)
-  const invalid = (why: string) => new ProjectError("cli.project.io", `${path} is not a loopback norn-dev/1 descriptor: ${why}.`, 3)
-  let descriptor: unknown
-  try { descriptor = JSON.parse(readFileSync(path, "utf8")) }
-  catch { throw invalid("it is not JSON") }
-  if (!isRecord(descriptor) || descriptor["format"] !== "norn-dev/1") throw invalid("its format is not norn-dev/1")
-  const { url, scope, actor } = descriptor
-  if (typeof url !== "string" || !LOOPBACK_URL.test(url)) throw invalid("its url is not a loopback address")
-  if (!isRecord(scope) || typeof scope["orgId"] !== "string" || typeof scope["environmentId"] !== "string") throw invalid("it names no scope")
-  if (typeof actor !== "string" || actor === "") throw invalid("it names no actor")
-  const realRoot = realpathSync(root)
-  const token = (file: unknown): string => {
-    if (typeof file !== "string") throw invalid("a session names no token file")
-    const at = resolve(root, file)
-    const inside = relative(resolve(root), at)
-    if (inside.startsWith("..") || isAbsolute(inside)) throw new ProjectError("cli.project.io", `The token file ${file} is outside the project.`, 3)
-    if (!existsSync(at)) throw new ProjectError("cli.project.io", `The token file ${file} is missing: restart norn dev in ${root}.`, 3)
-    if (!insideProject(realRoot, at)) throw new ProjectError("cli.project.io", `The token file ${file} is outside the project.`, 3)
-    if (!statSync(at).isFile()) throw new ProjectError("cli.project.io", `The token file ${file} is not a file: restart norn dev in ${root}.`, 3)
-    return readFileSync(at, "utf8").trim()
-  }
-  const sessionOf = (value: unknown): { actor: string; tokenFile: unknown } => {
-    if (!isRecord(value) || typeof value["actor"] !== "string" || value["actor"] === "") throw invalid("a session names no actor")
-    return { actor: value["actor"], tokenFile: value["tokenFile"] }
-  }
-  const tokens = new Map<string, string>([[actor, token(descriptor["tokenFile"])]])
-  if (descriptor["reviewer"] !== undefined) {
-    const reviewer = sessionOf(descriptor["reviewer"])
-    tokens.set(reviewer.actor, token(reviewer.tokenFile))
-  }
-  const principals = descriptor["principals"] ?? []
-  if (!Array.isArray(principals)) throw invalid("its principals are not a list")
-  for (const principal of principals.map(sessionOf)) tokens.set(principal.actor, token(principal.tokenFile))
-  return { url, scope: { orgId: scope["orgId"], environmentId: scope["environmentId"] }, developer: actor, tokens }
+  return Result.getOrThrowWith(Result.gen(function* () {
+    const path = join(root, ".norn/dev.json")
+    if (!existsSync(path)) return yield* Result.fail(new ProjectError("cli.project.io", `No running norn dev in ${root}: start it there first (${path} is missing).`, 3))
+    const invalid = (why: string) => new ProjectError("cli.project.io", `${path} is not a loopback norn-dev/1 descriptor: ${why}.`, 3)
+    let descriptor: unknown
+    const descriptorResult = Result.try(() => JSON.parse(readFileSync(path, "utf8")))
+    if (Result.isFailure(descriptorResult)) {
+      return yield* Result.fail(invalid("it is not JSON"))
+    } else { descriptor = descriptorResult.success }
+    if (!isRecord(descriptor) || descriptor["format"] !== "norn-dev/1") return yield* Result.fail(invalid("its format is not norn-dev/1"))
+    const { url, scope, actor } = descriptor
+    if (typeof url !== "string" || !LOOPBACK_URL.test(url)) return yield* Result.fail(invalid("its url is not a loopback address"))
+    if (!isRecord(scope) || typeof scope["orgId"] !== "string" || typeof scope["environmentId"] !== "string") return yield* Result.fail(invalid("it names no scope"))
+    if (typeof actor !== "string" || actor === "") return yield* Result.fail(invalid("it names no actor"))
+    const realRoot = realpathSync(root)
+    const token = (file: unknown): string => Result.getOrThrowWith(Result.gen(function* () {
+        if (typeof file !== "string") return yield* Result.fail(invalid("a session names no token file"))
+        const at = resolve(root, file)
+        const inside = relative(resolve(root), at)
+        if (inside.startsWith("..") || isAbsolute(inside)) return yield* Result.fail(new ProjectError("cli.project.io", `The token file ${file} is outside the project.`, 3))
+        if (!existsSync(at)) return yield* Result.fail(new ProjectError("cli.project.io", `The token file ${file} is missing: restart norn dev in ${root}.`, 3))
+        if (!insideProject(realRoot, at)) return yield* Result.fail(new ProjectError("cli.project.io", `The token file ${file} is outside the project.`, 3))
+        if (!statSync(at).isFile()) return yield* Result.fail(new ProjectError("cli.project.io", `The token file ${file} is not a file: restart norn dev in ${root}.`, 3))
+        return readFileSync(at, "utf8").trim()
+      }), error => error)
+    const sessionOf = (value: unknown): { actor: string; tokenFile: unknown } => Result.getOrThrowWith(Result.gen(function* () {
+        if (!isRecord(value) || typeof value["actor"] !== "string" || value["actor"] === "") return yield* Result.fail(invalid("a session names no actor"))
+        return { actor: value["actor"], tokenFile: value["tokenFile"] }
+      }), error => error)
+    const tokens = new Map<string, string>([[actor, token(descriptor["tokenFile"])]])
+    if (descriptor["reviewer"] !== undefined) {
+      const reviewer = sessionOf(descriptor["reviewer"])
+      tokens.set(reviewer.actor, token(reviewer.tokenFile))
+    }
+    const principals = descriptor["principals"] ?? []
+    if (!Array.isArray(principals)) return yield* Result.fail(invalid("its principals are not a list"))
+    for (const principal of principals.map(sessionOf)) tokens.set(principal.actor, token(principal.tokenFile))
+    return { url, scope: { orgId: scope["orgId"], environmentId: scope["environmentId"] }, developer: actor, tokens }
+  }), error => error)
 }
 
 export interface SeedCall {
@@ -78,20 +84,24 @@ export interface SeedCall {
 
 /** The project's seed calls; a document that is not `norn-calls/1` is a ProjectError. */
 export function readSeed(root: string): SeedCall[] {
-  const path = join(root, "seed/calls.json")
-  if (!existsSync(path)) return []
-  const invalid = (why: string) => new ProjectError("cli.project.io", `${path} is not a norn-calls/1 document: ${why}.`, 3)
-  let document: unknown
-  try { document = JSON.parse(readFileSync(path, "utf8")) }
-  catch { throw invalid("it is not JSON") }
-  if (!isRecord(document) || document["format"] !== "norn-calls/1" || !Array.isArray(document["calls"])) throw invalid("it is not an object with format norn-calls/1 and a calls list")
-  return document["calls"].map((call: unknown, index: number): SeedCall => {
-    const text = (key: string) => isRecord(call) && typeof call[key] === "string" && call[key] !== ""
-    if (!isRecord(call) || !text("actor") || !text("action") || !text("idempotencyKey") || !isRecord(call["input"])) {
-      throw invalid(`call ${index} is not { actor, action, idempotencyKey, input } with non-empty text and an object input`)
-    }
-    return { actor: call["actor"] as string, action: call["action"] as string, idempotencyKey: call["idempotencyKey"] as string, input: call["input"] }
-  })
+  return Result.getOrThrowWith(Result.gen(function* () {
+    const path = join(root, "seed/calls.json")
+    if (!existsSync(path)) return []
+    const invalid = (why: string) => new ProjectError("cli.project.io", `${path} is not a norn-calls/1 document: ${why}.`, 3)
+    let document: unknown
+    const documentResult = Result.try(() => JSON.parse(readFileSync(path, "utf8")))
+    if (Result.isFailure(documentResult)) {
+      return yield* Result.fail(invalid("it is not JSON"))
+    } else { document = documentResult.success }
+    if (!isRecord(document) || document["format"] !== "norn-calls/1" || !Array.isArray(document["calls"])) return yield* Result.fail(invalid("it is not an object with format norn-calls/1 and a calls list"))
+    return document["calls"].map((call: unknown, index: number): SeedCall => Result.getOrThrowWith(Result.gen(function* () {
+        const text = (key: string) => isRecord(call) && typeof call[key] === "string" && call[key] !== ""
+        if (!isRecord(call) || !text("actor") || !text("action") || !text("idempotencyKey") || !isRecord(call["input"])) {
+          return yield* Result.fail(invalid(`call ${index} is not { actor, action, idempotencyKey, input } with non-empty text and an object input`))
+        }
+        return { actor: call["actor"] as string, action: call["action"] as string, idempotencyKey: call["idempotencyKey"] as string, input: call["input"] }
+      }), error => error))
+  }), error => error)
 }
 
 /** A call the cell parked for a decision, and the decision it waits on. */
@@ -137,20 +147,22 @@ export function seed(session: SeedSession, calls: readonly SeedCall[], fetcher: 
 
 /** Preserve the native planner's exact action and commitment. Validate the entire plan before dispatch. */
 export function plannedCalls(plan: unknown, actor: string): SeedCall[] {
-  const invalid = () => new ProjectError("cli.project.invalid_manifest", "Expected an admitted norn.apply.plan/1 without drift.")
-  if (!isRecord(plan) || plan["format"] !== "norn.apply.plan/1" || !Array.isArray(plan["steps"])) throw invalid()
-  const calls: SeedCall[] = []
-  for (const step of plan["steps"]) {
-    if (!isRecord(step) || (step["tier"] !== "config" && step["tier"] !== "master")) throw invalid()
-    if (step["op"] === "noop") continue
-    const call = step["call"]
-    if ((step["op"] !== "create" && step["op"] !== "update") || !isRecord(call)) throw invalid()
-    const { action, input, idempotencyKey } = call
-    if (typeof action !== "string" || typeof idempotencyKey !== "string" || !isRecord(input)
-      || input["objectType"] !== step["objectType"] || input["key"] !== step["key"] || !isRecord(input["fields"])) throw invalid()
-    calls.push({ actor, action, input, idempotencyKey })
-  }
-  return calls
+  return Result.getOrThrowWith(Result.gen(function* () {
+    const invalid = () => new ProjectError("cli.project.invalid_manifest", "Expected an admitted norn.apply.plan/1 without drift.")
+    if (!isRecord(plan) || plan["format"] !== "norn.apply.plan/1" || !Array.isArray(plan["steps"])) return yield* Result.fail(invalid())
+    const calls: SeedCall[] = []
+    for (const step of plan["steps"]) {
+      if (!isRecord(step) || (step["tier"] !== "config" && step["tier"] !== "master")) return yield* Result.fail(invalid())
+      if (step["op"] === "noop") continue
+      const call = step["call"]
+      if ((step["op"] !== "create" && step["op"] !== "update") || !isRecord(call)) return yield* Result.fail(invalid())
+      const { action, input, idempotencyKey } = call
+      if (typeof action !== "string" || typeof idempotencyKey !== "string" || !isRecord(input)
+        || input["objectType"] !== step["objectType"] || input["key"] !== step["key"] || !isRecord(input["fields"])) return yield* Result.fail(invalid())
+      calls.push({ actor, action, input, idempotencyKey })
+    }
+    return calls
+  }), error => error)
 }
 
 const catalogCalls = Effect.fnUntraced(function* (args: readonly string[], session: SeedSession) {

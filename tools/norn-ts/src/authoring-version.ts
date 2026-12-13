@@ -6,7 +6,7 @@ import { Effect, Option, Schema } from "effect"
  * types the checker does not use, so `norn check` and `norn dev` say so, as a
  * warning, never a refusal.
  */
-import { existsSync, readFileSync, statSync } from "node:fs"
+import { existsSync, readFileSync, statSync } from "./file-system.ts"
 import { dirname, join, resolve } from "node:path"
 import { TOOL_ROOT } from "./profile.ts"
 import { ProjectError } from "./project.ts"

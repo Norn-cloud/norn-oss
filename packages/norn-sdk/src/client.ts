@@ -1,4 +1,4 @@
-import { Effect, Option, Schema } from "effect"
+import { Data, Effect, Option, Schema, Result } from "effect"
 /**
  * The generic governed-action client: the catalog a cell offers this caller, and one call.
  * It knows the wire contract and nothing about any domain; `norn codegen --ts` emits the
@@ -161,16 +161,16 @@ export const NO_HOST_ERROR = "No Norn host is connected to this deployment."
  * key, never a fresh one, so the cell replays it instead of applying it twice; a read can simply
  * be repeated.
  */
-export class NornUnavailable extends Error {
+export class NornUnavailable extends Data.TaggedError("NornUnavailable")<{ message: string; cause?: unknown }> {
   readonly status: number
   readonly notServed: boolean
   readonly outcome: "not-applied" | "unknown"
   /** `options.notServed` defaults to a 404; the client sets it for the no-host 503, which it tells by its body (`answeredUnavailable`). */
   constructor(status: number, message?: string, options?: { readonly cause?: unknown; readonly notServed?: boolean }) {
     const notApplied = status === 404
-    super(message ?? (notApplied
+    super({ message: message ?? (notApplied
       ? "The cell does not serve this route; nothing was read or saved."
-      : `The cell's answer (${status === 0 ? "none arrived" : status}) could not be read, so the outcome is unknown: the request may have been applied. Retry a write with its original idempotency key, never a new one.`), options)
+      : `The cell's answer (${status === 0 ? "none arrived" : status}) could not be read, so the outcome is unknown: the request may have been applied. Retry a write with its original idempotency key, never a new one.`), ...options })
     this.name = "NornUnavailable"
     this.status = status
     this.notServed = options?.notServed ?? notApplied
@@ -352,18 +352,20 @@ export type FileResult =
 
 /** `route` with its `{name}` segments filled, each percent-encoded. One linear pass, no pattern. */
 function fillRoute(route: string, path: Readonly<Record<string, unknown>> | undefined): string {
-  let filled = ""
-  let at = 0
-  for (let open = route.indexOf("{"); open !== -1; open = route.indexOf("{", at)) {
-    const close = route.indexOf("}", open + 1)
-    if (close === -1) throw new TypeError(`${route} has an unclosed path parameter`)
-    const name = route.slice(open + 1, close)
-    const value = path?.[name]
-    if (value === undefined || value === null) throw new TypeError(`${route} needs the path parameter ${name}`)
-    filled += `${route.slice(at, open)}${encodeURIComponent(String(value))}`
-    at = close + 1
-  }
-  return filled + route.slice(at)
+  return Result.getOrThrowWith(Result.gen(function* () {
+    let filled = ""
+    let at = 0
+    for (let open = route.indexOf("{"); open !== -1; open = route.indexOf("{", at)) {
+      const close = route.indexOf("}", open + 1)
+      if (close === -1) return yield* Result.fail(new TypeError(`${route} has an unclosed path parameter`))
+      const name = route.slice(open + 1, close)
+      const value = path?.[name]
+      if (value === undefined || value === null) return yield* Result.fail(new TypeError(`${route} needs the path parameter ${name}`))
+      filled += `${route.slice(at, open)}${encodeURIComponent(String(value))}`
+      at = close + 1
+    }
+    return filled + route.slice(at)
+  }), error => error)
 }
 
 /** The media type `contentType` names, parameters such as `charset` aside. */
@@ -441,11 +443,11 @@ export interface NornClient<M extends ActionMapShape<M> = UntypedActions, O exte
   path<P extends GetRoute>(route: P, ...args: RouteArgs<Operation<P, "get">>): string
 }
 
-const json = (value: unknown, what = "action input"): string => {
-  const text = JSON.stringify(value)
-  if (text === undefined) throw new TypeError(`${what} is not JSON`)
-  return text
-}
+const json = (value: unknown, what = "action input"): string => Result.getOrThrowWith(Result.gen(function* () {
+    const text = JSON.stringify(value)
+    if (text === undefined) return yield* Result.fail(new TypeError(`${what} is not JSON`))
+    return text
+  }), error => error)
 
 /** A request's own query members, in order (the scope is added before them). */
 type Query = readonly (readonly [string, string])[]
@@ -519,18 +521,22 @@ function makeClient<M extends ActionMapShape<M>, O extends ObjectMapShape<O>>(op
 
   /** A non-2xx answer: its refusal, else the route is not served (a 404, the no-host 503) or the cell did not answer. */
   function refusalOrThrow(status: number, text: string): Refusal {
-    // A 404 is the route's absence whatever its body (`route.not_found`). Any other status is a
-    // refusal only when it is a Refusal@2 document (`readRefusal`).
-    const refusal = status === 404 ? null : readRefusal(status, text)
-    if (refusal === null) throw answeredUnavailable(status, text)
-    return refusal
+    return Result.getOrThrowWith(Result.gen(function* () {
+      // A 404 is the route's absence whatever its body (`route.not_found`). Any other status is a
+      // refusal only when it is a Refusal@2 document (`readRefusal`).
+      const refusal = status === 404 ? null : readRefusal(status, text)
+      if (refusal === null) return yield* Result.fail(answeredUnavailable(status, text))
+      return refusal
+    }), error => error)
   }
 
   /** A route's non-2xx answer: its refusal (`routeRefusalOf`), else the route is not served (a 404, the no-host 503) or the cell did not answer. */
   function routeRefusal(status: number, text: string): Refusal {
-    const refusal = routeRefusalOf(status, parsed(text), () => parseExactJson(text))
-    if (refusal === null) throw answeredUnavailable(status, text)
-    return refusal
+    return Result.getOrThrowWith(Result.gen(function* () {
+      const refusal = routeRefusalOf(status, parsed(text), () => parseExactJson(text))
+      if (refusal === null) return yield* Result.fail(answeredUnavailable(status, text))
+      return refusal
+    }), error => error)
   }
 
   function routeDocument(method: Uppercase<Method>, template: string, call: LooseCall = {}): Promise<RouteResult<unknown>> {

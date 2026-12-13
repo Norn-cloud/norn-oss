@@ -1,4 +1,4 @@
-import { Data } from "effect"
+import { Data, Result } from "effect"
 export class CodegenError extends Data.TaggedError("CodegenError")<{ message: string }> {
   constructor(readonly at: string, message: string) {
     super({ message: `${at}: ${message}` })
@@ -30,42 +30,46 @@ const TIERS: ReadonlyMap<string, string> = new Map([
 ])
 
 function members(fields: unknown, at: string): string {
-  if (fields === undefined) return "Readonly<Record<string, never>>"
-  if (!Array.isArray(fields)) throw new CodegenError(at, "members are not a list")
-  if (fields.length === 0) return "Readonly<Record<string, never>>"
-  const lines = (fields as unknown[]).map((field) => {
-    if (!record(field) || typeof field.fieldId !== "string" || typeof field.type !== "string") throw new CodegenError(at, "a member has no fieldId or type")
-    const type = VALUE_TYPES.get(field.type)
-    if (type === undefined) throw new CodegenError(`${at}/${field.fieldId}`, `value type \`${field.type}\` is outside the closed set`)
-    return { id: field.fieldId, text: `readonly ${key(field.fieldId)}: ${field.required === true ? type : `${type} | null`}` }
-  }).sort((a, b) => compare(a.id, b.id))
-  return `{ ${lines.map((line) => line.text).join("; ")} }`
+  return Result.getOrThrowWith(Result.gen(function* () {
+    if (fields === undefined) return "Readonly<Record<string, never>>"
+    if (!Array.isArray(fields)) return yield* Result.fail(new CodegenError(at, "members are not a list"))
+    if (fields.length === 0) return "Readonly<Record<string, never>>"
+    const lines = (fields as unknown[]).map((field) => Result.getOrThrowWith(Result.gen(function* () {
+        if (!record(field) || typeof field.fieldId !== "string" || typeof field.type !== "string") return yield* Result.fail(new CodegenError(at, "a member has no fieldId or type"))
+        const type = VALUE_TYPES.get(field.type)
+        if (type === undefined) return yield* Result.fail(new CodegenError(`${at}/${field.fieldId}`, `value type \`${field.type}\` is outside the closed set`))
+        return { id: field.fieldId, text: `readonly ${key(field.fieldId)}: ${field.required === true ? type : `${type} | null`}` }
+      }), error => error)).sort((a, b) => compare(a.id, b.id))
+    return `{ ${lines.map((line) => line.text).join("; ")} }`
+  }), error => error)
 }
 
 /** The islands one widget's contract declares, as a `WidgetIslands` member; null when it declares none. */
 function widgetIslands(artifact: Node): { readonly id: string; readonly text: string } | null {
-  const at = String(artifact.artifactId)
-  const payload = artifact.payload
-  const ux = record(payload) ? payload.ux : undefined
-  const catalog = record(ux) ? ux.catalog : undefined
-  if (catalog === undefined) return null
-  if (!Array.isArray(catalog)) throw new CodegenError(at, "the widget's catalog is not a list")
-  const entries = (catalog as unknown[]).flatMap((entry) => {
-    if (!record(entry) || typeof entry.entryId !== "string" || typeof entry.trust !== "string") throw new CodegenError(at, "a catalog entry has no entryId or trust")
-    const tier = TIERS.get(entry.trust)
-    if (tier === undefined) return []
-    const where = `${at}#/ux/catalog/${entry.entryId}`
-    const events = entry.events === undefined ? [] : entry.events
-    if (!Array.isArray(events)) throw new CodegenError(where, "events are not a list")
-    const eventLines = (events as unknown[]).map((event) => {
-      if (!record(event) || typeof event.eventId !== "string") throw new CodegenError(where, "an event has no eventId")
-      return { id: event.eventId, text: `readonly ${key(event.eventId)}: ${members(event.payload, `${where}/${event.eventId}`)}` }
-    }).sort((a, b) => compare(a.id, b.id))
-    const eventsType = eventLines.length === 0 ? "Readonly<Record<string, never>>" : `{ ${eventLines.map((line) => line.text).join("; ")} }`
-    return [{ id: entry.entryId, text: `    readonly ${key(entry.entryId)}: { readonly tier: "${tier}"; readonly props: ${members(entry.props, `${where}/props`)}; readonly events: ${eventsType} }` }]
-  }).sort((a, b) => compare(a.id, b.id))
-  if (entries.length === 0) return null
-  return { id: at, text: `  readonly ${key(at)}: {\n${entries.map((entry) => entry.text).join("\n")}\n  }` }
+  return Result.getOrThrowWith(Result.gen(function* () {
+    const at = String(artifact.artifactId)
+    const payload = artifact.payload
+    const ux = record(payload) ? payload.ux : undefined
+    const catalog = record(ux) ? ux.catalog : undefined
+    if (catalog === undefined) return null
+    if (!Array.isArray(catalog)) return yield* Result.fail(new CodegenError(at, "the widget's catalog is not a list"))
+    const entries = (catalog as unknown[]).flatMap((entry) => Result.getOrThrowWith(Result.gen(function* () {
+        if (!record(entry) || typeof entry.entryId !== "string" || typeof entry.trust !== "string") return yield* Result.fail(new CodegenError(at, "a catalog entry has no entryId or trust"))
+        const tier = TIERS.get(entry.trust)
+        if (tier === undefined) return []
+        const where = `${at}#/ux/catalog/${entry.entryId}`
+        const events = entry.events === undefined ? [] : entry.events
+        if (!Array.isArray(events)) return yield* Result.fail(new CodegenError(where, "events are not a list"))
+        const eventLines = (events as unknown[]).map((event) => Result.getOrThrowWith(Result.gen(function* () {
+            if (!record(event) || typeof event.eventId !== "string") return yield* Result.fail(new CodegenError(where, "an event has no eventId"))
+            return { id: event.eventId, text: `readonly ${key(event.eventId)}: ${members(event.payload, `${where}/${event.eventId}`)}` }
+          }), error => error)).sort((a, b) => compare(a.id, b.id))
+        const eventsType = eventLines.length === 0 ? "Readonly<Record<string, never>>" : `{ ${eventLines.map((line) => line.text).join("; ")} }`
+        return [{ id: entry.entryId, text: `    readonly ${key(entry.entryId)}: { readonly tier: "${tier}"; readonly props: ${members(entry.props, `${where}/props`)}; readonly events: ${eventsType} }` }]
+      }), error => error)).sort((a, b) => compare(a.id, b.id))
+    if (entries.length === 0) return null
+    return { id: at, text: `  readonly ${key(at)}: {\n${entries.map((entry) => entry.text).join("\n")}\n  }` }
+  }), error => error)
 }
 
 /** Collect every widget artifact declaring catalog islands and its generated `.d.ts` lines in one pass. */

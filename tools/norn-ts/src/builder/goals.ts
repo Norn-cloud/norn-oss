@@ -1,3 +1,5 @@
+import { Result } from "effect"
+import { ValidationError } from "../validation.ts"
 /**
  * Typed authoring builders for L1 `goals` and lexicographic multi-objective
  * optimization programs (`#48`).
@@ -118,11 +120,13 @@ export function constraint(
     | (GoalConstraintBase & { readonly priorityTier: HardNonCompensatoryTier; readonly nonCompensatory: true })
     | (GoalConstraintBase & { readonly priorityTier: SoftPriorityTier; readonly nonCompensatory: boolean }),
 ): GoalConstraintDecl {
-  const raw = def as GoalConstraintBase & { readonly priorityTier: PriorityTier; readonly nonCompensatory: boolean }
-  if ((raw.priorityTier === "constitutional_hard" || raw.priorityTier === "safety_harm_floor") && !raw.nonCompensatory) {
-    throw new Error(`constraint ${raw.id} at tier ${raw.priorityTier} must be nonCompensatory: true`)
-  }
-  return { _tag: "GoalConstraint", ...def } as GoalConstraintDecl
+  return Result.getOrThrowWith(Result.gen(function* () {
+    const raw = def as GoalConstraintBase & { readonly priorityTier: PriorityTier; readonly nonCompensatory: boolean }
+    if ((raw.priorityTier === "constitutional_hard" || raw.priorityTier === "safety_harm_floor") && !raw.nonCompensatory) {
+      return yield* Result.fail(new ValidationError(`constraint ${raw.id} at tier ${raw.priorityTier} must be nonCompensatory: true`))
+    }
+    return { _tag: "GoalConstraint", ...def } as GoalConstraintDecl
+  }), error => error)
 }
 
 export const contribution = (def: Omit<GoalContributionDecl, "_tag">): GoalContributionDecl => ({
@@ -186,76 +190,78 @@ export function lowerGoalProgram(def: GoalProgramDef): Json {
  * `goals.Goal`, `goals.Objective`, `goals.Constraint`, and `goals.Contribution`.
  */
 export function lowerGoalProgramToRecords(def: GoalRecordProgramDef): ReadonlyArray<GoalRecordTuple> {
-  const records: Array<GoalRecordTuple> = []
-  for (const g of def.goals) {
-    records.push([
-      "goals.Goal",
-      {
-        id: g.id,
-        name: g.title,
-        priority_tier: g.priorityTier,
-        scope_owner: g.scopeOwner,
-        status: "active",
-        ...(g.parentGoalId !== undefined ? { parent: g.parentGoalId } : {}),
-      } as unknown as Json,
-    ])
-  }
-  for (const o of def.objectives) {
-    records.push([
-      "goals.Objective",
-      {
-        id: o.id,
-        name: o.id,
-        goal: o.goalId,
-        scope_owner: o.scopeOwner,
-        metric_expr: o.metricExpr,
-        direction: o.direction,
-        priority_tier: o.priorityTier,
-        target_value: o.targetValue ?? null,
-        lower_bound: o.lowerBound ?? null,
-        upper_bound: o.upperBound ?? null,
-        unit_code: o.unitCode ?? null,
-        weight: o.weight ?? 1,
-        epsilon_tolerance: o.epsilonTolerance ?? null,
-      } as unknown as Json,
-    ])
-  }
-  for (const c of def.constraints) {
-    if (!CONSTRAINT_RECORD_TIERS.has(c.priorityTier)) {
-      throw new Error(
-        `constraint ${c.id} tier "${c.priorityTier}" is not supported by shipped goals.Constraint entity records (allowed: constitutional_hard, safety_harm_floor, legal_normative)`,
-      )
+  return Result.getOrThrowWith(Result.gen(function* () {
+    const records: Array<GoalRecordTuple> = []
+    for (const g of def.goals) {
+      records.push([
+        "goals.Goal",
+        {
+          id: g.id,
+          name: g.title,
+          priority_tier: g.priorityTier,
+          scope_owner: g.scopeOwner,
+          status: "active",
+          ...(g.parentGoalId !== undefined ? { parent: g.parentGoalId } : {}),
+        } as unknown as Json,
+      ])
     }
-    records.push([
-      "goals.Constraint",
-      {
-        id: c.id,
-        name: c.id,
-        goal: c.goalId,
-        scope_owner: c.scopeOwner,
-        metric_expr: c.metricExpr ?? null,
-        predicate_expr: c.predicateExpr,
-        priority_tier: c.priorityTier,
-        non_compensatory: c.nonCompensatory,
-        lower_bound: c.lowerBound ?? null,
-        upper_bound: c.upperBound ?? null,
-        unit_code: c.unitCode ?? null,
-        source_artifact_id: c.sourceArtifactId,
-        rationale: c.sourceArtifactId,
-      } as unknown as Json,
-    ])
-  }
-  for (const k of def.contributions) {
-    records.push([
-      "goals.Contribution",
-      {
-        id: k.id,
-        source_goal: k.sourceGoalId,
-        target_goal: k.targetGoalId,
-        effect: k.effect,
-        rationale: null,
-      } as unknown as Json,
-    ])
-  }
-  return records
+    for (const o of def.objectives) {
+      records.push([
+        "goals.Objective",
+        {
+          id: o.id,
+          name: o.id,
+          goal: o.goalId,
+          scope_owner: o.scopeOwner,
+          metric_expr: o.metricExpr,
+          direction: o.direction,
+          priority_tier: o.priorityTier,
+          target_value: o.targetValue ?? null,
+          lower_bound: o.lowerBound ?? null,
+          upper_bound: o.upperBound ?? null,
+          unit_code: o.unitCode ?? null,
+          weight: o.weight ?? 1,
+          epsilon_tolerance: o.epsilonTolerance ?? null,
+        } as unknown as Json,
+      ])
+    }
+    for (const c of def.constraints) {
+      if (!CONSTRAINT_RECORD_TIERS.has(c.priorityTier)) {
+        return yield* Result.fail(new ValidationError(
+          `constraint ${c.id} tier "${c.priorityTier}" is not supported by shipped goals.Constraint entity records (allowed: constitutional_hard, safety_harm_floor, legal_normative)`,
+        ))
+      }
+      records.push([
+        "goals.Constraint",
+        {
+          id: c.id,
+          name: c.id,
+          goal: c.goalId,
+          scope_owner: c.scopeOwner,
+          metric_expr: c.metricExpr ?? null,
+          predicate_expr: c.predicateExpr,
+          priority_tier: c.priorityTier,
+          non_compensatory: c.nonCompensatory,
+          lower_bound: c.lowerBound ?? null,
+          upper_bound: c.upperBound ?? null,
+          unit_code: c.unitCode ?? null,
+          source_artifact_id: c.sourceArtifactId,
+          rationale: c.sourceArtifactId,
+        } as unknown as Json,
+      ])
+    }
+    for (const k of def.contributions) {
+      records.push([
+        "goals.Contribution",
+        {
+          id: k.id,
+          source_goal: k.sourceGoalId,
+          target_goal: k.targetGoalId,
+          effect: k.effect,
+          rationale: null,
+        } as unknown as Json,
+      ])
+    }
+    return records
+  }), error => error)
 }

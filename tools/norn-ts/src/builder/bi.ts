@@ -1,3 +1,5 @@
+import { Result } from "effect"
+import { ValidationError } from "../validation.ts"
 /**
  * Typed Beta-vision BI, Forecasting, Scenario, and KPI-to-Optimization
  * authoring builders (`#48`).
@@ -59,10 +61,10 @@ export interface ScenarioDef {
 
 export const kpi = (def: Omit<KpiDef, "_tag">): KpiDef => ({ _tag: "Kpi", ...def })
 
-export const forecast = (def: Omit<ForecastDef, "_tag">): ForecastDef => {
-  if (def.horizonSteps <= 0) throw new Error(`forecast ${def.id} requires horizonSteps > 0`)
-  return { _tag: "Forecast", ...def }
-}
+export const forecast = (def: Omit<ForecastDef, "_tag">): ForecastDef => Result.getOrThrowWith(Result.gen(function* () {
+    if (def.horizonSteps <= 0) return yield* Result.fail(new ValidationError(`forecast ${def.id} requires horizonSteps > 0`))
+    return { _tag: "Forecast", ...def }
+  }), error => error)
 
 export const scenario = (def: Omit<ScenarioDef, "_tag">): ScenarioDef => ({ _tag: "Scenario", ...def })
 

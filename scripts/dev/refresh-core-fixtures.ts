@@ -1,7 +1,7 @@
 // Run from the repository root with NORN_BIN pointing to the matching native CLI.
 import assert from "node:assert/strict"
 import { Data, Effect, environment } from "../../tools/norn-ts/src/script-runtime.ts"
-import { readFileSync, writeFileSync } from "node:fs"
+import { readFileSync, writeFileSync } from "../../tools/norn-ts/src/file-system.ts"
 import { join, resolve } from "node:path"
 import { parseArtifactJson } from "../../tools/norn-ts/src/canonical.ts"
 import { compilePack } from "../../tools/norn-ts/src/pack.ts"

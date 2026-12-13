@@ -1,7 +1,7 @@
 import { Effect, Result } from "effect"
 import { runtimeEnvironment } from "./environment.ts"
 import { createHash, randomBytes } from "node:crypto"
-import { accessSync, chmodSync, constants, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { accessSync, chmodSync, constants, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "./file-system.ts"
 import { createRequire } from "node:module"
 import { dirname, join } from "node:path"
 import { warnAuthoringVersion } from "./authoring-version.ts"
@@ -97,82 +97,85 @@ function validateCachedDevHost(
   nodePlatform: string,
   build: BuildInfo | undefined,
 ): string {
-  let stat: ReturnType<typeof statSync>
-  try {
-    stat = statSync(binaryPath)
-  } catch (error) {
-    throw unavailable(
-      `cached dev host at ${binaryPath} could not be inspected (${error instanceof Error ? error.message : String(error)}).`,
-      build,
-    )
-  }
-  if (!stat.isFile()) {
-    throw unavailable(`cached dev host at ${binaryPath} is not a regular file.`, build)
-  }
-  if (process.platform !== "win32") {
-    if ((stat.mode & 0o111) === 0) {
-      throw unavailable(`cached dev host at ${binaryPath} is not executable.`, build)
+  return Result.getOrThrowWith(Result.gen(function* () {
+    let stat: ReturnType<typeof statSync>
+    const statResult = Result.try(() => statSync(binaryPath))
+    if (Result.isFailure(statResult)) {
+      const error = statResult.failure
+      return yield* Result.fail(unavailable(
+        `cached dev host at ${binaryPath} could not be inspected (${error instanceof Error ? error.message : String(error)}).`,
+        build,
+      ))
+    } else { stat = statResult.success }
+    if (!stat.isFile()) {
+      return yield* Result.fail(unavailable(`cached dev host at ${binaryPath} is not a regular file.`, build))
     }
-    try {
-      accessSync(binaryPath, constants.X_OK)
-    } catch {
-      throw unavailable(`cached dev host at ${binaryPath} is not executable by the current user.`, build)
+    if (process.platform !== "win32") {
+      if ((stat.mode & 0o111) === 0) {
+        return yield* Result.fail(unavailable(`cached dev host at ${binaryPath} is not executable.`, build))
+      }
+      const operationResult = Result.try(() => {
+        accessSync(binaryPath, constants.X_OK)
+      })
+      if (Result.isFailure(operationResult)) {
+        return yield* Result.fail(unavailable(`cached dev host at ${binaryPath} is not executable by the current user.`, build))
+      }
     }
-  }
-  const manifestPath = join(runtimeRoot.dir, "manifest.json")
-  if (!existsSync(manifestPath)) {
-    if (runtimeRoot.isGeneration) {
-      throw unavailable(`cached runtime generation at ${runtimeRoot.dir} is missing manifest.json.`, build)
+    const manifestPath = join(runtimeRoot.dir, "manifest.json")
+    if (!existsSync(manifestPath)) {
+      if (runtimeRoot.isGeneration) {
+        return yield* Result.fail(unavailable(`cached runtime generation at ${runtimeRoot.dir} is missing manifest.json.`, build))
+      }
+      return binaryPath
+    }
+    let parsed: unknown
+    const parsedResult = Result.try(() => JSON.parse(readFileSync(manifestPath, "utf8")))
+    if (Result.isFailure(parsedResult)) {
+      const error = parsedResult.failure
+      return yield* Result.fail(unavailable(
+        `cached runtime manifest at ${manifestPath} is invalid JSON (${error instanceof Error ? error.message : String(error)}).`,
+        build,
+      ))
+    } else { parsed = parsedResult.success }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      return yield* Result.fail(unavailable(`cached runtime manifest at ${manifestPath} is malformed.`, build))
+    }
+    const manifest = parsed as Record<string, unknown>
+    if (manifest.format !== RUNTIME_MANIFEST_FORMAT) {
+      return yield* Result.fail(unavailable(
+        `cached runtime manifest at ${manifestPath} has unsupported format ${String(manifest.format)}.`,
+        build,
+      ))
+    }
+    let expectedPlatform: string
+    const expectedPlatformResult = Result.try(() => releasePlatformFor(nodePlatform))
+    if (Result.isFailure(expectedPlatformResult)) {
+      const error = expectedPlatformResult.failure
+      return yield* Result.fail(unavailable(
+        `cannot verify cached dev host platform for ${nodePlatform} (${error instanceof Error ? error.message : String(error)}).`,
+        build,
+      ))
+    } else { expectedPlatform = expectedPlatformResult.success }
+    if (typeof manifest.platform !== "string" || manifest.platform.length === 0) {
+      return yield* Result.fail(unavailable(`cached runtime manifest at ${manifestPath} is missing platform metadata.`, build))
+    }
+    if (manifest.platform !== expectedPlatform) {
+      return yield* Result.fail(unavailable(
+        `cached dev host at ${binaryPath} is for platform ${manifest.platform}, not ${expectedPlatform}.`,
+        build,
+      ))
+    }
+    if (typeof manifest.version !== "string" || manifest.version.length === 0) {
+      return yield* Result.fail(unavailable(`cached runtime manifest at ${manifestPath} is missing version metadata.`, build))
+    }
+    if (build && manifest.version !== "latest" && !releaseVersionsMatch(manifest.version, build.version)) {
+      return yield* Result.fail(unavailable(
+        `cached dev host at ${binaryPath} is for version ${manifest.version}, not ${build.version}.`,
+        build,
+      ))
     }
     return binaryPath
-  }
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(readFileSync(manifestPath, "utf8"))
-  } catch (error) {
-    throw unavailable(
-      `cached runtime manifest at ${manifestPath} is invalid JSON (${error instanceof Error ? error.message : String(error)}).`,
-      build,
-    )
-  }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    throw unavailable(`cached runtime manifest at ${manifestPath} is malformed.`, build)
-  }
-  const manifest = parsed as Record<string, unknown>
-  if (manifest.format !== RUNTIME_MANIFEST_FORMAT) {
-    throw unavailable(
-      `cached runtime manifest at ${manifestPath} has unsupported format ${String(manifest.format)}.`,
-      build,
-    )
-  }
-  let expectedPlatform: string
-  try {
-    expectedPlatform = releasePlatformFor(nodePlatform)
-  } catch (error) {
-    throw unavailable(
-      `cannot verify cached dev host platform for ${nodePlatform} (${error instanceof Error ? error.message : String(error)}).`,
-      build,
-    )
-  }
-  if (typeof manifest.platform !== "string" || manifest.platform.length === 0) {
-    throw unavailable(`cached runtime manifest at ${manifestPath} is missing platform metadata.`, build)
-  }
-  if (manifest.platform !== expectedPlatform) {
-    throw unavailable(
-      `cached dev host at ${binaryPath} is for platform ${manifest.platform}, not ${expectedPlatform}.`,
-      build,
-    )
-  }
-  if (typeof manifest.version !== "string" || manifest.version.length === 0) {
-    throw unavailable(`cached runtime manifest at ${manifestPath} is missing version metadata.`, build)
-  }
-  if (build && manifest.version !== "latest" && !releaseVersionsMatch(manifest.version, build.version)) {
-    throw unavailable(
-      `cached dev host at ${binaryPath} is for version ${manifest.version}, not ${build.version}.`,
-      build,
-    )
-  }
-  return binaryPath
+  }), error => error)
 }
 
 /** The dev host binary to run, by the order in the module comment. */

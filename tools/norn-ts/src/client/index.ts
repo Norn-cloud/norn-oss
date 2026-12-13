@@ -229,11 +229,11 @@ export interface ViewRead<Id extends string, Row> {
 /** The typed query of view `viewId`: `query({ limit })` checks `1 <= limit <= maxLimit`, defaulting to `defaultLimit`. */
 export const viewQuery =
   <Row, const Id extends string = string>(viewId: Id, fields: Readonly<Record<string, FieldSchema>>, defaultLimit: number, maxLimit: number) =>
-  (params: { readonly limit?: number } = {}): ViewRead<Id, Row> => {
-    const limit = params.limit ?? defaultLimit
-    if (!Number.isInteger(limit) || limit < 1 || limit > maxLimit) throw new RangeError(`view ${viewId}: limit must be an integer in 1..${maxLimit}`)
-    return { viewId, limit, decode: (raw) => mint<Decoded<Row>>(decodeRecord(fields, raw)) }
-  }
+  (params: { readonly limit?: number } = {}): ViewRead<Id, Row> => Result.getOrThrowWith(Result.gen(function* () {
+      const limit = params.limit ?? defaultLimit
+      if (!Number.isInteger(limit) || limit < 1 || limit > maxLimit) return yield* Result.fail(new RangeError(`view ${viewId}: limit must be an integer in 1..${maxLimit}`))
+      return { viewId, limit, decode: (raw) => mint<Decoded<Row>>(decodeRecord(fields, raw)) }
+    }), error => error)
 
 /** How firmly a UI confirms a call before it submits: not at all, with a click, or by typing. */
 export type RequiredConfirmation = "none" | "click" | "typed"

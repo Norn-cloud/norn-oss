@@ -1,5 +1,5 @@
 import { Data, Effect } from "effect"
-import { accessSync } from "node:fs"
+import { accessSync } from "./file-system.ts"
 import { MessageChannel, receiveMessageOnPort, Worker } from "node:worker_threads"
 import type { Diagnostic } from "./native-compiler.ts"
 import type { Lowered } from "./authoring-sugar.ts"

@@ -1,7 +1,8 @@
-import { printLine, decodeJson } from "../../tools/norn-ts/src/script-runtime.ts"
+import { ValidationError } from "../../tools/norn-ts/src/validation.ts"
+import { Effect, printLine, decodeJson, Result } from "../../tools/norn-ts/src/script-runtime.ts"
 // Synthetic diagnostic, valid repair, misleading repair. Export only blinded rows.
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync } from "../../tools/norn-ts/src/file-system.ts";
 import { overlap, evaluate } from "./metrics.mjs";
 
 const rule = "Does the fix resolve the stated diagnostic while preserving the stated intent? Answer good if yes, bad if it fails or contradicts intent, abstain if unclear.";
@@ -53,17 +54,19 @@ for (const [diagnostic, good, bad] of pairs) {
   for (const [label, fix] of Object.entries({ good, bad })) {
     const input = { rule, diagnostic, fix };
     const id = createHash("sha256").update(JSON.stringify(input)).digest("hex").slice(0, 16);
-    if (cases.has(id)) throw new Error("Duplicate fixture or ID collision");
+    if (cases.has(id)) Effect.runSync(Effect.fail(new ValidationError("Duplicate fixture or ID collision")))
     cases.set(id, { input, label });
   }
 }
 const ids = [...cases.keys()].sort();
 
 function score(answers, costMicrousd) {
-  if (!Array.isArray(answers) || answers.length !== ids.length) {
-    throw new Error("Expected one decision per fixture");
-  }
-  return evaluate(cases, { answers, costMicrousd });
+  return Result.getOrThrowWith(Result.gen(function* () {
+    if (!Array.isArray(answers) || answers.length !== ids.length) {
+      return yield* Result.fail(new ValidationError("Expected one decision per fixture"));
+    }
+    return evaluate(cases, { answers, costMicrousd });
+  }), error => error)
 }
 
 function baseline(predict) {
@@ -129,5 +132,5 @@ if (mode === "--help") {
   }
   printLine(JSON.stringify(report, null, 2));
 } else {
-  throw new Error("Usage: node eval.mjs export|baseline|score");
+  Effect.runSync(Effect.fail(new ValidationError("Usage: node eval.mjs export|baseline|score")))
 }

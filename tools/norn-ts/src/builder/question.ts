@@ -1,3 +1,5 @@
+import { Result } from "effect"
+import { ValidationError } from "../validation.ts"
 /** Candidate questions lower to the existing QuestionIR; Rust admission is required. */
 import { toJson, type Json } from "../canonical.ts"
 
@@ -82,11 +84,13 @@ function fieldName(time: MetricIdSpec["time"]): string {
  * id naming no derived candidate refuses there.
  */
 export function derivedMetricId(spec: MetricIdSpec): string {
-  const object = `analysis.object_${encodedName(spec.of)}.${spec.property}`
-  if (spec.kind === "as_of") {
-    if (spec.time.links?.length) throw new Error("METRIC-SNAPSHOT-ASOF-1: a snapshot keeps its own valid time; it has no linked time")
-    return `${object}.as_of_${spec.time.property}`
-  }
-  const sum = `${object}.by_${spec.time.links?.length ? fieldName(spec.time) : spec.time.property}`
-  return spec.kind === "ratio" ? `${sum}.ratio_of_sums` : sum
+  return Result.getOrThrowWith(Result.gen(function* () {
+    const object = `analysis.object_${encodedName(spec.of)}.${spec.property}`
+    if (spec.kind === "as_of") {
+      if (spec.time.links?.length) return yield* Result.fail(new ValidationError("METRIC-SNAPSHOT-ASOF-1: a snapshot keeps its own valid time; it has no linked time"))
+      return `${object}.as_of_${spec.time.property}`
+    }
+    const sum = `${object}.by_${spec.time.links?.length ? fieldName(spec.time) : spec.time.property}`
+    return spec.kind === "ratio" ? `${sum}.ratio_of_sums` : sum
+  }), error => error)
 }

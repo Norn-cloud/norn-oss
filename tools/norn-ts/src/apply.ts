@@ -1,6 +1,7 @@
+import { ValidationError } from "./validation.ts"
 import { environment } from "./environment.ts"
 import { Clock, Data, Effect, Option, Result, Schema } from "effect"
-import { existsSync } from "node:fs"
+import { existsSync } from "./file-system.ts"
 import type { RetainedDefinitionDoc } from "./native-compiler.ts"
 import { loadChecker } from "./checker-abi.ts"
 import { formatWitnessLines } from "./cli-diagnostic.ts"
@@ -87,7 +88,7 @@ export interface Target {
 }
 
 function sanitizeTargetUrlForDiagnostic(rawUrl: string): string {
-  try {
+  const valueResult = Result.try(() => {
     const parsed = new URL(rawUrl)
     const hadQuery = rawUrl.includes("?") || parsed.search !== ""
     const hadHash = rawUrl.includes("#") || parsed.hash !== ""
@@ -95,9 +96,9 @@ function sanitizeTargetUrlForDiagnostic(rawUrl: string): string {
     parsed.hash = ""
     const base = sanitizeUrlForDiagnostic(parsed.toString())
     return `${base}${hadQuery ? "?<redacted>" : ""}${hadHash ? "#<redacted>" : ""}`
-  } catch {
-    return "[malformed URL redacted]"
-  }
+  })
+  if (Result.isSuccess(valueResult)) return valueResult.success
+  return "[malformed URL redacted]"
 }
 
 /**
@@ -108,37 +109,38 @@ function sanitizeTargetUrlForDiagnostic(rawUrl: string): string {
  * diverted or silently swallowed into an existing query or fragment.
  */
 export function normalizeTargetUrl(rawUrl: string): string {
-  if (rawUrl.includes("?") || rawUrl.includes("#")) {
-    throw new Error(`refusing target URL with query or fragment: ${sanitizeTargetUrlForDiagnostic(rawUrl)}`)
-  }
-  let parsed: URL
-  try {
-    parsed = new URL(rawUrl)
-  } catch {
-    throw new Error(`invalid target URL: ${sanitizeTargetUrlForDiagnostic(rawUrl)}`)
-  }
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    throw new Error(`refusing target URL with unsupported protocol: ${sanitizeTargetUrlForDiagnostic(rawUrl)}`)
-  }
-  if (parsed.username !== "" || parsed.password !== "") {
-    throw new Error(`refusing target URL with embedded credentials: ${sanitizeTargetUrlForDiagnostic(rawUrl)}`)
-  }
-  if (parsed.hostname.length === 0 || parsed.search !== "" || parsed.hash !== "") {
-    throw new Error(`invalid target URL: ${sanitizeTargetUrlForDiagnostic(rawUrl)}`)
-  }
-  const cleanPath = parsed.pathname.replace(/\/+$/, "")
-  return `${parsed.origin}${cleanPath}`
+  return Result.getOrThrowWith(Result.gen(function* () {
+    if (rawUrl.includes("?") || rawUrl.includes("#")) {
+      return yield* Result.fail(new ValidationError(`refusing target URL with query or fragment: ${sanitizeTargetUrlForDiagnostic(rawUrl)}`))
+    }
+    let parsed: URL
+    const parsedResult = Result.try(() => new URL(rawUrl))
+    if (Result.isFailure(parsedResult)) {
+      return yield* Result.fail(new ValidationError(`invalid target URL: ${sanitizeTargetUrlForDiagnostic(rawUrl)}`))
+    } else { parsed = parsedResult.success }
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return yield* Result.fail(new ValidationError(`refusing target URL with unsupported protocol: ${sanitizeTargetUrlForDiagnostic(rawUrl)}`))
+    }
+    if (parsed.username !== "" || parsed.password !== "") {
+      return yield* Result.fail(new ValidationError(`refusing target URL with embedded credentials: ${sanitizeTargetUrlForDiagnostic(rawUrl)}`))
+    }
+    if (parsed.hostname.length === 0 || parsed.search !== "" || parsed.hash !== "") {
+      return yield* Result.fail(new ValidationError(`invalid target URL: ${sanitizeTargetUrlForDiagnostic(rawUrl)}`))
+    }
+    const cleanPath = parsed.pathname.replace(/\/+$/, "")
+    return `${parsed.origin}${cleanPath}`
+  }), error => error)
 }
 
 export function credentialsAllowed(url: string): boolean {
   if (url.includes("?") || url.includes("#")) return false
   if (!isFetchableUrl(url)) return false
-  try {
+  const valueResult = Result.try(() => {
     const parsed = new URL(url)
     return parsed.search === "" && parsed.hash === ""
-  } catch {
-    return false
-  }
+  })
+  if (Result.isSuccess(valueResult)) return valueResult.success
+  return false
 }
 
 const COOKIE_MONTHS: Readonly<Record<string, number>> = {
@@ -324,19 +326,23 @@ export function readBoundedText(response: Response, limit: number, label: string
 }
 
 function resolveHttpTimeout(timeoutMs?: number): number {
-  const value = timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS
-  if (!Number.isFinite(value) || value <= 0) {
-    throw new Error(`invalid HTTP timeout (${value}ms)`)
-  }
-  return value
+  return Result.getOrThrowWith(Result.gen(function* () {
+    const value = timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS
+    if (!Number.isFinite(value) || value <= 0) {
+      return yield* Result.fail(new ValidationError(`invalid HTTP timeout (${value}ms)`))
+    }
+    return value
+  }), error => error)
 }
 
 function resolveMaxResponseBytes(maxResponseBytes?: number): number {
-  const value = maxResponseBytes ?? MAX_RESPONSE_BYTES
-  if (!Number.isSafeInteger(value) || value <= 0) {
-    throw new Error(`invalid max response size (${value} bytes)`)
-  }
-  return value
+  return Result.getOrThrowWith(Result.gen(function* () {
+    const value = maxResponseBytes ?? MAX_RESPONSE_BYTES
+    if (!Number.isSafeInteger(value) || value <= 0) {
+      return yield* Result.fail(new ValidationError(`invalid max response size (${value} bytes)`))
+    }
+    return value
+  }), error => error)
 }
 
 /** Sign in to Studio by email and password; the session cookie. */

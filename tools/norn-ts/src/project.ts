@@ -1,5 +1,5 @@
-import { Data, Effect, Schema } from "effect"
-import { existsSync, readFileSync } from "node:fs"
+import { Data, Effect, Schema, Result } from "effect"
+import { existsSync, readFileSync } from "./file-system.ts"
 import { dirname, isAbsolute, resolve } from "node:path"
 import type { Diagnostic } from "./native-compiler.ts"
 
@@ -60,15 +60,17 @@ export function parseProject(value: unknown): Project {
 }
 
 export function readProject(start = process.cwd()): { root: string; manifest: Project } {
-  let root = resolve(start)
-  while (!existsSync(resolve(root, "norn.json"))) {
-    const parent = dirname(root)
-    if (parent === root) throw new ProjectError("cli.project.not_found", "No norn.json found; run norn init <dir> first.")
-    root = parent
-  }
-  const source = Effect.try({
-    try: () => JSON.parse(readFileSync(resolve(root, "norn.json"), "utf8")) as unknown,
-    catch: () => new ProjectError("cli.project.invalid_manifest", "Cannot read norn.json; repair its JSON and check file permissions."),
-  })
-  return { root, manifest: Effect.runSync(Effect.flatMap(source, decodeProject)) }
+  return Result.getOrThrowWith(Result.gen(function* () {
+    let root = resolve(start)
+    while (!existsSync(resolve(root, "norn.json"))) {
+      const parent = dirname(root)
+      if (parent === root) return yield* Result.fail(new ProjectError("cli.project.not_found", "No norn.json found; run norn init <dir> first."))
+      root = parent
+    }
+    const source = Effect.try({
+      try: () => JSON.parse(readFileSync(resolve(root, "norn.json"), "utf8")) as unknown,
+      catch: () => new ProjectError("cli.project.invalid_manifest", "Cannot read norn.json; repair its JSON and check file permissions."),
+    })
+    return { root, manifest: Effect.runSync(Effect.flatMap(source, decodeProject)) }
+  }), error => error)
 }

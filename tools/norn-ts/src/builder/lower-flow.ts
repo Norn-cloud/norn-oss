@@ -1,3 +1,4 @@
+import { Data, Result, Effect } from "effect"
 import { type Json, toJson } from "../canonical.ts"
 import { FLOW_SOURCE_MAP_DRAFT_FORMAT, flowSourceMapGraph, type FlowSourceMapDraft, type FlowSourceMapGraph } from "../flow-source-map.ts"
 import { Diagnostics, type BuildDiagnostic, type SourceLocation } from "./diagnostics.ts"
@@ -122,14 +123,17 @@ interface SourceMapLinks {
 
 const snake = (tag: string) => tag.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase()
 const pascal = (id: string) => id.split("_").map((s) => s.charAt(0).toUpperCase() + s.slice(1)).join("")
-class LoweringBound extends Error { readonly _tag = "LoweringBound" as const }
+class LoweringBound extends Data.TaggedError("LoweringBound") {}
 
 /** Lower a flow definition to its Run type and decision. */
 export function lowerFlow(def: FlowDef, options: BuildOptions): BuildResult {
-  try { return new FlowLowering(def, options).run() } catch (error) {
-    if (!(error instanceof BudgetExceeded)) throw error
-    return { ok: false, diagnostics: [{ code: "NORN-FLOW-UNBOUNDED", message: error.message, ...(def.at ? { at: def.at } : {}) }] }
-  }
+  return Result.getOrThrowWith(Result.gen(function* () {
+    const valueResult = Result.try(() => { return new FlowLowering(def, options).run() })
+    if (Result.isSuccess(valueResult)) return valueResult.success
+    const error = valueResult.failure
+    if (!(error instanceof BudgetExceeded)) return yield* Result.fail(error)
+      return { ok: false, diagnostics: [{ code: "NORN-FLOW-UNBOUNDED", message: error.message, ...(def.at ? { at: def.at } : {}) }] }
+  }), error => error)
 }
 
 class FlowLowering {
@@ -183,56 +187,63 @@ class FlowLowering {
 
   /** Run `f`, turning an expression finding into a diagnostic at `at`. */
   private expr<T>(at: SourceLocation | undefined, f: () => T): T | undefined {
-    try {
-      return f()
-    } catch (error) {
+    return Result.getOrThrowWith(Result.gen(this, function* () {
+      const valueResult = Result.try(() => {
+        return f()
+      })
+      if (Result.isSuccess(valueResult)) return valueResult.success
+      const error = valueResult.failure
       if (error instanceof ExprError) {
-        this.report(error.code, error.message, at)
-        return undefined
-      }
-      throw error
-    }
+          this.report(error.code, error.message, at)
+          return undefined
+        }
+        return yield* Result.fail(error)
+    }), error => error)
   }
 
   run(): BuildResult {
-    this.budget.assert(this.def)
-    this.collect(this.def.body)
-    if (!this.diagnostics.empty) return { ok: false, diagnostics: this.diagnostics.items }
-    if (this.options.includeFlowSourceMap !== false) {
-      const graph = flowSourceMapGraph(this.def.body)
-      if (graph.steps.length > 0) {
-        this.sourceMapGraph = graph
-        for (const step of graph.steps) this.sourceMapLinks.set(step.id, { states: new Set(), rows: new Set() })
+    return Result.getOrThrowWith(Result.gen(this, function* () {
+      this.budget.assert(this.def)
+      this.collect(this.def.body)
+      if (!this.diagnostics.empty) return { ok: false, diagnostics: this.diagnostics.items }
+      if (this.options.includeFlowSourceMap !== false) {
+        const graph = flowSourceMapGraph(this.def.body)
+        if (graph.steps.length > 0) {
+          this.sourceMapGraph = graph
+          for (const step of graph.steps) this.sourceMapLinks.set(step.id, { states: new Set(), rows: new Set() })
+        }
       }
-    }
-    const start: Path = {
-      from: "started",
-      event: "start",
-      guards: ["slice.run == null", "event.kind == 'start'"],
-      scope: new Map(),
-      facts: [`{op: 'create', objectType: ${zenString(this.runType)}, key: event.runId, values: {run_id: event.runId, status: 'started'}}`],
-      key: "event.runId",
-      start: true,
-      sourceMapContext: [],
-      sourceMapOwners: [],
-    }
-    try {
-      this.proceed(start, [{ kind: "rest", steps: this.def.body, index: 0, outer: new Set(), sourceMapContext: [] }])
-      while (this.queue.length > 0) this.queue.shift()!()
-    } catch (error) {
-      if (!(error instanceof LoweringBound)) throw error
-    }
-    if (this.rows.length > FLOW_LIMITS.maxRows) {
-      this.report("NORN-FLOW-UNBOUNDED", `the flow lowers to ${this.rows.length} decision rows, over the bound of ${FLOW_LIMITS.maxRows}`, this.def.at)
-    }
-    if (!this.diagnostics.empty) return { ok: false, diagnostics: this.diagnostics.items }
-    const artifacts = [this.entity(), this.rule()]
-    if (!this.diagnostics.empty) return { ok: false, diagnostics: this.diagnostics.items }
-    const sourceMap = this.sourceMap()
-    const flowSourceMap = this.flowSourceMap()
-    const { id, version, title } = this.def.meta
-    const display: FlowDisplay = { id, version, ...(title === undefined ? {} : { title }), steps: stepLabels(this.def.body) }
-    return { ok: true, artifacts, sourceMap, ...(flowSourceMap ? { flowSourceMap } : {}), flow: display }
+      const start: Path = {
+        from: "started",
+        event: "start",
+        guards: ["slice.run == null", "event.kind == 'start'"],
+        scope: new Map(),
+        facts: [`{op: 'create', objectType: ${zenString(this.runType)}, key: event.runId, values: {run_id: event.runId, status: 'started'}}`],
+        key: "event.runId",
+        start: true,
+        sourceMapContext: [],
+        sourceMapOwners: [],
+      }
+      const operationResult = Result.try(() => {
+        this.proceed(start, [{ kind: "rest", steps: this.def.body, index: 0, outer: new Set(), sourceMapContext: [] }])
+        while (this.queue.length > 0) this.queue.shift()!()
+      })
+      if (Result.isFailure(operationResult)) {
+        const error = operationResult.failure
+        if (!(error instanceof LoweringBound)) return yield* Result.fail(error)
+      }
+      if (this.rows.length > FLOW_LIMITS.maxRows) {
+        this.report("NORN-FLOW-UNBOUNDED", `the flow lowers to ${this.rows.length} decision rows, over the bound of ${FLOW_LIMITS.maxRows}`, this.def.at)
+      }
+      if (!this.diagnostics.empty) return { ok: false, diagnostics: this.diagnostics.items }
+      const artifacts = [this.entity(), this.rule()]
+      if (!this.diagnostics.empty) return { ok: false, diagnostics: this.diagnostics.items }
+      const sourceMap = this.sourceMap()
+      const flowSourceMap = this.flowSourceMap()
+      const { id, version, title } = this.def.meta
+      const display: FlowDisplay = { id, version, ...(title === undefined ? {} : { title }), steps: stepLabels(this.def.body) }
+      return { ok: true, artifacts, sourceMap, ...(flowSourceMap ? { flowSourceMap } : {}), flow: display }
+    }), error => error)
   }
 
   // ------------------------------------------------------------ validation
@@ -399,13 +410,15 @@ class FlowLowering {
 
   /** Execute `cont` along `path` until a durable boundary or the end of the flow. */
   private proceed(path: Path, cont: Cont): void {
-    this.budget.check()
-    if (++this.proceedDepth > 512) {
-      this.proceedDepth--
-      this.report("NORN-FLOW-UNBOUNDED", "composed flow exceeds lowering continuation depth bound", this.def.at)
-      throw new LoweringBound()
-    }
-    try { this.proceedInner(path, cont) } finally { this.proceedDepth-- }
+    return Result.getOrThrowWith(Result.gen(this, function* () {
+      this.budget.check()
+      if (++this.proceedDepth > 512) {
+        this.proceedDepth--
+        this.report("NORN-FLOW-UNBOUNDED", "composed flow exceeds lowering continuation depth bound", this.def.at)
+        return yield* Result.fail(new LoweringBound())
+      }
+      Effect.runSync(Effect.ensuring(Effect.sync(() => { this.proceedInner(path, cont) }), Effect.sync(() => { this.proceedDepth-- })))
+    }), error => error)
   }
 
   private proceedInner(path: Path, cont: Cont): void {
@@ -452,12 +465,12 @@ class FlowLowering {
           this.report("NORN-FLOW-RESULT", "a Value must occur inside Compose", step.at)
           return
         }
-        const schema = this.expr(step.at, () => {
-          this.budget.assertExpression(step.value, path.scope)
-          const problem = assignmentError(step.value, frame.schema, path.scope)
-          if (problem) throw new ExprError("NORN-FLOW-VALUE", problem)
-          return frame.schema
-        })
+        const schema = this.expr(step.at, () => Result.getOrThrowWith(Result.gen(this, function* () {
+            this.budget.assertExpression(step.value, path.scope)
+            const problem = assignmentError(step.value, frame.schema, path.scope)
+            if (problem) return yield* Result.fail(new ExprError("NORN-FLOW-VALUE", problem))
+            return frame.schema
+          }), error => error))
         if (!schema) return
         const scope = new Map([...path.scope].filter(([name]) => frame.outer.has(name)))
         scope.set(frame.name, { inline: step.value, scope: path.scope, schema: frame.schema })
@@ -513,12 +526,12 @@ class FlowLowering {
         }
         const tagField: readonly [string, Expr] = ["_tag", { _tag: "Literal", value: step.error.tag }]
         const failure: Expr = { _tag: "Record", fields: [tagField, ...fields.fields] }
-        const ok = this.expr(step.at, () => {
-          this.budget.assertExpression(fields, path.scope)
-          const problem = assignmentError(fields, step.error.fields, path.scope)
-          if (problem) throw new ExprError("NORN-FLOW-VALUE", `fields of ${step.error.tag}: ${problem}`)
-          return true
-        })
+        const ok = this.expr(step.at, () => Result.getOrThrowWith(Result.gen(this, function* () {
+            this.budget.assertExpression(fields, path.scope)
+            const problem = assignmentError(fields, step.error.fields, path.scope)
+            if (problem) return yield* Result.fail(new ExprError("NORN-FLOW-VALUE", `fields of ${step.error.tag}: ${problem}`))
+            return true
+          }), error => error))
         if (!ok) return
         const schema = this.failureRecord(step.error)
         return this.raise({ ...path, sourceMapOwners: this.withSourceMap(path.sourceMapOwners, step.sourceMap?.id) }, next, step.error.tag, { inline: failure, scope: path.scope, schema }, step.at)
@@ -537,9 +550,11 @@ class FlowLowering {
 
   /** A ZEN boolean condition from a typed expression. */
   private condition(when: Expr, scope: Scope): string {
-    const t = this.typed(when, scope)
-    if (t.type !== "boolean") throw new ExprError("NORN-FLOW-EXPRESSION", `a route condition must be boolean, not ${t.type}`)
-    return this.rendered(when, scope)
+    return Result.getOrThrowWith(Result.gen(this, function* () {
+      const t = this.typed(when, scope)
+      if (t.type !== "boolean") return yield* Result.fail(new ExprError("NORN-FLOW-EXPRESSION", `a route condition must be boolean, not ${t.type}`))
+      return this.rendered(when, scope)
+    }), error => error)
   }
 
   private typed(value: Expr, scope: Scope): ValueSchema {
@@ -576,12 +591,12 @@ class FlowLowering {
 
   /** Emit the perform command of `node` and wait for its result. */
   private wait(path: Path, node: Perform, next: Cont, policy: RetryPolicy | undefined, owners = node.sourceMap?.id ? [node.sourceMap.id] : []): void {
-    const input = this.expr(node.at, () => {
-      this.budget.assertExpression(node.input, path.scope)
-      const problem = assignmentError(node.input, node.fn.input, path.scope)
-      if (problem) throw new ExprError("NORN-FLOW-VALUE", `input of ${node.fn.id}: ${problem}`)
-      return this.rendered(node.input, path.scope)
-    })
+    const input = this.expr(node.at, () => Result.getOrThrowWith(Result.gen(this, function* () {
+        this.budget.assertExpression(node.input, path.scope)
+        const problem = assignmentError(node.input, node.fn.input, path.scope)
+        if (problem) return yield* Result.fail(new ExprError("NORN-FLOW-VALUE", `input of ${node.fn.id}: ${problem}`))
+        return this.rendered(node.input, path.scope)
+      }), error => error))
     if (input === undefined) return
     const state = this.awaitingState(node, 1, policy)
     this.emit(path, state, [this.command(path.key, node, "1", input)], [], `perform ${node.fn.id}`, node.at, undefined, owners)
@@ -777,39 +792,41 @@ class FlowLowering {
     slots?: string,
     sourceMapOwners: ReadonlyArray<string> = [],
   ): void {
-    if (this.rows.length >= FLOW_LIMITS.maxRows) {
-      this.report("NORN-FLOW-UNBOUNDED", `the flow lowers to more than ${FLOW_LIMITS.maxRows} decision rows`, at)
-      throw new LoweringBound()
-    }
-    if (!this.states.has(to)) this.states.set(to, at)
-    const mappedIds = [...new Set([...path.sourceMapContext, ...path.sourceMapOwners, ...sourceMapOwners])]
-    this.mapState(to, mappedIds)
-    const sources = this.transitions.get(to) ?? []
-    if (!sources.includes(path.from)) sources.push(path.from)
-    this.transitions.set(to, sources)
-    const facts = [...path.facts]
-    const stored = slots ?? this.slots(path)
-    if (stored !== undefined) {
-      facts.push(`{op: 'set', objectType: ${zenString(this.runType)}, key: ${path.key}, property: 'slots', value: ${stored}}`)
-    }
-    facts.push(`{op: 'transition', objectType: ${zenString(this.runType)}, key: ${path.key}, lifecycle: 'status', transition: 'to_${to}'}`)
-    const base = `${path.from}/${path.event}`
-    const n = (this.rowCounts.get(base) ?? 0) + 1
-    this.rowCounts.set(base, n)
-    const row = {
-      id: `${base}/${n}`,
-      from: path.from,
-      guard: path.guards.join(" and "),
-      to,
-      facts,
-      commands,
-      timers,
-      description: `${path.from} on ${path.event}: ${what} → ${to}`,
-      at,
-    }
-    this.mapRow(row.id, mappedIds)
-    this.budget.addOutput(row)
-    this.rows.push(row)
+    return Result.getOrThrowWith(Result.gen(this, function* () {
+      if (this.rows.length >= FLOW_LIMITS.maxRows) {
+        this.report("NORN-FLOW-UNBOUNDED", `the flow lowers to more than ${FLOW_LIMITS.maxRows} decision rows`, at)
+        return yield* Result.fail(new LoweringBound())
+      }
+      if (!this.states.has(to)) this.states.set(to, at)
+      const mappedIds = [...new Set([...path.sourceMapContext, ...path.sourceMapOwners, ...sourceMapOwners])]
+      this.mapState(to, mappedIds)
+      const sources = this.transitions.get(to) ?? []
+      if (!sources.includes(path.from)) sources.push(path.from)
+      this.transitions.set(to, sources)
+      const facts = [...path.facts]
+      const stored = slots ?? this.slots(path)
+      if (stored !== undefined) {
+        facts.push(`{op: 'set', objectType: ${zenString(this.runType)}, key: ${path.key}, property: 'slots', value: ${stored}}`)
+      }
+      facts.push(`{op: 'transition', objectType: ${zenString(this.runType)}, key: ${path.key}, lifecycle: 'status', transition: 'to_${to}'}`)
+      const base = `${path.from}/${path.event}`
+      const n = (this.rowCounts.get(base) ?? 0) + 1
+      this.rowCounts.set(base, n)
+      const row = {
+        id: `${base}/${n}`,
+        from: path.from,
+        guard: path.guards.join(" and "),
+        to,
+        facts,
+        commands,
+        timers,
+        description: `${path.from} on ${path.event}: ${what} → ${to}`,
+        at,
+      }
+      this.mapRow(row.id, mappedIds)
+      this.budget.addOutput(row)
+      this.rows.push(row)
+    }), error => error)
   }
 
   private withSourceMap(current: ReadonlyArray<string>, id: string | undefined): ReadonlyArray<string> {

@@ -24,7 +24,7 @@ export function parseExactJson(text: string): ExactJson | undefined {
 export function readJson<N>(text: string, number: (token: string, path: readonly string[]) => N): Json<N> | undefined {
   let at = 0
   const path: string[] = []
-  const fail = (): never => { throw new SyntaxError(`not JSON at ${at}`) }
+  const fail = (): never => Result.getOrThrowWith(Result.gen(function* () { return yield* Result.fail(new SyntaxError(`not JSON at ${at}`)) }), error => error)
   const space = () => { SPACE.lastIndex = at; SPACE.exec(text); at = SPACE.lastIndex }
   const token = (pattern: RegExp): string | null => {
     pattern.lastIndex = at

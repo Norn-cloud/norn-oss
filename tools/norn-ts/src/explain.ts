@@ -1,5 +1,5 @@
 import { Cause, Effect, Result, Schema } from "effect"
-import { existsSync, readFileSync, statSync } from "node:fs"
+import { existsSync, readFileSync, statSync } from "./file-system.ts"
 import { resolve } from "node:path"
 import { loadChecker, sourceMappedDiagnostics, type CheckerAbi } from "./checker-abi.ts"
 import { checkerDiagnostic, cliDiagnostic, formatWitnessLines, registeredCodes, type Finding } from "./cli-diagnostic.ts"

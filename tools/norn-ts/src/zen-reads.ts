@@ -39,28 +39,32 @@ function zenTokens(source: string): ZenToken[] {
   const push = (kind: ZenTokenKind, value: string) => { tokens.push({ kind, value }) }
 
   function item(): void {
-    const c = chars[at]!
-    if (SPACE.has(c)) { at++; return }
-    if (c === "'" || c === "\"") { string(c); return }
-    if (isDigit(c)) { number(); return }
-    if (BRACKET.has(c)) { push("bracket", c); at++; return }
-    if (CMP.has(c)) { at++; const eq = chars[at] === "="; if (eq) at++; push("operator", eq ? `${c}=` : c); return }
-    if (OPERATOR.has(c)) { push("operator", c); at++; return }
-    if (c === "?") { at++; const nullish = chars[at] === "?"; if (nullish) at++; push("operator", nullish ? "??" : "?"); return }
-    if (c === "=") { at++; const eq = chars[at] === "="; if (eq) at++; push("operator", eq ? "==" : "="); return }
-    if (c === "`") { template(); return }
-    if (c === ".") { at++; const range = chars[at] === "."; if (range) at++; push("operator", range ? ".." : "."); return }
-    if (c === ";") { push("operator", ";"); at++; return }
-    if (isAlpha(c)) { identifier(); return }
-    throw new ZenLexError(`unmatched symbol \`${c}\` at ${at}`)
+    return Result.getOrThrowWith(Result.gen(function* () {
+      const c = chars[at]!
+      if (SPACE.has(c)) { at++; return }
+      if (c === "'" || c === "\"") { string(c); return }
+      if (isDigit(c)) { number(); return }
+      if (BRACKET.has(c)) { push("bracket", c); at++; return }
+      if (CMP.has(c)) { at++; const eq = chars[at] === "="; if (eq) at++; push("operator", eq ? `${c}=` : c); return }
+      if (OPERATOR.has(c)) { push("operator", c); at++; return }
+      if (c === "?") { at++; const nullish = chars[at] === "?"; if (nullish) at++; push("operator", nullish ? "??" : "?"); return }
+      if (c === "=") { at++; const eq = chars[at] === "="; if (eq) at++; push("operator", eq ? "==" : "="); return }
+      if (c === "`") { template(); return }
+      if (c === ".") { at++; const range = chars[at] === "."; if (range) at++; push("operator", range ? ".." : "."); return }
+      if (c === ";") { push("operator", ";"); at++; return }
+      if (isAlpha(c)) { identifier(); return }
+      return yield* Result.fail(new ZenLexError(`unmatched symbol \`${c}\` at ${at}`))
+    }), error => error)
   }
 
   function string(quote: string): void {
-    const start = ++at
-    while (at < chars.length && chars[at] !== quote) at++
-    if (at >= chars.length) throw new ZenLexError(`unterminated string at ${start - 1}`)
-    push("string", chars.slice(start, at).join(""))
-    at++
+    return Result.getOrThrowWith(Result.gen(function* () {
+      const start = ++at
+      while (at < chars.length && chars[at] !== quote) at++
+      if (at >= chars.length) return yield* Result.fail(new ZenLexError(`unterminated string at ${start - 1}`))
+      push("string", chars.slice(start, at).join(""))
+      at++
+    }), error => error)
   }
 
   function number(): void {
@@ -188,34 +192,41 @@ class Parser {
     return t !== undefined && t.kind === kind && (value === undefined || t.value === value)
   }
   #expect(kind: ZenTokenKind, value: string): void {
-    if (!this.#is(kind, value)) throw new ZenParseError(`expected ${value}`)
-    this.#at++
+    return Result.getOrThrowWith(Result.gen(this, function* () {
+      if (!this.#is(kind, value)) return yield* Result.fail(new ZenParseError(`expected ${value}`))
+      this.#at++
+    }), error => error)
   }
 
   /** `Standard::parse`: one expression that consumes every token. */
   parse(): ZenNode {
-    const root = this.#binary(0)
-    if (this.#at < this.tokens.length) throw new ZenParseError("trailing tokens")
-    return root
+    return Result.getOrThrowWith(Result.gen(this, function* () {
+      const root = this.#binary(0)
+      if (this.#at < this.tokens.length) return yield* Result.fail(new ZenParseError("trailing tokens"))
+      return root
+    }), error => error)
   }
 
   #binary(precedence: number): ZenNode {
-    if (precedence !== 0) return this.#binaryAt(precedence)
-    const key = `${this.#at}:${this.#depth}`
-    const known = this.#memo.get(key)
-    if (known !== undefined) {
-      if ("error" in known) throw known.error
-      this.#at = known.end
-      return known.node
-    }
-    try {
-      const node = this.#binaryAt(0)
-      this.#memo.set(key, { node, end: this.#at })
-      return node
-    } catch (error) {
+    return Result.getOrThrowWith(Result.gen(this, function* () {
+      if (precedence !== 0) return this.#binaryAt(precedence)
+      const key = `${this.#at}:${this.#depth}`
+      const known = this.#memo.get(key)
+      if (known !== undefined) {
+        if ("error" in known) return yield* Result.fail(known.error)
+        this.#at = known.end
+        return known.node
+      }
+      const valueResult = Result.try(() => {
+        const node = this.#binaryAt(0)
+        this.#memo.set(key, { node, end: this.#at })
+        return node
+      })
+      if (Result.isSuccess(valueResult)) return valueResult.success
+      const error = valueResult.failure
       if (error instanceof ZenParseError) this.#memo.set(key, { error })
-      throw error
-    }
+        return yield* Result.fail(error)
+    }), error => error)
   }
 
   #binaryAt(precedence: number): ZenNode {
@@ -240,103 +251,112 @@ class Parser {
   }
 
   #unary(): ZenNode {
-    const t = this.#current
-    if (t === undefined) throw new ZenParseError("unexpected end")
-    if (this.#depth > 0 && t.kind === "identifier" && t.value === "#") {
-      this.#at++
-      return this.#postfix({ k: "pointer" })
-    }
-    if (t.kind === "operator") {
-      const precedence = UNARY.get(t.value)
-      if (precedence === undefined) throw new ZenParseError(`not a unary operator: ${t.value}`)
-      this.#at++
-      return { k: "unary", inner: this.#binary(precedence) }
-    }
-    const interval = this.#interval()
-    if (interval !== null) return interval
-    if (t.kind === "bracket" && t.value === "(") {
-      this.#at++
-      const inner = this.#binary(0)
-      this.#expect("bracket", ")")
-      return this.#postfix({ k: "parenthesized", inner })
-    }
-    return this.#literal()
+    return Result.getOrThrowWith(Result.gen(this, function* () {
+      const t = this.#current
+      if (t === undefined) return yield* Result.fail(new ZenParseError("unexpected end"))
+      if (this.#depth > 0 && t.kind === "identifier" && t.value === "#") {
+        this.#at++
+        return this.#postfix({ k: "pointer" })
+      }
+      if (t.kind === "operator") {
+        const precedence = UNARY.get(t.value)
+        if (precedence === undefined) return yield* Result.fail(new ZenParseError(`not a unary operator: ${t.value}`))
+        this.#at++
+        return { k: "unary", inner: this.#binary(precedence) }
+      }
+      const interval = this.#interval()
+      if (interval !== null) return interval
+      if (t.kind === "bracket" && t.value === "(") {
+        this.#at++
+        const inner = this.#binary(0)
+        this.#expect("bracket", ")")
+        return this.#postfix({ k: "parenthesized", inner })
+      }
+      return this.#literal()
+    }), error => error)
   }
 
   /** `interval`: `[a..b]`, `(a..b)`, `]a..b[` and the like; any failure restores the position. */
   #interval(): ZenNode | null {
-    if (!this.#hasRange || !this.#is("bracket")) return null
-    const start = this.#at
-    try {
-      this.#at++
-      const left = this.#binary(0)
-      this.#expect("operator", "..")
-      const right = this.#binary(0)
-      if (!this.#is("bracket")) throw new ZenParseError("interval end")
-      this.#at++
-      return this.#postfix({ k: "list", parts: [left, right] })
-    } catch (error) {
-      if (!(error instanceof ZenParseError)) throw error
-      this.#at = start
-      return null
-    }
+    return Result.getOrThrowWith(Result.gen(this, function* () {
+      if (!this.#hasRange || !this.#is("bracket")) return null
+      const start = this.#at
+      const valueResult = Result.try(() => Result.getOrThrowWith(Result.gen(this, function* () {
+          this.#at++
+          const left = this.#binary(0)
+          this.#expect("operator", "..")
+          const right = this.#binary(0)
+          if (!this.#is("bracket")) return yield* Result.fail(new ZenParseError("interval end"))
+          this.#at++
+          return this.#postfix({ k: "list", parts: [left, right] })
+        }), error => error))
+      if (Result.isSuccess(valueResult)) return valueResult.success
+      const error = valueResult.failure
+      if (!(error instanceof ZenParseError)) return yield* Result.fail(error)
+        this.#at = start
+        return null
+    }), error => error)
   }
 
   #literal(): ZenNode {
-    const t = this.#current
-    if (t === undefined) throw new ZenParseError("expected a literal")
-    switch (t.kind) {
-      case "identifier":
-        if (t.value === "null") { this.#at++; return { k: "leaf" } }
-        return this.#identifier()
-      case "literal": return this.#identifier()
-      case "boolean": this.#at++; return { k: "leaf" }
-      case "number": this.#at++; return { k: "number", text: t.value }
-      case "string": this.#at++; return { k: "string", value: t.value }
-      case "template": if (t.value === "`") return this.#template(); throw new ZenParseError("template token")
-      case "bracket":
-        if (t.value === "(" || t.value === ")" || t.value === "]") {
-          const interval = this.#interval()
-          if (interval === null) throw new ZenParseError("invalid syntax")
-          return interval
-        }
-        if (t.value === "[") return this.#interval() ?? this.#array()
-        if (t.value === "{") return this.#object()
-        throw new ZenParseError("unexpected }")
-      default: throw new ZenParseError(`unexpected ${t.kind} ${t.value}`)
-    }
+    return Result.getOrThrowWith(Result.gen(this, function* () {
+      const t = this.#current
+      if (t === undefined) return yield* Result.fail(new ZenParseError("expected a literal"))
+      switch (t.kind) {
+        case "identifier":
+          if (t.value === "null") { this.#at++; return { k: "leaf" } }
+          return this.#identifier()
+        case "literal": return this.#identifier()
+        case "boolean": this.#at++; return { k: "leaf" }
+        case "number": this.#at++; return { k: "number", text: t.value }
+        case "string": this.#at++; return { k: "string", value: t.value }
+        case "template": if (t.value === "`") return this.#template(); return yield* Result.fail(new ZenParseError("template token"))
+        case "bracket":
+          if (t.value === "(" || t.value === ")" || t.value === "]") {
+            const interval = this.#interval()
+            if (interval === null) return yield* Result.fail(new ZenParseError("invalid syntax"))
+            return interval
+          }
+          if (t.value === "[") return this.#interval() ?? this.#array()
+          if (t.value === "{") return this.#object()
+          return yield* Result.fail(new ZenParseError("unexpected }"))
+        default: return yield* Result.fail(new ZenParseError(`unexpected ${t.kind} ${t.value}`))
+      }
+    }), error => error)
   }
 
   #identifier(): ZenNode {
-    const name = this.#current!.value
-    this.#at++
-    if (!this.#is("bracket", "(")) {
-      const node = this.#postfix(name === "$root" ? { k: "root" } : { k: "identifier", name })
-      // `assigned_object`: an `x = …; …` sequence is `Node::Assignments`, which `collect_paths`
-      // counts as a read whatever it assigns.
-      if (this.#is("operator", "=")) return { k: "assignments" }
-      return node
-    }
-    if (!INTERNAL.has(name) && !DEPRECATED.has(name) && !CLOSURES.has(name)) throw new ZenParseError(`unknown builtin ${name}`)
-    this.#at++
-    const parts: ZenNode[] = []
-    if (CLOSURES.has(name)) {
-      parts.push(this.#binary(0))
-      if (this.#is("literal", "as")) {
-        this.#at++
-        if (!this.#is("literal")) throw new ZenParseError("alias")
-        this.#at++
+    return Result.getOrThrowWith(Result.gen(this, function* () {
+      const name = this.#current!.value
+      this.#at++
+      if (!this.#is("bracket", "(")) {
+        const node = this.#postfix(name === "$root" ? { k: "root" } : { k: "identifier", name })
+        // `assigned_object`: an `x = …; …` sequence is `Node::Assignments`, which `collect_paths`
+        // counts as a read whatever it assigns.
+        if (this.#is("operator", "=")) return { k: "assignments" }
+        return node
       }
-      this.#expect("operator", ",")
-      this.#depth++
-      this.#binary(0)
-      this.#depth--
-      parts.push({ k: "closure" })
-      this.#expect("bracket", ")")
-    } else {
-      parts.push(...this.#arguments())
-    }
-    return this.#postfix({ k: "call", name, args: parts })
+      if (!INTERNAL.has(name) && !DEPRECATED.has(name) && !CLOSURES.has(name)) return yield* Result.fail(new ZenParseError(`unknown builtin ${name}`))
+      this.#at++
+      const parts: ZenNode[] = []
+      if (CLOSURES.has(name)) {
+        parts.push(this.#binary(0))
+        if (this.#is("literal", "as")) {
+          this.#at++
+          if (!this.#is("literal")) return yield* Result.fail(new ZenParseError("alias"))
+          this.#at++
+        }
+        this.#expect("operator", ",")
+        this.#depth++
+        this.#binary(0)
+        this.#depth--
+        parts.push({ k: "closure" })
+        this.#expect("bracket", ")")
+      } else {
+        parts.push(...this.#arguments())
+      }
+      return this.#postfix({ k: "call", name, args: parts })
+    }), error => error)
   }
 
   /** Call arguments up to and including `)`. */
@@ -352,43 +372,45 @@ class Parser {
   }
 
   #postfix(node: ZenNode): ZenNode {
-    if (this.#is("operator", ".")) {
-      this.#at++
-      const property = this.#current
-      this.#at++
-      if (property === undefined) throw new ZenParseError("expected a property")
-      const valid = property.kind === "identifier" || property.kind === "literal"
-        || (property.kind === "operator" && ["and", "or", "not", "!", "??", "in"].includes(property.value))
-      if (!valid) throw new ZenParseError(`invalid property ${property.value}`)
-      if (this.#is("bracket", "(")) {
-        if (!METHODS.has(property.value)) throw new ZenParseError(`unknown method ${property.value}`)
+    return Result.getOrThrowWith(Result.gen(this, function* () {
+      if (this.#is("operator", ".")) {
         this.#at++
-        return this.#postfix({ k: "list", parts: [node, ...this.#arguments()] })
+        const property = this.#current
+        this.#at++
+        if (property === undefined) return yield* Result.fail(new ZenParseError("expected a property"))
+        const valid = property.kind === "identifier" || property.kind === "literal"
+          || (property.kind === "operator" && ["and", "or", "not", "!", "??", "in"].includes(property.value))
+        if (!valid) return yield* Result.fail(new ZenParseError(`invalid property ${property.value}`))
+        if (this.#is("bracket", "(")) {
+          if (!METHODS.has(property.value)) return yield* Result.fail(new ZenParseError(`unknown method ${property.value}`))
+          this.#at++
+          return this.#postfix({ k: "list", parts: [node, ...this.#arguments()] })
+        }
+        return this.#postfix({ k: "member", node, property: { k: "string", value: property.value } })
       }
-      return this.#postfix({ k: "member", node, property: { k: "string", value: property.value } })
-    }
-    if (this.#is("bracket", "[")) {
-      this.#at++
-      if (this.#current === undefined) throw new ZenParseError("expected a property")
-      if (this.#is("operator", ":")) {
+      if (this.#is("bracket", "[")) {
         this.#at++
-        const to = this.#is("bracket", "]") ? [] : [this.#binary(0)]
+        if (this.#current === undefined) return yield* Result.fail(new ZenParseError("expected a property"))
+        if (this.#is("operator", ":")) {
+          this.#at++
+          const to = this.#is("bracket", "]") ? [] : [this.#binary(0)]
+          this.#expect("bracket", "]")
+          return this.#postfix({ k: "list", parts: [node, ...to] })
+        }
+        const from = this.#binary(0)
+        if (this.#current === undefined) return yield* Result.fail(new ZenParseError("unexpected end"))
+        if (this.#is("operator", ":")) {
+          this.#at++
+          if (this.#current === undefined) return yield* Result.fail(new ZenParseError("invalid slice"))
+          const to = this.#is("bracket", "]") ? [] : [this.#binary(0)]
+          this.#expect("bracket", "]")
+          return this.#postfix({ k: "list", parts: [node, from, ...to] })
+        }
         this.#expect("bracket", "]")
-        return this.#postfix({ k: "list", parts: [node, ...to] })
+        return this.#postfix({ k: "member", node, property: from })
       }
-      const from = this.#binary(0)
-      if (this.#current === undefined) throw new ZenParseError("unexpected end")
-      if (this.#is("operator", ":")) {
-        this.#at++
-        if (this.#current === undefined) throw new ZenParseError("invalid slice")
-        const to = this.#is("bracket", "]") ? [] : [this.#binary(0)]
-        this.#expect("bracket", "]")
-        return this.#postfix({ k: "list", parts: [node, from, ...to] })
-      }
-      this.#expect("bracket", "]")
-      return this.#postfix({ k: "member", node, property: from })
-    }
-    return node
+      return node
+    }), error => error)
   }
 
   #array(): ZenNode {
@@ -407,56 +429,62 @@ class Parser {
 
   /** `object`: unquoted keys are strings (`{actor: 1}` names no variable); no postfix follows. */
   #object(): ZenNode {
-    this.#expect("bracket", "{")
-    const parts: ZenNode[] = []
-    if (this.#is("bracket", "}")) { this.#at++; return { k: "list", parts, literal: "object" } }
-    for (;;) {
-      parts.push(this.#objectKey())
-      this.#expect("operator", ":")
-      parts.push(this.#binary(0))
-      const t = this.#current
-      if (t === undefined) break
-      if (t.kind === "operator" && t.value === ",") { this.#at++; continue }
-      if (t.kind === "bracket" && t.value === "}") break
-      throw new ZenParseError("invalid object syntax")
-    }
-    this.#expect("bracket", "}")
-    return { k: "list", parts, literal: "object" }
+    return Result.getOrThrowWith(Result.gen(this, function* () {
+      this.#expect("bracket", "{")
+      const parts: ZenNode[] = []
+      if (this.#is("bracket", "}")) { this.#at++; return { k: "list", parts, literal: "object" } }
+      for (;;) {
+        parts.push(this.#objectKey())
+        this.#expect("operator", ":")
+        parts.push(this.#binary(0))
+        const t = this.#current
+        if (t === undefined) break
+        if (t.kind === "operator" && t.value === ",") { this.#at++; continue }
+        if (t.kind === "bracket" && t.value === "}") break
+        return yield* Result.fail(new ZenParseError("invalid object syntax"))
+      }
+      this.#expect("bracket", "}")
+      return { k: "list", parts, literal: "object" }
+    }), error => error)
   }
 
   #objectKey(): ZenNode {
-    const t = this.#current
-    if (t === undefined) throw new ZenParseError("expected an object key")
-    switch (t.kind) {
-      case "identifier": case "boolean": case "number": case "literal": case "string":
-        this.#at++
-        return { k: "string", value: t.value }
-      case "bracket": {
-        if (t.value !== "[") throw new ZenParseError("bracket key")
-        this.#at++
-        const key = this.#binary(0)
-        this.#expect("bracket", "]")
-        return key
+    return Result.getOrThrowWith(Result.gen(this, function* () {
+      const t = this.#current
+      if (t === undefined) return yield* Result.fail(new ZenParseError("expected an object key"))
+      switch (t.kind) {
+        case "identifier": case "boolean": case "number": case "literal": case "string":
+          this.#at++
+          return { k: "string", value: t.value }
+        case "bracket": {
+          if (t.value !== "[") return yield* Result.fail(new ZenParseError("bracket key"))
+          this.#at++
+          const key = this.#binary(0)
+          this.#expect("bracket", "]")
+          return key
+        }
+        default: return yield* Result.fail(new ZenParseError("object key"))
       }
-      default: throw new ZenParseError("object key")
-    }
+    }), error => error)
   }
 
   #template(): ZenNode {
-    this.#expect("template", "`")
-    const parts: ZenNode[] = []
-    while (!this.#is("template", "`")) {
-      const t = this.#current
-      if (t === undefined) throw new ZenParseError("unterminated template")
-      if (t.kind === "text") { this.#at++; parts.push({ k: "string", value: t.value }); continue }
-      if (t.kind === "template" && t.value === "}") { this.#at++; continue }
-      if (!(t.kind === "template" && t.value === "${")) throw new ZenParseError("template token")
-      this.#at++
-      parts.push(this.#binary(0))
-      this.#expect("template", "}")
-    }
-    this.#expect("template", "`")
-    return { k: "list", parts }
+    return Result.getOrThrowWith(Result.gen(this, function* () {
+      this.#expect("template", "`")
+      const parts: ZenNode[] = []
+      while (!this.#is("template", "`")) {
+        const t = this.#current
+        if (t === undefined) return yield* Result.fail(new ZenParseError("unterminated template"))
+        if (t.kind === "text") { this.#at++; parts.push({ k: "string", value: t.value }); continue }
+        if (t.kind === "template" && t.value === "}") { this.#at++; continue }
+        if (!(t.kind === "template" && t.value === "${")) return yield* Result.fail(new ZenParseError("template token"))
+        this.#at++
+        parts.push(this.#binary(0))
+        this.#expect("template", "}")
+      }
+      this.#expect("template", "`")
+      return { k: "list", parts }
+    }), error => error)
   }
 }
 

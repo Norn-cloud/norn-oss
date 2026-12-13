@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync } from "node:fs"
+import { readFileSync, readdirSync } from "./file-system.ts"
 import { join } from "node:path"
 import { TOOL_ROOT } from "./profile.ts"
 

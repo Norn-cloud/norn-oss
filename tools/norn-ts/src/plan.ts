@@ -1,3 +1,4 @@
+import { Result } from "effect"
 import { type Json, canonicalJson } from "./canonical.ts"
 import type {
   CheckerAbi,
@@ -108,19 +109,19 @@ function guardTable(value: unknown): boolean {
   })
 }
 
-const guardFingerprints = (value: unknown): string[] => {
-  if (value === undefined) return []
-  if (!Array.isArray(value)) throw new TypeError("lifecycle guards must be a list of typed CorePrograms")
-  return value.map((guard) => {
-    const program = obj(guard)
-    if (!program || !Array.isArray(program.params) || program.params.length !== 0
-      || !guardBlock(program.body)
-      || (program.tables !== undefined && (!Array.isArray(program.tables) || !program.tables.every(guardTable)))) {
-      throw new TypeError("lifecycle guards must be parameter-free typed CorePrograms")
-    }
-    return canonicalJson({ ...program, tables: program.tables ?? [] })
-  })
-}
+const guardFingerprints = (value: unknown): string[] => Result.getOrThrowWith(Result.gen(function* () {
+    if (value === undefined) return []
+    if (!Array.isArray(value)) return yield* Result.fail(new TypeError("lifecycle guards must be a list of typed CorePrograms"))
+    return value.map((guard) => Result.getOrThrowWith(Result.gen(function* () {
+        const program = obj(guard)
+        if (!program || !Array.isArray(program.params) || program.params.length !== 0
+          || !guardBlock(program.body)
+          || (program.tables !== undefined && (!Array.isArray(program.tables) || !program.tables.every(guardTable)))) {
+          return yield* Result.fail(new TypeError("lifecycle guards must be parameter-free typed CorePrograms"))
+        }
+        return canonicalJson({ ...program, tables: program.tables ?? [] })
+      }), error => error))
+  }), error => error)
 const same = (a: unknown, b: unknown): boolean => canonicalJson(a ?? null) === canonicalJson(b ?? null)
 
 function index(artifacts: ReadonlyArray<Json>): Map<string, Obj> {

@@ -1,3 +1,5 @@
+import { Result } from "effect"
+import { ValidationError } from "../validation.ts"
 /**
  * Typed client codegen: renders a signed `generated/norn.ts` with one row type (marked properties are
  * `Masked` and say so in their JSDoc), branded id codec and row decoder per object type, one typed
@@ -8,7 +10,7 @@
  *     bun src/codegen/v2.ts <compiled-output-or-client-schema.json> <generated/norn.ts>
  */
 import { createHash } from "node:crypto"
-import { readFileSync, writeFileSync } from "node:fs"
+import { readFileSync, writeFileSync } from "../file-system.ts"
 import { basename } from "node:path"
 import type { Consumption, FieldSchema, RequiredConfirmation } from "../client/index.ts"
 
@@ -48,23 +50,23 @@ type Json = Readonly<Record<string, unknown>>
 
 const isRecord = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value)
 const record = (value: unknown): Json => (isRecord(value) ? value : {})
-const text = (value: unknown, what: string): string => {
-  if (typeof value !== "string") throw new Error(`client schema: ${what} must be a string`)
-  return value
-}
+const text = (value: unknown, what: string): string => Result.getOrThrowWith(Result.gen(function* () {
+    if (typeof value !== "string") return yield* Result.fail(new ValidationError(`client schema: ${what} must be a string`))
+    return value
+  }), error => error)
 const entries = (value: unknown): ReadonlyArray<[string, unknown]> => Object.entries(record(value))
 const strings = (value: unknown, what: string): ReadonlyArray<string> => (Array.isArray(value) ? value.map((item) => text(item, what)) : [])
 const CONSUMPTION: ReadonlyArray<Consumption> = ["unrestricted", "affine", "linear"]
 const CONFIRMATION: ReadonlyArray<RequiredConfirmation> = ["none", "click", "typed"]
 /** `value` as one of `allowed`; the first (least strict) when it is not a string. */
-const mode = <T extends string>(allowed: ReadonlyArray<T>, value: unknown, what: string): T => {
-  const least = allowed[0]
-  if (least === undefined) throw new Error(`client schema: no ${what} is known`)
-  if (typeof value !== "string") return least
-  const found = allowed.find((item) => item === value)
-  if (found === undefined) throw new Error(`client schema: unknown ${what} ${JSON.stringify(value)}`)
-  return found
-}
+const mode = <T extends string>(allowed: ReadonlyArray<T>, value: unknown, what: string): T => Result.getOrThrowWith(Result.gen(function* () {
+    const least = allowed[0]
+    if (least === undefined) return yield* Result.fail(new ValidationError(`client schema: no ${what} is known`))
+    if (typeof value !== "string") return least
+    const found = allowed.find((item) => item === value)
+    if (found === undefined) return yield* Result.fail(new ValidationError(`client schema: unknown ${what} ${JSON.stringify(value)}`))
+    return found
+  }), error => error)
 /** Whether `ui` (an object of flags or a list of effect names) declares the effect `name`. */
 const flagged = (ui: unknown, name: string): boolean => (Array.isArray(ui) ? ui.includes(name) : record(ui)[name] === true)
 const nonEmpty = (value: unknown): boolean => Array.isArray(value) && value.length > 0
@@ -88,54 +90,56 @@ const markingsOf = (properties: unknown): Record<string, ReadonlyArray<string>> 
 
 /** The client field of one serialized `CoreType` (or client field), without store-only details (rounding, units). */
 export function fieldOf(type: unknown): FieldSchema {
-  const ty = record(type)
-  const kind = text(ty["kind"], "a core type kind")
-  const bounds = (value: unknown): { readonly scale: number; readonly lo: string; readonly hi: string } => {
-    const spec = record(value)
-    return { scale: Number(spec["scale"]), lo: text(spec["lo"], "lo"), hi: text(spec["hi"], "hi") }
-  }
-  switch (kind) {
-    case "bool":
-    case "currency":
-    case "instant":
-    case "date":
-    case "duration":
-    case "json-ext":
-      return { kind }
-    case "int": {
-      const bound = (raw: unknown): number | `${bigint}` => {
-        if (typeof raw === "number" && Number.isSafeInteger(raw)) return raw
-        if (typeof raw === "string" && raw.length <= 20 && /^-?[1-9]\d+$/.test(raw)) {
-          const n = BigInt(raw)
-          if (String(n) === raw && BigInt.asIntN(64, n) === n && (n < Number.MIN_SAFE_INTEGER || n > Number.MAX_SAFE_INTEGER)) return `${n}`
-        }
-        throw new Error("client schema requires canonical signed integer bounds")
-      }
-      const lo = bound(ty["lo"])
-      const hi = bound(ty["hi"])
-      if (BigInt(lo) > BigInt(hi)) throw new Error("client schema integer bounds are inverted")
-      return { kind, lo, hi }
+  return Result.getOrThrowWith(Result.gen(function* () {
+    const ty = record(type)
+    const kind = text(ty["kind"], "a core type kind")
+    const bounds = (value: unknown): { readonly scale: number; readonly lo: string; readonly hi: string } => {
+      const spec = record(value)
+      return { scale: Number(spec["scale"]), lo: text(spec["lo"], "lo"), hi: text(spec["hi"], "hi") }
     }
-    case "decimal":
-      return { kind, ...bounds(ty) }
-    case "quantity":
-      return { kind, amount: bounds(ty["amount"]) }
-    case "text":
-      return { kind, maxBytes: Number(ty["maxBytes"]) }
-    case "enum":
-      return { kind, values: Array.isArray(ty["values"]) ? ty["values"].map((value) => text(value, "an enum value")) : [] }
-    case "option":
-      return { kind, inner: fieldOf(ty["inner"]) }
-    case "list":
-      return { kind, elem: fieldOf(ty["elem"]), maxLen: Number(ty["maxLen"]) }
-    case "record":
-      return { kind, members: Object.fromEntries(entries(ty["members"]).map(([name, member]) => [name, fieldOf(member)])) }
-    case "link":
-    case "links":
-      return { kind, target: text(ty["target"], "a link target") }
-    default:
-      throw new Error(`client schema: unknown core type kind ${JSON.stringify(kind)}`)
-  }
+    switch (kind) {
+      case "bool":
+      case "currency":
+      case "instant":
+      case "date":
+      case "duration":
+      case "json-ext":
+        return { kind }
+      case "int": {
+        const bound = (raw: unknown): number | `${bigint}` => Result.getOrThrowWith(Result.gen(function* () {
+            if (typeof raw === "number" && Number.isSafeInteger(raw)) return raw
+            if (typeof raw === "string" && raw.length <= 20 && /^-?[1-9]\d+$/.test(raw)) {
+              const n = BigInt(raw)
+              if (String(n) === raw && BigInt.asIntN(64, n) === n && (n < Number.MIN_SAFE_INTEGER || n > Number.MAX_SAFE_INTEGER)) return `${n}` as const
+            }
+            return yield* Result.fail(new ValidationError("client schema requires canonical signed integer bounds"))
+          }), error => error)
+        const lo = bound(ty["lo"])
+        const hi = bound(ty["hi"])
+        if (BigInt(lo) > BigInt(hi)) return yield* Result.fail(new ValidationError("client schema integer bounds are inverted"))
+        return { kind, lo, hi }
+      }
+      case "decimal":
+        return { kind, ...bounds(ty) }
+      case "quantity":
+        return { kind, amount: bounds(ty["amount"]) }
+      case "text":
+        return { kind, maxBytes: Number(ty["maxBytes"]) }
+      case "enum":
+        return { kind, values: Array.isArray(ty["values"]) ? ty["values"].map((value) => text(value, "an enum value")) : [] }
+      case "option":
+        return { kind, inner: fieldOf(ty["inner"]) }
+      case "list":
+        return { kind, elem: fieldOf(ty["elem"]), maxLen: Number(ty["maxLen"]) }
+      case "record":
+        return { kind, members: Object.fromEntries(entries(ty["members"]).map(([name, member]) => [name, fieldOf(member)])) }
+      case "link":
+      case "links":
+        return { kind, target: text(ty["target"], "a link target") }
+      default:
+        return yield* Result.fail(new ValidationError(`client schema: unknown core type kind ${JSON.stringify(kind)}`))
+    }
+  }), error => error)
 }
 
 const fields = (value: unknown): Readonly<Record<string, FieldSchema>> => Object.fromEntries(entries(value).map(([name, field]) => [name, fieldOf(field)]))
@@ -330,50 +334,54 @@ const reserved = new Set(
 )
 
 /** `name` when it is dot-separated ASCII identifiers, so it can neither close a JSDoc comment nor form a malformed export. */
-const checked = (name: string): string => {
-  if (!name.split(".").every((segment) => /^[a-z]\w*$/i.test(segment))) throw new Error(`client schema: ${JSON.stringify(name)} is not a dotted ASCII identifier`)
-  return name
-}
+const checked = (name: string): string => Result.getOrThrowWith(Result.gen(function* () {
+    if (!name.split(".").every((segment) => /^[a-z]\w*$/i.test(segment))) return yield* Result.fail(new ValidationError(`client schema: ${JSON.stringify(name)} is not a dotted ASCII identifier`))
+    return name
+  }), error => error)
 
 /** Refuses an export that is declared twice or takes a reserved or imported name. */
 function checkExports(schema: ClientSchema): void {
-  const exports = new Set<string>()
-  const names = [
-    ...sorted(schema.objects).flatMap(([type]) => [`${pascal(localName(checked(type)))}Row`, pascal(localName(type))]),
-    ...sorted(schema.actions).flatMap(([id]) => [`${pascal(localName(checked(id)))}Call`, `${pascal(localName(id))}Refusal`, camel(localName(id))]),
-    ...sorted(schema.views ?? {}).flatMap(([id]) => [`${pascal(localName(checked(id)))}ViewRow`, `view.${camel(localName(id))}`]),
-    ...(Object.keys(schema.views ?? {}).length > 0 ? ["view"] : []),
-  ]
-  for (const object of Object.values(schema.objects)) for (const marks of Object.values(object.markings)) marks.forEach(checked)
-  for (const action of Object.values(schema.actions)) Object.keys(action.refusals).forEach(checked)
-  for (const name of names) {
-    if (reserved.has(name)) throw new Error(`client schema: export ${JSON.stringify(name)} is a reserved name`)
-    if (exports.has(name)) throw new Error(`client schema: export ${JSON.stringify(name)} is declared twice`)
-    exports.add(name)
-  }
+  return Result.getOrThrowWith(Result.gen(function* () {
+    const exports = new Set<string>()
+    const names = [
+      ...sorted(schema.objects).flatMap(([type]) => [`${pascal(localName(checked(type)))}Row`, pascal(localName(type))]),
+      ...sorted(schema.actions).flatMap(([id]) => [`${pascal(localName(checked(id)))}Call`, `${pascal(localName(id))}Refusal`, camel(localName(id))]),
+      ...sorted(schema.views ?? {}).flatMap(([id]) => [`${pascal(localName(checked(id)))}ViewRow`, `view.${camel(localName(id))}`]),
+      ...(Object.keys(schema.views ?? {}).length > 0 ? ["view"] : []),
+    ]
+    for (const object of Object.values(schema.objects)) for (const marks of Object.values(object.markings)) marks.forEach(checked)
+    for (const action of Object.values(schema.actions)) Object.keys(action.refusals).forEach(checked)
+    for (const name of names) {
+      if (reserved.has(name)) return yield* Result.fail(new ValidationError(`client schema: export ${JSON.stringify(name)} is a reserved name`))
+      if (exports.has(name)) return yield* Result.fail(new ValidationError(`client schema: export ${JSON.stringify(name)} is declared twice`))
+      exports.add(name)
+    }
+  }), error => error)
 }
 
 /** The signed `generated/norn.ts` source of `schema`; `from` names the authoring module. */
 export function renderClient(schema: ClientSchema, from: string): string {
-  if (/[\n\r\u2028\u2029]/.test(from)) throw new Error("client schema: the module name holds a line terminator")
-  checkExports(schema)
-  const uses = new Set<string>()
-  const sections = [
-    ...sorted(schema.objects).map(([type, object]) => renderObject(type, object, uses)),
-    ...sorted(schema.actions).map(([id, action]) => renderAction(id, action, uses)),
-    ...renderViews(sorted(schema.views ?? {}), uses),
-  ]
-  const brands = [...uses].sort().map((name) => `type ${name}`)
-  const values = [
-    Object.keys(schema.actions).length > 0 ? "actionCaller" : "",
-    ...(Object.keys(schema.objects).length > 0 ? ["objectDecoder", "objectIdOf"] : []),
-    Object.keys(schema.views ?? {}).length > 0 ? "viewQuery" : "",
-  ].filter((name) => name !== "")
-  const imports = [...values, ...brands]
-  const body =
-    imports.length === 0 ? "export {}\n" : [`import { ${imports.join(", ")} } from "@norn/authoring/client"`, "", sections.join("\n\n"), ""].join("\n")
-  const digest = createHash("sha256").update(body).digest("hex")
-  return `// @generated by norn-ts codegen v2 from ${from}; regenerate, do not edit. sha256:${digest}\n${body}`
+  return Result.getOrThrowWith(Result.gen(function* () {
+    if (/[\n\r\u2028\u2029]/.test(from)) return yield* Result.fail(new ValidationError("client schema: the module name holds a line terminator"))
+    checkExports(schema)
+    const uses = new Set<string>()
+    const sections = [
+      ...sorted(schema.objects).map(([type, object]) => renderObject(type, object, uses)),
+      ...sorted(schema.actions).map(([id, action]) => renderAction(id, action, uses)),
+      ...renderViews(sorted(schema.views ?? {}), uses),
+    ]
+    const brands = [...uses].sort().map((name) => `type ${name}`)
+    const values = [
+      Object.keys(schema.actions).length > 0 ? "actionCaller" : "",
+      ...(Object.keys(schema.objects).length > 0 ? ["objectDecoder", "objectIdOf"] : []),
+      Object.keys(schema.views ?? {}).length > 0 ? "viewQuery" : "",
+    ].filter((name) => name !== "")
+    const imports = [...values, ...brands]
+    const body =
+      imports.length === 0 ? "export {}\n" : [`import { ${imports.join(", ")} } from "@norn/authoring/client"`, "", sections.join("\n\n"), ""].join("\n")
+    const digest = createHash("sha256").update(body).digest("hex")
+    return `// @generated by norn-ts codegen v2 from ${from}; regenerate, do not edit. sha256:${digest}\n${body}`
+  }), error => error)
 }
 
 /** Reads a compiled module, or a checked-in client schema, into a normalized client schema. */

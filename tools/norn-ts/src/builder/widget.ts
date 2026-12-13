@@ -1,3 +1,4 @@
+import { Data, Result } from "effect"
 import type { Json } from "../canonical.ts"
 import { UI_SDK } from "../../generated/ui-sdk.ts"
 import { type EnvelopeOptions, envelope } from "./envelope.ts"
@@ -226,8 +227,8 @@ export function widget(def: Omit<WidgetDef, "_tag">): WidgetDef {
   return { _tag: "Widget", ...def }
 }
 
-export class MissingListStates extends Error {
-  readonly _tag = "MissingListStates"
+export class MissingListStates extends Data.TaggedError("MissingListStates")<{ message: string }> {
+  constructor(message: string) { super({ message }) }
 }
 
 const readsOf = (machine: Machine): ReadonlySet<string> => {
@@ -244,19 +245,19 @@ const readsOf = (machine: Machine): ReadonlySet<string> => {
 const requireListStates = (page: Page): void => {
   if (page.machine === undefined) return
   const reads = readsOf(page.machine)
-  const visit = (value: WidgetNode): void => {
-    const component = value.component
-    if (component.kind === "list" && reads.has(component.dataBindingId)) {
-      const declared = new Set(component.states ?? [])
-      const missing = LIST_STATES.filter((state) => !declared.has(state))
-      if (missing.length > 0) {
-        throw new MissingListStates(
-          `page "${page.pageId}" list "${value.nodeId}": the page machine reads binding "${component.dataBindingId}", so the list must declare states ${LIST_STATES.join(", ")} (missing: ${missing.join(", ")})`,
-        )
+  const visit = (value: WidgetNode): void => Result.getOrThrowWith(Result.gen(function* () {
+      const component = value.component
+      if (component.kind === "list" && reads.has(component.dataBindingId)) {
+        const declared = new Set(component.states ?? [])
+        const missing = LIST_STATES.filter((state) => !declared.has(state))
+        if (missing.length > 0) {
+          return yield* Result.fail(new MissingListStates(
+            `page "${page.pageId}" list "${value.nodeId}": the page machine reads binding "${component.dataBindingId}", so the list must declare states ${LIST_STATES.join(", ")} (missing: ${missing.join(", ")})`,
+          ))
+        }
       }
-    }
-    for (const child of value.children ?? []) visit(child)
-  }
+      for (const child of value.children ?? []) visit(child)
+    }), error => error)
   visit(page.root)
 }
 

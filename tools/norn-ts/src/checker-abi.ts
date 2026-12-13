@@ -11,7 +11,7 @@ import { runtimeEnvironment } from "./environment.ts"
  * `norn-ts-authoring`) and located through `NORN_CHECKER_WASM_PKG`; it is not
  * a dependency in `package.json`.
  */
-import { existsSync, readFileSync, statSync } from "node:fs"
+import { existsSync, readFileSync, statSync } from "./file-system.ts"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { TOOL_ROOT } from "./profile.ts"

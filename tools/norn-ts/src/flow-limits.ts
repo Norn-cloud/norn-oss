@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from "node:fs"
+import { Schema } from "effect"
+import { existsSync, readFileSync } from "./file-system.ts"
 import { join } from "node:path"
 import type { Json } from "./canonical.ts"
 import { FLOW_LIMITS, retryDelay } from "./builder/lower-flow.ts"
@@ -18,8 +19,19 @@ export interface LimitsProfile {
   readonly envelope: { readonly max_commands: number; readonly max_events: number; readonly max_output_bytes: number; readonly max_timers: number }
 }
 
+const decodeLimits = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.StructWithRest(Schema.Struct({
+  id: Schema.String,
+  version: Schema.Int,
+  envelope: Schema.Struct({
+    max_commands: Schema.Int,
+    max_events: Schema.Int,
+    max_output_bytes: Schema.Int,
+    max_timers: Schema.Int,
+  }),
+}), [Schema.Record(Schema.String, Schema.Unknown)])))
+
 export function loadLimitsProfile(path: string = LIMITS_PROFILE_PATH): LimitsProfile {
-  return JSON.parse(readFileSync(path, "utf8")) as LimitsProfile
+  return decodeLimits(readFileSync(path, "utf8"))
 }
 
 export interface StepLimits {

@@ -1,6 +1,7 @@
-import { Data } from "effect"
+import { ValidationError } from "./validation.ts"
+import { Result, Data } from "effect"
 import { createHash } from "node:crypto"
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync, watch, type FSWatcher } from "node:fs"
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync, watch, type FSWatcher } from "./file-system.ts"
 import { join, relative, resolve, sep } from "node:path"
 import { canonicalJson, parseArtifactJson, type Json } from "./canonical.ts"
 import type { RetainedDefinitionDoc } from "./native-compiler.ts"
@@ -25,8 +26,10 @@ const posix = (path: string) => path.split(sep).join("/")
 /** Resolve `path` with every symlink followed, or return `undefined` if dangling or outside `realRoot`. */
 function resolveInsideProject(realRoot: string, path: string): string | undefined {
   let real: string
-  try { real = realpathSync(path) }
-  catch { return undefined } // a dangling link resolves nowhere, so not inside the project
+  const realResult = Result.try(() => realpathSync(path))
+  if (Result.isFailure(realResult)) {
+    return undefined
+  } else { real = realResult.success } // a dangling link resolves nowhere, so not inside the project
   return real === realRoot || real.startsWith(realRoot + sep) ? real : undefined
 }
 
@@ -41,15 +44,17 @@ interface ResolvedSourceDir {
 
 /** The manifest's source directories that exist; one that resolves outside the project refuses. */
 function sourceDirs(root: string, manifest: Project, realRoot: string = realpathSync(root)): ResolvedSourceDir[] {
-  const dirs: ResolvedSourceDir[] = []
-  for (const source of manifest.sources) {
-    const logical = resolve(root, source)
-    if (!existsSync(logical)) continue
-    const real = resolveInsideProject(realRoot, logical)
-    if (real === undefined) throw outside(`source ${posix(relative(root, logical))}`)
-    if (statSync(real).isDirectory()) dirs.push({ logical, real })
-  }
-  return dirs
+  return Result.getOrThrowWith(Result.gen(function* () {
+    const dirs: ResolvedSourceDir[] = []
+    for (const source of manifest.sources) {
+      const logical = resolve(root, source)
+      if (!existsSync(logical)) continue
+      const real = resolveInsideProject(realRoot, logical)
+      if (real === undefined) return yield* Result.fail(outside(`source ${posix(relative(root, logical))}`))
+      if (statSync(real).isDirectory()) dirs.push({ logical, real })
+    }
+    return dirs
+  }), error => error)
 }
 
 interface ResolvedProjectModule {
@@ -65,27 +70,29 @@ interface ResolvedProjectModule {
  * never alias the same file.
  */
 function projectModules(root: string, dirs: readonly ResolvedSourceDir[], realRoot: string): ResolvedProjectModule[] {
-  const seen = new Map<string, string>()
-  const modules: ResolvedProjectModule[] = []
-  for (const dir of dirs) {
-    for (const candidate of packModules(dir.real)) {
-      const entry = relative(dir.real, candidate)
-      const logical = join(dir.logical, entry)
-      const logicalRel = posix(relative(root, logical))
-      const real = resolveInsideProject(realRoot, candidate)
-      if (real === undefined) throw outside(`module ${logicalRel}`)
-      const prior = seen.get(real)
-      if (prior !== undefined) {
-        throw new ProjectError(
-          "cli.project.invalid_manifest",
-          `modules ${prior} and ${logicalRel} resolve to the same file (${posix(relative(realRoot, real))}); remove the duplicate alias.`,
-        )
+  return Result.getOrThrowWith(Result.gen(function* () {
+    const seen = new Map<string, string>()
+    const modules: ResolvedProjectModule[] = []
+    for (const dir of dirs) {
+      for (const candidate of packModules(dir.real)) {
+        const entry = relative(dir.real, candidate)
+        const logical = join(dir.logical, entry)
+        const logicalRel = posix(relative(root, logical))
+        const real = resolveInsideProject(realRoot, candidate)
+        if (real === undefined) return yield* Result.fail(outside(`module ${logicalRel}`))
+        const prior = seen.get(real)
+        if (prior !== undefined) {
+          return yield* Result.fail(new ProjectError(
+            "cli.project.invalid_manifest",
+            `modules ${prior} and ${logicalRel} resolve to the same file (${posix(relative(realRoot, real))}); remove the duplicate alias.`,
+          ))
+        }
+        seen.set(real, logicalRel)
+        modules.push({ logical, logicalRel, real })
       }
-      seen.set(real, logicalRel)
-      modules.push({ logical, logicalRel, real })
     }
-  }
-  return modules
+    return modules
+  }), error => error)
 }
 
 function sourceFiles(root: string, dirs: readonly ResolvedSourceDir[], realRoot: string): Map<string, string> {
@@ -159,34 +166,36 @@ function projectJsonSources(
   dirs: readonly ResolvedSourceDir[],
   realRoot: string,
 ): { readonly artifacts: Json[]; readonly definitions: SourceDefinitionDoc[] } {
-  const artifacts: Json[] = []
-  const definitions: SourceDefinitionDoc[] = []
-  const seen = new Set<string>()
-  for (const dir of dirs) {
-    for (const entry of readdirSync(dir.real).filter((f) => f.endsWith(".json")).sort()) {
-      const logicalFile = join(dir.logical, entry)
-      const path = posix(relative(root, logicalFile))
-      const realFile = resolveInsideProject(realRoot, join(dir.real, entry))
-      if (realFile === undefined) throw outside(`artifact ${path}`)
-      if (!statSync(realFile).isFile()) continue
-      let inexact: string | undefined
-      const value: unknown = parseArtifactJson(readFileSync(realFile, "utf8"), (source) => { inexact ??= source })
-      if (isArtifact(value)) artifacts.push(value)
-      if (typeof value !== "object" || value === null || Array.isArray(value)) continue
-      const doc = value as { readonly kind?: unknown; readonly id?: unknown; readonly payload?: unknown }
-      if (typeof doc.kind !== "string" || !RETAINED_KINDS.has(doc.kind)) continue
-      if (inexact !== undefined) {
-        throw new DefinitionSourceError(path, `${path} writes the number ${inexact}, which JSON cannot carry exactly: write an integer such as 1000, or the exact decimal as text, such as "1000.10"`)
+  return Result.getOrThrowWith(Result.gen(function* () {
+    const artifacts: Json[] = []
+    const definitions: SourceDefinitionDoc[] = []
+    const seen = new Set<string>()
+    for (const dir of dirs) {
+      for (const entry of readdirSync(dir.real).filter((f) => f.endsWith(".json")).sort()) {
+        const logicalFile = join(dir.logical, entry)
+        const path = posix(relative(root, logicalFile))
+        const realFile = resolveInsideProject(realRoot, join(dir.real, entry))
+        if (realFile === undefined) return yield* Result.fail(outside(`artifact ${path}`))
+        if (!statSync(realFile).isFile()) continue
+        let inexact: string | undefined
+        const value: unknown = parseArtifactJson(readFileSync(realFile, "utf8"), (source) => { inexact ??= source })
+        if (isArtifact(value)) artifacts.push(value)
+        if (typeof value !== "object" || value === null || Array.isArray(value)) continue
+        const doc = value as { readonly kind?: unknown; readonly id?: unknown; readonly payload?: unknown }
+        if (typeof doc.kind !== "string" || !RETAINED_KINDS.has(doc.kind)) continue
+        if (inexact !== undefined) {
+          return yield* Result.fail(new DefinitionSourceError(path, `${path} writes the number ${inexact}, which JSON cannot carry exactly: write an integer such as 1000, or the exact decimal as text, such as "1000.10"`))
+        }
+        if (typeof doc.id !== "string" || doc.id === "" || typeof doc.payload !== "object" || doc.payload === null || Array.isArray(doc.payload)) {
+          return yield* Result.fail(new DefinitionSourceError(path, `${path} declares ${doc.kind === "approval" ? "an" : "a"} ${doc.kind} that is not { kind, id, payload } with a non-empty id and an object payload`))
+        }
+        if (seen.has(doc.id)) return yield* Result.fail(new DefinitionSourceError(doc.id, `definition ${doc.id} is declared by more than one JSON source`))
+        seen.add(doc.id)
+        definitions.push({ kind: doc.kind as SourceDefinitionDoc["kind"], id: doc.id, payload: doc.payload as Json })
       }
-      if (typeof doc.id !== "string" || doc.id === "" || typeof doc.payload !== "object" || doc.payload === null || Array.isArray(doc.payload)) {
-        throw new DefinitionSourceError(path, `${path} declares ${doc.kind === "approval" ? "an" : "a"} ${doc.kind} that is not { kind, id, payload } with a non-empty id and an object payload`)
-      }
-      if (seen.has(doc.id)) throw new DefinitionSourceError(doc.id, `definition ${doc.id} is declared by more than one JSON source`)
-      seen.add(doc.id)
-      definitions.push({ kind: doc.kind as SourceDefinitionDoc["kind"], id: doc.id, payload: doc.payload as Json })
     }
-  }
-  return { artifacts, definitions }
+    return { artifacts, definitions }
+  }), error => error)
 }
 
 /**
@@ -301,67 +310,66 @@ export function omittedLines(omitted: ReadonlyArray<OmittedDefinition>): string[
 }
 
 function projectPack(root: string, manifest: Project, options: { readonly forbidUnsafeZen?: boolean; readonly dev?: boolean }): { readonly pack: PackResult; readonly reads: SourceDefinitionDoc[] } {
-  const realRoot = realpathSync(root)
-  const dirs = sourceDirs(root, manifest, realRoot)
-  const modules = projectModules(root, dirs, realRoot)
-  // Every module was resolved once and verified inside `realRoot` with unique
-  // canonical targets; pass those exact canonical paths to native `norn`
-  // (which refuses symlinks with O_NOFOLLOW) while preserving each logical
-  // project-relative path for provenance.
-  const moduleSourcePaths = new Map<string, string>(
-    modules.map(({ logicalRel, real }) => [real, logicalRel]),
-  )
-  const pack = compilePack(realRoot, {
-    modules: modules.map(({ real }) => real),
-    moduleSourcePaths,
-    scope: { orgId: manifest.scope.orgId, environmentId: manifest.scope.environmentId },
-    root: realRoot,
-    includeQuestions: options.dev ?? false,
-    ...(options.forbidUnsafeZen !== undefined ? { forbidUnsafeZen: options.forbidUnsafeZen } : {}),
-  })
-  if (!pack.ok) return { pack, reads: [] }
-  const refused = (construct: string, message: string): { readonly pack: PackResult; readonly reads: SourceDefinitionDoc[] } =>
-    ({ pack: { ok: false, profile: pack.profile, failures: [{ file: ".", diagnostics: [{ code: "NORN-FLOW-LITERAL", start: { line: 1, column: 1 }, end: { line: 1, column: 1 }, construct, message }] }] }, reads: [] })
-  let files: Json[]
-  let definitions: SourceDefinitionDoc[]
-  try {
-    const jsonSources = projectJsonSources(root, dirs, realRoot)
-    files = jsonSources.artifacts
-    definitions = jsonSources.definitions
-  } catch (error) {
-    if (error instanceof DefinitionSourceError) return refused(error.construct, error.message)
-    throw error
-  }
-  if (options.dev) {
-    const ids = new Set(definitions.map((definition) => definition.id))
-    for (const { file, payload } of pack.questions) {
-      const id = (payload as { readonly name?: unknown }).name
-      if (typeof id !== "string" || id === "") return refused(file, `${file}: a lowered question has no name`)
-      if (ids.has(id)) return refused(id, `question ${id} is declared by more than one source`)
-      ids.add(id)
-      definitions.push({ kind: "question", id, payload })
+  return Result.getOrThrowWith(Result.gen(function* () {
+    const realRoot = realpathSync(root)
+    const dirs = sourceDirs(root, manifest, realRoot)
+    const modules = projectModules(root, dirs, realRoot)
+    // Every module was resolved once and verified inside `realRoot` with unique
+    // canonical targets; pass those exact canonical paths to native `norn`
+    // (which refuses symlinks with O_NOFOLLOW) while preserving each logical
+    // project-relative path for provenance.
+    const moduleSourcePaths = new Map<string, string>(
+      modules.map(({ logicalRel, real }) => [real, logicalRel]),
+    )
+    const pack = compilePack(realRoot, {
+      modules: modules.map(({ real }) => real),
+      moduleSourcePaths,
+      scope: { orgId: manifest.scope.orgId, environmentId: manifest.scope.environmentId },
+      root: realRoot,
+      includeQuestions: options.dev ?? false,
+      ...(options.forbidUnsafeZen !== undefined ? { forbidUnsafeZen: options.forbidUnsafeZen } : {}),
+    })
+    if (!pack.ok) return { pack, reads: [] }
+    const refused = (construct: string, message: string): { readonly pack: PackResult; readonly reads: SourceDefinitionDoc[] } =>
+      ({ pack: { ok: false, profile: pack.profile, failures: [{ file: ".", diagnostics: [{ code: "NORN-FLOW-LITERAL", start: { line: 1, column: 1 }, end: { line: 1, column: 1 }, construct, message }] }] }, reads: [] })
+    const jsonSources = Result.try(() => projectJsonSources(root, dirs, realRoot))
+    if (Result.isFailure(jsonSources)) {
+      const error = jsonSources.failure
+      if (error instanceof DefinitionSourceError) return refused(error.construct, error.message)
+      return yield* Result.fail(error)
     }
-    const conflict = untrustedBase([...files, ...pack.artifacts])
-    if (conflict !== undefined) return refused("trusted base", conflict)
-  }
-  const owned = cellOwned([...files, ...pack.artifacts])
-  const sources = new Map(pack.sources)
-  for (const artifact of files) {
-    const id = artifactId(artifact)
-    if (sources.has(id)) return refused(id, `artifact ${id} is declared by a JSON source and by ${sources.get(id)}`)
-    sources.set(id, "json")
-  }
-  for (const artifact of owned) sources.set(artifactId(artifact), "registry/core")
-  const ids = new Set(pack.retained.map((definition) => definition.id))
-  const duplicate = definitions.find((definition) => ids.has(definition.id))
-  if (duplicate) return refused(duplicate.id, `definition ${duplicate.id} is declared by a JSON source and by a module`)
-  // Approvals ride the set wherever it is applied; questions and dashboards are
-  // the dev host's to install once it serves (`reads`).
-  const approvals = definitions.filter((definition): definition is RetainedDefinitionDoc => definition.kind === "approval")
-  return {
-    pack: { ...pack, artifacts: [...owned, ...files, ...pack.artifacts], ...(options.dev ? { baseArtifacts: devBase(pack.baseArtifacts, [...files, ...pack.artifacts]) } : {}), sources, retained: [...pack.retained, ...approvals] },
-    reads: definitions.filter((definition) => definition.kind !== "approval"),
-  }
+    const { artifacts: files, definitions } = jsonSources.success
+    if (options.dev) {
+      const ids = new Set(definitions.map((definition) => definition.id))
+      for (const { file, payload } of pack.questions) {
+        const id = (payload as { readonly name?: unknown }).name
+        if (typeof id !== "string" || id === "") return refused(file, `${file}: a lowered question has no name`)
+        if (ids.has(id)) return refused(id, `question ${id} is declared by more than one source`)
+        ids.add(id)
+        definitions.push({ kind: "question", id, payload })
+      }
+      const conflict = untrustedBase([...files, ...pack.artifacts])
+      if (conflict !== undefined) return refused("trusted base", conflict)
+    }
+    const owned = cellOwned([...files, ...pack.artifacts])
+    const sources = new Map(pack.sources)
+    for (const artifact of files) {
+      const id = artifactId(artifact)
+      if (sources.has(id)) return refused(id, `artifact ${id} is declared by a JSON source and by ${sources.get(id)}`)
+      sources.set(id, "json")
+    }
+    for (const artifact of owned) sources.set(artifactId(artifact), "registry/core")
+    const ids = new Set(pack.retained.map((definition) => definition.id))
+    const duplicate = definitions.find((definition) => ids.has(definition.id))
+    if (duplicate) return refused(duplicate.id, `definition ${duplicate.id} is declared by a JSON source and by a module`)
+    // Approvals ride the set wherever it is applied; questions and dashboards are
+    // the dev host's to install once it serves (`reads`).
+    const approvals = definitions.filter((definition): definition is RetainedDefinitionDoc => definition.kind === "approval")
+    return {
+      pack: { ...pack, artifacts: [...owned, ...files, ...pack.artifacts], ...(options.dev ? { baseArtifacts: devBase(pack.baseArtifacts, [...files, ...pack.artifacts]) } : {}), sources, retained: [...pack.retained, ...approvals] },
+      reads: definitions.filter((definition) => definition.kind !== "approval"),
+    }
+  }), error => error)
 }
 
 /** Shared project-vs-pack loader used by `norn check`, `norn compile`, `norn codegen`, and `norn plan|apply`. */
@@ -382,19 +390,21 @@ export interface InputPackOptions {
  * A pack that is not a project has none.
  */
 export function loadInputPack(input: string, options: InputPackOptions = {}): { readonly pack: PackResult; readonly omitted: OmittedDefinition[] } {
-  const full = resolve(input)
-  const stat = statSync(full)
-  const unsafe = options.forbidUnsafeZen !== undefined ? { forbidUnsafeZen: options.forbidUnsafeZen } : {}
-  if (stat.isDirectory() && existsSync(join(full, "norn.json"))) {
-    const { root, manifest } = readProject(full)
-    const effective = options.overrideProjectScope && options.scope ? { ...manifest, scope: options.scope } : manifest
-    return loadProjectPack(root, effective, unsafe)
-  }
-  if (!options.scope) throw new Error("--org and --env are required")
-  return {
-    pack: compilePack(full, { scope: options.scope, root: process.cwd(), ...unsafe, ...(stat.isFile() ? { modules: [full] } : {}) }),
-    omitted: [],
-  }
+  return Result.getOrThrowWith(Result.gen(function* () {
+    const full = resolve(input)
+    const stat = statSync(full)
+    const unsafe = options.forbidUnsafeZen !== undefined ? { forbidUnsafeZen: options.forbidUnsafeZen } : {}
+    if (stat.isDirectory() && existsSync(join(full, "norn.json"))) {
+      const { root, manifest } = readProject(full)
+      const effective = options.overrideProjectScope && options.scope ? { ...manifest, scope: options.scope } : manifest
+      return loadProjectPack(root, effective, unsafe)
+    }
+    if (!options.scope) return yield* Result.fail(new ValidationError("--org and --env are required"))
+    return {
+      pack: compilePack(full, { scope: options.scope, root: process.cwd(), ...unsafe, ...(stat.isFile() ? { modules: [full] } : {}) }),
+      omitted: [],
+    }
+  }), error => error)
 }
 
 /** Compile every top-level module of every source directory as one set. */
@@ -426,20 +436,21 @@ function option(args: readonly string[], name: string): string | undefined {
 
 export function main(args: readonly string[]): void {
   let project: { root: string; manifest: Project }
-  try { project = readProject(option(args, "--project") ?? process.cwd()) }
-  catch (error) {
+  const projectResult = Result.try(() => readProject(option(args, "--project") ?? process.cwd()))
+  if (Result.isFailure(projectResult)) {
+    const error = projectResult.failure
     emit({ event: "fatal", diagnostic: error instanceof ProjectError ? error.diagnostic : { code: "cli.project.io", message: String(error) } })
     process.exit(3)
-  }
+  } else { project = projectResult.success }
   const { root, manifest } = project
   let gen = 0
   const compile = () => {
     gen += 1
-    try { emit(compileProject(root, manifest, gen)) }
-    catch (error) {
+    const operationResult = Result.try(() => { emit(compileProject(root, manifest, gen)) })
+    if (Result.isFailure(operationResult)) {
+      const error = operationResult.failure
       // The digest can fail for the same reason the compile did; the worker survives either.
-      let digest = ""
-      try { digest = sourceDigest(root, manifest) } catch { /* reported below */ }
+      const digest = Result.getOrElse(Result.try(() => sourceDigest(root, manifest)), () => "")
       emit({ event: "compiled", gen, sourceDigest: digest, ok: false,
         diagnostics: [error instanceof ProjectError ? error.diagnostic
           : { code: "cli.compile.internal", message: `The compiler failed on this source: ${String(error)}` }] })
@@ -454,8 +465,7 @@ export function main(args: readonly string[]): void {
     timer = setTimeout(compile, 50)
   }
   // A source that resolves outside the project is reported by each compile, never watched.
-  let dirs: ResolvedSourceDir[] = []
-  try { dirs = sourceDirs(root, manifest) } catch { /* reported by compile() above */ }
+  const dirs = Result.getOrElse(Result.try(() => sourceDirs(root, manifest)), () => [])
   const watchers: FSWatcher[] = []
   for (const dir of dirs) {
     const watcher = watch(dir.real, { recursive: true }, changed)

@@ -2,7 +2,7 @@
 /** Compile typed definitions and run the authoritative Rust checker ABI. */
 import { Cause, Effect, Result } from "effect"
 import { ProjectError } from "./project.ts"
-import { existsSync, statSync, writeFileSync } from "node:fs"
+import { existsSync, statSync, writeFileSync } from "./file-system.ts"
 import { join, resolve } from "node:path"
 import { ProfileChecker, compileDashboards, compileQuestions } from "./native-compiler.ts"
 import { loadChecker, sourceMappedDiagnostics, staleCheckerWarning } from "./checker-abi.ts"

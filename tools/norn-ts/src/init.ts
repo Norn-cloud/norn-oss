@@ -1,5 +1,6 @@
-import { Cause, Effect } from "effect"
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { ValidationError } from "./validation.ts"
+import { Cause, Effect, Result } from "effect"
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "./file-system.ts"
 import { basename, dirname, join, posix, resolve } from "node:path"
 import { traitFiles } from "./agent-traits.ts"
 import { buildInfo, type BuildInfo } from "./build-info.ts"
@@ -17,56 +18,62 @@ export function distribution(root: string = TOOL_ROOT): "repository" | "publishe
  * them (a version on a registry, or a tarball address).
  */
 export function projectDependencies(mode: "repository" | "published" = distribution(), build: BuildInfo | undefined = buildInfo()) {
-  const pinned = { effect: "4.2.0" }
-  if (mode === "repository") return { "@norn/cli": `file:${TOOL_ROOT}`, "@norn/authoring": `file:${TOOL_ROOT}`, ...pinned }
-  const cli = build?.packages["@norn/cli"]
-  const authoring = build?.packages["@norn/authoring"]
-  if (!cli || !authoring) throw new ProjectError("cli.setup.unpublished", "Published distribution is unavailable; run init from the repository.", 3)
-  return { "@norn/cli": cli, "@norn/authoring": authoring, ...pinned }
+  return Result.getOrThrowWith(Result.gen(function* () {
+    const pinned = { effect: "4.2.0" }
+    if (mode === "repository") return { "@norn/cli": `file:${TOOL_ROOT}`, "@norn/authoring": `file:${TOOL_ROOT}`, ...pinned }
+    const cli = build?.packages["@norn/cli"]
+    const authoring = build?.packages["@norn/authoring"]
+    if (!cli || !authoring) return yield* Result.fail(new ProjectError("cli.setup.unpublished", "Published distribution is unavailable; run init from the repository.", 3))
+    return { "@norn/cli": cli, "@norn/authoring": authoring, ...pinned }
+  }), error => error)
 }
 
 /** Normalizes and validates one scaffold-relative file path, rejecting traversal, absolute paths, and `.github` segments. */
 export function normalizeScaffoldPath(rawPath: string): string {
-  const slashed = rawPath.replaceAll("\\", "/")
-  if (slashed.length === 0 || slashed.includes("\0") || slashed.startsWith("/") || /^[A-Z]:/i.test(slashed)) {
-    throw new Error(`Refusing to scaffold invalid path "${rawPath}": scaffold paths must be non-empty relative paths.`)
-  }
-  const normalized = posix.normalize(slashed)
-  if (
-    normalized.length === 0 ||
-    normalized === "." ||
-    normalized === ".." ||
-    normalized.startsWith("../") ||
-    normalized.startsWith("/") ||
-    normalized.endsWith("/")
-  ) {
-    throw new Error(`Refusing to scaffold path outside project root "${rawPath}".`)
-  }
-  const segments = normalized.split("/")
-  for (const segment of segments) {
-    if (segment.length === 0 || segment === "." || segment === "..") {
-      throw new Error(`Refusing to scaffold invalid path segment in "${rawPath}".`)
+  return Result.getOrThrowWith(Result.gen(function* () {
+    const slashed = rawPath.replaceAll("\\", "/")
+    if (slashed.length === 0 || slashed.includes("\0") || slashed.startsWith("/") || /^[A-Z]:/i.test(slashed)) {
+      return yield* Result.fail(new ValidationError(`Refusing to scaffold invalid path "${rawPath}": scaffold paths must be non-empty relative paths.`))
     }
-    if (segment.toLowerCase() === ".github") {
-      throw new Error(`Refusing to scaffold CI file "${rawPath}": downstream Norn apps verify locally/in-browser with zero CI.`)
+    const normalized = posix.normalize(slashed)
+    if (
+      normalized.length === 0 ||
+      normalized === "." ||
+      normalized === ".." ||
+      normalized.startsWith("../") ||
+      normalized.startsWith("/") ||
+      normalized.endsWith("/")
+    ) {
+      return yield* Result.fail(new ValidationError(`Refusing to scaffold path outside project root "${rawPath}".`))
     }
-  }
-  return normalized
+    const segments = normalized.split("/")
+    for (const segment of segments) {
+      if (segment.length === 0 || segment === "." || segment === "..") {
+        return yield* Result.fail(new ValidationError(`Refusing to scaffold invalid path segment in "${rawPath}".`))
+      }
+      if (segment.toLowerCase() === ".github") {
+        return yield* Result.fail(new ValidationError(`Refusing to scaffold CI file "${rawPath}": downstream Norn apps verify locally/in-browser with zero CI.`))
+      }
+    }
+    return normalized
+  }), error => error)
 }
 
 /** Validates and normalizes scaffold files once so guards and disk writes operate on the exact same paths. */
 export function validateScaffoldFiles(files: Readonly<Record<string, string>>): Array<readonly [string, string]> {
-  const seen = new Set<string>()
-  const validated: Array<readonly [string, string]> = []
-  for (const [rawPath, content] of Object.entries(files)) {
-    const relPath = normalizeScaffoldPath(rawPath)
-    if (seen.has(relPath)) {
-      throw new Error(`Refusing duplicate scaffold path "${rawPath}" (normalizes to "${relPath}").`)
+  return Result.getOrThrowWith(Result.gen(function* () {
+    const seen = new Set<string>()
+    const validated: Array<readonly [string, string]> = []
+    for (const [rawPath, content] of Object.entries(files)) {
+      const relPath = normalizeScaffoldPath(rawPath)
+      if (seen.has(relPath)) {
+        return yield* Result.fail(new ValidationError(`Refusing duplicate scaffold path "${rawPath}" (normalizes to "${relPath}").`))
+      }
+      seen.add(relPath)
+      validated.push([relPath, content])
     }
-    seen.add(relPath)
-    validated.push([relPath, content])
-  }
-  return validated
+    return validated
+  }), error => error)
 }
 
 /** Fail-closed guard: downstream Norn apps verify locally/in-browser with zero CI and must never scaffold `.github/` files. */
@@ -125,39 +132,41 @@ interface PackLayout {
  * project compiles them with its own `src`.
  */
 function packTemplate(name: PackTemplateName): PackLayout {
-  if (distribution() !== "repository") throw new ProjectError("cli.project.usage", `The ${name} template reads the packs from a Norn checkout; run norn init from the repository.`, 2)
-  const registry = join(TOOL_ROOT, "../../registry")
-  const profile = JSON.parse(readFileSync(join(TOOL_ROOT, "templates", name, "template.json"), "utf8")) as PackProfile
-  const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`
-  const files: Record<string, string> = {}
-  const coreOrRea = (id: string) => {
-    const corePath = join(registry, "core/artifacts", `${id}.json`)
-    return existsSync(corePath) ? corePath : join(registry, "packs/rea/artifacts", `${id}.json`)
-  }
-  for (const id of profile.core) files[`definitions/core/${id}.json`] = readFileSync(coreOrRea(id), "utf8")
-  for (const pack of profile.packs) {
-    const dir = join(registry, "packs", pack, "artifacts")
-    for (const file of readdirSync(dir).filter((name) => name.endsWith(".json")).sort()) files[`definitions/packs/${pack}/${file}`] = readFileSync(join(dir, file), "utf8")
-  }
-  const systems = profile.data ?? []
-  const data = systems.map((system) => `data/${system}.json`)
-  for (const system of systems) files[`data/${system}.json`] = readFileSync(join(registry, "packs", system, "synthetic.json"), "utf8")
-  if (profile.seed !== undefined) files["seed/calls.json"] = readFileSync(join(registry, profile.seed), "utf8")
-  for (const { kind, from, id } of profile.definitions ?? []) {
-    const documents = JSON.parse(readFileSync(join(registry, from), "utf8")) as Array<Record<string, unknown>>
-    if (kind === "dashboard" && (documents.length !== 1 || id === undefined)) throw new Error(`${from}: a seeded dashboard file holds one dashboard and the template names its id`)
-    for (const payload of documents) {
-      const named = kind === "question" ? payload["name"] : id
-      if (typeof named !== "string" || named === "") throw new Error(`${from}: a seeded ${kind} has no id`)
-      files[`definitions/questions/${named}.json`] = json({ kind, id: named, payload })
+  return Result.getOrThrowWith(Result.gen(function* () {
+    if (distribution() !== "repository") return yield* Result.fail(new ProjectError("cli.project.usage", `The ${name} template reads the packs from a Norn checkout; run norn init from the repository.`, 2))
+    const registry = join(TOOL_ROOT, "../../registry")
+    const profile = JSON.parse(readFileSync(join(TOOL_ROOT, "templates", name, "template.json"), "utf8")) as PackProfile
+    const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`
+    const files: Record<string, string> = {}
+    const coreOrRea = (id: string) => {
+      const corePath = join(registry, "core/artifacts", `${id}.json`)
+      return existsSync(corePath) ? corePath : join(registry, "packs/rea/artifacts", `${id}.json`)
     }
-  }
-  return {
-    sources: ["definitions/core", ...profile.packs.map((pack) => `definitions/packs/${pack}`), ...(profile.definitions?.length ? ["definitions/questions"] : [])],
-    files, data,
-    ...(profile.principals === undefined ? {} : { principals: profile.principals }),
-    seeded: profile.seed !== undefined,
-  }
+    for (const id of profile.core) files[`definitions/core/${id}.json`] = readFileSync(coreOrRea(id), "utf8")
+    for (const pack of profile.packs) {
+      const dir = join(registry, "packs", pack, "artifacts")
+      for (const file of readdirSync(dir).filter((name) => name.endsWith(".json")).sort()) files[`definitions/packs/${pack}/${file}`] = readFileSync(join(dir, file), "utf8")
+    }
+    const systems = profile.data ?? []
+    const data = systems.map((system) => `data/${system}.json`)
+    for (const system of systems) files[`data/${system}.json`] = readFileSync(join(registry, "packs", system, "synthetic.json"), "utf8")
+    if (profile.seed !== undefined) files["seed/calls.json"] = readFileSync(join(registry, profile.seed), "utf8")
+    for (const { kind, from, id } of profile.definitions ?? []) {
+      const documents = JSON.parse(readFileSync(join(registry, from), "utf8")) as Array<Record<string, unknown>>
+      if (kind === "dashboard" && (documents.length !== 1 || id === undefined)) return yield* Result.fail(new ValidationError(`${from}: a seeded dashboard file holds one dashboard and the template names its id`))
+      for (const payload of documents) {
+        const named = kind === "question" ? payload["name"] : id
+        if (typeof named !== "string" || named === "") return yield* Result.fail(new ValidationError(`${from}: a seeded ${kind} has no id`))
+        files[`definitions/questions/${named}.json`] = json({ kind, id: named, payload })
+      }
+    }
+    return {
+      sources: ["definitions/core", ...profile.packs.map((pack) => `definitions/packs/${pack}`), ...(profile.definitions?.length ? ["definitions/questions"] : [])],
+      files, data,
+      ...(profile.principals === undefined ? {} : { principals: profile.principals }),
+      seeded: profile.seed !== undefined,
+    }
+  }), error => error)
 }
 
 const initProject = Effect.fnUntraced(function* (args: readonly string[]) {

@@ -1,3 +1,5 @@
+import { Result } from "effect"
+import { ValidationError } from "../validation.ts"
 import * as S from "./schema.ts"
 import { fn, taggedError, type FnRef } from "./flow.ts"
 
@@ -53,18 +55,20 @@ const ACTION_STEP_PIN_FIELDS: ReadonlyMap<ActionStepPinField, S.ValueSchema> = n
 ])
 
 function actionStepPinSchema(fields: ReadonlyArray<ActionStepPinField>): S.ObjectSchema {
-  if (fields.length === 0) {
-    throw new Error("actionFn pinFields must declare at least one pin field (empty pin `{}` is rejected by norn.action@1)")
-  }
-  const properties: Record<string, S.ValueSchema> = {}
-  for (const field of fields) {
-    const schema = ACTION_STEP_PIN_FIELDS.get(field)
-    if (schema === undefined) {
-      throw new Error(`unknown actionFn pin field: ${String(field)}`)
+  return Result.getOrThrowWith(Result.gen(function* () {
+    if (fields.length === 0) {
+      return yield* Result.fail(new ValidationError("actionFn pinFields must declare at least one pin field (empty pin `{}` is rejected by norn.action@1)"))
     }
-    properties[field] = schema
-  }
-  return S.record(properties)
+    const properties: Record<string, S.ValueSchema> = {}
+    for (const field of fields) {
+      const schema = ACTION_STEP_PIN_FIELDS.get(field)
+      if (schema === undefined) {
+        return yield* Result.fail(new ValidationError(`unknown actionFn pin field: ${String(field)}`))
+      }
+      properties[field] = schema
+    }
+    return S.record(properties)
+  }), error => error)
 }
 
 export function actionFn(
@@ -101,33 +105,37 @@ const QUESTION_FRESHNESS_FIELDS: ReadonlyMap<QuestionFreshnessField, S.ValueSche
 ])
 
 function questionStepPinSchema(fields: ReadonlyArray<QuestionStepPinField>): S.ObjectSchema {
-  if (fields.length === 0) {
-    throw new Error("questionFn pinFields must declare at least one pin field (empty pin `{}` is rejected by norn.question@1)")
-  }
-  const properties: Record<string, S.ValueSchema> = {}
-  for (const field of fields) {
-    const schema = ACTION_STEP_PIN_FIELDS.get(field)
-    if (schema === undefined) {
-      throw new Error(`unknown questionFn pin field: ${String(field)}`)
+  return Result.getOrThrowWith(Result.gen(function* () {
+    if (fields.length === 0) {
+      return yield* Result.fail(new ValidationError("questionFn pinFields must declare at least one pin field (empty pin `{}` is rejected by norn.question@1)"))
     }
-    properties[field] = schema
-  }
-  return S.record(properties)
+    const properties: Record<string, S.ValueSchema> = {}
+    for (const field of fields) {
+      const schema = ACTION_STEP_PIN_FIELDS.get(field)
+      if (schema === undefined) {
+        return yield* Result.fail(new ValidationError(`unknown questionFn pin field: ${String(field)}`))
+      }
+      properties[field] = schema
+    }
+    return S.record(properties)
+  }), error => error)
 }
 
 function questionFreshnessSchema(fields: ReadonlyArray<QuestionFreshnessField>): S.ObjectSchema {
-  if (fields.length === 0) {
-    throw new Error("questionFn freshnessFields must declare at least one freshness field (empty freshness `{}` is rejected by norn.question@1)")
-  }
-  const properties: Record<string, S.ValueSchema> = {}
-  for (const field of fields) {
-    const schema = QUESTION_FRESHNESS_FIELDS.get(field)
-    if (schema === undefined) {
-      throw new Error(`unknown questionFn freshness field: ${String(field)}`)
+  return Result.getOrThrowWith(Result.gen(function* () {
+    if (fields.length === 0) {
+      return yield* Result.fail(new ValidationError("questionFn freshnessFields must declare at least one freshness field (empty freshness `{}` is rejected by norn.question@1)"))
     }
-    properties[field] = schema
-  }
-  return S.record(properties)
+    const properties: Record<string, S.ValueSchema> = {}
+    for (const field of fields) {
+      const schema = QUESTION_FRESHNESS_FIELDS.get(field)
+      if (schema === undefined) {
+        return yield* Result.fail(new ValidationError(`unknown questionFn freshness field: ${String(field)}`))
+      }
+      properties[field] = schema
+    }
+    return S.record(properties)
+  }), error => error)
 }
 
 const QUESTION_REVISION_SCHEMA = S.record({
@@ -184,23 +192,25 @@ function isQuestionParamScalar(schema: S.ValueSchema): boolean {
 }
 
 function validateQuestionParamsSchema(params: S.ObjectSchema): S.ObjectSchema {
-  if (params.type !== "object") {
-    throw new Error("questionFn params schema must have type object")
-  }
-  const extra = params.additionalProperties as unknown
-  if (extra !== false) {
-    if (typeof extra !== "object" || extra === null || !isQuestionParamScalar(extra as S.ValueSchema)) {
-      throw new Error("questionFn params schema must set additionalProperties to false or a scalar schema")
+  return Result.getOrThrowWith(Result.gen(function* () {
+    if (params.type !== "object") {
+      return yield* Result.fail(new ValidationError("questionFn params schema must have type object"))
     }
-  }
-  if (params.properties !== undefined) {
-    for (const [name, field] of Object.entries(params.properties)) {
-      if (!isQuestionParamScalar(field)) {
-        throw new Error(`questionFn params field ${JSON.stringify(name)} must have a scalar schema`)
+    const extra = params.additionalProperties as unknown
+    if (extra !== false) {
+      if (typeof extra !== "object" || extra === null || !isQuestionParamScalar(extra as S.ValueSchema)) {
+        return yield* Result.fail(new ValidationError("questionFn params schema must set additionalProperties to false or a scalar schema"))
       }
     }
-  }
-  return params
+    if (params.properties !== undefined) {
+      for (const [name, field] of Object.entries(params.properties)) {
+        if (!isQuestionParamScalar(field)) {
+          return yield* Result.fail(new ValidationError(`questionFn params field ${JSON.stringify(name)} must have a scalar schema`))
+        }
+      }
+    }
+    return params
+  }), error => error)
 }
 
 export function questionFn(question: string, options?: QuestionFnOptions): FnRef {

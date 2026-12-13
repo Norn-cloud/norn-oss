@@ -1,5 +1,5 @@
 import { Data, Effect, Schema } from "effect"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "./file-system.ts"
 import { join } from "node:path"
 import { TOOL_ROOT } from "./profile.ts"
 

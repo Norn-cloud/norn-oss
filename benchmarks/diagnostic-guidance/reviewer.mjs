@@ -1,6 +1,6 @@
 import { printLine, decodeJson } from "../../tools/norn-ts/src/script-runtime.ts"
 // Frozen, deterministic contrast. This process only receives blinded JSONL.
-import { readFileSync } from "node:fs";
+import { readFileSync } from "../../tools/norn-ts/src/file-system.ts";
 import { overlap } from "./metrics.mjs";
 
 const answers = readFileSync(0, "utf8").trim().split("\n").map(line => {
