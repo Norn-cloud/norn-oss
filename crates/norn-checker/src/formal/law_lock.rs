@@ -896,7 +896,10 @@ impl Parser {
     }
 }
 
-fn parse_formula(source: &str, vars: &mut BTreeSet<String>) -> Result<BoolFormula, String> {
+pub(super) fn parse_formula(
+    source: &str,
+    vars: &mut BTreeSet<String>,
+) -> Result<BoolFormula, String> {
     if source.trim().is_empty() {
         return Err("empty expression".to_owned());
     }

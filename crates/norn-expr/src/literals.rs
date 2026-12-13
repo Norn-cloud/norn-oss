@@ -64,10 +64,13 @@ pub fn object_literals(program: &CoreProgram) -> Vec<ObjectLiteral> {
                 | Op::IntervalsOverlap { .. }
                 | Op::StartsWith { .. }
                 | Op::Take { .. }
+                | Op::Tokens { .. }
                 | Op::DaysBetween { .. }
+                | Op::SecondsBetween { .. }
                 | Op::AddDays { .. }
                 | Op::AddSeconds { .. }
                 | Op::ResolveLocalTimestamp { .. }
+                | Op::Tally { .. }
                 | Op::Match { .. }
                 | Op::Unwrap { .. }
                 | Op::List { .. }
@@ -180,10 +183,13 @@ fn collect_command_block(block: &Block, env: &mut ShapeEnv, out: &mut Vec<Object
             | Op::IntervalsOverlap { .. }
             | Op::StartsWith { .. }
             | Op::Take { .. }
+            | Op::Tokens { .. }
             | Op::DaysBetween { .. }
+            | Op::SecondsBetween { .. }
             | Op::AddDays { .. }
             | Op::AddSeconds { .. }
             | Op::ResolveLocalTimestamp { .. }
+            | Op::Tally { .. }
             | Op::Match { .. }
             | Op::Fold { .. }
             | Op::Unwrap { .. }

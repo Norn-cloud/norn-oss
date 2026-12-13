@@ -136,7 +136,24 @@ fn mapping_pool() -> Vec<Value> {
     mapping["payload"]["maps"][0]["properties"] =
         serde_json::to_value(vec![norn_ir::mapping::PropertyMap {
             property: norn_ir::PropertyId("id".into()),
-            value: norn_ir::ZenExpression("input.id".into()),
+            value: norn_ir::v2::core::CoreProgram {
+                params: norn_ir::v2::idx::IdxVec::new(),
+                tables: norn_ir::v2::idx::IdxVec::new(),
+                body: norn_ir::v2::core::Block {
+                    lets: vec![norn_ir::v2::core::Let {
+                        id: norn_ir::v2::idx::Idx::new(0),
+                        ty: norn_ir::v2::ty::CoreType::Text { max_bytes: 256 },
+                        op: norn_ir::v2::core::Op::Read {
+                            path: norn_ir::v2::core::ReadPath {
+                                alias: "input".into(),
+                                hops: Vec::new(),
+                                property: norn_ir::PropertyId("id".into()),
+                            },
+                        },
+                    }],
+                    result: norn_ir::v2::idx::Idx::new(0),
+                },
+            },
             nested: None,
         }])
         .expect("Rust-authored property map");

@@ -320,14 +320,6 @@ fn extract_scaled_range(
         | norn_core::Abs::Json => Err("unsupported Core type in exact affine lowering".into()),
     }
 }
-fn action_program(
-    expression: &norn_ir::ZenExpression,
-) -> Result<&norn_ir::v2::core::CoreProgram, String> {
-    Err(format!(
-        "untyped action expression `{}` is outside the finite profile",
-        expression.as_str()
-    ))
-}
 
 pub(super) fn expression(
     program: &norn_ir::v2::core::CoreProgram,
@@ -529,7 +521,7 @@ fn lower(
             "unsupported derivation target",
         )?;
         let lowered = expr::expression_bounded(
-            action_program(&derivation.expression)?,
+            &derivation.expression,
             &expr::BoundedBounds {
                 fields: &fields,
                 intervals: &field_bounds,
@@ -568,7 +560,7 @@ fn lower(
     let mut guards = Vec::new();
     for guard in &action.preconditions {
         let lowered = expr::expression_bounded(
-            action_program(guard)?,
+            guard,
             &expr::BoundedBounds {
                 fields: &fields,
                 intervals: &field_bounds,

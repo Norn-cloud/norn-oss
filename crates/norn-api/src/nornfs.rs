@@ -477,7 +477,13 @@ fn action_callable(action: &ActionRoot) -> Result<Callable, Refusal> {
     let mut notes: Vec<String> = action
         .preconditions
         .iter()
-        .map(|precondition| format!("@precondition {}", precondition.as_str()))
+        .map(|precondition| {
+            let digest =
+                norn_ir::canonical::domain_hash_hex(b"norn.core-program.v1\0", precondition)
+                    .unwrap_or_default();
+            let short = digest.get(..12).unwrap_or(digest.as_str());
+            format!("@precondition core:{short}")
+        })
         .collect();
     if let Some(kind) = target_kind(action) {
         notes.push(format!("@writes {kind}"));

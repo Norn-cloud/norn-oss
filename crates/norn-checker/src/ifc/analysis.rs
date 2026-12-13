@@ -245,17 +245,46 @@ pub(super) fn property_labels(object: &EffectiveObjectType, field: Option<&str>)
 }
 
 pub(super) fn slice_labels(
-    expression: &str,
+    expression: &CoreProgram,
+    slice: &[SliceDeclaration],
+    catalog: &EffectiveCatalog,
+) -> Labels {
+    if slice.is_empty() {
+        return Labels::new();
+    }
+    let paths = norn_expr::program_read_paths(expression, "slice");
+    labels_for_slice_paths(&paths, slice, catalog)
+}
+
+pub(super) fn slice_field_labels(
+    field: &str,
+    slice: &[SliceDeclaration],
+    catalog: &EffectiveCatalog,
+) -> Labels {
+    let trimmed = field.trim();
+    if slice.is_empty() || trimmed.is_empty() {
+        return Labels::new();
+    }
+    let segments: Vec<&str> = trimmed.split('.').collect();
+    if segments.first().copied() != Some("slice") {
+        return Labels::new();
+    }
+    let rest: Vec<String> = segments
+        .get(1..)
+        .unwrap_or_default()
+        .iter()
+        .map(|segment| (*segment).to_owned())
+        .collect();
+    let paths = BTreeSet::from([rest]);
+    labels_for_slice_paths(&paths, slice, catalog)
+}
+
+fn labels_for_slice_paths(
+    paths: &BTreeSet<Vec<String>>,
     slice: &[SliceDeclaration],
     catalog: &EffectiveCatalog,
 ) -> Labels {
     let mut labels = Labels::new();
-    if slice.is_empty() || expression.trim().is_empty() {
-        return labels;
-    }
-    let Ok(paths) = norn_expr::expression_read_paths(expression, "slice") else {
-        return [MarkingId(UNKNOWN.to_owned())].into_iter().collect();
-    };
     for path in paths {
         for entry in slice
             .iter()

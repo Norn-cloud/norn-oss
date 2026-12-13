@@ -348,10 +348,13 @@ fn check_scaled_block(
             | Op::IntervalsOverlap { .. }
             | Op::StartsWith { .. }
             | Op::Take { .. }
+            | Op::Tokens { .. }
             | Op::DaysBetween { .. }
+            | Op::SecondsBetween { .. }
             | Op::AddDays { .. }
             | Op::AddSeconds { .. }
             | Op::ResolveLocalTimestamp { .. }
+            | Op::Tally { .. }
             | Op::Match { .. }
             | Op::Unwrap { .. }
             | Op::Record { .. }

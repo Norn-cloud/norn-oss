@@ -230,7 +230,7 @@
     "sha256": {
       "crates/norn-checker/src/entity_instance.rs": "97b661a44f97eb130e8422284650f84af7be6e8c1d4698992137938e3b648a31",
       "crates/norn-core/src/num.rs": "11bbb5920c7da77502913ad69efc44cd17d344441ef8781268dca5804f72f7a5",
-      "crates/norn-expr/src/convert.rs": "7fc98471f71183a7354741d063155415b65224fb946c0598a76c63fe4b5023b0",
+      "crates/norn-expr/src/convert.rs": "94b1339b966c75b1eebe36c993e5e17bf3739e9f70d35ab457571ac435080d27",
       "crates/norn-ir/src/rounding.rs": "182b3bf1b069b06dbfc77cbc7f9d106ab4aa3da07f6d14d214b4f11fda949037",
       "crates/norn-ir/src/runtime.rs": "201c0735f442640988ce696cf9caa99166e3632830e67eae6d506fdd62c4c9f2",
       "crates/norn-ir/tests/golden/runtime-decimals.json": "d2c00559c1658176104d5d50a20272560ebd1a0dd6ec95ff1c5e3c7037fbc5da",

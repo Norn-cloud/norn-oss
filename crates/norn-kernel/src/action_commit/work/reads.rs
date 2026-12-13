@@ -37,12 +37,15 @@ fn visit_core_lets(program: &CoreProgram, visit: &mut impl FnMut(&Let)) {
                 | Op::IntervalsOverlap { .. }
                 | Op::StartsWith { .. }
                 | Op::Take { .. }
+                | Op::Tokens { .. }
                 | Op::DaysBetween { .. }
+                | Op::SecondsBetween { .. }
                 | Op::AddDays { .. }
                 | Op::AddSeconds { .. }
                 | Op::ResolveLocalTimestamp { .. }
                 | Op::ListConcat { .. }
                 | Op::ScaledBinary { .. }
+                | Op::Tally { .. }
                 | Op::Match { .. }
                 | Op::Unwrap { .. }
                 | Op::Record { .. }
@@ -155,12 +158,15 @@ pub(crate) fn core_root_reads(program: &CoreProgram, root: &str) -> Result<CoreR
         | Op::IntervalsOverlap { .. }
         | Op::StartsWith { .. }
         | Op::Take { .. }
+        | Op::Tokens { .. }
         | Op::DaysBetween { .. }
+        | Op::SecondsBetween { .. }
         | Op::AddDays { .. }
         | Op::AddSeconds { .. }
         | Op::ResolveLocalTimestamp { .. }
         | Op::ListConcat { .. }
         | Op::ScaledBinary { .. }
+        | Op::Tally { .. }
         | Op::If { .. }
         | Op::Match { .. }
         | Op::Fold { .. }
@@ -270,12 +276,15 @@ pub(crate) fn core_owned_row_self_properties(
             | Op::IntervalsOverlap { .. }
             | Op::StartsWith { .. }
             | Op::Take { .. }
+            | Op::Tokens { .. }
             | Op::DaysBetween { .. }
+            | Op::SecondsBetween { .. }
             | Op::AddDays { .. }
             | Op::AddSeconds { .. }
             | Op::ResolveLocalTimestamp { .. }
             | Op::ListConcat { .. }
             | Op::ScaledBinary { .. }
+            | Op::Tally { .. }
             | Op::If { .. }
             | Op::Match { .. }
             | Op::Fold { .. }

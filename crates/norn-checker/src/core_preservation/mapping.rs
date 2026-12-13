@@ -275,11 +275,11 @@ fn check_one_map(
         let mut inputs: BTreeSet<String> = BTreeSet::new();
         for field in &needed {
             if let Some(Slot::Coded(expression)) = state.slots.get(field) {
-                inputs.extend(input_fields(expression.source()).unwrap_or_default());
+                inputs.extend(input_fields(expression.program()).unwrap_or_default());
             }
         }
         if let Some(when) = map.when.as_ref().filter(|_| state.guard.is_some()) {
-            inputs.extend(input_fields(when.as_str()).unwrap_or_default());
+            inputs.extend(input_fields(when).unwrap_or_default());
         }
         let ordered: Vec<String> = inputs.into_iter().collect();
         let Some(assignments) = expand_assignments(&ordered, coded) else {

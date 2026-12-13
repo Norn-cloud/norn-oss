@@ -1678,4 +1678,3 @@ fn set_finding(
         remediation: crate::RemediationHint::Suggested(remediation),
     }
 }
-

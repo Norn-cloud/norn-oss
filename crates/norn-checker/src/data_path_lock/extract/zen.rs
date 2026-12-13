@@ -2,6 +2,8 @@
 
 use std::collections::BTreeSet;
 
+use norn_ir::v2::core::CoreProgram;
+
 use super::{Facts, Scope, input_source};
 
 enum Reference {
@@ -10,17 +12,37 @@ enum Reference {
     Ignored,
 }
 
+pub(super) fn core_facts(scope: &Scope<'_>, program: &CoreProgram, facts: &mut Facts) {
+    for param in program.params.iter() {
+        record_reference(scope, &param.name, facts);
+    }
+    for path in program.read_paths() {
+        let mut segments = Vec::with_capacity(path.hops.len().saturating_add(2));
+        segments.push(path.alias.as_str());
+        for hop in &path.hops {
+            segments.push(hop.as_str());
+        }
+        segments.push(path.property.as_str());
+        let joined = segments.join(".");
+        record_reference(scope, &joined, facts);
+    }
+}
+
 pub(super) fn zen_facts(scope: &Scope<'_>, text: &str, facts: &mut Facts) {
     for name in zen_identifiers(text) {
-        match resolve_reference(scope, &name) {
-            Reference::Source(source) => {
-                facts.sources.insert(source);
-            }
-            Reference::Opaque(edge) => {
-                facts.opaque.insert(edge);
-            }
-            Reference::Ignored => {}
+        record_reference(scope, &name, facts);
+    }
+}
+
+fn record_reference(scope: &Scope<'_>, name: &str, facts: &mut Facts) {
+    match resolve_reference(scope, name) {
+        Reference::Source(source) => {
+            facts.sources.insert(source);
         }
+        Reference::Opaque(edge) => {
+            facts.opaque.insert(edge);
+        }
+        Reference::Ignored => {}
     }
 }
 
