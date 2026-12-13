@@ -2,12 +2,10 @@ use norn_checker::completeness::compare;
 use norn_ir::completeness::{Origin, Probe, probe_schema, report_schema};
 
 #[test]
-#[allow(clippy::expect_used, reason = "generated schema contract oracle")]
 fn generated_contract_and_permutation() -> Result<(), Box<dyn std::error::Error>> {
     let probe: Probe =
-        serde_json::from_str(include_str!("../../../fixtures/completeness/commerce.json"))
-            .expect("probe fixture");
-    let report = compare(&probe).expect("synthetic completeness report");
+        serde_json::from_str(include_str!("../../../fixtures/completeness/commerce.json"))?;
+    let report = compare(&probe)?;
     assert_eq!(report.origin, Origin::Synthetic);
     let probe = serde_json::to_value(probe)?;
     let report = serde_json::to_value(report)?;

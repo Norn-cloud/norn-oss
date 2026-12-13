@@ -55,7 +55,7 @@ fn property(name: &str) -> EffectiveProperty {
 #[test]
 fn core_units_is_the_exact_generated_admitted_catalog() -> std::io::Result<()> {
     let path = "../../registry/core/artifacts/core.units.json";
-    let pack = units::pack().expect("pack");
+    let pack = units::pack()?;
     norn_testkit::finite::check_oracle([path], |file| {
         crate::checker_fixture::golden(file, &serde_json::to_string_pretty(&pack)?)
     })?;

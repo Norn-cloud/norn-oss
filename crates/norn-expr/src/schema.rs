@@ -978,7 +978,7 @@ mod tests {
     fn type_array(names: &[&str]) -> JsonValue {
         schema_value(serde_json::json!({"type": names}))
     }
-    fn action_record(json_type: JsonValue, nullable_type: JsonValue) -> JsonValue {
+    fn action_record(json_type: &JsonValue, nullable_type: &JsonValue) -> JsonValue {
         schema_value(serde_json::json!({
             "type":"object",
             "properties":{"json":json_type,"email":nullable_type},
@@ -1031,14 +1031,14 @@ mod tests {
         );
         assert!(schema.check(&Value::Array(vec![num("2")]), "s").is_err());
         let email = schema_value(serde_json::json!({"type":"string"}));
-        assert!(Schema::parse_action(&action_record(object, email), "s").is_err());
+        assert!(Schema::parse_action(&action_record(&object, &email), "s").is_err());
     }
 
     #[test]
     fn action_profile_accepts_bounded_json_and_nullable_scalars() {
         let action = action_record(
-            type_array(&["null", "boolean", "number", "string", "array", "object"]),
-            type_array(&["string", "null"]),
+            &type_array(&["null", "boolean", "number", "string", "array", "object"]),
+            &type_array(&["string", "null"]),
         );
         assert!(Schema::parse(&action, "$input").is_err());
         let schema = Schema::parse_action(&action, "$input").unwrap();
@@ -1057,7 +1057,7 @@ mod tests {
             (extra, false),
         ];
         crate::check_property(cases, |(value, ok)| {
-            assert_eq!(schema.check(&value, "$input").is_ok(), ok)
+            assert_eq!(schema.check(&value, "$input").is_ok(), ok);
         });
     }
 

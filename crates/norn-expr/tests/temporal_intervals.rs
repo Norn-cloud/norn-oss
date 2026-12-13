@@ -29,61 +29,40 @@ use norn_core::{
     CoreEnv, EvalExit, Totality, ValidatedInputs, Value as CoreValue, admit_core, eval,
 };
 use norn_ir::v2::core::{Block, CoreProgram, Literal, Op, Param, TrapKind};
-use norn_ir::v2::idx::{Idx, IdxVec, ParamId, ValueId};
+use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
 use norn_ir::v2::ty::{CoreType, IntRange};
 
 fn overlap_program() -> CoreProgram {
-    let params = ["a0", "a1", "b0", "b1"]
-        .into_iter()
-        .map(|name| Param {
-            name: name.to_owned(),
-            ty: CoreType::Instant,
-        })
-        .collect();
+    let mut params = IdxVec::new();
+    let mut lets = Vec::new();
+    for name in ["a0", "a1", "b0", "b1"] {
+        let param = params
+            .push(Param {
+                name: name.into(),
+                ty: CoreType::Instant,
+            })
+            .expect("four parameters");
+        lets.push(core_let!(
+            param.raw(),
+            CoreType::Instant,
+            Op::Param { param }
+        ));
+    }
+    lets.push(core_let!(
+        4,
+        CoreType::Bool,
+        Op::IntervalsOverlap {
+            a_start: ValueId::from_raw(0),
+            a_end: ValueId::from_raw(1),
+            b_start: ValueId::from_raw(2),
+            b_end: ValueId::from_raw(3),
+        }
+    ));
     CoreProgram {
         params,
         tables: IdxVec::new(),
         body: Block {
-            lets: vec![
-                core_let!(
-                    0,
-                    CoreType::Instant,
-                    Op::Param {
-                        param: ParamId::from_raw(0)
-                    }
-                ),
-                core_let!(
-                    1,
-                    CoreType::Instant,
-                    Op::Param {
-                        param: ParamId::from_raw(1)
-                    }
-                ),
-                core_let!(
-                    2,
-                    CoreType::Instant,
-                    Op::Param {
-                        param: ParamId::from_raw(2)
-                    }
-                ),
-                core_let!(
-                    3,
-                    CoreType::Instant,
-                    Op::Param {
-                        param: ParamId::from_raw(3)
-                    }
-                ),
-                core_let!(
-                    4,
-                    CoreType::Bool,
-                    Op::IntervalsOverlap {
-                        a_start: ValueId::from_raw(0),
-                        a_end: ValueId::from_raw(1),
-                        b_start: ValueId::from_raw(2),
-                        b_end: ValueId::from_raw(3),
-                    }
-                ),
-            ],
+            lets,
             result: ValueId::from_raw(4),
         },
     }
@@ -591,7 +570,7 @@ fn tzdb_bundles_decode_and_catalog_enforces_immutable_releases()
                 (rel, hash, 597, false)
             );
             assert_eq!(
-                TzdbBundle::from_bytes_verified(raw, hash).expect("verify bundle"),
+                &TzdbBundle::from_bytes_verified(raw, hash).expect("verify bundle"),
                 b,
                 "{rel}"
             );

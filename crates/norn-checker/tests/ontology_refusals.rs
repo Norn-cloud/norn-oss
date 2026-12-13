@@ -38,17 +38,22 @@ type Expected = Option<(String, &'static str)>;
 
 #[allow(clippy::expect_used, reason = "typed fixture")]
 fn object<'a>(pack: &'a mut Value, list: &str, at: usize) -> &'a mut Map<String, Value> {
-    let item = &mut pack["payload"][list][at];
-    item.as_object_mut().expect("object")
+    pack.pointer_mut(&format!("/payload/{list}/{at}"))
+        .and_then(Value::as_object_mut)
+        .expect("pack item")
 }
 
 #[allow(clippy::expect_used, reason = "typed fixture")]
 fn mutate(pack: &mut Value, kind: Mutation, [m, s, t, o]: [usize; 4]) -> Expected {
-    let mapping = pack["payload"]["mappings"][m].clone();
-    let other = pack["payload"]["mappings"][o].clone();
-    let moved = other["termId"] != mapping["termId"] || other["sourceId"] != mapping["sourceId"];
     let text = pack.to_string();
-    let fresh = text.matches(&mapping["mappingId"].to_string()).count() == 1;
+    let mapping = object(pack, "mappings", m).clone();
+    let other = object(pack, "mappings", o);
+    let moved = ["termId", "sourceId"]
+        .iter()
+        .any(|&key| other.get(key) != mapping.get(key));
+    let current_id = mapping.get("mappingId").expect("mapping id");
+    let other_id = other.get("mappingId").expect("other mapping id").clone();
+    let fresh = text.matches(&current_id.to_string()).count() == 1;
     let (field, message) = match kind {
         Mutation::Field((field, value, message)) => {
             let value: Value = serde_json::from_str(value).expect("row value");
@@ -69,7 +74,7 @@ fn mutate(pack: &mut Value, kind: Mutation, [m, s, t, o]: [usize; 4]) -> Expecte
         Mutation::Cite(cited) => {
             let source = object(pack, "sources", s);
             source.insert("importMode".into(), json!("study_only"));
-            let own = source["sourceId"].clone();
+            let own = source.get("sourceId").expect("source id").clone();
             let id = cited.map_or(own, |id| json!(id));
             object(pack, "mappings", m).insert("sourceId".into(), id);
             ("sourceId", "study_only")
@@ -77,24 +82,23 @@ fn mutate(pack: &mut Value, kind: Mutation, [m, s, t, o]: [usize; 4]) -> Expecte
         Mutation::Successor(edge) => {
             let (successor, message) = match edge {
                 "missing" => (json!("mapping.missing"), Some("does not resolve")),
-                "self" => (
-                    mapping["mappingId"].clone(),
-                    Some("cannot supersede itself"),
-                ),
+                "self" => (current_id.clone(), Some("cannot supersede itself")),
                 "chain" if o != m => {
-                    let back = mapping["mappingId"].clone();
-                    object(pack, "mappings", o).insert("supersededByMappingId".into(), back);
-                    (other["mappingId"].clone(), Some("directly to an active"))
+                    object(pack, "mappings", o)
+                        .insert("supersededByMappingId".into(), current_id.clone());
+                    (other_id, Some("directly to an active"))
                 }
-                "moved" if moved => (other["mappingId"].clone(), Some("exact Norn term")),
+                "moved" if moved => (other_id, Some("exact Norn term")),
                 "replaced" if fresh => {
                     let exact = json!({"relation": "exact_match", "ratifiedBy": "principal.maintainers", "ratifiedAt": "2026-08-24T03:00:00Z"});
                     object(pack, "mappings", m)
                         .extend(exact.as_object().cloned().unwrap_or_default());
-                    let mut next = Value::Object(object(pack, "mappings", m).clone());
-                    next["mappingId"] = json!("mapping.replacement");
-                    let list = &mut pack["payload"]["mappings"];
-                    list.as_array_mut()?.push(next);
+                    let mut next = object(pack, "mappings", m).clone();
+                    next.insert("mappingId".into(), json!("mapping.replacement"));
+                    pack.pointer_mut("/payload/mappings")
+                        .and_then(Value::as_array_mut)
+                        .expect("mappings")
+                        .push(Value::Object(next));
                     (json!("mapping.replacement"), None)
                 }
                 _ => return None,
