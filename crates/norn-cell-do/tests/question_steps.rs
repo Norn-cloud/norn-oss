@@ -35,7 +35,6 @@ use norn_ir::{ArtifactEnvelope, RuntimeValue};
 use norn_kernel::{
     ActionAuthzRequest, ActionDenial, ActionReadAuthzRequest, ActionReadTypeAuthzRequest, FactKey,
 };
-use norn_testkit::insta;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -790,7 +789,6 @@ crate::storage::check(|| {
 #[rustfmt::skip]
 fn inherited_clearance_transitive_routes_transforms_and_isolation() {
 crate::storage::check(|| {
-    use std::fmt::Write as _;
     let obj_p = "/v1/objects/ops.TransitiveGuardRun/transitive";
     for synced in [true, false] {
         let c = Cell::open(true, false);
@@ -833,12 +831,15 @@ crate::storage::check(|| {
     c.sync(ERP_CFG, T0, false);
     assert_eq!((c.start(GFLOW, "reader-matrix", ADM).1["state"].as_str(), c.melt()), (Some("completed"), 200));
     let path = format!("/v1/objects/{GRUN}/reader-matrix");
-    let mut out = String::new();
-    for (name, auth, retry) in [("admin", ADM, true), ("member", MEM, false), ("blind", BLD, false), ("partial", PRT, false), ("row blind", RBL, true), ("row conditional", RCD, true)] {
+    for auth in [ADM, MEM, BLD, PRT, RBL, RCD] {
         let (os, obj) = c.get(&path, auth);
         if auth == PRT { withheld(&obj); }
-        writeln!(out, "{name}: object {os}, run {}", c.get("/v1/runs/reader-matrix", auth).0).unwrap();
-        if retry { writeln!(out, "  retry {}", c.start_at(GFLOW, "reader-matrix", auth, T0_S + 6).0).unwrap(); }
+        let visible = matches!(auth, ADM | MEM);
+        assert_eq!(os, if visible || auth == PRT { 200 } else { 404 });
+        assert_eq!(c.get("/v1/runs/reader-matrix", auth).0, if visible { 200 } else { 404 });
+        if matches!(auth, ADM | RBL | RCD) {
+            assert_eq!(c.start_at(GFLOW, "reader-matrix", auth, T0_S + 6).0, if visible { 200 } else { 409 });
+        }
         if matches!(auth, BLD | PRT | RBL | RCD) { assert_eq!(c.get(&format!("{path}/history"), auth).0, 404); }
         if matches!(auth, BLD | RBL | RCD) { hides(&c, GRUN, "reader-matrix", auth); }
         if matches!(auth, BLD | PRT) {
@@ -847,18 +848,6 @@ crate::storage::check(|| {
         }
     }
     qrows(&c, RAQ, ADM, 1);
-    insta::assert_snapshot!(out, @r"
-        admin: object 200, run 200
-          retry 200
-        member: object 200, run 200
-        blind: object 404, run 404
-        partial: object 200, run 404
-        row blind: object 404, run 404
-          retry 409
-        row conditional: object 404, run 404
-          retry 409
-    ");
-
     assert_eq!(c.start_at(TFLOW, "q-iso-trans", ADM, T0_S + 7).1["state"], "completed");
     c.summary("ops.run_summary", r#"SELECT r.run_id AS run_id, r.status AS status FROM "ops.QuestionGuardRun" r"#, true, T0 + 8_000);
     let tp = "/v1/transforms/ops.run_summary/rows";

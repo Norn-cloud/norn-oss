@@ -102,9 +102,9 @@ pub(crate) fn with_command_id<T: Termination>(mut check: impl FnMut(&str) -> T) 
     });
 }
 
-macro_rules! check_all {
+macro_rules! assert_all {
     ($($law:ident),+ $(,)?) => {
         $( $crate::storage::check($law); )+
     };
 }
-pub(crate) use check_all;
+pub(crate) use assert_all;

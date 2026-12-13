@@ -582,7 +582,7 @@ mod tests {
 
     #[test]
     fn http_under_sqlite_spill_and_reopen() {
-        crate::storage::check_all!(
+        crate::storage::assert_all!(
             no_route_changes_the_definitions_on_the_dev_host,
             a_renamed_approval_keeps_its_action_gated,
             a_refused_approval_set_keeps_the_active_gates,

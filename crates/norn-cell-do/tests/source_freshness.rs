@@ -833,13 +833,20 @@ fn quarantine_sibling_correction_and_uncommitted_partial_laws() {
 }
 
 #[test]
+fn deep_poll_history_rebind_rewind_and_tamper_laws() {
+    crate::storage::assert_hegel(3, |case| {
+        let count = u64::from(case.draw(norn_testkit::hegel::generators::integers::<u8>()))
+            .saturating_add(4_105);
+        assert_poll_history(count);
+    });
+}
+
 #[allow(
     clippy::indexing_slicing,
     clippy::unwrap_used,
     reason = "fixed source fixture"
 )]
-fn deep_poll_history_rebind_rewind_and_tamper_laws() {
-    const POLLS: u64 = 4_105;
+fn assert_poll_history(count: u64) {
     const OTHER: &str = "other.mapping";
     let poll = |sc: &CellScope, map: &str, watermark: &str, tick| {
         cbatch(sc, ERP, map, "ok", watermark, T0.checked_add(tick).unwrap())
@@ -850,17 +857,16 @@ fn deep_poll_history_rebind_rewind_and_tamper_laws() {
         (store, scope)
     };
     let orig = ("2026-11-12 12:00:00", "SO-1");
-    for (reb, lo, hi, cur, at) in [
-        (false, 1, POLLS, orig, Some(POLLS)),
-        (true, 2, POLLS + 1, orig, None),
-        (
-            true,
-            2,
-            POLLS + 2,
-            ("2026-11-12 13:00:00", "SO-2"),
-            Some(POLLS + 2),
-        ),
-    ] {
+    for (reb, seeded) in [(false, true), (true, false), (true, true)] {
+        let lo = 1 + u64::from(reb);
+        let advanced = reb && seeded;
+        let hi = count + u64::from(reb) + u64::from(advanced);
+        let cur = if advanced {
+            ("2026-11-12 13:00:00", "SO-2")
+        } else {
+            orig
+        };
+        let at = seeded.then_some(hi);
         let (mut s, sc) = history_store(None);
         if reb {
             s.commit(&poll(&sc, OTHER, &owm(orig.0, orig.1), 1))
@@ -878,7 +884,7 @@ fn deep_poll_history_rebind_rewind_and_tamper_laws() {
         }
         let e = Env::from(s, sc);
         let q = e.oq();
-        let now = if reb { T0 + POLLS + 2 } else { 0 };
+        let now = if reb { T0 + count + 2 } else { 0 };
         if at.is_some() {
             let ans = e.eval(ADMIN, 0, &q);
             assert_eq!(ans["freshness"], "exact");
@@ -924,7 +930,7 @@ fn deep_poll_history_rebind_rewind_and_tamper_laws() {
     polls(
         &mut re,
         &sc,
-        (0_u64..POLLS).map(|k| {
+        (0_u64..count).map(|k| {
             poll(
                 &sc,
                 &format!("0000-map-{k:05}"),

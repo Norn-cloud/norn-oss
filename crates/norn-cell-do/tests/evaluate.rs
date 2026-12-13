@@ -156,7 +156,7 @@ fn evaluate(cell: &Cell, auth: Option<&str>, question: &Value) -> Response {
 
 #[test]
 fn evaluate_under_sqlite_spill_and_reopen() {
-    crate::storage::check_all!(
+    crate::storage::assert_all!(
         an_admitted_ad_hoc_question_answers_exactly_as_the_named_one,
         an_ad_hoc_answer_applies_d53_per_bucket,
         an_ungranted_metric_is_the_opaque_denial_never_a_diagnostic,

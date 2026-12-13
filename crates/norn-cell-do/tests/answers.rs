@@ -59,7 +59,7 @@ fn trace_query(answer: &Value, bucket: &str) -> String {
 
 #[test]
 fn answers_under_sqlite_spill_and_reopen() {
-    crate::storage::check_all!(
+    crate::storage::assert_all!(
         ungranted_foreign_and_anonymous_reads_share_one_denial,
         an_outsiders_question_is_answered_as_a_scope_with_no_cell_on_the_hosted_tenant,
         a_restarted_analytics_cell_answers_identically_without_reloading,

@@ -562,7 +562,7 @@ mod tests {
 
     #[test]
     fn definitions_under_sqlite_spill_and_reopen() {
-        crate::storage::check_all!(
+        crate::storage::assert_all!(
             a_refused_approval_installs_no_new_action,
             a_rename_retires_and_replaces_in_one_commit,
             a_refused_replacement_keeps_the_old_gate,

@@ -158,7 +158,7 @@ fn denial(cell: &mut Cell) -> Response {
 
 #[test]
 fn tenant_actions_under_sqlite_spill_and_reopen() {
-    crate::storage::check_all!(
+    crate::storage::assert_all!(
         an_action_is_callable_only_through_its_own_policy,
         kernel_call_records_are_read_by_admins_and_owners_only,
         relationship_and_context_conditions_never_permit,

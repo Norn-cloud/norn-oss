@@ -259,7 +259,7 @@ fn the_compiled_in_base_matches_the_reserved_seed() {
 
 #[test]
 fn provision_under_sqlite_spill_and_reopen() {
-    crate::storage::check_all!(
+    crate::storage::assert_all!(
         only_the_scoped_owner_can_provision_a_valid_submission,
         replay_keeps_the_receipt_and_pins_the_original_base,
         provisioned_connections_and_connector_access_follow_membership,

@@ -243,7 +243,7 @@ impl Cell {
 
 #[test]
 fn held_back_under_sqlite_spill_and_reopen() {
-    crate::storage::check_all!(
+    crate::storage::assert_all!(
         a_held_back_invoice_is_read_and_corrected_through_its_own_routes,
         a_host_without_its_lineage_key_says_so_to_its_members,
         a_link_law_change_is_checked_against_the_stored_documents,

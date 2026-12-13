@@ -32,7 +32,7 @@ use norn_cell_do::principal::{PrincipalResolver, TokenPrincipals};
 use norn_cell_do::seed;
 use norn_cell_do::server::{Response, Route};
 use norn_cell_do::tenant::{ACCESS_DECIDE_PATH, Gate, Served, Tenant};
-use norn_testkit::{hegel::generators::integers, insta};
+use norn_testkit::hegel::generators::integers;
 use serde_json::{Value, json};
 
 const LINEAGE_KEY: [u8; 32] = [7; 32];
@@ -902,7 +902,7 @@ fn provisioned(scope: &CellScope) -> Host {
     cell
 }
 
-fn park_direct_call(b: &mut Host) -> String {
+fn park_direct_call(b: &mut Host, key: &str) -> String {
     const RECORD: &str = "lab.batch.record";
     let artifacts: Vec<Value> = [
         include_str!("../../../fixtures/packs/batches/artifacts/lab.Batch.entity.json"),
@@ -933,7 +933,7 @@ fn park_direct_call(b: &mut Host) -> String {
         200,
     );
     let call = json!({"input":{"id":"b-parked-1","material":"copper","input_g":"100.000",
-        "output_g":"98.000","loss_g":"2.000","loss_reason":null},"idempotencyKey":"b-parked-1"});
+        "output_g":"98.000","loss_g":"2.000","loss_reason":null},"idempotencyKey":key});
     b.at(
         "member",
         "POST",
@@ -948,64 +948,67 @@ fn park_direct_call(b: &mut Host) -> String {
 
 #[test]
 fn a_parked_call_by_id_is_its_requesters_alone() {
-    let scope_b = seed::demo_scope();
-    let mut b = provisioned(&scope_b);
-    let parked = park_direct_call(&mut b);
-    let blank = "z".repeat(parked.len());
-    let at = query(&scope_b);
-    let named = format!("{at}&id={parked}");
-    let requester = user(&scope_b.org_id, "member");
-    let read =
-        |host: &mut Host, at: &str, auth: Option<&str>| send(host, "GET", REQUESTED, at, auth, "");
-    let own = read(&mut b, &named, Some(&requester));
-    assert_eq!(own.response.status, 200);
-    assert_eq!(json_of(&own.response)["items"][0]["id"], parked);
-    let mut nowhere = vacant(&scope_b);
-    for outsider in outsiders() {
-        let served = read(&mut b, &named, outsider.as_deref());
-        assert_eq!(served, read(&mut nowhere, &named, outsider.as_deref()));
-        assert_eq!(served.calls, 0);
-        assert!(!served.response.body.contains(&parked));
-    }
-    let compare = |host: &mut Host, org: &str, at: &str, role: &str, local| {
-        let auth = user(org, role);
-        let (named, absent) = (format!("{at}&id={parked}"), format!("{at}&id={blank}"));
-        read(host, &absent, Some(&auth));
-        let named = read(host, &named, Some(&auth));
-        let absent = read(host, &absent, Some(&auth));
-        assert_eq!(
-            (named.response.status, named.calls),
-            (absent.response.status, absent.calls),
-            "{org}/{role}"
-        );
-        assert!(!named.response.body.contains(&parked));
-        if local {
-            assert_eq!(json_of(&named.response)["items"], json!([]));
+    crate::storage::with_command_id(|key| {
+        let scope_b = seed::demo_scope();
+        let mut b = provisioned(&scope_b);
+        let parked = park_direct_call(&mut b, key);
+        let blank = "z".repeat(parked.len());
+        let at = query(&scope_b);
+        let named = format!("{at}&id={parked}");
+        let requester = user(&scope_b.org_id, "member");
+        let read = |host: &mut Host, at: &str, auth: Option<&str>| {
+            send(host, "GET", REQUESTED, at, auth, "")
+        };
+        let own = read(&mut b, &named, Some(&requester));
+        assert_eq!(own.response.status, 200);
+        assert_eq!(json_of(&own.response)["items"][0]["id"], parked);
+        let mut nowhere = vacant(&scope_b);
+        for outsider in outsiders() {
+            let served = read(&mut b, &named, outsider.as_deref());
+            assert_eq!(served, read(&mut nowhere, &named, outsider.as_deref()));
+            assert_eq!(served.calls, 0);
+            assert!(!served.response.body.contains(&parked));
         }
-    };
-    for approved in [false, true] {
-        if approved {
-            let choice = json!({"choice":"approve","idempotencyKey":"b-approve-1"});
-            b.at(
-                "owner",
-                "POST",
-                &format!("/v1/decisions/{parked}:decide"),
-                &choice,
-                200,
+        let compare = |host: &mut Host, org: &str, at: &str, role: &str, local| {
+            let auth = user(org, role);
+            let (named, absent) = (format!("{at}&id={parked}"), format!("{at}&id={blank}"));
+            read(host, &absent, Some(&auth));
+            let named = read(host, &named, Some(&auth));
+            let absent = read(host, &absent, Some(&auth));
+            assert_eq!(
+                (named.response.status, named.calls),
+                (absent.response.status, absent.calls),
+                "{org}/{role}"
             );
-            let own = read(&mut b, &named, Some(&requester));
-            assert_eq!(json_of(&own.response)["items"][0]["canRun"], true);
+            assert!(!named.response.body.contains(&parked));
+            if local {
+                assert_eq!(json_of(&named.response)["items"], json!([]));
+            }
+        };
+        for approved in [false, true] {
+            if approved {
+                let choice = json!({"choice":"approve","idempotencyKey":"b-approve-1"});
+                b.at(
+                    "owner",
+                    "POST",
+                    &format!("/v1/decisions/{parked}:decide"),
+                    &choice,
+                    200,
+                );
+                let own = read(&mut b, &named, Some(&requester));
+                assert_eq!(json_of(&own.response)["items"][0]["canRun"], true);
+            }
+            for role in ["owner", "admin", "viewer"] {
+                compare(&mut b, &scope_b.org_id, &at, role, true);
+            }
         }
-        for role in ["owner", "admin", "viewer"] {
-            compare(&mut b, &scope_b.org_id, &at, role, true);
+        let scope_a = scope(A, "prod");
+        let mut a = seeded(&scope_a, None);
+        let at_a = query(&scope_a);
+        for role in ROLES {
+            compare(&mut a, A, &at_a, role, false);
         }
-    }
-    let scope_a = scope(A, "prod");
-    let mut a = seeded(&scope_a, None);
-    let at_a = query(&scope_a);
-    for role in ROLES {
-        compare(&mut a, A, &at_a, role, false);
-    }
+    });
 }
 
 #[test]
@@ -1014,7 +1017,7 @@ fn incident_ids_do_not_leak_another_tenants_errors() {
     capture();
     let fresh = |cause: &str| {
         let response = respond(norn_api::refusal::Refusal::host(cause));
-        insta::allow_duplicates! { insta::assert_snapshot!(response.status.to_string(), @"500"); }
+        assert_eq!(response.status, 500);
         let doc = json_of(&response);
         let id = doc["incidentId"].as_str().unwrap();
         let hex = id.strip_prefix("inc-").unwrap();

@@ -160,7 +160,7 @@ mod cases {
 
     #[test]
     fn automations_u1_under_sqlite_spill_and_reopen() {
-        crate::storage::check_all!(
+        crate::storage::assert_all!(
             trigger_recorded_in_same_commit_and_replay_dedupes,
             committed_candidate_survives_reopen_and_aborted_write_records_none,
             approved_proposal_records_trigger_candidate_only_on_commit,

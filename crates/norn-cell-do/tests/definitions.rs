@@ -152,7 +152,7 @@ fn diag(code: &str, msg: String, ptr: &str) -> Vec<Diagnostic> {
 
 #[test]
 fn definitions_under_sqlite_spill_and_reopen() {
-    crate::storage::check_all!(
+    crate::storage::assert_all!(
         dashboard_admit_views_origins_and_code_lowering,
         views_questions_and_signoff_restatements_follow_the_contract,
         bindings_jcs_nfc_legacy_fallback_and_agents,

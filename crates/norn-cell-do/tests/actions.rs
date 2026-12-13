@@ -366,7 +366,7 @@ fn studio_refusals_match_the_client_contract() {
 
 #[test]
 fn actions_under_sqlite_spill_and_reopen() {
-    crate::storage::check_all!(
+    crate::storage::assert_all!(
         the_route_refuses_before_any_effect,
         the_catalog_lists_each_action_as_a_form_reads_it,
         the_catalog_is_the_call_gate_and_never_a_grant,

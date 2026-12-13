@@ -104,7 +104,7 @@ fn defs_at(demo: &Demo, authorization: Option<&str>, now: u64) -> server::Respon
 
 #[test]
 fn tokens_under_sqlite_spill_and_reopen() {
-    crate::storage::check_all!(
+    crate::storage::assert_all!(
         signed_session_authority_matches_the_scope_and_credential_model,
         access_documents_agree_with_declared_grants,
         anonymous_foreign_and_out_of_scope_access_reads_share_the_denial,
