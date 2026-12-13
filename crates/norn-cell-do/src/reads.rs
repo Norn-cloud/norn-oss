@@ -241,7 +241,3 @@ pub fn refresh<E: SqlEngine>(slot: &RwLock<ReadsState>, host: &DevHost<E>) {
     };
     install(slot, CompiledFrom::Version(version), compiled);
 }
-
-#[cfg(test)]
-#[path = "reads_tests.rs"]
-pub(crate) mod tests;

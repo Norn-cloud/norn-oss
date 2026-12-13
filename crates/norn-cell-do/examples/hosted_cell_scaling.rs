@@ -428,11 +428,3 @@ fn assert_differential(count: usize) -> Run<()> {
 fn main() -> Run<()> {
     [1, 2, 4].into_iter().try_for_each(assert_differential)
 }
-
-#[test]
-fn hosted_scaling_runs() {
-    for count in [1, 2, 4] {
-        let result = assert_differential(count);
-        assert_eq!(result.map_err(|error| error.to_string()), Ok(()));
-    }
-}

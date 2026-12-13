@@ -330,7 +330,11 @@ fn retry_timer() -> String {
 
 #[test]
 fn a_flow_timer_runs_under_its_runs_pinned_rule() {
-    crate::storage::run_property(|invoice| {
+    crate::storage::assert_hegel(4, |case| {
+        let invoice: &str = &format!(
+            "command-{}",
+            case.draw(norn_testkit::hegel::generators::integers::<u32>())
+        );
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("cell.sqlite");
         let file = || NativeEngine::open(&path, StoreOptions::default()).unwrap();

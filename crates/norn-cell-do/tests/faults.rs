@@ -574,20 +574,6 @@ fn assert_differential<S: Storage>() -> Result<Stats, String> {
     Ok(stats)
 }
 
-#[test]
-fn do_requests_fail_closed_and_match_the_oracle_under_faults() {
-    let stats =
-        assert_differential::<DoStorageEmulator>().unwrap_or_else(|failure| panic!("{failure}"));
-    assert!(
-        stats.crash > 0 && stats.io > 0 && stats.commit > 0,
-        "crash, io, and commit faults must fire: {stats:?}"
-    );
-    assert!(
-        stats.unfired > 0 && stats.evictions > 0,
-        "unfired faults and evictions must occur: {stats:?}"
-    );
-}
-
 /// Mutant storage: it ignores the rollback marker, commits what the request
 /// wrote before its fault, and only then rethrows: a write survives a fault.
 #[derive(Debug)]

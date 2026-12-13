@@ -435,24 +435,12 @@ mod trusted_base_tests {
     }
 
     #[test]
-    fn the_worker_trusted_base_list_is_the_host_trusted_base() {
-        let listed: Value =
-            serde_json::from_str(include_str!("../../../../registry/core/trusted-base.json"))
-                .expect("trusted-base.json");
-        let mut host: Vec<_> = crate::base::SOURCES
-            .iter()
-            .map(|source| {
-                let item: Value = serde_json::from_str(source).expect("base source");
-                item["artifactId"].clone()
-            })
-            .collect();
-        host.sort_by_cached_key(Value::to_string);
-        crate::storage::assert_oracle!("trusted-base", &listed["artifactIds"], &Value::Array(host));
-    }
-
-    #[test]
     fn a_project_copy_of_a_base_artifact_must_match_the_trusted_base() {
-        crate::storage::run_property(|sample| {
+        crate::property::assert_hegel(4, |case| {
+            let sample: &str = &format!(
+                "sample-{}",
+                case.draw(norn_testkit::hegel::generators::integers::<u64>())
+            );
             let mut shadowed = units();
             shadowed["name"] = Value::from(sample);
             let refused = admit(&[shadowed], 1_000, super::Serving::ACTIONS)

@@ -384,17 +384,6 @@ pub(crate) fn cell_on<E: SqlEngine>(engine: E, fresh: bool) -> Cell<E> {
     cell
 }
 
-pub(crate) fn cell_with_definition_blind_approver() -> Cell {
-    serve(
-        melt_store_on(
-            crate::storage::engine().unwrap(),
-            DERIVES_LOSS,
-            norn_api::action_admission::prepare_action_model,
-        ),
-        true,
-    )
-}
-
 fn serve<E: SqlEngine>(store: HostStore<E>, deny_approver_definition_reads: bool) -> Cell<E> {
     let caller = Arc::new(CallerSlot::default());
     let mut policy = StepPolicy::compile(&store, Arc::clone(&caller));

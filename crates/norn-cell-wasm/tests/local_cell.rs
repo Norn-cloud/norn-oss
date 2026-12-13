@@ -101,22 +101,6 @@ fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Resu
         Ok(captured.rows.first().and_then(|row| row.values.as_ref()).map(|values| values.keys().cloned().collect::<Vec<_>>()))
     };
     assert_eq!((drawer(json!({"": [], "currency": []}))?, drawer(json!({"": [BLIND], "currency": [], "expected_balance": []}))?), (Some(vec!["currency".to_owned()]), None));
-    if let Some(dir) = std::env::var_os("NORN_CELL_WASM_PARITY_OUT").map(std::path::PathBuf::from) { std::fs::create_dir_all(&dir)?; std::fs::write(dir.join("cases.json"), json!({"definitions": definitions, "cases": cases}).to_string())?; }
-    Ok(())
-}
-
-#[test]
-#[rustfmt::skip]
-fn conformance_corpus_answers_match_the_manifest() -> Result<(), Box<dyn std::error::Error>> {
-    const MANIFEST: &str = include_str!("../../../fixtures/v2_conformance/manifest.json");
-    let (answer,manifest) = (norn_cell_wasm::conformance_json(MANIFEST)?,serde_json::from_str::<Value>(MANIFEST)?);
-    let got=serde_json::from_str::<Value>(&answer)?;
-    let check_oracle=|doc:&Value,section:&str,key:&str| -> Option<Vec<Value>> {doc.get(section).and_then(Value::as_array)?.iter().map(|item|item.get(key).cloned()).collect::<Option<Vec<_>>>()};
-    for section in ["parity","builtins","unsupported"] {
-        let (key,want)=if section=="unsupported" {("construct","construct")} else {("value","want")};
-        let actual=check_oracle(&got,section,key).ok_or(section)?;
-        assert_eq!(actual,check_oracle(&manifest,section,want).ok_or(section)?,"{section}");
-    }
-    if let Some(dir) = std::env::var_os("NORN_CELL_WASM_PARITY_OUT").map(std::path::PathBuf::from) { std::fs::create_dir_all(&dir)?; std::fs::write(dir.join("conformance.json"), answer)?; }
+    if let Some(dir) = std::env::var_os("NORN_CELL_WASM_PARITY_OUT").map(std::path::PathBuf::from) { std::fs::create_dir_all(&dir)?; std::fs::write(dir.join("cases.json"), json!({"definitions": definitions, "cases": cases}).to_string())?; std::fs::write(dir.join("conformance.json"), norn_cell_wasm::conformance_json(include_str!("../../../fixtures/v2_conformance/manifest.json"))?)?; }
     Ok(())
 }

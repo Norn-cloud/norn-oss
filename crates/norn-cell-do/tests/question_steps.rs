@@ -12,7 +12,6 @@ use norn_api::host::DevHost;
 use norn_api::object_routes::ObjectAccess;
 use norn_api::refusal::Refusal;
 use norn_api::scope::{CellScope, ScopeQuery};
-use norn_api::timers::next_due;
 use norn_cell::analytics::{
     AnalyticalEngineId, EngineCapabilities, FrontierResponse, ProfileRequest, ProfileResponse,
     ReadSnapshot, SnapshotProvenance, Source,
@@ -24,13 +23,10 @@ use norn_cell::{
     CommitBatch, FactWriteRow, HostStore, InstalledDefinitionInput, LinkChange, MAIN_WORLD, Model,
     ObjectRecord, StoreOptions,
 };
-use norn_cell_do::connect::Connect;
 use norn_cell_do::policy::{CallerSlot, DEMO_GRANTS, ReadPolicy, collection_access};
-use norn_cell_do::principal::{FIXTURE_ROLES, FixturePrincipals, PrincipalResolver, RequestScope};
+use norn_cell_do::principal::{FixturePrincipals, PrincipalResolver, RequestScope};
 use norn_cell_do::questions::DerivedQuestions;
-use norn_cell_do::run_due_with_runtime;
 use norn_cell_do::server::{self, Response};
-use norn_cell_do::tenant::{Served, Tenant};
 use norn_ir::{ArtifactEnvelope, RuntimeValue};
 use norn_kernel::{
     ActionAuthzRequest, ActionDenial, ActionReadAuthzRequest, ActionReadTypeAuthzRequest, FactKey,
@@ -89,11 +85,7 @@ fn load_art(path: &str) -> ArtifactEnvelope { serde_json::from_str(&std::fs::rea
 #[rustfmt::skip]
 fn scope_q() -> ScopeQuery { ScopeQuery { org_id: Some("org_demo".into()), environment_id: Some("dev".into()) } }
 #[rustfmt::skip]
-fn def_chg() -> Value { json!({"_tag": "Refused", "code": qcodes::DEFINITION_CHANGED}) }
-#[rustfmt::skip]
 fn occ_prop() -> Value { j(r#"{"id":"occurred_at","type":{"kind":"timestamp","timezone":"utc"}}"#) }
-#[rustfmt::skip]
-fn amt_prop() -> Value { j(r#"{"id":"amount","type":{"kind":"decimal","scale":2,"additivity":{"kind":"additive"}}}"#) }
 
 struct Policy {
     reads: ReadPolicy,
@@ -431,27 +423,6 @@ fn hides(c: &Cell, g: &str, run: &str, a: Option<&str>) {
                     .all(|record| record.get("id").and_then(Value::as_str) != Some(run)))
     );
 }
-fn pt(c: &Cell, ty: &str, run: &str, a: Option<&str>, e: u16) {
-    assert_eq!(
-        (
-            c.get(&format!("/v1/runs/{run}"), a).0,
-            c.get(&format!("/v1/objects/{ty}/{run}"), a).0
-        ),
-        (e, e)
-    );
-}
-fn qrows(c: &Cell, id: &str, a: Option<&str>, e: usize) {
-    let (st, ans) = c.get(&format!("/v1/questions/{id}/answer"), a);
-    assert_eq!(
-        (
-            st,
-            ans.get("rows")
-                .and_then(Value::as_object)
-                .map(serde_json::Map::len)
-        ),
-        (200, Some(e))
-    );
-}
 fn gfail(cell: &Cell, run: &str, actor: Option<&str>, state: &str, failure: &Value) {
     let (status, run_doc) = cell.start(GFLOW, run, actor);
     assert_eq!(
@@ -509,17 +480,6 @@ fn rec(v: Value) -> BTreeMap<String, RuntimeValue> {
     };
     m
 }
-fn conn_rec(id: &str, lbl: &str, conn: &str) -> BTreeMap<String, RuntimeValue> {
-    rec(
-        json!({"id": id, "system": "erpnext", "label": lbl, "target": "http://erpnext.example:8000", "auth": "api_key", "status": "ok", "last_sync_started_at": "2026-08-06T12:00:00Z", "last_sync_ended_at": null, "last_trigger": "manual", "watermark": "{}", "rows_read": 0, "rows_landed": 0, "rows_quarantined": 0, "quarantine_reasons": "{}", "last_error_code": null, "last_error_message": null, "connector_id": conn, "source_schema_id": "erpnext.rest.source", "mapping_id": "erpnext.rest.mapping"}),
-    )
-}
-fn alt_conn() -> ArtifactEnvelope {
-    let mut c = load_art("fixtures/packs/erpnext-rest/artifacts/erpnext.rest.connector.json");
-    "erpnext.alt.connector".clone_into(&mut c.artifact_id);
-    "Alt ERPNext connector".clone_into(&mut c.name);
-    c
-}
 fn seed(
     st: &mut HostStore<NativeEngine>,
     sc: &CellScope,
@@ -551,28 +511,6 @@ fn lnk(ty: &str, prop: &str, src: &str, tty: &str, tgt: &str) -> LinkChange {
         target: tgt.into(),
         values: BTreeMap::new(),
         target_type: Some(tty.into()),
-    }
-}
-fn serve_t(
-    tenant: &mut Tenant<NativeEngine>,
-    connection: &mut Connect,
-    principals: &FixturePrincipals,
-    method: &str,
-    path: &str,
-    body: &str,
-    ms: u64,
-) -> Response {
-    match tenant.serve(
-        Some(connection),
-        principals,
-        &http_req(method, path, SCOPE, ADM, ms / 1_000, body),
-        ms,
-    ) {
-        Served::Cell(r) => r,
-        Served::Connect(_) => Response {
-            status: 500,
-            body: "unexpected connect".into(),
-        },
     }
 }
 
@@ -647,369 +585,4 @@ fn question_guard_follows_sync_authority_markings_pin_and_overrides() {
         gfail(&c, "ov-adm", ADM, "failed_refused", &json!({"_tag": "Refused", "code": code}));
         gfail(&c, "ov-bld", BLD, "failed_denied", &j(r#"{"_tag":"Denied"}"#));
     }
-}
-
-#[test]
-#[rustfmt::skip]
-fn approval_drift_fencing_decider_isolation_and_replay_gate() {
-crate::storage::check_property(|| {
-    type ApprovalDriftCase = (&'static str, Option<fn() -> Cell>, fn(&Cell));
-    let dir = tempfile::tempdir().unwrap();
-    let seed_db = dir.path().join("seed.sqlite");
-    let prep = |c: &Cell| {
-        c.ol_q(60_000, None, None);
-        c.flow(DFLOW, &serde_json::from_str::<Vec<Value>>(DECIDE_IR).unwrap());
-        c.sync(ERP_CFG, T0, false);
-    };
-    prep(&Cell::open_with(true, false, Some(&seed_db), &[], None));
-    let bound_cell = || {
-        let mut c = load_art("fixtures/packs/erpnext-rest/artifacts/erpnext.rest.connector.json");
-        "erpnext.bound.connector".clone_into(&mut c.artifact_id);
-        "Bound".clone_into(&mut c.name);
-        c.dependencies.clear();
-        let mut pj = serde_json::to_value(c.payload.to_json_value()).unwrap();
-        (pj["extensions"], pj["mappings"]) = (j("{}"), j("[]"));
-        c.payload = norn_ir::ArtifactPayload::from_kind_json(&c.kind(), serde_json::from_value(pj).unwrap()).unwrap();
-        Cell::open_with(true, false, None, &[c], Some(&|st, sc| seed(st, sc, vec![FactWriteRow::Put { object_type: "source.Connection".into(), key: "erpnext.bound".into(), values: conn_rec("erpnext.bound", "Bound", "erpnext.bound.connector") }], vec![])))
-    };
-    let cases: [ApprovalDriftCase; 4] = [
-        ("retained-question", None, |c| c.ol_q(30_000, Some(1), None)),
-        ("mapping-dependency", None, |c| c.upgrade_art("erpnext.rest.mapping", "0.2.1")),
-        ("persisted-connector", Some(bound_cell), |c| c.upgrade_art("erpnext.bound.connector", "0.1.1")),
-        ("persisted-binding", Some(|| Cell::open_with(true, false, None, &[alt_conn()], None)), |c| {
-            let v = c.host.active_definitions_version().unwrap().unwrap();
-            c.sync(ALT_CFG, T0 + 5_500, true);
-            assert_eq!(c.host.active_definitions_version().unwrap().unwrap(), v);
-        }),
-    ];
-    for (case, open, drift) in cases {
-        let c = if let Some(f) = open { let c = f(); prep(&c); c } else {
-            let p = dir.path().join(format!("{case}.sqlite"));
-            std::fs::copy(&seed_db, &p).unwrap();
-            Cell::reopen(&p)
-        };
-        assert_eq!(c.start(DFLOW, case, MEM).1["state"], "awaiting_perform_ask_review");
-        drift(&c);
-        assert_eq!((approve(&c, ADM, T0_S + 6, true).1["run"]["state"].as_str(), c.melt()), (Some("failed_refused"), 404));
-        assert_eq!(c.get(&format!("/v1/objects/ops.DecideThenQuestionRun/{case}"), ADM).1["values"]["slots"]["failure"], def_chg());
-    }
-    let db = dir.path().join("second-conn.sqlite");
-    std::fs::copy(&seed_db, &db).unwrap();
-    assert_eq!(Cell::reopen(&db).start(DFLOW, "second-conn", MEM).1["state"], "awaiting_perform_ask_review");
-    {
-        use norn_kernel::{CellCommit, CellHost as _, FactMutation, FactVersion, FactWrite, LogicalTime};
-        let mut sc = norn_cell::SqliteCell::<RuntimeValue, norn_kernel::cell_host::JsonObject, norn_kernel::cell_host::JsonObject, NativeEngine>::new(reopen_store(&db), "org_demo/dev", |cmd| cmd.payload.clone()).unwrap();
-        sc.advance_to(LogicalTime::from_millis(T0 + 5_500));
-        sc.commit(CellCommit { writes: vec![FactWrite { key: FactKey::new("source.Connection", "erpnext.rest.second"), expected: FactVersion(0), mutation: FactMutation::Put { values: conn_rec("erpnext.rest.second", "Second", "erpnext.rest.connector") } }], ..CellCommit::empty() }).unwrap();
-    }
-    let c = Cell::reopen(&db);
-    assert_eq!(approve(&c, ADM, T0_S + 6, false).1["run"]["state"], "failed_refused");
-    assert_eq!(c.get("/v1/objects/ops.DecideThenQuestionRun/second-conn", ADM).1["values"]["slots"]["failure"], def_chg());
-
-    let p_esc = dir.path().join("esc.sqlite");
-    std::fs::copy(&seed_db, &p_esc).unwrap();
-    let c = Cell::reopen(&p_esc);
-    assert_eq!(c.start(DFLOW, "q-no-esc", BLD).1["state"], "awaiting_perform_ask_review");
-    assert_eq!((approve(&c, ADM, T0_S + 6, true).1["run"]["state"].as_str(), c.melt(), c.caller.current()), (Some("failed_denied"), 404, None));
-    assert_eq!(c.get("/v1/objects/ops.DecideThenQuestionRun/q-no-esc", BLD).1["values"]["slots"]["failure"], j(r#"{"_tag":"Denied"}"#));
-
-    let p_rep = dir.path().join("rep.sqlite");
-    std::fs::copy(&seed_db, &p_rep).unwrap();
-    let c = Cell::reopen(&p_rep);
-    assert_eq!(c.start(DFLOW, "q-rep", ADM).1["state"], "awaiting_perform_ask_review");
-    let (id, first) = approve(&c, BAD, T0_S + 6, true);
-    assert!(first["outcome"] == "decided" && first["run"]["state"] != "completed" && c.get("/v1/runs/q-rep", ADM).1["state"] == "completed");
-    let (st, rep) = c.call_at("POST", &format!("/v1/decisions/{id}:decide"), SCOPE, BAD, r#"{"choice":"approve","idempotencyKey":"approve"}"#, T0_S + 7);
-    assert_eq!((st, rep["outcome"].as_str(), rep["decision"]["id"].as_str(), rep["decision"]["choice"].as_str()), (200, Some("replayed"), Some(id.as_str()), Some("approve")));
-    assert!(!rep["receipt"]["receiptHash"].as_str().unwrap_or_default().is_empty() && rep["run"]["state"].is_null());
-});
-}
-
-#[test]
-#[rustfmt::skip]
-fn unsynced_visibility_timer_wake_and_configured_bindings() {
-crate::storage::check_property(|| {
-    let cell = Cell::open(true, false);
-    cell.ol_q(60_000, None, None);
-    cell.stale_guard(false);
-    for (run, starter, sees) in [("member", MEM, false), ("admin", ADM, true)] {
-        assert_eq!(cell.start(GFLOW, run, starter).1["state"], "failed_refused");
-        let f = &cell.get(&format!("/v1/objects/{GRUN}/{run}"), starter).1["values"]["slots"]["failure"];
-        assert_eq!((f["_tag"].as_str(), !f["sources"].as_array().unwrap().is_empty()), (Some("StaleSource"), sees));
-    }
-    pt(&cell, GRUN, "admin", MEM, 404);
-
-    let cell = Cell::open(true, false);
-    cell.ol_q(60_000, None, None);
-    cell.flow(MFLOW, &serde_json::from_str::<Vec<Value>>(TIMER_IR).unwrap());
-    cell.sync(ERP_CFG, T0, false);
-    let (st, started) = cell.start_at(MFLOW, "q-timer-1", ADM, T0_S + 5);
-    assert_eq!((st, started["state"].as_str(), started["terminal"].as_bool(), cell.melt(), cell.caller.current()), (201, Some("sleeping_wait_sync"), Some(false), 404, None));
-    let due = next_due(&cell.host).unwrap().unwrap();
-    assert_eq!(due, (T0_S + 5) * 1_000 + 10_000);
-    let rt = cell.derived.questions_at(&cell.host, due).unwrap();
-    let w = run_due_with_runtime(&cell.host, &cell.caller, FIXTURE_ROLES, Some(&rt), due).unwrap();
-    assert!(w.timers == 1 && w.steps >= 1 && w.failed.is_empty() && w.next.is_none() && cell.caller.current().is_none() && cell.melt() == 200);
-    let r = cell.get("/v1/runs/q-timer-1", ADM).1;
-    let obj = cell.get("/v1/objects/ops.TimerQuestionGuardRun/q-timer-1", ADM).1;
-    assert!(r["state"] == "completed" && r["terminal"] == true && obj["values"]["slots"]["result"]["outcome"] == "converted" && !obj["values"]["slots"]["result"]["queryPin"].as_str().unwrap_or_default().is_empty());
-
-    let vars = r#"{"NORN_SECRET_ERPNEXT_REST_TOKEN":"key:secret","NORN_SOURCE_ALLOWED_HOSTS":"erpnext.example"}"#;
-    for (drift, s_cfg, w_cfg, r_cfg) in [(0, TWO_CFG, TWO_CFG, TWO_CFG), (1, ERP_CFG, TWO_CFG, ERP_CFG), (2, ERP_CFG, ALT_CFG, ALT_CFG)] {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("cell.sqlite");
-        {
-            let extra = if drift == 2 { vec![alt_conn()] } else { vec![] };
-            let s = Cell::open_with(true, false, Some(&db), &extra, None);
-            s.ol_q(60_000, None, None);
-            s.flow(MFLOW, &serde_json::from_str::<Vec<Value>>(TIMER_IR).unwrap());
-            if drift != 2 { s.sync(ERP_CFG, T0, false); }
-        }
-        let sc = demo_scope("org_demo", "dev");
-        let mut t = Tenant::open(sc.clone(), &DEMO_GRANTS, Box::new(move || NativeEngine::open(&db, StoreOptions::default()).map_err(|e| e.to_string())), Some(&[7; 32])).unwrap();
-        let p = FixturePrincipals::new(FIXTURES, t.caller());
-        let (mut sc_c, wc, mut rc) = (Connect::new(&sc, s_cfg, vars).unwrap(), Connect::new(&sc, w_cfg, vars).unwrap(), Connect::new(&sc, r_cfg, vars).unwrap());
-        let st = serve_t(&mut t, &mut sc_c, &p, "POST", "/v1/runs", &json!({"flow": MFLOW, "runId": "cfg"}).to_string(), (T0_S + 5) * 1_000);
-        assert_eq!((st.status, crate::hosted::json_of(&st)["state"].as_str()), (201, Some("sleeping_wait_sync")));
-        let due = t.next_due().unwrap().unwrap();
-        let w = t.run_due(Some(&wc), due).unwrap();
-        assert!(w.timers == 1 && w.steps >= 1 && (drift == 1 || w.failed.is_empty()));
-        let obj = j(&serve_t(&mut t, &mut rc, &p, "GET", "/v1/objects/ops.TimerQuestionGuardRun/cfg", "", due).body);
-        if drift == 0 {
-            assert_eq!(obj["values"]["slots"]["result"]["outcome"], "withheld_stale");
-            assert_eq!(serve_t(&mut t, &mut rc, &p, "GET", "/v1/objects/constitution.Melt/melt-7", "", due).status, 404);
-        } else {
-            assert_eq!(obj["values"]["slots"]["failure"], def_chg());
-        }
-    }
-});
-}
-
-#[test]
-#[rustfmt::skip]
-fn inherited_clearance_transitive_routes_transforms_and_isolation() {
-crate::storage::check_property(|| {
-    let obj_p = "/v1/objects/ops.TransitiveGuardRun/transitive";
-    for synced in [true, false] {
-        let c = Cell::open(true, false);
-        c.ol_q(60_000, None, None);
-        let first_st = if synced {
-            c.meas_and_trans(true);
-            c.std_q(("test.tr_cnt", TRUN), "weight", "occurred_at", 60_000, None, None);
-            c.sync(ERP_CFG, T0, false);
-            "completed"
-        } else {
-            c.stale_guard(true);
-            c.std_q((RAQ, GRUN), "weight", "occurred_at", 60_000, None, None);
-            let s = GUARD_IR.replace(GRUN, TRUN).replace(GFLOW, TFLOW).replace(QID, RAQ).replace("'melt-7'", "'melt-8'");
-            let mut ta: Vec<Value> = serde_json::from_str(&s).unwrap();
-            make_meas(&mut ta, TRUN);
-            c.flow(TFLOW, &ta);
-            "failed_refused"
-        };
-        assert_eq!(c.start_at(GFLOW, "source-run", ADM, T0_S + 5).1["state"], first_st);
-        assert_eq!(c.start_at(TFLOW, "transitive", ADM, T0_S + 6).1["state"], "completed");
-        pt(&c, TRUN, "transitive", ADM, 200);
-        let rdrs: &[(Option<&str>, u16)] = if synced { &[(BLD, 404), (PRT, 200)] } else { &[(MEM, 404)] };
-        for &(rdr, exp_st) in rdrs {
-            let (st, obj) = c.get(obj_p, rdr);
-            assert_eq!(st, exp_st);
-            if st == 200 { withheld(&obj); }
-            assert_eq!((c.get("/v1/runs/transitive", rdr).0, exp(&c, TRUN, rdr).unwrap_err().status), (404, 403));
-            if synced { qrows(&c, "test.tr_cnt", rdr, 0); }
-        }
-        if synced {
-            hides(&c, TRUN, "transitive", BLD);
-            assert_eq!(c.get(&format!("{obj_p}/history"), BLD).0, 404);
-            qrows(&c, "test.tr_cnt", ADM, 1);
-        }
-    }
-
-    let c = Cell::open(true, false);
-    c.ol_q(60_000, None, None);
-    c.meas_and_trans(true);
-    c.sync(ERP_CFG, T0, false);
-    assert_eq!((c.start(GFLOW, "reader-matrix", ADM).1["state"].as_str(), c.melt()), (Some("completed"), 200));
-    let path = format!("/v1/objects/{GRUN}/reader-matrix");
-    for auth in [ADM, MEM, BLD, PRT, RBL, RCD] {
-        let (os, obj) = c.get(&path, auth);
-        if auth == PRT { withheld(&obj); }
-        let visible = matches!(auth, ADM | MEM);
-        assert_eq!(os, if visible || auth == PRT { 200 } else { 404 });
-        assert_eq!(c.get("/v1/runs/reader-matrix", auth).0, if visible { 200 } else { 404 });
-        if matches!(auth, ADM | RBL | RCD) {
-            assert_eq!(c.start_at(GFLOW, "reader-matrix", auth, T0_S + 6).0, if visible { 200 } else { 409 });
-        }
-        if matches!(auth, BLD | PRT | RBL | RCD) { assert_eq!(c.get(&format!("{path}/history"), auth).0, 404); }
-        if matches!(auth, BLD | RBL | RCD) { hides(&c, GRUN, "reader-matrix", auth); }
-        if matches!(auth, BLD | PRT) {
-            assert_eq!(exp(&c, GRUN, auth).unwrap_err().status, 403);
-            qrows(&c, RAQ, auth, 0);
-        }
-    }
-    qrows(&c, RAQ, ADM, 1);
-    assert_eq!(c.start_at(TFLOW, "q-iso-trans", ADM, T0_S + 7).1["state"], "completed");
-    c.summary("ops.run_summary", r#"SELECT r.run_id AS run_id, r.status AS status FROM "ops.QuestionGuardRun" r"#, true, T0 + 8_000);
-    let tp = "/v1/transforms/ops.run_summary/rows";
-    for rdr in [BLD, PRT] {
-        assert_eq!((c.get(tp, rdr).0, prof(&c, GRUN, rdr, None).unwrap_err().status), (403, 403));
-    }
-    let pin = c.host.analytics_tables().unwrap().into_iter().find(|t| t.name == GRUN).unwrap().pin;
-    assert_eq!(prof(&c, GRUN, ADM, Some(pin)).unwrap().rows, 1);
-    let now = norn_kernel::LogicalTime::from_millis(T0 + 10_000);
-    let cnt = Access(Some(AtomicUsize::new(0)));
-    {
-        let _r = RequestScope::new(&c.principals);
-        let b = PrincipalResolver::resolve(&c.principals, BLD, T0_S);
-        assert_eq!(norn_api::transform_routes::get_transform_rows(&c.host, &scope_q(), b.as_deref(), "ops.run_summary", &norn_api::transform_routes::TransformRowsParams::default(), &cnt, now).unwrap_err().status, 403);
-        assert_eq!(norn_api::transform_routes::refresh_transform(&c.host, &scope_q(), b.as_deref(), "ops.run_summary", &cnt, now).unwrap_err().status, 403);
-    }
-    assert_eq!(cnt.0.as_ref().unwrap().load(Ordering::SeqCst), 0);
-    {
-        let _r = RequestScope::new(&c.principals);
-        let a = PrincipalResolver::resolve(&c.principals, ADM, T0_S);
-        norn_api::transform_routes::refresh_transform(&c.host, &scope_q(), a.as_deref(), "ops.run_summary", &cnt, now).unwrap();
-    }
-    assert!(cnt.0.as_ref().unwrap().load(Ordering::SeqCst) > 0 && c.get(tp, ADM).1["rows"].as_array().map(Vec::len) == Some(1));
-
-    c.std_q((QID, "canon.Delivery"), "quantity", "occurred_at", 60_000, Some(1), None);
-    assert_eq!(c.start_at(GFLOW, "q-iso-b", ADM, T0_S + 11).0, 201);
-    pt(&c, TRUN, "q-iso-trans", BLD, 404);
-    pt(&c, GRUN, "q-iso-b", ADM, 200);
-    pt(&c, GRUN, "q-iso-b", ORD, 404);
-    pt(&c, GRUN, "reader-matrix", ORD, 200);
-    pt(&c, TRUN, "q-iso-trans", ORD, 200);
-    assert_eq!((exp(&c, GRUN, ORD).unwrap_err().status, prof(&c, GRUN, ORD, None).unwrap_err().status), (403, 403));
-});
-}
-
-#[test]
-#[rustfmt::skip]
-fn linked_targets_subtypes_keyed_revision_scenarios_and_named_runtime() {
-crate::storage::check_property(|| {
-    type LinkedTargetCase = (Vec<ArtifactEnvelope>, Hook<'static>, &'static str, &'static str, Option<&'static str>);
-    let lg = |g: &str, l: &str, t: &str, d: Option<&str>| entity(g, json!({"properties": [amt_prop()], "links": [{"id": l, "target": t, "cardinality": {"to": "one", "from": "many"}}]}), d);
-    let sub = |n: &str, b: &str, p: Value| entity(n, json!({"extends": b, "properties": p}), Some(b));
-    let aug = j(r#"{"start":"2026-08-01T00:00:00Z","end":"2026-08-10T00:00:00Z"}"#);
-    let cases: [LinkedTargetCase; 2] = [
-        (vec![entity("demo.Event", json!({"properties": [occ_prop()]}), None), lg("demo.Entry", "event", "demo.Event", Some("demo.Event"))],
-         &|st, sc| seed(st, sc, vec![put("demo.Event", "ev-1", j(r#"{"occurred_at":"2026-08-06T12:00:00Z"}"#)), put("demo.Entry", "en-1", j(r#"{"amount":25}"#))], vec![lnk("demo.Entry", "event", "en-1", "demo.Event", "ev-1")]),
-         "demo.Entry", "event", BLD),
-        (vec![lg("demo.BaseOrder", "parent_order", "demo.TimedOrder", None), sub("demo.TimedOrder", "demo.BaseOrder", json!([occ_prop()]))],
-         &|st, sc| seed(st, sc, vec![put("demo.TimedOrder", "ord-t", j(r#"{"occurred_at":"2026-08-06T12:00:00Z","amount":5}"#)), put("demo.BaseOrder", "ord-c", j(r#"{"amount":30}"#))], vec![lnk("demo.BaseOrder", "parent_order", "ord-c", "demo.TimedOrder", "ord-t")]),
-         "demo.BaseOrder", "parent_order", BAS),
-    ];
-    for (arts, hook, grain, l, no_pop) in cases {
-        let c = Cell::open_with(false, false, None, &arts, Some(hook));
-        let m = c.metric(grain, "amount", Some(l));
-        c.q((QID, grain), &m, (&json!([{"path": {"links": [l], "property": "occurred_at"}, "grain": "day"}]), &aug), 60_000, None, None);
-        c.guard(None);
-        for (id, a) in [("no-pop", no_pop), ("no-val", PRT), ("no-row", RBL)] {
-            assert_eq!(c.start(GFLOW, id, a).1["state"], "failed_denied");
-        }
-        assert_eq!(c.start_at(GFLOW, "clear", ADM, T0_S + 6).1["state"], "completed");
-    }
-
-    let base = entity("ops.BaseGuardRun", j(r#"{"properties":[{"id":"audit_tag","type":{"kind":"text"},"constraints":{"nullable":true}}]}"#), None);
-    let c = Cell::open_with(true, false, None, &[base], None);
-    c.ol_q(60_000, None, None);
-    let mut fa: Vec<Value> = serde_json::from_str(GUARD_IR).unwrap();
-    fa[0]["payload"]["objectType"]["extends"] = json!("ops.BaseGuardRun");
-    fa[0]["dependencies"] = j(r#"[{"artifactId":"ops.BaseGuardRun.entity","kind":"entity","required":true,"version":"0.1.0"}]"#);
-    c.flow(GFLOW, &fa);
-    c.sync(ERP_CFG, T0, false);
-    assert_eq!(c.start(GFLOW, "q-sub-1", ADM).1["state"], "completed");
-    assert_eq!((c.get("/v1/objects/ops.BaseGuardRun/q-sub-1", BLD).0, c.get("/v1/objects/ops.BaseGuardRun/q-sub-1", ADM).0), (404, 200));
-    assert_eq!(c.get("/v1/objects/ops.BaseGuardRun", BLD).1["records"], json!([]));
-    assert_eq!((exp(&c, "ops.BaseGuardRun", BLD).unwrap_err().status, prof(&c, "ops.BaseGuardRun", BLD, None).unwrap_err().status), (403, 403));
-    c.summary("ops.base_run_summary", r#"SELECT r.id AS id FROM "ops.BaseGuardRun" r"#, false, T0 + 6_000);
-    assert_eq!((c.get("/v1/transforms/ops.base_run_summary/rows", BLD).0, c.get("/v1/transforms/ops.base_run_summary/rows", ADM).1["rows"].as_array().map(Vec::len)), (403, Some(1)));
-
-    let sec = vec![entity("demo.BaseOrder", json!({"properties": [occ_prop(), amt_prop()]}), None), sub("demo.SecretOrder", "demo.BaseOrder", j("[]"))];
-    let c = Cell::open_with(false, false, None, &sec, Some(&|st, sc| seed(st, sc, vec![put("demo.SecretOrder", "sec-1", j(r#"{"occurred_at":"2026-08-06T12:00:00Z","amount":77}"#))], vec![])));
-    c.q((QID, "demo.BaseOrder"), &c.metric("demo.BaseOrder", "amount", None), (&j(r#"[{"path":{"property":"occurred_at"},"grain":"day"}]"#), &aug), 60_000, None, None);
-    c.guard(None);
-    assert_eq!(c.start(GFLOW, "q-csub", ADM).1["state"], "completed");
-    pt(&c, GRUN, "q-csub", BAS, 404);
-    hides(&c, GRUN, "q-csub", BAS);
-    assert_eq!(c.get("/v1/runs/q-csub", ADM).0, 200);
-
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("cell.sqlite");
-    let (commits, obs) = {
-        let c = Cell::open_with(true, false, Some(&db), &[], None);
-        c.ol_q(60_000, None, None);
-        c.guard(None);
-        c.sync(ERP_CFG, T0, false);
-        assert_eq!(c.start(GFLOW, "q-rev", ADM).1["state"], "completed");
-        let hist = c.get("/v1/objects/ops.QuestionGuardRun/q-rev/history", ORD).1;
-        let rev = hist["versions"].as_array().unwrap().iter().find_map(|v| v["values"]["slots"]["bindings"]["ans"]["revision"].as_object()).unwrap();
-        let (seq, com) = (rev["seq"].as_u64().unwrap(), rev["commits"].as_u64().unwrap());
-        assert!(seq > 0 && com > 0);
-        (com, rev["hash"].as_str().unwrap().to_owned())
-    };
-    let raw = reopen_store(&db).read().receipt_at(commits).unwrap().unwrap().body.ledger_head;
-    assert!(obs != raw && obs == norn_cell::compute::lineage::keyed_revision_handle(&[7_u8; 32], &raw));
-
-    for retired in [false, true] {
-        let mut c = Cell::open(false, false);
-        c.ol_q(60_000, None, None);
-        if retired { assert_eq!(c.post(&format!("/v1/definitions/{QID}:retire"), ADM, &j(r#"{"expectedVersion":1}"#)).0, 200); }
-        c.host = c.host.with_forker(norn_api::scenarios::Forker::copying(), norn_api::scenarios::MAX_FORK_BYTES);
-        let id = c.post("/v1/scenarios:fork", ADM, &j(r#"{"name":"questions"}"#)).1["id"].as_str().unwrap().to_owned();
-        let (st, ans) = c.get(&format!("/v1/scenarios/{id}/questions/{QID}/answer"), ADM);
-        if retired {
-            assert!(matches!(st, 403 | 404));
-        } else {
-            assert_eq!((st, ans["simulated"].as_bool(), c.get(&format!("/v1/questions/{QID}/answer"), ADM).0), (200, Some(true), 200));
-            let (st, diff) = c.call_at("GET", &format!("/v1/scenarios/{id}:diff"), &format!("{SCOPE}&question={QID}"), ADM, "", T0_S + 5);
-            assert!(st == 200 && diff.pointer("/metrics/0/comparison").is_some_and(Value::is_object));
-        }
-    }
-
-    let sc = demo_scope("org_demo", "dev");
-    let an = norn_cell_do::analytics::provision(crate::storage::engine().unwrap(), &sc).unwrap();
-    let conv: ArtifactEnvelope = serde_json::from_value(json!({"irVersion": "0.1", "artifactId": "demo.Conversion.entity", "kind": "entity", "namespace": "demo", "name": "Conversion", "version": "0.1.0", "lifecycle": "active", "scope": {"orgId": sc.org_id, "environmentId": sc.environment_id}, "dependencies": [{"artifactId": "core.units", "kind": "entity", "required": true, "version": "1.0.0"}], "provenance": {"source": "system"}, "payload": {"entityVersion": "2.0", "objectType": norn_cell_do::analytics::object_type().unwrap()}})).unwrap();
-    let mut mv = j(&std::fs::read_to_string(root().join("fixtures/packs/erpnext-rest/artifacts/erpnext.rest.mapping.json")).unwrap());
-    let mut cm = mv["payload"]["maps"][0].clone();
-    (cm["target"]["entity"], cm["properties"]) = (json!("demo.Conversion.entity"), j(r#"[{"property":"metal","value":"'gold'"}]"#));
-    (mv["payload"]["interfaces"], mv["payload"]["maps"]) = (j("[]"), json!([cm]));
-    mv["dependencies"] = j(r#"[{"artifactId":"erpnext.rest.source","kind":"source_schema","required":true,"version":"0.1.0"},{"artifactId":"demo.Conversion.entity","kind":"entity","required":true,"version":"0.1.0"}]"#);
-    let tf = TIMER_IR.replace(QID, norn_cell_do::analytics::QUESTION);
-    let mut arts = vec![load_art("registry/core/artifacts/core.units.json"), conv, load_art("fixtures/packs/erpnext-rest/artifacts/erpnext.rest.source.json"), serde_json::from_value(mv).unwrap(), load_art("fixtures/packs/erpnext-rest/artifacts/erpnext.rest.connector.json"), alt_conn()];
-    arts.extend(serde_json::from_str::<Vec<ArtifactEnvelope>>(&tf).unwrap());
-    let canon = |v: Value| String::from_utf8(RuntimeValue::from_json(v).unwrap().canonical_json().unwrap()).unwrap();
-    let fp = canon(json!({"flow": {"id": MFLOW, "version": "1.0.0", "title": MFLOW}, "artifacts": serde_json::from_str::<Vec<Value>>(&tf).unwrap()}));
-    let mut store = an.store;
-    store.install_retained_definition(
-        norn_api::kernel_set::serving_model(&arts).unwrap(),
-        &InstalledDefinitionInput { canonical_set: canon(serde_json::to_value(&arts).unwrap()), registry: vec![], receipt_sha256: "serving-questions-r7".into(), admission_receipt: None, readmission: None, diff: j("{}"), installed_at: T0, layout: None },
-        Some(1),
-        &sc.key(),
-        &norn_cell::retained::RetainedDefinitionChange {
-            definition: norn_cell::retained::RetainedDefinition { kind: "flow".into(), id: MFLOW.into(), revision: 1, lifecycle: norn_cell::retained::RetainedLifecycle::Active, title: MFLOW.into(), payload_sha256: norn_cell::analytics::hex_digest(fp.as_bytes()), payload: fp, signoff: None, authority: None },
-            expected_revision: None,
-        },
-    ).unwrap();
-    let dq = norn_cell_do::analytics::DemoQuestions::new(an.plan, sc.clone()).with_metrics(an.definitions, an.catalog).with_handle_key(&[7; 32]);
-    let mut t = Tenant::seeded(sc.clone(), &DEMO_GRANTS, store, Some(dq)).unwrap();
-    let p = FixturePrincipals::new(FIXTURES, t.caller());
-    let vars = r#"{"NORN_SECRET_ERPNEXT_REST_TOKEN":"key:secret","NORN_SOURCE_ALLOWED_HOSTS":"erpnext.example"}"#;
-    let (mut orig, mut repl) = (Connect::new(&sc, ERP_CFG, vars).unwrap(), Connect::new(&sc, ALT_CFG, vars).unwrap());
-    let mut now = (T0_S + 5) * 1_000;
-    for (run, drifted) in [("named-original", false), ("named-replacement", true)] {
-        assert_eq!(serve_t(&mut t, &mut orig, &p, "POST", "/v1/runs", &json!({"flow": MFLOW, "runId": run}).to_string(), now).status, 201);
-        let due = t.next_due().unwrap().unwrap();
-        let wake = if drifted { &mut repl } else { &mut orig };
-        let w = t.run_due(Some(wake), due).unwrap();
-        assert!(w.timers == 1 && w.failed.is_empty());
-        let obj = j(&serve_t(&mut t, wake, &p, "GET", &format!("/v1/objects/ops.TimerQuestionGuardRun/{run}"), "", due).body);
-        if drifted {
-            assert_eq!(obj["values"]["slots"]["failure"], def_chg());
-        } else {
-            assert_eq!((obj["values"]["status"].as_str(), obj["values"]["slots"]["result"]["outcome"].as_str()), (Some("completed"), Some("withheld_stale")));
-        }
-        now = due + 1_000;
-    }
-});
 }

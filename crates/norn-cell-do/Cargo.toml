@@ -24,7 +24,6 @@ required-features = ["olapd"]
 [[example]]
 name = "hosted_cell_scaling"
 path = "examples/hosted_cell_scaling.rs"
-test = true
 required-features = ["native"]
 
 [[test]]

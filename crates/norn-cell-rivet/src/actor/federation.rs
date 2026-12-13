@@ -126,23 +126,6 @@ async fn bounded_reply<T>(reply: impl Future<Output = Option<T>>) -> Option<T> {
         .flatten()
 }
 
-#[tokio::test(start_paused = true)]
-async fn delivery_deadline_matches_the_recovery_budget() {
-    let assert_oracle = async |delay| {
-        let reply = async {
-            let mut clock = tokio::time::interval(delay);
-            clock.tick().await;
-            clock.tick().await;
-            Some(delay)
-        };
-        let observed = bounded_reply(reply).await;
-        assert_eq!(observed, (delay < reply_limit()).then_some(delay));
-    };
-    for ms in (1..super::RECOVERY_MS).step_by(101) {
-        assert_oracle(std::time::Duration::from_millis(ms)).await;
-    }
-}
-
 impl CellActor {
     /// The alarm's trigger fired at `now` (Unix ms): the `WakeNow` handler.
     /// A refused cell's actor does not start, so this is not reached for

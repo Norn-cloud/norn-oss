@@ -13,8 +13,6 @@ use norn_api::{
 use norn_cell::{HostStore, engine::SqlEngine};
 use norn_checker::metric::compute::QuestionPlan;
 use norn_kernel::authz::{ActorKind, Binding, ResourceInput, UnboundProfile, VerifiedPrincipal};
-#[cfg(test)]
-pub(crate) use revision::governed;
 pub use revision::{MAX_BUCKETS, MAX_ROWS};
 
 /// Revision-backed metrics with the hosted read policy.

@@ -723,7 +723,11 @@ mod tests {
 
     #[test]
     fn acting_caller_for_wake_accepts_known_tables_and_fails_closed_otherwise() {
-        crate::storage::run_property(|sample| {
+        crate::property::assert_hegel(8, |case| {
+            let sample: &str = &format!(
+                "sample-{}",
+                case.draw(norn_testkit::hegel::generators::integers::<u64>())
+            );
             let table = crate::policy::DEMO_GRANTS.version;
             assert!(
                 acting_caller_for_wake(

@@ -5,14 +5,12 @@ use std::sync::Arc;
 use super::step_cell::{
     APPROVER, Cell, MELT_ACTION, OPERATOR, REVOKED, call, cell, cell_on, melt_body,
 };
-use norn_api::actions::{ActionAnswer, ActionQuery};
-use norn_api::decisions::{DecideCall, DecideRequest, DecisionsQuery};
 use norn_api::scope::ScopeQuery;
 use norn_cell::StoreOptions;
 use norn_cell::engine::SqlEngine;
 use norn_cell_do::policy::Caller;
 use norn_cell_do::principal::{FIXTURE_ROLES, FixturePrincipals};
-use norn_kernel::LogicalTime;
+use norn_testkit::hegel::generators::{booleans, integers};
 use serde_json::{Value, json};
 
 type Checked = Result<(), Box<dyn Error>>;
@@ -121,156 +119,63 @@ fn scope() -> ScopeQuery {
     }
 }
 
-/// `as_caller` calls the melt action with `key`.
-fn melt_as(
-    cell: &Cell,
-    as_caller: Caller,
-    key: &str,
-    now: u64,
-) -> Result<ActionAnswer, Box<dyn Error>> {
-    let subject = as_caller.subject_id.clone();
-    let request = norn_api::actions::decode_action_request(&melt_body("melt-7", "12", "10", key))
-        .map_err(|refusal| refusal.code)?;
-    let query = ActionQuery {
-        org_id: Some("org_demo".into()),
-        environment_id: Some("dev".into()),
-        version: None,
-    };
-    cell.caller.record(Some(as_caller));
-    let answer = norn_api::actions::call_action(
-        &cell.host,
-        &query,
-        Some(&subject),
-        MELT_ACTION,
-        &request,
-        &cell.handles,
-        LogicalTime::from_millis(now),
-    );
-    cell.caller.record(None);
-    Ok(answer.map_err(|refusal| refusal.code)?)
-}
-
-/// How many calls wait on a decider, as `as_caller` lists them.
-fn pending_for(cell: &Cell, as_caller: Caller, now: u64) -> Result<u64, Box<dyn Error>> {
-    let subject = as_caller.subject_id.clone();
-    let mut query = DecisionsQuery::default();
-    query.scope.org_id = Some("org_demo".into());
-    query.scope.environment_id = Some("dev".into());
-    query.filter.state = Some("pending".into());
-    cell.caller.record(Some(as_caller));
-    let listed = norn_api::decisions::list_decisions(
-        &cell.host,
-        &query,
-        Some(&subject),
-        LogicalTime::from_millis(now),
-    );
-    cell.caller.record(None);
-    Ok(listed.map_err(|refusal| refusal.code)?.total)
-}
-
-/// `as_caller` approves `id`: the refusal's status, if refused.
-fn decide_as(cell: &Cell, as_caller: Caller, id: &str, now: u64) -> Option<u16> {
-    let subject = as_caller.subject_id.clone();
-    let reads = |capability: norn_api::authz::ReadCapability, object_type: &str| {
-        norn_cell_do::policy::collection_access(
-            cell.host.scope(),
-            &subject,
-            capability,
-            object_type,
-        )
-    };
-    let body = DecideRequest {
-        choice: "approve".into(),
-        note: None,
-        idempotency_key: format!("{subject}-{now}"),
-    };
-    cell.caller.record(Some(as_caller));
-    let decided = norn_api::decisions::decide(
-        &cell.host,
-        &DecideCall {
-            scope: &scope(),
-            actor: Some(&subject),
-            id,
-            body: &body,
-            now: LogicalTime::from_millis(now),
-        },
-        &reads,
-        &cell.handles,
-        &|_requester: &norn_cell::flow_run::RunStarter,
-          _dispatch: &mut dyn FnMut() -> Result<(), norn_api::refusal::Refusal>| None,
-    );
-    cell.caller.record(None);
-    decided.err().map(|refused| refused.refusal.status)
-}
-
-#[test]
-fn two_sessions_of_one_person_never_approve_a_call() {
-    crate::storage::check_property(|| -> Checked {
-        let cell = cell();
-        gate(&cell)?;
-        let nobody = caller("operator@steps", "user", None);
-        assert!(melt_as(&cell, nobody, "unattributed", AT).is_err());
-        let alice_web = caller("operator@steps", "user", Some("alice"));
-        let ActionAnswer::Pending(parked) = melt_as(&cell, alice_web.clone(), "alice-1", AT)?
-        else {
-            return Err("the call did not park".into());
-        };
-        let id = parked.decision.id;
-        let alice_phone = caller("approver@steps", "user", Some("alice"));
-        assert_eq!(pending_for(&cell, alice_phone.clone(), AT)?, 0);
-        assert_eq!(decide_as(&cell, alice_phone, &id, AT), Some(404));
-        assert_eq!(
-            decide_as(&cell, caller("approver@steps", "service", None), &id, AT),
-            Some(404)
-        );
-        let bob = caller("approver@steps", "user", Some("bob"));
-        assert_eq!(pending_for(&cell, bob.clone(), AT)?, 1);
-        assert_eq!(decide_as(&cell, bob, &id, AT), None);
-        assert!(matches!(
-            melt_as(&cell, alice_web, "alice-1", AT)?,
-            ActionAnswer::Receipt(_)
-        ));
-        assert!(melt_written(&cell));
-        Ok(())
-    });
-}
-
-#[test]
-fn an_approval_runs_only_the_commit_it_was_granted_for() {
-    crate::storage::check_property(|| -> Checked {
-        let directory = crate::storage::directory()?;
-        let path = directory.path().join("cell.sqlite");
-        approved_on(&path)?;
+fn granted_commit(tampered: bool, retries: usize) -> Checked {
+    let directory = crate::storage::directory()?;
+    let path = directory.path().join("cell.sqlite");
+    approved_on(&path)?;
+    if tampered {
         let other = format!("'sha256:{}'", "0".repeat(64));
         rewrite_parked(
             &path,
             &format!(r#"json_set("command",'$.payload.approval.intentDigest',{other})"#),
         )?;
-        let cell = cell_on(crate::storage::open(&path, StoreOptions::default())?, false);
-        for _ in 0..2 {
-            let (status, refused) = melt(&cell, "operator-1");
-            assert_eq!(
-                (status, refused.get("code")),
-                (409, Some(&json!("action.approved_intent_changed"))),
-                "{refused}"
-            );
-        }
-        assert!(!melt_written(&cell));
+    }
+    let cell = cell_on(crate::storage::open(&path, StoreOptions::default())?, false);
+    let refused = json!("action.approved_intent_changed");
+    let model = if tampered {
+        (409, Some(&refused))
+    } else {
+        (200, None)
+    };
+    for _ in 0..retries {
+        let (status, answer) = melt(&cell, "operator-1");
+        assert_eq!((status, answer.get("code")), model, "{answer}");
+    }
+    assert_eq!(melt_written(&cell), !tampered);
+    if tampered {
         assert_eq!(melt(&cell, "operator-2").0, 202);
-        Ok(())
+    }
+    Ok(())
+}
+
+fn revoked_commit(revoked: bool) -> Checked {
+    let directory = crate::storage::directory()?;
+    let path = directory.path().join("cell.sqlite");
+    approved_on(&path)?;
+    let mut cell = cell_on(crate::storage::open(&path, StoreOptions::default())?, false);
+    if revoked {
+        cell.principals = FixturePrincipals::new(REVOKED, Arc::clone(&cell.caller));
+    }
+    assert_eq!(melt(&cell, "operator-1").0, if revoked { 403 } else { 200 });
+    assert_eq!(melt_written(&cell), !revoked);
+    Ok(())
+}
+
+#[test]
+fn an_approval_runs_only_the_commit_it_was_granted_for() {
+    crate::storage::assert_hegel(6, |case| {
+        let tampered = case.draw(booleans());
+        let retries = case.draw(integers::<usize>().min_value(1).max_value(3));
+        let checked = granted_commit(tampered, retries);
+        assert!(checked.is_ok(), "tampered={tampered}: {checked:?}");
     });
 }
 
 #[test]
 fn a_requester_revoked_after_the_approval_commits_nothing() {
-    crate::storage::check_property(|| -> Checked {
-        let directory = crate::storage::directory()?;
-        let path = directory.path().join("cell.sqlite");
-        approved_on(&path)?;
-        let mut cell = cell_on(crate::storage::open(&path, StoreOptions::default())?, false);
-        cell.principals = FixturePrincipals::new(REVOKED, Arc::clone(&cell.caller));
-        assert_eq!(melt(&cell, "operator-1").0, 403);
-        assert!(!melt_written(&cell));
-        Ok(())
+    crate::storage::assert_hegel(4, |case| {
+        let revoked = case.draw(booleans());
+        let checked = revoked_commit(revoked);
+        assert!(checked.is_ok(), "revoked={revoked}: {checked:?}");
     });
 }

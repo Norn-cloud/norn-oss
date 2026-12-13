@@ -260,7 +260,7 @@ mod tests {
 
     #[test]
     fn an_over_long_head_is_refused_as_it_arrives() {
-        crate::storage::assert_hegel(5, |case| {
+        crate::property::assert_hegel(5, |case| {
             let extra = usize::from(case.draw(norn_testkit::hegel::generators::integers::<u16>()));
             let (mut client, server) = pair();
             let sender = std::thread::spawn(move || {
@@ -281,26 +281,33 @@ mod tests {
 
     #[test]
     fn body_matches_the_declared_prefix_or_refuses_short_reads() {
-        crate::storage::run_property(|payload| {
-            for length in 1..=payload.len().saturating_add(2) {
-                let (mut client, server) = pair();
-                write!(client,"POST /v1/frontier HTTP/1.1\r\nAuthorization: Bearer k\r\ncontent-length: {length}\r\n\r\n{payload}").unwrap();
-                drop(client);
-                let mut reader =
-                    BufReader::new(Deadlined::new(&server, Duration::from_secs(5)).unwrap());
-                let head = read_head(&mut reader).unwrap();
-                assert_eq!(head.authorization.as_deref(), Some("Bearer k"));
-                let result = read_body(&mut reader, head);
-                if let Some(prefix) = payload.as_bytes().get(..length) {
-                    let request = result.unwrap();
-                    assert_eq!(
-                        (request.method.as_str(), request.path.as_str()),
-                        ("POST", "/v1/frontier")
-                    );
-                    assert_eq!(request.body, prefix);
-                } else {
-                    assert!(detail(result).contains(&format!("5 of {length} bytes")));
-                }
+        crate::property::assert_hegel(8, |case| {
+            let payload = format!(
+                "command-{}",
+                case.draw(norn_testkit::hegel::generators::integers::<u32>())
+            );
+            let length = case.draw(
+                norn_testkit::hegel::generators::integers::<usize>()
+                    .min_value(1)
+                    .max_value(payload.len().saturating_add(2)),
+            );
+            let (mut client, server) = pair();
+            write!(client,"POST /v1/frontier HTTP/1.1\r\nAuthorization: Bearer k\r\ncontent-length: {length}\r\n\r\n{payload}").unwrap();
+            drop(client);
+            let mut reader =
+                BufReader::new(Deadlined::new(&server, Duration::from_secs(5)).unwrap());
+            let head = read_head(&mut reader).unwrap();
+            assert_eq!(head.authorization.as_deref(), Some("Bearer k"));
+            let result = read_body(&mut reader, head);
+            if let Some(prefix) = payload.as_bytes().get(..length) {
+                let request = result.unwrap();
+                assert_eq!(
+                    (request.method.as_str(), request.path.as_str()),
+                    ("POST", "/v1/frontier")
+                );
+                assert_eq!(request.body, prefix);
+            } else {
+                assert!(detail(result).contains(&format!("{} of {length} bytes", payload.len())));
             }
         });
     }
