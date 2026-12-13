@@ -236,31 +236,43 @@ fn percentile(sorted: &[Duration], percent: usize) -> Run<u128> {
         .as_nanos())
 }
 
+fn retry_spend(
+    host: &mut Host,
+    budget: &EscrowId,
+    (key, receipt): &(u64, ActorReceipt),
+) -> Run<()> {
+    let actor = host.federation().ok_or("missing actor")?;
+    assert_eq!(
+        actor.submit(*key, *key, Cmd::Spend { budget, amount: 1 })?,
+        *receipt
+    );
+    Ok(())
+}
+
 fn reopen_and_retry(
     cluster: &mut Cluster,
     queues: &[Vec<u64>],
-    retries: &[(u64, ActorReceipt)],
+    retries: &[Vec<(u64, ActorReceipt)>],
     checkpoints: Option<&[RecoveryCheckpoint]>,
 ) -> Run<Duration> {
-    let recovery = Instant::now();
     let count = queues.len();
+    assert_eq!(retries.len(), count);
+    for (keys, receipts) in queues.iter().zip(retries) {
+        assert!(keys.iter().eq(receipts.iter().map(|(key, _)| key)));
+    }
+    let recovery = Instant::now();
     cluster.mount(count, checkpoints)?;
-    for (host, &(key, ref receipt)) in cluster.hosts.iter_mut().zip(retries) {
-        assert_eq!(
-            host.federation().ok_or("missing actor")?.submit(
-                key,
-                key,
-                Cmd::Spend {
-                    budget: &cluster.budget,
-                    amount: 1
-                }
-            )?,
-            *receipt
-        );
+    for (host, receipts) in cluster.hosts.iter_mut().zip(retries) {
+        retry_spend(host, &cluster.budget, receipts.last().ok_or("idle actor")?)?;
     }
     let recovered = recovery.elapsed();
-    for (index, (_, receipt)) in retries.iter().enumerate() {
-        cluster.check_head(index, receipt)?;
+    for (index, receipts) in retries.iter().enumerate() {
+        let (last, earlier) = receipts.split_last().ok_or("idle actor")?;
+        let host = cluster.hosts.get_mut(index).ok_or("missing actor")?;
+        for entry in earlier.iter().rev() {
+            retry_spend(host, &cluster.budget, entry)?;
+        }
+        cluster.check_head(index, &last.1)?;
     }
     cluster.audit(count, 0, SPENDS.into())?;
     for (host, keys) in cluster.hosts.iter_mut().zip(queues) {
@@ -284,7 +296,7 @@ fn measure(cluster: &mut Cluster, count: usize, queues: &[Vec<u64>]) -> Run<Valu
             let budget = budget.clone();
             handles.push(scope.spawn(move || {
                 let mut samples = Vec::with_capacity(keys.len());
-                let mut last = None;
+                let mut receipts = Vec::with_capacity(keys.len());
                 for &key in keys {
                     let before = Instant::now();
                     let receipt = actor.submit(
@@ -296,9 +308,9 @@ fn measure(cluster: &mut Cluster, count: usize, queues: &[Vec<u64>]) -> Run<Valu
                         },
                     )?;
                     samples.push(before.elapsed());
-                    last = Some((key, receipt));
+                    receipts.push((key, receipt));
                 }
-                Ok::<_, FederationError>((samples, last))
+                Ok::<_, FederationError>((samples, receipts))
             }));
         }
         handles
@@ -313,9 +325,9 @@ fn measure(cluster: &mut Cluster, count: usize, queues: &[Vec<u64>]) -> Run<Valu
     let elapsed = start.elapsed();
     let mut samples = Vec::new();
     let mut retries = Vec::new();
-    for (times, last) in workers {
+    for (times, receipts) in workers {
         samples.extend(times);
-        retries.push(last.ok_or("idle actor")?);
+        retries.push(receipts);
     }
     assert_eq!(samples.len(), usize::try_from(SPENDS)?);
     cluster.audit(count, 0, SPENDS.into())?;
@@ -340,7 +352,7 @@ fn measure(cluster: &mut Cluster, count: usize, queues: &[Vec<u64>]) -> Run<Valu
         "p95_ns": percentile(&samples, 95)?, "p99_ns": percentile(&samples, 99)?,
         "restart_retry_ns": recovered.as_nanos(), "checkpoint_backup_ns": captured.as_nanos(),
         "restore_retry_ns": restored.as_nanos(), "rights_conserved": true,
-        "spend_retries_preserved": true, "outboxes_empty": true
+        "spend_retries_preserved": true, "receipts_checked_per_recovery": samples.len(), "outboxes_empty": true
     }))
 }
 
