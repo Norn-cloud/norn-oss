@@ -825,6 +825,16 @@ impl TzdbBundle {
     }
 }
 
+impl norn_core::TimeZoneResolver for TzdbBundle {
+    fn timezone(&self, name: &str) -> Option<&TimeZone> {
+        self.parsed_timezone(name)
+    }
+
+    fn sha256(&self) -> &str {
+        self.sha256()
+    }
+}
+
 /// An immutable catalog of validated [`TzdbBundle`] releases indexed by release id.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TzdbCatalog {

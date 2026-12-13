@@ -774,7 +774,8 @@ fn to_core_value_at(ty: &CoreType, value: &Value, depth: usize) -> Result<CoreVa
         (CoreType::JsonExt, other) => {
             let encoded = norn_ir::canonical::serialize(&value_to_canonical(other))
                 .map_err(|error| error.to_string())?;
-            Ok(CoreValue::Json(encoded))
+            let text = String::from_utf8(encoded).map_err(|error| error.to_string())?;
+            Ok(CoreValue::Json(text))
         }
         (
             CoreType::Bool
