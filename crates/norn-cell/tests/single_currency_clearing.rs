@@ -841,212 +841,221 @@ fn settlement_binds_the_payment_and_quantity_ledger_across_reopen() {
     assert_eq!(balances(&cell)[0], 750_000);
 }
 
-#[test]
-fn cedar_roles_scope_independence_and_receipt_authority_are_enforced() {
-    let pack = Pack::load();
-    let dir = tempfile::tempdir().expect("directory");
-    let payment = Payment {
-        id: "PMT-2",
-        hold: "RES-2",
-        decimal: "1000.00",
-        minor: "100000",
-    };
-    let evidence = Evidence::new(payment.id, Some("clear"));
-    let mut cell = pack.funded(&dir.path().join("auth.sqlite"), &evidence.receipt);
-    let initiate = &pack.actions["clearing.payment.initiate"];
-    for (actor, org, code) in [
-        (CHECKER, ORG, "action.permission_denied"),
-        (MAKER, "org_other", "action.target_not_found"),
-    ] {
-        let trial = Payment {
-            id: actor,
-            ..payment
-        };
-        let err = refused(&mut cell, |cell| {
-            pack.run(cell, initiate, (actor, org, "role-scope", 0), trial.input())
-        });
-        assert_eq!(err.code(), code, "{err}");
-    }
-    payment.transition(&pack, &mut cell, "initiate", DUAL, 0, payment.input());
-    for (step, actor, time) in [
-        ("approve", DUAL, 500),
-        ("approve", MAKER, 600),
-        ("reserve", MAKER, 1_500),
-    ] {
-        let input = if step == "reserve" {
-            payment.transition(
-                &pack,
-                &mut cell,
-                "approve",
-                CHECKER,
-                1_000,
-                json!({"id":payment.id}),
-            );
-            payment.reserve(&cell, payment.hold, payment.minor)
-        } else {
-            json!({"id":payment.id})
-        };
-        let err = refused(&mut cell, |cell| {
-            pack.call(
-                cell,
-                &format!("payment.{step}"),
-                (actor, "denied", time),
-                input,
-            )
-        });
-        assert_eq!(err.code(), "action.permission_denied", "{err}");
-    }
-    let reserve = payment.reserve(&cell, payment.hold, payment.minor);
-    payment.transition(&pack, &mut cell, "reserve", OP, 2_000, reserve);
-    let digest = evidence.accept(&mut cell);
-    let action = &pack.actions["clearing.payment.settle"];
-    let mut writer = action.clone();
-    writer.synchronous_rule = Some(ActionRuleRef {
-        artifact_id: "clearing.dummy.rule".into(),
-        version: "0.1.0".into(),
-    });
-    for (action, time, post, code) in [
-        (&writer, 3_000, "POST-2-RULE", "action.unsupported_effect"),
-        (action, 4_000, "POST-2-REV", "action.receipt_not_accepted"),
-    ] {
-        if time == 4_000 {
-            cell.set_result_authorizer(Some(Box::new(Screening(false))));
-        }
-        let fences = payment.settlement_versions(&cell, post);
-        let err = refused(&mut cell, |cell| {
-            pack.run(
-                cell,
-                action,
-                (OP, ORG, post, time),
-                payment.settle(&digest, payment.hold, post, &fences),
-            )
-        });
-        assert_eq!(err.code(), code, "{err}");
-    }
-    assert_eq!(balances(&cell)[0], 1_000_000);
-}
-
-#[test]
-fn settlement_refusals_leave_payment_and_balances_untouched() {
-    let pack = Pack::load();
-    for (case, run, decision, time) in [
-        ("hit", "PMT-3", "hit", 4_000),
-        ("wrong-run", "PMT-OTHER", "clear", 5_000),
-        ("stale", "PMT-3", "clear", 6_000),
-        ("expired", "PMT-3", "clear", 2_000 + TTL + 1),
-    ] {
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn cedar_roles_scope_independence_and_receipt_authority_are_enforced(payment_id in "PMT-[0-9]{4,8}") {
+        let pack = Pack::load();
         let dir = tempfile::tempdir().expect("directory");
         let payment = Payment {
-            id: "PMT-3",
-            hold: "RES-3",
-            decimal: "500.00",
-            minor: "50000",
+            id: payment_id.as_str(),
+            hold: "RES-2",
+            decimal: "1000.00",
+            minor: "100000",
         };
-        let evidence = Evidence::new(run, Some(decision));
-        let mut cell = pack.funded(&dir.path().join("cell.sqlite"), &evidence.receipt);
-        payment.prepare(&pack, &mut cell);
-        let digest = evidence.accept(&mut cell);
-        let mut fences = payment.settlement_versions(&cell, case);
-        if case == "stale" {
-            let entries = fences.as_array_mut().expect("fences");
-            assert!(entries.len() >= 2);
-            entries[0]["version"] = json!(
-                entries[0]["version"]
-                    .as_u64()
-                    .expect("version")
-                    .saturating_add(1)
-            );
-        }
-        let err = refused(&mut cell, |cell| {
-            pack.call(
-                cell,
-                "payment.settle",
-                (OP, case, time),
-                payment.settle(&digest, payment.hold, case, &fences),
-            )
-        });
-        assert!(
-            match case {
-                "hit" => matches!(err, ActionRefusal::Decision(DecisionRefusal::Law { .. })),
-                "wrong-run" => err.code() == "action.receipt_run_mismatch",
-                "stale" => matches!(
-                    err,
-                    ActionRefusal::Decision(DecisionRefusal::Host(CellError::Quantity(
-                        QuantityError::StaleVersion { .. }
-                    )))
-                ),
-                "expired" => matches!(
-                    err,
-                    ActionRefusal::Decision(DecisionRefusal::Host(CellError::Quantity(
-                        QuantityError::Expired
-                    )))
-                ),
-                _ => unreachable!(),
-            },
-            "{case}: {err}"
-        );
-        assert_eq!(balances(&cell), [1_000_000, 0]);
-        assert_eq!(
-            values(&cell, PAYMENT, payment.id)["status"].as_str(),
-            Some("reserved")
-        );
-        if case == "expired" {
-            let mut expire = quantity(QuantityOperation::Expire {
-                reservation_id: payment.hold.into(),
+        let evidence = Evidence::new(payment.id, Some("clear"));
+        let mut cell = pack.funded(&dir.path().join("auth.sqlite"), &evidence.receipt);
+        let initiate = &pack.actions["clearing.payment.initiate"];
+        for (actor, org, code) in [
+            (CHECKER, ORG, "action.permission_denied"),
+            (MAKER, "org_other", "action.target_not_found"),
+        ] {
+            let trial = Payment {
+                id: actor,
+                ..payment
+            };
+            let err = refused(&mut cell, |cell| {
+                pack.run(cell, initiate, (actor, org, "role-scope", 0), trial.input())
             });
-            expire.balance_versions = cell
-                .owner()
-                .read()
-                .quantity_balance_versions(MAIN_WORLD, &expire)
-                .expect("expiry fences");
-            cell.commit_quantity(&expire, "expire")
-                .expect("expired hold releases");
+            assert_eq!(err.code(), code, "{err}");
+        }
+        payment.transition(&pack, &mut cell, "initiate", DUAL, 0, payment.input());
+        for (step, actor, time) in [
+            ("approve", DUAL, 500),
+            ("approve", MAKER, 600),
+            ("reserve", MAKER, 1_500),
+        ] {
+            let input = if step == "reserve" {
+                payment.transition(
+                    &pack,
+                    &mut cell,
+                    "approve",
+                    CHECKER,
+                    1_000,
+                    json!({"id":payment.id}),
+                );
+                payment.reserve(&cell, payment.hold, payment.minor)
+            } else {
+                json!({"id":payment.id})
+            };
+            let err = refused(&mut cell, |cell| {
+                pack.call(
+                    cell,
+                    &format!("payment.{step}"),
+                    (actor, "denied", time),
+                    input,
+                )
+            });
+            assert_eq!(err.code(), "action.permission_denied", "{err}");
+        }
+        let reserve = payment.reserve(&cell, payment.hold, payment.minor);
+        payment.transition(&pack, &mut cell, "reserve", OP, 2_000, reserve);
+        let digest = evidence.accept(&mut cell);
+        let action = &pack.actions["clearing.payment.settle"];
+        let mut writer = action.clone();
+        writer.synchronous_rule = Some(ActionRuleRef {
+            artifact_id: "clearing.dummy.rule".into(),
+            version: "0.1.0".into(),
+        });
+        for (action, time, post, code) in [
+            (&writer, 3_000, "POST-2-RULE", "action.unsupported_effect"),
+            (action, 4_000, "POST-2-REV", "action.receipt_not_accepted"),
+        ] {
+            if time == 4_000 {
+                cell.set_result_authorizer(Some(Box::new(Screening(false))));
+            }
+            let fences = payment.settlement_versions(&cell, post);
+            let err = refused(&mut cell, |cell| {
+                pack.run(
+                    cell,
+                    action,
+                    (OP, ORG, post, time),
+                    payment.settle(&digest, payment.hold, post, &fences),
+                )
+            });
+            assert_eq!(err.code(), code, "{err}");
+        }
+        assert_eq!(balances(&cell)[0], 1_000_000);
+    }
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn settlement_refusals_leave_payment_and_balances_untouched(payment_id in "PMT-[0-9]{4,8}") {
+        let pack = Pack::load();
+        for (case, run, decision, time) in [
+            ("hit", payment_id.as_str(), "hit", 4_000),
+            ("wrong-run", "PMT-OTHER", "clear", 5_000),
+            ("stale", payment_id.as_str(), "clear", 6_000),
+            ("expired", payment_id.as_str(), "clear", 2_000 + TTL + 1),
+        ] {
+            let dir = tempfile::tempdir().expect("directory");
+            let payment = Payment {
+                id: payment_id.as_str(),
+                hold: "RES-3",
+                decimal: "500.00",
+                minor: "50000",
+            };
+            let evidence = Evidence::new(run, Some(decision));
+            let mut cell = pack.funded(&dir.path().join("cell.sqlite"), &evidence.receipt);
+            payment.prepare(&pack, &mut cell);
+            let digest = evidence.accept(&mut cell);
+            let mut fences = payment.settlement_versions(&cell, case);
+            if case == "stale" {
+                let entries = fences.as_array_mut().expect("fences");
+                assert!(entries.len() >= 2);
+                entries[0]["version"] = json!(
+                    entries[0]["version"]
+                        .as_u64()
+                        .expect("version")
+                        .saturating_add(1)
+                );
+            }
+            let err = refused(&mut cell, |cell| {
+                pack.call(
+                    cell,
+                    "payment.settle",
+                    (OP, case, time),
+                    payment.settle(&digest, payment.hold, case, &fences),
+                )
+            });
+            assert!(
+                match case {
+                    "hit" => matches!(err, ActionRefusal::Decision(DecisionRefusal::Law { .. })),
+                    "wrong-run" => err.code() == "action.receipt_run_mismatch",
+                    "stale" => matches!(
+                        err,
+                        ActionRefusal::Decision(DecisionRefusal::Host(CellError::Quantity(
+                            QuantityError::StaleVersion { .. }
+                        )))
+                    ),
+                    "expired" => matches!(
+                        err,
+                        ActionRefusal::Decision(DecisionRefusal::Host(CellError::Quantity(
+                            QuantityError::Expired
+                        )))
+                    ),
+                    _ => unreachable!(),
+                },
+                "{case}: {err}"
+            );
             assert_eq!(balances(&cell), [1_000_000, 0]);
+            assert_eq!(
+                values(&cell, PAYMENT, payment.id)["status"].as_str(),
+                Some("reserved")
+            );
+            if case == "expired" {
+                let mut expire = quantity(QuantityOperation::Expire {
+                    reservation_id: payment.hold.into(),
+                });
+                expire.balance_versions = cell
+                    .owner()
+                    .read()
+                    .quantity_balance_versions(MAIN_WORLD, &expire)
+                    .expect("expiry fences");
+                cell.commit_quantity(&expire, "expire")
+                    .expect("expired hold releases");
+                assert_eq!(balances(&cell), [1_000_000, 0]);
+            }
         }
     }
 }
 
-#[test]
-fn failed_outcomes_and_wrong_delivery_generations_cannot_be_retained() {
-    let pack = Pack::load();
-    for (decision, generation) in [(None, 1), (Some("clear"), 2)] {
-        let dir = tempfile::tempdir().expect("directory");
-        let payment = Payment {
-            id: "PMT-4",
-            hold: "RES-4",
-            decimal: "500.00",
-            minor: "50000",
-        };
-        let evidence = Evidence::new(payment.id, decision);
-        let mut cell = pack.funded(&dir.path().join("cell.sqlite"), &evidence.receipt);
-        payment.prepare(&pack, &mut cell);
-        perform(&mut cell, &evidence.dispatch);
-        let before = cell.owner().read().dump().expect("before");
-        let err = evidence
-            .retain(&mut cell, generation)
-            .expect_err("refuse intake");
-        assert!(
-            matches!(err, ReceiptIntakeError::Refused { .. })
-                || (generation == 2
-                    && matches!(
-                        err,
-                        ReceiptIntakeError::DispatchMismatch | ReceiptIntakeError::NotPending
-                    )),
-            "{err:?}"
-        );
-        if decision.is_none() {
-            let digest = evidence.receipt.content_digest().expect("digest");
-            let fences = payment.settlement_versions(&cell, "failed");
-            let err = pack
-                .call(
-                    &mut cell,
-                    "payment.settle",
-                    (OP, "failed", 4_000),
-                    payment.settle(&digest, payment.hold, "failed", &fences),
-                )
-                .expect_err("no retained receipt");
-            assert_eq!(err.code(), "action.receipt_unknown", "{err}");
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn failed_outcomes_and_wrong_delivery_generations_cannot_be_retained(payment_id in "PMT-[0-9]{4,8}") {
+        let pack = Pack::load();
+        for (decision, generation) in [(None, 1), (Some("clear"), 2)] {
+            let dir = tempfile::tempdir().expect("directory");
+            let payment = Payment {
+                id: payment_id.as_str(),
+                hold: "RES-4",
+                decimal: "500.00",
+                minor: "50000",
+            };
+            let evidence = Evidence::new(payment.id, decision);
+            let mut cell = pack.funded(&dir.path().join("cell.sqlite"), &evidence.receipt);
+            payment.prepare(&pack, &mut cell);
+            perform(&mut cell, &evidence.dispatch);
+            let before = cell.owner().read().dump().expect("before");
+            let err = evidence
+                .retain(&mut cell, generation)
+                .expect_err("refuse intake");
+            assert!(
+                matches!(err, ReceiptIntakeError::Refused { .. })
+                    || (generation == 2
+                        && matches!(
+                            err,
+                            ReceiptIntakeError::DispatchMismatch | ReceiptIntakeError::NotPending
+                        )),
+                "{err:?}"
+            );
+            if decision.is_none() {
+                let digest = evidence.receipt.content_digest().expect("digest");
+                let fences = payment.settlement_versions(&cell, "failed");
+                let err = pack
+                    .call(
+                        &mut cell,
+                        "payment.settle",
+                        (OP, "failed", 4_000),
+                        payment.settle(&digest, payment.hold, "failed", &fences),
+                    )
+                    .expect_err("no retained receipt");
+                assert_eq!(err.code(), "action.receipt_unknown", "{err}");
+            }
+            assert_eq!(cell.owner().read().dump().expect("after"), before);
         }
-        assert_eq!(cell.owner().read().dump().expect("after"), before);
     }
 }
