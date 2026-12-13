@@ -677,7 +677,13 @@ fn typed_text_ops_enforce_unicode_scalars_limits_types_and_costs() {
     // are invalid IR.
     let ok = constant(1, &wide, "text", json!("ok"));
     let over = json!({"kind":"take","text":1,"count":16_385});
-    let untaken_take = untaken(&[ok.clone()], 2, &wide, &[bind(3, &wide, over)], 3);
+    let untaken_take = untaken(
+        std::slice::from_ref(&ok),
+        2,
+        &wide,
+        &[bind(3, &wide, over)],
+        3,
+    );
     assert_eq!(trap(&untaken_take), "type");
     for bad_count in [json!(-1), json!("5"), json!(1.5)] {
         let op = json!({"kind":"take","text":1,"count":bad_count});
@@ -1990,7 +1996,7 @@ fn scaled_binary_wire_semantics_rounding_bounds_and_traps() {
     for req in [
         json!({"program":pair_of(&kg2, &kg2, &opt(bad), add(0, 1, 2))}),
         json!({"program":bad_param,"input":{"x":"1.00"}}),
-        untaken(&[kg_one.clone()], 2, &kg2, &bad_const, 1),
+        untaken(std::slice::from_ref(&kg_one), 2, &kg2, &bad_const, 1),
         unmatched(&[kg_one], 2, &kg2, &bad_const, 1),
         rule_v3(bad),
         setting_req(bad),
@@ -2004,7 +2010,7 @@ fn scaled_binary_wire_semantics_rounding_bounds_and_traps() {
     let mut structural = vec![
         (
             untaken(
-                &[one.clone()],
+                std::slice::from_ref(&one),
                 2,
                 &d2,
                 &[bind(3, &wide_dec(19), add(1, 1, 19))],
@@ -2014,7 +2020,7 @@ fn scaled_binary_wire_semantics_rounding_bounds_and_traps() {
         ),
         (
             untaken(
-                &[one.clone()],
+                std::slice::from_ref(&one),
                 2,
                 &d2,
                 &[bind(3, &wide_dec(28), add(1, 1, 28))],
@@ -2023,12 +2029,18 @@ fn scaled_binary_wire_semantics_rounding_bounds_and_traps() {
             "type",
         ),
         (
-            untaken(&[one.clone()], 2, &d2, &[bind(3, &d2, add(1, 0, 2))], 3),
+            untaken(
+                std::slice::from_ref(&one),
+                2,
+                &d2,
+                &[bind(3, &d2, add(1, 0, 2))],
+                3,
+            ),
             "type",
         ),
         (
             unmatched(
-                &[one.clone()],
+                std::slice::from_ref(&one),
                 2,
                 &d2,
                 &[bind(3, &wide_dec(19), add(1, 1, 19))],
@@ -2037,7 +2049,13 @@ fn scaled_binary_wire_semantics_rounding_bounds_and_traps() {
             "type",
         ),
         (
-            unmatched(&[one.clone()], 2, &d2, &[bind(3, &d2, add(99, 1, 2))], 3),
+            unmatched(
+                std::slice::from_ref(&one),
+                2,
+                &d2,
+                &[bind(3, &d2, add(99, 1, 2))],
+                3,
+            ),
             "unbound",
         ),
     ];
