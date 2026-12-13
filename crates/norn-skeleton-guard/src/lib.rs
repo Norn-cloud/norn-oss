@@ -34,6 +34,7 @@ pub mod ci {
     pub mod rivetkit_channel;
     pub mod size_budget;
     pub mod source;
+    pub(crate) mod stat_memo;
     pub mod yaml;
     pub mod zen_tree;
 }
@@ -57,6 +58,7 @@ mod no_wire_usize;
 mod norn_style;
 mod perf_antipatterns;
 mod production_ast;
+pub mod proofs;
 mod property_tools;
 pub mod quality;
 pub mod ratchet;

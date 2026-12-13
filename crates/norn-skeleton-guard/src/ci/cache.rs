@@ -251,7 +251,7 @@ fn load_metadata<T: DeserializeOwned>(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-struct FileStat {
+pub(crate) struct FileStat {
     mtime_secs: u64,
     mtime_nanos: u32,
     len: u64,
@@ -260,7 +260,7 @@ struct FileStat {
 }
 
 impl FileStat {
-    fn read(path: &Path) -> Option<Self> {
+    pub(crate) fn read(path: &Path) -> Option<Self> {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;
         let metadata = std::fs::metadata(path).ok()?;
@@ -336,11 +336,11 @@ fn cache_entry_path(cache_dir: &Path, hash_hex: &str) -> PathBuf {
     cache_dir.join(prefix).join(format!("{hash_hex}.json"))
 }
 
-fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
+pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
-fn write_json(path: &Path, value: &impl Serialize) {
+pub(crate) fn write_json(path: &Path, value: &impl Serialize) {
     if let Ok(json) = serde_json::to_string(value) {
         write_atomic(path, json.as_bytes());
     }

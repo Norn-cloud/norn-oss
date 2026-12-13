@@ -1,0 +1,360 @@
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+use super::Stages;
+use super::tools::{Resolved, capture};
+use crate::ci::cache::{lint_summaries, resolve_mod_tree};
+use crate::loc_cap::normalize;
+
+pub(crate) const VERUS_VERSION: &str = "0.2026.11.22.1ce6a59";
+pub(crate) const VERUS_DIGEST: &str =
+    "c955d5958877f4f907cce80aa996d4239a481984829d82e325938c7bf242b0db";
+pub(crate) const SPOCK_RELEASE: &str = "v0.17.0";
+pub(crate) const SPOCK_DIGEST: &str =
+    "aca0698b14b9d3db33cedf60f9babd191cc1ec5ba91b149e6b2bdf4467de8cdf";
+const SPOCK_VERSION: &str = "spock 0.17.0";
+const VERUS_FLAGS: [&str; 6] = [
+    "--crate-type=lib",
+    "--edition=2024",
+    "--no-cheating",
+    "--num-threads",
+    "1",
+    "-Zcrate-attr=verus::untrusted",
+];
+const TRACES: &str = "formal/spock";
+const KERNEL: &str = "verification/kernel-v2";
+const KERNEL_MODELS: &str = "verification/kernel-v2/models";
+const PROTOCOLS: [(&str, &str, &str, u64); 9] = [
+    (TRACES, "commitment", "transfer", 51),
+    (TRACES, "reconciliation", "reconcile", 12),
+    (TRACES, "handoff", "handoff", 18),
+    (KERNEL_MODELS, "quantity-ledger", "quantity", 36),
+    (KERNEL_MODELS, "approval", "approval", 22),
+    (KERNEL_MODELS, "visibility", "visibility", 22),
+    (KERNEL_MODELS, "timers", "timers", 32),
+    (KERNEL_MODELS, "overlay", "overlay", 12),
+    (KERNEL_MODELS, "outbox", "outbox", 10),
+];
+const SCRIPTS: [&str; 3] = ["quantity", "admission", "projection"];
+const INCLUDES: [&str; 3] = ["include!", "include_str!", "include_bytes!"];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Tool {
+    Verus,
+    Spock,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub(super) enum Check {
+    Verus {
+        module: String,
+        flags: [&'static str; 6],
+        version: &'static str,
+    },
+    SpockTraces {
+        version: &'static str,
+    },
+    SpockProve {
+        dir: &'static str,
+        spec: &'static str,
+        model: &'static str,
+        obligations: u64,
+        version: &'static str,
+    },
+    SpockScript {
+        script: &'static str,
+        version: &'static str,
+    },
+}
+
+pub(super) struct Unit {
+    pub(super) id: String,
+    pub(super) tool: Tool,
+    pub(super) check: Check,
+    pub(super) inputs: Vec<PathBuf>,
+}
+
+pub(super) struct Execution {
+    pub(super) failure: Option<String>,
+    pub(super) output: String,
+}
+
+#[derive(serde::Deserialize)]
+struct Inventory {
+    modules: Vec<String>,
+}
+
+fn tree(root: &Path, dir: &str) -> Result<Vec<PathBuf>, String> {
+    let mut files = Vec::new();
+    for entry in walkdir::WalkDir::new(root.join(dir)).sort_by_file_name() {
+        let entry = entry.map_err(|err| format!("walk {dir}: {err}"))?;
+        if entry.file_type().is_file() {
+            let rel = entry
+                .path()
+                .strip_prefix(root)
+                .map_err(|err| err.to_string())?;
+            files.push(rel.to_path_buf());
+        }
+    }
+    if files.is_empty() {
+        return Err(format!("{dir}: no proof inputs"));
+    }
+    Ok(files)
+}
+
+fn closures(
+    root: &Path,
+    modules: &[String],
+    cache: Option<&Path>,
+    jobs: Option<usize>,
+) -> Result<Vec<Vec<PathBuf>>, String> {
+    let mut out = Vec::with_capacity(modules.len());
+    let roots: Vec<PathBuf> = modules.iter().map(PathBuf::from).collect();
+    let mut summaries = lint_summaries(root, &roots, cache, jobs).map_err(|e| e.to_string())?;
+    for module in roots {
+        let mut seen = BTreeSet::new();
+        let mut queue = vec![module];
+        while let Some(path) = queue.pop() {
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            if !summaries.contains_key(&path) {
+                let more = lint_summaries(root, std::slice::from_ref(&path), cache, Some(1))
+                    .map_err(|e| e.to_string())?;
+                summaries.extend(more);
+            }
+            let summary = summaries
+                .get(&path)
+                .ok_or_else(|| format!("{}: missing source summary", path.display()))?;
+            let text = crate::workspace_policy::read(&root.join(&path))?;
+            if INCLUDES.iter().any(|needle| text.contains(needle)) {
+                return Err(format!(
+                    "{}: proof modules may not include files by macro",
+                    path.display()
+                ));
+            }
+            for decl in resolve_mod_tree(&path, &summary.mod_tree) {
+                let found = decl
+                    .candidates
+                    .iter()
+                    .map(|candidate| normalize(candidate))
+                    .find(|candidate| root.join(candidate).is_file())
+                    .ok_or_else(|| format!("{}: unresolved module", path.display()))?;
+                queue.push(found);
+            }
+        }
+        out.push(seen.into_iter().collect());
+    }
+    Ok(out)
+}
+
+pub(super) fn plan(
+    root: &Path,
+    stages: Stages,
+    cache: Option<&Path>,
+    jobs: Option<usize>,
+) -> Result<Vec<Unit>, String> {
+    let mut units = Vec::new();
+    if stages.verus {
+        let path = crate::soundness_guards::VERUS_MANIFEST_PATH;
+        let raw = crate::workspace_policy::read(&root.join(path))?;
+        let inventory: Inventory =
+            serde_json::from_str(&raw).map_err(|err| format!("{path}: {err}"))?;
+        if inventory.modules.is_empty() {
+            return Err(format!("{path}: no Verus modules"));
+        }
+        let inputs = closures(root, &inventory.modules, cache, jobs)?;
+        for (module, inputs) in inventory.modules.into_iter().zip(inputs) {
+            units.push(Unit {
+                id: module.clone(),
+                tool: Tool::Verus,
+                check: Check::Verus {
+                    module,
+                    flags: VERUS_FLAGS,
+                    version: VERUS_VERSION,
+                },
+                inputs,
+            });
+        }
+    }
+    if stages.spock {
+        let traces = tree(root, TRACES)?;
+        let kernel = tree(root, KERNEL)?;
+        units.push(Unit {
+            id: "spock:traces".to_owned(),
+            tool: Tool::Spock,
+            check: Check::SpockTraces {
+                version: SPOCK_VERSION,
+            },
+            inputs: traces,
+        });
+        for (dir, spec, model, obligations) in PROTOCOLS {
+            units.push(Unit {
+                id: format!("spock:prove:{spec}"),
+                tool: Tool::Spock,
+                check: Check::SpockProve {
+                    dir,
+                    spec,
+                    model,
+                    obligations,
+                    version: SPOCK_VERSION,
+                },
+                inputs: vec![PathBuf::from(format!("{dir}/{spec}.spock"))],
+            });
+        }
+        for script in SCRIPTS {
+            units.push(Unit {
+                id: format!("spock:{script}"),
+                tool: Tool::Spock,
+                check: Check::SpockScript {
+                    script,
+                    version: SPOCK_VERSION,
+                },
+                inputs: kernel.clone(),
+            });
+        }
+    }
+    Ok(units)
+}
+
+pub(super) fn preflight(tool: Tool, resolved: &Resolved, root: &Path) -> Result<(), String> {
+    let output = capture(&resolved.binary, &["--version"], root)?;
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let expected = match tool {
+        Tool::Verus => format!("Version: {VERUS_VERSION}"),
+        Tool::Spock => SPOCK_VERSION.to_owned(),
+    };
+    if output.status.success() && text.lines().any(|line| line.trim() == expected) {
+        Ok(())
+    } else {
+        Err(match tool {
+            Tool::Verus => "expected the CI Verus release".to_owned(),
+            Tool::Spock => format!("expected {SPOCK_VERSION}"),
+        })
+    }
+}
+
+fn proof_passed(result: &str) -> bool {
+    let mut summaries = result
+        .lines()
+        .filter_map(|line| line.strip_prefix("verification results:: "));
+    let count = summaries
+        .next()
+        .and_then(|line| line.strip_suffix(" verified, 0 errors"))
+        .and_then(|count| count.parse::<u64>().ok());
+    matches!(count, Some(1..)) && summaries.next().is_none()
+}
+
+fn proved(stdout: &str, model: &str, obligations: u64) -> bool {
+    let values: Result<Vec<serde_json::Value>, _> = serde_json::Deserializer::from_str(stdout)
+        .into_iter()
+        .collect();
+    let Ok(values) = values else {
+        return false;
+    };
+    let [value] = values.as_slice() else {
+        return false;
+    };
+    let field = |name: &str| value.get(name);
+    let count = |name: &str| field(name).and_then(serde_json::Value::as_u64);
+    field("model").and_then(serde_json::Value::as_str) == Some(model)
+        && value
+            .pointer("/outcome/kind")
+            .and_then(serde_json::Value::as_str)
+            == Some("proved")
+        && count("obligations") == Some(obligations)
+        && count("proved") == Some(obligations)
+        && count("failed") == Some(0)
+        && count("unknown") == Some(0)
+        && field("unchecked")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(Vec::is_empty)
+        && field("passed").and_then(serde_json::Value::as_bool) == Some(true)
+}
+
+fn owned(items: &[&str]) -> Vec<String> {
+    items.iter().map(|item| (*item).to_owned()).collect()
+}
+
+pub(super) fn execute(unit: &Unit, resolved: &Resolved, root: &Path) -> Execution {
+    let spock = resolved.binary.to_string_lossy().into_owned();
+    let node = resolved.node.as_deref().unwrap_or(Path::new("node"));
+    let (program, args): (&Path, Vec<String>) = match &unit.check {
+        Check::Verus { module, flags, .. } => {
+            let mut args = owned(flags);
+            args.push(module.clone());
+            (resolved.binary.as_path(), args)
+        }
+        Check::SpockTraces { .. } => (
+            node,
+            owned(&[
+                "formal/spock/validate_traces.mjs",
+                "--self-test",
+                "--require-spock",
+                "--spock",
+                spock.as_str(),
+            ]),
+        ),
+        Check::SpockProve {
+            dir, spec, model, ..
+        } => {
+            let spec = format!("{dir}/{spec}.spock");
+            (
+                resolved.binary.as_path(),
+                owned(&[
+                    "prove",
+                    spec.as_str(),
+                    "--model",
+                    *model,
+                    "--ignore-expect",
+                    "--json",
+                ]),
+            )
+        }
+        Check::SpockScript { script, .. } => {
+            (node, vec![format!("{KERNEL}/{script}.mjs"), spock.clone()])
+        }
+    };
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let output = match capture(program, &args, root) {
+        Ok(output) => output,
+        Err(err) => {
+            return Execution {
+                failure: Some(err),
+                output: String::new(),
+            };
+        }
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let text = format!("{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+    let name = program
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    let failure = if !output.status.success() {
+        Some(format!(
+            "{name} failed with {} for {}",
+            output.status, unit.id
+        ))
+    } else {
+        match &unit.check {
+            Check::Verus { module, .. } => (!proof_passed(&text))
+                .then(|| format!("missing or ambiguous proof results for {module}")),
+            Check::SpockProve {
+                model, obligations, ..
+            } => (!proved(&stdout, model, *obligations))
+                .then(|| format!("missing or partial Spock proof for {}", unit.id)),
+            Check::SpockTraces { .. } | Check::SpockScript { .. } => None,
+        }
+    };
+    Execution {
+        failure,
+        output: text,
+    }
+}

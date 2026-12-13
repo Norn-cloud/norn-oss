@@ -23,7 +23,7 @@ const HELP: &str = "norn-gate [COMMAND] [OPTIONS]
   lint                   Check Rust and configuration syntax without Cargo
   local                  Run guards and check changed Rust files with rustfmt by default
   pre-push, preflight    Aliases for local
-  prove                  Check the manifest and run all Verus modules on a build host
+  prove                  Check the manifest and verify Verus modules and Spock models through the proof cache
   report                 Audit clones, complexity, shape and tests
   quality                Report source quality findings
   runnable-status        Check registered release evidence
@@ -39,6 +39,7 @@ const HELP: &str = "norn-gate [COMMAND] [OPTIONS]
   --no-cache --top N (0=all)
   check: --base REF --only NAME,... --verbose --no-cargo --cache-dir PATH --jobs N
   lint: --base REF --changed --fmt --no-fmt --jobs N --cache-dir PATH
+  prove: --verus --spock (default both) --cold --cached-only --print-key --spock-bin PATH --cache-dir PATH --no-cache --jobs N --json
   prove: supply the CI Verus release on PATH and set VERUS_Z3_PATH to its bundled solver
   prove: retained Lean claims and hosted liveness require separate evidence
   local --merge --base REF [--with REF ...]  Check committed HEAD and optional branches together without building
@@ -65,7 +66,7 @@ enum CliCommand {
     Quality(QualityArgs),
     Lint(local::Args),
     Local(local::Args),
-    Evidence(evidence::Mode, Option<PathBuf>),
+    Evidence(evidence::Mode, evidence::Args),
     RunnableStatus(runnable_status::Args),
     MoonCrates(MoonCratesArgs),
     RivetkitChannel(RivetkitChannelArgs),
@@ -171,7 +172,7 @@ fn named_command(name: &str) -> Option<CliCommand> {
     Some(match name {
         "check" => default_command(),
         "lint" => CliCommand::Lint(local::Args::default()),
-        "prove" => CliCommand::Evidence(evidence::Mode::Prove, None),
+        "prove" => CliCommand::Evidence(evidence::Mode::Prove, evidence::Args::default()),
         "local" | "pre-push" | "preflight" => CliCommand::Local(local::Args::default()),
         "report" => CliCommand::Report(ReportArgs::default()),
         "quality" => CliCommand::Quality(QualityArgs::default()),
@@ -291,10 +292,11 @@ fn parse_standalone_flag(
 ) -> Result<bool, String> {
     let name = command.name();
     match command {
-        CliCommand::Evidence(_, root) => match flag {
-            "--root" => *root = Some(value()?.into()),
-            _ => return Err(format!("{name} does not support {arg}")),
-        },
+        CliCommand::Evidence(mode, args) => {
+            if !args.flag(*mode, flag, bare, value)? {
+                return Err(format!("{name} does not support {arg}"));
+            }
+        }
         CliCommand::RunnableStatus(args) => match flag {
             "--root" => args.root = Some(value()?.into()),
             "--write" if bare => args.write = true,
@@ -620,8 +622,8 @@ fn run_standalone(command: &CliCommand) -> Option<Result<bool, String>> {
     };
     let resolve_root = |explicit: Option<&Path>| workspace_paths(explicit, &cwd).map(|(r, _)| r);
     Some(match command {
-        CliCommand::Evidence(mode, path) => {
-            resolve_root(path.as_deref()).and_then(|root| evidence::run(&root, *mode))
+        CliCommand::Evidence(mode, args) => {
+            resolve_root(args.root.as_deref()).and_then(|root| evidence::run(&root, *mode, args))
         }
         CliCommand::RunnableStatus(args) => runnable_status::run(args),
         CliCommand::MoonCrates(args) => resolve_root(args.root.as_deref())

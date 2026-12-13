@@ -60,7 +60,7 @@ const TOOLCHAIN_JOBS: [(&str, &str); 3] = [
 
 const WORKFLOW: &str = ".github/workflows/ci.yml";
 
-const GUARDS: [&str; 58] = [
+const GUARDS: [&str; 59] = [
     "actor-link-read-boundary",
     "alchemy-only-iac",
     "ascent-no-clock",
@@ -96,6 +96,7 @@ const GUARDS: [&str; 58] = [
     "perf-antipatterns",
     "production-constructed-variants",
     "proof-hygiene",
+    "proof-pins",
     "quality",
     "ratchets",
     "raw-json",
