@@ -252,7 +252,7 @@ export function defineEffectPerformer<I extends RuntimeObject, O extends Runtime
       if (exit._tag === "Success") return exit.value
       const failure = extractEffectFailure(exit.cause)
       if (failure.kind === "interrupt") return yield* new CancelledSignal()
-      if (failure.kind === "fail") return yield* Effect.fail(toPerformerError(failure.error))
+      if (failure.kind === "fail") return yield* toPerformerError(failure.error)
       return yield* Effect.die(failure.defect)
     })),
   })

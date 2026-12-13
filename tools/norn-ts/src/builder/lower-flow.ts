@@ -132,7 +132,7 @@ export function lowerFlow(def: FlowDef, options: BuildOptions): BuildResult {
     if (Result.isSuccess(valueResult)) return valueResult.success
     const error = valueResult.failure
     if (!(error instanceof BudgetExceeded)) return yield* Result.fail(error)
-      return { ok: false, diagnostics: [{ code: "NORN-FLOW-UNBOUNDED", message: error.message, ...(def.at ? { at: def.at } : {}) }] }
+    return { ok: false, diagnostics: [{ code: "NORN-FLOW-UNBOUNDED", message: error.message, ...(def.at ? { at: def.at } : {}) }] }
   }), error => error)
 }
 
@@ -194,10 +194,10 @@ class FlowLowering {
       if (Result.isSuccess(valueResult)) return valueResult.success
       const error = valueResult.failure
       if (error instanceof ExprError) {
-          this.report(error.code, error.message, at)
-          return undefined
-        }
-        return yield* Result.fail(error)
+        this.report(error.code, error.message, at)
+        return undefined
+      }
+      return yield* Result.fail(error)
     }), error => error)
   }
 

@@ -225,7 +225,7 @@ class Parser {
       if (Result.isSuccess(valueResult)) return valueResult.success
       const error = valueResult.failure
       if (error instanceof ZenParseError) this.#memo.set(key, { error })
-        return yield* Result.fail(error)
+      return yield* Result.fail(error)
     }), error => error)
   }
 
@@ -293,8 +293,8 @@ class Parser {
       if (Result.isSuccess(valueResult)) return valueResult.success
       const error = valueResult.failure
       if (!(error instanceof ZenParseError)) return yield* Result.fail(error)
-        this.#at = start
-        return null
+      this.#at = start
+      return null
     }), error => error)
   }
 

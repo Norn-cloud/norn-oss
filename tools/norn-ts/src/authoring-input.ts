@@ -99,6 +99,6 @@ export function prepareAuthoringInput<T extends Input>(input: T): Expansion<T> {
     if (Result.isSuccess(valueResult)) return valueResult.success
     const error = valueResult.failure
     close()
-      return yield* Result.fail(error)
+    return yield* Result.fail(error)
   }), error => error)
 }

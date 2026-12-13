@@ -554,14 +554,14 @@ function makeClient<M extends ActionMapShape<M>, O extends ObjectMapShape<O>>(op
       // content (a `202` to a notification, `EMPTY_SUCCESS`) has no document; any other empty body,
       // and a body that is no JSON object or array (every document the contract declares is one), is
       // not the route's document.
-      if (!readsAsJson(contentType)) return yield* Effect.fail(new NornUnexpectedResponse(status, "a JSON document"))
+      if (!readsAsJson(contentType)) return yield* new NornUnexpectedResponse(status, "a JSON document")
       if (text.trim() === "") {
         const empty: readonly number[] = Object.hasOwn(EMPTY_SUCCESS[method], template) ? (EMPTY_SUCCESS[method] as { readonly [route: string]: readonly number[] })[template] ?? [] : []
         if (empty.includes(status)) return { kind: "document" as const, status, document: undefined }
-        return yield* Effect.fail(new NornUnexpectedResponse(status, "a JSON document"))
+        return yield* new NornUnexpectedResponse(status, "a JSON document")
       }
       const document = readDocument(text, template)
-      if (document === undefined || document === null || typeof document !== "object") return yield* Effect.fail(new NornUnexpectedResponse(status, "a JSON document"))
+      if (document === undefined || document === null || typeof document !== "object") return yield* new NornUnexpectedResponse(status, "a JSON document")
       return { kind: "document" as const, status, document }
     }))
   }
@@ -574,7 +574,7 @@ function makeClient<M extends ActionMapShape<M>, O extends ObjectMapShape<O>>(op
       const status = response.status
       if (!response.ok) return { kind: "refused" as const, ...routeRefusal(status, yield* text) }
       const contentType = response.headers.get("content-type") ?? ""
-      if (!declared.includes(mediaOf(contentType))) return yield* Effect.fail(new NornUnexpectedResponse(status, declared.join(" or ")))
+      if (!declared.includes(mediaOf(contentType))) return yield* new NornUnexpectedResponse(status, declared.join(" or "))
       return { kind: "file" as const, status, contentType, bytes: yield* bytes }
     }))
   }
@@ -596,11 +596,11 @@ function makeClient<M extends ActionMapShape<M>, O extends ObjectMapShape<O>>(op
           const { id, expiresAtMs } = decision as PendingDecision
           return { kind: "pending" as const, decision: { id, expiresAtMs } }
         }
-        return yield* Effect.fail(new NornUnexpectedResponse(status, "a pending decision"))
+        return yield* new NornUnexpectedResponse(status, "a pending decision")
       }
       if (ok) {
         const receipt = parsed(text)
-        if (!conforms("ActionReceipt", receipt)) return yield* Effect.fail(new NornUnexpectedResponse(status, "an action receipt"))
+        if (!conforms("ActionReceipt", receipt)) return yield* new NornUnexpectedResponse(status, "an action receipt")
         return { kind: "receipt" as const, receipt: receipt as ActionReceipt }
       }
       return { kind: "refused" as const, ...refusalOrThrow(status, text) }
@@ -634,7 +634,7 @@ function makeClient<M extends ActionMapShape<M>, O extends ObjectMapShape<O>>(op
         const { status, ok, text } = yield* request("/v1/actions", params, { headers: { accept: "application/json" }, ...signal === undefined ? {} : { signal } }, false)
         if (ok) {
           const document = parsed(text)
-          if (!conforms("NornActionCatalog", document)) return yield* Effect.fail(new NornUnexpectedResponse(status, "an action catalog"))
+          if (!conforms("NornActionCatalog", document)) return yield* new NornUnexpectedResponse(status, "an action catalog")
           const catalog = document as { readonly definitionsVersion: number; readonly items: readonly ActionSummary[] }
           const served = catalog.definitionsVersion
           if (pin !== undefined && served !== pin) return { kind: "stale" as const, pinned: pin, served }

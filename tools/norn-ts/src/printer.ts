@@ -92,7 +92,7 @@ function printJson(value: unknown, depth: number, where: string): string {
     if (Result.isSuccess(valueResult)) return valueResult.success
     const error = valueResult.failure
     if (error instanceof NonJsonValue) return yield* Result.fail(new UnprintableArtifact(`${where}: ${error.message}`))
-      return yield* Result.fail(error)
+    return yield* Result.fail(error)
   }), error => error)
 }
 
