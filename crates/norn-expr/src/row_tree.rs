@@ -145,6 +145,8 @@ fn project_block(
             | Op::Unwrap { .. }
             | Op::Record { .. }
             | Op::List { .. }
+            | Op::ListConcat { .. }
+            | Op::ScaledBinary { .. }
             | Op::Field { .. }
             | Op::Declassify { .. }
             | Op::Endorse { .. }

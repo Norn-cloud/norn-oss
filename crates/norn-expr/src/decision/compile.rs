@@ -790,6 +790,25 @@ pub(crate) fn fold_policies(
                 super::step::validate_fold(&plan.declaration).map_err(|error| {
                     invalid_schema(&owner.rule_id, "orderedFold", error.to_string())
                 })?;
+                let fold_scale = u8::try_from(fold.arithmetic.scale).map_err(|_error| {
+                    invalid_schema(&owner.rule_id, "orderedFold", "scale must be 0..=18")
+                })?;
+                super::fold::check_scaled_program(
+                    &owner.rule_id,
+                    &format!("graph.nodes[{node_index}].content.orderedFold.initial"),
+                    &fold.initial,
+                    fold_scale,
+                    fold.arithmetic.rounding,
+                )?;
+                let mut scaled_visited = BTreeSet::new();
+                super::fold::enforce_fold_scaled_profile(
+                    &content.key,
+                    helper,
+                    sub_decisions,
+                    fold_scale,
+                    fold.arithmetic.rounding,
+                    &mut scaled_visited,
+                )?;
                 if folds
                     .insert(super::fold::fold_key(&owner.rule_id, node.id()), plan)
                     .is_some()

@@ -71,6 +71,8 @@ pub fn object_literals(program: &CoreProgram) -> Vec<ObjectLiteral> {
                 | Op::Match { .. }
                 | Op::Unwrap { .. }
                 | Op::List { .. }
+                | Op::ListConcat { .. }
+                | Op::ScaledBinary { .. }
                 | Op::Field { .. }
                 | Op::Declassify { .. }
                 | Op::Endorse { .. }
@@ -145,6 +147,14 @@ fn collect_command_block(block: &Block, env: &mut ShapeEnv, out: &mut Vec<Object
                     env.lists.insert(binding.id, list);
                 }
             }
+            Op::ListConcat { lhs, rhs } => {
+                if let (Some(left), Some(right)) = (env.lists.get(lhs), env.lists.get(rhs)) {
+                    let mut combined = Vec::with_capacity(left.len().saturating_add(right.len()));
+                    combined.extend(left.iter().cloned());
+                    combined.extend(right.iter().cloned());
+                    env.lists.insert(binding.id, combined);
+                }
+            }
             Op::If {
                 then, otherwise, ..
             } => {
@@ -177,6 +187,7 @@ fn collect_command_block(block: &Block, env: &mut ShapeEnv, out: &mut Vec<Object
             | Op::Match { .. }
             | Op::Fold { .. }
             | Op::Unwrap { .. }
+            | Op::ScaledBinary { .. }
             | Op::Field { .. }
             | Op::Declassify { .. }
             | Op::Endorse { .. }
