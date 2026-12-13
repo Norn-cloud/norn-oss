@@ -379,47 +379,54 @@ fn admission_across_hosts() {
     }
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn admission_canary_replay(failures in 1usize..6) {
-        fn step<S: LawEngine>(host: &mut FaultHost<S>, inject: bool) -> u64 {
-            if inject {
-                host.sim_arm_fault(FaultPlan {
-                    kind: FaultKind::IoError,
-                    transaction: 0,
-                    at_statement: u8::MAX,
-                });
-            }
-            assert_eq!(host.commit(put_version(0)).is_err(), inject);
-            assert_eq!(host.sim_disarm_fault(), inject);
-            host.load(&law_key(0)).expect("reopen").version.0
+#[test]
+fn admission_canary_replay() {
+    fn step<S: LawEngine>(host: &mut FaultHost<S>, inject: bool) -> u64 {
+        if inject {
+            host.sim_arm_fault(FaultPlan {
+                kind: FaultKind::IoError,
+                transaction: 0,
+                at_statement: u8::MAX,
+            });
         }
-        fn replay(mut enabled: bool, failures: usize) -> Vec<(&'static str, u64)> {
-            let mut control = FaultHost::<NativeEngine>::sim_new();
-            let mut candidate = FaultHost::<CommitsAfterFault<NativeEngine>>::sim_new();
-            let mut trace = Vec::new();
-            for inject in std::iter::repeat_n(true, failures).chain([false]) {
-                let revision = if enabled {
-                    step(&mut candidate, inject)
-                } else {
-                    step(&mut control, inject)
-                };
-                if inject && revision != 0 {
-                    enabled = false;
-                    trace.push(("stop:refusal-mutated", revision));
-                } else {
-                    trace.push(("control", revision));
-                }
-            }
-            trace
-        }
-        for (enabled, first) in [(false, ("control", 0)), (true, ("stop:refusal-mutated", 1))] {
-            let trace = replay(enabled, failures);
-            let mut expected = vec![("control", 0); failures]; expected[0] = first; expected.push(("control", 1)); assert_eq!(trace, expected);
-            assert_eq!(replay(enabled, failures), trace);
-        }
+        assert_eq!(host.commit(put_version(0)).is_err(), inject);
+        assert_eq!(host.sim_disarm_fault(), inject);
+        host.load(&law_key(0)).expect("reopen").version.0
     }
+    fn replay(mut enabled: bool, failures: usize) -> Vec<(&'static str, u64)> {
+        let mut control = FaultHost::<NativeEngine>::sim_new();
+        let mut candidate = FaultHost::<CommitsAfterFault<NativeEngine>>::sim_new();
+        let mut trace = Vec::new();
+        for inject in std::iter::repeat_n(true, failures).chain([false]) {
+            let revision = if enabled {
+                step(&mut candidate, inject)
+            } else {
+                step(&mut control, inject)
+            };
+            if inject && revision != 0 {
+                enabled = false;
+                trace.push(("stop:refusal-mutated", revision));
+            } else {
+                trace.push(("control", revision));
+            }
+        }
+        trace
+    }
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(8),
+        &(1usize..6),
+        |failures| {
+            for (enabled, first) in [(false, ("control", 0)), (true, ("stop:refusal-mutated", 1))] {
+                let trace = replay(enabled, failures);
+                let mut expected = vec![("control", 0); failures];
+                expected[0] = first;
+                expected.push(("control", 1));
+                assert_eq!(trace, expected);
+                assert_eq!(replay(enabled, failures), trace);
+            }
+            Ok(())
+        },
+    );
 }
 
 fn enqueue(id: u8, generation: u64, payload: u8) -> CellCommit<LawEvent, LawCommand, LawInput> {
