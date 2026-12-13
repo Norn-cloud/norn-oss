@@ -1622,11 +1622,12 @@ mod properties {
         }
     }
 
-    /// The tree the ZEN that `zen()` emits for `ex` must parse to: `ex` node
-    /// for node, its columns as `scope` names them. `None` for a call, which
-    /// is not a row expression.
+    /// Independent row projection of the SQL syntax. Both IS NULL and
+    /// NOT (x IS NOT NULL) lower to the same negated presence test.
     fn expected(ex: &Ex, scope: &Scope) -> Option<RowExpr> {
+        use RowComparison::{Equal, NotEqual};
         let boxed = |inner: &Ex| expected(inner, scope).map(Box::new);
+        let null_test = |value, cmp| RowExpr::Compare(cmp, value, Box::new(RowExpr::Null));
         Some(match ex {
             Ex::Column(alias, column) => {
                 RowExpr::Column(scope.column(alias.as_deref(), column, 0).ok()?)
@@ -1637,7 +1638,13 @@ mod properties {
             Ex::Text(text) => RowExpr::Text(text.clone()),
             Ex::Bool(flag) => RowExpr::Bool(*flag),
             Ex::Null => RowExpr::Null,
-            Ex::Not(inner) => RowExpr::Not(boxed(inner)?),
+            Ex::Not(inner) => {
+                if let Ex::IsNull(value, true) = inner.as_ref() {
+                    null_test(boxed(value)?, Equal)
+                } else {
+                    RowExpr::Not(boxed(inner)?)
+                }
+            }
             Ex::Negate(inner) => RowExpr::Negate(boxed(inner)?),
             Ex::Binary(op, left, right) => {
                 let (left, right) = (boxed(left)?, boxed(right)?);
@@ -1658,15 +1665,9 @@ mod properties {
                     _ => return None,
                 }
             }
-            Ex::IsNull(inner, negated) => RowExpr::Compare(
-                if *negated {
-                    RowComparison::NotEqual
-                } else {
-                    RowComparison::Equal
-                },
-                boxed(inner)?,
-                Box::new(RowExpr::Null),
-            ),
+            Ex::IsNull(inner, negated) => {
+                null_test(boxed(inner)?, if *negated { NotEqual } else { Equal })
+            }
             Ex::Case(condition, then, otherwise) => {
                 RowExpr::Conditional(boxed(condition)?, boxed(then)?, boxed(otherwise)?)
             }
