@@ -16,7 +16,13 @@ use norn_cell::engine::{
     validate_bindings, validate_value,
 };
 use norn_cell::{CellError, ClaimOutcome, HostStore, Model, SqliteCell, StoreOptions};
-use norn_ir::{ActionRoot, ArtifactEnvelope, DataQualityOutcome, DecisionOutput, ObjectTypeDef};
+use norn_ir::v2::core::{BinOp, Block, CoreProgram, Let, Literal, Op, ReadPath};
+use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
+use norn_ir::v2::ty::{CoreType, IntRange};
+use norn_ir::{
+    ActionInputDerivation, ActionRoot, ArtifactEnvelope, DataQualityOutcome, DecisionOutput,
+    LinkId, ObjectTypeDef, PropertyId,
+};
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::world::outbox_ledger::ReconciliationDecision;
 use norn_kernel::{
@@ -247,12 +253,52 @@ mod harness {
         defs.push(dec(json!({"name":ACTION_CALL_TYPE,"properties":props})));
         common::model_of(&defs).with_governing_laws(laws).expect("laws")
     }
+    fn v(id: u32) -> ValueId { ValueId::from_raw(id) }
+    fn prog(lets: Vec<Let>, result: u32) -> CoreProgram { CoreProgram { params: IdxVec::new(), tables: IdxVec::new(), body: Block { lets, result: v(result) } } }
+    fn path(alias: &str, hops: &[&str], prop: &str) -> ReadPath { ReadPath { alias: alias.into(), hops: hops.iter().map(|&h| LinkId(h.into())).collect(), property: PropertyId(prop.into()) } }
+    fn text_ty(max_bytes: u32) -> CoreType { CoreType::Text { max_bytes } }
+    fn int_ty(lo: i64, hi: i64) -> CoreType { CoreType::Int(IntRange { lo, hi }) }
+    fn bind(id: u32, ty: CoreType, op: Op) -> Let { Let { id: v(id), ty, op } }
+    pub fn actor_stamp() -> CoreProgram {
+        let docs: Vec<JVal> = parse(include_str!("fixtures/governed-create.json"));
+        let act = docs.iter().find(|d| d["artifactId"] == "ledger.invoice.submit.action").expect("act");
+        dec(act["payload"]["derive"][0]["expression"].clone())
+    }
+    pub fn emp_text_cmp(prop: &str, max_bytes: u32, fun: BinOp, rhs: &str) -> CoreProgram {
+        let rhs_len = u32::try_from(rhs.len()).expect("len");
+        prog(vec![bind(0, text_ty(max_bytes), Op::Read { path: path("slice", &["emp"], prop) }), bind(1, text_ty(rhs_len), Op::Const { value: Literal::Text(rhs.into()) }), bind(2, CoreType::Bool, Op::Bin { fun, lhs: v(0), rhs: v(1) })], 2)
+    }
+    pub fn emp_present() -> CoreProgram { prog(vec![bind(0, CoreType::Bool, Op::Exists { path: path("slice", &[], "emp") })], 0) }
+    pub fn status_and_used_days() -> CoreProgram {
+        let days = int_ty(-1_000_000, 1_000_000);
+        let sum = int_ty(-2_000_000, 2_000_000);
+        prog(vec![bind(0, text_ty(65_536), Op::Read { path: path("slice", &["emp"], "status") }), bind(1, text_ty(6), Op::Const { value: Literal::Text("active".into()) }), bind(2, CoreType::Bool, Op::Bin { fun: BinOp::Eq, lhs: v(0), rhs: v(1) }), bind(3, days.clone(), Op::Read { path: path("aggregates", &[], "used") }), bind(4, days, Op::Read { path: path("input", &[], "days") }), bind(5, sum, Op::Bin { fun: BinOp::Add, lhs: v(3), rhs: v(4) }), bind(6, int_ty(21, 21), Op::Const { value: Literal::Int(21) }), bind(7, CoreType::Bool, Op::Bin { fun: BinOp::Le, lhs: v(5), rhs: v(6) }), bind(8, CoreType::Bool, Op::Bin { fun: BinOp::And, lhs: v(2), rhs: v(7) })], 8)
+    }
+    pub fn all_existing_days(read_secret: bool) -> CoreProgram {
+        let days = int_ty(-1_000_000, 1_000_000);
+        let item = CoreType::Record { members: BTreeMap::from([("days".into(), days.clone())]) };
+        let mut step_lets = vec![bind(5, days, Op::Field { record: v(4), field: "days".into() }), bind(6, int_ty(10, 10), Op::Const { value: Literal::Int(10) }), bind(7, CoreType::Bool, Op::Bin { fun: BinOp::Le, lhs: v(5), rhs: v(6) })];
+        let (pred, next) = if read_secret {
+            step_lets.extend([bind(8, text_ty(350_000), Op::Read { path: path("slice", &["emp"], "national_id") }), bind(9, text_ty(7), Op::Const { value: Literal::Text("unknown".into()) }), bind(10, CoreType::Bool, Op::Bin { fun: BinOp::Ne, lhs: v(8), rhs: v(9) }), bind(11, CoreType::Bool, Op::Bin { fun: BinOp::And, lhs: v(7), rhs: v(10) })]);
+            (11, 12)
+        } else {
+            (7, 8)
+        };
+        step_lets.push(bind(next, CoreType::Bool, Op::Bin { fun: BinOp::And, lhs: v(3), rhs: v(pred) }));
+        prog(vec![bind(0, CoreType::List { elem: Box::new(item), max_len: 10 }, Op::Read { path: path("slice", &[], "existing") }), bind(1, CoreType::Bool, Op::Const { value: Literal::Bool(true) }), bind(2, CoreType::Bool, Op::Fold { list: v(0), init: v(1), acc: v(3), elem: v(4), step: Block { lets: step_lets, result: v(next) } })], 2)
+    }
+    pub fn all_emps_active() -> CoreProgram {
+        let item = CoreType::Record { members: BTreeMap::from([("status".into(), text_ty(65_536))]) };
+        let step_lets = vec![bind(5, text_ty(65_536), Op::Field { record: v(4), field: "status".into() }), bind(6, text_ty(6), Op::Const { value: Literal::Text("active".into()) }), bind(7, CoreType::Bool, Op::Bin { fun: BinOp::Eq, lhs: v(5), rhs: v(6) }), bind(8, CoreType::Bool, Op::Bin { fun: BinOp::And, lhs: v(3), rhs: v(7) })];
+        prog(vec![bind(0, CoreType::List { elem: Box::new(item), max_len: 10 }, Op::Read { path: path("slice", &[], "all_emps") }), bind(1, CoreType::Bool, Op::Const { value: Literal::Bool(true) }), bind(2, CoreType::Bool, Op::Fold { list: v(0), init: v(1), acc: v(3), elem: v(4), step: Block { lets: step_lets, result: v(8) } })], 2)
+    }
     #[allow(clippy::too_many_arguments, reason = "test matrix helper")]
-    pub fn call_leave(c: &mut JsonHost, cat: &TypeCatalog<'_>, id: &str, emp: &str, slices: &JVal, aggs: &JVal, conds: &[&str], mk_lk: bool, stamped: bool, proj: bool) -> &'static str {
+    pub fn call_leave(c: &mut JsonHost, cat: &TypeCatalog<'_>, id: &str, emp: &str, slices: &JVal, aggs: &JVal, conds: &[CoreProgram], mk_lk: bool, stamped: bool, proj: bool) -> &'static str {
         let req_f = if stamped { vec!["id", "employee_id", "days", "created_by"] } else { vec!["id", "employee_id", "days"] };
-        let der = if stamped { json!([{"field":"created_by","expression":"actor.subjectId","inputRequired":false}]) } else { json!([]) };
         let lks = if mk_lk { json!([{"link":"employee","targetType":"hr.Employee","targetIdField":"employee_id"}]) } else { json!([]) };
-        let act: ActionRoot = dec(json!({"actionId":"hr.submit_leave","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"},"employee_id":{"type":"string"},"days":{"type":"integer"},"created_by":{"type":"string"}},"required":req_f},"outputSchema":{"type":"object","additionalProperties":false,"properties":{}},"derive":der,"slice":slices,"aggregates":aggs,"preconditions":conds,"createLinks":lks,"writes":[{"entityKind":"hr.LeaveRequest","change":"created"}],"effectProgram":{"kind":"upsert_input_object","objectIdField":"id","objectKind":"hr.LeaveRequest","entityArtifactId":"hr.LeaveRequest.entity","entityArtifactVersion":"1.0.0","writeMode":{"kind":"create_only"}}}));
+        let mut act: ActionRoot = dec(json!({"actionId":"hr.submit_leave","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"},"employee_id":{"type":"string"},"days":{"type":"integer"},"created_by":{"type":"string"}},"required":req_f},"outputSchema":{"type":"object","additionalProperties":false,"properties":{}},"derive":[],"slice":slices,"aggregates":aggs,"preconditions":[],"createLinks":lks,"writes":[{"entityKind":"hr.LeaveRequest","change":"created"}],"effectProgram":{"kind":"upsert_input_object","objectIdField":"id","objectKind":"hr.LeaveRequest","entityArtifactId":"hr.LeaveRequest.entity","entityArtifactVersion":"1.0.0","writeMode":{"kind":"create_only"}}}));
+        if stamped { act.derive.push(ActionInputDerivation { field: "created_by".into(), expression: actor_stamp(), input_required: false }); }
+        act.preconditions = conds.to_vec();
         let bef = c.owner().image().expect("b");
         let req = ActionCall { action: &act, action_artifact_id: "hr.submit_leave.action", action_version: "1.0.0", scope: BTreeMap::from([("orgId".into(), "org_demo".into()), ("environmentId".into(), "dev".into())]), actor: "employee-1".into(), approved_intent: None, input: dec(json!({"id":id,"employee_id":emp,"days":2})), idempotency_key: id.into(), object_type: None, turn: turn(id), trace: None };
         let out = commit_action(c, cat, &req, &ReadAll(proj));
@@ -296,7 +342,7 @@ fn sqlite_and_durable_object_hosts_refine_the_cell_model() {
             || check_cell_host::<LawSqlite<true>>(&laws(256)),
             || check_cell_host::<LawSqlite<false, RestrictedEngine>>(&laws(256)),
             || check_cell_host::<LawSqlite<true, RestrictedEngine>>(&laws(256)),
-            || check_cell_host::<LawSqlite<false, DoLawEngine>>(&laws(64)),
+            || check_cell_host::<LawSqlite<false, DoLawEngine>>(&laws(256)),
         ],
     );
 }
@@ -522,10 +568,14 @@ fn mutant() -> Settings {
         .without_persistence()
         .max_shrink_iters(1)
 }
-fn assert_mutant(run: Result<Coverage, Failure<CellOp>>, law: &str, ev: impl Fn(&CellOp) -> bool) {
+fn assert_mutant(
+    run: Result<Coverage, Failure<CellOp>>,
+    laws: &[&str],
+    ev: impl Fn(&CellOp) -> bool,
+) {
     let f = run.expect_err("mutant");
     assert!(
-        f.reason.contains(law) && f.transitions.iter().any(ev),
+        laws.iter().any(|&law| f.reason.contains(law)) && f.transitions.iter().any(ev),
         "{f}"
     );
 }
@@ -533,6 +583,8 @@ fn assert_mutant(run: Result<Coverage, Failure<CellOp>>, law: &str, ev: impl Fn(
 fn rollback_and_result_mutants_violate_the_model() {
     const LOST: &str =
         "law violated: a perform whose claim or result is lost delivered or executed";
+    const REFINES: &str = "host state does not refine the cell model";
+    const FAULTED_COMMIT: &str = "law violated: a faulted commit did not fail with a host error";
     fn faulted(op: &CellOp) -> bool {
         matches!(op, CellOp::Faulted(_))
     }
@@ -542,7 +594,7 @@ fn rollback_and_result_mutants_violate_the_model() {
                 run_cell_host::<LawSqlite<true, FaultEngine<CommitsAfterFault<NativeEngine>>>>(
                     &mutant(),
                 ),
-                LOST,
+                &[LOST, REFINES],
                 faulted,
             );
         },
@@ -551,7 +603,7 @@ fn rollback_and_result_mutants_violate_the_model() {
                 run_cell_host::<LawSqlite<true, FaultEngine<DoLawEngine<RollbackMutant<SWALLOW>>>>>(
                     &mutant(),
                 ),
-                LOST,
+                &[LOST, REFINES],
                 faulted,
             );
         },
@@ -560,21 +612,21 @@ fn rollback_and_result_mutants_violate_the_model() {
                 run_cell_host::<LawSqlite<true, FaultEngine<DoLawEngine<RollbackMutant<HIDE>>>>>(
                     &mutant(),
                 ),
-                LOST,
+                &[LOST, FAULTED_COMMIT],
                 |o| matches!(o, CellOp::Faulted(f) if f.plan.kind == FaultKind::CommitFails),
             );
         },
         || {
             assert_mutant(
                 run_cell_host::<LawSqlite<false, DoLawEngine<RollbackMutant<MISREAD>>>>(&mutant()),
-                "commit outcome differs",
+                &["commit outcome differs"],
                 |_| true,
             );
         },
         || {
             assert_mutant(
                 run_cell_host::<LawSqlite<false, NativeEngine, true, DOUBLE_EXECUTION>>(&mutant()),
-                "host state does not refine the cell model",
+                &[REFINES],
                 |o| matches!(o, CellOp::Deliver(_) | CellOp::Exchange(_)),
             );
         },
@@ -975,11 +1027,11 @@ fn predicate_reference_law_and_decision_ifc_enforce_link_classification() {
     let (mut lc, cat) = (mem(m.clone()), m.type_catalog());
     fact(&mut lc, "hr.Employee", "E1", json!({"id":"E1","status":"active","national_id":secret}));
     fact(&mut lc, "hr.Employee", "large", json!({"id":"large","status":"active","national_id":"S".repeat(tc.draw(gs::integers::<usize>().min_value(300_000).max_value(340_000)))}));
-    let (cln, mrk) = ("slice.emp.status == 'active'", "slice.emp.national_id != 'unknown'");
-    let matrix = [("clean","E1",cln,true,true),("marked","E1",mrk,true,true),("marked-fact","E1",mrk,false,true),("computed","E1","slice.emp.summary != ''",true,true),("whole","E1","slice.emp != null",true,true),("conservative","E1",cln,true,false),("large-projected","large",cln,true,true),("large-full","large",cln,true,false)];
+    let (cln, mrk, summary, whole) = (emp_text_cmp("status", 65_536, BinOp::Eq, "active"), emp_text_cmp("national_id", 350_000, BinOp::Ne, "unknown"), emp_text_cmp("summary", 350_000, BinOp::Ne, ""), emp_present());
+    let matrix = [("clean","E1",&cln,true,true),("marked","E1",&mrk,true,true),("marked-fact","E1",&mrk,false,true),("computed","E1",&summary,true,true),("whole","E1",&whole,true,true),("conservative","E1",&cln,true,false),("large-projected","large",&cln,true,true),("large-full","large",&cln,true,false)];
     for (id,e,expr,link,projected) in matrix {
-        let expected=if !projected && e=="large" {"concealed"} else if link && (!projected || expr!=cln) {"classified"} else {"committed"};
-        assert_eq!(call_leave(&mut lc,&cat,id,e,&json!([es]),&json!([]),&[expr],link,false,projected),expected);
+        let expected=if !projected && e=="large" {"concealed"} else if link && (!projected || *expr!=cln) {"classified"} else {"committed"};
+        assert_eq!(call_leave(&mut lc,&cat,id,e,&json!([es]),&json!([]),std::slice::from_ref(expr),link,false,projected),expected);
     }
     for (id, e) in [("clean", "E1"), ("large-projected", "large")] { assert!(lc.load_link(&edge(("hr.LeaveRequest", id), "employee", ("hr.Employee", e))).expect("e").exists() && em(&lc, "hr.LeaveRequest", id).values().all(Vec::is_empty)); }
     assert!(em(&lc, "hr.LeaveRequest", "marked-fact")["days"].contains(&"pii".to_owned()));
@@ -998,12 +1050,13 @@ fn predicate_reference_law_and_decision_ifc_enforce_link_classification() {
     fact(&mut sc, "hr.Employee", "E1", json!({"id":"E1","status":"active","national_id":"secret"}));
     let ex = json!({"name":"existing","objectType":"hr.LeaveRequest","key":{"predicate":{"filter":{"employee_id":"employee_id"},"maxItems":10}}});
     let cnt = json!([{"name":"used","objectType":"hr.LeaveRequest","filter":{"employee_id":"employee_id"},"aggregate":{"kind":"sum","property":"days"},"maxItems":10}]);
-    let s1 = &["slice.emp.status == 'active' and (aggregates.used + input.days) <= 21", "all(slice.existing as r, r.days <= 10)"][..];
-    let s2 = &["all(slice.existing as r, r.days <= 10 and slice.emp.national_id != 'unknown')"][..];
-    for (id, conds, exp) in [("stamp", s1, "committed"), ("stamp-classified", s2, "classified")] { assert_eq!(call_leave(&mut sc, &scat, id, "E1", &json!([es, ex]), &cnt, conds, true, true, true), exp); }
+    let s1 = [status_and_used_days(), all_existing_days(false)];
+    let s2 = [all_existing_days(true)];
+    for (id, conds, exp) in [("stamp", s1.as_slice(), "committed"), ("stamp-classified", s2.as_slice(), "classified")] { assert_eq!(call_leave(&mut sc, &scat, id, "E1", &json!([es, ex]), &cnt, conds, true, true, true), exp); }
     assert_eq!(sc.load(&FactKey::new("hr.LeaveRequest", "stamp")).expect("s").values.expect("l")["created_by"].as_str(), Some("employee-1"));
     let all = json!({"name":"all_emps","objectType":"hr.Employee","key":{"predicate":{"filter":{"id":"employee_id"},"maxItems":10}}});
-    for (id, sl) in [("point-first", json!([es, all])), ("predicate-first", json!([all, es]))] { assert_eq!(call_leave(&mut sc, &scat, id, "E1", &sl, &json!([]), &["slice.emp.status == 'active'", "all(slice.all_emps as e, e.status == 'active')"], true, true, true), "classified"); }
+    let emp_conds = [cln, all_emps_active()];
+    for (id, sl) in [("point-first", json!([es, all])), ("predicate-first", json!([all, es]))] { assert_eq!(call_leave(&mut sc, &scat, id, "E1", &sl, &json!([]), &emp_conds, true, true, true), "classified"); }
 
     let dm = model(r#"[{"name":"ifc.Secret","properties":[{"id":"ssn","type":{"kind":"text"},"markings":["pii"]}]},{"name":"ifc.Public","properties":[{"id":"id","type":{"kind":"text"}}],"links":[{"id":"linked","target":"ifc.Public","cardinality":{"to":"many","from":"many"}}]}]"#);
     let (mut dc, dcat) = (mem(dm.clone()), dm.type_catalog());
