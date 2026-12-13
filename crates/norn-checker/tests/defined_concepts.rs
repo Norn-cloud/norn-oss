@@ -100,49 +100,65 @@ fn qualified() -> ArtifactEnvelope {
 #[test]
 fn cross_artifact_admission_types_a_pure_boolean_over_the_exact_base() {
     let base = item();
-    let class = qualified();
-    assert_eq!(
-        findings(std::slice::from_ref(&class), std::slice::from_ref(&base)),
-        []
-    );
     let mut newer = serde_json::to_value(&base).expect("wire");
     newer["version"] = json!("2.0.0");
     newer["payload"]["objectType"]["properties"][0]["type"] = json!({"kind":"text"});
-    assert_eq!(
-        findings(
-            std::slice::from_ref(&class),
-            &[
-                base.clone(),
-                serde_json::from_value(newer).expect("new version")
-            ]
-        ),
-        []
-    );
-    let mut with_member = serde_json::to_value(&class).expect("wire");
+    let mut with_member = serde_json::to_value(qualified()).expect("wire");
     with_member["payload"]["dependencies"] = json!([{"artifactId":"test.Item.entity", "version":"1.0.0",
         "member":{"kind":"property", "typeName":"test.Item", "property":"amount"}}]);
-    assert_eq!(
-        findings(
-            &[serde_json::from_value(with_member).expect("member")],
-            std::slice::from_ref(&base)
-        ),
-        []
-    );
-    assert_eq!(findings(&[base, class], &[]), []);
-    let mut interface = serde_json::to_value(item()).expect("wire");
-    let definition = interface["payload"]
-        .as_object_mut()
-        .expect("object")
-        .remove("objectType")
-        .expect("type");
-    interface["payload"]["interface"] = definition;
-    assert_eq!(
-        findings(
-            &[qualified()],
-            &[serde_json::from_value(interface).expect("interface")]
-        ),
-        []
-    );
+    let mut interface = serde_json::to_value(&base).expect("wire");
+    interface["payload"] = ir::interface(interface["payload"]["objectType"].take());
+    let decode = |wire| serde_json::from_value::<ArtifactEnvelope>(wire).expect("artifact");
+    for (class, installed) in [
+        (qualified(), vec![base.clone()]),
+        (qualified(), vec![base.clone(), decode(newer)]),
+        (decode(with_member), vec![base.clone()]),
+        (qualified(), vec![decode(interface)]),
+    ] {
+        assert_eq!(findings(&[class], &installed), []);
+    }
+    assert_eq!(findings(&[base, qualified()], &[]), []);
+}
+#[test]
+fn classification_uses_only_the_pinned_parent_domain() {
+    let parent = |version, kind| {
+        serde_json::from_value(
+            ir::Envelope::draft("test.Parent.entity", "entity", "test", "Parent", version).payload(
+                ir::entity(ir::object_type(
+                    "test.Parent",
+                    json!([ir::primitive_property("amount", kind)]),
+                )),
+            ),
+        )
+        .expect("parent")
+    };
+    for (version, valid) in [("1.0.0", true), ("2.0.0", false), ("3.0.0", false)] {
+        let child = ir::Envelope::draft("test.Item.entity", "entity", "test", "Item", "1.0.0")
+            .depending_on(json!([ir::dependency(
+                "test.Parent.entity",
+                "entity",
+                version
+            )]))
+            .payload(ir::entity(
+                json!({"name":"test.Item","extends":"test.Parent"}),
+            ));
+        let base = [
+            serde_json::from_value::<ArtifactEnvelope>(child).expect("child"),
+            parent("1.0.0", "integer"),
+            parent("2.0.0", "text"),
+        ];
+        let diagnostics = findings(&[qualified()], &base);
+        if valid {
+            assert_eq!(diagnostics, []);
+        } else {
+            assert!(
+                diagnostics
+                    .iter()
+                    .any(|d| d.code.as_str() == "core.graph.incomplete_classification"),
+                "{version}: {diagnostics:?}"
+            );
+        }
+    }
 }
 #[test]
 fn missing_pins_members_types_and_unbounded_or_impure_predicates_refuse() {
@@ -252,13 +268,8 @@ fn graph_classify_keeps_base_ids_and_membership_exit_is_a_pure_read() {
         class.classify(&original, true).expect("complete"),
         BTreeSet::from(["lot-7".into()])
     );
-    assert_eq!(
-        class
-            .classify(&[row("lot-7", 99)], true)
-            .expect("complete")
-            .len(),
-        0
-    );
+    let exited = class.classify(&[row("lot-7", 99)], true).expect("complete");
+    assert_eq!(exited, BTreeSet::new());
     assert_eq!(original, [row("lot-7", 101)]);
     assert_eq!(class.definitions().len(), 2);
 }
@@ -266,23 +277,14 @@ fn graph_classify_keeps_base_ids_and_membership_exit_is_a_pure_read() {
 fn graph_classify_refuses_partial_missing_duplicate_and_exhausted_inputs() {
     let wire = serde_json::to_value(qualified()).expect("wire");
     let class = classifier(wire.clone());
-    assert!(class.classify(&[], false).is_err());
-    assert!(
-        class
-            .classify(
-                &[(
-                    "unknown".into(),
-                    norn_ir::RuntimeValue::Object(std::collections::BTreeMap::new())
-                )],
-                true
-            )
-            .is_err()
-    );
-    assert!(
-        class
-            .classify(&[row("same", 101), row("same", 99)], true)
-            .is_err()
-    );
+    let absent = norn_ir::RuntimeValue::Object(std::collections::BTreeMap::new());
+    for (rows, complete) in [
+        (vec![], false),
+        (vec![("unknown".into(), absent)], true),
+        (vec![row("same", 101), row("same", 99)], true),
+    ] {
+        assert!(class.classify(&rows, complete).is_err());
+    }
     for (pointer, cap) in [
         ("/payload/bounds/slice/max_records", 1),
         ("/payload/bounds/slice/max_canonical_bytes", 1),
@@ -290,11 +292,8 @@ fn graph_classify_refuses_partial_missing_duplicate_and_exhausted_inputs() {
         let mut bounded = wire.clone();
         *bounded.pointer_mut(pointer).expect("cap") = json!(cap);
         let class = classifier(bounded);
-        assert!(
-            class
-                .classify(&[row("a", 101), row("b", 101)], true)
-                .is_err()
-        );
+        let rows = [row("a", 101), row("b", 101)];
+        assert!(class.classify(&rows, true).is_err());
     }
     let mut bounded = wire;
     bounded["payload"]["bounds"]["decide"]["fuel_units"] = json!(1000);
