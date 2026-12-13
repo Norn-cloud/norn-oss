@@ -17,7 +17,9 @@ use crate::{Fault, Result, string};
 pub(crate) enum Ty {
     Bool,
     Int {
+        #[serde(deserialize_with = "crate::value::core_integer")]
         lo: i64,
+        #[serde(deserialize_with = "crate::value::core_integer")]
         hi: i64,
     },
     Decimal(DecimalType),
@@ -108,7 +110,7 @@ impl Value {
 
     pub fn wire(&self) -> Json {
         match self {
-            Self::Int(n) => json!(n),
+            Self::Int(n) => integer_wire(*n),
             Self::Bool(b) => json!(b),
             Self::Text(s) | Self::Enum(s) => json!(s),
             Self::Date(d) => json!(calendar::format_date(*d)),
@@ -121,6 +123,24 @@ impl Value {
             Self::Json(v) => v.0.clone(),
         }
     }
+}
+
+fn integer_wire(n: i64) -> Json {
+    if n.unsigned_abs() < (1_u64 << 53) {
+        json!(n)
+    } else {
+        json!(n.to_string())
+    }
+}
+
+pub(crate) fn core_integer<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> std::result::Result<i64, D::Error> {
+    let raw = Json::deserialize(de)?;
+    let parsed = raw.as_i64().or_else(|| raw.as_str()?.parse::<i64>().ok());
+    parsed
+        .filter(|n| integer_wire(*n) == raw)
+        .ok_or_else(|| serde::de::Error::custom("noncanonical Core integer"))
 }
 
 fn numeric_text(raw: &Json) -> Result<String> {

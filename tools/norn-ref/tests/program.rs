@@ -9,6 +9,32 @@ fn eval(req: &Value) -> Value {
 }
 
 #[test]
+fn exact_integer_wire_has_one_encoding_per_value() {
+    let run = |value| {
+        execute(
+            "eval-program",
+            &program(&[constant(0, &int(), "int", value)], 0),
+        )
+    };
+    for raw in [
+        json!(9007199254740991_i64),
+        json!("-9007199254740992"),
+        json!(i64::MIN.to_string()),
+        json!(i64::MAX.to_string()),
+    ] {
+        assert_eq!(run(raw.clone()).unwrap()["value"], raw);
+    }
+    for raw in [
+        json!("1"),
+        json!(9007199254740992_i64),
+        json!("-09007199254740992"),
+        json!("9223372036854775808"),
+    ] {
+        assert_eq!(run(raw).unwrap_err().code(), "invalid-ir");
+    }
+}
+
+#[test]
 fn scoped_fold_unwrap_field_and_fuel() {
     let optional = json!({"kind":"option","inner":int()});
     let record = json!({"kind":"record","members":{"qty":optional}});
@@ -143,7 +169,7 @@ fn checked_arithmetic_and_signed_ties() {
     }
     let p = program(
         &[
-            constant(0, &int(), "int", json!(i64::MIN)),
+            constant(0, &int(), "int", json!(i64::MIN.to_string())),
             bind(1, &int(), json!({"kind":"un","fun":"abs","arg":0})),
         ],
         1,

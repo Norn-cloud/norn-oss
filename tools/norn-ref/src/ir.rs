@@ -46,13 +46,30 @@ pub(crate) struct Arm {
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub(crate) enum Pattern {
     Wild,
-    Bool { value: bool },
-    IntRange { lo: i64, hi: i64 },
-    DecInterval { scale: u8, lo: String, hi: String },
-    EnumIn { values: Vec<String> },
-    TextIn { values: Vec<String> },
+    Bool {
+        value: bool,
+    },
+    IntRange {
+        #[serde(deserialize_with = "crate::value::core_integer")]
+        lo: i64,
+        #[serde(deserialize_with = "crate::value::core_integer")]
+        hi: i64,
+    },
+    DecInterval {
+        scale: u8,
+        lo: String,
+        hi: String,
+    },
+    EnumIn {
+        values: Vec<String>,
+    },
+    TextIn {
+        values: Vec<String>,
+    },
     None,
-    Some { inner: Box<Self> },
+    Some {
+        inner: Box<Self>,
+    },
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -85,7 +102,7 @@ pub(crate) struct Binding {
 )]
 pub(crate) enum Literal {
     Bool(bool),
-    Int(i64),
+    Int(#[serde(deserialize_with = "crate::value::core_integer")] i64),
     Decimal(String),
     Enum(String),
     Text(String),
