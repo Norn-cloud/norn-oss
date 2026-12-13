@@ -589,71 +589,74 @@ fn weeks(result: &QueryResult, week: &str, on_hand: bool) -> Option<String> {
         .map(|(_, row)| row.totals[0].canonical())
 }
 
-#[test]
-fn out_of_order_snapshots_and_late_corrections_obey_both_clocks() {
-    let dir = tempfile::tempdir().expect("directory");
-    let mut cell = three_systems(&dir.path().join("out-of-order.sqlite"), false);
-    load(&mut cell, "erpnext");
-    let mut stock = Stock::new(cell.owner());
-    for (event, version, time, quantity) in [
-        ("ooo-new", "20", "2026-11-10T10:00:00Z", "140"),
-        ("ooo-old", "10", "2026-10-20T10:00:00Z", "250"),
-    ] {
-        let row = ERP.row(NORTH, json!({"quantity":quantity,"modified":time}));
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn out_of_order_snapshots_and_late_corrections_obey_both_clocks(newer in 100u32..200) {
+        let dir = tempfile::tempdir().expect("directory");
+        let mut cell = three_systems(&dir.path().join("out-of-order.sqlite"), false);
+        load(&mut cell, "erpnext");
+        let mut stock = Stock::new(cell.owner()); let value = newer.to_string();
+        for (event, version, time, quantity) in [
+            ("ooo-new", "20", "2026-11-10T10:00:00Z", value.as_str()),
+            ("ooo-old", "10", "2026-10-20T10:00:00Z", "250"),
+        ] {
+            let row = ERP.row(NORTH, json!({"quantity":quantity,"modified":time}));
+            assert_eq!(
+                ERP.land(&mut cell, event, version, &row),
+                MappingOutcome::Landed
+            );
+            stock.check(&cell);
+        }
+        let result = stock.view.result();
+        let totals =
+            ["2026-10-19", "2026-11-09"].map(|week| weeks(result, week, true).expect("week total"));
+        assert_eq!(totals, ["250".to_owned(), newer.saturating_add(200).to_string()]);
+
+        let mut cell = three_systems(&dir.path().join("knowledge.sqlite"), false);
+        load(&mut cell, "erpnext");
+        let cutoff = |cell: &Cell| KnowledgeCutoff {
+            recorded_at: cell.now(),
+            frontier: cell.owner().verified_head().expect("head").commits,
+        };
+        let answer = |cell: &Cell, cutoff: KnowledgeCutoff| {
+            cell.owner().evaluate_question_known_at(
+                &stock.plan,
+                context(cutoff.recorded_at.as_millis()),
+                cutoff,
+                |_| Ok(true),
+            )
+        };
+        let k1 = cutoff(&cell);
+        let initial = answer(&cell, k1).expect("first cutoff");
+        let correction = ERP.row(NORTH, json!({"quantity":"185"}));
         assert_eq!(
-            ERP.land(&mut cell, event, version, &row),
+            ERP.land(&mut cell, "late-restate", "2", &correction),
             MappingOutcome::Landed
         );
-        stock.check(&cell);
+        let k2 = cutoff(&cell);
+        assert_eq!(
+            answer(&cell, k1).expect("old cutoff replay").result,
+            initial.result
+        );
+        assert_eq!(
+            weeks(
+                &answer(&cell, k2).expect("later cutoff").result,
+                "2026-10-26",
+                false
+            )
+            .as_deref(),
+            Some("385")
+        );
+        let mixed = KnowledgeCutoff {
+            recorded_at: k1.recorded_at,
+            frontier: k2.frontier,
+        };
+        assert!(matches!(
+            answer(&cell, mixed),
+            Err(CellError::TemporalLeakage)
+        ));
     }
-    let result = stock.view.result();
-    let totals =
-        ["2026-10-19", "2026-11-09"].map(|week| weeks(result, week, true).expect("week total"));
-    insta::assert_snapshot!(format!("{totals:?}"), @r#"["250", "340"]"#);
-
-    let mut cell = three_systems(&dir.path().join("knowledge.sqlite"), false);
-    load(&mut cell, "erpnext");
-    let cutoff = |cell: &Cell| KnowledgeCutoff {
-        recorded_at: cell.now(),
-        frontier: cell.owner().verified_head().expect("head").commits,
-    };
-    let answer = |cell: &Cell, cutoff: KnowledgeCutoff| {
-        cell.owner().evaluate_question_known_at(
-            &stock.plan,
-            context(cutoff.recorded_at.as_millis()),
-            cutoff,
-            |_| Ok(true),
-        )
-    };
-    let k1 = cutoff(&cell);
-    let initial = answer(&cell, k1).expect("first cutoff");
-    let correction = ERP.row(NORTH, json!({"quantity":"185"}));
-    assert_eq!(
-        ERP.land(&mut cell, "late-restate", "2", &correction),
-        MappingOutcome::Landed
-    );
-    let k2 = cutoff(&cell);
-    assert_eq!(
-        answer(&cell, k1).expect("old cutoff replay").result,
-        initial.result
-    );
-    assert_eq!(
-        weeks(
-            &answer(&cell, k2).expect("later cutoff").result,
-            "2026-10-26",
-            false
-        )
-        .as_deref(),
-        Some("385")
-    );
-    let mixed = KnowledgeCutoff {
-        recorded_at: k1.recorded_at,
-        frontier: k2.frontier,
-    };
-    assert!(matches!(
-        answer(&cell, mixed),
-        Err(CellError::TemporalLeakage)
-    ));
 }
 
 fn authoritative(cell: &Cell, kind: &str, key: &str) -> bool {
