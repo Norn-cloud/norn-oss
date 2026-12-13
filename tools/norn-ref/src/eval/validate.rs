@@ -3,7 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value as Json;
 
 use super::{Context, tally};
-use crate::ir::{Block, Literal, MAX_SCALED_SCALE, MAX_TAKE_SCALARS, Op, Program, ScaledOp};
+use crate::ir::{
+    Block, Literal, MAX_SCALED_SCALE, MAX_TAKE_SCALARS, MAX_TOKENS_CAP, Op, Program, ScaledOp,
+};
 use crate::value::{Ty, UnitRef, Value};
 use crate::{Fault, Result, tzdb};
 
@@ -66,6 +68,29 @@ fn validate_seconds_between_ops(
         Ok(())
     } else {
         Err(Fault::Code("type"))
+    }
+}
+
+pub(super) fn tokens_caps(caps: [u32; 2]) -> Result<[usize; 2]> {
+    let [count, bytes] = caps;
+    if count > MAX_TOKENS_CAP || bytes > MAX_TOKENS_CAP {
+        return Err(Fault::Code("type"));
+    }
+    let widen = |cap: u32| usize::try_from(cap).map_err(Fault::number("type"));
+    Ok([widen(count)?, widen(bytes)?])
+}
+
+fn validate_tokens_ops(
+    env: &BTreeMap<u32, BindingInfo>,
+    ty: &Ty,
+    text: u32,
+    caps: [u32; 2],
+) -> Result<()> {
+    tokens_caps(caps)?;
+    validate_text_binding(env.get(&text).ok_or(Fault::Code("unbound"))?)?;
+    match ty {
+        Ty::List { elem, .. } if matches!(**elem, Ty::Text { .. }) => Ok(()),
+        _ => Err(Fault::Code("type")),
     }
 }
 
@@ -220,6 +245,11 @@ impl Validator<'_> {
                 Op::Take { count, .. } if *count > MAX_TAKE_SCALARS => {
                     return Err(Fault::Code("type"));
                 }
+                Op::Tokens {
+                    text,
+                    max_count,
+                    max_bytes,
+                } => validate_tokens_ops(&env, &binding.ty, *text, [*max_count, *max_bytes])?,
                 Op::ListConcat { lhs, rhs } => {
                     validate_list_concat_ops(&env, &binding.ty, *lhs, *rhs)?;
                 }

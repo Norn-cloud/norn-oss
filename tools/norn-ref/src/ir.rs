@@ -6,6 +6,7 @@ use crate::value::Ty;
 
 pub(crate) const MAX_TAKE_SCALARS: u32 = 16_384;
 pub(crate) const MAX_SCALED_SCALE: u8 = 18;
+pub(crate) const MAX_TOKENS_CAP: u32 = 256;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -166,6 +167,11 @@ pub(crate) enum Op {
     Take {
         text: u32,
         count: u32,
+    },
+    Tokens {
+        text: u32,
+        max_count: u32,
+        max_bytes: u32,
     },
     DaysBetween {
         from: u32,

@@ -226,6 +226,30 @@ pub(super) fn effective_slot_ty(op: &Op, ty: &Ty, regs: &Registers, param_defs: 
             }
             clamp_ty(ty)
         }
+        Op::Tokens {
+            text,
+            max_count,
+            max_bytes,
+        } => {
+            if let Some(slot) = regs.get(text)
+                && let Ty::Text { max_bytes: src } = slot.ty
+            {
+                let src = src.min(MAX_TEXT_BYTES);
+                let bytes = src.min(usize::try_from(*max_bytes).unwrap_or(usize::MAX));
+                let count = if bytes == 0 {
+                    0
+                } else {
+                    src.div_ceil(2)
+                        .min(usize::try_from(*max_count).unwrap_or(usize::MAX))
+                };
+                let inferred = Ty::List {
+                    elem: Box::new(Ty::Text { max_bytes: bytes }),
+                    max_len: count,
+                };
+                return narrow_ty(&inferred, ty);
+            }
+            clamp_ty(ty)
+        }
         Op::Unwrap { value } => {
             if let Some(slot) = regs.get(value)
                 && let Ty::Option { inner } = &slot.ty
