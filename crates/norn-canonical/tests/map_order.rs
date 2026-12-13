@@ -20,7 +20,7 @@ fn reference_number(sign: &str, digits: &str, scale: i64) -> String {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn norn1_bytes_match_the_reference_writer_in_any_key_order() {
+fn canonical_json_of_sorts_keys_regardless_of_insertion_order() {
     use norn_testkit::hegel::{Hegel, generators as gs};
     let keys = ['0', '1', '2', 'a', '\u{e000}', '\u{ff61}', '\u{10000}'];
     Hegel::new(|tc| {
