@@ -34,7 +34,7 @@ enum Mutation {
     Authority(&'static str),
 }
 
-type Expected = Option<(String, &'static str)>;
+type MutationResult = Result<Option<(String, &'static str)>, Box<dyn std::error::Error>>;
 
 #[allow(clippy::expect_used, reason = "typed fixture")]
 fn object<'a>(pack: &'a mut Value, list: &str, at: usize) -> &'a mut Map<String, Value> {
@@ -43,41 +43,40 @@ fn object<'a>(pack: &'a mut Value, list: &str, at: usize) -> &'a mut Map<String,
         .expect("pack item")
 }
 
-#[allow(clippy::expect_used, reason = "typed fixture")]
-fn mutate(pack: &mut Value, kind: Mutation, [m, s, t, o]: [usize; 4]) -> Expected {
+fn mutate(pack: &mut Value, kind: Mutation, [m, s, t, o]: [usize; 4]) -> MutationResult {
     let text = pack.to_string();
     let mapping = object(pack, "mappings", m).clone();
     let other = object(pack, "mappings", o);
     let moved = ["termId", "sourceId"]
         .iter()
         .any(|&key| other.get(key) != mapping.get(key));
-    let current_id = mapping.get("mappingId").expect("mapping id");
-    let other_id = other.get("mappingId").expect("other mapping id").clone();
+    let current_id = mapping.get("mappingId").ok_or("mapping id")?;
+    let other_id = other.get("mappingId").ok_or("other mapping id")?.clone();
     let fresh = text.matches(&current_id.to_string()).count() == 1;
     let (field, message) = match kind {
         Mutation::Field((field, value, message)) => {
-            let value: Value = serde_json::from_str(value).expect("row value");
+            let value: Value = serde_json::from_str(value)?;
             let target = object(pack, "mappings", m);
             target.remove(field);
             if !value.is_null() {
                 target.insert(field.into(), value);
             }
-            (field, message?)
+            (field, message)
         }
         Mutation::Unratified(field) => {
             let target = object(pack, "mappings", m);
             target.insert("relation".into(), json!("exact_match"));
             target.remove(field);
-            (field, "")
+            (field, Some(""))
         }
-        Mutation::Cite(Some(id)) if !text.contains(id) => return None,
+        Mutation::Cite(Some(id)) if !text.contains(id) => return Ok(None),
         Mutation::Cite(cited) => {
             let source = object(pack, "sources", s);
             source.insert("importMode".into(), json!("study_only"));
-            let own = source.get("sourceId").expect("source id").clone();
+            let own = source.get("sourceId").ok_or("source id")?.clone();
             let id = cited.map_or(own, |id| json!(id));
             object(pack, "mappings", m).insert("sourceId".into(), id);
-            ("sourceId", "study_only")
+            ("sourceId", Some("study_only"))
         }
         Mutation::Successor(edge) => {
             let (successor, message) = match edge {
@@ -97,25 +96,22 @@ fn mutate(pack: &mut Value, kind: Mutation, [m, s, t, o]: [usize; 4]) -> Expecte
                     next.insert("mappingId".into(), json!("mapping.replacement"));
                     pack.pointer_mut("/payload/mappings")
                         .and_then(Value::as_array_mut)
-                        .expect("mappings")
+                        .ok_or("mappings")?
                         .push(Value::Object(next));
                     (json!("mapping.replacement"), None)
                 }
-                _ => return None,
+                _ => return Ok(None),
             };
             object(pack, "mappings", m).insert("supersededByMappingId".into(), successor);
-            ("supersededByMappingId", message?)
+            ("supersededByMappingId", message)
         }
         Mutation::Authority(field) => {
             object(pack, "terms", t).insert(field.into(), json!(["grant_everything"]));
             let at = format!("Some(\"payload.terms[{t}].{field}\"): ");
-            return Some((at, "unknown field"));
+            return Ok(Some((at, "unknown field")));
         }
     };
-    Some((
-        format!("Some(\"payload.mappings[{m}].{field}\"): "),
-        message,
-    ))
+    Ok(message.map(|detail| (format!("Some(\"payload.mappings[{m}].{field}\"): "), detail)))
 }
 
 #[allow(clippy::expect_used, reason = "typed fixture")]
@@ -151,7 +147,8 @@ fn closed_validator_accepts_the_pinned_packs_and_refuses_each_mutation() {
         let at = ["mappings", "sources", "terms", "mappings"].map(|list| tc.draw(pick(list)));
         assert_eq!(refusals(seed.clone()), Vec::<String>::new());
         let mut candidate = seed.clone();
-        let expected = mutate(&mut candidate, tc.draw(gs::sampled_from(&kinds)), at);
+        let expected = mutate(&mut candidate, tc.draw(gs::sampled_from(&kinds)), at)
+            .expect("valid mutation inputs");
         let found = refusals(candidate);
         let hit = |(p, m): &(String, &str)| found.iter().any(|l| l.starts_with(p) && l.contains(m));
         let ok = expected.as_ref().map_or(found.is_empty(), hit);

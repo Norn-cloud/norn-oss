@@ -29,11 +29,11 @@ use norn_core::{
     CoreEnv, EvalExit, Totality, ValidatedInputs, Value as CoreValue, admit_core, eval,
 };
 use norn_ir::v2::core::{Block, CoreProgram, Literal, Op, Param, TrapKind};
-use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
+use norn_ir::v2::idx::{Idx, IdxVec, ParamId, ValueId};
 use norn_ir::v2::ty::{CoreType, IntRange};
 
 fn overlap_program() -> CoreProgram {
-    let mut params = IdxVec::new();
+    let mut params = IdxVec::<ParamId, Param>::new();
     let mut lets = Vec::new();
     for name in ["a0", "a1", "b0", "b1"] {
         let param = params
