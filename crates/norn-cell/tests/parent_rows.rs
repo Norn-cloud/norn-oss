@@ -98,7 +98,7 @@ fn defs(max: u64, flags: &str, lp: Option<&str>) -> Vec<ObjectTypeDef> {
 }
 
 #[rustfmt::skip]
-fn act(id: &str, guard: &str, derive: &Value) -> ActionRoot {
+fn act(id: &str, guard: &Value, derive: &Value) -> ActionRoot {
     let f = common::fixtures().join("ir/commerce-sales-order-submit-invoice.action.json");
     let mut p = parse::<Value>(&std::fs::read_to_string(f).expect("r"))["payload"].clone();
     p["actionId"] = json!(id); p["inputSchema"] = parse(INPUT_SCHEMA); p["preconditions"] = json!([]);
@@ -106,11 +106,21 @@ fn act(id: &str, guard: &str, derive: &Value) -> ActionRoot {
     p["effectProgram"] = json!({"kind":"mutate_parent_with_rows","objectIdField":"parentId","objectKind":PARENT,"entityArtifactId":"test.Order.entity","entityArtifactVersion":"1.0.0","parentValuesField":"parentValues","parentVersionField":"parentVersion","rowOpsField":"rowOps","parentDeleteField":"deleteParent","collections":[{"id":COL,"preconditions":[guard],"derive":derive}]});
     dec(p)
 }
+fn qty_gt_0() -> Value {
+    parse(
+        r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":-1000000,"hi":1000000},"op":{"kind":"read","path":{"alias":"self","property":"quantity"}}},{"id":1,"ty":{"kind":"int","lo":0,"hi":0},"op":{"kind":"const","value":{"kind":"int","value":0}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}}],"result":2}}"#,
+    )
+}
+fn qty_mul_2() -> Value {
+    parse(
+        r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":-1000000,"hi":1000000},"op":{"kind":"read","path":{"alias":"self","property":"quantity"}}},{"id":1,"ty":{"kind":"int","lo":2,"hi":2},"op":{"kind":"const","value":{"kind":"int","value":2}}},{"id":2,"ty":{"kind":"int","lo":-2000000,"hi":2000000},"op":{"kind":"bin","fun":"mul","lhs":0,"rhs":1}}],"result":2}}"#,
+    )
+}
 fn base_act() -> ActionRoot {
     act(
         "test.order.edit",
-        "self.quantity > 0",
-        &json!({"double_quantity":"self.quantity * 2"}),
+        &qty_gt_0(),
+        &json!({"double_quantity": qty_mul_2()}),
     )
 }
 #[rustfmt::skip]
@@ -334,8 +344,14 @@ proptest::proptest! {
         );
         assert_eq!((x.commits(), x.absent(&pk())), (0, true));
 
-        let der = json!({"double_quantity":"self.quantity * 2","derived_idx":"self.idx"});
-        x.act = act("test.order.edit.lc", "self.status == \"draft\" and self.quantity > 0", &der);
+        let self_idx = parse::<Value>(
+            r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":-1000000,"hi":1000000},"op":{"kind":"read","path":{"alias":"self","property":"idx"}}}],"result":0}}"#,
+        );
+        let draft_and_pos = parse::<Value>(
+            r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"enum","values":["draft","locked"]},"op":{"kind":"read","path":{"alias":"self","property":"status"}}},{"id":1,"ty":{"kind":"enum","values":["draft","locked"]},"op":{"kind":"const","value":{"kind":"enum","value":"draft"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":1}},{"id":3,"ty":{"kind":"int","lo":-1000000,"hi":1000000},"op":{"kind":"read","path":{"alias":"self","property":"quantity"}}},{"id":4,"ty":{"kind":"int","lo":0,"hi":0},"op":{"kind":"const","value":{"kind":"int","value":0}}},{"id":5,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":3,"rhs":4}},{"id":6,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"and","lhs":2,"rhs":5}}],"result":6}}"#,
+        );
+        let der = json!({"double_quantity": qty_mul_2(), "derived_idx": self_idx});
+        x.act = act("test.order.edit.lc", &draft_and_pos, &der);
         x.ok("add", "0", Some("ok"), &[add_def, add("row-b", "B", 2)]);
         x.chk(1, "ok", &[(row_id.as_str(), 1, 1, "A", 5), ("row-b", 1, 2, "B", 2)]);
         assert_eq!(x.val(&rk(row_id.as_str())).get("status"), Some(&sv("draft")));
@@ -359,8 +375,7 @@ proptest::proptest! {
         assert_eq!(x.val(&rk(row_id.as_str())).get("derived_idx"), Some(&dec(json!(1))));
         x.chk(3, "rm", &[(row_id.as_str(), 3, 1, "A", 3)]);
 
-        let (md, da) =
-            (defs(2, "didx qdef lc alt", None), act("test.order.edit", "self.quantity > 0", &der));
+        let (md, da) = (defs(2, "didx qdef lc alt", None), act("test.order.edit", &qty_gt_0(), &der));
         for st in [Some("draft"), Some("alternate"), Some("done"), None] {
             let mut mx = Env::new(md.clone(), da.clone());
             let mut op = add(row_id.as_str(), "c", 1);
@@ -377,8 +392,14 @@ proptest::proptest! {
             }
         }
 
-        let cder = json!({"derived_idx":"self.idx","double_quantity":"self.derived_idx * 2"});
-        let mut cx = Env::new(defs(2, "didx dec", None), act("test.order.chain", "true", &cder));
+        let true_core = parse::<Value>(
+            r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":true}}}],"result":0}}"#,
+        );
+        let derived_idx_mul_2 = parse::<Value>(
+            r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":-1000000,"hi":1000000},"op":{"kind":"read","path":{"alias":"self","property":"derived_idx"}}},{"id":1,"ty":{"kind":"int","lo":2,"hi":2},"op":{"kind":"const","value":{"kind":"int","value":2}}},{"id":2,"ty":{"kind":"int","lo":-2000000,"hi":2000000},"op":{"kind":"bin","fun":"mul","lhs":0,"rhs":1}}],"result":2}}"#,
+        );
+        let cder = json!({"derived_idx": self_idx, "double_quantity": derived_idx_mul_2});
+        let mut cx = Env::new(defs(2, "didx dec", None), act("test.order.chain", &true_core, &cder));
         assert_eq!(
             tag(&cx.run("ch", "0", Some("i"), &[add(row_id.as_str(), "A", 1)])),
             "decision.invalid_output"
@@ -435,10 +456,12 @@ proptest::proptest! {
     fn prepared_preconditions_proofs_and_shared_budgets(row_id in "row-a[a-z]{1,8}") {
         let mut raw_pa = serde_json::to_value(base_act()).expect("s");
         raw_pa["inputSchema"]["properties"]["guardId"] = json!({"type":"string"});
-        raw_pa["derive"] = parse(r#"[{"field":"parentId","expression":"trim(input.parentId)"},{"field":"guardId","expression":"\"guard-1\"","inputRequired":false}]"#);
+        raw_pa["derive"] = parse(r#"[{"field":"parentId","expression":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"text","maxBytes":256},"op":{"kind":"read","path":{"alias":"input","property":"parentId"}}},{"id":1,"ty":{"kind":"text","maxBytes":256},"op":{"kind":"un","fun":"trim","arg":0}}],"result":1}}},{"field":"guardId","expression":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"text","maxBytes":64},"op":{"kind":"const","value":{"kind":"text","value":"guard-1"}}}],"result":0}},"inputRequired":false}]"#);
         raw_pa["slice"] = parse(r#"[{"name":"guard","objectType":"test.RowGuard","key":{"property":{"from":"input","property":"guardId"}}},{"name":"flags","objectType":"test.RowFlag","key":{"link":{"from":"guard","link":"flags"}}}]"#);
-        raw_pa["preconditions"] = json!(["slice.guard.active", "len(slice.flags) == 0"]);
-        raw_pa["effectProgram"]["collections"][0]["derive"]["double_quantity"] = json!("input.parentId == \"order-1\" ? self.quantity * 2 : 0");
+        let guard_active = parse::<Value>(r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"read","path":{"alias":"slice","hops":["guard"],"property":"active"}}}],"result":0}}"#);
+        let flags_empty = parse::<Value>(r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"list","elem":{"kind":"record","members":{"label":{"kind":"text","maxBytes":64}}},"maxLen":1024},"op":{"kind":"read","path":{"alias":"slice","property":"flags"}}},{"id":1,"ty":{"kind":"int","lo":0,"hi":1024},"op":{"kind":"un","fun":"len","arg":0}},{"id":2,"ty":{"kind":"int","lo":0,"hi":0},"op":{"kind":"const","value":{"kind":"int","value":0}}},{"id":3,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":1,"rhs":2}}],"result":3}}"#);
+        raw_pa["preconditions"] = json!([guard_active, flags_empty]);
+        raw_pa["effectProgram"]["collections"][0]["derive"]["double_quantity"] = parse(r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"text","maxBytes":256},"op":{"kind":"read","path":{"alias":"input","property":"parentId"}}},{"id":1,"ty":{"kind":"text","maxBytes":64},"op":{"kind":"const","value":{"kind":"text","value":"order-1"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":1}},{"id":3,"ty":{"kind":"int","lo":-2000000,"hi":2000000},"op":{"kind":"if","cond":2,"then":{"lets":[{"id":4,"ty":{"kind":"int","lo":-1000000,"hi":1000000},"op":{"kind":"read","path":{"alias":"self","property":"quantity"}}},{"id":5,"ty":{"kind":"int","lo":2,"hi":2},"op":{"kind":"const","value":{"kind":"int","value":2}}},{"id":6,"ty":{"kind":"int","lo":-2000000,"hi":2000000},"op":{"kind":"bin","fun":"mul","lhs":4,"rhs":5}}],"result":6},"otherwise":{"lets":[{"id":7,"ty":{"kind":"int","lo":0,"hi":0},"op":{"kind":"const","value":{"kind":"int","value":0}}}],"result":7}}}],"result":3}}"#);
         let pa: ActionRoot = dec(raw_pa);
         let gd = defs(2, "grd", None);
         let ct = TypeCatalog::new(&gd);
@@ -486,7 +509,7 @@ proptest::proptest! {
         }
 
         let mut rpa = pa.clone();
-        rpa.preconditions = dec(json!(["slice.guard.active"]));
+        rpa.preconditions = dec(json!([guard_active]));
         let rem_n = ResourceLimitProfile::norn_limits_v1().slice.max_records.checked_sub(3).expect("records");
         for (fl, ok) in [(rem_n, true), (rem_n.checked_add(1).expect("limit"), false)] {
             let mut x = Env::new(gd.clone(), base_act());

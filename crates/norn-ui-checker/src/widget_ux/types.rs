@@ -1,14 +1,13 @@
-//! ZEN expression environments, property/value type conversion, and `ActionIR` schema matching.
+//! Expression environments, property/value type conversion, and `ActionIR` schema helpers.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_expr::schema::Schema;
-use norn_expr::{
-    ConstructionSource, EnvOptions, Expression, InferredType, Type, ZenTypeEnv, check_expression,
-};
+use norn_expr::{EnvOptions, Type, ZenTypeEnv};
 use norn_ir::{
-    ArtifactKind, JsonValue, PropertyType, WidgetComponent, WidgetExpressionInputs,
-    WidgetFieldTarget, WidgetFilterOperator, WidgetFilterValue, WidgetSelectionMode, ZenCondition,
+    ArtifactKind, JsonValue, PropertyType, WidgetComponent, WidgetCondition,
+    WidgetExpressionInputs, WidgetFieldTarget, WidgetFilterOperator, WidgetFilterValue,
+    WidgetSelectionMode,
 };
 
 use norn_checker::entity_instance::{EffectiveKind, EffectiveProperty};
@@ -17,31 +16,23 @@ use super::child_grid::widget_node_by_id;
 use super::{UxChecker, path_index};
 
 impl UxChecker<'_, '_, '_, '_> {
-    pub(super) fn check_optional_condition(&self, condition: Option<&ZenCondition>, path: &str) {
+    pub(super) fn check_optional_condition(&self, condition: Option<&WidgetCondition>, path: &str) {
         if let Some(condition) = condition {
             self.check_condition(condition, path);
         }
     }
 
-    pub(super) fn check_condition(&self, condition: &ZenCondition, path: &str) {
+    pub(super) fn check_condition(&self, condition: &WidgetCondition, path: &str) {
         let Some(env) = self.expression_env(&condition.inputs, path) else {
             return;
         };
-        let expression = match Expression::compile(condition.expression.as_str()) {
-            Ok(expression) => expression,
-            Err(error) => {
-                self.error(path, format!("ZEN condition does not compile: {error}"));
-                return;
-            }
-        };
-        if let Err(errors) = check_expression(&expression, &env, &Type::Bool) {
+        if let Err(errors) =
+            crate::ui_core::check_ui_program(&condition.expression, &env, &Type::Bool)
+        {
             for error in errors {
                 self.error(
                     path,
-                    format!(
-                        "ZEN condition must type-check to Boolean: {}",
-                        error.message
-                    ),
+                    format!("widget condition must type-check to Boolean: {error}"),
                 );
             }
         }
@@ -571,18 +562,6 @@ pub(super) fn type_fits_schema(source: &Type, schema: &Schema) -> bool {
     }
 }
 
-#[expect(
-    clippy::wildcard_enum_match_arm,
-    reason = "The foreign non-exhaustive enum requires a catch-all; unknown variants retain the existing fallback"
-)]
-pub(super) fn type_is_integer_source(type_: &Type) -> bool {
-    match type_ {
-        Type::Integer => true,
-        Type::Optional(inner) => type_is_integer_source(inner),
-        _ => false,
-    }
-}
-
 pub(super) fn schema_accepts_empty_array(schema: &Schema) -> bool {
     match schema {
         Schema::Array(_) | Schema::Json => true,
@@ -612,173 +591,4 @@ pub(super) fn json_value_type(value: &JsonValue) -> Type {
         JsonValue::Number(_) => Type::Number,
         JsonValue::String(_) => Type::text(),
     }
-}
-
-pub(super) fn inferred_matches_schema(
-    inferred: &InferredType,
-    schema: &Schema,
-    sources: Option<&[&ConstructionSource]>,
-    integer_proof: &mut impl FnMut(&[&ConstructionSource], &str) -> bool,
-    path: &str,
-) -> Result<(), String> {
-    match (inferred, schema) {
-        (InferredType::Optional(actual), Schema::Nullable(expected)) => {
-            let nonnull: Option<Vec<_>> = sources.map(|sources| {
-                sources
-                    .iter()
-                    .copied()
-                    .filter(|source| {
-                        !matches!(source, ConstructionSource::Scalar(source) if source.trim() == "null")
-                    })
-                    .collect()
-            });
-            inferred_matches_schema(actual, expected, nonnull.as_deref(), integer_proof, path)
-        }
-        (InferredType::Optional(_), _) => Err(format!(
-            "{path} may be null but the ActionIR schema is non-nullable"
-        )),
-        (actual, Schema::Nullable(expected)) => {
-            if matches!(actual, InferredType::Null) {
-                Ok(())
-            } else {
-                inferred_matches_schema(actual, expected, sources, integer_proof, path)
-            }
-        }
-        (
-            InferredType::Record(actual),
-            Schema::Object {
-                properties,
-                required,
-            },
-        ) => inferred_record_matches_schema(
-            actual,
-            properties,
-            required,
-            sources,
-            integer_proof,
-            path,
-        ),
-        (InferredType::List(actual), Schema::Array(expected)) => {
-            let items = sources.and_then(list_item_sources);
-            inferred_matches_schema(
-                actual,
-                expected,
-                items.as_deref(),
-                integer_proof,
-                &format!("{path}/*"),
-            )
-        }
-        (InferredType::Const(value), Schema::String(Some(allowed))) if allowed.contains(value) => {
-            Ok(())
-        }
-        (InferredType::Enum(values), Schema::String(Some(allowed)))
-            if values.iter().all(|value| allowed.contains(value)) =>
-        {
-            Ok(())
-        }
-        (InferredType::String, Schema::String(Some(_))) => Err(format!(
-            "{path} is unconstrained text but ActionIR requires one of the declared string values"
-        )),
-        (InferredType::Const(value), Schema::String(Some(allowed))) => Err(format!(
-            "{path} produces undeclared string value {value:?}; allowed values are {allowed:?}"
-        )),
-        (InferredType::Enum(values), Schema::String(Some(allowed))) => Err(format!(
-            "{path} produces string values {values:?} outside ActionIR values {allowed:?}"
-        )),
-        (InferredType::Const(text), decimal @ Schema::Decimal(_)) => decimal
-            .decode_action_input(norn_ir::RuntimeValue::String(text.clone()), path)
-            .map(|_value| ())
-            .map_err(|error| error.reason),
-        (InferredType::Enum(values), decimal @ Schema::Decimal(_)) => {
-            for text in values {
-                decimal
-                    .decode_action_input(norn_ir::RuntimeValue::String(text.clone()), path)
-                    .map_err(|error| error.reason)?;
-            }
-            Ok(())
-        }
-        (InferredType::Null, Schema::Null)
-        | (
-            InferredType::String
-            | InferredType::Const(_)
-            | InferredType::Enum(_)
-            | InferredType::Date
-            | InferredType::Timestamp,
-            Schema::String(None),
-        )
-        | (InferredType::Bool, Schema::Boolean)
-        | (InferredType::String, Schema::Decimal(_))
-        | (_, Schema::Json) => Ok(()),
-        (InferredType::Number, Schema::Integer | Schema::Number)
-            if matches!(schema, Schema::Number)
-                || sources.is_some_and(|sources| integer_proof(sources, path)) =>
-        {
-            Ok(())
-        }
-        (InferredType::Number, Schema::Integer) => Err(format!(
-            "{path} has no proof of an integer value; use a direct Integer input or exact integer literal"
-        )),
-        (actual, expected) => Err(format!(
-            "{path} produces {actual}, incompatible with ActionIR schema {expected:?}"
-        )),
-    }
-}
-
-fn inferred_record_matches_schema(
-    actual: &BTreeMap<String, InferredType>,
-    properties: &BTreeMap<String, Schema>,
-    required: &BTreeSet<String>,
-    sources: Option<&[&ConstructionSource]>,
-    integer_proof: &mut impl FnMut(&[&ConstructionSource], &str) -> bool,
-    path: &str,
-) -> Result<(), String> {
-    if let Some(extra) = actual.keys().find(|name| !properties.contains_key(*name)) {
-        return Err(format!(
-            "{path} constructs undeclared ActionIR object member {extra:?}"
-        ));
-    }
-    if let Some(missing) = required.iter().find(|name| !actual.contains_key(*name)) {
-        return Err(format!(
-            "{path} omits required ActionIR object member {missing:?}"
-        ));
-    }
-    for (name, value) in actual {
-        if let Some(expected) = properties.get(name) {
-            let members = sources.and_then(|sources| record_member_sources(sources, name));
-            inferred_matches_schema(
-                value,
-                expected,
-                members.as_deref(),
-                integer_proof,
-                &format!("{path}/{name}"),
-            )?;
-        }
-    }
-    Ok(())
-}
-
-fn record_member_sources<'s>(
-    sources: &[&'s ConstructionSource],
-    name: &str,
-) -> Option<Vec<&'s ConstructionSource>> {
-    sources
-        .iter()
-        .map(|source| match source {
-            ConstructionSource::Record(fields) => fields.get(name),
-            ConstructionSource::Scalar(_) | ConstructionSource::List(_) => None,
-        })
-        .collect()
-}
-
-fn list_item_sources<'s>(
-    sources: &[&'s ConstructionSource],
-) -> Option<Vec<&'s ConstructionSource>> {
-    let mut items = Vec::new();
-    for source in sources {
-        let ConstructionSource::List(children) = source else {
-            return None;
-        };
-        items.extend(children);
-    }
-    Some(items)
 }

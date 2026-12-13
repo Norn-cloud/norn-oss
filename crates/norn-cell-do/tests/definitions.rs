@@ -632,7 +632,7 @@ fn flows_ownership_commands_reserved_receipts_and_reopen() {
     assert!(codes(&adm(&fbody(FID, &decl, None))).contains(&"definition.flow_action_declared".into()));
     let fscope: Vec<Value> = serde_json::from_str(LOWERED).unwrap();
     assert!(codes(&adm(&fbody(FID, &fscope, None))).contains(&"definition.flow_scope_conflict".into()));
-    let comp: Vec<Value> = serde_json::from_str(&serde_json::to_string(&lowered()).unwrap().replace(&format!("function: '{TOOL}'"), "function: input.fn")).unwrap();
+    let comp: Vec<Value> = serde_json::from_str(&serde_json::to_string(&lowered()).unwrap().replace(&format!(r#"{{"kind":"const","value":{{"kind":"text","value":"{TOOL}"}}}}"#), r#"{"kind":"read","path":{"alias":"input","property":"fn"}}"#)).unwrap();
     let found = adm(&fbody(FID, &comp, None));
     assert!(codes(&found).iter().all(|cd| cd == "definition.flow_function_unknown") && found["diagnostics"][0]["message"].as_str().unwrap().contains("not a literal"));
     assert_eq!(codes(&adm(&fbody(FID, &lowered()[..1], None))), ["definition.flow_shape_invalid"]);
@@ -644,20 +644,20 @@ fn flows_ownership_commands_reserved_receipts_and_reopen() {
         }
         a
     };
+    let rec_ty = json!({"kind": "record", "members": {"kind": {"kind": "text", "maxBytes": 64}}});
+    let shadow_cmd = json!({"params": [], "body": {"lets": [{"id": 0, "ty": {"kind": "text", "maxBytes": 64}, "op": {"kind": "const", "value": {"kind": "text", "value": "perform"}}}, {"id": 1, "ty": {"kind": "text", "maxBytes": 64}, "op": {"kind": "const", "value": {"kind": "text", "value": "norn.uninstalled"}}}, {"id": 2, "ty": {"kind": "text", "maxBytes": 64}, "op": {"kind": "const", "value": {"kind": "text", "value": "1"}}}, {"id": 3, "ty": {"kind": "record", "members": {"function": {"kind": "text", "maxBytes": 64}, "functionVersion": {"kind": "text", "maxBytes": 64}, "kind": {"kind": "text", "maxBytes": 64}}}, "op": {"kind": "record", "fields": {"function": 1, "functionVersion": 2, "kind": 0}}}, {"id": 4, "ty": {"kind": "list", "elem": {"kind": "record", "members": {"function": {"kind": "text", "maxBytes": 64}, "functionVersion": {"kind": "text", "maxBytes": 64}, "kind": {"kind": "text", "maxBytes": 64}}}, "maxLen": 1}, "op": {"kind": "list", "items": [3]}}], "result": 4}});
     for expr in [
-        "[merge([{kind: 'timer', function: 'uninstalled', functionVersion: '1'}, {['ki' + 'nd']: 'perform'}])]",
-        "[event.command]", "event.commands",
-        "[{kind: 'perform', runId: key, step: 's', function: 'x.y', functionVersion: '1', input: {}, kind: 'timer'}]",
-        "[{kind: 'perform', runId: key, step: 's', function: 'payments.charge', functionVersion: '1', input: {}, function: 'norn.decision'}]",
-        "[{kind: 'timer', runId: key, step: 's', function: 'x.y', functionVersion: '1', input: {}, [k]: 'perform'}]",
+        json!({"params": [], "body": {"lets": [{"id": 0, "ty": rec_ty, "op": {"kind": "read", "path": {"alias": "event", "property": "command"}}}, {"id": 1, "ty": {"kind": "list", "elem": rec_ty, "maxLen": 1}, "op": {"kind": "list", "items": [0]}}], "result": 1}}),
+        json!({"params": [], "body": {"lets": [{"id": 0, "ty": {"kind": "list", "elem": rec_ty, "maxLen": 4}, "op": {"kind": "read", "path": {"alias": "event", "property": "commands"}}}], "result": 0}}),
+        json!({"params": [], "body": {"lets": [{"id": 0, "ty": {"kind": "text", "maxBytes": 64}, "op": {"kind": "read", "path": {"alias": "event", "property": "kind"}}}, {"id": 1, "ty": rec_ty, "op": {"kind": "record", "fields": {"kind": 0}}}, {"id": 2, "ty": {"kind": "list", "elem": rec_ty, "maxLen": 1}, "op": {"kind": "list", "items": [1]}}], "result": 2}}),
     ] {
-        let a = edit(&|n| for r in n["content"]["rules"].as_array_mut().unwrap() { if r.get("o_commands").is_some() { r["o_commands"] = json!(expr); } });
+        let a = edit(&|n| for r in n["content"]["rules"].as_array_mut().unwrap() { if r.get("o_commands").is_some() { r["o_commands"] = expr.clone(); } });
         assert!(codes(&co.flw(&fbody(FID, &a, None)).1).contains(&"definition.flow_command_unverifiable".into()));
     }
     for fld in [" commands ", "commands.0"] {
         let a = edit(&|n| {
             n["content"]["outputs"].as_array_mut().unwrap().push(json!({"id": "o_shadow", "name": "shadow", "field": fld}));
-            for r in n["content"]["rules"].as_array_mut().unwrap() { r["o_shadow"] = json!("[{kind: 'perform', runId: key, step: 's', function: 'norn.uninstalled', functionVersion: '1', input: {}}]"); }
+            for r in n["content"]["rules"].as_array_mut().unwrap() { r["o_shadow"] = shadow_cmd.clone(); }
         });
         assert!(codes(&co.flw(&fbody(FID, &a, None)).1).contains(&"definition.flow_command_unverifiable".into()));
     }

@@ -261,11 +261,10 @@ proptest::proptest! {
 
     #[test]
     fn integer_literals(whole in 0_u32..=100_000, digits in 0_u32..=99, nonzero in 1_u32..=9) {
-        let mut doc = widget();
-        let pointer = "/payload/ux/actionBindings/0/inputMapping/expectedVersion";
-        patches(&mut doc, &format!("{pointer} = \"{whole}\""));
+        let (mut doc, pointer, dec) = (widget(), "/payload/ux/actionBindings/0/inputMapping/expectedVersion", format!("{whole}.{digits:02}{nonzero}"));
+        patches(&mut doc, &format!("{pointer} = {}", json!({"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":whole,"hi":whole},"op":{"kind":"const","value":{"kind":"int","value":whole}}}],"result":0}})));
         proptest::prop_assert!(widget_findings(doc.clone()).is_empty());
-        patches(&mut doc, &format!("{pointer} = \"{whole}.{digits:02}{nonzero}\""));
+        patches(&mut doc, &format!("{pointer} = {}", json!({"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":3,"lo":dec,"hi":dec},"op":{"kind":"const","value":{"kind":"decimal","value":dec}}}],"result":0}})));
         let found = widget_findings(doc);
         proptest::prop_assert!(found.iter().any(|d| self::pointer(d) == pointer && d.message.contains("integer")), "{:?}", found);
     }

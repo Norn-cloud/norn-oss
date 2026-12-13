@@ -33,7 +33,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::soundness::{Ending, Net, NetEdge};
 use norn_checker::{Diagnostic, DiagnosticCode, DiagnosticRemediation, DiagnosticSeverity, Span};
-use norn_expr::{EnvOptions, Expression, Type, ZenTypeEnv, check_expression};
+use norn_expr::{EnvOptions, Type, ZenTypeEnv};
+use norn_ir::v2::core::CoreProgram;
 use norn_ir::{
     ArtifactEnvelope, JsonValue, RuntimeValue, WidgetCallOutcome, WidgetComponent, WidgetMachine,
     WidgetMachineCall, WidgetMachineEvent, WidgetMachineEventSource, WidgetMachineField,
@@ -705,7 +706,7 @@ impl<'m> MachineChecker<'m> {
 
     pub(super) fn check_expression_with_env(
         &mut self,
-        source: &str,
+        program: &CoreProgram,
         env: &Result<ZenTypeEnv, String>,
         expected: &Type,
         pointer: String,
@@ -721,23 +722,12 @@ impl<'m> MachineChecker<'m> {
                 return;
             }
         };
-        let expression = match Expression::compile(source) {
-            Ok(expression) => expression,
-            Err(error) => {
-                self.push(
-                    INVALID_EXPRESSION,
-                    pointer,
-                    format!("expression does not compile: {error}"),
-                );
-                return;
-            }
-        };
-        if let Err(errors) = check_expression(&expression, env, expected) {
+        if let Err(errors) = crate::ui_core::check_ui_program(program, env, expected) {
             for error in errors {
                 self.push(
                     INVALID_EXPRESSION,
                     pointer.clone(),
-                    format!("expression does not type-check: {}", error.message),
+                    format!("expression does not type-check: {error}"),
                 );
             }
         }

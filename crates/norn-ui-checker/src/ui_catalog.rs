@@ -12,7 +12,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_expr::{Expression, Type, check_expression};
+use norn_expr::Type;
+use norn_ir::v2::core::CoreProgram;
 use norn_ir::{
     ArtifactEnvelope, WidgetCatalogEntry, WidgetCatalogRef, WidgetComponent,
     WidgetMachineEventSource, WidgetMachineField, WidgetNode, WidgetTrust, WidgetUx,
@@ -352,7 +353,7 @@ fn place(
 
 fn check_props(
     entry: &WidgetCatalogEntry,
-    props: &BTreeMap<String, norn_ir::ZenExpression>,
+    props: &BTreeMap<String, CoreProgram>,
     fields: &[WidgetMachineField],
     pointer: &str,
     findings: &mut Vec<Finding>,
@@ -402,13 +403,7 @@ fn check_props(
                 continue;
             }
         };
-        let checked = Expression::compile(expression.as_str())
-            .map_err(|error| vec![error.to_string()])
-            .and_then(|compiled| {
-                check_expression(&compiled, env, &field_type(declared))
-                    .map(|_| ())
-                    .map_err(|errors| errors.into_iter().map(|error| error.message).collect())
-            });
+        let checked = crate::ui_core::check_ui_program(expression, env, &field_type(declared));
         if let Err(errors) = checked {
             for error in errors {
                 findings.push(Finding {

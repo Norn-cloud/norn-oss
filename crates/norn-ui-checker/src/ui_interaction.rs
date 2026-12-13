@@ -216,8 +216,11 @@ fn dismissal_name(method: WidgetDismissalMethod) -> &'static str {
 }
 
 /// A condition the author wrote as the literal `false` hides its control permanently.
-fn never_visible(condition: Option<&norn_ir::ZenCondition>) -> bool {
-    condition.is_some_and(|condition| condition.expression.as_str().trim() == "false")
+fn never_visible(condition: Option<&norn_ir::WidgetCondition>) -> bool {
+    condition.is_some_and(|condition| {
+        crate::ui_core::const_literal(&condition.expression)
+            == Some(&norn_ir::v2::core::Literal::Bool(false))
+    })
 }
 
 struct Context<'a> {
@@ -609,7 +612,10 @@ impl Facts {
             .conditions
             .required_when
             .as_ref()
-            .is_some_and(|condition| condition.expression.as_str().trim() == "true")
+            .is_some_and(|condition| {
+                crate::ui_core::const_literal(&condition.expression)
+                    == Some(&norn_ir::v2::core::Literal::Bool(true))
+            })
         {
             self.always_required.insert(id.to_owned());
         }

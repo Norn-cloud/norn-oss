@@ -7,9 +7,9 @@
 
 use std::collections::BTreeSet;
 
+use norn_ir::v2::core::CoreProgram;
 use norn_ir::{
     ActionInputDerivation, ActionRoot, Decimal, JsonObject, JsonValue, RuntimeObject, RuntimeValue,
-    ZenExpression,
 };
 use norn_kernel::{ActionRefusal, actor_derived_fields, prepare_action_input_for_call};
 use norn_projections::mcp::{action_tool, action_tool_with_server_filled};
@@ -20,30 +20,62 @@ use serde_json::{Value, json};
 enum ExprKind {
     TrimInput,
     DefaultInput,
-    RootDefaultInput,
-    DollarNonRootInput,
     ClosureConstant,
     ActorSubject,
-    RootActorSubject,
+    DirectActorAlias,
     InputOrActor,
     Constant,
     Malformed,
 }
 
+#[allow(clippy::unwrap_used, reason = "valid CoreProgram JSON builder")]
+fn core_prog(lets: Value, result: u32) -> CoreProgram {
+    serde_json::from_value(json!({"params":[],"body":{"lets":lets,"result":result}})).unwrap()
+}
+
 impl ExprKind {
-    fn render(self, field: &str) -> String {
-        match self {
-            Self::TrimInput => format!("trim(input.{field})"),
-            Self::DefaultInput => format!("input.{field} ?? 'fallback'"),
-            Self::RootDefaultInput => format!("$root.input.{field} ?? 'root-fallback'"),
-            Self::DollarNonRootInput => format!("$.input.{field} ?? 'dollar-fallback'"),
-            Self::ClosureConstant => "len(map([1], #)) > 0 ? 'yes' : 'no'".to_owned(),
-            Self::ActorSubject => "actor.subjectId".to_owned(),
-            Self::RootActorSubject => "$root.actor.subjectId".to_owned(),
-            Self::InputOrActor => format!("input.{field} ?? actor.subjectId"),
-            Self::Constant => "'fixed'".to_owned(),
-            Self::Malformed => "1 +".to_owned(),
-        }
+    fn render(self, field: &str) -> CoreProgram {
+        let tx = json!({"kind":"text","maxBytes":256});
+        let opt = json!({"kind":"option","inner":tx});
+        let num = json!({"kind":"int","lo":0,"hi":10});
+        let stamp = |b: u32| json!([{"id":b,"ty":{"kind":"record","members":{"subjectId":tx}},"op":{"kind":"read","path":{"alias":"self","property":"actor"}}},{"id":b.saturating_add(1),"ty":tx,"op":{"kind":"field","record":b,"field":"subjectId"}}]);
+        let opt_if = |alt: Value, r: u32| {
+            core_prog(
+                json!([{"id":0,"ty":opt,"op":{"kind":"read","path":{"alias":"input","property":field}}},{"id":1,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":0}},{"id":2,"ty":tx,"op":{"kind":"if","cond":1,"then":{"lets":[{"id":3,"ty":tx,"op":{"kind":"unwrap","value":0}}],"result":3},"otherwise":{"lets":alt,"result":r}}}]),
+                2,
+            )
+        };
+        let (lets, res) = match self {
+            Self::TrimInput => (
+                json!([{"id":0,"ty":tx,"op":{"kind":"read","path":{"alias":"input","property":field}}},{"id":1,"ty":tx,"op":{"kind":"un","fun":"trim","arg":0}}]),
+                1,
+            ),
+            Self::DefaultInput => {
+                return opt_if(
+                    json!([{"id":4,"ty":tx,"op":{"kind":"const","value":{"kind":"text","value":"fallback"}}}]),
+                    4,
+                );
+            }
+            Self::ClosureConstant => (
+                json!([{"id":0,"ty":num,"op":{"kind":"const","value":{"kind":"int","value":1}}},{"id":1,"ty":{"kind":"list","elem":num,"maxLen":1},"op":{"kind":"list","items":[0]}},{"id":2,"ty":num,"op":{"kind":"const","value":{"kind":"int","value":0}}},{"id":3,"ty":num,"op":{"kind":"fold","list":1,"init":2,"acc":4,"elem":5,"step":{"lets":[{"id":6,"ty":num,"op":{"kind":"bin","fun":"add","lhs":4,"rhs":5}}],"result":6}}},{"id":7,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":3,"rhs":2}},{"id":8,"ty":tx,"op":{"kind":"if","cond":7,"then":{"lets":[{"id":9,"ty":tx,"op":{"kind":"const","value":{"kind":"text","value":"yes"}}}],"result":9},"otherwise":{"lets":[{"id":10,"ty":tx,"op":{"kind":"const","value":{"kind":"text","value":"no"}}}],"result":10}}}]),
+                8,
+            ),
+            Self::ActorSubject => (stamp(0), 1),
+            Self::DirectActorAlias => (
+                json!([{"id":0,"ty":tx,"op":{"kind":"read","path":{"alias":"actor","property":"subjectId"}}}]),
+                0,
+            ),
+            Self::InputOrActor => return opt_if(stamp(4), 5),
+            Self::Constant => (
+                json!([{"id":0,"ty":tx,"op":{"kind":"const","value":{"kind":"text","value":"fixed"}}}]),
+                0,
+            ),
+            Self::Malformed => (
+                json!([{"id":0,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"int","value":1}}}]),
+                0,
+            ),
+        };
+        core_prog(lets, res)
     }
 
     const fn is_malformed(self) -> bool {
@@ -145,46 +177,36 @@ enum DecimalShape {
 
 impl DecimalShape {
     fn to_json(self) -> Value {
-        match self {
-            Self::Scalar => json!({"type": "number", "nornType": {"kind": "decimal", "scale": 2}}),
-            Self::NullableArray => {
-                json!({"type": ["number", "null"], "nornType": {"kind": "decimal", "scale": 2}})
-            }
-            Self::NullableArrayNullFirst => {
-                json!({"type": ["null", "number"], "nornType": {"kind": "decimal", "scale": 2}})
-            }
-        }
+        let ty = match self {
+            Self::Scalar => json!("number"),
+            Self::NullableArray => json!(["number", "null"]),
+            Self::NullableArrayNullFirst => json!(["null", "number"]),
+        };
+        json!({"type": ty, "nornType": {"kind": "decimal", "scale": 2}})
     }
 
     const fn allows_null(self) -> bool {
-        match self {
-            Self::Scalar => false,
-            Self::NullableArray | Self::NullableArrayNullFirst => true,
-        }
+        !matches!(self, Self::Scalar)
     }
 }
 
 fn expr_kind_strategy() -> impl Strategy<Value = ExprKind> {
-    prop_oneof![
-        Just(ExprKind::TrimInput),
-        Just(ExprKind::DefaultInput),
-        Just(ExprKind::RootDefaultInput),
-        Just(ExprKind::DollarNonRootInput),
-        Just(ExprKind::ClosureConstant),
-        Just(ExprKind::ActorSubject),
-        Just(ExprKind::RootActorSubject),
-        Just(ExprKind::InputOrActor),
-        Just(ExprKind::Constant),
-        Just(ExprKind::Malformed),
-    ]
+    use ExprKind::*;
+    prop::sample::select(vec![
+        TrimInput,
+        DefaultInput,
+        ClosureConstant,
+        ActorSubject,
+        DirectActorAlias,
+        InputOrActor,
+        Constant,
+        Malformed,
+    ])
 }
 
 fn decimal_shape_strategy() -> impl Strategy<Value = DecimalShape> {
-    prop_oneof![
-        Just(DecimalShape::Scalar),
-        Just(DecimalShape::NullableArray),
-        Just(DecimalShape::NullableArrayNullFirst),
-    ]
+    use DecimalShape::*;
+    prop::sample::select(vec![Scalar, NullableArray, NullableArrayNullFirst])
 }
 
 fn schema_has_raw_decimal_number(value: &JsonValue) -> bool {
@@ -260,7 +282,7 @@ fn build_action_envelope(
             let field = FIELDS.get(idx).copied().unwrap_or("a");
             ActionInputDerivation {
                 field: field.to_owned(),
-                expression: ZenExpression(kind.render(field)),
+                expression: kind.render(field),
                 input_required,
             }
         })
@@ -297,62 +319,50 @@ fn schema_keys(schema: &JsonObject) -> (BTreeSet<String>, BTreeSet<String>) {
     (props, required)
 }
 
+fn prep_call(
+    action: &ActionRoot,
+    input: &RuntimeObject,
+) -> Result<norn_kernel::ActionInputPreparation<'_>, ActionRefusal<()>> {
+    prepare_action_input_for_call::<()>(action, input, "test.action", "0.1.0", "user:alice")
+}
+
 fn check_decimal_wire_parity(
     action: &ActionRoot,
     base_valid: &RuntimeObject,
     decimal_shape: DecimalShape,
 ) -> Result<(), TestCaseError> {
-    let mut with_string = base_valid.clone();
-    with_string.insert(
-        "amount".to_owned(),
-        RuntimeValue::String("12.34".to_owned()),
-    );
-    let prepared_str = prepare_action_input_for_call::<()>(
-        action,
-        &with_string,
-        "test.action",
-        "0.1.0",
-        "user:alice",
-    );
+    let mut with_str = base_valid.clone();
+    with_str.insert("amount".into(), RuntimeValue::String("12.34".into()));
+    let r_str = prep_call(action, &with_str);
     prop_assert!(
-        prepared_str.is_ok(),
-        "kernel rejected MCP wire decimal string: {prepared_str:?}"
+        r_str.is_ok(),
+        "kernel rejected MCP wire decimal string: {r_str:?}"
     );
 
-    let mut with_raw_number = base_valid.clone();
-    let Ok(raw_decimal) = Decimal::parse_wire("12.34") else {
+    let mut with_num = base_valid.clone();
+    let Ok(raw_dec) = Decimal::parse_wire("12.34") else {
         return Err(TestCaseError::fail("constant decimal literal must parse"));
     };
-    with_raw_number.insert("amount".to_owned(), RuntimeValue::Number(raw_decimal));
-    let prepared_num = prepare_action_input_for_call::<()>(
-        action,
-        &with_raw_number,
-        "test.action",
-        "0.1.0",
-        "user:alice",
-    );
+    with_num.insert("amount".into(), RuntimeValue::Number(raw_dec));
     prop_assert!(
-        matches!(prepared_num, Err(ActionRefusal::InvalidInput { .. })),
+        matches!(
+            prep_call(action, &with_num),
+            Err(ActionRefusal::InvalidInput { .. })
+        ),
         "kernel accepted raw JSON number for decimal input"
     );
 
     let mut with_null = base_valid.clone();
-    with_null.insert("amount".to_owned(), RuntimeValue::Null);
-    let prepared_null = prepare_action_input_for_call::<()>(
-        action,
-        &with_null,
-        "test.action",
-        "0.1.0",
-        "user:alice",
-    );
+    with_null.insert("amount".into(), RuntimeValue::Null);
+    let r_null = prep_call(action, &with_null);
     if decimal_shape.allows_null() {
         prop_assert!(
-            prepared_null.is_ok(),
-            "kernel rejected null for nullable decimal schema: {prepared_null:?}"
+            r_null.is_ok(),
+            "kernel rejected null for nullable decimal schema: {r_null:?}"
         );
     } else {
         prop_assert!(
-            matches!(prepared_null, Err(ActionRefusal::InvalidInput { .. })),
+            matches!(r_null, Err(ActionRefusal::InvalidInput { .. })),
             "kernel accepted null for non-nullable scalar decimal schema"
         );
     }
@@ -365,27 +375,22 @@ fn check_preparation_parity(
     projected_required: &BTreeSet<String>,
     decimal_shape: DecimalShape,
 ) -> Result<(), TestCaseError> {
-    let has_root_expr = steps.iter().any(|(_, kind, _)| {
-        matches!(
-            kind,
-            ExprKind::RootDefaultInput | ExprKind::DollarNonRootInput | ExprKind::RootActorSubject
-        )
-    });
-    if has_root_expr {
+    if steps
+        .iter()
+        .any(|(_, kind, _)| matches!(kind, ExprKind::DirectActorAlias))
+    {
         return Ok(());
     }
     let runtime_fails = steps.iter().any(|(_, kind, _)| kind.is_malformed())
         || has_runtime_null_trim(steps, projected_required);
-    let mut valid = RuntimeObject::new();
-    for req in projected_required {
-        valid.insert(req.clone(), RuntimeValue::String(" ok ".to_owned()));
-    }
-    let prepared =
-        prepare_action_input_for_call::<()>(action, &valid, "test.action", "0.1.0", "user:alice");
+    let valid: RuntimeObject = projected_required
+        .iter()
+        .map(|req| (req.clone(), RuntimeValue::String(" ok ".into())))
+        .collect();
+    let prepared = prep_call(action, &valid);
     if runtime_fails {
-        let refused = matches!(prepared, Err(ActionRefusal::DerivationFailed { .. }));
         prop_assert!(
-            refused,
+            matches!(prepared, Err(ActionRefusal::DerivationFailed { .. })),
             "kernel accepted malformed or null-trim derivation step: {prepared:?}"
         );
     } else {
@@ -427,24 +432,11 @@ proptest! {
         }
 
         for field in &actor_fields {
-            prop_assert!(!projected_props.contains(field));
-            prop_assert!(!projected_required.contains(field));
-            let mut spoofed = RuntimeObject::new();
-            spoofed.insert(field.clone(), RuntimeValue::String("spoof".to_owned()));
-            let result = prepare_action_input_for_call::<()>(
-                &action,
-                &spoofed,
-                "test.action",
-                "0.1.0",
-                "user:alice",
-            );
-            let actor_refused = matches!(
-                result,
-                Err(ActionRefusal::InvalidInput { field: ref refused })
-                    if actor_fields.contains(refused)
-            );
+            prop_assert!(!projected_props.contains(field) && !projected_required.contains(field));
+            let spoofed = RuntimeObject::from([(field.clone(), RuntimeValue::String("spoof".into()))]);
+            let result = prep_call(&action, &spoofed);
             prop_assert!(
-                actor_refused,
+                matches!(result, Err(ActionRefusal::InvalidInput { field: ref r }) if actor_fields.contains(r)),
                 "kernel accepted spoofed actor-derived field `{field}`: {result:?}"
             );
         }
@@ -457,22 +449,14 @@ proptest! {
             .collect();
         for field in &required_non_actor {
             prop_assert!(projected_required.contains(field));
-            let mut missing = RuntimeObject::new();
-            for req in &projected_required {
-                if req != field {
-                    missing.insert(req.clone(), RuntimeValue::String(" ok ".to_owned()));
-                }
-            }
-            let result = prepare_action_input_for_call::<()>(
-                &action,
-                &missing,
-                "test.action",
-                "0.1.0",
-                "user:alice",
-            );
-            let missing_refused = matches!(result, Err(ActionRefusal::InvalidInput { .. }));
+            let missing: RuntimeObject = projected_required
+                .iter()
+                .filter(|req| *req != field)
+                .map(|req| (req.clone(), RuntimeValue::String(" ok ".into())))
+                .collect();
+            let result = prep_call(&action, &missing);
             prop_assert!(
-                missing_refused,
+                matches!(result, Err(ActionRefusal::InvalidInput { .. })),
                 "kernel accepted missing required field `{field}`: {result:?}"
             );
         }
@@ -494,25 +478,13 @@ proptest! {
         raw_steps in prop::collection::vec((0usize..4, any::<bool>()), 0..6),
         decimal_shape in decimal_shape_strategy(),
     ) {
-        let steps = build_type_admitted_steps(
-            required_mask,
-            field_is_actor,
-            field_input_required,
-            &raw_steps,
-        );
+        let steps = build_type_admitted_steps(required_mask, field_is_actor, field_input_required, &raw_steps);
         let (action, envelope) = build_action_envelope(required_mask, &steps, decimal_shape);
         let derive_findings: Vec<_> = norn_checker::check_artifact_json(&envelope)
             .into_iter()
-            .filter(|diag| {
-                diag.span
-                    .as_ref()
-                    .is_some_and(|span| span.pointer.starts_with("/payload/derive"))
-            })
+            .filter(|d| d.span.as_ref().is_some_and(|s| s.pointer.starts_with("/payload/derive")))
             .collect();
-        prop_assert!(
-            derive_findings.is_empty(),
-            "type-admitted generator produced checker derivation findings: {derive_findings:?}"
-        );
+        prop_assert!(derive_findings.is_empty(), "checker findings: {derive_findings:?}");
         let actor_fields = actor_derived_fields(&action);
         let Ok(tool) = action_tool_with_server_filled(&action, &actor_fields) else {
             return Err(TestCaseError::fail("object action schema must project"));
@@ -522,21 +494,12 @@ proptest! {
         };
         prop_assert_eq!(&standalone.input_schema, &tool.input_schema);
         let (_projected_props, projected_required) = schema_keys(&tool.input_schema);
-        let mut valid = RuntimeObject::new();
-        for req in &projected_required {
-            valid.insert(req.clone(), RuntimeValue::String(" ok ".to_owned()));
-        }
-        let prepared = prepare_action_input_for_call::<()>(
-            &action,
-            &valid,
-            "test.action",
-            "0.1.0",
-            "user:alice",
-        );
-        prop_assert!(
-            prepared.is_ok(),
-            "type-admitted MCP required keys failed kernel preparation: {prepared:?}"
-        );
+        let valid: RuntimeObject = projected_required
+            .iter()
+            .map(|req| (req.clone(), RuntimeValue::String(" ok ".into())))
+            .collect();
+        let prepared = prep_call(&action, &valid);
+        prop_assert!(prepared.is_ok(), "type-admitted MCP required keys failed: {prepared:?}");
         check_decimal_wire_parity(&action, &valid, decimal_shape)?;
     }
 }

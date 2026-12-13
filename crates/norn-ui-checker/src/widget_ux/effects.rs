@@ -2,15 +2,18 @@
 
 mod support;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::v2::core::{BinOp, Block, CoreProgram, Let, Literal, Op, ReadPath};
+use norn_ir::v2::idx::{IdxVec, ValueId};
+use norn_ir::v2::ty::CoreType;
 use norn_ir::{
     ActionEffectProgram, ActionRoot, ActionUiEffect, ArtifactEnvelope, ArtifactKind,
-    ArtifactPayload, WidgetComponent, WidgetDataBinding, WidgetEffectHandler,
-    WidgetExpressionInputs, WidgetNode, WidgetOverrideValue, WidgetUx, ZenCondition, ZenExpression,
+    ArtifactPayload, PropertyId, PropertyType, WidgetComponent, WidgetCondition, WidgetDataBinding,
+    WidgetEffectHandler, WidgetExpressionInputs, WidgetNode, WidgetOverrideValue, WidgetUx,
 };
 
-use norn_checker::entity_instance::EffectiveObjectType;
+use norn_checker::entity_instance::{EffectiveKind, EffectiveObjectType};
 
 use self::support::{
     EffectInvocation, EffectRenderSite, ExternalCoverage, effect_label, subtract_confirmation,
@@ -35,7 +38,7 @@ pub enum GeneratedTransitionEnabledWhenError {
     UnknownTransition,
     /// The effective transition has no source states after narrowing.
     NoSourceStates,
-    /// A state could not be encoded as a ZEN string literal.
+    /// A state could not be encoded as a typed Core literal.
     StateEncoding,
 }
 
@@ -48,7 +51,7 @@ impl std::fmt::Display for GeneratedTransitionEnabledWhenError {
             Self::UnknownTransition => "transition action names an unknown lifecycle transition",
             Self::NoSourceStates => "effective lifecycle transition has no source states",
             Self::StateEncoding => {
-                "effective lifecycle state could not be encoded as a ZEN string literal"
+                "effective lifecycle state could not be encoded as a typed Core literal"
             }
         })
     }
@@ -72,7 +75,7 @@ pub fn generated_transition_enabled_when(
     action: &ActionRoot,
     object_type: &EffectiveObjectType,
     record_binding_id: &str,
-) -> Result<Option<ZenCondition>, GeneratedTransitionEnabledWhenError> {
+) -> Result<Option<WidgetCondition>, GeneratedTransitionEnabledWhenError> {
     let Some(ActionEffectProgram::FireTransition {
         object_kind,
         lifecycle,
@@ -105,18 +108,107 @@ pub fn generated_transition_enabled_when(
         return Err(GeneratedTransitionEnabledWhenError::NoSourceStates);
     }
     let property = lifecycle.as_str();
-    let expression = transition
-        .from
-        .iter()
-        .map(|state| {
-            let state = serde_json::to_string(state)
-                .map_err(|_error| GeneratedTransitionEnabledWhenError::StateEncoding)?;
-            Ok(format!("input.record.{property} == {state}"))
-        })
-        .collect::<Result<Vec<_>, GeneratedTransitionEnabledWhenError>>()?
-        .join(" or ");
-    Ok(Some(ZenCondition {
-        expression: ZenExpression(expression),
+    let enum_values: Option<BTreeSet<String>> = object_type.property(property).and_then(|prop| {
+        if let EffectiveKind::Base(PropertyType::Enum { values }) = &prop.kind {
+            Some(values.iter().map(|value| value.value.clone()).collect())
+        } else {
+            None
+        }
+    });
+    let state_ty = if let Some(values) = &enum_values {
+        CoreType::Enum {
+            values: values.clone(),
+        }
+    } else {
+        let max_bytes = transition
+            .from
+            .iter()
+            .map(|state| u32::try_from(state.len()).unwrap_or(u32::MAX))
+            .max()
+            .unwrap_or(0)
+            .max(256);
+        CoreType::Text { max_bytes }
+    };
+    let mut lets = Vec::new();
+    let record_id = ValueId::from_raw(0);
+    lets.push(Let {
+        id: record_id,
+        ty: CoreType::Record {
+            members: BTreeMap::from([(property.to_owned(), state_ty.clone())]),
+        },
+        op: Op::Read {
+            path: ReadPath {
+                alias: "input".to_owned(),
+                hops: Vec::new(),
+                property: PropertyId("record".to_owned()),
+            },
+        },
+    });
+    let field_id = ValueId::from_raw(1);
+    lets.push(Let {
+        id: field_id,
+        ty: state_ty.clone(),
+        op: Op::Field {
+            record: record_id,
+            field: property.to_owned(),
+        },
+    });
+    let mut next_raw = 2_u32;
+    let mut combined: Option<ValueId> = None;
+    for state in &transition.from {
+        let lit_id = ValueId::from_raw(next_raw);
+        next_raw = next_raw
+            .checked_add(1)
+            .ok_or(GeneratedTransitionEnabledWhenError::StateEncoding)?;
+        let value = if enum_values.is_some() {
+            Literal::Enum(state.clone())
+        } else {
+            Literal::Text(state.clone())
+        };
+        lets.push(Let {
+            id: lit_id,
+            ty: state_ty.clone(),
+            op: Op::Const { value },
+        });
+        let eq_id = ValueId::from_raw(next_raw);
+        next_raw = next_raw
+            .checked_add(1)
+            .ok_or(GeneratedTransitionEnabledWhenError::StateEncoding)?;
+        lets.push(Let {
+            id: eq_id,
+            ty: CoreType::Bool,
+            op: Op::Bin {
+                fun: BinOp::Eq,
+                lhs: field_id,
+                rhs: lit_id,
+            },
+        });
+        combined = if let Some(prev_id) = combined {
+            let or_id = ValueId::from_raw(next_raw);
+            next_raw = next_raw
+                .checked_add(1)
+                .ok_or(GeneratedTransitionEnabledWhenError::StateEncoding)?;
+            lets.push(Let {
+                id: or_id,
+                ty: CoreType::Bool,
+                op: Op::Bin {
+                    fun: BinOp::Or,
+                    lhs: prev_id,
+                    rhs: eq_id,
+                },
+            });
+            Some(or_id)
+        } else {
+            Some(eq_id)
+        };
+    }
+    let result = combined.ok_or(GeneratedTransitionEnabledWhenError::NoSourceStates)?;
+    Ok(Some(WidgetCondition {
+        expression: CoreProgram {
+            params: IdxVec::new(),
+            tables: IdxVec::new(),
+            body: Block { lets, result },
+        },
         inputs: WidgetExpressionInputs {
             record_binding_id: Some(record_binding_id.to_owned()),
             draft_form_id: None,
@@ -694,7 +786,7 @@ impl UxChecker<'_, '_, '_, '_> {
         root: &ActionRoot,
         ux: &WidgetUx,
         binding_id: &str,
-        authored: Option<&ZenCondition>,
+        authored: Option<&WidgetCondition>,
         record: Option<&WidgetDataBinding>,
         site: &EffectRenderSite,
     ) {
@@ -732,10 +824,13 @@ impl UxChecker<'_, '_, '_, '_> {
         match generated_transition_enabled_when(root, object, &binding.binding_id) {
             Ok(Some(generated)) => {
                 if authored.is_some_and(|condition| {
-                    condition.expression.as_str().trim() != generated.expression.as_str()
+                    condition.expression != generated.expression
                         || condition.inputs != generated.inputs
                 }) {
-                    self.error(&site.pointer, format!("UI law: phase 1 lifecycle enabledWhen must exactly match generated source condition {:?} and inputs; extra predicates are unsupported", generated.expression.as_str()));
+                    self.error(
+                        &site.pointer,
+                        "UI law: phase 1 lifecycle enabledWhen must exactly match generated source condition and inputs; extra predicates are unsupported",
+                    );
                 }
             }
             Err(error) => self.error(
@@ -744,19 +839,25 @@ impl UxChecker<'_, '_, '_, '_> {
             ),
             Ok(None) => {}
         }
-        let mapping = action_binding
-            .and_then(|binding| binding.input_mapping.get(object_id_field))
-            .map(|expression| expression.as_str().trim());
-        match mapping {
-            Some("input.recordKey") => {}
-            Some(mapping) if mapping.starts_with("input.context.") => self.error(
+        let mapping = action_binding.and_then(|binding| binding.input_mapping.get(object_id_field));
+        if mapping.is_some_and(|expr| norn_ir::direct_input_column(expr) == Some("recordKey")) {
+            return;
+        }
+        if mapping.is_some_and(|expr| {
+            matches!(
+                crate::ui_core::direct_input_path(expr).as_deref(),
+                Some(["context", ..])
+            )
+        }) {
+            self.error(
                 &site.pointer,
                 "UI law: runtime-key context parameters are not supported for transitions yet",
-            ),
-            _ => self.error(
+            );
+        } else {
+            self.error(
                 &site.pointer,
                 "UI law: lifecycle transition objectIdField must map directly from input.recordKey",
-            ),
+            );
         }
     }
 

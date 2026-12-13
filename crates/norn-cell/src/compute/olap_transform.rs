@@ -5,7 +5,7 @@
 //! may read; each link the plan joins along becomes one edge table. Every
 //! node lowers to one CTE carrying its columns, a sortable key column per
 //! timestamp and its row lineage (`__m`, the member list). Expressions lower
-//! through `norn_expr::row_expression`; anything outside that subset, a
+//! through `norn_expr::row_tree`; anything outside that subset, a
 //! normalized key join, a computed timestamp, an unsupported type or a
 //! decimal scale above 18 refuses `core.compute.unsupported_engine` rather
 //! than run with other semantics. Values are bound or quoted, extensions and

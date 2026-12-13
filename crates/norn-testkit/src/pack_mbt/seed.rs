@@ -784,45 +784,28 @@ fn bind_input_to_preconditions<H: PackHost>(
     seeded_slices: &BTreeMap<String, FactKey>,
     host: &H,
 ) -> Result<(), String> {
-    for (raw_lhs, raw_rhs) in
-        super::seed_precond::precondition_equalities(&admitted.root.preconditions)
-    {
-        let lhs = super::seed_precond::unwrap_operand(&raw_lhs);
-        let rhs = super::seed_precond::unwrap_operand(&raw_rhs);
-        let bare = |side: &str| {
-            !side.is_empty()
-                && side
-                    .chars()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-                && super::seed_precond::literal(side).is_none()
+    use super::seed_precond::PrecondOperand;
+
+    for (lhs, rhs) in super::seed_precond::precondition_equalities(&admitted.root.preconditions) {
+        let (field, other) = match (lhs, rhs) {
+            (PrecondOperand::InputField(field), other) => (field, other),
+            (other, PrecondOperand::InputField(field)) => (field, other),
+            _ => continue,
         };
-        let (field, other) = match (
-            lhs.strip_prefix("input.")
-                .filter(|f| super::seed_precond::is_plain_field(f)),
-            rhs.strip_prefix("input.")
-                .filter(|f| super::seed_precond::is_plain_field(f)),
-        ) {
-            (Some(field), _) => (field.to_owned(), rhs),
-            (None, Some(field)) => (field.to_owned(), lhs),
-            (None, None) if bare(lhs) && super::seed_precond::literal(rhs).is_some() => {
-                (lhs.to_owned(), rhs)
+        let value = match other {
+            PrecondOperand::SliceProp { slice, prop } => {
+                let Some(target) = seeded_slices.get(&slice) else {
+                    continue;
+                };
+                host.load(target)
+                    .map_err(|err| format!("load {target}: {err}"))?
+                    .values
+                    .and_then(|values| values.get(&prop).cloned())
             }
-            (None, None) => continue,
-        };
-        let value = if let Some(rest) = other.strip_prefix("slice.") {
-            let mut parts = rest.split('.');
-            let (Some(slice_name), Some(prop_name)) = (parts.next(), parts.next()) else {
-                continue;
-            };
-            let Some(target) = seeded_slices.get(slice_name) else {
-                continue;
-            };
-            host.load(target)
-                .map_err(|err| format!("load {target}: {err}"))?
-                .values
-                .and_then(|values| values.get(prop_name).cloned())
-        } else {
-            super::seed_precond::literal(other)
+            PrecondOperand::Literal(lit) => Some(lit),
+            PrecondOperand::InputField(_)
+            | PrecondOperand::Aggregate(_)
+            | PrecondOperand::MulInput(_) => None,
         };
         if let Some(value) = value {
             input.insert(field, value);

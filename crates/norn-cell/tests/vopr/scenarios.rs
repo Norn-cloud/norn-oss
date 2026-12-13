@@ -22,9 +22,10 @@ use norn_cell::{
     CellError, ClaimOutcome, CommitOutcome, HostStore, InstalledDefinitionInput, JournalMode,
     LedgerHead, MAIN_WORLD, MarkingDeclassification, Model, ScrubStatus, SqliteCell, StoreOptions,
 };
+use norn_core::{CoreEnv, EvalExit, ValidatedInputs, Value as CoreValue, admit_core, eval};
+use norn_ir::v2::core::CoreProgram;
 use norn_ir::{ActionRoot, ObjectTypeDef, RuntimeValue, quantity_ledger::QuantityRequest};
 use norn_kernel::cell_host::JsonObject;
-use norn_kernel::pack_mbt_support::{EvaluationBudget, ExprValue, Expression};
 use norn_kernel::quantity::QuantityError as Qe;
 use norn_kernel::timer_schedule::{TimerDeadline, deadline, effective_now, next_due};
 use norn_kernel::world::outbox_ledger::ReconciliationDecision;
@@ -80,7 +81,7 @@ const V2_TYPES: &str = r#"[{"name":"vopr.Item","properties":[{"id":"name","type"
 const V1_ARTS: &str = r#"[{"irVersion":"0.1","artifactId":"vopr.Item.entity","kind":"entity","namespace":"vopr","name":"Item","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_vopr","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":{"name":"vopr.Item","properties":[{"id":"name","type":{"kind":"text"}}]}}}]"#;
 const V2_ARTS: &str = r#"[{"irVersion":"0.1","artifactId":"vopr.Item.entity","kind":"entity","namespace":"vopr","name":"Item","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_vopr","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":{"name":"vopr.Item","properties":[{"id":"name","type":{"kind":"text"}},{"id":"tier","type":{"kind":"text"},"constraints":{"nullable":true}}]}}},{"irVersion":"0.1","artifactId":"vopr.Memo.entity","kind":"entity","namespace":"vopr","name":"Memo","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_vopr","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":{"name":"vopr.Memo","properties":[{"id":"body","type":{"kind":"text"}}]}}}]"#;
 const INHERIT_JSON: &str = r#"[{"name":"dst.Base","properties":[{"id":"base","type":{"kind":"integer"}}]},{"name":"dst.Child","extends":"dst.Base","properties":[{"id":"child","type":{"kind":"integer"}}]}]"#;
-const LOCK_ACTION_JSON: &str = r#"{"actionId":"vopr.account.lock","title":"lock","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","properties":{"id":{"type":"string"},"guard":{"type":"string"}},"required":["id","guard"],"additionalProperties":false},"outputSchema":{"type":"object","properties":{},"additionalProperties":false},"slice":[{"name":"guard","objectType":"dst.Account","key":{"property":{"from":"input","property":"guard"}}}],"preconditions":["slice.guard.balance >= 0"],"writes":[{"entityKind":"dst.Account","change":"modified"}],"effectProgram":{"kind":"fire_transition","objectIdField":"id","objectKind":"dst.Account","entityArtifactId":"dst.Account.entity","entityArtifactVersion":"1.0.0","lifecycle":"status","transition":"lock"}}"#;
+const LOCK_ACTION_JSON: &str = r#"{"actionId":"vopr.account.lock","title":"lock","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","properties":{"id":{"type":"string"},"guard":{"type":"string"}},"required":["id","guard"],"additionalProperties":false},"outputSchema":{"type":"object","properties":{},"additionalProperties":false},"slice":[{"name":"guard","objectType":"dst.Account","key":{"property":{"from":"input","property":"guard"}}}],"preconditions":[{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":-1000000,"hi":1000000},"op":{"kind":"read","path":{"alias":"slice","hops":["guard"],"property":"balance"}}},{"id":1,"ty":{"kind":"int","lo":0,"hi":0},"op":{"kind":"const","value":{"kind":"int","value":0}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":0,"rhs":1}}],"result":2}}],"writes":[{"entityKind":"dst.Account","change":"modified"}],"effectProgram":{"kind":"fire_transition","objectIdField":"id","objectKind":"dst.Account","entityArtifactId":"dst.Account.entity","entityArtifactVersion":"1.0.0","lifecycle":"status","transition":"lock"}}"#;
 const IFC_DEFS_JSON: &str = r#"[{"name":"ifc.Record","properties":[{"id":"name","type":{"kind":"text"}},{"id":"high","type":{"kind":"text"},"markings":["restricted.high"],"constraints":{"nullable":true}},{"id":"secret","type":{"kind":"text"},"markings":["restricted.secret"],"constraints":{"nullable":true}},{"id":"alpha","type":{"kind":"text"},"markings":["compartment.alpha"],"constraints":{"nullable":true}},{"id":"beta","type":{"kind":"text"},"markings":["compartment.beta"],"constraints":{"nullable":true}},{"id":"resident","type":{"kind":"text"},"markings":["local_only.device"],"constraints":{"nullable":true}}]},{"name":"ifc.SecretRecord","extends":"ifc.Record","properties":[],"markings":["restricted.secret","local_only.device"]}]"#;
 const IFC_ARTS_JSON: &str = r#"[{"irVersion":"0.1","artifactId":"ifc.Record.entity","kind":"entity","namespace":"ifc","name":"ifc.Record.entity","version":"1.0.0","lifecycle":"draft","scope":{},"dependencies":[],"provenance":{"source":"system"},"payload":{"entityVersion":"2.0","objectType":{"name":"ifc.Record","properties":[{"id":"name","type":{"kind":"text"}},{"id":"high","type":{"kind":"text"},"markings":["restricted.high"],"constraints":{"nullable":true}},{"id":"secret","type":{"kind":"text"},"markings":["restricted.secret"],"constraints":{"nullable":true}},{"id":"alpha","type":{"kind":"text"},"markings":["compartment.alpha"],"constraints":{"nullable":true}},{"id":"beta","type":{"kind":"text"},"markings":["compartment.beta"],"constraints":{"nullable":true}},{"id":"resident","type":{"kind":"text"},"markings":["local_only.device"],"constraints":{"nullable":true}}]}}},{"irVersion":"0.1","artifactId":"ifc.SecretRecord.entity","kind":"entity","namespace":"ifc","name":"ifc.SecretRecord.entity","version":"1.0.0","lifecycle":"draft","scope":{},"dependencies":[],"provenance":{"source":"system"},"payload":{"entityVersion":"2.0","objectType":{"name":"ifc.SecretRecord","extends":"ifc.Record","properties":[],"markings":["restricted.secret","local_only.device"]}}},{"irVersion":"0.1","artifactId":"ifc.markings.entity","kind":"entity","namespace":"ifc","name":"ifc.markings.entity","version":"1.0.0","lifecycle":"draft","scope":{},"dependencies":[],"provenance":{"source":"system"},"payload":{"entityVersion":"2.0","markings":[{"id":"restricted.high","label":"restricted.high","severity":"high","category":"restricted.high","mask":{"kind":"redacted"}},{"id":"restricted.secret","label":"restricted.secret","severity":"critical","category":"restricted.secret","mask":{"kind":"redacted"}},{"id":"compartment.alpha","label":"compartment.alpha","severity":"high","category":"compartment.alpha","mask":{"kind":"redacted"}},{"id":"compartment.beta","label":"compartment.beta","severity":"high","category":"compartment.beta","mask":{"kind":"redacted"}},{"id":"local_only.device","label":"local_only.device","severity":"low","category":"local_only.device","mask":{"kind":"redacted"}}]}}]"#;
 
@@ -762,12 +763,34 @@ impl Run<'_> {
         self.quantity_idempotency(&dir.path().join("qty.sqlite"), amt)
     }
     fn check_budgets(&mut self, c: &mut ActionCell, cat: &Cat<'_>, act: &ActionRoot) -> VoprResult {
-        let (before, expr) = (snap(c)?, ok(Expression::compile("a + b + c"))?);
-        let a = i64::from(self.rng.pick(100).saturating_add(1));
-        let ctx = ExprValue::object([("a", a.into()), ("b", 2_i64.into()), ("c", 3_i64.into())]);
-        let full = expr.evaluate(&ctx, EvaluationBudget::default()).is_ok();
-        let low = expr.evaluate(&ctx, EvaluationBudget::new(1)).is_err();
-        req("expr budget", low && full)?;
+        let before = snap(c)?;
+        let prog: CoreProgram = ok(serde_json::from_str(
+            r#"{"params":[{"name":"a","ty":{"kind":"int","lo":0,"hi":200}},{"name":"b","ty":{"kind":"int","lo":0,"hi":200}},{"name":"c","ty":{"kind":"int","lo":0,"hi":200}}],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":0,"hi":200},"op":{"kind":"param","param":0}},{"id":1,"ty":{"kind":"int","lo":0,"hi":200},"op":{"kind":"param","param":1}},{"id":2,"ty":{"kind":"int","lo":0,"hi":200},"op":{"kind":"param","param":2}},{"id":3,"ty":{"kind":"int","lo":0,"hi":400},"op":{"kind":"bin","fun":"add","lhs":0,"rhs":1}},{"id":4,"ty":{"kind":"int","lo":0,"hi":600},"op":{"kind":"bin","fun":"add","lhs":3,"rhs":2}}],"result":4}}"#,
+        ))?;
+        let params = vec![
+            CoreValue::Int(i64::from(self.rng.pick(100).saturating_add(1))),
+            CoreValue::Int(2),
+            CoreValue::Int(3),
+        ];
+        let run_budget = |budget| -> VoprResult<EvalExit> {
+            let core = ok(admit_core(
+                prog.clone(),
+                &CoreEnv {
+                    aliases: BTreeMap::new(),
+                    budget,
+                },
+            ))?;
+            Ok(ok(eval(
+                &core,
+                &ok(ValidatedInputs::new(&core, params.clone(), BTreeMap::new()))?,
+            ))?
+            .exit)
+        };
+        req(
+            "expr budget",
+            matches!(run_budget(1)?, EvalExit::OutOfFuel)
+                && matches!(run_budget(100)?, EvalExit::Value(_)),
+        )?;
         let mut meter = SliceMeter::new(SliceLimits {
             max_canonical_bytes: 32,
             max_records: 1,

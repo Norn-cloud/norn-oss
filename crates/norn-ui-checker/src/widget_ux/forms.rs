@@ -20,7 +20,7 @@ struct FormVersionConflict<'a> {
     version: &'a norn_ir::WidgetVersionConflictBinding,
     form_binding: Option<&'a str>,
     action: &'a ParsedAction,
-    input_mapping: &'a std::collections::BTreeMap<String, norn_ir::ZenExpression>,
+    input_mapping: &'a std::collections::BTreeMap<String, norn_ir::v2::core::CoreProgram>,
     record_binding_id: Option<&'a str>,
     path: &'a str,
 }
@@ -183,7 +183,7 @@ impl UxChecker<'_, '_, '_, '_> {
         &self,
         form: &WidgetForm,
         action: &ParsedAction,
-        input_mapping: &std::collections::BTreeMap<String, norn_ir::ZenExpression>,
+        input_mapping: &std::collections::BTreeMap<String, norn_ir::v2::core::CoreProgram>,
         draft_form_id: Option<&str>,
         path: &str,
     ) {
@@ -202,11 +202,9 @@ impl UxChecker<'_, '_, '_, '_> {
                 );
             }
             if input_mapping.contains_key(name) {
-                let expected = format!("input.draft.{name}");
-                if input_mapping
-                    .get(name)
-                    .is_none_or(|expression| expression.as_str().trim() != expected.as_str())
-                {
+                if input_mapping.get(name).is_none_or(|expression| {
+                    crate::ui_core::direct_draft_member(expression) != Some(name.as_str())
+                }) {
                     self.error(
                         &format!("{path}/inputNames/{name_index}"),
                         "form input must map directly from its matching input.draft member",
@@ -272,11 +270,11 @@ impl UxChecker<'_, '_, '_, '_> {
                 "version property must be a required, stored integer or text property",
             );
         }
-        let expected_source = format!("input.record.{}", version.property.property_id);
         if record_binding_id != Some(data_binding_id)
-            || input_mapping
-                .get(&version.input_name)
-                .is_none_or(|expr| expr.as_str().trim() != expected_source)
+            || input_mapping.get(&version.input_name).is_none_or(|expr| {
+                crate::ui_core::direct_input_path(expr).as_deref()
+                    != Some(&["record", version.property.property_id.as_str()][..])
+            })
         {
             self.error(
                 &format!("{path}/versionConflictBinding/inputName"),
@@ -407,11 +405,15 @@ impl UxChecker<'_, '_, '_, '_> {
             || binding
                 .input_mapping
                 .get(object_id_field)
-                .is_none_or(|expression| expression.as_str().trim() != "input.recordKey")
+                .is_none_or(|expression| {
+                    norn_ir::direct_input_column(expression) != Some("recordKey")
+                })
             || binding
                 .input_mapping
                 .get(parent_version_field)
-                .is_none_or(|expression| expression.as_str().trim() != "input.recordVersion")
+                .is_none_or(|expression| {
+                    norn_ir::direct_input_column(expression) != Some("recordVersion")
+                })
         {
             self.error(
                 &format!("{path}/submitBindingId"),
@@ -457,30 +459,26 @@ impl UxChecker<'_, '_, '_, '_> {
             .input_mapping
             .get(object_id_field)
             .is_some_and(|expression| {
-                let expected_prefix = "input.draft.";
-                expression
-                    .as_str()
-                    .trim()
-                    .strip_prefix(expected_prefix)
-                    .is_some_and(|name| {
-                        name.bytes().enumerate().all(|(index, byte)| {
-                            byte == b'_'
-                                || byte.is_ascii_alphanumeric()
-                                    && (index > 0 || !byte.is_ascii_digit())
-                        }) && form.input_names.iter().any(|input| input == name)
-                            && self.ux.fields.iter().any(|field| {
-                                matches!(&field.target, WidgetFieldTarget::FormInput { form_id, input_name, .. }
-                                    if form_id == &form.form_id && input_name == name)
-                            })
-                    })
+                crate::ui_core::direct_draft_member(expression).is_some_and(|name| {
+                    name.bytes().enumerate().all(|(index, byte)| {
+                        byte == b'_'
+                            || byte.is_ascii_alphanumeric() && (index > 0 || !byte.is_ascii_digit())
+                    }) && form.input_names.iter().any(|input| input == name)
+                        && self.ux.fields.iter().any(|field| {
+                            matches!(&field.target, WidgetFieldTarget::FormInput { form_id, input_name, .. }
+                                if form_id == &form.form_id && input_name == name)
+                        })
+                })
             });
         let version_is_zero =
             binding
                 .input_mapping
                 .get(parent_version_field)
                 .is_some_and(|expression| {
-                    serde_json::from_str::<String>(expression.as_str().trim())
-                        .is_ok_and(|value| value == "0")
+                    matches!(
+                        crate::ui_core::const_literal(expression),
+                        Some(norn_ir::v2::core::Literal::Text(value)) if value == "0"
+                    )
                 });
         if !id_is_draft || !version_is_zero {
             self.error(

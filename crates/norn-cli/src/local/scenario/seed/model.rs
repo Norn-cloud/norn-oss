@@ -462,6 +462,13 @@ impl EntityIndex {
         matches!(self.resolve_property_type(prop), PropertyType::Text { .. })
     }
 
+    pub(super) fn property_is_timestamp(&self, prop: &Property) -> bool {
+        matches!(
+            self.resolve_property_type(prop),
+            PropertyType::Timestamp { .. }
+        )
+    }
+
     fn resolve_property_type<'a>(&'a self, prop: &'a Property) -> &'a PropertyType {
         let mut current = &prop.property_type;
         for _ in 0..MAX_REF_DEPTH {

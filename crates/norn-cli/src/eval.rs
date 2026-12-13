@@ -133,7 +133,7 @@ impl OfflineDecision {
             profile_id: receipt
                 .get("exprProfile")
                 .and_then(serde_json::Value::as_str)
-                .unwrap_or(norn_expr::check::CHECKER_PROFILE)
+                .unwrap_or(norn_expr::CHECKER_PROFILE)
                 .to_owned(),
             environment_hash: receipt_sha256.to_owned(),
         };
@@ -238,7 +238,7 @@ mod tests {
             &rule_root(&set[0]).expect("rule"),
             &subs,
             DecisionBinding {
-                profile_id: norn_expr::check::CHECKER_PROFILE.to_owned(),
+                profile_id: norn_expr::CHECKER_PROFILE.to_owned(),
                 environment_hash: "sha256:test".to_owned(),
             },
         )

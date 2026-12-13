@@ -8,8 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_kernel::cell_host::{JsonObject, JsonValue};
 use norn_kernel::pack_mbt_support::{
-    ActionEffectProgram, AggregateFunction, IrJsonValue, ObjectTypeDef, PropertyId, PropertyType,
-    PropertyTypeDef, SliceKey, UpsertWriteMode, ZenExpression,
+    ActionEffectProgram, AggregateFunction, BinOp, Block, CoreProgram, IrJsonValue, Let, Literal,
+    ObjectTypeDef, Op, PropertyId, PropertyType, PropertyTypeDef, SliceKey, UnOp, UpsertWriteMode,
+    ValueId,
 };
 use norn_kernel::{ActionCall, ActionOutcome, DecisionTurn, TypeCatalog, World, commit_action};
 
@@ -55,290 +56,207 @@ pub(crate) fn encode_action_wire_input(
 use super::synth::synthesize_object;
 use super::{AdmittedAction, AdmittedPack, PackHost};
 
-/// Strips balanced outer parentheses around `text`, respecting string literals.
-pub(super) fn strip_outer_parens(mut text: &str) -> &str {
-    loop {
-        let trimmed = text.trim();
-        if !(trimmed.starts_with('(') && trimmed.ends_with(')')) {
-            return trimmed;
+/// A typed operand extracted from a [`CoreProgram`] precondition comparison.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum PrecondOperand {
+    InputField(String),
+    SliceProp { slice: String, prop: String },
+    Aggregate(String),
+    Literal(JsonValue),
+    MulInput(String),
+}
+
+fn literal_to_json(value: &Literal) -> JsonValue {
+    match value {
+        Literal::Bool(flag) => JsonValue::Bool(*flag),
+        Literal::Int(number) => JsonValue::from(*number),
+        Literal::Decimal(decimal) => serde_json::from_str::<JsonValue>(decimal.as_str())
+            .unwrap_or_else(|_| JsonValue::String(decimal.as_str().to_owned())),
+        Literal::Text(text) | Literal::Enum(text) | Literal::Date(text) => {
+            JsonValue::String(text.clone())
         }
-        let mut depth = 0_usize;
-        let mut in_quote: Option<char> = None;
-        let mut escaped = false;
-        let mut wraps_whole = true;
-        let last_idx = trimmed.len().saturating_sub(1);
-        for (idx, ch) in trimmed.char_indices() {
-            if let Some(q) = in_quote {
-                if escaped {
-                    escaped = false;
-                } else if ch == '\\' {
-                    escaped = true;
-                } else if ch == q {
-                    in_quote = None;
-                }
-                continue;
-            }
-            match ch {
-                '\'' | '"' => in_quote = Some(ch),
-                '(' => depth = depth.saturating_add(1),
-                ')' => {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 && idx < last_idx {
-                        wraps_whole = false;
-                        break;
-                    }
-                }
-                _ => {}
-            }
+        Literal::None => JsonValue::Null,
+    }
+}
+
+fn block_is_const_bool(block: &Block, bindings: &BTreeMap<ValueId, &Let>, expected: bool) -> bool {
+    let op = block
+        .lets
+        .iter()
+        .find(|binding| binding.id == block.result)
+        .or_else(|| bindings.get(&block.result).copied())
+        .map(|binding| &binding.op);
+    matches!(op, Some(Op::Const { value: Literal::Bool(flag) }) if *flag == expected)
+}
+
+fn collect_conjunct_comparisons<'a>(
+    block: &'a Block,
+    outer: &BTreeMap<ValueId, &'a Let>,
+    out: &mut Vec<(BinOp, PrecondOperand, PrecondOperand)>,
+    depth: usize,
+) {
+    if depth > 64 {
+        return;
+    }
+    let mut bindings = outer.clone();
+    for binding in &block.lets {
+        bindings.insert(binding.id, binding);
+    }
+    collect_value_comparisons(block.result, &bindings, out, depth.saturating_add(1));
+}
+
+fn collect_value_comparisons<'a>(
+    value_id: ValueId,
+    bindings: &BTreeMap<ValueId, &'a Let>,
+    out: &mut Vec<(BinOp, PrecondOperand, PrecondOperand)>,
+    depth: usize,
+) {
+    if depth > 64 {
+        return;
+    }
+    let Some(binding) = bindings.get(&value_id).copied() else {
+        return;
+    };
+    if let Op::Bin { fun, lhs, rhs } = &binding.op {
+        if *fun == BinOp::And {
+            collect_value_comparisons(*lhs, bindings, out, depth.saturating_add(1));
+            collect_value_comparisons(*rhs, bindings, out, depth.saturating_add(1));
+        } else if *fun == BinOp::Or {
+            collect_value_comparisons(*lhs, bindings, out, depth.saturating_add(1));
+        } else if matches!(fun, BinOp::Eq | BinOp::Le | BinOp::Ge)
+            && let (Some(left), Some(right)) = (
+                resolve_operand(*lhs, bindings, 0),
+                resolve_operand(*rhs, bindings, 0),
+            )
+        {
+            out.push((*fun, left, right));
         }
-        if wraps_whole && depth == 0 && in_quote.is_none() {
-            let Some(inner) = trimmed.get(1..last_idx) else {
-                return trimmed;
-            };
-            text = inner;
-        } else {
-            return trimmed;
+    } else if let Op::If {
+        cond,
+        then,
+        otherwise,
+    } = &binding.op
+    {
+        if block_is_const_bool(otherwise, bindings, false) {
+            collect_value_comparisons(*cond, bindings, out, depth.saturating_add(1));
+            collect_conjunct_comparisons(then, bindings, out, depth.saturating_add(1));
+        } else if block_is_const_bool(then, bindings, true) {
+            collect_value_comparisons(*cond, bindings, out, depth.saturating_add(1));
         }
     }
 }
 
-const fn is_ident_char(ch: char) -> bool {
-    ch.is_ascii_alphanumeric() || ch == '_'
-}
-
-/// Splits `text` on a top-level logical operator (`symbol` like `&&` or word
-/// `word` like `and`) outside quotes and nested parentheses.
-fn split_top_level_logic<'a>(text: &'a str, symbol: &str, word: &str) -> Vec<&'a str> {
-    let mut parts = Vec::new();
-    let mut start = 0_usize;
-    let mut skip_until = 0_usize;
-    let mut depth = 0_usize;
-    let mut in_quote: Option<char> = None;
-    let mut escaped = false;
-    for (idx, ch) in text.char_indices() {
-        if idx < skip_until {
-            continue;
-        }
-        if let Some(q) = in_quote {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == q {
-                in_quote = None;
-            }
-            continue;
-        }
-        match ch {
-            '\'' | '"' => {
-                in_quote = Some(ch);
-                continue;
-            }
-            '(' => {
-                depth = depth.saturating_add(1);
-                continue;
-            }
-            ')' => {
-                depth = depth.saturating_sub(1);
-                continue;
-            }
-            _ => {}
-        }
-        if depth != 0 {
-            continue;
-        }
-        let rest = text.get(idx..).unwrap_or("");
-        let matched = if rest.starts_with(symbol) {
-            Some(symbol.len())
-        } else if rest.starts_with(word) {
-            let prev_ok = text
-                .get(..idx)
-                .and_then(|before| before.chars().next_back())
-                .is_some_and(|prev| !is_ident_char(prev));
-            let next_ok = rest
-                .get(word.len()..)
-                .and_then(|after| after.chars().next())
-                .is_some_and(|next| !is_ident_char(next));
-            (prev_ok && next_ok).then_some(word.len())
-        } else {
-            None
-        };
-        if let Some(len) = matched {
-            if let Some(part) = text.get(start..idx) {
-                parts.push(part);
-            }
-            start = idx.saturating_add(len);
-            skip_until = start;
-        }
+fn resolve_operand(
+    value_id: ValueId,
+    bindings: &BTreeMap<ValueId, &Let>,
+    depth: usize,
+) -> Option<PrecondOperand> {
+    if depth > 32 {
+        return None;
     }
-    if let Some(tail) = text.get(start..) {
-        parts.push(tail);
+    let binding = bindings.get(&value_id).copied()?;
+    if let Op::Const { value } = &binding.op {
+        return Some(PrecondOperand::Literal(literal_to_json(value)));
     }
-    parts
-}
-
-/// Splits `text` on a single top-level `==` (ignoring `!=`, `<=`, `>=`, `===`,
-/// quoted strings, and parenthesized sub-expressions).
-fn split_top_level_eq(text: &str) -> Option<(&str, &str)> {
-    let mut depth = 0_usize;
-    let mut in_quote: Option<char> = None;
-    let mut escaped = false;
-    for (idx, ch) in text.char_indices() {
-        if let Some(q) = in_quote {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == q {
-                in_quote = None;
-            }
-            continue;
+    if let Op::Read { path } = &binding.op {
+        if path.alias == "input" && path.hops.is_empty() {
+            return Some(PrecondOperand::InputField(
+                path.property.as_str().to_owned(),
+            ));
         }
-        match ch {
-            '\'' | '"' => in_quote = Some(ch),
-            '(' => depth = depth.saturating_add(1),
-            ')' => depth = depth.saturating_sub(1),
-            '=' if depth == 0 => {
-                let rest = text.get(idx..).unwrap_or("");
-                let prev = text
-                    .get(..idx)
-                    .and_then(|before| before.chars().next_back());
-                let after = rest.get(2..).and_then(|tail| tail.chars().next());
-                if rest.starts_with("==")
-                    && !matches!(prev, Some('!' | '=' | '<' | '>'))
-                    && after != Some('=')
-                {
-                    let lhs = text.get(..idx)?;
-                    let rhs = rest.get(2..)?;
-                    return Some((lhs, rhs));
-                }
-            }
-            _ => {}
+        if path.alias == "aggregates" && path.hops.is_empty() {
+            return Some(PrecondOperand::Aggregate(path.property.as_str().to_owned()));
         }
+        if path.alias == "slice"
+            && let [slice_hop] = path.hops.as_slice()
+        {
+            return Some(PrecondOperand::SliceProp {
+                slice: slice_hop.as_str().to_owned(),
+                prop: path.property.as_str().to_owned(),
+            });
+        }
+        return None;
+    }
+    if let Op::Field { record, field } = &binding.op {
+        let parent = bindings.get(record).copied()?;
+        if let Op::Read { path } = &parent.op
+            && path.hops.is_empty()
+        {
+            if path.alias == "slice" {
+                return Some(PrecondOperand::SliceProp {
+                    slice: path.property.as_str().to_owned(),
+                    prop: field.clone(),
+                });
+            }
+            if path.alias == "input" && path.property.as_str() == "aggregates" {
+                return Some(PrecondOperand::Aggregate(field.clone()));
+            }
+        }
+        return None;
+    }
+    if let Op::Unwrap { value } = &binding.op {
+        return resolve_operand(*value, bindings, depth.saturating_add(1));
+    }
+    if let Op::If { cond, .. } = &binding.op
+        && let Some(cond_binding) = bindings.get(cond).copied()
+        && let Op::Un {
+            fun: UnOp::IsSome,
+            arg,
+        } = &cond_binding.op
+    {
+        return resolve_operand(*arg, bindings, depth.saturating_add(1));
+    }
+    if let Op::Bin {
+        fun: BinOp::Mul,
+        lhs,
+        ..
+    } = &binding.op
+        && let Some(PrecondOperand::InputField(field)) =
+            resolve_operand(*lhs, bindings, depth.saturating_add(1))
+    {
+        return Some(PrecondOperand::MulInput(field));
     }
     None
 }
 
-fn collect_top_level_conjuncts<'a>(text: &'a str, out: &mut Vec<&'a str>) {
-    let mut stack = vec![text];
-    let mut steps = 0_usize;
-    while let Some(item) = stack.pop() {
-        let stripped = strip_outer_parens(item);
-        steps = steps.saturating_add(1);
-        if steps > 4096 {
-            out.push(stripped);
-            continue;
-        }
-        let parts = split_top_level_logic(stripped, "&&", "and");
-        if parts.len() <= 1 {
-            out.push(stripped);
-            continue;
-        }
-        for part in parts.into_iter().rev() {
-            stack.push(part);
-        }
-    }
-}
-
-/// Each `==` conjunct of `preconditions` as its two sides, grouping trimmed;
+/// Each `==` conjunct of `preconditions` as its two typed operands;
 /// of a disjunction, its first alternative (one way to satisfy it).
-pub(super) fn precondition_equalities(preconditions: &[ZenExpression]) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    for expr in preconditions {
-        let mut conjuncts = Vec::new();
-        collect_top_level_conjuncts(expr.as_str(), &mut conjuncts);
-        for conj in conjuncts {
-            let first = split_top_level_logic(conj, "||", "or")
-                .into_iter()
-                .next()
-                .unwrap_or(conj);
-            let first = strip_outer_parens(first);
-            if let Some((lhs, rhs)) = split_top_level_eq(first) {
-                out.push((
-                    strip_outer_parens(lhs).to_owned(),
-                    strip_outer_parens(rhs).to_owned(),
-                ));
-            }
-        }
+pub(super) fn precondition_equalities(
+    preconditions: &[CoreProgram],
+) -> Vec<(PrecondOperand, PrecondOperand)> {
+    let mut comparisons = Vec::new();
+    let empty = BTreeMap::new();
+    for program in preconditions {
+        collect_conjunct_comparisons(&program.body, &empty, &mut comparisons, 0);
     }
-    out
-}
-
-/// A precondition literal as a value: quoted text, `null`, a boolean or an integer.
-pub(super) fn literal(text: &str) -> Option<JsonValue> {
-    let quoted = (text.starts_with('\'') && text.ends_with('\''))
-        || (text.starts_with('"') && text.ends_with('"'));
-    if quoted && text.len() >= 2 {
-        return text
-            .get(1..text.len().saturating_sub(1))
-            .map(|inner| JsonValue::String(inner.to_owned()));
-    }
-    match text {
-        "null" => Some(JsonValue::Null),
-        "true" => Some(JsonValue::Bool(true)),
-        "false" => Some(JsonValue::Bool(false)),
-        _ => text.parse::<i64>().ok().map(JsonValue::from),
-    }
+    comparisons
+        .into_iter()
+        .filter_map(|(op, lhs, rhs)| (op == BinOp::Eq).then_some((lhs, rhs)))
+        .collect()
 }
 
 /// The slice targets' states each precondition asks for: `slice.S.P == 'state'`.
 pub(super) fn parse_slice_precondition_states(
-    preconditions: &[ZenExpression],
+    preconditions: &[CoreProgram],
 ) -> BTreeMap<String, (String, String)> {
     let mut out = BTreeMap::new();
     for (lhs, rhs) in precondition_equalities(preconditions) {
-        let Some(rest) = lhs.strip_prefix("slice.") else {
-            continue;
+        let pair = match (lhs, rhs) {
+            (
+                PrecondOperand::SliceProp { slice, prop },
+                PrecondOperand::Literal(JsonValue::String(desired)),
+            )
+            | (
+                PrecondOperand::Literal(JsonValue::String(desired)),
+                PrecondOperand::SliceProp { slice, prop },
+            ) if !desired.is_empty() => Some((slice, prop, desired)),
+            _ => None,
         };
-        let mut parts = rest.split('.');
-        if let (Some(slice_name), Some(prop_name), Some(JsonValue::String(desired))) =
-            (parts.next(), parts.next(), literal(&rhs))
-            && !desired.is_empty()
-        {
-            out.insert(slice_name.to_owned(), (prop_name.to_owned(), desired));
+        if let Some((slice, prop, desired)) = pair {
+            out.insert(slice, (prop, desired));
         }
     }
     out
-}
-
-/// Unwraps `timestamp(...)`, `date(...)`, and `(expr ?? fallback)` around a
-/// precondition equality operand so slice/input bindings recognize wrapped
-/// field references.
-pub(super) fn unwrap_operand(side: &str) -> &str {
-    let mut cur = strip_outer_parens(side);
-    loop {
-        if let Some(inner) = cur
-            .strip_prefix("timestamp(")
-            .and_then(|rest| rest.strip_suffix(')'))
-        {
-            cur = strip_outer_parens(inner);
-            continue;
-        }
-        if let Some(inner) = cur
-            .strip_prefix("date(")
-            .and_then(|rest| rest.strip_suffix(')'))
-        {
-            cur = strip_outer_parens(inner);
-            continue;
-        }
-        if let Some((before, _fallback)) = cur.split_once("??") {
-            cur = strip_outer_parens(before);
-            continue;
-        }
-        return cur;
-    }
-}
-
-pub(super) fn is_plain_field(field: &str) -> bool {
-    !field.is_empty() && field.chars().all(is_ident_char)
-}
-
-fn extract_mul_input_field(side: &str) -> Option<&str> {
-    let cur = strip_outer_parens(side);
-    let (lhs, _rhs) = cur.split_once('*')?;
-    unwrap_operand(lhs)
-        .strip_prefix("input.")
-        .filter(|field| is_plain_field(field))
 }
 
 /// Binds `input.X == <literal>`, `input.X == aggregates.<name>`, and
@@ -349,33 +267,19 @@ pub(super) fn prebind_input_literals_and_aggregates(
     admitted: &AdmittedAction,
     input: &mut JsonObject,
 ) {
-    for (raw_lhs, raw_rhs) in precondition_equalities(&admitted.root.preconditions) {
-        let lhs = unwrap_operand(&raw_lhs);
-        let rhs = unwrap_operand(&raw_rhs);
-        if let Some(field) = lhs.strip_prefix("input.").filter(|f| is_plain_field(f)) {
-            if let Some(lit) = literal(rhs) {
-                input.insert(field.to_owned(), lit);
-            } else if rhs.starts_with("aggregates.") {
-                input.insert(field.to_owned(), JsonValue::from(0_i64));
+    for (lhs, rhs) in precondition_equalities(&admitted.root.preconditions) {
+        match (lhs, rhs) {
+            (PrecondOperand::InputField(field), PrecondOperand::Literal(lit))
+            | (PrecondOperand::Literal(lit), PrecondOperand::InputField(field)) => {
+                input.insert(field, lit);
             }
-            continue;
-        }
-        if let Some(field) = rhs.strip_prefix("input.").filter(|f| is_plain_field(f)) {
-            if let Some(lit) = literal(lhs) {
-                input.insert(field.to_owned(), lit);
-            } else if lhs.starts_with("aggregates.") {
-                input.insert(field.to_owned(), JsonValue::from(0_i64));
+            (PrecondOperand::InputField(field), PrecondOperand::Aggregate(_))
+            | (PrecondOperand::Aggregate(_), PrecondOperand::InputField(field))
+            | (PrecondOperand::MulInput(field), PrecondOperand::Aggregate(_))
+            | (PrecondOperand::Aggregate(_), PrecondOperand::MulInput(field)) => {
+                input.insert(field, JsonValue::from(0_i64));
             }
-            continue;
-        }
-        if rhs.starts_with("aggregates.")
-            && let Some(field) = extract_mul_input_field(&raw_lhs)
-        {
-            input.insert(field.to_owned(), JsonValue::from(0_i64));
-        } else if lhs.starts_with("aggregates.")
-            && let Some(field) = extract_mul_input_field(&raw_rhs)
-        {
-            input.insert(field.to_owned(), JsonValue::from(0_i64));
+            _ => {}
         }
     }
 }
@@ -384,35 +288,25 @@ pub(super) fn prebind_input_literals_and_aggregates(
 /// so related slice targets are seeded with matching cross-slice keys and
 /// aggregate-bound quantities.
 pub(super) fn slice_input_overrides(
-    preconditions: &[ZenExpression],
+    preconditions: &[CoreProgram],
     input: &JsonObject,
 ) -> BTreeMap<String, Vec<(String, JsonValue)>> {
     let mut out: BTreeMap<String, Vec<(String, JsonValue)>> = BTreeMap::new();
-    for (raw_lhs, raw_rhs) in precondition_equalities(preconditions) {
-        let lhs = unwrap_operand(&raw_lhs);
-        let rhs = unwrap_operand(&raw_rhs);
-        let pair = if let (Some(field), Some(slice_rest)) =
-            (lhs.strip_prefix("input."), rhs.strip_prefix("slice."))
-        {
-            Some((field, slice_rest))
-        } else if let (Some(field), Some(slice_rest)) =
-            (rhs.strip_prefix("input."), lhs.strip_prefix("slice."))
-        {
-            Some((field, slice_rest))
-        } else {
-            None
+    for (lhs, rhs) in precondition_equalities(preconditions) {
+        let pair = match (lhs, rhs) {
+            (PrecondOperand::InputField(field), PrecondOperand::SliceProp { slice, prop })
+            | (PrecondOperand::SliceProp { slice, prop }, PrecondOperand::InputField(field)) => {
+                Some((field, slice, prop))
+            }
+            _ => None,
         };
-        let Some((field, slice_rest)) = pair else {
+        let Some((field, slice_name, prop_name)) = pair else {
             continue;
         };
-        let mut parts = slice_rest.split('.');
-        let (Some(slice_name), Some(prop_name)) = (parts.next(), parts.next()) else {
-            continue;
-        };
-        if let Some(val) = input.get(field) {
-            out.entry(slice_name.to_owned())
+        if let Some(val) = input.get(&field) {
+            out.entry(slice_name)
                 .or_default()
-                .push((prop_name.to_owned(), val.clone()));
+                .push((prop_name, val.clone()));
         }
     }
     out
@@ -739,65 +633,22 @@ pub(super) fn creator_needs_pre_state(
         })
 }
 
-/// Splits `text` on a single top-level comparison operator (`<=` or `>=`),
-/// ignoring quoted strings and nested parentheses.
-fn split_top_level_cmp<'a>(text: &'a str, op: &str) -> Option<(&'a str, &'a str)> {
-    let mut depth = 0_usize;
-    let mut in_quote: Option<char> = None;
-    let mut escaped = false;
-    for (idx, ch) in text.char_indices() {
-        if let Some(q) = in_quote {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == q {
-                in_quote = None;
-            }
-            continue;
-        }
-        match ch {
-            '\'' | '"' => in_quote = Some(ch),
-            '(' => depth = depth.saturating_add(1),
-            ')' => depth = depth.saturating_sub(1),
-            _ if depth == 0 => {
-                let rest = text.get(idx..).unwrap_or("");
-                if rest.starts_with(op) {
-                    return Some((text.get(..idx)?, rest.get(op.len()..)?));
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
 /// Extracts `(input_field, aggregate_name)` pairs from `input.X <= aggregates.Y`
 /// or `aggregates.Y >= input.X` conjuncts in `preconditions`.
-pub(super) fn aggregate_upper_bounds(preconditions: &[ZenExpression]) -> Vec<(String, String)> {
+pub(super) fn aggregate_upper_bounds(preconditions: &[CoreProgram]) -> Vec<(String, String)> {
+    let mut comparisons = Vec::new();
+    let empty = BTreeMap::new();
+    for program in preconditions {
+        collect_conjunct_comparisons(&program.body, &empty, &mut comparisons, 0);
+    }
     let mut out = Vec::new();
-    for expr in preconditions {
-        let mut conjuncts = Vec::new();
-        collect_top_level_conjuncts(expr.as_str(), &mut conjuncts);
-        for conj in conjuncts {
-            let first = split_top_level_logic(conj, "||", "or")
-                .into_iter()
-                .next()
-                .unwrap_or(conj);
-            let first = strip_outer_parens(first);
-            let pair = if let Some((lhs, rhs)) = split_top_level_cmp(first, "<=") {
-                Some((unwrap_operand(lhs), unwrap_operand(rhs)))
-            } else if let Some((lhs, rhs)) = split_top_level_cmp(first, ">=") {
-                Some((unwrap_operand(rhs), unwrap_operand(lhs)))
-            } else {
-                None
-            };
-            if let Some((lo, hi)) = pair
-                && let Some(field) = lo.strip_prefix("input.").filter(|f| is_plain_field(f))
-                && let Some(agg) = hi.strip_prefix("aggregates.").filter(|a| is_plain_field(a))
-            {
-                out.push((field.to_owned(), agg.to_owned()));
+    for (op, lhs, rhs) in comparisons {
+        match (op, lhs, rhs) {
+            (BinOp::Le, PrecondOperand::InputField(field), PrecondOperand::Aggregate(agg))
+            | (BinOp::Ge, PrecondOperand::Aggregate(agg), PrecondOperand::InputField(field)) => {
+                out.push((field, agg))
             }
+            _ => {}
         }
     }
     out
