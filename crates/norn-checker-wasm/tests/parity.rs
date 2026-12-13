@@ -26,9 +26,8 @@ fn read(path: &str) -> String {
     std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{path}: {e}"))
 }
 fn inline_layout(mut a: Value) -> Value {
-    let vp: Value = serde_json::from_str(r#"{"x":12.5,"y":-4,"zoom":1.25}"#).expect("vp");
     let g = a.pointer_mut("/payload/graph").expect("graph");
-    g["viewport"] = vp;
+    g["viewport"] = serde_json::json!({"x":12.5,"y":-4,"zoom":1.25});
     for (arr, k, v) in [
         ("nodes", "description", "editor-only node description"),
         ("edges", "targetHandle", "editor-target"),
@@ -52,9 +51,8 @@ fn array_text(case: &Value, key: &str) -> String {
     format!("[{}]", files.join(","))
 }
 fn artifacts_text(case: &Value) -> String {
-    case["artifactsText"]
-        .as_str()
-        .map_or_else(|| array_text(case, "artifacts"), str::to_owned)
+    let text = case["artifactsText"].as_str();
+    text.map_or_else(|| array_text(case, "artifacts"), str::to_owned)
 }
 fn context_text(case: &Value) -> String {
     let mut parts = vec![format!("\"base\":{}", array_text(case, "base"))];
@@ -103,28 +101,33 @@ fn run(case: &Value) -> String {
 
 #[test]
 fn writes_native_outputs_for_the_wasm_parity_run() {
+    let dir = std::env::var_os(OUT_ENV).map(PathBuf::from);
+    if let Some(path) = &dir {
+        std::fs::create_dir_all(path).expect("output dir");
+    }
     let cases = cases();
-    let names = cases.iter().map(|c| c["name"].as_str().expect("name"));
-    assert_eq!(names.clone().collect::<BTreeSet<_>>().len(), cases.len());
+    let mut names = BTreeSet::new();
     for case in &cases {
-        if let Some(expected) = case.get("expectedCore") {
-            let actual = run(case);
+        let name = case["name"].as_str().expect("name");
+        assert!(names.insert(name), "duplicate case {name}");
+        let expected = case.get("expectedCore");
+        if expected.is_none() && dir.is_none() {
+            continue;
+        }
+        let actual = run(case);
+        if let Some(expected) = expected {
             if expected == "error" {
-                assert!(actual.starts_with("error: "), "{case}: {actual}");
+                let prefix = case["errorPrefix"].as_str().unwrap_or("error: ");
+                assert!(actual.starts_with(prefix), "{case}: {actual}");
             } else {
                 let report: Value = serde_json::from_str(&actual).expect("Core report");
                 for (key, value) in expected.as_object().expect("expected report fields") {
-                    assert_eq!(&report[key.as_str()], value, "{case}");
+                    assert_eq!(report.get(key.as_str()), Some(value), "{name}: {key}");
                 }
             }
         }
-    }
-    if let Some(dir) = std::env::var_os(OUT_ENV) {
-        let dir = PathBuf::from(dir);
-        std::fs::create_dir_all(&dir).expect("output dir");
-        for (c, name) in cases.iter().zip(names) {
-            let file = dir.join(format!("{name}.out"));
-            std::fs::write(file, run(c)).expect("write");
+        if let Some(path) = &dir {
+            std::fs::write(path.join(format!("{name}.out")), actual).expect("write");
         }
     }
 }
@@ -185,9 +188,7 @@ fn check_matches_the_checker_called_directly() {
     for envelope in serde_json::from_str::<Vec<norn_ir::ArtifactEnvelope>>(&base).expect("law base")
     {
         let payload = envelope.payload.to_json_value();
-        let direct = payload
-            .decode::<norn_ir::EntityRoot>()
-            .expect("direct entity");
+        let direct: norn_ir::EntityRoot = payload.decode().expect("direct entity");
         let wire = serde_json::to_value(payload).expect("entity metadata");
         let round_trip = serde_json::from_value::<norn_ir::EntityRoot>(wire).expect("typed entity");
         assert_eq!(round_trip, direct, "{}", envelope.artifact_id);

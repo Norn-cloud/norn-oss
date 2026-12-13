@@ -675,6 +675,197 @@
         },
         "executedReads": {}
       }
+    },
+    {
+      "name": "core-match-first",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[],\"tables\":[{\"hitPolicy\":\"first\",\"columns\":[{\"kind\":\"bool\"}],\"arms\":[{\"pats\":[{\"kind\":\"bool\",\"value\":true}],\"body\":{\"lets\":[{\"id\":2,\"ty\":{\"kind\":\"option\",\"inner\":{\"kind\":\"int\",\"lo\":0,\"hi\":10}},\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"input\",\"property\":\"qty\"}}},{\"id\":3,\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":10},\"op\":{\"kind\":\"unwrap\",\"value\":2}}],\"result\":3}},{\"pats\":[{\"kind\":\"wild\"}],\"body\":{\"lets\":[{\"id\":4,\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":10},\"op\":{\"kind\":\"const\",\"value\":{\"kind\":\"int\",\"value\":0}}}],\"result\":4}}]}],\"body\":{\"lets\":[{\"id\":0,\"ty\":{\"kind\":\"bool\"},\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"input\",\"property\":\"allowed\"}}},{\"id\":1,\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":10},\"op\":{\"kind\":\"match\",\"table\":0,\"scrutinees\":[0]}}],\"result\":1}}",
+      "inputsJson": "{\"reads\":[{\"path\":{\"alias\":\"input\",\"property\":\"allowed\"},\"value\":true},{\"path\":{\"alias\":\"input\",\"property\":\"qty\"},\"value\":7}]}",
+      "expectedCore": {
+        "exit": "value",
+        "value": {
+          "kind": "int",
+          "value": 7
+        },
+        "trap": null,
+        "fuelUsed": 10,
+        "executedReads": {
+          "reads": [
+            {
+              "alias": "input",
+              "property": "allowed"
+            },
+            {
+              "alias": "input",
+              "property": "qty"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "core-match-skip-read",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[],\"tables\":[{\"hitPolicy\":\"first\",\"columns\":[{\"kind\":\"bool\"}],\"arms\":[{\"pats\":[{\"kind\":\"bool\",\"value\":true}],\"body\":{\"lets\":[{\"id\":2,\"ty\":{\"kind\":\"option\",\"inner\":{\"kind\":\"int\",\"lo\":0,\"hi\":10}},\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"input\",\"property\":\"qty\"}}},{\"id\":3,\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":10},\"op\":{\"kind\":\"unwrap\",\"value\":2}}],\"result\":3}},{\"pats\":[{\"kind\":\"wild\"}],\"body\":{\"lets\":[{\"id\":4,\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":10},\"op\":{\"kind\":\"const\",\"value\":{\"kind\":\"int\",\"value\":0}}}],\"result\":4}}]}],\"body\":{\"lets\":[{\"id\":0,\"ty\":{\"kind\":\"bool\"},\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"input\",\"property\":\"allowed\"}}},{\"id\":1,\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":10},\"op\":{\"kind\":\"match\",\"table\":0,\"scrutinees\":[0]}}],\"result\":1}}",
+      "inputsJson": "{\"reads\":[{\"path\":{\"alias\":\"input\",\"property\":\"allowed\"},\"value\":false}]}",
+      "expectedCore": {
+        "exit": "value",
+        "value": {
+          "kind": "int",
+          "value": 0
+        },
+        "trap": null,
+        "fuelUsed": 8,
+        "executedReads": {
+          "reads": [
+            {
+              "alias": "input",
+              "property": "allowed"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "core-match-missing-trap",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[],\"tables\":[{\"hitPolicy\":\"first\",\"columns\":[{\"kind\":\"bool\"}],\"arms\":[{\"pats\":[{\"kind\":\"bool\",\"value\":true}],\"body\":{\"lets\":[{\"id\":2,\"ty\":{\"kind\":\"option\",\"inner\":{\"kind\":\"int\",\"lo\":0,\"hi\":10}},\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"input\",\"property\":\"qty\"}}},{\"id\":3,\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":10},\"op\":{\"kind\":\"unwrap\",\"value\":2}}],\"result\":3}},{\"pats\":[{\"kind\":\"wild\"}],\"body\":{\"lets\":[{\"id\":4,\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":10},\"op\":{\"kind\":\"const\",\"value\":{\"kind\":\"int\",\"value\":0}}}],\"result\":4}}]}],\"body\":{\"lets\":[{\"id\":0,\"ty\":{\"kind\":\"bool\"},\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"input\",\"property\":\"allowed\"}}},{\"id\":1,\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":10},\"op\":{\"kind\":\"match\",\"table\":0,\"scrutinees\":[0]}}],\"result\":1}}",
+      "inputsJson": "{\"reads\":[{\"path\":{\"alias\":\"input\",\"property\":\"allowed\"},\"value\":true}]}",
+      "expectedCore": {
+        "exit": "trap",
+        "value": null,
+        "trap": {
+          "at": 3,
+          "kind": "unwrap-none"
+        },
+        "fuelUsed": 10,
+        "executedReads": {
+          "reads": [
+            {
+              "alias": "input",
+              "property": "allowed"
+            },
+            {
+              "alias": "input",
+              "property": "qty"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "core-match-unique-overlap",
+      "errorPrefix": "error: invalid programJson: Overlap at ",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[],\"tables\":[{\"hitPolicy\":\"unique\",\"columns\":[{\"kind\":\"bool\"}],\"arms\":[{\"pats\":[{\"kind\":\"bool\",\"value\":true}],\"body\":{\"lets\":[{\"id\":2,\"ty\":{\"kind\":\"option\",\"inner\":{\"kind\":\"int\",\"lo\":0,\"hi\":10}},\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"input\",\"property\":\"qty\"}}},{\"id\":3,\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":10},\"op\":{\"kind\":\"unwrap\",\"value\":2}}],\"result\":3}},{\"pats\":[{\"kind\":\"wild\"}],\"body\":{\"lets\":[{\"id\":4,\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":10},\"op\":{\"kind\":\"const\",\"value\":{\"kind\":\"int\",\"value\":0}}}],\"result\":4}}]}],\"body\":{\"lets\":[{\"id\":0,\"ty\":{\"kind\":\"bool\"},\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"input\",\"property\":\"allowed\"}}},{\"id\":1,\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":10},\"op\":{\"kind\":\"match\",\"table\":0,\"scrutinees\":[0]}}],\"result\":1}}",
+      "inputsJson": "{\"reads\":[{\"path\":{\"alias\":\"input\",\"property\":\"allowed\"},\"value\":true},{\"path\":{\"alias\":\"input\",\"property\":\"qty\"},\"value\":7}]}",
+      "expectedCore": "error"
+    },
+    {
+      "name": "core-match-uncovered",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[],\"tables\":[{\"hitPolicy\":\"first\",\"columns\":[{\"kind\":\"bool\"}],\"arms\":[{\"pats\":[{\"kind\":\"bool\",\"value\":true}],\"body\":{\"lets\":[{\"id\":2,\"ty\":{\"kind\":\"option\",\"inner\":{\"kind\":\"int\",\"lo\":0,\"hi\":10}},\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"input\",\"property\":\"qty\"}}},{\"id\":3,\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":10},\"op\":{\"kind\":\"unwrap\",\"value\":2}}],\"result\":3}}]}],\"body\":{\"lets\":[{\"id\":0,\"ty\":{\"kind\":\"bool\"},\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"input\",\"property\":\"allowed\"}}},{\"id\":1,\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":10},\"op\":{\"kind\":\"match\",\"table\":0,\"scrutinees\":[0]}}],\"result\":1}}",
+      "inputsJson": "{\"reads\":[{\"path\":{\"alias\":\"input\",\"property\":\"allowed\"},\"value\":false}]}",
+      "expectedCore": {
+        "exit": "trap",
+        "value": null,
+        "trap": {
+          "at": 1,
+          "kind": "out-of-range"
+        },
+        "fuelUsed": 5,
+        "executedReads": {
+          "reads": [
+            {
+              "alias": "input",
+              "property": "allowed"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "core-match-collect",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[],\"tables\":[{\"hitPolicy\":\"collect\",\"columns\":[{\"kind\":\"bool\"}],\"arms\":[{\"pats\":[{\"kind\":\"bool\",\"value\":true}],\"body\":{\"lets\":[{\"id\":2,\"ty\":{\"kind\":\"option\",\"inner\":{\"kind\":\"int\",\"lo\":0,\"hi\":10}},\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"input\",\"property\":\"qty\"}}},{\"id\":3,\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":10},\"op\":{\"kind\":\"unwrap\",\"value\":2}}],\"result\":3}},{\"pats\":[{\"kind\":\"wild\"}],\"body\":{\"lets\":[{\"id\":4,\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":10},\"op\":{\"kind\":\"const\",\"value\":{\"kind\":\"int\",\"value\":0}}}],\"result\":4}}]}],\"body\":{\"lets\":[{\"id\":0,\"ty\":{\"kind\":\"bool\"},\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"input\",\"property\":\"allowed\"}}},{\"id\":1,\"ty\":{\"kind\":\"list\",\"elem\":{\"kind\":\"int\",\"lo\":0,\"hi\":10},\"maxLen\":2},\"op\":{\"kind\":\"match\",\"table\":0,\"scrutinees\":[0]}}],\"result\":1}}",
+      "inputsJson": "{\"reads\":[{\"path\":{\"alias\":\"input\",\"property\":\"allowed\"},\"value\":true},{\"path\":{\"alias\":\"input\",\"property\":\"qty\"},\"value\":7}]}",
+      "expectedCore": {
+        "exit": "value",
+        "value": {
+          "kind": "list",
+          "value": [
+            {
+              "kind": "int",
+              "value": 7
+            },
+            {
+              "kind": "int",
+              "value": 0
+            }
+          ]
+        },
+        "trap": null,
+        "fuelUsed": 15,
+        "executedReads": {
+          "reads": [
+            {
+              "alias": "input",
+              "property": "allowed"
+            },
+            {
+              "alias": "input",
+              "property": "qty"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "core-fuel-limit",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[],\"body\":{\"lets\":[{\"id\":0,\"ty\":{\"kind\":\"list\",\"maxLen\":1000,\"elem\":{\"kind\":\"text\",\"maxBytes\":63872}},\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"input\",\"property\":\"batch\"}}},{\"id\":1,\"ty\":{\"kind\":\"text\",\"maxBytes\":63744},\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"input\",\"property\":\"tail\"}}}],\"result\":1}}",
+      "inputsJson": "{\"reads\":[{\"path\":{\"alias\":\"input\",\"property\":\"batch\"},\"value\":[]},{\"path\":{\"alias\":\"input\",\"property\":\"tail\"},\"value\":\"ok\"}]}",
+      "expectedCore": {
+        "exit": "value",
+        "value": {
+          "kind": "text",
+          "value": "ok"
+        },
+        "trap": null,
+        "fuelUsed": 1000000,
+        "executedReads": {
+          "reads": [
+            {
+              "alias": "input",
+              "property": "batch"
+            },
+            {
+              "alias": "input",
+              "property": "tail"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "core-fuel-exhaustion",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[],\"body\":{\"lets\":[{\"id\":0,\"ty\":{\"kind\":\"list\",\"maxLen\":1000,\"elem\":{\"kind\":\"text\",\"maxBytes\":63872}},\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"input\",\"property\":\"batch\"}}},{\"id\":1,\"ty\":{\"kind\":\"text\",\"maxBytes\":63808},\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"input\",\"property\":\"tail\"}}}],\"result\":1}}",
+      "inputsJson": "{\"reads\":[{\"path\":{\"alias\":\"input\",\"property\":\"batch\"},\"value\":[]},{\"path\":{\"alias\":\"input\",\"property\":\"tail\"},\"value\":\"ok\"}]}",
+      "expectedCore": {
+        "exit": "out_of_fuel",
+        "value": null,
+        "trap": null,
+        "fuelUsed": 1000001,
+        "executedReads": {
+          "reads": [
+            {
+              "alias": "input",
+              "property": "batch"
+            }
+          ]
+        }
+      }
     }
   ]
 }
