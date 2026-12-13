@@ -325,7 +325,7 @@ fn handoff_prefix() -> Run<Vec<Value>> {
         assert_eq!(restored.recovery_checkpoint()?, acknowledged);
     }
     restored.submit(6, 4, Cmd::Fence { destination })?;
-    let successor = open(
+    let mut successor = open(
         &dir.path().join("source"),
         CellOwnership {
             generation: OwnershipGeneration(1),
