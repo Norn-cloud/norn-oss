@@ -36,7 +36,6 @@ impl Row {
 pub enum Evidence {
     Verus(&'static str),
     Spock(&'static str),
-    Stateright(Row),
     Property(Row),
     Oracle(Row),
     Insta(Row, &'static str),
@@ -86,7 +85,6 @@ impl Evidence {
             }
             Self::Property(row) => ("Property", row),
             Self::Oracle(row) => ("Oracle", row),
-            Self::Stateright(row) => ("Stateright", row),
             Self::Insta(row, path) => {
                 artifact(root, path)?;
                 ("Insta", row)

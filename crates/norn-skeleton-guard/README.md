@@ -56,7 +56,7 @@ A new file, module, name or additional occurrence needs evidence even when
 another example disappears. Tables and loops alone receive no credit.
 
 Rust tests inside `proptest!` are properties. For attributed tests the guard
-recognizes calls to Hegel, property runners, Stateright searches, Verus,
+recognizes calls to Hegel, property runners, Verus,
 Spock, datafox and guard helpers. Use `assert_oracle` or `check_differential`
 for helpers comparing independent implementations. Reserve insta
 `assert_*snapshot!` for results with no other possible check. TypeScript

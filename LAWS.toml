@@ -92,7 +92,7 @@ enforced_by = [
   { path = "crates/norn-cell-do/tests/timers.rs", symbol = "a_deadline_missed_while_down_runs_once_after_a_restart" },
   { path = "crates/norn-cell-do/tests/timers.rs", symbol = "a_failed_expiry_commit_is_resumed_after_a_reopen" },
   { path = "crates/norn-cell-do/tests/timers.rs", symbol = "failing_items_never_starve_a_healthy_one" },
-  { path = "crates/norn-kernel/tests/stateright_timer_overlay.rs", symbol = "stateright_timer_schedule_bfs_and_host_parity" },
+  { path = "crates/norn-kernel/tests/host_parity.rs", symbol = "timer_selection_matches_host_after_cancellation_and_reschedule" },
 ]
 max_escapes = 0
 

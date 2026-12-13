@@ -107,7 +107,7 @@
       "verification/kernel-v2/projection.mjs": "1b44e06e0fc9ed12ea97f55ae89b840e56f665ff1afa205c0c217e2af1989288",
       "verification/kernel-v2/models/projection-trust.spock": "979b0ea03350ae4631369b28a82dc93f40d595dff1738def49f67dc14b4a9b5c",
       "verification/kernel-v2/traces/index.json": "280b2f8f0e28d84900ff54fbe7f6f2bf33447780bb068ee82cb1409852dba9d3",
-      "crates/norn-cell/tests/kernel_quint.rs": "d4d9bcbc1ff06b02228c6374f9f464b5db94e37ebbd3e333f0e17c1709a4f758",
+      "crates/norn-cell/tests/kernel_quint.rs": "950d280bb010eb5b5329439e857b575f8079575ef105c97118334aaeb0f98f11",
       "formal/spock/handoff.spock": "b3f54d3d5ef4111fb83622f0dc577c56879f9ddccb6f244a08fdd12f7bf20917",
       "formal/spock/reconciliation.mjs": "f3e54b5bcbec5370af4901905df4f8ee5de2836a761705f8d54215234bfe153e",
       "crates/norn-checker-wasm/examples/pack_admission.rs": "a845398868a419b0a8c1a2145c885eee92d6827250d56b19dbe791820156c3c6",
@@ -138,42 +138,43 @@
   },
   "commitAdmissionCorrespondence": {
     "theorem": "admission",
-    "grade": "Checked proof for production CAS comparisons and replay classification. Exhaustive-finite admission replay reached 2849 states and found counterexamples for rollback and lost-acknowledgement mutants. Spock proves the four admission properties by induction.",
+    "grade": "Checked proof for production CAS comparisons and replay classification. Spock proves the four admission properties by induction. commit_admission_quint_traces replays the retained admission traces through the production commit path and commit_admission_trace_mutants_fail requires the rollback and lost-acknowledgement mutant traces to fail.",
     "correspondence": {
       "inv_init": "Durable::default is initial. Two rows and four receipts are structural. A zero input marks an empty receipt.",
-      "inv_step": "Stateright rechecks each submit verdict before merging equal durable states. Request, before and outcome are edge-local. Two owners, four keys, expected 0..4 inclusive, inputs 1 and 2, seams 0..6 inclusive give 560 actions per state. With k occupied keys, choose and permute the keys, split the order between two owners and assign inputs. Sum P(4,k)*(k+1)*2^k over k=0..4 gives 2849 expected durable states.",
+      "inv_step": "The Spock model checks each submit verdict on every step. Request, before and outcome are edge-local. Two owners, four keys, expected 0..4 inclusive, inputs 1 and 2, seams 0..6 inclusive give 560 actions per state.",
       "casSafe": "commit/pre.rs check_versions uses first_conflict. compare_version and cas_safe cover one lookup for any u64: only equality continues, mismatch retains key and both versions, host failure retains the original error. The model uses a single write. Lookup ordering, error short-circuit across multiple keys, and snapshot consistency remain outside Verus. Source pins cover the commit stage, object and link lookups, and action replay adapter. They detect changes for review and do not prove every caller reaches the adapter. Native probes put an earlier read error or stale read before a failing write lookup and require the precise first outcome.",
       "receiptsOnce": "action_commit/mod.rs recorded_call and replay use classify_replay_slot and decide_replay. disposition with replay_result and fresh_iff_vacant binds a matching replay to the exact record and refuses both mismatch and unreadable records. The model encodes owner as object and (expected,input) as input. Production identity comparison, decoding, and caller early return are trusted outside the disposition proof.",
       "refusalTransparent": "Verdict and frame check compares replay, conflict, stale and five rollback seams to the complete pre-state. A rollback that writes must produce a counterexample.",
       "atomicity": "Version sum, event count, effect count and commits agree. Seam 6 persists despite lost acknowledgment. Dropping its effect must produce a counterexample. Counters, persistence, rollback and lost acknowledgments are model transitions. No storage refinement or crash durability claim."
     },
-    "trust": "Verus frontend, vstd, SMT solver, Rust compilation, Spock encoding, Stateright scheduling and state fingerprinting. checked_next_version has its own kernel-l1 contract.",
-    "nativeReplay": "cargo test --locked -p norn-kernel --test suites stateright_admission::stateright_admission -- --exact",
+    "trust": "Verus frontend, vstd, SMT solver, Rust compilation, Spock encoding and trace replay. checked_next_version has its own kernel-l1 contract.",
+    "nativeReplay": "cargo test --locked -p norn-cell --lib suites::kernel_quint::commit_admission_quint_traces -- --exact",
     "sha256": {
       "crates/norn-kernel/src/commit_versions.rs": "a507d3d6f0ddfa200e610a4fb2750a3299997113f554804f32392a5706d0bf7f",
       "crates/norn-kernel/src/replay_decision.rs": "c9a4e7c5af871311e998c8b9737f15c304f2c81ded94a55a090c87653cd05f80",
       "crates/norn-kernel/src/commit/stages.rs": "6a1b61f6e7b79c2478566bb92d6b4e62f04e29ae46fa409cdf87c480b9124fbc",
       "crates/norn-kernel/src/commit/pre.rs": "49e6532b408910e6da686018802e069d8b7457f373aef0ec27d152a34ab3d58c",
-      "crates/norn-kernel/src/action_commit/mod.rs": "40fccca86d549a1a8398e9b412765a45b9cf30279b15284fbff86104e574eef2",
+      "crates/norn-kernel/src/action_commit/mod.rs": "63e63897c76f2e934783e8539a7baf53e3133775f682fbcd49aaa07994e8767a",
       "verification/kernel-v2/models/commit-admission.spock": "7d5db90c2af7acaf8d1ab17621acc80c69c609323f4eb45e18ef7f738cb9b8a6"
     }
   },
   "approvalFencingCorrespondence": {
-    "grade": "Exhaustive-finite kernel replay reached 52 states and detected self-approval and dropped-digest mutants. This does not establish hosted approval fencing.",
+    "grade": "Spock checks the approval model inductively and requires the self_approval and stale_approval mutant models to fail. This does not establish hosted approval fencing.",
     "correspondence": {
       "decision": "49 parked pairs from two valid people, absence, empty, padded, non-NFC and bidi identities. Check independent_accountable_people, validation and retained_person_matches before collapsing independent grants to one state. Only retry invokes commit_action.",
       "retry": "Reconstruct the parked sales order with prepare_action_intent. Retry unchanged or rewrite identical values at a new fact version. The latter must return ApprovedIntentChanged with unchanged ledger length before a distinct fresh digest commits. Expected clean frontier is 49 parked + one granted + one executed + one renewed.",
-      "controls": "In stateright_approval, AllowSelf must violate independent and DropDigest must violate current on a rewritten row. Both require an actual committed outcome."
+      "controls": "In approval.spock, self_approval must violate independent and stale_approval must violate current. The kernel_trace driver trace_approval replays the model actions through the production commit path."
     },
-    "limits": "Kernel projection only. The test composes the identity helper with commit admission and simulates grant storage and renewal. It trusts fixture reconstruction, host authentication, digest construction and Stateright scheduling and fingerprints. It does not establish hosted command binding, definition epochs, request-token authority or clock handling. Retain typeOk_holds and noStaleApprovedExecution_holds.",
+    "limits": "Kernel projection only. The test composes the identity helper with commit admission and simulates grant storage and renewal. It trusts fixture reconstruction, host authentication, digest construction and Spock trace replay. It does not establish hosted command binding, definition epochs, request-token authority or clock handling. Retain typeOk_holds and noStaleApprovedExecution_holds.",
     "commandIdentity": "Finite hosted command ID control. Vary definition, gate revision, action, action digest, retry key, requester and input independently over two values each, with three catalog pin states and three trace states. Require identical retries and 1152 distinct IDs from command_id and call_command_id. This checks command construction only. It does not prove collision freedom, the host authorization path or freshness across retries.",
     "commandReplay": "cargo test --locked -p norn-api --features native --lib approvals::tests::a_parked_call_reads_back_its_exact_input_or_none -- --exact",
-    "nativeReplay": "cargo test --locked -p norn-kernel --test suites action_commit::stateright_approval::stateright_approval -- --exact",
+    "nativeReplay": "RUSTFLAGS='--cfg kernel_trace' cargo test --locked -p norn-kernel --test suites action_commit::approval_trace::trace_approval -- --exact",
     "sha256": {
       "crates/norn-kernel/src/action_commit/approval.rs": "5d5a576393c8af2f0dec633e45cb2847ac194410363e8c2de59cbd3ae9843d1a",
-      "crates/norn-api/src/approvals.rs": "c6916ae18e48c0872c7fe28eb99144dbfed5882727a8c7075b1ff19f73e81270",
+      "crates/norn-api/src/approvals.rs": "8fae96822aa32683285afc22158aece26bdbe1b63a2fdbd09c2e4ed1210eebc6",
       "crates/norn-api/tests/fixtures/parked-approval.json": "eb969281693b0574faf8416283667a1dc0c3ef59c9167c11648115359560fd5e",
-      "crates/norn-kernel/tests/stateright_approval.rs": "b649a7f3871b7a7a569bbfb062e4b2e744444cdbb89fb417d4ad29b51fe085f1",
+      "verification/kernel-v2/drivers/approval.rs": "92c80627e8cba6fc40272ac96975a91ebcd7bb9a0a905e8b0390321923ee5780",
+      "verification/kernel-v2/models/approval.spock": "6373db897acc296de062137b768c4f4cdcad56095fb4830acb2ce3667a262d24",
       "verification/hosted-timers-v1/models/approval-fencing.qnt": "c047e4b5a96e293c24afc7a7e933a4c88ac87b60c5b8158066e65f4800d0d5f4",
       "verification/hosted-timers-v1/models/ApprovalFencingProofs.lean": "a6a8e71e8c7b0e6bf1a236f5e619d733223650ace788a07d5d82c9be46c9f1c2"
     }
@@ -193,8 +194,8 @@
       "crates/norn-cell-rivet/src/actor.rs": "6737716267fafeaa7d2adff81151ca054defb2a35fe35b64f338a2ff6b666ec1",
       "crates/norn-cell-rivet/src/core.rs": "f1b06ab8af4f60fdfb34f5b715da8eb01a514db2b88e6aae7f635d63af40b6f0",
       "crates/norn-cell-rivet/src/config.rs": "a7cb0ae9235ed4b4d26c859ebf68a18d0e72153ebf650596ba300107958780cb",
-      "crates/norn-cell-rivet/src/actor/federation.rs": "c28fd513467e2b90661cc14c9863b8332c7d4879d581c07696a7c1833a63df8e",
-      "crates/norn-cell-do/tests/federation.rs": "22d8d822b13fb35a7b497dc3401e851a9cc740bf33c408413293750f2b9db877",
+      "crates/norn-cell-rivet/src/actor/federation.rs": "16704dd373ecbc24ec36bf8fcd089daac45ab4809fbdea1ca1bef39b819b3bec",
+      "crates/norn-cell-do/tests/federation.rs": "e70bbe26195fc85096f05a12a05293e031c0706b5307546d8ba66ec8562bf31d",
       "crates/norn-cell-do/tests/fixtures/federation.json": "6750195d275a066fbd26e41bd9dc96183866009cc0675ee29d341bafb1c07d71",
       "crates/norn-cell/examples/commitment_trace.rs": "955f2b20cddf8b112ba96c3ff317ee72cd87acdb24e917236508fdc4b4657513",
       "crates/norn-cell/examples/protocol_trace.rs": "9c2d63e999cd89dca256cca1a4eea74073d28a41bb540e4b88ffc58634c88633",
@@ -206,8 +207,8 @@
       "formal/spock/upload_worker.spock": "f0ff5487136fe74e318ff71ca7d43501664041395589092463bd6cb118f986f5",
       "formal/spock/commit_reactivity.spock": "0376b0b383a924010844d19868b4cc0569975bc235078e70a50d7dabfa8477f0",
       "formal/spock/commitment.spock": "1f45f5e3163a23772261c4c5d79630668232c81c1d286c29cdabd4b28ac4568e",
-      "formal/spock/native.mjs": "3093d20e2124f15197c4d6d53dbb83652df97b495e55a6d6eb3585fa610f38fc",
-      "formal/spock/validate_traces.mjs": "7cbe981d0abee3dc39557a20e33ceceb6a270de31f0b30b7626bfd0ebf42d0df",
+      "formal/spock/native.mjs": "74fc34625af103dec3ee43c880c647fec0e2ce566a860184ba2c71c1893440ad",
+      "formal/spock/validate_traces.mjs": "ac5de2a4bdf970c44807dd2610175621b15a0dc0f27877fd7495b214e9907d4d",
       "verification/protocols-v1/models/cell-commitment-escrow.qnt": "03275fafa505eeb18e1f99e4cea40078b0ea895dd34f9e59e6e747a1fcd184fc"
     }
   },
@@ -217,8 +218,8 @@
       "crates/norn-kernel/src/timer_schedule.rs": "3c350110ef42b88e43633617f659b39afd7135c2cbcca1689b62a08342e23c56",
       "crates/norn-cell/src/due_retry.rs": "ca48c4ea45af49d5709ad356e93c8f0cfe546b27a478d04a1a1093f2270c7c7b",
       "crates/norn-api/src/timers.rs": "69527df0533cf9166ca5545b1daffe1303f10b4bce7502a2371f5c874c48c851",
-      "crates/norn-cell-do/tests/timers.rs": "fa6b8e3444f6065bf13dea2cf8b17f301737dfbe7926e1e4099415e12559ba93",
-      "crates/norn-kernel/tests/stateright_timer_overlay.rs": "4d70019ba811e02e793b8bc4f1879be4ef10932b20787507f8fc4412391dcb38",
+      "crates/norn-cell-do/tests/timers.rs": "a574fff77c7eff7d75203710e809deff0eb59da2dd523dc977947195831820cf",
+      "crates/norn-kernel/tests/host_parity.rs": "51dbc6d1e0203a6e1bb0b73e43e9ff02e4cd7bd1d63c42dabdafbb8b0383f4b1",
       "verification/hosted-timers-v1/models/hosted-timers.qnt": "829767785e79771dd90f5174f0d2a3aba401ce0bcdaed87ddaadf82846f8bf38",
       "verification/hosted-timers-v1/models/HostedTimersProofs.lean": "5f23764096a8188ad41df48c2ada07e8adfe2116523b0631aff1b2388c46860c",
       "verification/hosted-timers-v1/models/HostedTimersProgressProofs.lean": "530b477bfa005d6e6e38a7bfb5002c93517cd457b9ec47c3eb2f39fa38022f55"
@@ -229,7 +230,7 @@
     "sha256": {
       "crates/norn-checker/src/entity_instance.rs": "97b661a44f97eb130e8422284650f84af7be6e8c1d4698992137938e3b648a31",
       "crates/norn-core/src/num.rs": "11bbb5920c7da77502913ad69efc44cd17d344441ef8781268dca5804f72f7a5",
-      "crates/norn-expr/src/convert.rs": "8078c02f9ea2bba7b3fa60f3cf75c6a568ae534916426309644d82dca3ae138b",
+      "crates/norn-expr/src/convert.rs": "7fc98471f71183a7354741d063155415b65224fb946c0598a76c63fe4b5023b0",
       "crates/norn-ir/src/rounding.rs": "182b3bf1b069b06dbfc77cbc7f9d106ab4aa3da07f6d14d214b4f11fda949037",
       "crates/norn-ir/src/runtime.rs": "201c0735f442640988ce696cf9caa99166e3632830e67eae6d506fdd62c4c9f2",
       "crates/norn-ir/tests/golden/runtime-decimals.json": "d2c00559c1658176104d5d50a20272560ebd1a0dd6ec95ff1c5e3c7037fbc5da",
@@ -257,7 +258,7 @@
   "retainedLeanClaims": {
     "kernel-l1/VersionProof.lean": "Norn.KernelL1.version_correspondence projects a successful Aeneas result to nextVersion, including successful None at MAX. See kernel-l1/version-contract.toml. Verus successor injectivity alone cannot establish that projection.",
     "hosted-timers-v1/models/HostedTimersProofs.lean": "typeOk_holds, wakeCovers_holds, expiryRecoverable_holds, expiryAtomic_holds and timerRunsPinnedRule_holds remain hosted obligations. Production next_wake and eligible share timer_schedule::retry_deadline for decisions, approvals and questions. The earliest fold covers supplied deadlines. These contracts assume accurate inputs. They do not prove that SQL returns all live timers, retries survive a crash, or alarms are durably armed. Kernel next_due only selects ready timers.",
-    "hosted-timers-v1/models/HostedTimersProgressProofs.lean": "typeOk_holds, dueProgress_holds and healthyNotStarved_holds concern bounded faults, recovery, fairness and dispatch budget in run_due_in_cell. Production dispatch_window bounds the prefix and wake_after_turn selects immediate continuation on overflow in both hosted paths. The cell uses retry_attempt for incarnation reset and saturation, double_backoff for each capped doubling and deadline for checked addition. The loop count, SQL range, persistence and host queue are outside those contracts. These local contracts and the two-slot kernel Stateright timer model do not establish fairness across turns.",
+    "hosted-timers-v1/models/HostedTimersProgressProofs.lean": "typeOk_holds, dueProgress_holds and healthyNotStarved_holds concern bounded faults, recovery, fairness and dispatch budget in run_due_in_cell. Production dispatch_window bounds the prefix and wake_after_turn selects immediate continuation on overflow in both hosted paths. The cell uses retry_attempt for incarnation reset and saturation, double_backoff for each capped doubling and deadline for checked addition. The loop count, SQL range, persistence and host queue are outside those contracts. These local contracts and the kernel Spock timer model do not establish fairness across turns.",
     "hosted-timers-v1/models/ApprovalFencingProofs.lean": "typeOk_holds and noStaleApprovedExecution_holds require hosted through_gate and approval_of, definition epochs and request-token authority. Kernel bind_approved_intent checks a prepared digest and refuses clock-dependent approval. It cannot replace those fences.",
     "exact-arith-v1/DecimalProof.lean and LedgerProof.lean": "canonical_parts_correct, canonical_parts_unique, checked_pow10_correct, rescale_correct, checked_add_correct, checked_sub_correct and checked_mul_correct belong to norn-ir/src/quantity_ledger/decimal.rs. Preserve exact refusal variants including scale loss and alignment overflow.",
     "exact-arith-v1/ScaledProof.lean and QuotientProof.lean": "to_decimal_correct, coefficient_correct, exact_result_scale_correct, rescale_correct, exact_compare_correct, exact_binary_correct, binary_correct, divide_correct, rounding_site_correct and rounded_quotient_correct target vendor/zen/core/expression/src/scaled.rs with decimal and core models.",

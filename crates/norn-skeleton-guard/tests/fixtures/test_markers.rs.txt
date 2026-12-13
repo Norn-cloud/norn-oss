@@ -4,7 +4,6 @@ fn patterns() {
     proptest::proptest!(|(x in 0..10)| { assert!(x < 10); });
     insta::allow_duplicates! { insta::assert_snapshot!(output, @"snapshot"); }
     DporExplorer::default().explore();
-    stateright::Checker::check_bfs(model);
     verus! { proof fn sample() {} }
     let cases: [_; 2] = [(1, 2), (3, 4)];
     for (input, expected) in cases.iter() { assert_eq!(calculate(input), expected); }
@@ -16,5 +15,5 @@ fn example() {
     let checker = Checker::new(model);
     let cases = [1];
     { let cases = 0..5; for n in cases { assert!(n < 5); } }
-    assert_eq!("DporExplorer hegel assert_snapshot! verus proptest stateright", message(checker));
+    assert_eq!("DporExplorer hegel assert_snapshot! verus proptest", message(checker));
 }

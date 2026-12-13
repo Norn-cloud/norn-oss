@@ -42,7 +42,6 @@ impl Visit<'_> for Pillar {
                         | "check_cell_host"
                         | "run_cell_host"
                         | "assert_laws"
-                        | "stateright"
                         | "verus"
                         | "spock"
                         | "datafox"
@@ -61,14 +60,6 @@ impl Visit<'_> for Pillar {
                     .is_some_and(|s| s.ident == "run" || s.ident == "check");
         }
         visit::visit_expr_call(self, call);
-    }
-
-    fn visit_expr_method_call(&mut self, call: &syn::ExprMethodCall) {
-        self.0 |= matches!(
-            call.method.to_string().as_str(),
-            "check_bfs" | "check_dfs" | "spawn_bfs" | "spawn_dfs" | "assert_properties"
-        );
-        visit::visit_expr_method_call(self, call);
     }
 
     fn visit_macro(&mut self, mac: &syn::Macro) {

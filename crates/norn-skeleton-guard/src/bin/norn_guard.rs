@@ -24,7 +24,6 @@ const HELP: &str = "norn-gate [COMMAND] [OPTIONS]
   local                  Run guards and check changed Rust files with rustfmt by default
   pre-push, preflight    Aliases for local
   prove                  Check the manifest and run all Verus modules on a build host
-  explore                Check the manifest and run kernel Stateright tests on a build host
   report                 Audit clones, complexity, shape and tests
   quality                Report source quality findings
   runnable-status        Check registered release evidence
@@ -41,7 +40,7 @@ const HELP: &str = "norn-gate [COMMAND] [OPTIONS]
   check: --base REF --only NAME,... --verbose --no-cargo --cache-dir PATH --jobs N
   lint: --base REF --changed --fmt --no-fmt --jobs N --cache-dir PATH
   prove: supply the CI Verus release on PATH and set VERUS_Z3_PATH to its bundled solver
-  prove and explore: retained Lean claims and hosted liveness require separate evidence
+  prove: retained Lean claims and hosted liveness require separate evidence
   local --merge --base REF [--with REF ...]  Check committed HEAD and optional branches together without building
   local --ci --base REF  Run affected core, checks and native groups on a clean committed merge on a build host
   local: --base REF --fast (alias --no-cargo) --clippy --test --all --jobs N --fmt --no-fmt --cache-dir PATH
@@ -174,7 +173,6 @@ fn named_command(name: &str) -> Option<CliCommand> {
         "check" => default_command(),
         "lint" => CliCommand::Lint(local::Args::default()),
         "prove" => CliCommand::Evidence(evidence::Mode::Prove, None),
-        "explore" => CliCommand::Evidence(evidence::Mode::Explore, None),
         "local" | "pre-push" | "preflight" => CliCommand::Local(local::Args::default()),
         "report" => CliCommand::Report(ReportArgs::default()),
         "quality" => CliCommand::Quality(QualityArgs::default()),

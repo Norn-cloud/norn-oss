@@ -423,7 +423,7 @@ fn check_admission_contract(
     const MANIFEST: &str = "verification/kernel-v2/manifest.json";
     const CAS: &str = "crates/norn-kernel/src/commit_versions.rs";
     const REPLAY: &str = "crates/norn-kernel/src/replay_decision.rs";
-    const TEST: &str = "crates/norn-kernel/tests/stateright_admission.rs";
+    const ADMISSION_REPLAY: &str = "cargo test --locked -p norn-cell --lib suites::kernel_quint::commit_admission_quint_traces -- --exact";
     let manifest: serde_json::Value = serde_json::from_str(&read(&root.join(MANIFEST))?)
         .map_err(|error| format!("{MANIFEST}: {error}"))?;
     check_retained_claims(root, &manifest, findings)?;
@@ -441,7 +441,6 @@ fn check_admission_contract(
         "crates/norn-kernel/src/commit/stages.rs",
         "crates/norn-kernel/src/commit/pre.rs",
         "crates/norn-kernel/src/action_commit/mod.rs",
-        TEST,
         "verification/kernel-v2/models/commit-admission.spock",
     ] {
         let source = read(&root.join(path))?;
@@ -485,17 +484,19 @@ fn check_admission_contract(
             )));
         }
     }
-    let suites = read(&root.join("crates/norn-kernel/tests/suites.rs"))?;
     if contract.get("theorem").and_then(serde_json::Value::as_str) != Some("admission")
+        || contract
+            .get("nativeReplay")
+            .and_then(serde_json::Value::as_str)
+            != Some(ADMISSION_REPLAY)
         || !contains_tokens(
-            &suites,
-            r#"#[cfg(not(target_arch = "wasm32"))]
-            #[path = "stateright_admission.rs"] mod stateright_admission;"#,
+            &read(&root.join("crates/norn-cell/tests/kernel_quint.rs"))?,
+            "#[test] fn commit_admission_quint_traces()",
         )
     {
         findings.push(violation(
             VERUS_MANIFEST_GUARD,
-            format!("{MANIFEST}: missing admission theorem or native Stateright suite"),
+            format!("{MANIFEST}: missing admission theorem or Spock admission trace replay"),
         ));
     }
     Ok(())
@@ -747,7 +748,7 @@ fn check_timer_contract(
             "crates/norn-cell/src/due_retry.rs",
             "crates/norn-api/src/timers.rs",
             "crates/norn-cell-do/tests/timers.rs",
-            "crates/norn-kernel/tests/stateright_timer_overlay.rs",
+            "crates/norn-kernel/tests/host_parity.rs",
             "verification/hosted-timers-v1/models/hosted-timers.qnt",
             "verification/hosted-timers-v1/models/HostedTimersProofs.lean",
             "verification/hosted-timers-v1/models/HostedTimersProgressProofs.lean",
@@ -758,7 +759,7 @@ fn check_timer_contract(
         || !contains_tokens(
             &read(&root.join("crates/norn-kernel/tests/suites.rs"))?,
             r#"#[cfg(not(target_arch = "wasm32"))]
-            #[path = "stateright_timer_overlay.rs"] mod stateright_timer_overlay;"#,
+            mod host_parity;"#,
         )
         || !contains_tokens(
             &read(&root.join("crates/norn-cell-do/tests/suites.rs"))?,
@@ -782,7 +783,7 @@ fn check_approval_contract(
     findings: &mut Vec<Violation>,
 ) -> Result<(), String> {
     const COMMAND_REPLAY: &str = "cargo test --locked -p norn-api --features native --lib approvals::tests::a_parked_call_reads_back_its_exact_input_or_none -- --exact";
-    const REPLAY: &str = "cargo test --locked -p norn-kernel --test suites action_commit::stateright_approval::stateright_approval -- --exact";
+    const REPLAY: &str = "RUSTFLAGS='--cfg kernel_trace' cargo test --locked -p norn-kernel --test suites action_commit::approval_trace::trace_approval -- --exact";
     let contract = required(manifest, "approvalFencingCorrespondence")?;
     check_contract_pins(
         root,
@@ -792,15 +793,16 @@ fn check_approval_contract(
             "crates/norn-kernel/src/action_commit/approval.rs",
             "crates/norn-api/src/approvals.rs",
             "crates/norn-api/tests/fixtures/parked-approval.json",
-            "crates/norn-kernel/tests/stateright_approval.rs",
+            APPROVAL_DRIVER,
+            APPROVAL_MODEL,
             "verification/hosted-timers-v1/models/approval-fencing.qnt",
             "verification/hosted-timers-v1/models/ApprovalFencingProofs.lean",
         ],
         findings,
     )?;
     let tests = root.join("crates/norn-kernel/tests");
-    let replay_source = read(&tests.join("stateright_approval.rs"))?;
-    if !approval_correspondence_matches(contract, &replay_source) {
+    let model_source = read(&root.join(APPROVAL_MODEL))?;
+    if !approval_correspondence_matches(contract, &model_source) {
         findings.push(violation(
             VERUS_MANIFEST_GUARD,
             "verification/kernel-v2/manifest.json: approval decision, retry and mutant-control claims must retain their implementation anchors"
@@ -821,8 +823,8 @@ fn check_approval_contract(
         )
         || !contains_tokens(
             &read(&tests.join("action_commit.rs"))?,
-            r#"#[cfg(not(target_arch = "wasm32"))]
-            #[path = "stateright_approval.rs"] mod stateright_approval;"#,
+            r#"#[cfg(kernel_trace)]
+            #[path = "../../../verification/kernel-v2/drivers/approval.rs"] mod approval_trace;"#,
         )
         || !contains_tokens(
             &read(&tests.join("support.rs"))?,
@@ -844,9 +846,12 @@ fn check_approval_contract(
     Ok(())
 }
 
+const APPROVAL_DRIVER: &str = "verification/kernel-v2/drivers/approval.rs";
+const APPROVAL_MODEL: &str = "verification/kernel-v2/models/approval.spock";
+
 /// Keep the prose claims attached to concrete replay hooks. Source hashes alone
 /// do not detect a dropped or relabeled correspondence entry after a pin update.
-fn approval_correspondence_matches(contract: &serde_json::Value, replay_source: &str) -> bool {
+fn approval_correspondence_matches(contract: &serde_json::Value, model_source: &str) -> bool {
     let Some(correspondence) = contract.get("correspondence") else {
         return false;
     };
@@ -863,24 +868,16 @@ fn approval_correspondence_matches(contract: &serde_json::Value, replay_source: 
         && anchored_claim(
             "controls",
             &[
-                "AllowSelf must violate independent",
-                "DropDigest must violate current",
+                "self_approval must violate independent",
+                "stale_approval must violate current",
             ],
         )
-        && contains_tokens(
-            replay_source,
-            r#"#[test] fn stateright_approval() {
-    use Fence::*;
-    let clean = Clean.checker().threads(1).spawn_bfs().join();
-    clean.assert_properties();
-    assert!(clean.is_done());
-    assert_eq!(clean.unique_state_count(), 52);
-    for (fault, name) in [(AllowSelf, "independent"), (DropDigest, "current")] {
-        let search = fault.checker().threads(1).finish_when(AnyFailures);
-        assert!(search.spawn_bfs().join().discovery(name).is_some());
-    }
-}"#,
-        )
+        && [
+            "model self_approval { ..approval; const SELF_APPROVAL = true; expect = invariant(State::independent); }",
+            "model stale_approval { ..approval; const DROP_DIGEST = true; expect = invariant(State::current); }",
+        ]
+        .iter()
+        .all(|control| model_source.contains(control))
 }
 
 const VERSION_SOURCE: &str = "crates/norn-kernel/src/version_check.rs";
@@ -1019,7 +1016,7 @@ mod tests {
             assert!(!version_contract_matches(&contract, &modules, &mutant));
         }
         let text = read(&root.join("verification/kernel-v2/manifest.json"))?;
-        let source = read(&root.join("crates/norn-kernel/tests/stateright_approval.rs"))?;
+        let source = read(&root.join(APPROVAL_MODEL))?;
         let mut doc: serde_json::Value = serde_json::from_str(&text)?;
         assert!(retained_claims_match(&doc));
         for name in ["canonical_parts_unique", "typeOk_holds", "cmp_correct"] {
@@ -1029,10 +1026,10 @@ mod tests {
         let pin = doc.get_mut("approvalFencingCorrespondence").ok_or("pin")?;
         let check = approval_correspondence_matches;
         assert!(check(pin, &source));
-        for name in ["AllowSelf", "DropDigest"] {
-            assert!(!check(pin, &source.replace(name, "Missing")));
+        for name in ["SELF_APPROVAL", "DROP_DIGEST"] {
+            assert!(!check(pin, &source.replace(name, "MISSING")));
         }
-        *pin.pointer_mut("/correspondence/controls").ok_or("pin")? = "AllowSelf DropDigest".into();
+        *pin.pointer_mut("/correspondence/controls").ok_or("pin")? = "self_approval stale_approval".into();
         assert!(!check(pin, &source));
         assert!(!check(&serde_json::Value::Null, &source));
         Ok(())

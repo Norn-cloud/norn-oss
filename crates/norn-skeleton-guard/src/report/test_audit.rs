@@ -22,14 +22,12 @@ struct Markers {
 impl Markers {
     fn mark_path(&mut self, path: &syn::Path) {
         let mut has_testkit = false;
-        let mut prev: Option<&syn::Ident> = None;
         for segment in &path.segments {
             let ident = &segment.ident;
             if ident == "norn_testkit" {
                 has_testkit = true;
             }
-            self.mark_segment(ident, prev);
-            prev = Some(ident);
+            self.mark_segment(ident);
         }
         if has_testkit
             && path.segments.last().is_some_and(|segment| {
@@ -40,7 +38,7 @@ impl Markers {
         }
     }
 
-    fn mark_segment(&mut self, ident: &syn::Ident, prev: Option<&syn::Ident>) {
+    fn mark_segment(&mut self, ident: &syn::Ident) {
         match ident.to_string().as_str() {
             "hegel" | "Hegel" | "assert_hegel" => {
                 self.paradigms.insert(Paradigm::Hegel);
@@ -55,16 +53,6 @@ impl Markers {
             }
             "DporExplorer" => {
                 self.paradigms.insert(Paradigm::Dpor);
-            }
-            "stateright" | "check_bfs" | "check_dfs" | "spawn_bfs" | "spawn_dfs"
-            | "assert_properties" => {
-                self.paradigms.insert(Paradigm::Stateright);
-            }
-            "always" | "sometimes" if prev.is_some_and(|prior| prior == "Property") => {
-                self.paradigms.insert(Paradigm::Stateright);
-            }
-            "checker" if prev.is_some_and(|prior| prior == "Model") => {
-                self.paradigms.insert(Paradigm::Stateright);
             }
             "verus" | "verus_builtin" => {
                 self.paradigms.insert(Paradigm::Verus);
@@ -151,16 +139,6 @@ impl<'ast> Visit<'ast> for Markers {
             self.paradigms.insert(Paradigm::Table);
         }
         visit::visit_expr_for_loop(self, expr);
-    }
-
-    fn visit_expr_method_call(&mut self, expr: &'ast syn::ExprMethodCall) {
-        if matches!(
-            expr.method.to_string().as_str(),
-            "check_bfs" | "check_dfs" | "spawn_bfs" | "spawn_dfs" | "assert_properties"
-        ) {
-            self.paradigms.insert(Paradigm::Stateright);
-        }
-        visit::visit_expr_method_call(self, expr);
     }
 
     fn visit_path(&mut self, path: &'ast syn::Path) {
@@ -547,8 +525,6 @@ mod tests {
             "verus! { spec fn s() -> bool { true } }\n",
             "proptest::proptest! { #[test] fn p(x in 0..10u32) { assert!(x < 10); } }\n",
             "#[test] fn tk() { norn_testkit::check_property(&s, &g, |_| Ok(())); norn_testkit::check(&s, m); norn_testkit::run(&s, m); check_cell_host::<C>(&s); }\n",
-            "#[test] fn sr_bfs() { let _ = (Property::always(\"a\", f), Property::sometimes(\"s\", f)); M.checker().check_bfs(); }\n",
-            "#[test] fn sr_dfs() { M.checker().check_dfs(); }\n",
             "#[test] fn snap() { insta::assert_snapshot!(render(), @\"ok\"); }\n",
             "#[test] fn tbl() { for (i, e) in [(1, 2), (2, 3)] { assert_eq!(i + 1, e); } }\n",
         );
@@ -576,13 +552,12 @@ mod tests {
         );
         let mut audit = TestAudit::new();
         audit.record(path, tests, &Tests::default());
-        assert_eq!(audit.total_tests, 9);
+        assert_eq!(audit.total_tests, 7);
         assert_eq!(audit.plain_examples, 0);
         assert!(audit.disallowed_tests.is_empty());
         for (p, n) in [
             (Paradigm::Verus, 3),
             (Paradigm::Proptest, 2),
-            (Paradigm::Stateright, 2),
             (Paradigm::ExpectTest, 1),
             (Paradigm::Table, 1),
         ] {
