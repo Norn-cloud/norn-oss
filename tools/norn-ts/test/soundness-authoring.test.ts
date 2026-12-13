@@ -10,6 +10,22 @@ const SOURCE = `// Intent: a lifecycle in machine shape with outcome-classified 
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 
+const PositiveTotalGuard = {
+  params: [],
+  body: { lets: [
+    { id: 0, ty: { kind: "int", lo: "-9223372036854775808", hi: "9223372036854775807" }, op: { kind: "read", path: { alias: "self", property: "total" } } },
+    { id: 1, ty: { kind: "int", lo: 0, hi: 0 }, op: { kind: "const", value: { kind: "int", value: 0 } } },
+    { id: 2, ty: { kind: "bool" }, op: { kind: "bin", fun: "gt", lhs: 0, rhs: 1 } },
+  ], result: 2 },
+} as const
+const ZeroTotalGuard = {
+  ...PositiveTotalGuard,
+  body: { ...PositiveTotalGuard.body, lets: [
+    ...PositiveTotalGuard.body.lets.slice(0, 2),
+    { id: 2, ty: { kind: "bool" }, op: { kind: "bin", fun: "eq", lhs: 0, rhs: 1 } },
+  ] },
+} as const
+
 export const Order = Norn.type({
   name: "shop.Order",
   title: "Order",
@@ -28,7 +44,7 @@ export const Order = Norn.type({
     initial: "draft",
     events: { carrier_lost: { ignore: "nothing is in transit" }, carrier_ping: { ignore: "telemetry only" } },
     states: {
-      draft: { on: { confirm: { to: "confirmed", guards: [Norn.expression(Schema.Struct({ total: Schema.Int }), (o) => o.total > 0)] }, discard: "cancelled" } },
+      draft: { on: { confirm: { to: "confirmed", guards: [PositiveTotalGuard] }, discard: "cancelled" } },
       confirmed: {
         on: { ship: { to: "shipped", mode: "fact" }, cancel: "refunding", carrier_lost: "cancelled" },
         after: { days: 30, to: "expired", id: "expire" },
@@ -111,7 +127,7 @@ test("the checker admits the sound machine and its exception tree", () => {
   if (!checker) return
   expect(codes(artifacts(SOURCE))).toEqual([])
   // With discard guarded too, draft reaches an ending only through guards: Unknown, not a pass.
-  const guarded = SOURCE.replace(`discard: "cancelled"`, `discard: { to: "cancelled", guards: [Norn.expression(Schema.Struct({ total: Schema.Int }), (o) => o.total === 0)] }`)
+  const guarded = SOURCE.replace(`discard: "cancelled"`, `discard: { to: "cancelled", guards: [ZeroTotalGuard] }`)
   expect(codes(artifacts(guarded))).toEqual([["lifecycle.soundness.completion_unknown", "info"]])
 }, 30_000)
 
@@ -130,7 +146,7 @@ test("planted dead ends come back with the checker's codes", () => {
   const unhandled = SOURCE.replace(`carrier_ping: { ignore: "telemetry only" }`, `carrier_ping: {}`)
   expect(codes(artifacts(unhandled)).map(([code]) => code)).toContain("lifecycle.soundness.unhandled_event")
   // a guarded fact could be refused.
-  const guardedFact = SOURCE.replace(`ship: { to: "shipped", mode: "fact" }`, `ship: { to: "shipped", mode: "fact", guards: [Norn.expression(Schema.Struct({ total: Schema.Int }), (o) => o.total > 0)] }`)
+  const guardedFact = SOURCE.replace(`ship: { to: "shipped", mode: "fact" }`, `ship: { to: "shipped", mode: "fact", guards: [PositiveTotalGuard] }`)
   expect(codes(artifacts(guardedFact)).map(([code]) => code)).toContain("lifecycle.soundness.fact_guarded")
 }, 30_000)
 

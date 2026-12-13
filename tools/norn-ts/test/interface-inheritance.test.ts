@@ -100,6 +100,14 @@ test("Norn.interfaceType lowers flat and machine-shaped lifecycles and omits lif
 import { Norn } from "@norn/authoring"
 
 const CommitmentStatus = Schema.Literals(["proposed", "active", "fulfilled", "cancelled"])
+const NonEmptyCodeGuard = {
+  params: [],
+  body: { lets: [
+    { id: 0, ty: { kind: "text", maxBytes: 65536 }, op: { kind: "read", path: { alias: "self", property: "code" } } },
+    { id: 1, ty: { kind: "text", maxBytes: 0 }, op: { kind: "const", value: { kind: "text", value: "" } } },
+    { id: 2, ty: { kind: "bool" }, op: { kind: "bin", fun: "ne", lhs: 0, rhs: 1 } },
+  ], result: 2 },
+} as const
 
 export const Commitment = Norn.interfaceType({
   name: "contract.Commitment",
@@ -115,7 +123,7 @@ export const Commitment = Norn.interfaceType({
     states: {
       proposed: {
         on: {
-          activate: { to: "active", guards: [Norn.expression(Schema.Struct({ code: Schema.String }), (s) => s.code !== "")] },
+          activate: { to: "active", guards: [NonEmptyCodeGuard] },
           cancel: "cancelled",
         },
       },
