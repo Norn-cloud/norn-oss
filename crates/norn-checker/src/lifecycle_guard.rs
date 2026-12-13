@@ -169,6 +169,7 @@ pub fn predicate(program: &CoreProgram) -> Option<Predicate> {
             | Op::Exists { .. }
             | Op::Un { .. }
             | Op::Div { .. }
+            | Op::ScaledBinary { .. }
             | Op::DateAddMonths { .. }
             | Op::IntervalsOverlap { .. }
             | Op::StartsWith { .. }
@@ -180,7 +181,6 @@ pub fn predicate(program: &CoreProgram) -> Option<Predicate> {
             | Op::AddSeconds { .. }
             | Op::ResolveLocalTimestamp { .. }
             | Op::ListConcat { .. }
-            | Op::ScaledBinary { .. }
             | Op::Tally { .. }
             | Op::If { .. }
             | Op::Match { .. }
@@ -188,6 +188,7 @@ pub fn predicate(program: &CoreProgram) -> Option<Predicate> {
             | Op::Unwrap { .. }
             | Op::Record { .. }
             | Op::List { .. }
+            | Op::ListConcat { .. }
             | Op::Field { .. }
             | Op::Declassify { .. }
             | Op::Endorse { .. }

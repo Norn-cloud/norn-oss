@@ -1,8 +1,14 @@
 //! Hash-bound proposal evidence in the reserved `MappingIR` extension slot.
 
+mod programs;
+
+use programs::{identity_chunk_programs, reference_chunk_program};
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::{ArtifactEnvelope, mapping::MappingIr, source_schema::SourceSchemaIr};
+use norn_ir::v2::core::{BinOp, Block, CoreProgram, Let, Literal, Op, ReadPath};
+use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
+use norn_ir::v2::ty::CoreType;
+use norn_ir::{ArtifactEnvelope, PropertyId, mapping::MappingIr, source_schema::SourceSchemaIr};
 
 use crate::receipt::ArtifactRef;
 
@@ -187,112 +193,114 @@ pub fn read_evidence(mapping: &MappingIr) -> Result<Option<MappingEvidence>, Str
         .transpose()
 }
 
+const IDENTITY_TEXT_MAX_BYTES: u32 = 4096;
+
+fn canonical_program_bytes(program: &CoreProgram) -> Result<Vec<u8>, String> {
+    norn_canonical::canonical_json_of(program).map_err(|error| error.to_string())
+}
+
+fn text_ty() -> CoreType {
+    CoreType::Text {
+        max_bytes: IDENTITY_TEXT_MAX_BYTES,
+    }
+}
+
+fn opt_text_ty() -> CoreType {
+    CoreType::Option {
+        inner: Box::new(text_ty()),
+    }
+}
+
+fn validate_text_literal(value: &str) -> Result<(), String> {
+    if crate::source_schema::source_identity_has_control_chars(value) {
+        return Err("mapping program text contains control characters".into());
+    }
+    if value.len() > usize::try_from(IDENTITY_TEXT_MAX_BYTES).unwrap_or(4096) {
+        return Err("reviewed identity exceeds the admitted literal byte budget".into());
+    }
+    Ok(())
+}
+
 /// Build bounded, disjoint guard/subject chunks for reviewed `name` identities.
-/// Admission uses the same profile as proposal generation, so retained evidence
-/// cannot describe different executable identity decisions.
+/// Admission uses the same typed Core profile as proposal generation, so retained
+/// evidence cannot describe different executable identity decisions.
 ///
 /// # Errors
-/// Refuse an identity that cannot fit the unchanged expression type, cost and
-/// structural profile, or return string serialization failures.
+/// Refuse an identity that cannot fit the admitted Core type and fuel profile.
 pub fn reviewed_identity_profiles(
     dataset: &str,
     keys: &[ReviewedKey],
     source: &SourceSchemaIr,
-) -> Result<Vec<(String, String)>, String> {
-    let limits = norn_expr::StructuralLimits::NORN_EXPR_4;
-    let source_limit = usize::try_from(limits.max_source_bytes).map_err(|e| e.to_string())?;
-    let literal_limit =
-        usize::try_from(limits.max_string_literal_bytes).map_err(|e| e.to_string())?;
+) -> Result<Vec<(CoreProgram, CoreProgram)>, String> {
     let fields = super::input_fields(source, dataset).ok_or("identity dataset missing")?;
     let env = norn_expr::ZenTypeEnv::input_only(fields, norn_expr::EnvOptions::default())
         .map_err(|e| e.to_string())?;
-    let check_profile = |profile: &(String, String)| -> Result<(), String> {
-        for (expression, expected) in [
-            (profile.0.as_str(), norn_expr::Type::Bool),
-            (profile.1.as_str(), norn_expr::Type::text().optional()),
-        ] {
-            if expression.len() > source_limit {
-                return Err(
-                    "reviewed identity exceeds the admitted expression source budget".into(),
-                );
-            }
-            let expression = norn_expr::Expression::compile(expression)
-                .map_err(|e| format!("reviewed identity expression: {e}"))?;
-            norn_expr::check_expression(&expression, &env, &expected).map_err(|diagnostics| {
-                format!("reviewed identity expression profile: {diagnostics:?}")
-            })?;
-        }
+    let budget = crate::core_expr::DEFAULT_CORE_BUDGET;
+    let check_profile = |profile: &(CoreProgram, CoreProgram)| -> Result<(), String> {
+        crate::core_expr::admit_program_against_env(
+            &profile.0,
+            &env,
+            &norn_expr::Type::Bool,
+            budget,
+        )
+        .map_err(|e| format!("reviewed identity guard profile: {e}"))?;
+        crate::core_expr::admit_program_against_env(
+            &profile.1,
+            &env,
+            &norn_expr::Type::text().optional(),
+            budget,
+        )
+        .map_err(|e| format!("reviewed identity subject profile: {e}"))?;
         Ok(())
     };
     let mut profiles = Vec::new();
     let mut chunk = Vec::new();
     for key in keys.iter().filter(|key| key.dataset == dataset) {
-        if key.external_key.len() > literal_limit || key.canonical_key.len() > literal_limit {
-            return Err("reviewed identity exceeds the admitted expression literal budget".into());
-        }
+        validate_text_literal(&key.external_key)?;
+        validate_text_literal(&key.canonical_key)?;
         let mut next = chunk.clone();
         next.push(key);
-        let next_profile = identity_chunk_expressions(&next)?;
+        let next_profile = identity_chunk_programs(&next)?;
         if next.len() > IDENTITY_CHUNK_KEYS || check_profile(&next_profile).is_err() {
             if chunk.is_empty() {
                 check_profile(&next_profile)?;
             } else {
-                profiles.push(identity_chunk_expressions(&chunk)?);
+                profiles.push(identity_chunk_programs(&chunk)?);
             }
             next = vec![key];
-            check_profile(&identity_chunk_expressions(&next)?)?;
+            check_profile(&identity_chunk_programs(&next)?)?;
         }
         chunk = next;
     }
     if profiles.is_empty() || !chunk.is_empty() {
-        profiles.push(identity_chunk_expressions(&chunk)?);
+        profiles.push(identity_chunk_programs(&chunk)?);
     }
     Ok(profiles)
 }
 
-fn identity_chunk_expressions(keys: &[&ReviewedKey]) -> Result<(String, String), String> {
-    let mut guards = Vec::new();
-    let mut subject = keys.last().map_or_else(
-        || Ok("input.name".to_owned()),
-        |key| mapping_text_expression(&key.canonical_key),
-    )?;
-    for key in keys {
-        let external = mapping_text_expression(&key.external_key)?;
-        guards.push(format!("input.name == {external}"));
-    }
-    for key in keys.iter().take(keys.len().saturating_sub(1)).rev() {
-        let external = mapping_text_expression(&key.external_key)?;
-        let canonical = mapping_text_expression(&key.canonical_key)?;
-        subject = format!("input.name == {external} ? {canonical} : ({subject})");
-    }
-    let guard = if guards.is_empty() {
-        "false".into()
-    } else {
-        guards.join(" or ")
-    };
-    Ok((guard, subject))
-}
-
-/// Build independent nullable key expressions for one reviewed relationship.
-/// Each chunk passes the unchanged expression profile; chunks compose within
+/// Build independent nullable key programs for one reviewed relationship.
+/// Each chunk passes the Core admission profile; chunks compose within
 /// one link, rather than multiplying the source-owned object maps.
 ///
 /// # Errors
-/// A single binding cannot fit the admitted source, type or metered limits.
+/// A single binding cannot fit the admitted type or fuel limits.
 pub fn reviewed_reference_profiles(
     references: &[&ReviewedReference],
     source: &SourceSchemaIr,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<CoreProgram>, String> {
     let first = references.first().ok_or("reviewed reference group empty")?;
     let fields = super::input_fields(source, &first.dataset).ok_or("reference dataset missing")?;
     let env = norn_expr::ZenTypeEnv::input_only(fields, norn_expr::EnvOptions::default())
         .map_err(|e| e.to_string())?;
-    let check = |text: &str| -> Result<(), String> {
-        let expression = norn_expr::Expression::compile(text).map_err(|e| e.to_string())?;
-        norn_expr::check_expression(&expression, &env, &norn_expr::Type::text().optional())
-            .map_err(|diagnostics| {
-                format!("reviewed reference expression profile: {diagnostics:?}")
-            })?;
+    let budget = crate::core_expr::DEFAULT_CORE_BUDGET;
+    let check = |program: &CoreProgram| -> Result<(), String> {
+        crate::core_expr::admit_program_against_env(
+            program,
+            &env,
+            &norn_expr::Type::text().optional(),
+            budget,
+        )
+        .map_err(|e| format!("reviewed reference Core profile: {e}"))?;
         Ok(())
     };
     let mut profiles = Vec::new();
@@ -300,76 +308,22 @@ pub fn reviewed_reference_profiles(
     for reference in references {
         let mut next = chunk.clone();
         next.push(*reference);
-        let expression = reference_chunk_expression(&next, source)?;
-        if next.len() > IDENTITY_CHUNK_KEYS || check(&expression).is_err() {
+        let program = reference_chunk_program(&next, source)?;
+        if next.len() > IDENTITY_CHUNK_KEYS || check(&program).is_err() {
             if chunk.is_empty() {
-                check(&expression)?;
+                check(&program)?;
             } else {
-                profiles.push(reference_chunk_expression(&chunk, source)?);
+                profiles.push(reference_chunk_program(&chunk, source)?);
             }
             next = vec![*reference];
-            check(&reference_chunk_expression(&next, source)?)?;
+            check(&reference_chunk_program(&next, source)?)?;
         }
         chunk = next;
     }
     if !chunk.is_empty() {
-        profiles.push(reference_chunk_expression(&chunk, source)?);
+        profiles.push(reference_chunk_program(&chunk, source)?);
     }
     Ok(profiles)
-}
-
-fn reference_chunk_expression(
-    references: &[&ReviewedReference],
-    source: &SourceSchemaIr,
-) -> Result<String, String> {
-    let mut expression = "null".to_owned();
-    for reference in references.iter().rev() {
-        let mut predicate = exact_reference_predicate(
-            source,
-            &reference.dataset,
-            &reference.field,
-            &reference.external_key,
-        )?;
-        if let (Some(field), Some(value)) = (&reference.selector_field, &reference.selector_value) {
-            predicate = format!(
-                "({predicate}) and ({})",
-                exact_reference_predicate(source, &reference.dataset, field, value)?
-            );
-        }
-        expression = format!(
-            "({predicate}) ? {} : ({expression})",
-            mapping_text_expression(&reference.canonical_key)?
-        );
-    }
-    Ok(expression)
-}
-
-fn exact_reference_predicate(
-    source: &SourceSchemaIr,
-    dataset: &str,
-    field: &str,
-    expected: &str,
-) -> Result<String, String> {
-    let input = format!("input[{}]", mapping_text_expression(field)?);
-    let expected = mapping_text_expression(expected)?;
-    if source
-        .field(dataset, field)
-        .ok_or("reviewed reference source field missing")?
-        .required
-        == Some(true)
-    {
-        Ok(format!("{input} == {expected}"))
-    } else if !source.code_sets.iter().any(|set| {
-        set.dataset == dataset
-            && set.field == field
-            && set.origin == norn_ir::source_schema::Origin::Declared
-    }) {
-        Ok(format!("({input} ?? \"\") == {expected}"))
-    } else {
-        Ok(format!(
-            "{input} == null ? false : (({input} ?? {expected}) == {expected})"
-        ))
-    }
 }
 
 /// Bind retained reference decisions to complete, disjoint executable chunks.
@@ -403,18 +357,20 @@ pub fn validate_reviewed_reference_maps(
             groups.entry(&reference.link).or_default().push(reference);
         }
         for (link, references) in &groups {
-            let mut pending: BTreeSet<_> = reviewed_reference_profiles(references, source)?
-                .into_iter()
-                .collect();
+            let mut pending: BTreeSet<Vec<u8>> = reviewed_reference_profiles(references, source)?
+                .iter()
+                .map(canonical_program_bytes)
+                .collect::<Result<_, _>>()?;
             let mut target = None;
             for entry in map
                 .links
                 .iter()
                 .filter(|entry| entry.link.as_str() == *link)
             {
+                let key_bytes = canonical_program_bytes(&entry.key)?;
                 if entry.identity_binding
                     || entry.target_map.is_none()
-                    || !pending.remove(entry.key.as_str())
+                    || !pending.remove(&key_bytes)
                     || target.is_some_and(|previous| Some(previous) != entry.target_map.as_deref())
                 {
                     return Err("reviewed reference evidence differs from executable chunks".into());
@@ -436,10 +392,9 @@ pub fn validate_reviewed_reference_maps(
                     target.properties.is_empty()
                         && target.links.is_empty()
                         && target.lifecycles.is_empty()
-                        && target
-                            .when
-                            .as_ref()
-                            .is_some_and(|guard| guard.as_str() == "false")
+                        && target.when.as_ref().is_some_and(|guard| {
+                            crate::core_expr::program_const_bool(guard) == Some(false)
+                        })
                 });
             if reference_anchor && !groups.contains_key(link.link.as_str()) {
                 return Err("reviewed reference evidence missing for executable chunks".into());
@@ -477,7 +432,7 @@ pub fn source_owned_identity_expressions(
     target: &ArtifactEnvelope,
     source: &SourceSchemaIr,
     dataset: &str,
-) -> Result<(String, String), String> {
+) -> Result<(CoreProgram, CoreProgram), String> {
     let target = serde_json::to_value(target.payload.to_json_value()).map_err(|e| e.to_string())?;
     let extensions = target
         .get("extensions")
@@ -514,8 +469,8 @@ pub fn source_owned_identity_expressions(
     }) {
         return Err("source identity declaration requires a text source field".into());
     }
-    let record = format!("input[{}]", mapping_text_expression(field)?);
-    let subject = source_owned_identity_subject(&source.source.instance, dataset, &record)?;
+    let record = crate::core_expr::core_read_text("input", field, IDENTITY_TEXT_MAX_BYTES);
+    let subject = source_owned_identity_subject(&source.source.instance, dataset, field)?;
     Ok((record, subject))
 }
 
@@ -526,15 +481,49 @@ pub fn source_owned_identity_expressions(
 pub fn source_owned_identity_subject(
     instance: &str,
     dataset: &str,
-    source_record: &str,
-) -> Result<String, String> {
+    field: &str,
+) -> Result<CoreProgram, String> {
     let namespace =
         norn_ir::canonical::domain_hash_hex(b"norn.imported-record-key.v1\0", &(instance, dataset))
             .map_err(|e| e.to_string())?;
-    Ok(format!(
-        "{} + ({source_record})",
-        mapping_text_expression(&format!("source:{namespace}:"))?
-    ))
+    let prefix = format!("source:{namespace}:");
+    validate_text_literal(&prefix)?;
+    Ok(CoreProgram {
+        params: IdxVec::new(),
+        tables: IdxVec::new(),
+        body: Block {
+            lets: vec![
+                Let {
+                    id: ValueId::from_raw(0),
+                    ty: text_ty(),
+                    op: Op::Const {
+                        value: Literal::Text(prefix),
+                    },
+                },
+                Let {
+                    id: ValueId::from_raw(1),
+                    ty: text_ty(),
+                    op: Op::Read {
+                        path: ReadPath {
+                            alias: "input".to_owned(),
+                            hops: Vec::new(),
+                            property: PropertyId(field.to_owned()),
+                        },
+                    },
+                },
+                Let {
+                    id: ValueId::from_raw(2),
+                    ty: text_ty(),
+                    op: Op::Bin {
+                        fun: BinOp::Add,
+                        lhs: ValueId::from_raw(0),
+                        rhs: ValueId::from_raw(1),
+                    },
+                },
+            ],
+            result: ValueId::from_raw(2),
+        },
+    })
 }
 
 #[allow(
@@ -557,19 +546,28 @@ fn validate_reviewed_identity_maps(
         })
         .map(|edge| (edge.dataset.as_str(), edge.target.as_str()))
         .collect();
-    let mut pending = identities
+    let mut pending: BTreeMap<(&str, &str), BTreeSet<(Vec<u8>, Vec<u8>)>> = identities
         .iter()
         .map(|identity| {
-            reviewed_identity_profiles(identity.0, &evidence.reviewed_keys, source)
-                .map(|profiles| (*identity, profiles.into_iter().collect::<BTreeSet<_>>()))
+            let profiles = reviewed_identity_profiles(identity.0, &evidence.reviewed_keys, source)?;
+            let encoded = profiles
+                .iter()
+                .map(|(guard, subject)| {
+                    Ok((
+                        canonical_program_bytes(guard)?,
+                        canonical_program_bytes(subject)?,
+                    ))
+                })
+                .collect::<Result<BTreeSet<_>, String>>()?;
+            Ok((*identity, encoded))
         })
-        .collect::<Result<BTreeMap<_, _>, _>>()?;
+        .collect::<Result<_, String>>()?;
     for map in &mapping.maps {
         let identity = (map.source.dataset.as_str(), map.target.entity.as_str());
         let disabled = map
             .when
             .as_ref()
-            .is_some_and(|when| when.as_str() == "false");
+            .is_some_and(|when| crate::core_expr::program_const_bool(when) == Some(false));
         let anchor = map.properties.is_empty()
             && map.links.is_empty()
             && map.lifecycles.is_empty()
@@ -585,15 +583,17 @@ fn validate_reviewed_identity_maps(
             continue;
         }
         if let Some(profiles) = pending.get_mut(&identity) {
+            let Some(when) = &map.when else {
+                return Err(
+                    "reviewed identity evidence differs from executable identity chunks".into(),
+                );
+            };
             let profile = (
-                map.when
-                    .as_ref()
-                    .map_or("", norn_ir::ZenExpression::as_str)
-                    .to_owned(),
-                map.subject.as_str().to_owned(),
+                canonical_program_bytes(when)?,
+                canonical_program_bytes(&map.subject)?,
             );
             if !profiles.remove(&profile)
-                || map.source_record.as_str() != "input[\"name\"]"
+                || norn_ir::direct_input_column(&map.source_record) != Some("name")
                 || map.source.nested_in.is_some()
             {
                 return Err(
@@ -614,8 +614,8 @@ fn validate_reviewed_identity_maps(
             let (record, subject) =
                 source_owned_identity_expressions(target, source, &map.source.dataset)
                     .map_err(|reason| format!("reviewed identity evidence: {reason}"))?;
-            if map.source_record.as_str() != record.as_str()
-                || map.subject.as_str() != subject.as_str()
+            if map.source_record != record
+                || map.subject != subject
                 || map.source.nested_in.is_some()
             {
                 return Err(

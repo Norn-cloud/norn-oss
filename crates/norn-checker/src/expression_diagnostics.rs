@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::ops::{Deref, DerefMut};
 
 use norn_ir::{ArtifactEnvelope, RuntimeValue};
 use serde_json::Value;
 
+use crate::core_expr::CoreAdmissionError;
 use crate::{Diagnostic, SourceSpan, envelope::invalid_diagnostic};
 
 pub(crate) const COST_EXCEEDS_BUDGET: &str = "expr.cost.exceeds_budget";
@@ -31,44 +31,27 @@ impl DerefMut for ExpressionDiagnostics<'_> {
 }
 
 impl ExpressionDiagnostics<'_> {
-    pub(crate) fn push_findings(
+    pub(crate) fn push_core_error(
         &mut self,
-        findings: Vec<norn_expr::check::Diagnostic>,
-        source: &str,
+        error: CoreAdmissionError,
         path: &str,
         label: &str,
         fallback_code: &str,
         artifact_id: Option<&str>,
     ) {
-        for finding in findings {
-            let (code, message) = if finding.code == COST_EXCEEDS_BUDGET {
-                let (start, end) = finding.span;
-                let span = usize::try_from(start).ok().zip(usize::try_from(end).ok());
-                let detail = span.and_then(|(start, end)| {
-                    let snippet = source.get(start..end)?;
-                    (!snippet.is_empty()).then_some((SourceSpan { start, end }, snippet))
-                });
-                let mut message =
-                    format!("{label} expression exceeds its budget. {}", finding.message);
-                if let Some((span, snippet)) = detail {
-                    let index = self.legacy.len();
-                    self.locations.insert(index, span);
-                    let _written =
-                        write!(message, " at expression bytes {start}..{end}: {snippet:?}");
-                }
-                (finding.code, message)
-            } else {
-                (
-                    fallback_code,
-                    format!(
-                        "{label} expression {source:?} is invalid: {} ({})",
-                        finding.message, finding.code
-                    ),
-                )
-            };
-            self.legacy
-                .push(invalid_diagnostic(code, message, path, artifact_id));
-        }
+        let (code, message) = if error.over_budget {
+            (
+                COST_EXCEEDS_BUDGET,
+                format!("{label} program exceeds its budget. {}", error.message),
+            )
+        } else {
+            (
+                fallback_code,
+                format!("{label} program is invalid: {}", error.message),
+            )
+        };
+        self.legacy
+            .push(invalid_diagnostic(code, message, path, artifact_id));
     }
 }
 

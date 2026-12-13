@@ -11,7 +11,6 @@ use crate::{Diagnostic, DiagnosticSeverity};
 use norn_ir::rule::{RuleConditionV1, RuleDecisionV1, RuleHitPolicyV1};
 use norn_ir::{
     ArtifactEnvelope, ArtifactPayload, EntityRoot, Invariant, JdmNode, Lifecycle, RuleRoot,
-    ZenExpression,
 };
 
 const DEAD: &str = "verification.guard.unsatisfiable";
@@ -163,6 +162,80 @@ impl Checks<'_> {
             }
         }
         combined
+    }
+
+    fn typed_dead(&mut self, program: &norn_ir::v2::core::CoreProgram, at: &str) {
+        use crate::structural::{
+            CanonicalNormalizer, RelationProver, SemanticRelation, StructuralEvidenceLevel,
+        };
+        if Self::typed_guard_always_false(program) {
+            self.emit(DEAD, at, "no valuation satisfies Core guard".to_owned());
+            return;
+        }
+        let expr = CanonicalNormalizer::program(program);
+        if !expr.var_map.keys().all(|v| self.boolean_fields.contains(v)) {
+            return;
+        }
+        let proof = RelationProver::prove_aligned(
+            &expr,
+            &CanonicalNormalizer::program(&crate::core_expr::core_bool_const(false)),
+        );
+        if proof.relation == SemanticRelation::Equivalent
+            && matches!(
+                proof.evidence,
+                StructuralEvidenceLevel::ExhaustiveFinite | StructuralEvidenceLevel::Structural
+            )
+        {
+            self.emit(DEAD, at, format!("no valuation satisfies {}", expr.source));
+        }
+    }
+
+    fn pair_domain_flags(
+        &self,
+        p: &crate::structural::NormalizedPredicate,
+        q: &crate::structural::NormalizedPredicate,
+    ) -> (bool, bool) {
+        let names = p.var_map.keys().chain(q.var_map.keys());
+        let boolean = names.clone().all(|v| self.boolean_fields.contains(v));
+        let integer = names.clone().all(|v| self.integer_fields.contains(v));
+        (boolean, integer)
+    }
+
+    fn typed_required_guards(&mut self, programs: &[norn_ir::v2::core::CoreProgram], at: &str) {
+        use crate::structural::{
+            CanonicalNormalizer, RelationProver, SemanticRelation, StructuralEvidenceLevel,
+        };
+        let before = self.out.len();
+        for program in programs {
+            self.typed_dead(program, at);
+        }
+        if self.out.len() != before || programs.len() > 16 {
+            return;
+        }
+        let predicates: Vec<_> = programs.iter().map(CanonicalNormalizer::program).collect();
+        for (i, p) in predicates.iter().enumerate() {
+            for q in predicates.iter().take(i) {
+                let (boolean, integer) = self.pair_domain_flags(p, q);
+                if !boolean && !integer {
+                    continue;
+                }
+                let proof = RelationProver::prove_aligned(p, q);
+                if proof.relation == SemanticRelation::Contradictory
+                    && ((boolean && proof.evidence == StructuralEvidenceLevel::ExhaustiveFinite)
+                        || (integer && proof.evidence == StructuralEvidenceLevel::CheckedProof))
+                {
+                    self.emit(
+                        DEAD,
+                        at,
+                        format!(
+                            "required guards are contradictory: {} and {}",
+                            p.source, q.source
+                        ),
+                    );
+                    return;
+                }
+            }
+        }
     }
 
     fn typed_guard_always_false(program: &norn_ir::v2::core::CoreProgram) -> bool {
@@ -361,10 +434,7 @@ impl Checks<'_> {
                 }
             }
         }
-        self.required_guards(
-            action.preconditions.iter().map(ZenExpression::as_str),
-            "/payload/preconditions",
-        );
+        self.typed_required_guards(&action.preconditions, "/payload/preconditions");
     }
 
     fn rule(&mut self, rule: &RuleRoot) {
@@ -426,8 +496,11 @@ impl Checks<'_> {
         for (i, node) in graph.nodes.iter().enumerate() {
             if let JdmNode::SwitchNode { content, .. } = node {
                 for (j, branch) in content.statements.iter().enumerate() {
-                    self.dead(
-                        branch.condition.as_str(),
+                    if branch.is_default == Some(true) {
+                        continue;
+                    }
+                    self.typed_dead(
+                        &branch.condition,
                         &format!("/payload/graph/nodes/{i}/content/statements/{j}/condition"),
                     );
                 }

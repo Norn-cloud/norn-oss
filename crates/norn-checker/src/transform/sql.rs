@@ -22,6 +22,7 @@
 //! or alias that is not a plain identifier (it becomes a ZEN path).
 
 mod call;
+use scope::property_core_type;
 
 use std::collections::BTreeMap;
 
@@ -982,6 +983,8 @@ struct Scope {
     base: String,
     /// Alias → the columns its scan reads: `id` and its stored properties.
     columns: BTreeMap<String, BTreeSet<String>>,
+    /// Flat row column name → CoreType used when lowering `input.<column>` reads.
+    column_types: BTreeMap<String, norn_ir::v2::ty::CoreType>,
 }
 
 struct Lowering<'c> {
@@ -989,54 +992,6 @@ struct Lowering<'c> {
     nodes: Map<String, Value>,
     inputs: Vec<(String, String)>,
     counter: usize,
-}
-
-/// A SQL number's ZEN literal: the same value as plain decimal text, without
-/// the leading zeros SQL allows and ZEN does not (`007.50` is `7.50`).
-fn zen_number(number: &str) -> String {
-    let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
-    let whole = whole.trim_start_matches('0');
-    let whole = if whole.is_empty() { "0" } else { whole };
-    if fraction.is_empty() {
-        whole.to_owned()
-    } else {
-        format!("{whole}.{fraction}")
-    }
-}
-
-/// The ZEN path of one row column, as the engine's own ZEN parser reads it:
-/// `input.c`, or `input["c"]` where `c` cannot follow a dot (a ZEN keyword
-/// such as `true`); a column neither form reads back as refuses.
-fn zen_column(column: &str, at: usize) -> Result<String, Refusal> {
-    let root = super::ROW_ROOT;
-    for path in [format!("{root}.{column}"), format!("{root}[\"{column}\"]")] {
-        if matches!(
-            norn_expr::row_expression(&path, root),
-            Ok(Some(norn_ir::v2::row::RowExpr::Column(read))) if read == column
-        ) {
-            return Ok(path);
-        }
-    }
-    Err(refusal(
-        format!("column {column:?} has no ZEN path the engine reads back"),
-        at,
-    ))
-}
-
-/// A ZEN string literal holding exactly `text`. ZEN strings take no escapes:
-/// one ends at the next quote of its own kind, so `text` is quoted with a
-/// kind it does not contain, and text holding both kinds has no ZEN literal.
-fn zen_text(text: &str, at: usize) -> Result<String, Refusal> {
-    if !text.contains('"') {
-        Ok(format!("\"{text}\""))
-    } else if !text.contains('\'') {
-        Ok(format!("'{text}'"))
-    } else {
-        Err(refusal(
-            "a text holding both ' and \" has no exact ZEN literal; split it",
-            at,
-        ))
-    }
 }
 
 impl Lowering<'_> {
@@ -1059,6 +1014,38 @@ impl Lowering<'_> {
             properties.map(|property| property.id.as_str().to_owned())
         });
         std::iter::once("id".to_owned()).chain(stored).collect()
+    }
+
+    fn column_types_for(
+        &self,
+        object_type: &str,
+        prefix: &str,
+        optional: bool,
+    ) -> BTreeMap<String, norn_ir::v2::ty::CoreType> {
+        use norn_ir::v2::ty::CoreType;
+        let wrap = |ty: CoreType| {
+            if optional && !matches!(ty, CoreType::Option { .. }) {
+                CoreType::Option {
+                    inner: Box::new(ty),
+                }
+            } else {
+                ty
+            }
+        };
+        let mut out = BTreeMap::new();
+        out.insert(
+            format!("{prefix}id"),
+            wrap(CoreType::Text { max_bytes: 4096 }),
+        );
+        if let Some(Ok(object)) = self.catalog.object_type_named(object_type) {
+            for prop in object.properties.iter().filter(|p| !p.is_computed()) {
+                out.insert(
+                    format!("{prefix}{}", prop.id.as_str()),
+                    wrap(property_core_type(prop)),
+                );
+            }
+        }
+        out
     }
 
     fn scan(&mut self, source: &Source, at: usize) -> Result<String, Refusal> {
@@ -1168,6 +1155,9 @@ impl Lowering<'_> {
         let columns = self.columns(&join.source.name);
         scope.columns.insert(alias.clone(), columns);
         scope
+            .column_types
+            .extend(self.column_types_for(&join.source.name, &prefix, join.left));
+        scope
             .aliases
             .insert(alias, (join.source.name.clone(), prefix.clone()));
         let id = self.fresh("join");
@@ -1192,15 +1182,17 @@ impl Lowering<'_> {
             )]),
             base: select.from.alias.clone(),
             columns: BTreeMap::from([(select.from.alias.clone(), self.columns(&select.from.name))]),
+            column_types: self.column_types_for(&select.from.name, "", false),
         };
         for join in &select.joins {
             node = self.join(&node, &mut scope, join)?;
         }
         if let Some(filter) = &select.filter {
             let id = self.fresh("filter");
+            let (predicate, _) = scope.core_json(filter, 0)?;
             self.nodes.insert(
                 id.clone(),
-                json!({"op": "filter", "input": node, "predicate": scope.zen(filter, 0)?}),
+                json!({"op": "filter", "input": node, "predicate": predicate}),
             );
             node = id;
         }
@@ -1236,7 +1228,7 @@ impl Lowering<'_> {
                 return Err(refusal(format!("{name:?} is selected twice"), item.at));
             }
         }
-        let mut prepared: Vec<(String, String, usize)> = Vec::new();
+        let mut prepared: Vec<(String, Value, String, usize)> = Vec::new();
         let grain_columns: Vec<String> = std::iter::once(select.from.alias.clone())
             .chain(select.joins.iter().map(|join| join.source.alias.clone()))
             .map(|alias| scope.column(Some(&alias), "id", 0))
@@ -1274,7 +1266,8 @@ impl Lowering<'_> {
                         },
                         |(index, item)| name_of(item, index),
                     );
-                prepared.push((name.clone(), scope.zen(&value, *at)?, *at));
+                let (expr_val, expr_key) = scope.core_json(&value, *at)?;
+                prepared.push((name.clone(), expr_val, expr_key.clone(), *at));
                 if let Some(unit) = &grain_unit {
                     if !["day", "week", "month", "quarter", "year"].contains(&unit.as_str()) {
                         return Err(refusal(
@@ -1284,7 +1277,7 @@ impl Lowering<'_> {
                     }
                     group_by.push(json!({"column": name, "grain": unit}));
                 } else {
-                    carried.push((scope.zen(&value, *at)?, name.clone()));
+                    carried.push((expr_key, name.clone()));
                     group_by.push(json!({"column": name}));
                 }
                 keys.push((ex.clone(), name));
@@ -1336,20 +1329,22 @@ impl Lowering<'_> {
                         return Err(refusal("an aggregate takes one column", call.at));
                     };
                     let value_column = format!("{name}_value");
-                    prepared.push((value_column.clone(), scope.zen(arg, call.at)?, call.at));
+                    let (arg_val, arg_key) = scope.core_json(arg, call.at)?;
+                    prepared.push((value_column.clone(), arg_val, arg_key, call.at));
                     measures.push(json!({"name": name, "fn": function, "column": value_column}));
                 }
             }
             let projected = self.fresh("prepared");
             let mut columns: Vec<Value> = Vec::new();
             let mut value_of: BTreeMap<String, String> = BTreeMap::new();
-            let ids = grain_columns
-                .iter()
-                .map(|id| (id.clone(), format!("input.{id}"), 0));
-            for (name, expression, at) in ids.chain(prepared) {
-                match value_of.insert(name.clone(), expression.clone()) {
+            let ids = grain_columns.iter().map(|id| {
+                let (expr_val, expr_key) = scope.direct_column_json(id);
+                (id.clone(), expr_val, expr_key, 0)
+            });
+            for (name, expression, expr_key, at) in ids.chain(prepared) {
+                match value_of.insert(name.clone(), expr_key.clone()) {
                     None => columns.push(json!({"name": name, "expression": expression})),
-                    Some(earlier) if earlier == expression => {}
+                    Some(earlier) if earlier == expr_key => {}
                     Some(_) => {
                         return Err(refusal(
                             format!("{name:?} names two columns before grouping; alias it apart"),
@@ -1390,17 +1385,15 @@ impl Lowering<'_> {
                 continue;
             }
             seen.insert(name.clone());
-            let expression = scope.zen(&item.ex, item.at)?;
-            carried.push((expression.clone(), name.clone()));
+            let (expression, expr_key) = scope.core_json(&item.ex, item.at)?;
+            carried.push((expr_key, name.clone()));
             columns.push(json!({"name": name, "expression": expression}));
         }
         for column in &grain_columns {
             if !seen.contains(column) {
-                carried.push((format!("input.{column}"), column.clone()));
-                columns.insert(
-                    0,
-                    json!({"name": column, "expression": format!("input.{column}")}),
-                );
+                let (expression, expr_key) = scope.direct_column_json(column);
+                carried.push((expr_key, column.clone()));
+                columns.insert(0, json!({"name": column, "expression": expression}));
             }
         }
         let id = self.fresh("selected");
@@ -2143,13 +2136,10 @@ mod properties {
         ";",
     ];
 
-    /// `ex` reads a column that no ZEN path reads back.
+    /// `ex` reads a column that cannot be resolved in `scope`.
     fn pathless(ex: &Ex, scope: &Scope) -> bool {
         match ex {
-            Ex::Column(alias, column) => scope
-                .column(alias.as_deref(), column, 0)
-                .and_then(|name| super::zen_column(&name, 0))
-                .is_err(),
+            Ex::Column(alias, column) => scope.column(alias.as_deref(), column, 0).is_err(),
             Ex::Not(inner) | Ex::Negate(inner) | Ex::IsNull(inner, _) => pathless(inner, scope),
             Ex::Binary(_, left, right) => pathless(left, scope) || pathless(right, scope),
             Ex::Case(condition, then, otherwise) => {
@@ -2270,6 +2260,7 @@ mod properties {
                 )]),
                 base: "o".to_owned(),
                 columns: std::collections::BTreeMap::new(),
+                column_types: std::collections::BTreeMap::new(),
             };
             let catalog = EffectiveCatalog::from_artifacts_with_registry(&pool(), &BTreeSet::new());
             let plan = match lower_sql(&sql, &catalog) {
@@ -2289,22 +2280,29 @@ mod properties {
                 }
             };
             let nodes = plan.nodes.as_object().expect("nodes");
-            let predicate = nodes
-                .values()
-                .find(|node| node["op"] == "filter")
-                .and_then(|node| node["predicate"].as_str())
-                .expect("a filter node");
-            let projected = nodes
-                .values()
-                .filter(|node| node["op"] == "project")
-                .flat_map(|node| node["columns"].as_array().into_iter().flatten())
-                .find(|column| column["name"] == "v")
-                .and_then(|column| column["expression"].as_str())
-                .expect("the projected value");
-            for (zen, ex) in [(predicate, select.filter.as_ref().expect("filter")), (projected, &select.items[0].ex)] {
-                let tree = norn_expr::row_expression(zen, "input")
-                    .map_err(|error| TestCaseError::fail(format!("{zen:?} does not parse: {error}")))?;
-                prop_assert_eq!(tree, expected(ex, &scope), "SQL {} lowered to {:?}", sql, zen);
+            let predicate: norn_ir::v2::core::CoreProgram = serde_json::from_value(
+                nodes
+                    .values()
+                    .find(|node| node["op"] == "filter")
+                    .and_then(|node| node.get("predicate"))
+                    .expect("a filter node")
+                    .clone(),
+            )
+            .expect("filter CoreProgram");
+            let projected: norn_ir::v2::core::CoreProgram = serde_json::from_value(
+                nodes
+                    .values()
+                    .filter(|node| node["op"] == "project")
+                    .flat_map(|node| node["columns"].as_array().into_iter().flatten())
+                    .find(|column| column["name"] == "v")
+                    .and_then(|column| column.get("expression"))
+                    .expect("the projected value")
+                    .clone(),
+            )
+            .expect("projected CoreProgram");
+            for (program, ex) in [(&predicate, select.filter.as_ref().expect("filter")), (&projected, &select.items[0].ex)] {
+                let tree = norn_expr::row_expression(program, "input");
+                prop_assert_eq!(tree, expected(ex, &scope), "SQL {} lowered to {:?}", sql, program);
             }
         }
 

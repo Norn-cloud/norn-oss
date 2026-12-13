@@ -146,10 +146,13 @@ fn graph_destinations(payload: &JsonValue, destinations: &mut BTreeSet<(String, 
             let Some(id) = string(column, "id") else {
                 continue;
             };
-            let Some(source) = string(row, id).filter(|source| has_absolute_url(source)) else {
+            let Some(cell_val) = get(row, id) else {
                 continue;
             };
-            for record in norn_expr::object_literals(source).into_iter().flatten() {
+            let Some(program) = crate::core_expr::decode_core_program(cell_val) else {
+                continue;
+            };
+            for record in norn_expr::object_literals(&program) {
                 let Some(norn_expr::FieldValue::String(kind)) = record.fields.get("kind") else {
                     continue;
                 };
@@ -225,8 +228,4 @@ fn http_host(url: &str) -> Option<String> {
     };
     let normalized = canonical_bare(host);
     (!normalized.is_empty()).then_some(normalized)
-}
-
-fn has_absolute_url(source: &str) -> bool {
-    source.contains("://")
 }

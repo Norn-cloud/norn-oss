@@ -34,6 +34,7 @@ mod concept_roles;
 pub mod connector_path;
 pub mod consistency;
 pub mod consumption;
+pub(crate) mod core_expr;
 pub mod core_preservation;
 /// Data-path lockfile and monotone-widening semantic delta gate (`#409`).
 pub mod data_path_lock;

@@ -11,7 +11,8 @@ use norn_mc::{FieldDomain, FieldValue, LifecycleModel, McProgram};
 use serde_json::Value;
 
 use super::{Act, Exact, Kind, Law, MAX_INT_VALUES, MILLIS_PER_TICK};
-use crate::v2_ext::{array, at, decode, each_op};
+use crate::core_expr::each_op;
+use crate::v2_ext::{array, at, decode};
 
 pub(super) fn kind(artifact: &str, object: &Value, payload: &Value) -> Kind {
     let mut fields = BTreeMap::new();

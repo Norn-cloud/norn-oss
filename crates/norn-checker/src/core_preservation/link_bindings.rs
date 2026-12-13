@@ -180,14 +180,13 @@ fn synchronous_rule_bound_links(
     let Some(admitted_links) = schema_admitted_add_links(rule, object_kind) else {
         return BTreeSet::new();
     };
-    let Some(links_expr) = unconditional_links_expression(rule) else {
+    let Some(links_program) = unconditional_links_expression(rule) else {
         return BTreeSet::new();
     };
-    let expected_source_key = format!("event.input.{object_id_field}");
     extract_guaranteed_add_links(
-        &links_expr,
+        &links_program,
         object_kind,
-        &expected_source_key,
+        object_id_field,
         &admitted_links,
     )
 }
@@ -243,7 +242,9 @@ fn enum_contains(schema: &JsonValue, expected: &str) -> bool {
 
 /// Extract the final expression writing `key == "links"` when the JDM graph is
 /// an unconditional straight-line chain `InputNode -> ExpressionNode* -> OutputNode`.
-fn unconditional_links_expression(rule: &ArtifactEnvelope) -> Option<String> {
+fn unconditional_links_expression(
+    rule: &ArtifactEnvelope,
+) -> Option<norn_ir::v2::core::CoreProgram> {
     let graph = crate::jdm_profile::decode_graph(rule)?;
     let mut nodes: BTreeMap<&str, &JdmNode> = BTreeMap::new();
     let mut input_id: Option<&str> = None;
@@ -288,7 +289,7 @@ fn unconditional_links_expression(rule: &ArtifactEnvelope) -> Option<String> {
 
     let mut current = start;
     let mut seen = BTreeSet::new();
-    let mut last_links_expr: Option<String> = None;
+    let mut last_links_expr: Option<norn_ir::v2::core::CoreProgram> = None;
     loop {
         if !seen.insert(current) {
             return None;
@@ -312,8 +313,8 @@ fn unconditional_links_expression(rule: &ArtifactEnvelope) -> Option<String> {
             if top_level_output {
                 for expr in &content.expressions {
                     if expr.key == "links" {
-                        last_links_expr = (top_level_input && single_mode)
-                            .then(|| expr.value.as_str().to_owned());
+                        last_links_expr =
+                            (top_level_input && single_mode).then(|| expr.value.clone());
                     } else if expr.key.starts_with("links.") {
                         last_links_expr = None;
                     }
@@ -328,162 +329,88 @@ fn unconditional_links_expression(rule: &ArtifactEnvelope) -> Option<String> {
 }
 
 fn extract_guaranteed_add_links(
-    source: &str,
+    program: &norn_ir::v2::core::CoreProgram,
     object_kind: &str,
-    expected_source_key: &str,
+    object_id_field: &str,
     admitted_links: &BTreeSet<String>,
 ) -> BTreeSet<String> {
+    use norn_ir::v2::core::{Literal, Op};
+
     let mut bound = BTreeSet::new();
-    let Some(inner) = source
-        .trim()
-        .strip_prefix('[')
-        .and_then(|rest| rest.strip_suffix(']'))
-    else {
+    if !program.params.is_empty() || !program.tables.is_empty() {
         return bound;
+    }
+    let bindings: BTreeMap<_, _> = program
+        .body
+        .lets
+        .iter()
+        .map(|binding| (binding.id, &binding.op))
+        .collect();
+    fn collect_list_items(
+        id: norn_ir::v2::idx::ValueId,
+        bindings: &BTreeMap<norn_ir::v2::idx::ValueId, &Op>,
+        depth: usize,
+        out: &mut Vec<norn_ir::v2::idx::ValueId>,
+    ) -> bool {
+        if depth > 64 {
+            return false;
+        }
+        match bindings.get(&id) {
+            Some(Op::List { items }) => {
+                out.extend_from_slice(items);
+                true
+            }
+            Some(Op::ListConcat { lhs, rhs }) => {
+                collect_list_items(*lhs, bindings, depth.saturating_add(1), out)
+                    && collect_list_items(*rhs, bindings, depth.saturating_add(1), out)
+            }
+            _ => false,
+        }
+    }
+
+    let mut items = Vec::new();
+    if !collect_list_items(program.body.result, &bindings, 0, &mut items) {
+        return bound;
+    }
+    let text_of = |id| match bindings.get(&id) {
+        Some(Op::Const {
+            value: Literal::Text(s) | Literal::Enum(s),
+        }) => Some(s.as_str()),
+        _ => None,
     };
-    for element in split_top_level(inner, ',') {
-        let Some(fields) = parse_object_literal_fields(element.trim()) else {
+    let reads_source_key = |id| match bindings.get(&id) {
+        Some(Op::Read { path }) => {
+            (path.alias == "event"
+                && path.hops.len() == 1
+                && path.hops[0].as_str() == "input"
+                && path.property.as_str() == object_id_field)
+                || (path.alias == "input"
+                    && path.hops.is_empty()
+                    && path.property.as_str() == object_id_field)
+        }
+        _ => false,
+    };
+    for item in items {
+        let Some(Op::Record { fields }) = bindings.get(item) else {
             continue;
         };
-        let op_ok = fields
-            .get("op")
-            .and_then(|raw| parse_string_literal(raw))
-            .is_some_and(|op| op == "add");
-        let source_type_ok = fields
-            .get("sourceType")
-            .and_then(|raw| parse_string_literal(raw))
-            .is_some_and(|st| st == object_kind);
+        let op_ok = fields.get("op").and_then(|&id| text_of(id)) == Some("add");
+        let source_type_ok =
+            fields.get("sourceType").and_then(|&id| text_of(id)) == Some(object_kind);
         let source_key_ok = fields
             .get("sourceKey")
-            .is_some_and(|raw| normalize_expr_path(raw) == expected_source_key);
+            .is_some_and(|&id| reads_source_key(id));
         let link_id = fields
             .get("link")
-            .and_then(|raw| parse_string_literal(raw))
-            .filter(|id| admitted_links.contains(id));
+            .and_then(|&id| text_of(id))
+            .filter(|id| admitted_links.contains(*id));
         if op_ok
             && source_type_ok
             && source_key_ok
             && let Some(link_id) = link_id
         {
-            bound.insert(link_id);
+            bound.insert(link_id.to_owned());
         }
     }
     bound
-}
-
-fn parse_object_literal_fields(raw: &str) -> Option<BTreeMap<String, String>> {
-    let body = raw.strip_prefix('{')?.strip_suffix('}')?;
-    let mut fields = BTreeMap::new();
-    for entry in split_top_level(body, ',') {
-        let trimmed = entry.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let (key_raw, value_raw) = split_once_top_level(trimmed, ':')?;
-        let key_trimmed = key_raw.trim();
-        let key = parse_string_literal(key_trimmed).unwrap_or_else(|| key_trimmed.to_owned());
-        if key.is_empty() {
-            return None;
-        }
-        fields.insert(key, value_raw.trim().to_owned());
-    }
-    Some(fields)
-}
-
-fn parse_string_literal(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    for quote in ['\'', '"'] {
-        if let Some(inner) = trimmed
-            .strip_prefix(quote)
-            .and_then(|rest| rest.strip_suffix(quote))
-            && !inner.contains(quote)
-        {
-            return Some(inner.to_owned());
-        }
-    }
-    None
-}
-
-fn normalize_expr_path(raw: &str) -> String {
-    raw.chars().filter(|ch| !ch.is_whitespace()).collect()
-}
-
-fn split_top_level(input: &str, delimiter: char) -> Vec<String> {
-    let mut parts = Vec::new();
-    let mut current = String::new();
-    let mut quote: Option<char> = None;
-    let mut depth: usize = 0;
-
-    for ch in input.chars() {
-        if let Some(active) = quote {
-            current.push(ch);
-            if ch == active {
-                quote = None;
-            }
-            continue;
-        }
-        match ch {
-            '\'' | '"' | '`' => {
-                quote = Some(ch);
-                current.push(ch);
-            }
-            '(' | '[' | '{' => {
-                depth = depth.saturating_add(1);
-                current.push(ch);
-            }
-            ')' | ']' | '}' => {
-                depth = depth.saturating_sub(1);
-                current.push(ch);
-            }
-            c if c == delimiter && depth == 0 => {
-                parts.push(std::mem::take(&mut current));
-            }
-            _ => current.push(ch),
-        }
-    }
-    if !current.trim().is_empty() {
-        parts.push(current);
-    }
-    parts
-}
-
-fn split_once_top_level(input: &str, delimiter: char) -> Option<(String, String)> {
-    let mut left = String::new();
-    let mut right = String::new();
-    let mut found = false;
-    let mut quote: Option<char> = None;
-    let mut depth: usize = 0;
-
-    for ch in input.chars() {
-        if found {
-            right.push(ch);
-            continue;
-        }
-        if let Some(active) = quote {
-            left.push(ch);
-            if ch == active {
-                quote = None;
-            }
-            continue;
-        }
-        match ch {
-            '\'' | '"' | '`' => {
-                quote = Some(ch);
-                left.push(ch);
-            }
-            '(' | '[' | '{' => {
-                depth = depth.saturating_add(1);
-                left.push(ch);
-            }
-            ')' | ']' | '}' => {
-                depth = depth.saturating_sub(1);
-                left.push(ch);
-            }
-            c if c == delimiter && depth == 0 => {
-                found = true;
-            }
-            _ => left.push(ch),
-        }
-    }
-    found.then_some((left, right))
 }

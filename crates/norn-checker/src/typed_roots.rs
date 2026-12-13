@@ -66,15 +66,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_expr::env::INPUT_RECORD;
-use norn_expr::{
-    EnvOptions, Expression, InferredType, RootCostBounds, Type, ZenTypeEnv,
-    check_expression_with_root_bounds,
-};
+use norn_expr::{EnvOptions, Type, ZenTypeEnv};
+use norn_ir::v2::core::CoreProgram;
 use norn_ir::{
     ActionAggregateInput, ActionCommand, ActionCommandOperation, ActionInputDerivation, ActionRoot,
     ArtifactDependency, ArtifactEnvelope, ArtifactKind, ArtifactPayload, Diagnostic,
     DiagnosticRemediation, DiagnosticSeverity, JsonValue, RULE_IR_V2_VERSION, ResourceLimitProfile,
-    SliceDeclaration, SliceKey, ZenExpression,
+    SliceDeclaration, SliceKey,
 };
 
 mod action_expression;
@@ -82,6 +80,7 @@ mod action_expression;
 use self::action_expression::{
     ActionExpressionSite, check_action_command_expression, check_action_expression_with_cost,
 };
+use crate::core_expr::{abs_may_be_null, admit_program_against_env, refined_derivation_type};
 use crate::expression_diagnostics::{ExpressionDiagnostics, ExpressionLocations};
 
 use crate::envelope::{
@@ -260,25 +259,14 @@ pub(crate) fn validate_action_typed_members(
         }
     }
 
-    if let Some(preconditions) = decode_member!(
-        Vec<norn_ir::ZenExpression>,
+    let _preconditions = decode_member!(
+        Vec<CoreProgram>,
         payload,
         "preconditions",
         ACTION_CODE,
         diagnostics,
         artifact_id
-    ) {
-        for (index, precondition) in preconditions.iter().enumerate() {
-            if precondition.as_str().trim().is_empty() {
-                diagnostics.push(invalid_diagnostic(
-                    ACTION_CODE,
-                    "precondition must be a non-empty ZEN Expression",
-                    format!("payload.preconditions[{index}]"),
-                    artifact_id,
-                ));
-            }
-        }
-    }
+    );
 
     let derivations = validate_action_derivations(payload, diagnostics, artifact_id);
     validate_action_slice(payload, &derivations, diagnostics, artifact_id);
@@ -932,14 +920,6 @@ fn validate_action_derivation_declarations(
                 artifact_id,
             ));
         }
-        if derivation.expression.as_str().trim().is_empty() {
-            diagnostics.push(invalid_diagnostic(
-                ACTION_CODE,
-                "derivation expression must be a non-empty ZEN Expression",
-                format!("{path}.expression"),
-                artifact_id,
-            ));
-        }
         if let Some(previous) =
             input_requirements.insert(derivation.field.clone(), derivation.input_required)
             && previous != derivation.input_required
@@ -974,9 +954,7 @@ fn validate_action_derivation_steps(
     let mut fields = action_input_fields(input_schema, optional_targets, required_targets);
     let mut result = ActionDerivationCheck::default();
     for (index, derivation) in derive.iter().enumerate() {
-        if action_input_field_type(Some(input_schema), &derivation.field).is_none()
-            || derivation.expression.as_str().trim().is_empty()
-        {
+        if action_input_field_type(Some(input_schema), &derivation.field).is_none() {
             continue;
         }
         let Some(expected) = action_derivation_target_type(Some(input_schema), &derivation.field)
@@ -1002,52 +980,23 @@ fn validate_action_derivation_steps(
             return result;
         };
         let path = format!("payload.derive[{index}].expression");
-        let expression = match Expression::compile(derivation.expression.as_str()) {
-            Ok(expression) => expression,
-            Err(error) => {
-                diagnostics.push(invalid_diagnostic(
-                    ACTION_CODE,
-                    format!(
-                        "derivation expression {:?} does not compile: {error}",
-                        derivation.expression.as_str()
-                    ),
-                    path,
-                    artifact_id,
-                ));
-                continue;
-            }
-        };
-        match check_expression_with_root_bounds(
-            &expression,
-            &environment,
-            &expected,
-            &action_input_expression_limits(),
-            &action_expression_root_bounds(&environment),
-        ) {
-            Ok(checked) => {
-                result.cost = result.cost.saturating_add(checked.cost().units());
-                result.final_may_be_null.insert(
-                    derivation.field.clone(),
-                    matches!(
-                        checked.inferred(),
-                        InferredType::Null | InferredType::Optional(_)
-                    ),
-                );
+        let budget = action_input_expression_limits().turn.fuel_units;
+        match admit_program_against_env(&derivation.expression, &environment, &expected, budget) {
+            Ok(admitted) => {
+                result.cost = result.cost.saturating_add(admitted.report().cost_bound);
+                result
+                    .final_may_be_null
+                    .insert(derivation.field.clone(), abs_may_be_null(admitted.range()));
                 if let Some(fields) = fields.as_mut() {
                     fields.insert(
                         derivation.field.clone(),
-                        refined_derivation_type(expected, checked.inferred()),
+                        refined_derivation_type(expected, admitted.range()),
                     );
                 }
             }
-            Err(findings) => diagnostics.push_findings(
-                findings,
-                derivation.expression.as_str(),
-                &path,
-                "derivation",
-                ACTION_CODE,
-                artifact_id,
-            ),
+            Err(error) => {
+                diagnostics.push_core_error(error, &path, "derivation", ACTION_CODE, artifact_id);
+            }
         }
     }
     result
@@ -1112,11 +1061,11 @@ fn check_action_input_preconditions(
     };
     let mut aggregate_cost = 0_u64;
     for (index, value) in preconditions.iter().enumerate() {
-        let Some(source) = value.as_string() else {
+        let Some(program) = crate::core_expr::decode_core_program(value) else {
             continue;
         };
         if let Some(cost) = check_action_expression_with_cost(
-            &ZenExpression(source.to_owned()),
+            &program,
             &Type::Bool,
             &environment,
             ActionExpressionSite {
@@ -1221,44 +1170,6 @@ fn action_input_expression_limits() -> ResourceLimitProfile {
     limits
 }
 
-/// The kernel independently bounds effective input and the resolved slice.
-/// Flat aliases duplicate input positions, so conservatively give each alias
-/// its own input-sized pool instead of pretending its bytes are disjoint from
-/// `input`. Input record lists have only the byte cap, not the slice record cap.
-pub(crate) fn action_expression_root_bounds(
-    environment: &ZenTypeEnv,
-) -> BTreeMap<String, RootCostBounds> {
-    let limits = ResourceLimitProfile::norn_limits_v1();
-    environment
-        .variables()
-        .keys()
-        .map(|root| {
-            let bound = if root == "slice" {
-                RootCostBounds {
-                    max_canonical_bytes: limits.slice.max_canonical_bytes,
-                    max_records: u64::from(limits.slice.max_records),
-                }
-            } else {
-                RootCostBounds {
-                    max_canonical_bytes: limits.envelope.max_output_bytes,
-                    max_records: u64::MAX,
-                }
-            };
-            (root.clone(), bound)
-        })
-        .collect()
-}
-
-pub(crate) fn refined_derivation_type(expected: Type, inferred: &InferredType) -> Type {
-    if matches!(inferred, InferredType::Null | InferredType::Optional(_)) {
-        expected.optional()
-    } else if let Type::Optional(inner) = expected {
-        *inner
-    } else {
-        expected
-    }
-}
-
 pub(crate) fn action_post_derivation_fields_prefix(
     schema: &JsonValue,
     all_derive: &[ActionInputDerivation],
@@ -1276,22 +1187,16 @@ pub(crate) fn action_post_derivation_fields_prefix(
         .collect();
     let mut fields = action_input_fields(schema, &optional, &required)?;
     let mut cost = 0_u64;
+    let budget = action_input_expression_limits().turn.fuel_units;
     for step in all_derive.iter().take(limit) {
         let environment = action_derivation_environment(fields.clone())?;
         let expected = action_input_field_type(Some(schema), &step.field)?;
-        let expression = Expression::compile(step.expression.as_str()).ok()?;
-        let checked = check_expression_with_root_bounds(
-            &expression,
-            &environment,
-            &expected,
-            &action_input_expression_limits(),
-            &action_expression_root_bounds(&environment),
-        )
-        .ok()?;
-        cost = cost.saturating_add(checked.cost().units());
+        let admitted =
+            admit_program_against_env(&step.expression, &environment, &expected, budget).ok()?;
+        cost = cost.saturating_add(admitted.report().cost_bound);
         fields.insert(
             step.field.clone(),
-            refined_derivation_type(expected, checked.inferred()),
+            refined_derivation_type(expected, admitted.range()),
         );
     }
     Some((fields, cost))
@@ -1927,40 +1832,104 @@ fn bind_exact_rule_graph(
     let Ok(root) = serde_json::from_str::<norn_ir::RuleRoot>(&text) else {
         return;
     };
-    match norn_expr::graph::bind_located(&root, norn_expr::temporal::TzdbBundle::default_bundle()) {
+    let input_json = JsonValue::Object(root.input_schema.clone());
+    let output_json = JsonValue::Object(root.output_schema.clone());
+    if !norn_expr::schema::contains_exact_annotation(&input_json)
+        && !norn_expr::schema::contains_exact_annotation(&output_json)
+    {
+        return;
+    }
+    let input = match norn_expr::schema::Schema::parse(&input_json, "input") {
+        Ok(schema) => schema,
         Err(error) => {
-            if let Some(cost) = error.cost {
-                let path = format!(
-                    "payload.graph.nodes[{}].content.expressions[{}].value",
-                    cost.node, cost.assignment
-                );
-                diagnostics.push_findings(
-                    vec![cost.diagnostic],
-                    &cost.source,
+            diagnostics.push(invalid_diagnostic(
+                "core.values.inexact",
+                error.reason,
+                "payload.inputSchema",
+                artifact_id,
+            ));
+            return;
+        }
+    };
+    let output = match norn_expr::schema::Schema::parse(&output_json, "output") {
+        Ok(schema) => schema,
+        Err(error) => {
+            diagnostics.push(invalid_diagnostic(
+                "core.values.inexact",
+                error.reason,
+                "payload.outputSchema",
+                artifact_id,
+            ));
+            return;
+        }
+    };
+    let Some(graph) = root.graph.as_ref() else {
+        diagnostics.push(invalid_diagnostic(
+            "core.values.inexact",
+            "exact schemas require a graph",
+            "payload.graph",
+            artifact_id,
+        ));
+        return;
+    };
+    let mut records = BTreeMap::new();
+    let input_type = input.expression_type("exact.input", &mut records);
+    let output_type = output.expression_type("exact.output", &mut records);
+    let Type::Record(input_name) = input_type else {
+        diagnostics.push(invalid_diagnostic(
+            "core.values.inexact",
+            "exact input must be a record",
+            "payload.inputSchema",
+            artifact_id,
+        ));
+        return;
+    };
+    let Some(fields) = records.get(&input_name).cloned() else {
+        return;
+    };
+    let output_fields = match &output_type {
+        Type::Record(output_name) => records.get(output_name).cloned().unwrap_or_default(),
+        _ => BTreeMap::new(),
+    };
+    let Ok(mut env) =
+        ZenTypeEnv::input_only_with_records(records, fields.clone(), EnvOptions::default())
+    else {
+        diagnostics.push(invalid_diagnostic(
+            "core.values.inexact",
+            "exact graph environment cannot be derived",
+            "payload.graph",
+            artifact_id,
+        ));
+        return;
+    };
+    for (name, ty) in fields {
+        if let Ok(next) = env.bind_operand(&name, ty) {
+            env = next;
+        }
+    }
+    let budget = ResourceLimitProfile::norn_limits_v1().turn.fuel_units;
+    for (node_index, node) in graph.nodes.iter().enumerate() {
+        let norn_ir::JdmNode::ExpressionNode { content, .. } = node else {
+            continue;
+        };
+        for (expr_index, assignment) in content.expressions.iter().enumerate() {
+            let expected = output_fields
+                .get(&assignment.key)
+                .cloned()
+                .unwrap_or(Type::Json);
+            let path = format!(
+                "payload.graph.nodes[{node_index}].content.expressions[{expr_index}].value"
+            );
+            if let Err(error) =
+                admit_program_against_env(&assignment.value, &env, &expected, budget)
+            {
+                diagnostics.push_core_error(
+                    error,
                     &path,
                     "assignment",
                     "core.values.inexact",
                     artifact_id,
                 );
-            } else {
-                diagnostics.push(invalid_diagnostic(
-                    "core.values.inexact",
-                    error.message,
-                    "payload.graph",
-                    artifact_id,
-                ));
-            }
-        }
-        Ok(bindings) => {
-            for note in bindings.into_iter().flat_map(|binding| binding.notes) {
-                let mut diagnostic =
-                    invalid_diagnostic(note.code, note.message, "payload.graph", artifact_id);
-                diagnostic.severity = if note.code == "core.values.literal_unit" {
-                    norn_ir::DiagnosticSeverity::Info
-                } else {
-                    norn_ir::DiagnosticSeverity::Error
-                };
-                diagnostics.push(diagnostic);
             }
         }
     }

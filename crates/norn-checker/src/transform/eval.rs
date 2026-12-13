@@ -427,11 +427,39 @@ fn scan(plan: &TransformPlan, input: &TransformInput, alias: &str) -> Result<Vec
 }
 
 fn eval_expr(expr: &TypedExpression, row: &Row, fuel: &mut TurnFuel) -> Result<Value, EvalError> {
-    let ctx = Value::object([(ROW_ROOT, Value::Object(row.values.clone()))]);
-    let attempt = fuel.spend(|b| {
-        expr.expression
-            .evaluate_admitted_metered(&ctx, b, &expr.env, &expr.expected)
-    });
+    let mut reads = BTreeMap::new();
+    for (path, ty) in expr.core.read_types() {
+        if path.alias != ROW_ROOT || !path.hops.is_empty() {
+            return Err(EvalError::Expression(format!(
+                "unexpected read path {:?}.{}",
+                path.alias,
+                path.property.as_str()
+            )));
+        }
+        match row.values.get(path.property.as_str()) {
+            Some(raw) => {
+                let decoded = crate::core_expr::expr_value_to_core(ty, raw).ok_or_else(|| {
+                    EvalError::Expression(format!(
+                        "row value for {:?} does not match {ty:?}",
+                        path.property.as_str()
+                    ))
+                })?;
+                if let Some(present) = decoded.into_snapshot_read() {
+                    reads.insert(path.clone(), present);
+                }
+            }
+            None if matches!(ty, norn_ir::v2::ty::CoreType::Option { .. }) => {}
+            None => {
+                return Err(EvalError::Expression(format!(
+                    "missing required row column {:?}",
+                    path.property.as_str()
+                )));
+            }
+        }
+    }
+    let inputs = norn_core::ValidatedInputs::new(&expr.core, Vec::new(), reads)
+        .map_err(|e| EvalError::Expression(e.to_string()))?;
+    let attempt = fuel.spend(|b| norn_expr::evaluate_core_metered(&expr.core, &inputs, b));
     match attempt.result {
         Ok(value) => Ok(value.into_value()),
         Err(e) => Err(if matches!(e, ExprError::BudgetExhausted { .. }) {

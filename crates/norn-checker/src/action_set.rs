@@ -66,13 +66,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_expr::{EnvOptions, Expression, FieldSource, RecordType, Type, ZenTypeEnv};
+use norn_expr::{EnvOptions, FieldSource, RecordType, Type, ZenTypeEnv};
+use norn_ir::v2::core::CoreProgram;
 use norn_ir::{
     ActionAggregateInput, ActionEffectProgram, ActionEffectTarget, ActionRoot, AggregateFunction,
     ArtifactEnvelope, ArtifactKind, ArtifactPayload, DiagnosticRemediation, DiagnosticSeverity,
     EntityMutationAuthority, JsonObject, JsonValue, ObjectTypeName, OwnedCollectionAction,
-    PropertyAdditivity, PropertyId, SliceKey, TransitionId, UpsertWriteMode, WriteChange,
-    ZenExpression,
+    PropertyAdditivity, PropertyId, ResourceLimitProfile, SliceKey, TransitionId, UpsertWriteMode,
+    WriteChange,
 };
 
 use crate::artifact_set::scope_finding;
@@ -2120,34 +2121,19 @@ fn owned_row_expression_invalid(artifact: &ArtifactEnvelope, message: String) ->
 
 fn owned_row_precondition_findings(
     artifact: &ArtifactEnvelope,
-    preconditions: &[ZenExpression],
+    preconditions: &[CoreProgram],
     row_env: &ZenTypeEnv,
 ) -> Vec<Diagnostic> {
+    let budget = ResourceLimitProfile::norn_limits_v1().turn.fuel_units;
     let mut findings = Vec::new();
-    for precondition in preconditions {
-        match Expression::compile(precondition.as_str()) {
-            Ok(expression) => {
-                if let Err(errors) = expression.check_typed(row_env, &Type::Bool) {
-                    findings.extend(errors.into_iter().map(|error| {
-                        owned_row_expression_invalid(
-                            artifact,
-                            format!(
-                                "row precondition {:?} is invalid: {} ({})",
-                                precondition.as_str(),
-                                error.message,
-                                error.code
-                            ),
-                        )
-                    }));
-                }
-            }
-            Err(error) => findings.push(owned_row_expression_invalid(
+    for (index, precondition) in preconditions.iter().enumerate() {
+        if let Err(error) =
+            crate::core_expr::admit_program_against_env(precondition, row_env, &Type::Bool, budget)
+        {
+            findings.push(owned_row_expression_invalid(
                 artifact,
-                format!(
-                    "row precondition {:?} does not compile: {error}",
-                    precondition.as_str()
-                ),
-            )),
+                format!("row precondition #{index} is invalid: {}", error.message),
+            ));
         }
     }
     findings
@@ -2155,13 +2141,14 @@ fn owned_row_precondition_findings(
 
 fn owned_row_derivation_findings(
     artifact: &ArtifactEnvelope,
-    derivations: &BTreeMap<PropertyId, ZenExpression>,
+    derivations: &BTreeMap<PropertyId, CoreProgram>,
     child_type: &ObjectTypeName,
     base_env: &ZenTypeEnv,
     derive_env: &ZenTypeEnv,
 ) -> Vec<Diagnostic> {
+    let budget = ResourceLimitProfile::norn_limits_v1().turn.fuel_units;
     let mut findings = Vec::new();
-    for (property, source) in derivations {
+    for (property, program) in derivations {
         let expected = base_env
             .record(child_type.as_str())
             .and_then(|record| record.fields.get(property.as_str()))
@@ -2176,29 +2163,17 @@ fn owned_row_derivation_findings(
             ));
             continue;
         };
-        match Expression::compile(source.as_str()) {
-            Ok(expression) => {
-                if let Err(errors) = expression.check_typed(derive_env, &expected) {
-                    findings.extend(errors.into_iter().map(|error| {
-                        owned_row_expression_invalid(
-                            artifact,
-                            format!(
-                                "row derivation for {:?} is invalid: {} ({})",
-                                property.as_str(),
-                                error.message,
-                                error.code
-                            ),
-                        )
-                    }));
-                }
-            }
-            Err(error) => findings.push(owned_row_expression_invalid(
+        if let Err(error) =
+            crate::core_expr::admit_program_against_env(program, derive_env, &expected, budget)
+        {
+            findings.push(owned_row_expression_invalid(
                 artifact,
                 format!(
-                    "row derivation for {:?} does not compile: {error}",
-                    property.as_str()
+                    "row derivation for {:?} is invalid: {}",
+                    property.as_str(),
+                    error.message
                 ),
-            )),
+            ));
         }
     }
     findings

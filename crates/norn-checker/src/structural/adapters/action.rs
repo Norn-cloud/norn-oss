@@ -55,7 +55,7 @@ pub(super) fn adapt_action(
     attach_v2_action_semantics(&mut g, root, json_val);
     attach_action_metadata(&mut g, root, &action);
     for (idx, pre) in action.preconditions.iter().enumerate() {
-        let norm = CanonicalNormalizer::normalize(pre.as_str());
+        let norm = CanonicalNormalizer::program(pre);
         attach_child(&mut g, root, format!("pre:{}", norm.digest), "precondition");
         predicates.push(ExtractedPredicate {
             surface: IrSurface::Action,
@@ -65,7 +65,7 @@ pub(super) fn adapt_action(
         });
     }
     for derive in &action.derive {
-        let norm = CanonicalNormalizer::normalize(derive.expression.as_str());
+        let norm = CanonicalNormalizer::program(&derive.expression);
         attach_child(
             &mut g,
             root,
@@ -438,7 +438,7 @@ fn attach_owned_collections(
             "has_collection",
         );
         for (p_idx, pre) in col.preconditions.iter().enumerate() {
-            let norm = CanonicalNormalizer::normalize(pre.as_str());
+            let norm = CanonicalNormalizer::program(pre);
             attach_child(
                 g,
                 col_node,
@@ -453,7 +453,7 @@ fn attach_owned_collections(
             });
         }
         for (prop, expr) in &col.derive {
-            let norm = CanonicalNormalizer::normalize(expr.as_str());
+            let norm = CanonicalNormalizer::program(expr);
             attach_child(
                 g,
                 col_node,

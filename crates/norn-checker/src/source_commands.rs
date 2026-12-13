@@ -525,8 +525,8 @@ fn check_binding(
     let target = crate::entity_object_type(entity)?.ok_or("source target is not an object type")?;
     if target.root.object_type.name != entry.object_type
         || map.source.nested_in.is_some()
-        || map.subject.as_str().trim() != "input.name"
-        || map.source_record.as_str().trim() != "input.name"
+        || norn_ir::direct_input_column(&map.subject) != Some("name")
+        || norn_ir::direct_input_column(&map.source_record) != Some("name")
     {
         return Err("source target must preserve the parent source document identity".to_owned());
     }
@@ -560,7 +560,7 @@ fn check_binding(
         .find(|property| property.property.as_str() == command.modified_property)
         .ok_or("source modified property is not mapped")?;
     if version.nested.is_some()
-        || version.value.as_str().trim() != "input.modified"
+        || norn_ir::direct_input_column(&version.value) != Some("modified")
         || !schema
             .fields
             .iter()

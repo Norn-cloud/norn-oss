@@ -65,16 +65,15 @@ pub mod vendor;
 use std::collections::{BTreeMap, BTreeSet};
 
 use lens::enum_text_admitted;
-use norn_expr::{
-    EnvOptions, Expression, FieldSource, RecordKind, RecordType, Type, ZenTypeEnv, check_expression,
-};
+use norn_expr::{EnvOptions, FieldSource, RecordKind, RecordType, Type, ZenTypeEnv};
 use norn_ir::mapping::{
     EntitlementConditionMap, EntitlementCoverageStatus, EntitlementFieldPath,
     EntitlementGranteeKind, EntitlementJoinMode, EntitlementMap, MappingIr, NestedPropertySource,
     ObjectMap,
 };
 use norn_ir::source_schema::{ConstraintKind, NormalizedType, Origin, SourceField, SourceSchemaIr};
-use norn_ir::{EntityRoot, InterfaceName, MarkingId, ObjectTypeName, ZenExpression};
+use norn_ir::v2::core::CoreProgram;
+use norn_ir::{EntityRoot, InterfaceName, MarkingId, ObjectTypeName};
 
 use compile::compile_mapping;
 pub use compile::{
@@ -442,19 +441,22 @@ fn check_map_local(
             ));
         }
     }
-    for (expression, at) in expressions(map, index) {
-        if let Err(compile) = Expression::compile(expression.as_str()) {
+    for (program, at) in expressions(map, index) {
+        if let Err(failure) = crate::core_expr::admit_program_standalone(
+            program,
+            crate::core_expr::DEFAULT_CORE_BUDGET,
+        ) {
             out.push(error(
                 codes::INVALID_EXPRESSION,
-                format!("{:?} does not compile: {compile}", expression.as_str()),
+                format!("mapping program does not admit: {failure}"),
                 at,
             ));
         }
     }
 }
 
-/// Every expression of a map, with its location.
-fn expressions(map: &ObjectMap, index: usize) -> Vec<(&ZenExpression, Span)> {
+/// Every program of a map, with its location.
+fn expressions(map: &ObjectMap, index: usize) -> Vec<(&CoreProgram, Span)> {
     let mut out = Vec::new();
     if let Some(when) = &map.when {
         out.push((when, map_at(index, &["when"])));
@@ -1802,30 +1804,26 @@ fn target_record<'m>(
     Some((object_type, record))
 }
 
-/// Type-check one rule; a rule that does not compile is a local finding.
+/// Type-check one rule; a rule that fails standalone admission is a local finding.
 fn typed(
-    expression: &ZenExpression,
+    program: &CoreProgram,
     expected: &Type,
     env: &ZenTypeEnv,
     at: &Span,
     out: &mut Vec<Diagnostic>,
 ) {
-    let Ok(compiled) = Expression::compile(expression.as_str()) else {
+    if crate::core_expr::admit_program_standalone(program, crate::core_expr::DEFAULT_CORE_BUDGET)
+        .is_err()
+    {
         return;
-    };
-    if let Err(findings) = check_expression(&compiled, env, expected) {
-        out.extend(findings.into_iter().map(|finding| {
-            error(
-                codes::EXPRESSION_TYPE,
-                format!(
-                    "{:?}: {} ({})",
-                    expression.as_str(),
-                    finding.message,
-                    finding.code
-                ),
-                at.clone(),
-            )
-        }));
+    }
+    if let Err(failure) = crate::core_expr::admit_program_against_env(
+        program,
+        env,
+        expected,
+        crate::core_expr::DEFAULT_CORE_BUDGET,
+    ) {
+        out.push(error(codes::EXPRESSION_TYPE, failure.message, at.clone()));
     }
 }
 
