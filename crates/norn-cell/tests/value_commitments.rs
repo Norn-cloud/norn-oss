@@ -639,11 +639,11 @@ proptest::proptest! {
             runtime(json!({"input":{"message":CLASSIFIED,"markings":["pii.contact"]}}));
         let observation =
             runtime(json!({"type":"observation.recorded","payload":{"message":CLASSIFIED}}));
-        let consume_observation = Consumption::Observation { observation_id: delivery.into() };
+        let consume_observation = Consumption::Observation { observation_id: delivery.clone() };
         for (event, consumes) in [(finding, None), (observation, Some(consume_observation))] {
             let mut store = mem();
             if consumes.is_some() {
-                store.inject("obs", &classified_input).expect("inject observation");
+                store.inject(&delivery, &classified_input).expect("inject observation");
             }
             let batch = CommitBatch { consumes, ..event_batch(vec![event], vec![item("p")]) };
             commit(&mut store, &batch);
