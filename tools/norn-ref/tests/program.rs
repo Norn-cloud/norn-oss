@@ -1518,6 +1518,468 @@ fn resolve_local_timestamp_validates_enum_dst_policies_including_dormant_branche
         execute("eval-program", &setting_req).unwrap_err().code(),
         "out-of-range"
     );
+
+    // Absent env entries for local, zone, or policy trap unbound across active and dormant scopes.
+    let list_dst = json!({"kind":"list","elem":dst_enum,"maxLen":4});
+    for (local_id, zone_id, policy_id) in [(99_u32, 2_u32, 3_u32), (1, 99, 3), (1, 2, 99)] {
+        let bad_resolve = resolve_op(local_id, zone_id, policy_id);
+        let active = program(
+            &[
+                constant(1, &text64, "text", json!(base)),
+                constant(2, &text64, "text", json!("UTC")),
+                constant(3, &text16, "text", json!("reject")),
+                bind(4, &instant, bad_resolve.clone()),
+            ],
+            4,
+        );
+        let dormant_if = program(
+            &[
+                constant(0, &boolean, "bool", json!(false)),
+                constant(1, &text64, "text", json!(base)),
+                constant(2, &text64, "text", json!("UTC")),
+                constant(3, &text16, "text", json!("reject")),
+                bind(
+                    4,
+                    &instant,
+                    json!({
+                        "kind":"if",
+                        "cond":0,
+                        "then":{"lets":[bind(5,&instant,bad_resolve.clone())],"result":5},
+                        "otherwise":{"lets":[bind(6,&instant,resolve_op(1,2,3))],"result":6}
+                    }),
+                ),
+            ],
+            4,
+        );
+        let mut dormant_match_body = program(
+            &[
+                constant(0, &boolean, "bool", json!(true)),
+                constant(1, &text64, "text", json!(base)),
+                constant(2, &text64, "text", json!("UTC")),
+                constant(3, &text16, "text", json!("reject")),
+                bind(
+                    4,
+                    &instant,
+                    json!({"kind":"match","table":0,"scrutinees":[0]}),
+                ),
+            ],
+            4,
+        );
+        let mut dormant_match_guard = dormant_match_body.clone();
+        dormant_match_body["tables"] = json!([{
+            "hitPolicy":"first",
+            "columns":[boolean],
+            "arms":[
+                {
+                    "pats":[{"kind":"bool","value":true}],
+                    "guard":null,
+                    "body":{"lets":[bind(5,&instant,resolve_op(1,2,3))],"result":5}
+                },
+                {
+                    "pats":[{"kind":"wild"}],
+                    "guard":null,
+                    "body":{"lets":[bind(6,&instant,bad_resolve.clone())],"result":6}
+                }
+            ]
+        }]);
+        dormant_match_guard["tables"] = json!([{
+            "hitPolicy":"first",
+            "columns":[boolean],
+            "arms":[
+                {
+                    "pats":[{"kind":"bool","value":true}],
+                    "guard":null,
+                    "body":{"lets":[bind(5,&instant,resolve_op(1,2,3))],"result":5}
+                },
+                {
+                    "pats":[{"kind":"wild"}],
+                    "guard":{
+                        "lets":[
+                            bind(6,&instant,bad_resolve.clone()),
+                            constant(7,&boolean,"bool",json!(true))
+                        ],
+                        "result":7
+                    },
+                    "body":{"lets":[bind(8,&instant,resolve_op(1,2,3))],"result":8}
+                }
+            ]
+        }]);
+        let mut orphan_table_arm = program(
+            &[
+                constant(1, &text64, "text", json!(base)),
+                constant(2, &text64, "text", json!("UTC")),
+                constant(3, &text16, "text", json!("reject")),
+                bind(4, &instant, resolve_op(1, 2, 3)),
+            ],
+            4,
+        );
+        orphan_table_arm["tables"] = json!([{
+            "hitPolicy":"first",
+            "columns":[boolean],
+            "arms":[{
+                "pats":[{"kind":"wild"}],
+                "guard":null,
+                "body":{
+                    "lets":[
+                        constant(1,&text64,"text",json!(base)),
+                        constant(2,&text64,"text",json!("UTC")),
+                        constant(3,&text16,"text",json!("reject")),
+                        bind(5,&instant,bad_resolve.clone())
+                    ],
+                    "result":5
+                }
+            }]
+        }]);
+        let dormant_fold_step = program(
+            &[
+                constant(1, &text64, "text", json!(base)),
+                constant(2, &text64, "text", json!("UTC")),
+                constant(3, &text16, "text", json!("reject")),
+                bind(4, &instant, resolve_op(1, 2, 3)),
+                bind(5, &list_dst, json!({"kind":"list","items":[]})),
+                bind(
+                    6,
+                    &instant,
+                    json!({
+                        "kind":"fold",
+                        "list":5,
+                        "init":4,
+                        "acc":7,
+                        "elem":8,
+                        "step":{"lets":[bind(9,&instant,bad_resolve)],"result":9}
+                    }),
+                ),
+            ],
+            6,
+        );
+        for prog in [
+            active,
+            dormant_if,
+            dormant_match_body,
+            dormant_match_guard,
+            orphan_table_arm,
+            dormant_fold_step,
+        ] {
+            assert_eq!(
+                execute("eval-program", &json!({"program":prog}))
+                    .unwrap_err()
+                    .code(),
+                "unbound"
+            );
+        }
+    }
+    let sibling_branch = program(
+        &[
+            constant(0, &boolean, "bool", json!(true)),
+            constant(1, &text64, "text", json!(base)),
+            constant(2, &text64, "text", json!("UTC")),
+            bind(
+                4,
+                &instant,
+                json!({
+                    "kind":"if",
+                    "cond":0,
+                    "then":{
+                        "lets":[
+                            constant(5,&text16,"text",json!("reject")),
+                            bind(6,&instant,resolve_op(1,2,5))
+                        ],
+                        "result":6
+                    },
+                    "otherwise":{"lets":[bind(7,&instant,resolve_op(1,2,5))],"result":7}
+                }),
+            ),
+        ],
+        4,
+    );
+    assert_eq!(
+        execute("eval-program", &json!({"program":sibling_branch}))
+            .unwrap_err()
+            .code(),
+        "unbound"
+    );
+
+    // Valid enclosing scopes and declared params pass; forged or undeclared params fail closed.
+    let declared_params = json!([
+        {"name":"local","ty":text64},
+        {"name":"zone","ty":text64},
+        {"name":"policy","ty":dst_enum},
+        {"name":"policies","ty":list_dst}
+    ]);
+    let mut enclosing_match = program(
+        &[
+            bind(0, &text64, json!({"kind":"param","param":0})),
+            bind(1, &text64, json!({"kind":"param","param":1})),
+            bind(2, &dst_enum, json!({"kind":"param","param":2})),
+            constant(3, &boolean, "bool", json!(true)),
+            bind(
+                4,
+                &instant,
+                json!({"kind":"match","table":0,"scrutinees":[3]}),
+            ),
+        ],
+        4,
+    );
+    enclosing_match["params"] = declared_params.clone();
+    enclosing_match["tables"] = json!([
+        {
+            "hitPolicy":"first",
+            "columns":[boolean],
+            "arms":[
+                {
+                    "pats":[{"kind":"bool","value":true}],
+                    "guard":{
+                        "lets":[
+                            bind(5,&instant,resolve_op(0,1,2)),
+                            constant(6,&boolean,"bool",json!(true))
+                        ],
+                        "result":6
+                    },
+                    "body":{"lets":[bind(7,&instant,resolve_op(0,1,2))],"result":7}
+                },
+                {
+                    "pats":[{"kind":"wild"}],
+                    "guard":null,
+                    "body":{
+                        "lets":[
+                            bind(8,&text64,json!({"kind":"param","param":0})),
+                            bind(9,&text64,json!({"kind":"param","param":1})),
+                            bind(10,&dst_enum,json!({"kind":"param","param":2})),
+                            bind(11,&instant,resolve_op(8,9,10))
+                        ],
+                        "result":11
+                    }
+                }
+            ]
+        },
+        {
+            "hitPolicy":"first",
+            "columns":[boolean],
+            "arms":[{
+                "pats":[{"kind":"wild"}],
+                "guard":null,
+                "body":{
+                    "lets":[
+                        bind(12,&text64,json!({"kind":"param","param":0})),
+                        bind(13,&text64,json!({"kind":"param","param":1})),
+                        bind(14,&dst_enum,json!({"kind":"param","param":2})),
+                        bind(15,&instant,resolve_op(12,13,14))
+                    ],
+                    "result":15
+                }
+            }]
+        }
+    ]);
+    let mut enclosing_fold = program(
+        &[
+            bind(0, &text64, json!({"kind":"param","param":0})),
+            bind(1, &text64, json!({"kind":"param","param":1})),
+            bind(2, &dst_enum, json!({"kind":"param","param":2})),
+            bind(3, &list_dst, json!({"kind":"param","param":3})),
+            bind(4, &instant, resolve_op(0, 1, 2)),
+            bind(
+                5,
+                &instant,
+                json!({
+                    "kind":"fold",
+                    "list":3,
+                    "init":4,
+                    "acc":6,
+                    "elem":7,
+                    "step":{"lets":[bind(8,&instant,resolve_op(0,1,7))],"result":8}
+                }),
+            ),
+        ],
+        5,
+    );
+    enclosing_fold["params"] = declared_params;
+    let valid_input = json!({
+        "local":"2025-11-02T01:30:00",
+        "zone":ny,
+        "policy":"earlier",
+        "policies":["later"]
+    });
+    for (prog, want) in [
+        (enclosing_match, "1762061400000000000"),
+        (enclosing_fold, "1762065000000000000"),
+    ] {
+        assert_eq!(
+            eval(&json!({"program":prog,"input":valid_input})),
+            json!(want)
+        );
+    }
+    for (params, input, expected) in [
+        (
+            json!([{"name":"policy","ty":text16}]),
+            json!({"policy":"reject"}),
+            "type",
+        ),
+        (
+            json!([{"name":"policy","ty":bad_enum}]),
+            json!({"policy":"reject"}),
+            "type",
+        ),
+        (json!([]), json!({}), "param"),
+    ] {
+        let mut active = program(
+            &[
+                constant(0, &text64, "text", json!(base)),
+                constant(1, &text64, "text", json!("UTC")),
+                bind(2, &dst_enum, json!({"kind":"param","param":0})),
+                bind(3, &instant, resolve_op(0, 1, 2)),
+            ],
+            3,
+        );
+        let mut dormant = program(
+            &[
+                constant(0, &boolean, "bool", json!(false)),
+                constant(1, &text64, "text", json!(base)),
+                constant(2, &text64, "text", json!("UTC")),
+                constant(3, &text16, "text", json!("reject")),
+                bind(
+                    4,
+                    &instant,
+                    json!({
+                        "kind":"if",
+                        "cond":0,
+                        "then":{
+                            "lets":[
+                                bind(5,&dst_enum,json!({"kind":"param","param":0})),
+                                bind(6,&instant,resolve_op(1,2,5))
+                            ],
+                            "result":6
+                        },
+                        "otherwise":{"lets":[bind(7,&instant,resolve_op(1,2,3))],"result":7}
+                    }),
+                ),
+            ],
+            4,
+        );
+        active["params"] = params.clone();
+        dormant["params"] = params;
+        for prog in [active, dormant] {
+            assert_eq!(
+                execute("eval-program", &json!({"program":prog,"input":input}))
+                    .unwrap_err()
+                    .code(),
+                expected
+            );
+        }
+    }
+
+    // Persisted enum container shapes validate on dormant reads/settings without extra reads or branch eval.
+    let opt_list_dst = json!({"kind":"option","inner":list_dst});
+    let rec_dst = json!({"kind":"record","members":{"note":text16,"policy":dst_enum}});
+    let opt_rec_dst = json!({"kind":"option","inner":rec_dst});
+    let read_shape = json!({"kind":"read","path":{"alias":"row","property":"shape"}});
+    for (shape_ty, raw, expected) in [
+        (
+            &list_dst,
+            json!(["reject", "earlier"]),
+            Ok(json!({"value":true,"fuelUsed":3})),
+        ),
+        (&list_dst, json!(["reject", "shift"]), Err("out-of-range")),
+        (&list_dst, json!("reject"), Err("type")),
+        (&list_dst, json!(null), Err("type")),
+        (
+            &opt_list_dst,
+            json!(null),
+            Ok(json!({"value":true,"fuelUsed":3})),
+        ),
+        (&opt_list_dst, json!({}), Err("type")),
+        (
+            &rec_dst,
+            json!({"note":"ok","policy":"later"}),
+            Ok(json!({"value":true,"fuelUsed":3})),
+        ),
+        (
+            &rec_dst,
+            json!({"note":"ok","policy":"shift"}),
+            Err("out-of-range"),
+        ),
+        (&rec_dst, json!({"note":"ok"}), Err("type")),
+        (
+            &rec_dst,
+            json!({"note":"ok","policy":"later","extra":1}),
+            Err("type"),
+        ),
+        (&rec_dst, json!("not-a-record"), Err("type")),
+        (
+            &opt_rec_dst,
+            json!(null),
+            Ok(json!({"value":true,"fuelUsed":3})),
+        ),
+        (&opt_rec_dst, json!([]), Err("type")),
+    ] {
+        let prog = program(
+            &[
+                bind(
+                    0,
+                    &boolean,
+                    json!({"kind":"read","path":{"alias":"row","property":"active"}}),
+                ),
+                bind(
+                    1,
+                    &boolean,
+                    json!({
+                        "kind":"if",
+                        "cond":0,
+                        "then":{
+                            "lets":[
+                                bind(2,&text64,read_local.clone()),
+                                bind(3,shape_ty,read_shape.clone()),
+                                bind(4,&opt_dst,json!({"kind":"const","value":{"kind":"none"}})),
+                                bind(5,&dst_enum,json!({"kind":"unwrap","value":4})),
+                                constant(6,&boolean,"bool",json!(false))
+                            ],
+                            "result":6
+                        },
+                        "otherwise":{"lets":[constant(7,&boolean,"bool",json!(true))],"result":7}
+                    }),
+                ),
+            ],
+            1,
+        );
+        let req = json!({"program":prog,"reads":{"row":{"active":false,"shape":raw}}});
+        let got = execute("eval-program", &req);
+        match expected {
+            Ok(want) => assert_eq!(got.unwrap(), want),
+            Err(code) => assert_eq!(got.unwrap_err().code(), code),
+        }
+    }
+    for (shape_ty, raw) in [
+        (&list_dst, json!("not-a-list")),
+        (&rec_dst, json!({"note":"ok"})),
+    ] {
+        let prog = program(
+            &[
+                constant(0, &boolean, "bool", json!(false)),
+                bind(
+                    1,
+                    &boolean,
+                    json!({
+                        "kind":"if",
+                        "cond":0,
+                        "then":{
+                            "lets":[
+                                bind(2,shape_ty,json!({"kind":"read-setting","key":"dst","asOf":null})),
+                                constant(3,&boolean,"bool",json!(false))
+                            ],
+                            "result":3
+                        },
+                        "otherwise":{"lets":[constant(4,&boolean,"bool",json!(true))],"result":4}
+                    }),
+                ),
+            ],
+            1,
+        );
+        let req = json!({
+            "program":prog,
+            "settings":[{"key":"dst","effectiveFrom":"2025-01-01","type":shape_ty,"value":raw}],
+            "today":"2025-06-01"
+        });
+        assert_eq!(execute("eval-program", &req).unwrap_err().code(), "type");
+    }
 }
 
 #[test]

@@ -132,6 +132,7 @@ pub(crate) fn rule(raw: &Json, ctx: &Context<'_>, fuel: &mut u64) -> Result<Valu
 #[derive(Clone)]
 struct BindingInfo {
     ty: Ty,
+    source_ty: Option<Ty>,
     dst_policy_text_const: bool,
 }
 
@@ -146,30 +147,40 @@ fn valid_dst_policy_enum(values: &[String]) -> bool {
     !values.is_empty() && values.iter().all(|member| tzdb::is_valid_policy(member))
 }
 
+fn validate_text_binding(info: &BindingInfo) -> Result<()> {
+    if matches!(info.ty, Ty::Text { .. })
+        && info
+            .source_ty
+            .as_ref()
+            .is_none_or(|source| matches!(source, Ty::Text { .. }))
+    {
+        Ok(())
+    } else {
+        Err(Fault::Code("type"))
+    }
+}
+
 fn validate_dst_policy_binding(info: &BindingInfo) -> Result<()> {
-    match &info.ty {
-        Ty::Text { .. } if info.dst_policy_text_const => Ok(()),
-        Ty::Enum { values } if valid_dst_policy_enum(values) => Ok(()),
+    match (&info.ty, &info.source_ty) {
+        (Ty::Text { .. }, None) if info.dst_policy_text_const => Ok(()),
+        (Ty::Enum { values }, None) if valid_dst_policy_enum(values) => Ok(()),
+        (Ty::Enum { values }, Some(Ty::Enum { values: source }))
+            if valid_dst_policy_enum(values) && valid_dst_policy_enum(source) =>
+        {
+            Ok(())
+        }
         _ => Err(Fault::Code("type")),
     }
 }
 
 fn validate_resolve_ops(env: &BTreeMap<u32, BindingInfo>, ids: [u32; 3]) -> Result<()> {
     let [local, zone, policy] = ids;
-    if let Some(info) = env.get(&local)
-        && !matches!(info.ty, Ty::Text { .. })
-    {
-        return Err(Fault::Code("type"));
-    }
-    if let Some(info) = env.get(&zone)
-        && !matches!(info.ty, Ty::Text { .. })
-    {
-        return Err(Fault::Code("type"));
-    }
-    if let Some(info) = env.get(&policy) {
-        validate_dst_policy_binding(info)?;
-    }
-    Ok(())
+    let local = env.get(&local).ok_or(Fault::Code("unbound"))?;
+    let zone = env.get(&zone).ok_or(Fault::Code("unbound"))?;
+    let policy = env.get(&policy).ok_or(Fault::Code("unbound"))?;
+    validate_text_binding(local)?;
+    validate_text_binding(zone)?;
+    validate_dst_policy_binding(policy)
 }
 
 fn validate_list_concat_ops(
@@ -240,14 +251,22 @@ impl Validator<'_> {
         }
         let mut env = outer_env.clone();
         for binding in &block.lets {
+            let mut source_ty = None;
             match &binding.op {
-                Op::Const { value } => {
-                    if let Literal::Enum(member) = value {
-                        match &binding.ty {
-                            Ty::Enum { values } if values.contains(member) => {}
-                            _ => return Err(Fault::Code("type")),
-                        }
+                Op::Const { value } => match (&binding.ty, value) {
+                    (Ty::Enum { values }, Literal::Enum(member)) if values.contains(member) => {}
+                    (Ty::Enum { .. }, _) | (_, Literal::Enum(_)) => {
+                        return Err(Fault::Code("type"));
                     }
+                    _ => {}
+                },
+                Op::Param { param } => {
+                    let declared = self
+                        .program
+                        .params
+                        .get(*param)
+                        .ok_or(Fault::Code("param"))?;
+                    source_ty = Some(declared.ty.clone());
                 }
                 Op::Take { count, .. } if *count > MAX_TAKE_SCALARS => {
                     return Err(Fault::Code("type"));
@@ -295,16 +314,22 @@ impl Validator<'_> {
                         *acc,
                         BindingInfo {
                             ty: binding.ty.clone(),
+                            source_ty: None,
                             dst_policy_text_const: false,
                         },
                     );
                     if let Some(info) = env.get(list)
                         && let Ty::List { elem: elem_ty, .. } = &info.ty
                     {
+                        let elem_source_ty = info.source_ty.as_ref().map(|source| match source {
+                            Ty::List { elem: src_elem, .. } => src_elem.as_ref().clone(),
+                            other => other.clone(),
+                        });
                         step_env.insert(
                             *elem,
                             BindingInfo {
                                 ty: elem_ty.as_ref().clone(),
+                                source_ty: elem_source_ty,
                                 dst_policy_text_const: false,
                             },
                         );
@@ -317,6 +342,7 @@ impl Validator<'_> {
                 binding.id,
                 BindingInfo {
                     ty: binding.ty.clone(),
+                    source_ty,
                     dst_policy_text_const: is_dst_policy_text_const(&binding.op),
                 },
             );
@@ -377,21 +403,21 @@ fn validate_persisted_enum(ty: &Ty, raw: &Json) -> Result<()> {
             Ok(())
         }
         Ty::List { elem, .. } => {
-            if let Some(items) = raw.as_array() {
-                for item in items {
-                    validate_persisted_enum(elem, item)?;
-                }
+            let items = raw.as_array().ok_or(Fault::Code("type"))?;
+            for item in items {
+                validate_persisted_enum(elem, item)?;
             }
             Ok(())
         }
         Ty::Record { members } => {
-            if let Some(fields) = raw.as_object() {
-                for (name, member_ty) in members {
-                    if ty_contains_enum(member_ty)
-                        && let Some(field_raw) = fields.get(name)
-                    {
-                        validate_persisted_enum(member_ty, field_raw)?;
-                    }
+            let fields = raw.as_object().ok_or(Fault::Code("type"))?;
+            if members.len() != fields.len() {
+                return Err(Fault::Code("type"));
+            }
+            for (name, member_ty) in members {
+                let field_raw = fields.get(name).ok_or(Fault::Code("type"))?;
+                if ty_contains_enum(member_ty) {
+                    validate_persisted_enum(member_ty, field_raw)?;
                 }
             }
             Ok(())
@@ -422,6 +448,9 @@ fn validate_block_enums(block: &Block, ctx: &Context<'_>, depth: u8) -> Result<(
             }
             Op::ReadSetting { key, .. } if ty_contains_enum(&binding.ty) => {
                 for entry in ctx.settings.iter().filter(|s| s.key == *key) {
+                    if ty_contains_enum(&entry.ty) {
+                        validate_persisted_enum(&entry.ty, &entry.value)?;
+                    }
                     validate_persisted_enum(&binding.ty, &entry.value)?;
                 }
             }
