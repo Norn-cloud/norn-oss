@@ -5,7 +5,7 @@ use super::{
 };
 use crate::law_honesty::LawProofStatus;
 use crate::obligations::agreement::{
-    Field, Mismatch, Rule, RuleEnforcement, RuleKind, RuleProtection, Verdict,
+    Field, Mismatch, Rule, RuleEnforcement, RuleExpression, RuleKind, RuleProtection, Verdict,
 };
 use crate::obligations::evidence::EvidenceIdentity;
 use crate::receipt::{ArtifactRef, RECEIPT_HASH_PROFILE};
@@ -20,7 +20,7 @@ fn rule(enforced: bool, protected: bool) -> Rule {
         member: "test.amount_positive".into(),
         protection: RuleProtection::from_protected(protected),
         enforcement: RuleEnforcement::from_enforced(enforced),
-        expressions: vec!["self.amount > 0".into()],
+        expressions: vec![RuleExpression::Source("self.amount > 0".into())],
         fields: Ok(BTreeMap::from([("amount".to_owned(), Field::decimal(2))])),
     }
 }
