@@ -1,0 +1,686 @@
+name: WIP validate
+on:
+  push:
+    branches: ["wip/**"]
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: wip-validate-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  RUSTUP_TOOLCHAIN: 1.100.0
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: never
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_NET_RETRY: "5"
+jobs:
+  lock:
+    name: lock
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read # Check out this commit.
+    steps:
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Refresh workspace entries in Cargo.lock
+        run: |
+          set -euo pipefail
+          cp Cargo.lock "$RUNNER_TEMP/Cargo.lock.orig"
+          cargo update --workspace
+          python3 -I - "$RUNNER_TEMP/Cargo.lock.orig" Cargo.lock <<'PYTHON'
+          import sys, tomllib
+          def external(path):
+              with open(path, "rb") as source:
+                  packages = tomllib.load(source)["package"]
+              return {(p["name"], p["version"], p["source"], p.get("checksum")) for p in packages if "source" in p}
+          before, after = external(sys.argv[1]), external(sys.argv[2])
+          for name, version, *_ in sorted(before - after):
+              print(f"removed unreferenced {name} {version}")
+          drift = sorted(after - before)
+          for name, version, *_ in drift:
+              print(f"::error file=Cargo.lock::cargo update --workspace added or changed {name} {version}")
+          sys.exit(1 if drift else 0)
+          PYTHON
+          git diff --no-color -- Cargo.lock > "$RUNNER_TEMP/Cargo.lock.diff" || true
+          {
+            if [[ -s $RUNNER_TEMP/Cargo.lock.diff ]]; then
+              echo '### Cargo.lock refresh to commit'
+              echo '```diff'
+              cat "$RUNNER_TEMP/Cargo.lock.diff"
+              echo '```'
+            else
+              echo 'Cargo.lock is current.'
+            fi
+          } | tee "$RUNNER_TEMP/lock-summary.md" >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p "$RUNNER_TEMP/lock-out"
+          cp Cargo.lock "$RUNNER_TEMP/lock-summary.md" "$RUNNER_TEMP/Cargo.lock.diff" "$RUNNER_TEMP/lock-out/"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cargo-lock
+          path: ${{ runner.temp }}/lock-out
+          retention-days: 7
+          if-no-files-found: error
+
+  build:
+    name: build (nextest archive)
+    needs: [lock]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    permissions:
+      contents: read # Check out this commit.
+    env:
+      CACHE_NAME: build-mold
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C linker-features=-lld -C link-arg=-fuse-ld=mold"
+    steps:
+      - &reclaim
+        name: Install Rust while reclaiming hosted runner space
+        run: |
+          set -euo pipefail
+          cleanup=()
+          for path in /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL; do
+            sudo rm -rf -- "$path" &
+            cleanup+=("$!")
+          done
+          status=0
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt --target wasm32-unknown-unknown --no-self-update || status=$?
+          for pid in "${cleanup[@]}"; do wait "$pid" || status=$?; done
+          df -h /
+          exit "$status"
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &lock
+        name: Use the refreshed Cargo.lock
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cargo-lock
+          path: ${{ runner.temp }}/lock
+      - &lock-install
+        name: Install the refreshed Cargo.lock
+        run: cp "$RUNNER_TEMP/lock/Cargo.lock" Cargo.lock
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: nextest@0.9.152,mold@3.0.0
+          fallback: none
+      - &restore-target
+        name: Restore the Rust target cache
+        id: target-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: &target-paths |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: rust-${{ env.CACHE_NAME }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            rust-${{ env.CACHE_NAME }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}-
+            rust-${{ env.CACHE_NAME }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-
+      - name: Build the workspace test archive
+        run: cargo nextest archive --locked --workspace --archive-file "$RUNNER_TEMP/nextest.tar.zst"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nextest-archive
+          path: ${{ runner.temp }}/nextest.tar.zst
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - &prune-target
+        name: Drop workspace artifacts from the target cache
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          [[ -d target ]] || exit 0
+          rm -rf target/moon
+          python3 -I - <<'PYTHON'
+          import pathlib, shutil, tomllib
+          root = tomllib.loads(pathlib.Path("Cargo.toml").read_text())
+          names = set()
+          for member in root["workspace"]["members"]:
+              crate = pathlib.Path(member)
+              manifest = tomllib.loads((crate / "Cargo.toml").read_text())
+              names.add(manifest["package"]["name"])
+              for kind in ("bin", "test", "bench", "example", "lib"):
+                  entries = manifest.get(kind, [])
+                  names.update(entry["name"] for entry in (entries if isinstance(entries, list) else [entries]) if "name" in entry)
+              for pattern in ("src/bin/*.rs", "src/bin/*/main.rs", "tests/*.rs", "tests/*/main.rs", "benches/*.rs", "examples/*.rs"):
+                  for path in crate.glob(pattern):
+                      names.add(path.parent.name if path.name == "main.rs" else path.stem)
+          names |= {name.replace("-", "_") for name in names}
+          for fingerprint in pathlib.Path("target").glob("**/.fingerprint"):
+              profile = fingerprint.parent
+              shutil.rmtree(profile / "incremental", ignore_errors=True)
+              for child in profile.iterdir():
+                  if child.is_file():
+                      child.unlink()
+              for sub in ("deps", ".fingerprint", "build"):
+                  for entry in list((profile / sub).glob("*")):
+                      if entry.name.removeprefix("lib").rsplit("-", 1)[0] in names:
+                          shutil.rmtree(entry) if entry.is_dir() else entry.unlink()
+          PYTHON
+          du -sh target
+      - &save-target
+        name: Save the Rust target cache
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *target-paths
+          key: ${{ steps.target-cache.outputs.cache-primary-key }}
+
+  native:
+    name: build (norn, dev host, fixtures)
+    needs: [lock]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read # Check out this commit.
+    env:
+      CACHE_NAME: native-mold
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C linker-features=-lld -C link-arg=-fuse-ld=mold"
+    steps:
+      - *reclaim
+      - *checkout
+      - *lock
+      - *lock-install
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: mold@3.0.0
+          fallback: none
+      - *restore-target
+      - name: Build the native norn and dev host binaries
+        run: |
+          set -euo pipefail
+          cargo build --locked -p norn-cli --bin norn -p norn-cell-do --bin norn-dev-host
+          mkdir -p target/moon/native target/moon/cli
+          install -m 755 target/debug/norn target/debug/norn-dev-host target/moon/native/
+          strip --strip-unneeded target/moon/native/norn target/moon/native/norn-dev-host
+          install -m 755 target/moon/native/norn target/moon/cli/
+      - name: Produce the upstream fixtures
+        env:
+          NORN_UPSTREAM_FIXTURE_DIR: ${{ runner.temp }}/fixtures
+        run: bash scripts/ci/fixtures.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-bin
+          path: target/moon/native
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upstream-fixtures
+          path: ${{ runner.temp }}/fixtures
+          retention-days: 1
+          if-no-files-found: error
+      - *prune-target
+      - *save-target
+
+  wasm:
+    name: build (wasm packages)
+    needs: [lock]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    permissions:
+      contents: read # Check out this commit.
+    env:
+      CACHE_NAME: wasm
+      CARGO_PROFILE_WASM_RELEASE_LTO: "off"
+      CARGO_PROFILE_WASM_CELL_LTO: "off"
+      CARGO_PROFILE_WASM_RELEASE_CODEGEN_UNITS: "16"
+      CARGO_PROFILE_WASM_CELL_CODEGEN_UNITS: "16"
+      NORN_WASM_OPT: "0"
+    steps:
+      - &toolchain
+        name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt --target wasm32-unknown-unknown --no-self-update
+      - *checkout
+      - *lock
+      - *lock-install
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: wasm-bindgen@0.2.129
+          fallback: none
+      - *restore-target
+      - name: Build the checker and cell packages
+        run: |
+          set -euo pipefail
+          bash scripts/ci/wasm-build.sh checker &
+          checker=$!
+          status=0
+          bash scripts/ci/wasm-build.sh cell || status=$?
+          wait "$checker" || status=$?
+          exit "$status"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wasm-pkg
+          path: target/moon/wasm
+          retention-days: 1
+          if-no-files-found: error
+      - *prune-target
+      - *save-target
+
+  gate:
+    name: norn-gate check
+    needs: [lock]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read # Check out this commit with its history to compare against main.
+    env:
+      NORN_CI_SCOPE: full
+      NORN_GUARD_CACHE_HIT: "true"
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C linker-features=-lld -C link-arg=-fuse-ld=mold"
+    steps:
+      - *toolchain
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - *lock
+      - *lock-install
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-deny@0.22.2,mold@3.0.0
+          fallback: none
+      - name: Restore the guard target cache
+        id: gate-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: &gate-paths |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            crates/norn-skeleton-guard/target/release/deps
+            crates/norn-skeleton-guard/target/release/build
+            crates/norn-skeleton-guard/target/release/.fingerprint
+          key: rust-gate-mold-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('crates/norn-skeleton-guard/Cargo.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            rust-gate-mold-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('crates/norn-skeleton-guard/Cargo.lock') }}-
+            rust-gate-mold-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-
+      - name: Build norn-gate
+        run: cargo build --locked --release --manifest-path crates/norn-skeleton-guard/Cargo.toml --target-dir crates/norn-skeleton-guard/target --bin norn-gate
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: norn-gate
+          path: crates/norn-skeleton-guard/target/release/norn-gate
+          retention-days: 1
+          if-no-files-found: error
+      - name: Run the guard suite against main
+        run: |
+          set -euo pipefail
+          base=$(git merge-base HEAD refs/remotes/origin/main)
+          if [[ $base == "$(git rev-parse HEAD)" ]]; then base=$(git rev-parse HEAD^); fi
+          NORN_CI_BASE=$base bash scripts/ci/guard-suite.sh
+      - name: Save the guard target cache
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *gate-paths
+          key: ${{ steps.gate-cache.outputs.cache-primary-key }}
+
+  fmt:
+    name: fmt
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    permissions:
+      contents: read # Check out this commit.
+    steps:
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --no-self-update
+      - *checkout
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+  clippy:
+    name: clippy (native)
+    needs: [lock]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read # Check out this commit.
+    env:
+      CACHE_NAME: clippy
+    steps:
+      - *reclaim
+      - *checkout
+      - *lock
+      - *lock-install
+      - *restore-target
+      - name: Run Clippy on every target
+        run: |
+          set -euo pipefail
+          grep -qF '== clippy ]]' scripts/ci/task-env.sh || { echo "::error::scripts/ci/task-env.sh has no clippy entrypoint"; exit 1; }
+          PYTHONPYCACHEPREFIX=$(mktemp -d "$RUNNER_TEMP/pycache.XXXXXX")
+          export PYTHONPYCACHEPREFIX
+          bash scripts/ci/task-env.sh clippy native --locked --keep-going --workspace --all-targets
+      - *prune-target
+      - *save-target
+
+  clippy-wasm:
+    name: clippy (wasm32)
+    needs: [lock]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    permissions:
+      contents: read # Check out this commit.
+    env:
+      CACHE_NAME: clippy-wasm
+    steps:
+      - *toolchain
+      - *checkout
+      - *lock
+      - *lock-install
+      - *restore-target
+      - name: Check and lint the wasm32 crates
+        run: |
+          set -euo pipefail
+          grep -qF '== clippy ]]' scripts/ci/task-env.sh || { echo "::error::scripts/ci/task-env.sh has no clippy entrypoint"; exit 1; }
+          PYTHONPYCACHEPREFIX=$(mktemp -d "$RUNNER_TEMP/pycache.XXXXXX")
+          export PYTHONPYCACHEPREFIX
+          status=0
+          cargo check --locked --target wasm32-unknown-unknown -p norn-canonical -p norn-ir -p norn-cert -p norn-core -p norn-expr -p norn-checker -p norn-ui-checker -p norn-datalog -p norn-authz -p norn-kernel -p norn-builtins -p norn-projections -p norn-match -p norn-mc -p norn-api || status=$?
+          cargo check --locked -p norn-cell --no-default-features --target wasm32-unknown-unknown || status=$?
+          bash scripts/ci/task-env.sh clippy checker-wasm --locked -p norn-checker-wasm --target wasm32-unknown-unknown || status=$?
+          bash scripts/ci/task-env.sh clippy cell-wasm --locked -p norn-cell-wasm --target wasm32-unknown-unknown || status=$?
+          exit "$status"
+      - *prune-target
+      - *save-target
+
+  doc:
+    name: doc
+    needs: [lock]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    permissions:
+      contents: read # Check out this commit.
+    env:
+      CACHE_NAME: doc
+      RUSTDOCFLAGS: -D warnings
+    steps:
+      - *toolchain
+      - *checkout
+      - *lock
+      - *lock-install
+      - *restore-target
+      - name: Build the workspace documentation
+        run: cargo doc --locked --workspace --no-deps
+      - *prune-target
+      - *save-target
+
+  verus:
+    name: verus
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read # Check out this commit.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0-x86_64-unknown-linux-gnu
+    steps:
+      - name: Install the pinned Rust toolchain for Verus
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - *checkout
+      - name: Install checksum-pinned Verus
+        run: |
+          set -euo pipefail
+          version=0.2026.11.22.1ce6a59
+          digest=c955d5958877f4f907cce80aa996d4239a481984829d82e325938c7bf242b0db
+          asset="verus-$version-x86-linux.zip"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/verus-lang/verus/releases/download/release/$version/$asset" \
+            -o "$RUNNER_TEMP/$asset"
+          printf '%s  %s\n' "$digest" "$RUNNER_TEMP/$asset" | sha256sum --check --status
+          mkdir -p "$RUNNER_TEMP/verus"
+          unzip -q "$RUNNER_TEMP/$asset" -d "$RUNNER_TEMP/verus"
+          rm -f -- "$RUNNER_TEMP/$asset"
+      - name: Verify every Verus proof module
+        run: |
+          set -euo pipefail
+          export VERUS_ROOT="$RUNNER_TEMP/verus/verus-x86-linux"
+          export VERUS_Z3_PATH="$VERUS_ROOT/z3"
+          export VERUS_USE_RUSTUP=1
+          "$VERUS_ROOT/verus" --version
+          logs="$RUNNER_TEMP/verus-logs"
+          mkdir -p "$logs"
+          python3 -I -c 'import json, sys; print("\n".join(json.load(open(sys.argv[1]))["modules"]))' crates/norn-skeleton-guard/verus-manifest.json > "$RUNNER_TEMP/verus-modules"
+          max_jobs=$(nproc)
+          running=0
+          while IFS= read -r module; do
+            [ -n "$module" ] || continue
+            (
+              log="$logs/$(tr / _ <<< "$module").log"
+              if "$VERUS_ROOT/verus" --crate-type=lib --edition=2024 --no-cheating --num-threads 1 -Zcrate-attr=verus::untrusted "$module" > "$log" 2>&1; then
+                echo ok > "$log.status"
+              else
+                echo failed > "$log.status"
+              fi
+            ) &
+            running=$((running + 1))
+            if (( running >= max_jobs )); then
+              wait -n || true
+              running=$((running - 1))
+            fi
+          done < "$RUNNER_TEMP/verus-modules"
+          wait || true
+          failed=0
+          while IFS= read -r module; do
+            [ -n "$module" ] || continue
+            log="$logs/$(tr / _ <<< "$module").log"
+            echo "::group::Verus: $module"
+            cat "$log"
+            echo "::endgroup::"
+            if [[ $(cat "$log.status") != ok ]]; then
+              echo "::error file=$module::Verus verification failed for $module"
+              failed=1
+            fi
+          done < "$RUNNER_TEMP/verus-modules"
+          exit "$failed"
+
+  spock:
+    name: spock
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read # Check out this commit.
+    steps:
+      - *checkout
+      - name: Install pinned Spock
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/spock"
+          mkdir "$dir"
+          curl -fsSL --retry 3 https://github.com/leostera/spock/releases/download/v0.17.0/spock-x86_64-unknown-linux-musl.tar.gz -o "$dir/spock.tgz"
+          echo "aca0698b14b9d3db33cedf60f9babd191cc1ec5ba91b149e6b2bdf4467de8cdf  $dir/spock.tgz" | sha256sum -c -
+          tar -xzf "$dir/spock.tgz" -C "$dir" spock
+      - name: Check protocol models and prove invariants
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/spock"
+          node formal/spock/validate_traces.mjs --self-test --require-spock --spock "$dir/spock"
+          echo 'z3-solver==4.15.4.0 --hash=sha256:7e103a6f203f505b8b8b8e5c931cc407c95b61556512d4921c1ddc0b3f41b08e' |
+            python3 -m pip install --no-deps --only-binary=:all: --require-hashes --target "$dir/solver" -r /dev/stdin
+          export PATH="$dir/solver/bin:$PATH"
+          "$dir/solver/bin/z3" --version
+          prove_protocol() {
+            local spec="$1" model="$2" obligations="$3"
+            "$dir/spock" prove "${4:-formal/spock}/$spec.spock" --model "$model" --ignore-expect --json |
+              jq -es --arg model "$model" --argjson count "$obligations" '
+                length == 1 and (.[0] | .model == $model and .outcome.kind == "proved"
+                  and .obligations == $count and .proved == .obligations and .failed == 0
+                  and .unknown == 0 and .unchecked == [] and .passed == true)'
+          }
+          prove_protocol commitment transfer 51
+          prove_protocol reconciliation reconcile 12
+          prove_protocol handoff handoff 18
+          prove_protocol quantity-ledger quantity 36 verification/kernel-v2/models
+          prove_protocol approval approval 22 verification/kernel-v2/models
+          prove_protocol visibility visibility 22 verification/kernel-v2/models
+          prove_protocol timers timers 32 verification/kernel-v2/models
+          prove_protocol overlay overlay 12 verification/kernel-v2/models
+          prove_protocol outbox outbox 10 verification/kernel-v2/models
+          node verification/kernel-v2/quantity.mjs "$dir/spock"
+          node verification/kernel-v2/admission.mjs "$dir/spock"
+          node verification/kernel-v2/projection.mjs "$dir/spock"
+
+  test:
+    name: test (${{ matrix.shard }}/8)
+    needs: [build, native]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read # Check out this commit for the archive's workspace remap.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - &fixture-env
+        name: Point the suites at the upstream fixtures
+        run: echo "NORN_UPSTREAM_FIXTURE_DIR=$RUNNER_TEMP/fixtures" >> "$GITHUB_ENV"
+      - *toolchain
+      - *checkout
+      - &bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: nextest@0.9.152,uv@0.13.10
+          fallback: none
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nextest-archive
+          path: ${{ runner.temp }}/archive
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: upstream-fixtures
+          path: ${{ runner.temp }}/fixtures
+      - &authoring-install
+        name: Install the authoring dependencies
+        working-directory: tools/norn-ts
+        run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
+      - name: Run the test shard
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          cargo nextest run --archive-file "$RUNNER_TEMP/archive/nextest.tar.zst" --workspace-remap "$PWD" --extract-to "$PWD" --extract-overwrite \
+            --profile ci --no-fail-fast --ignore-default-filter --partition "hash:$SHARD/8"
+
+  bun:
+    name: test (bun)
+    needs: [native, wasm]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read # Check out this commit.
+    env:
+      NORN_BIN: ${{ github.workspace }}/target/moon/native/norn
+      NORN_DEV_HOST_BIN: ${{ github.workspace }}/target/moon/native/norn-dev-host
+      NORN_CHECKER_WASM_PKG: ${{ github.workspace }}/target/moon/wasm/checker
+    steps:
+      - *fixture-env
+      - *checkout
+      - *bun
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: uv@0.13.10
+          fallback: none
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-bin
+          path: target/moon/native
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wasm-pkg
+          path: target/moon/wasm
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: upstream-fixtures
+          path: ${{ runner.temp }}/fixtures
+      - name: Restore the binary modes
+        run: chmod +x target/moon/native/norn target/moon/native/norn-dev-host
+      - *authoring-install
+      - name: Typecheck the authoring package
+        working-directory: tools/norn-ts
+        run: bun run typecheck
+      - name: Check the authoring fixtures
+        run: bash scripts/ci/authoring.sh
+      - name: Run the domain smoke checks
+        run: bash scripts/ci/authoring-tests.sh --smoke
+      - name: Run the authoring suite and dev host probe
+        run: bash scripts/ci/authoring-tests.sh
+
+  cache-gc:
+    name: cache gc
+    needs: [build, native, wasm, gate, clippy, clippy-wasm, doc]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write # Delete this branch's superseded Rust target caches.
+    steps:
+      - name: Keep only the newest target cache per job on this branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/caches?ref=$REF&key=rust-&per_page=100" --jq '.actions_caches[] | [.id, .key, .created_at] | @tsv' |
+            awk -F'\t' '{ n = split($2, part, "-"); name = part[1]; for (i = 2; i <= n - 3; i++) name = name "-" part[i]; print name "\t" $3 "\t" $1 }' |
+            sort -t$'\t' -k1,1 -k2,2r |
+            awk -F'\t' 'seen[$1]++ { print $3 }' |
+            while read -r id; do
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" > /dev/null
+              echo "deleted cache $id"
+            done
+
+  summary:
+    name: summary
+    needs: [lock, build, native, wasm, gate, fmt, clippy, clippy-wasm, doc, verus, spock, test, bun]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read # Read this run's job timings for the summary table.
+    steps:
+      - name: Fetch the Cargo.lock refresh
+        if: ${{ needs.lock.result == 'success' || needs.lock.result == 'failure' }}
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cargo-lock
+          path: ${{ runner.temp }}/lock
+      - name: Report job timings and require every job to pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          jobs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" --jq '.jobs[]' | jq -s '.')
+          created=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq '.run_started_at')
+          {
+            echo '| job | runner | result | queued | duration |'
+            echo '|---|---|---|---|---|'
+            jq -r '
+              def secs: if . == null then null else fromdateiso8601 end;
+              def fmt: if . == null or . < 0 then "-" else "\(. / 60 | floor)m\(. % 60)s" end;
+              sort_by(.started_at)[] | select(.name != "summary") |
+              [.name, ((.labels // []) | join(",")), (.conclusion // .status),
+               (if .conclusion == "skipped" then "-" else (((.started_at | secs) - (.created_at | secs)) | fmt) end),
+               (if .conclusion == "skipped" or .completed_at == null then "-" else (((.completed_at | secs) - (.started_at | secs)) | fmt) end)]
+              | "| " + join(" | ") + " |"' <<< "$jobs"
+            now=$(date -u +%s)
+            start=$(jq -rn --arg t "$created" '$t | fromdateiso8601')
+            echo
+            echo "End to end so far: $(( (now - start) / 60 ))m$(( (now - start) % 60 ))s"
+            echo
+            cat "$RUNNER_TEMP/lock/lock-summary.md" 2>/dev/null || echo 'No Cargo.lock refresh report.'
+          } >> "$GITHUB_STEP_SUMMARY"
+          failed=$(jq -r 'to_entries[] | select(.value.result != "success") | "\(.key)=\(.value.result)"' <<< "$NEEDS")
+          if [[ -n $failed ]]; then
+            echo "::error::jobs did not pass: $(tr '\n' ' ' <<< "$failed")"
+            exit 1
+          fi
