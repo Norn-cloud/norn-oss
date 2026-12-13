@@ -1,39 +1,140 @@
 //! Binary and WebAssembly artifact size budget enforcement.
 //!
-//! Reads shrink-only byte ceilings from `crates/norn-skeleton-guard/size-budgets.toml`
-//! and checks any built artifacts present on disk (or a single `--check <path>`
-//! target), skipping unbuilt artifacts cleanly and failing hard when a built
-//! artifact exceeds its budget.
+//! Checks the typed shrink-only byte ceilings against any built artifacts present
+//! on disk (or a single `--check <path>` target), skipping unbuilt artifacts
+//! cleanly and failing hard when a built artifact exceeds its budget.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
 use walkdir::WalkDir;
 
-use crate::workspace_policy::read;
 use crate::{Violation, violation};
 
-/// Default repository-relative path to the size budget manifest.
-pub(crate) const MANIFEST: &str = "crates/norn-skeleton-guard/size-budgets.toml";
+mod budgets;
+
+/// Repository-relative path to the typed size budgets.
+pub(crate) const MANIFEST: &str = "crates/norn-skeleton-guard/src/ci/size_budget/budgets.rs";
 /// Guard name for directory byte budgets in `norn-gate check`.
 pub(crate) const FIXTURE_GUARD: &str = "fixture-byte-budget";
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+struct Budget {
+    name: &'static str,
+    max_bytes: u64,
+    paths: &'static [&'static str],
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct SizeBudgetManifest {
     artifact: Vec<BudgetEntry>,
-    #[serde(default)]
     directory: Vec<BudgetEntry>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct BudgetEntry {
     name: String,
     max_bytes: u64,
     paths: Vec<String>,
+}
+
+impl From<&Budget> for BudgetEntry {
+    fn from(budget: &Budget) -> Self {
+        Self {
+            name: budget.name.to_owned(),
+            max_bytes: budget.max_bytes,
+            paths: budget.paths.iter().map(|&path| path.to_owned()).collect(),
+        }
+    }
+}
+
+fn typed() -> Result<SizeBudgetManifest, String> {
+    let manifest = SizeBudgetManifest {
+        artifact: budgets::ARTIFACTS.iter().map(BudgetEntry::from).collect(),
+        directory: budgets::DIRECTORIES.iter().map(BudgetEntry::from).collect(),
+    };
+    validate_entries(&manifest.artifact, "artifact", MANIFEST)?;
+    validate_entries(&manifest.directory, "directory", MANIFEST)?;
+    Ok(manifest)
+}
+
+fn entry(expr: &syn::Expr) -> Result<BudgetEntry, String> {
+    let syn::Expr::Struct(budget) = expr else {
+        return Err(format!("{MANIFEST}: expected Budget literals"));
+    };
+    let mut entry = BudgetEntry {
+        name: String::new(),
+        max_bytes: 0,
+        paths: Vec::new(),
+    };
+    for field in &budget.fields {
+        let syn::Member::Named(key) = &field.member else {
+            continue;
+        };
+        let mut strings = Vec::new();
+        collect_strings(&field.expr, &mut strings);
+        match key.to_string().as_str() {
+            "name" => entry.name = strings.concat(),
+            "paths" => entry.paths = strings,
+            "max_bytes" => {
+                if let syn::Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Int(int),
+                    ..
+                }) = &field.expr
+                {
+                    entry.max_bytes = int.base10_parse().map_err(|err| err.to_string())?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(entry)
+}
+
+fn collect_strings(expr: &syn::Expr, out: &mut Vec<String>) {
+    if let syn::Expr::Lit(syn::ExprLit {
+        lit: syn::Lit::Str(text),
+        ..
+    }) = expr
+    {
+        out.push(text.value());
+    } else if let syn::Expr::Reference(reference) = expr {
+        collect_strings(&reference.expr, out);
+    } else if let syn::Expr::Array(array) = expr {
+        for elem in &array.elems {
+            collect_strings(elem, out);
+        }
+    }
+}
+
+fn parse_manifest(text: &str, label: &str) -> Result<SizeBudgetManifest, String> {
+    let file = syn::parse_file(text).map_err(|err| format!("{label}: {err}"))?;
+    let mut manifest = SizeBudgetManifest::default();
+    for item in &file.items {
+        let syn::Item::Const(item) = item else {
+            continue;
+        };
+        let mut expr = &*item.expr;
+        while let syn::Expr::Reference(reference) = expr {
+            expr = &reference.expr;
+        }
+        let syn::Expr::Array(array) = expr else {
+            continue;
+        };
+        let entries = array
+            .elems
+            .iter()
+            .map(entry)
+            .collect::<Result<Vec<_>, _>>()?;
+        if item.ident == "ARTIFACTS" {
+            manifest.artifact = entries;
+        } else if item.ident == "DIRECTORIES" {
+            manifest.directory = entries;
+        }
+    }
+    validate_entries(&manifest.artifact, "artifact", label)?;
+    validate_entries(&manifest.directory, "directory", label)?;
+    Ok(manifest)
 }
 
 fn validate_entries(entries: &[BudgetEntry], kind: &str, label: &str) -> Result<(), String> {
@@ -55,14 +156,6 @@ fn validate_entries(entries: &[BudgetEntry], kind: &str, label: &str) -> Result<
         }
     }
     Ok(())
-}
-
-fn parse_manifest(text: &str, label: &str) -> Result<SizeBudgetManifest, String> {
-    let manifest: SizeBudgetManifest =
-        toml::from_str(text).map_err(|err| format!("{label}: {err}"))?;
-    validate_entries(&manifest.artifact, "artifact", label)?;
-    validate_entries(&manifest.directory, "directory", label)?;
-    Ok(manifest)
 }
 
 fn normalize_slashes(path: &Path) -> String {
@@ -202,10 +295,9 @@ fn check_directory(
     Ok(())
 }
 
-/// Checks directory byte budgets in `size-budgets.toml` for `norn-gate check`.
+/// Checks the typed directory byte budgets for `norn-gate check`.
 pub(crate) fn check_directories(root: &Path) -> Result<Vec<Violation>, String> {
-    let manifest_path = root.join(MANIFEST);
-    let manifest = parse_manifest(&read(&manifest_path)?, MANIFEST)?;
+    let manifest = typed()?;
     let mut violations = Vec::new();
     for entry in &manifest.directory {
         let bytes = directory_bytes(root, &entry.paths)?;
@@ -221,19 +313,12 @@ pub(crate) fn check_directories(root: &Path) -> Result<Vec<Violation>, String> {
     Ok(violations)
 }
 
-/// Checks built artifacts against `manifest_path`, returning `(passed, failed)` lines.
-pub fn check_manifest(
+fn check_manifest(
     root: &Path,
-    manifest_path: &Path,
+    manifest: &SizeBudgetManifest,
     target: Option<&Path>,
 ) -> Result<(Vec<String>, Vec<String>), String> {
-    let resolved = if manifest_path.is_absolute() {
-        manifest_path.to_path_buf()
-    } else {
-        root.join(manifest_path)
-    };
-    let label = manifest_path.display().to_string();
-    let manifest = parse_manifest(&read(&resolved)?, &label)?;
+    let label = MANIFEST;
     let mut passed = Vec::new();
     let mut failed = Vec::new();
     if let Some(target) = target {
@@ -324,10 +409,9 @@ pub(crate) fn monotonic(old: &str, current: &str) -> Result<Vec<Violation>, Stri
     Ok(out)
 }
 
-/// Runs `norn-gate size-budget [--manifest PATH] [--check PATH]`.
-pub fn run(root: &Path, manifest: Option<&Path>, check: Option<&Path>) -> Result<bool, String> {
-    let manifest_path = manifest.unwrap_or_else(|| Path::new(MANIFEST));
-    let (passed, failed) = check_manifest(root, manifest_path, check)?;
+/// Runs `norn-gate size-budget [--check PATH]`.
+pub fn run(root: &Path, check: Option<&Path>) -> Result<bool, String> {
+    let (passed, failed) = check_manifest(root, &typed()?, check)?;
     let mut stdout = io::stdout().lock();
     if passed.is_empty() && failed.is_empty() {
         writeln!(
@@ -354,12 +438,14 @@ pub fn run(root: &Path, manifest: Option<&Path>, check: Option<&Path>) -> Result
 mod tests {
     use super::*;
     #[test] fn enforces_budgets_and_shrink_only_ceilings() -> Result<(), Box<dyn std::error::Error>> {
-        let (dir, sample) = (tempfile::tempdir()?, "[[artifact]]\nname = \"norn\"\nmax_bytes = 10\npaths = [\"target/release/norn\", \"alt/norn\"]\n[[artifact]]\nname = \"w\"\nmax_bytes = 8\npaths = [\"target/w\"]\n[[directory]]\nname = \"fx\"\nmax_bytes = 12\npaths = [\"crates/*/tests/fixtures\"]\n");
-        let (root, manifest, bin) = (dir.path(), dir.path().join("b.toml"), dir.path().join("target/release/norn"));
-        std::fs::write(&manifest, sample)?; std::fs::create_dir_all(root.join("target/release"))?; std::fs::create_dir_all(root.join("crates/a/tests/fixtures"))?; std::fs::write(root.join("crates/a/tests/fixtures/t.json"), b"0123456789")?;
+        let sample = "const ARTIFACTS: &[Budget] = &[Budget { name: \"norn\", max_bytes: 10, paths: &[\"target/release/norn\", \"alt/norn\"] }, Budget { name: \"w\", max_bytes: 8, paths: &[\"target/w\"] }];\nconst DIRECTORIES: &[Budget] = &[Budget { name: \"fx\", max_bytes: 12, paths: &[\"crates/*/tests/fixtures\"] }];\n";
+        let (dir, manifest) = (tempfile::tempdir()?, parse_manifest(sample, "sample")?);
+        let (root, bin) = (dir.path(), dir.path().join("target/release/norn"));
+        std::fs::create_dir_all(root.join("target/release"))?; std::fs::create_dir_all(root.join("crates/a/tests/fixtures"))?; std::fs::write(root.join("crates/a/tests/fixtures/t.json"), b"0123456789")?;
         for (bytes, target, want) in [(None, None, (1, 0)), (None, Some("target/release/norn"), (1, 0)), (Some(b"0123456789".as_slice()), None, (2, 0)), (Some(b"01234567890".as_slice()), Some("target/release/norn"), (0, 1))] { if let Some(d) = bytes { std::fs::write(&bin, d)?; } else if bin.exists() { std::fs::remove_file(&bin)?; } let (p, f) = check_manifest(root, &manifest, target.map(Path::new))?; assert_eq!((p.len(), f.len()), want); }
         std::fs::remove_file(&bin)?; std::fs::write(root.join("crates/a/tests/fixtures/t2.json"), b"012")?; assert_eq!(check_manifest(root, &manifest, None)?.1.len(), 1);
         assert!(matches_rel_path("target/release/norn", "target/release/norn")); assert!(matches_rel_path("/x/target/release/norn", "target/release/norn")); assert!(!matches_rel_path("my-target/release/norn", "target/release/norn"));
-        for (next, want) in [(sample.replace("10", "9"), None), (sample.replace("10", "11"), Some("baseline-raised-count")), (sample.replace("12", "13"), Some("baseline-raised-count")), (sample.replace(", \"alt/norn\"", ""), Some("baseline-removed-entry")), ("[[artifact]]\nname = \"norn\"\nmax_bytes = 10\npaths = [\"target/release/norn\", \"alt/norn\"]\n".to_owned(), Some("baseline-removed-entry"))] { assert_eq!(monotonic(sample, &next)?.first().map(|v| v.rule), want); }
+        for (next, want) in [(sample.replace("10,", "9,"), None), (sample.replace("10,", "11,"), Some("baseline-raised-count")), (sample.replace("12,", "13,"), Some("baseline-raised-count")), (sample.replace(", \"alt/norn\"", ""), Some("baseline-removed-entry")), (sample.replace("Budget { name: \"w\", max_bytes: 8, paths: &[\"target/w\"] }", ""), Some("baseline-removed-entry"))] { assert_eq!(monotonic(sample, &next)?.first().map(|v| v.rule), want); }
+        assert_eq!(parse_manifest(include_str!("size_budget/budgets.rs"), MANIFEST)?, typed()?);
         Ok(()) }
 }

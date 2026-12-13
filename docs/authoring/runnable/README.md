@@ -15,14 +15,8 @@ Set `NORN_BIN` to the absolute path of `target/debug/norn`,
 `NORN_CHECKER_WASM_PKG` to the absolute path of `target/norn-checker-wasm/pkg`,
 and `NORN_DOC_TMP` to an empty temporary directory you own. If using
 `CARGO_TARGET_DIR`, use that directory instead of `target` for both build outputs.
-Run this block from the repository root:
-
-```sh runnable
-bun tools/norn-ts/src/cli.ts check tools/norn-ts/fixtures/quickstart --org example --env local > "$NORN_DOC_TMP/wasm-report.json"
-bun tools/norn-ts/src/cli.ts compile tools/norn-ts/fixtures/quickstart --org example --env local --out "$NORN_DOC_TMP/task.json"
-printf '{}\n' > "$NORN_DOC_TMP/context.json"
-"$NORN_BIN" check --artifacts "$NORN_DOC_TMP/task.json" --context "$NORN_DOC_TMP/context.json" --json > "$NORN_DOC_TMP/native-report.json"
-```
+From the repository root, run the four commands in
+[`runnable-docs.test.ts`](../../../tools/norn-ts/test/runnable-docs.test.ts).
 
 The [Task source](../../../tools/norn-ts/fixtures/quickstart/task.ts) imports
 `Schema` from `effect` and `Norn` from `@norn/authoring`. It declares an identity
@@ -30,8 +24,7 @@ and text properties. Compilation reads its syntax without running application
 code. Both reports must admit the same artifact and return the same canonical
 receipt digest. Changing a definition requires checking it again.
 
-The integration gate executes the block above through
-[`runnable-docs.test.ts`](../../../tools/norn-ts/test/runnable-docs.test.ts), which
-also compares the native and WASM receipts. The [status matrix](status.md) lists
+The integration gate executes those commands and compares the native and WASM
+receipts. The [release registry](../../../crates/norn-skeleton-guard/src/release.rs) lists
 narrow release tests and remaining gaps. See the [authoring handbook](../agent-handbook.md)
 for the current SDK syntax.

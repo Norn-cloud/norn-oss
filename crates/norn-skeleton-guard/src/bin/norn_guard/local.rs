@@ -387,13 +387,12 @@ pub(super) fn run(
     local: bool,
     base: Option<&str>,
     cache: Option<&Path>,
-    config: Option<&Path>,
 ) -> Result<bool, String> {
     if !args.partners.is_empty() && args.mode != LocalMode::Merge {
         return Err("--with requires local --merge".into());
     }
     if matches!(args.mode, LocalMode::Ci | LocalMode::Merge) {
-        return affected_ci(root, args, base, config);
+        return affected_ci(root, args, base);
     }
     let start = Instant::now();
     let mut report = LocalReport {
@@ -404,10 +403,9 @@ pub(super) fn run(
         timings: BTreeMap::new(),
     };
     let guards = || {
-        let config = Config::load(root, config)?;
         workspace::run(
             root,
-            &config,
+            &Config::default(),
             &workspace::Options {
                 base,
                 cache,
@@ -437,8 +435,6 @@ pub(super) fn run(
         if local {
             let stage = Instant::now();
             record_guards(&mut report, guards()?, stage.elapsed().as_millis());
-        } else {
-            Config::load(root, config)?;
         }
         check_changed(root, args, local, base, cache, &mut report)?
     };
@@ -491,17 +487,11 @@ pub(super) fn run(
     clippy::disallowed_methods,
     reason = "explicitly requested repository CI groups"
 )]
-fn affected_ci(
-    root: &Path,
-    args: &Args,
-    base: Option<&str>,
-    config: Option<&Path>,
-) -> Result<bool, String> {
+fn affected_ci(root: &Path, args: &Args, base: Option<&str>) -> Result<bool, String> {
     if args.all
         || !args.cargo.is_empty()
         || args.workspace.json
         || args.fmt.is_some()
-        || config.is_some()
         || args.jobs.is_some()
         || args.cache_dir.is_some()
         || args.workspace.no_cache

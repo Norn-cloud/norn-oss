@@ -29,8 +29,8 @@ Pool labels require a set variable and these conditions.
   nightlies use the main pool.
 
 Every other event, a fork pull request above all, resolves to `ubuntu-24.04`.
-Fork pull requests never reach a self-hosted runner, and their workflows run
-only after maintainer approval ([settings](repo-settings.toml)).
+Fork pull requests never reach a self-hosted runner; their workflows run
+only after maintainer approval (`norn-gate registry repo-settings`).
 
 ### Runner lifecycle
 

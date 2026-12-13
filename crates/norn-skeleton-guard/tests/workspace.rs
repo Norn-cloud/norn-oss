@@ -13,7 +13,7 @@ fn workspace_guards() -> Result<(), Box<dyn std::error::Error>> {
     let base = std::env::var("NORN_CI_BASE").ok();
     let report = run(
         &root,
-        &Config::load(&root, None)?,
+        &Config::default(),
         &Options {
             base: base.as_deref(),
             ..Options::default()

@@ -116,7 +116,6 @@ tasks:
       # documented release rows. Keep its fixture-inputs selection intact.
       - "!/tools/norn-ts/src/**/*.ts"
       - "group://crates-runnable-status"
-      - "/docs/authoring/runnable/status.md"
       - "/crates/norn-skeleton-guard/src/**/*"
       - "/crates/norn-skeleton-guard/Cargo.toml"
       - "/crates/norn-skeleton-guard/Cargo.lock"

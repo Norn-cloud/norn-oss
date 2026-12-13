@@ -69,7 +69,6 @@ pub(super) fn run(root: &Path, mode: Mode, args: &Args) -> Result<bool, String> 
         };
         check.workspace.root = Some(root.to_owned());
         if !super::run(super::Cli {
-            config: None,
             command: super::CliCommand::Check(check),
         })? {
             return Ok(false);

@@ -1,5 +1,0 @@
-name = "norn-testkit"
-ring = "TestSupport"
-allowed_norn = ["norn-kernel"]
-dev_only_norn = ["norn-cell", "norn-core", "norn-ir"]
-third_party = ["hegeltest", "insta", "proptest", "proptest-state-machine"]

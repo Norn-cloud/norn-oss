@@ -880,27 +880,20 @@ fn approval_correspondence_matches(contract: &serde_json::Value, model_source: &
         .all(|control| model_source.contains(control))
 }
 
+mod version_contract;
+
 const VERSION_SOURCE: &str = "crates/norn-kernel/src/version_check.rs";
-const VERSION_CONTRACT: &str = "verification/kernel-l1/version-contract.toml";
+const VERSION_CONTRACT: &str =
+    "crates/norn-skeleton-guard/src/soundness_guards/version_contract.rs";
 
 /// Compare complete token groups so comments, strings and nested examples cannot
 /// stand in for the proof or detach its postcondition from the executable body.
-fn version_contract_matches(contract: &toml::Value, modules: &[String], source: &str) -> bool {
-    const SYMBOL: &str = "checked_next_version";
-    const POST: &str = "successor(version, r)";
+fn version_contract_matches(modules: &[String], source: &str) -> bool {
+    use version_contract::{EXHAUSTION, POSTCONDITION as POST, SUCCESS, SYMBOL};
     const UNIQUENESS: &str = "proof fn successor_injective(left: u64, right: u64, next: u64)
         requires successor(left, Some(next)), successor(right, Some(next)),
         ensures left == right,";
-    const SUCCESS: &str = "Some(next) => next as int == version as int + 1";
-    const EXHAUSTION: &str = "None => version == u64::MAX";
-    let field = |section: &str, key: &str| contract.get(section)?.get(key)?.as_str();
-    if field("production", "symbol") != Some(SYMBOL)
-        || field("verus", "manifest") != Some(VERUS_MANIFEST_PATH)
-        || field("verus", "postcondition") != Some(POST)
-        || field("verus", "success") != Some(SUCCESS)
-        || field("verus", "exhaustion") != Some(EXHAUSTION)
-        || !modules.iter().any(|path| path == VERSION_SOURCE)
-    {
+    if !modules.iter().any(|path| path == VERSION_SOURCE) {
         return false;
     }
 
@@ -952,40 +945,47 @@ fn check_version_contract(
 ) -> Result<(), String> {
     use sha2::{Digest as _, Sha256};
 
-    let manifest = crate::workspace_policy::manifest(&root.join(VERSION_CONTRACT))?;
-    if manifest.get("format").and_then(toml::Value::as_str) != Some("norn-proof-contract/1") {
-        return Err(format!("{VERSION_CONTRACT}: unknown proof contract format"));
+    let evidence = &version_contract::EVIDENCE;
+    let texts = [
+        evidence.claim,
+        evidence.theorem,
+        evidence.definition,
+        evidence.grade,
+        evidence.run,
+        evidence.verifier,
+        evidence.assumptions,
+        evidence.negative_control,
+        evidence.retirement,
+    ];
+    if texts.iter().any(|text| text.trim().is_empty())
+        || evidence.bits != 64
+        || evidence.boundary_cases.is_empty()
+        || evidence.revision.len() != 40
+        || !evidence
+            .revision
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
+    {
+        findings.push(violation(
+            VERUS_MANIFEST_GUARD,
+            format!("{VERSION_CONTRACT}: incomplete version evidence record"),
+        ));
     }
-    for (key, path) in [
-        ("production", VERSION_SOURCE),
-        ("publicCaller", "crates/norn-kernel/src/cell_host.rs"),
-        ("formal", "verification/kernel-l1/VersionProof.lean"),
-        ("reference", "verification/kernel-l1/Reference.lean"),
-        ("audit", "verification/kernel-l1/Audit.lean"),
-        ("leanToolchain", "verification/kernel-l1/lean-toolchain"),
-    ] {
-        let pin = manifest
-            .get(key)
-            .ok_or_else(|| format!("{VERSION_CONTRACT}: missing {key}"))?;
+    for pin in &version_contract::PINS {
+        let path = pin.path;
         let source = read(&root.join(path))?;
-        if key == "production" && !version_contract_matches(&manifest, modules, &source) {
+        if pin.key == "production" && !version_contract_matches(modules, &source) {
             findings.push(violation(VERUS_MANIFEST_GUARD, format!(
                 "{VERSION_CONTRACT}: expected {path} in {VERUS_MANIFEST_PATH} with checked_next_version proving exact successor and MAX refusal"
             )));
         }
         let digest = format!("{:x}", Sha256::digest(source.as_bytes()));
-        if pin.get("path").and_then(toml::Value::as_str) != Some(path)
-            || pin.get("sha256").and_then(toml::Value::as_str) != Some(digest.as_str())
+        if digest != pin.sha256
+            || pin.required.is_empty()
             || pin
-                .get("required")
-                .and_then(toml::Value::as_array)
-                .is_none_or(|anchors| {
-                    anchors.is_empty()
-                        || anchors.iter().any(|a| {
-                            a.as_str()
-                                .is_none_or(|s| s.is_empty() || !source.contains(s))
-                        })
-                })
+                .required
+                .iter()
+                .any(|anchor| anchor.is_empty() || !source.contains(anchor))
         {
             findings.push(violation(VERUS_MANIFEST_GUARD, format!("{path}: version successor evidence drifted. Review exhaustion and failure semantics before updating {VERSION_CONTRACT}")));
         }
@@ -1000,20 +1000,15 @@ mod tests {
     #[test]
     fn version_contract_rejects_drift() -> Result<(), Box<dyn std::error::Error>> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let contract = crate::workspace_policy::manifest(&root.join(VERSION_CONTRACT))?;
         let source = read(&root.join(VERSION_SOURCE))?;
         let raw = read(&root.join(VERUS_MANIFEST_PATH))?;
         let VerusManifestDoc { modules } = serde_json::from_str(&raw)?;
-        assert!(version_contract_matches(&contract, &modules, &source));
-        assert!(!version_contract_matches(&contract, &[], &source));
-        let mut mislabeled = contract.clone();
-        let pin = mislabeled.get_mut("production").ok_or("production")?;
-        *pin.get_mut("symbol").ok_or("symbol")? = "has_committed_deletion".into();
-        assert!(!version_contract_matches(&mislabeled, &modules, &source));
+        assert!(version_contract_matches(&modules, &source));
+        assert!(!version_contract_matches(&[], &source));
         let cases = include_str!("../tests/fixtures/version-mutations.json");
         for (original, mutation) in serde_json::from_str::<[(&str, &str); 6]>(cases)? {
             let mutant = source.replacen(original, &format!("{mutation} /* {original} */"), 1);
-            assert!(!version_contract_matches(&contract, &modules, &mutant));
+            assert!(!version_contract_matches(&modules, &mutant));
         }
         let text = read(&root.join("verification/kernel-v2/manifest.json"))?;
         let source = read(&root.join(APPROVAL_MODEL))?;

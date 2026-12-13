@@ -241,39 +241,6 @@ for declaration in ["dev-dependencies", "dependencies"]:
         if len(findings) != expected or any("dependency wire_test" not in v["message"] for v in findings):
             raise SystemExit(f"unexpected import result for {declaration} {edge}: {findings}")
 
-# A detached test file must not count as executable law evidence.
-package = consumer.parent
-original_suite = (consumer / "suites.rs").read_bytes()
-(package / "Cargo.toml").write_text('[package]\nname="norn-cell-do"\nautotests=false\n'
-                                    '[[test]]\nname="suites"\npath="tests/suites.rs"\n')
-(root / "LAWS.toml").write_text('[[law]]\nid="delivery"\nstatement="delivery is durable"\n'
-    'production_symbol="deliver"\nmax_escapes=0\n'
-    'enforced_by=[{path="crates/norn-cell-do/tests/delivery.rs",symbol="durable"}]\n')
-(consumer / "delivery.rs").write_text('#[test] fn durable() {}')
-def witness_result(expected):
-    result = subprocess.run([binary, "check", "--root", str(root), "--no-cargo", "--json", "--only", "laws"],
-                            capture_output=True, text=True)
-    if result.returncode != expected or (expected and "missing from the test targets" not in result.stdout):
-        raise SystemExit(f"unexpected witness registration result (expected {expected}): {result}")
-
-for declaration, expected in [('mod delivery;', 0), ('#[path="delivery.rs"] mod renamed;', 0),
-                              ('// mod delivery;', 1), ('#[cfg(any())] mod delivery;', 1),
-                              ('mod delivery {}', 1), ('#[path="other.rs"] mod delivery;', 1)]:
-    (consumer / "suites.rs").write_text(declaration)
-    witness_result(expected)
-(package / "src").mkdir()
-(package / "src/suites.rs").write_text('#[path="../tests/delivery.rs"] mod delivery;')
-for entry, expected in [('#[cfg(test)] mod suites;', 0), ('mod suites {}', 1)]:
-    (package / "src/lib.rs").write_text(entry)
-    witness_result(expected)
-shutil.rmtree(package / "src")
-with (package / "Cargo.toml").open("a") as targets:
-    targets.write('[[test]]\nname="delivery"\n')
-witness_result(0)
-(consumer / "suites.rs").write_bytes(original_suite)
-for temporary in [package / "Cargo.toml", root / "LAWS.toml", consumer / "delivery.rs"]:
-    temporary.unlink()
-
 # Let rustc resolve downstream visibility, including renamed public re-exports.
 for visibility, expected in [("pub(crate)", 1), ("pub", 0)]:
     result = subprocess.run(["rustc", "--crate-type=lib", "--emit=metadata", "-Ddead_code", "--error-format=json",

@@ -1,6 +1,6 @@
 //! Norn-owned expression errors. zen errors are mapped here and never exposed.
 //!
-//! `Display`/`Error` are implemented by hand: boundary.toml admits only
+//! `Display`/`Error` are implemented by hand: the boundary registry admits only
 //! `zen-expression` and `norn-ir` as `norn-expr` dependencies, so `thiserror`
 //! is not available in this crate.
 

@@ -428,7 +428,7 @@
         "quantity-unit-dimension-quint-typecheck"
       ],
       "probe": {
-        "drive": "Inspect the quantity conservation evidence in `LAWS.toml`, and drive a balanced posting + over-reservation refusal against a local `norn dev` cell hosting an inventory/accounting pack.",
+        "drive": "Inspect the quantity conservation evidence in `norn-gate registry laws`, and drive a balanced posting + over-reservation refusal against a local `norn dev` cell hosting an inventory/accounting pack.",
         "observableEndState": "Balanced exact decimal postings commit atomically with conserved totals; unbalanced, unit-mismatched, or over-reserved mutations refuse with zero partial writes.",
         "gotchas": [
           "Never use binary64 JSON numbers for quantities or money; exact string decimals are enforced at codec and storage boundaries."

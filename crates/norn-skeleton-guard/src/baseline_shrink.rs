@@ -788,7 +788,7 @@ mod tests {
             let changed = style.replace(guard, "\"renamed\"");
             assert_eq!(crate::norn_style::monotonic(style, &changed)?.len(), count);
         }
-        let old = include_str!("../../../LAWS.toml");
+        let old = include_str!("laws/registry.rs");
         let current = old.replace("atomic-commit", "new-law").replace(
             "an_approval_runs_only_the_commit_it_was_granted_for",
             "new_witness",

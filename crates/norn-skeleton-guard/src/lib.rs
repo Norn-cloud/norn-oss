@@ -1,12 +1,12 @@
-//! Enforces the crate graph declared by per-crate `boundary.toml` files.
+//! Enforces the crate graph declared by the typed boundary registry.
 //!
-//! Checks crate boundaries against `cargo metadata`, validates `boundary.toml` layout,
+//! Checks crate boundaries against `cargo metadata`, validates the crate layout,
 //! and enforces the shrink-only baselines.
 //! # What is checked, per dependency kind
 //!
 //! - **All direct kinds:** `norn-*` edge table, ring-0 host/runtime and evaluator
 //!   bans, single-owner crates, and vendored `zen-*` path crates (`zen-pin.json`).
-//! - **Ring-0, normal + build:** exhaustive third-party allowlist from boundary.toml.
+//! - **Ring-0, normal + build:** exhaustive third-party allowlist from the boundary registry.
 //! - **Test support (`norn-testkit`):** dev-dependency only; normal/build third-party
 //!   allowlisted.
 //! - **Ring-1, unscoped, tooling:** hard-rule bans plus `cargo deny check`.
@@ -22,6 +22,7 @@
 
 mod ascent;
 mod baseline_shrink;
+mod boundaries;
 mod cli_compat;
 mod examples;
 pub mod ci {
@@ -73,6 +74,7 @@ mod script_hygiene;
 mod shared_fixture;
 mod soundness_guards;
 mod source_guards;
+pub mod specs;
 mod stub_boundary_args;
 pub mod test_loc;
 mod typed_inputs;
@@ -96,8 +98,8 @@ pub use raw_json::{
     RAW_JSON_BYTE_FNS, RAW_JSON_BYTES_OWNER, raw_json_byte_calls, raw_json_byte_calls_in,
 };
 
-/// Ring classification from boundary.toml.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+/// Ring classification from the typed boundary registry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub enum Ring {
     /// Ring 0 — pure, portable, synchronous, sans-IO semantic core (`wasm32`).
     Zero,
@@ -115,11 +117,12 @@ pub enum Ring {
     /// a normal or build dependency. Their boundary files live at the vendor
     /// root.
     Vendored,
+    /// This guard's own Cargo workspace, outside the root workspace.
+    Tooling,
 }
 
-/// One crate's dependency policy from `boundary.toml`.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
+/// One crate's dependency policy from the typed boundary registry.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CrateRule {
     /// Cargo package name.
     pub name: String,
@@ -140,7 +143,7 @@ fn lists(names: &[String], name: &str) -> bool {
 }
 
 /// Derives the crate table from `workspace_root`: each root workspace member's
-/// `boundary.toml`, and [`Ring::Vendored`] for the `zen-pin.json` crates.
+/// boundary registry entry, and [`Ring::Vendored`] for the `zen-pin.json` crates.
 pub fn crate_table(workspace_root: &Path) -> Result<Vec<CrateRule>, String> {
     let pin = ZenPin::checked_in().map_err(|err| err.0)?;
     let (members, _) = workspace_policy::manifest_members(workspace_root)?;
@@ -156,16 +159,28 @@ pub fn crate_table(workspace_root: &Path) -> Result<Vec<CrateRule>, String> {
                     third_party: Vec::new(),
                 });
             }
-            let path = dir.join("boundary.toml");
-            let rule: CrateRule = toml::from_str(&workspace_policy::read(&path)?)
-                .map_err(|err| format!("parse {}: {err}", path.display()))?;
-            if rule.name != name || rule.ring == Ring::Vendored {
+            let source = boundaries::SOURCE;
+            let boundary = boundaries::get(&name).ok_or_else(|| {
+                format!(
+                    "{source}: add `{name}` ({}) to the boundary registry",
+                    dir.display()
+                )
+            })?;
+            if matches!(boundary.ring, Ring::Vendored | Ring::Tooling) {
                 return Err(format!(
-                    "{}: name must be `{name}` and ring one of Zero, One, Unscoped, TestSupport",
-                    path.display()
+                    "{source}: `{name}` ring must be one of Zero, One, Unscoped, TestSupport"
                 ));
             }
-            Ok(rule)
+            let owned = |names: &[&str]| -> Vec<String> {
+                names.iter().map(|&name| name.to_owned()).collect()
+            };
+            Ok(CrateRule {
+                name,
+                ring: boundary.ring,
+                allowed_norn: owned(boundary.allowed_norn),
+                dev_only_norn: owned(boundary.dev_only_norn),
+                third_party: owned(boundary.third_party),
+            })
         })
         .collect()
 }
@@ -217,7 +232,7 @@ const NORN_CELL_NATIVE_DEPENDENCIES: &[&str] = &["rusqlite", "object_store", "to
 /// Shrink-only; must equal `baseline.json` `norn_edges`.
 pub const KNOWN_EDGE_VIOLATIONS: &[(&str, &str, &str)] = &[];
 
-/// Known ring-0 third-party dependencies boundary.toml does not list:
+/// Known ring-0 third-party dependencies the boundary registry does not list:
 /// `(crate, dependency, reason)`. Shrink-only; must equal `baseline.json`
 /// `third_party`. Every pre-skeleton entry has been retired, so the allowlist
 /// is empty.
@@ -855,7 +870,7 @@ fn matches_prefix(dep: &str, prefix: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('-') || rest.starts_with('_'))
 }
 
-/// Evaluates the boundary.toml dependency rules against workspace metadata.
+/// Evaluates the boundary registry dependency rules against workspace metadata.
 ///
 /// All direct dependency kinds are checked; see the crate docs for which
 /// rules apply to which kinds. Transitive edges are delegated to
@@ -888,7 +903,9 @@ pub fn check_dependencies(metadata: &Metadata) -> Vec<Violation> {
         let Some(rule) = crate_rule(name) else {
             out.push(violation(
                 "crate-unclassified",
-                format!("workspace crate `{name}` has no crate rule; add its boundary.toml"),
+                format!(
+                    "workspace crate `{name}` has no crate rule; add it to the boundary registry"
+                ),
             ));
             continue;
         };
@@ -1099,7 +1116,7 @@ fn check_norn_edge_kind(
             out.push(violation(
                 "norn-dev-only-edge",
                 format!(
-                    "`{name}` → `{dep_name}` ({} dependency): boundary.toml admits this edge only as a dev-dependency",
+                    "`{name}` → `{dep_name}` ({} dependency): the boundary registry admits this edge only as a dev-dependency",
                     kind_label(kind)
                 ),
             ));
@@ -1116,7 +1133,7 @@ fn check_norn_edge_kind(
     out.push(violation(
         "norn-edge",
         format!(
-            "`{name}` → `{dep_name}` ({} dependency) is not an allowed boundary.toml edge",
+            "`{name}` → `{dep_name}` ({} dependency) is not an allowed boundary registry edge",
             kind_label(kind)
         ),
     ));
@@ -1183,7 +1200,7 @@ fn check_third_party_kind(
             out.push(violation(
                 "test-support-unlisted",
                 format!(
-                    "test-support crate `{name}` depends on `{dep_name}` ({kind}), which boundary.toml does not list; allowed third-party: {:?}",
+                    "test-support crate `{name}` depends on `{dep_name}` ({kind}), which the boundary registry does not list; allowed third-party: {:?}",
                     rule.third_party
                 ),
             ));
@@ -1225,7 +1242,7 @@ fn check_third_party_kind(
     out.push(violation(
         "ring0-unlisted",
         format!(
-            "ring-0 crate `{name}` depends on `{dep_name}` ({kind}), which boundary.toml does not list; allowed third-party: {:?}",
+            "ring-0 crate `{name}` depends on `{dep_name}` ({kind}), which the boundary registry does not list; allowed third-party: {:?}",
             rule.third_party
         ),
     ));

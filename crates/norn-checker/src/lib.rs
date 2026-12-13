@@ -1,6 +1,6 @@
 //! `norn-checker`: shared contract/lifecycle diagnostics.
 //!
-//! Ring 0 is pure, portable and synchronous. See `boundary.toml` for dependencies.
+//! Ring 0 is pure, portable and synchronous. See the boundary registry for dependencies.
 //! `norn-ir` holds the typed IR and this crate owns admission checks.
 //!
 //! Moved the existing validators out of `norn-ir` with zero

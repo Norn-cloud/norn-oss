@@ -29,7 +29,9 @@ pub fn check_declared_dependencies(root: &Path) -> Result<Vec<Violation>, String
         let Some(rule) = crate_rule(&name) else {
             out.push(violation(
                 "crate-unclassified",
-                format!("workspace crate `{name}` has no crate rule; add its boundary.toml"),
+                format!(
+                    "workspace crate `{name}` has no crate rule; add it to the boundary registry"
+                ),
             ));
             continue;
         };

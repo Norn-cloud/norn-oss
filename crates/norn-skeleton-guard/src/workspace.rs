@@ -122,6 +122,8 @@ guards! {
     RustFormat, crate::rust_format::GUARD;
     TypeScript, crate::typescript::GUARD, WorkspaceFiles;
     TsrsOnly, crate::typescript::tsrs_only::GUARD, WorkspaceFiles;
+    TypedInputs, crate::typed_inputs::GUARD, WorkspaceFiles;
+    ToolToml, crate::typed_inputs::FILES_GUARD, WorkspaceFiles;
 }
 
 /// Input and scope for a workspace check.
@@ -543,7 +545,7 @@ impl Workspace<'_> {
                 Ok(crate::check_norn_ir_validators(&found))
             }
             Guard::IrValidators => Ok(Vec::new()),
-            Guard::Laws => crate::laws::check(self.root, inputs.summaries, inputs.laws(self.root)?),
+            Guard::Laws => crate::laws::check(self.root, inputs.summaries, &crate::laws::load()),
             Guard::DevOnlyImport => {
                 crate::dependency_manifest::dev_imports(self.root, inputs.graph())
             }
@@ -564,18 +566,10 @@ impl Workspace<'_> {
             ),
             Guard::ProofHygiene => workspace_files::proof(self.root, inputs.files, inputs.graph()),
             Guard::AlchemyOnlyIac => workspace_files::alchemy(self.root, inputs.files),
-            Guard::SpecLinks => workspace_files::spec_links(self.root),
+            Guard::SpecLinks => crate::specs::spec_links(self.root),
             Guard::RouteAuthz => Ok(crate::route_authz::check(self.root, inputs.graph())),
             Guard::V2RuntimeReachability => Ok(crate::v2_reachability::check(inputs.graph())),
-            Guard::TomlFirst => {
-                let mut out = workspace_files::toml_first(self.root, inputs.files)?;
-                out.extend(crate::typed_inputs::check(
-                    self.root,
-                    self.options.base,
-                    inputs.files,
-                )?);
-                Ok(out)
-            }
+            Guard::TomlFirst => workspace_files::toml_first(self.root, inputs.files),
             Guard::ProductionConstructedVariants => {
                 Ok(crate::constructed_variants::check(inputs.graph()))
             }
@@ -623,10 +617,17 @@ impl Workspace<'_> {
                 self.root,
                 inputs.graph(),
                 inputs.summaries,
-                inputs.laws(self.root)?,
+                &crate::laws::load(),
             ),
             _ => Ok(Vec::new()),
         }
+    }
+
+    fn check_typed(&self, id: Guard, files: &[workspace_files::Entry]) -> Findings {
+        if id == Guard::ToolToml {
+            return Ok(crate::typed_inputs::tool_files(self.root, files));
+        }
+        crate::typed_inputs::check(self.root, files, self.options.cache, self.options.jobs)
     }
 
     fn check(&self, spec: GuardSpec, inputs: &Inputs<'_>) -> Result<CheckResult, String> {
@@ -695,6 +696,7 @@ impl Workspace<'_> {
                 | Guard::HegelOnlyProperties
                 | Guard::ProofPins => check_soundness_guard(spec.id, root, inputs.files)?,
                 Guard::FixtureByteBudget => crate::ci::size_budget::check_directories(root)?,
+                Guard::TypedInputs | Guard::ToolToml => self.check_typed(spec.id, inputs.files)?,
                 Guard::Laws
                 | Guard::DevOnlyImport
                 | Guard::GateFunctionLength
@@ -757,7 +759,7 @@ impl Workspace<'_> {
         files: &[crate::workspace_files::Entry],
     ) -> Result<Vec<Violation>, String> {
         if self.root.join(GUARD_DIR).join("src/release.rs").is_file() {
-            crate::release::check(self.root, false)?;
+            crate::release::check(self.root)?;
         }
         crate::baseline_shrink::frozen_lines(self.root, self.options.base, "release/examples.rs")?;
         markdown::check_files(
@@ -791,7 +793,6 @@ struct Inputs<'a> {
     metadata: Option<&'a Metadata>,
     examples: OnceLock<crate::examples::Audit>,
     metrics: OnceLock<Result<SourceMetrics, String>>,
-    laws: OnceLock<Result<crate::laws::Manifest, String>>,
     members: &'a Members,
     defaults: &'a BTreeSet<String>,
     summaries: &'a Summaries,
@@ -804,13 +805,6 @@ impl<'a> Inputs<'a> {
     fn metrics(&self, root: &Path) -> Result<&SourceMetrics, String> {
         self.metrics
             .get_or_init(|| aggregate_metrics(root, self.summaries).map_err(|err| err.to_string()))
-            .as_ref()
-            .map_err(Clone::clone)
-    }
-
-    fn laws(&self, root: &Path) -> Result<&crate::laws::Manifest, String> {
-        self.laws
-            .get_or_init(|| crate::laws::load(root))
             .as_ref()
             .map_err(Clone::clone)
     }
@@ -925,7 +919,6 @@ pub fn run(root: &Path, config: &Config, options: &Options<'_>) -> Result<GuardR
             metadata: metadata.cargo.as_ref(),
             examples: OnceLock::new(),
             metrics: OnceLock::new(),
-            laws: OnceLock::new(),
             members: &metadata.members,
             defaults: &metadata.defaults,
             summaries: &summaries,

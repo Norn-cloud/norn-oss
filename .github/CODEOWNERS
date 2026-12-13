@@ -8,4 +8,4 @@
 /scripts/githooks/ @Norn-cloud/maintainers
 /tools/lint/ @Norn-cloud/maintainers
 /crates/norn-skeleton-guard/ @Norn-cloud/maintainers
-/LAWS.toml @Norn-cloud/maintainers
+/crates/norn-skeleton-guard/src/laws/ @Norn-cloud/maintainers
