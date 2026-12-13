@@ -169,7 +169,7 @@ mod tests {
     use super::super::{InstalledActions, check};
     use super::*;
     use norn_ir::{UnitRef, UnitSystem};
-    use proptest::prelude::*;
+    use norn_testkit::hegel::generators as gs;
 
     fn q(n: i64, d: i64) -> Rational {
         Rational::new(n, d).unwrap()
@@ -203,13 +203,16 @@ mod tests {
         )
     }
 
-    proptest! {
-        #[test]
-        fn cons_discovered_scaled_exchange_satisfies_independent_checker(n in 1_i64..1000, d in 1_i64..1000) {
+    #[test]
+    fn cons_discovered_scaled_exchange_satisfies_independent_checker() {
+        crate::hegel(256, |tc| {
+            let n = tc.draw(gs::integers::<i64>().min_value(1_i64).max_value(999));
+            let d = tc.draw(gs::integers::<i64>().min_value(1_i64).max_value(999));
+
             let (c, w) = system(n, d);
             let candidate = discover(&c, &w, &[None, Some(ONE)]).unwrap();
-            prop_assert_eq!(&candidate, &[q(d, n), ONE]);
-            prop_assert_eq!(check(&c, &w, &candidate, &InstalledActions::none()), Ok(()));
-        }
+            assert_eq!(&candidate, &[q(d, n), ONE]);
+            assert_eq!(check(&c, &w, &candidate, &InstalledActions::none()), Ok(()));
+        });
     }
 }

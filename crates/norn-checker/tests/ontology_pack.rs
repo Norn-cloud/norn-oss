@@ -17,6 +17,7 @@
 
 use norn_checker::ArtifactValidation;
 use norn_ir::ArtifactEnvelope;
+use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
 
 const PACK_FIXTURE: &str =
@@ -54,14 +55,13 @@ fn assert_pack_diagnostic(candidate: Value, path: &str, message: &str) {
     );
 }
 
-proptest::proptest! {
+#[test]
+fn ontology_pack_rejects_floating_external_releases() {
+    crate::checker_fixture::hegel(256, |tc| {
+        let major = tc.draw(gs::integers::<u16>().min_value(1u16).max_value(999));
+        let digest = tc.draw(gs::from_regex("[0-9a-f]{64}"));
+        let pinned = tc.draw(gs::booleans());
 
-    #[test]
-    fn ontology_pack_rejects_floating_external_releases(
-        major in 1u16..1000,
-        digest in "[0-9a-f]{64}",
-        pinned in proptest::bool::ANY,
-    ) {
         let mut candidate = fixture_json();
         let index = source_index(&candidate, "source.norn-synthetic-taxonomy");
         let release = if pinned {
@@ -79,14 +79,16 @@ proptest::proptest! {
                 "immutable",
             );
         }
-    }
-    #[test]
-    fn mappings_require_content_and_cannot_grant_authority(
-        digest in "[0-9a-f]{64}",
-        has_files in proptest::bool::ANY,
-        has_digest in proptest::bool::ANY,
-        role in "[a-z]{1,16}",
-    ) {
+    });
+}
+#[test]
+fn mappings_require_content_and_cannot_grant_authority() {
+    crate::checker_fixture::hegel(256, |tc| {
+        let digest = tc.draw(gs::from_regex("[0-9a-f]{64}"));
+        let has_files = tc.draw(gs::booleans());
+        let has_digest = tc.draw(gs::booleans());
+        let role = tc.draw(gs::from_regex("[a-z]{1,16}"));
+
         let mut doc = fixture_json();
         let index = source_index(&doc, "source.schema-org");
         let source = &mut doc["payload"]["sources"][index];
@@ -102,5 +104,5 @@ proptest::proptest! {
         );
         doc["payload"]["terms"][0]["roles"] = json!([role]);
         assert_pack_diagnostic(doc, "payload.terms[0].roles", "unknown field");
-    }
+    });
 }

@@ -115,7 +115,7 @@ mod tests {
     fn every_join_coefficient_matches_independent_basis() {
         let samples = [(0i32, 1i32, 1i32, 0i32), (1, 0, 0, 1), (0, 0, 1, 1)];
         let mut proved = Vec::new();
-        for first in -8i8..=8 {
+        norn_testkit::finite::check_property(-8i8..=8, |first| {
             for second in -8i8..=8 {
                 for cross in -8i8..=8 {
                     let coefficients = [first, second, cross];
@@ -147,7 +147,7 @@ mod tests {
                     }
                 }
             }
-        }
+        });
         assert_eq!(proved, [[1; 3]]);
     }
 }

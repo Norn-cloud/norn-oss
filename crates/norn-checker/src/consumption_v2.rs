@@ -977,7 +977,7 @@ mod tests {
                 .map(|(_, value)| value)
                 .collect()
         }
-        for mask in 0..512 {
+        norn_testkit::finite::check_property(0..512, |mask| {
             let transitions = subset(&candidates, mask);
             for starts in 1..8 {
                 let initial = subset(&live, starts);
@@ -995,6 +995,6 @@ mod tests {
                     "{mask}/{starts}"
                 );
             }
-        }
+        });
     }
 }

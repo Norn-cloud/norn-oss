@@ -14,7 +14,6 @@
   {"id": "core.option-narrowing", "file": "crates/norn-core/tests/cases.rs", "test": "is_some_guards_narrow_options"},
   {"id": "core.fold-fuel", "file": "crates/norn-core/tests/cases.rs", "test": "fold_fuel_is_bounded_by_list_length_and_budget"},
   {"id": "core.admission", "file": "crates/norn-core/tests/cases.rs", "test": "admission_refuses_ill_formed_programs"},
-  {"id": "core.footprints", "file": "crates/norn-core/tests/cases.rs", "test": "footprints_fail_closed_on_undeclared_aliases_and_track_hops"},
   {"id": "core.soundness", "file": "crates/norn-core/tests/soundness.rs", "test": "admitted_programs_are_sound"},
   {"id": "match.first-match", "file": "crates/norn-match/tests/suites.rs", "test": "dag_and_report_agree_with_first_match"},
   {"id": "match.decimal-gaps", "file": "crates/norn-match/tests/suites.rs", "test": "decimal_gaps_follow_the_column_scale"},

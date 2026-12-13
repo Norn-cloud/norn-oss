@@ -173,7 +173,7 @@ pub(super) fn two_leg_pack(
 fn shared_fixture_cases_enforce_unit_and_layer_partitioning() {
     let corpus: serde_json::Value = serde_json::from_str(SHARED_FIXTURES).expect("corpus");
     let cases: Vec<FixtureCase> = serde_json::from_value(corpus["cases"].clone()).expect("cases");
-    for case in &cases {
+    norn_testkit::finite::check_property(&cases, |case| {
         let mut totals = BTreeMap::new();
         for leg in &case.legs {
             let total = totals.entry((&leg.unit_id, &leg.layer)).or_insert(0i128);
@@ -183,7 +183,7 @@ fn shared_fixture_cases_enforce_unit_and_layer_partitioning() {
         let validation = validate_ledger_pack(&fixture_pack(case));
         assert_eq!(validation.ok, balanced, "{}", case.id);
         assert_eq!(validation.certificates.is_empty(), !balanced);
-    }
+    });
 }
 type LegTerms<'a> = (&'a str, &'a [(&'a str, i128)]);
 

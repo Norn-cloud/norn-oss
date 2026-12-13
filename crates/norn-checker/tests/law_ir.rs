@@ -19,6 +19,7 @@ use norn_ir::{
     ArtifactEnvelope, ArtifactKind, ArtifactPayload, CompositionPackRoot, LawIR, LawRoot,
     PackInstance, PackInstanceRef,
 };
+use norn_testkit::hegel::generators as gs;
 use norn_testkit::hegel::{Hegel, generators};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -201,14 +202,13 @@ fn law_contained_every_ordering_preserves_effective_instances() {
     .run();
 }
 
-proptest::proptest! {
+#[test]
+fn law_types_and_absent_bindings_fail_closed() {
+    crate::checker_fixture::hegel(256, |tc| {
+        let bound = tc.draw(gs::booleans());
+        let unknown = tc.draw(gs::booleans());
+        let suffix = tc.draw(gs::from_regex("[a-z]{1,14}"));
 
-    #[test]
-    fn law_types_and_absent_bindings_fail_closed(
-        bound in proptest::bool::ANY,
-        unknown in proptest::bool::ANY,
-        suffix in "[a-z]{1,14}",
-    ) {
         let mut definitions = laws();
         if !bound {
             definitions[0]["dependencies"] = json!([]);
@@ -222,14 +222,16 @@ proptest::proptest! {
         assert_eq!(has(codes::UNKNOWN_BINDING), !bound);
         assert_eq!(has(codes::PREDICATE_TYPE), unknown);
         assert_eq!(findings.iter().any(Diagnostic::is_error), unknown || !bound);
-    }
-    #[test]
-    fn retained_law_membership_requires_complete_pins(
-        missing in proptest::bool::ANY,
-        stale in proptest::bool::ANY,
-        cycle in proptest::bool::ANY,
-        budget in proptest::bool::ANY,
-    ) {
+    });
+}
+#[test]
+fn retained_law_membership_requires_complete_pins() {
+    crate::checker_fixture::hegel(256, |tc| {
+        let missing = tc.draw(gs::booleans());
+        let stale = tc.draw(gs::booleans());
+        let cycle = tc.draw(gs::booleans());
+        let budget = tc.draw(gs::booleans());
+
         let (law, mut base) = membership_case();
         update_instances(find(&mut base, "toy.instances"), |nodes| {
             if stale {
@@ -255,5 +257,5 @@ proptest::proptest! {
         if let Err(errors) = actual {
             assert_code(&errors, codes::UNRESOLVED_SCOPE);
         }
-    }
+    });
 }

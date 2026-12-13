@@ -5,6 +5,7 @@ use crate::ir_fixture as ir;
 use std::collections::BTreeSet;
 
 use norn_ir::ArtifactEnvelope;
+use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -133,14 +134,13 @@ fn facts(value: &str) -> Value {
     ))
 }
 
-proptest::proptest! {
+#[test]
+fn principal_reads_require_declaration_and_matching_catalog() {
+    crate::checker_fixture::hegel(256, |tc| {
+        let suffix = tc.draw(gs::from_regex("[a-z]{1,10}"));
+        let declared = tc.draw(gs::booleans());
+        let known = tc.draw(gs::booleans());
 
-    #[test]
-    fn principal_reads_require_declaration_and_matching_catalog(
-        suffix in "[a-z]{1,10}",
-        declared in proptest::bool::ANY,
-        known in proptest::bool::ANY,
-    ) {
         let read = if declared {
             "principal.isApprover".to_owned()
         } else {
@@ -155,11 +155,9 @@ proptest::proptest! {
             (FACTS_CELL, facts(&read)),
             ("/principalInputs/0/kind/holdsRole/role", json!(role)),
         ])
-        .map_err(|e| proptest::test_runner::TestCaseError::fail(e.to_string()))?;
-        let policies =
-            catalog().map_err(|e| proptest::test_runner::TestCaseError::fail(e.to_string()))?;
-        let findings = codes(&rule, &policies)
-            .map_err(|e| proptest::test_runner::TestCaseError::fail(e.to_string()))?;
+        .expect("property fixture");
+        let policies = catalog().expect("property fixture");
+        let findings = codes(&rule, &policies).expect("property fixture");
         assert_eq!(findings.is_empty(), declared && known);
         if !declared {
             assert!(findings.contains(UNDECLARED));
@@ -167,5 +165,5 @@ proptest::proptest! {
         if declared && !known {
             assert!(findings.contains(UNKNOWN));
         }
-    }
+    });
 }

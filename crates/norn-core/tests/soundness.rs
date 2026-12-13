@@ -10,7 +10,8 @@ use norn_core::{
 };
 use norn_ir::v2::core::{CoreProgram, ElisionCertificate, Footprint, ReadPath, TrapKind};
 use norn_ir::v2::ty::CoreType;
-use norn_testkit::proptest::prelude::*;
+use norn_testkit::hegel::generators as gs;
+use norn_testkit::hegel::{Hegel, Settings};
 
 use crate::programs::{Gen, env, value_of};
 
@@ -119,13 +120,18 @@ fn check(seed: u64) -> (BTreeSet<TrapKind>, bool) {
     (bound.traps.iter().map(|site| site.kind).collect(), total)
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(3000))]
-
-    #[test]
-    fn admitted_programs_are_sound(seed in any::<u64>()) {
-        check(seed);
-    }
+#[test]
+fn admitted_programs_are_sound() {
+    Hegel::new(|tc| {
+        check(tc.draw(gs::integers::<u64>()));
+    })
+    .settings(
+        Settings::new()
+            .test_cases(3000)
+            .derandomize(true)
+            .database(None),
+    )
+    .run();
 }
 
 #[test]
@@ -134,13 +140,11 @@ fn generator_reaches_every_trap_kind_and_total_programs() {
         DateOverflow, DivByZero, ListTooLong, OutOfRange, Overflow, RoundingRequired, UnwrapNone,
     };
     let (mut kinds, mut totals) = (BTreeSet::new(), 0_usize);
-    for start in [0_u64, 1000, 2000] {
-        for offset in 0..1000 {
-            let (seen, total) = check(start + offset);
-            kinds.extend(seen);
-            totals = totals.saturating_add(usize::from(total));
-        }
-    }
+    crate::check_property(0_u64..3000, |seed| {
+        let (seen, total) = check(seed);
+        kinds.extend(seen);
+        totals = totals.saturating_add(usize::from(total));
+    });
     let expected = BTreeSet::from([
         Overflow,
         DivByZero,

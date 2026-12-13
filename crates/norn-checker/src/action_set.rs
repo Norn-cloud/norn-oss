@@ -2860,16 +2860,29 @@ mod synchronous_rule_tests {
         (action, root, rule)
     }
 
-    proptest::proptest! {
-        #[test]
-        fn exact_rule_versions_resolve_and_mismatches_refuse(version in 0u16..1000) {
+    #[test]
+    fn exact_rule_versions_resolve_and_mismatches_refuse() {
+        crate::hegel(256, |tc| {
+            let version =
+                tc.draw(norn_testkit::hegel::generators::integers::<u16>().max_value(999));
+
             let (action, root, mut rule) = fixture(&format!("1.0.{version}"));
-            proptest::prop_assert!(serde_json::from_value::<norn_ir::ActionRuleRef>(serde_json::json!(["demo.rule", format!("1.0.{version}")])).is_err(), "sequence pins refuse");
-            proptest::prop_assert!(serde_json::from_value::<norn_ir::ActionRuleRef>(serde_json::json!({"artifactId":"demo.rule", "version":format!("1.0.{version}")})).is_ok(), "object pins decode");
-            proptest::prop_assert!(synchronous_rule_findings(&action, &root, std::slice::from_ref(&rule), &[]).is_empty());
+            assert!(
+                serde_json::from_value::<norn_ir::ActionRuleRef>(serde_json::json!([
+                    "demo.rule",
+                    format!("1.0.{version}")
+                ]))
+                .is_err(),
+                "sequence pins refuse"
+            );
+            assert!(serde_json::from_value::<norn_ir::ActionRuleRef>(serde_json::json!({"artifactId":"demo.rule", "version":format!("1.0.{version}")})).is_ok(), "object pins decode");
+            assert!(
+                synchronous_rule_findings(&action, &root, std::slice::from_ref(&rule), &[])
+                    .is_empty()
+            );
             rule.version.push_str("-changed");
-            proptest::prop_assert!(!synchronous_rule_findings(&action, &root, &[rule], &[]).is_empty());
-        }
+            assert!(!synchronous_rule_findings(&action, &root, &[rule], &[]).is_empty());
+        });
     }
 }
 
@@ -2886,16 +2899,27 @@ mod writer_footprint_tests {
         serde_json::json!({"outputSchema":{"properties":{"facts":{"items":{"properties":{"objectType":{"enum":kinds},"op":{"enum":operations}}}}}}})
     }
 
-    proptest::proptest! {
-        #[test]
-        fn every_declared_writer_is_covered_and_unbounded_targets_refuse(kind in "test\\.[A-Z][a-z]{1,20}") {
+    #[test]
+    fn every_declared_writer_is_covered_and_unbounded_targets_refuse() {
+        crate::hegel(256, |tc| {
+            let kind = tc.draw(norn_testkit::hegel::generators::from_regex(
+                "test\\.[A-Z][a-z]{1,20}",
+            ));
+
             let kinds = [kind.clone()];
             let value = schema(&kinds, &["create", "patch", "transition"]);
             let targets = synchronous_writer_targets(&value).expect("finite schema");
-            proptest::prop_assert_eq!(targets, BTreeSet::from([(kind.as_str(), WriteChange::Created), (kind.as_str(), WriteChange::Modified)]));
+            assert_eq!(
+                targets,
+                BTreeSet::from([
+                    (kind.as_str(), WriteChange::Created),
+                    (kind.as_str(), WriteChange::Modified)
+                ])
+            );
             let mut unbounded = value;
-            unbounded["outputSchema"]["properties"]["facts"]["items"]["properties"]["objectType"] = serde_json::json!({"type":"string"});
-            proptest::prop_assert!(synchronous_writer_targets(&unbounded).is_none());
-        }
+            unbounded["outputSchema"]["properties"]["facts"]["items"]["properties"]["objectType"] =
+                serde_json::json!({"type":"string"});
+            assert!(synchronous_writer_targets(&unbounded).is_none());
+        });
     }
 }

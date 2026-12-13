@@ -1513,10 +1513,8 @@ mod properties {
     use std::collections::BTreeSet;
 
     use norn_ir::{ArtifactEnvelope, Decimal};
-    use proptest::collection::vec;
-    use proptest::option;
-    use proptest::prelude::*;
-    use proptest::sample::select;
+    use norn_testkit::hegel::TestCase;
+    use norn_testkit::hegel::generators::{self as gs, Generator as _};
     use serde_json::{Value, json};
 
     use norn_ir::v2::row::{RowArithmetic, RowComparison, RowExpr};
@@ -1740,12 +1738,32 @@ mod properties {
         "upper",
     ];
 
-    fn word() -> BoxedStrategy<String> {
-        "[a-z_][a-z0-9_]{0,5}"
-            .prop_filter("a keyword is not a name", |word| {
-                !RESERVED.contains(&word.as_str())
-            })
-            .boxed()
+    fn choose(tc: &TestCase, weights: &[usize]) -> usize {
+        let total = weights.iter().sum::<usize>();
+        let mut roll = tc.draw(gs::integers::<usize>().max_value(total.saturating_sub(1)));
+        for (index, weight) in weights.iter().enumerate() {
+            if roll < *weight {
+                return index;
+            }
+            roll = roll.saturating_sub(*weight);
+        }
+        weights.len().saturating_sub(1)
+    }
+
+    fn many<T>(tc: &TestCase, min: usize, max: usize, mut item: impl FnMut() -> T) -> Vec<T> {
+        let len = tc.draw(gs::integers::<usize>().min_value(min).max_value(max));
+        (0..len).map(|_| item()).collect()
+    }
+
+    fn maybe<T>(tc: &TestCase, item: impl FnOnce() -> T) -> Option<T> {
+        tc.draw(gs::booleans()).then(item)
+    }
+
+    fn word(tc: &TestCase) -> String {
+        tc.draw(
+            gs::from_regex("[a-z_][a-z0-9_]{0,5}")
+                .filter(|word: &String| !RESERVED.contains(&word.as_str())),
+        )
     }
 
     fn call(name: &str, args: Vec<Ex>, distinct: bool, over: Option<Over>) -> Ex {
@@ -1759,107 +1777,121 @@ mod properties {
         })
     }
 
-    fn key(ex: BoxedStrategy<Ex>) -> BoxedStrategy<Ex> {
-        ex.prop_filter("a key is not a constant", |ex| !constant(ex))
-            .boxed()
+    type Leaf<'a> = &'a dyn Fn(&TestCase) -> Ex;
+
+    fn key(tc: &TestCase, ex: &dyn Fn(&TestCase) -> Ex, columns: Leaf<'_>) -> Ex {
+        (0..8)
+            .map(|_| ex(tc))
+            .find(|drawn| !constant(drawn))
+            .unwrap_or_else(|| columns(tc))
     }
 
-    fn over(ex: BoxedStrategy<Ex>) -> impl Strategy<Value = Over> {
-        (
-            vec(key(ex.clone()), 0..2),
-            vec((key(ex), any::<bool>()), 0..2),
-        )
-            .prop_map(|(partition, order)| Over { partition, order })
+    fn over(tc: &TestCase, ex: &dyn Fn(&TestCase) -> Ex, columns: Leaf<'_>) -> Over {
+        let partition = many(tc, 0, 1, || key(tc, ex, columns));
+        let order = many(tc, 0, 1, || (key(tc, ex, columns), tc.draw(gs::booleans())));
+        Over { partition, order }
+    }
+
+    fn binary(tc: &TestCase, inner: &dyn Fn(&TestCase) -> Ex) -> Ex {
+        let op = tc.draw(gs::sampled_from(&OPERATORS[..]));
+        let (left, right) = (inner(tc), inner(tc));
+        let refused =
+            COMPARISONS.contains(&op) && (matches!(left, Ex::Null) || matches!(right, Ex::Null));
+        tc.assume(!refused);
+        Ex::Binary(op, Box::new(left), Box::new(right))
+    }
+
+    fn compound(tc: &TestCase, inner: &dyn Fn(&TestCase) -> Ex, calls: Option<Leaf<'_>>) -> Ex {
+        let boxed = |tc: &TestCase| Box::new(inner(tc));
+        match choose(tc, &[1, 1, 1, 1, 1, 1, usize::from(calls.is_some())]) {
+            0 => Ex::Not(boxed(tc)),
+            1 => Ex::Negate(boxed(tc)),
+            2 => binary(tc, inner),
+            3 => Ex::IsNull(boxed(tc), tc.draw(gs::booleans())),
+            4 => Ex::Case(boxed(tc), boxed(tc), boxed(tc)),
+            5 => Ex::Coalesce(many(tc, 2, 3, || inner(tc))),
+            _ => {
+                let columns = calls.expect("calls are drawn only over columns");
+                let name = tc.draw(gs::sampled_from(&FUNCTIONS[..]));
+                let args = many(tc, 0, 2, || inner(tc));
+                let raw = tc.draw(gs::integers::<u8>().max_value(2));
+                let over = maybe(tc, || over(tc, inner, columns));
+                let qualifier = match (raw, args.is_empty()) {
+                    (1, true) => CallQualifier::Star,
+                    (2, false) => CallQualifier::Distinct,
+                    _ => CallQualifier::Plain,
+                };
+                Ex::Call(Call {
+                    name: name.to_owned(),
+                    args,
+                    qualifier,
+                    over,
+                    at: 0,
+                })
+            }
+        }
+    }
+
+    fn number(tc: &TestCase) -> Ex {
+        Ex::Number(tc.draw(gs::from_regex("[0-9]{1,4}(\\.[0-9]{1,2})?")))
     }
 
     /// Row expressions over `columns`, up to three levels deep.
-    fn expression(columns: BoxedStrategy<Ex>) -> BoxedStrategy<Ex> {
-        let leaf = prop_oneof![
-            4 => columns,
-            1 => "[0-9]{1,4}(\\.[0-9]{1,2})?".prop_map(Ex::Number),
-            1 => "[a-z '%-]{0,6}".prop_map(Ex::Text),
-            1 => any::<bool>().prop_map(Ex::Bool),
-            1 => Just(Ex::Null),
-        ];
-        leaf.prop_recursive(3, 16, 3, |inner| {
-            prop_oneof![
-                inner.clone().prop_map(|ex| Ex::Not(Box::new(ex))),
-                inner.clone().prop_map(|ex| Ex::Negate(Box::new(ex))),
-                (select(&OPERATORS[..]), inner.clone(), inner.clone())
-                    .prop_filter(
-                        "a comparison with a NULL literal refuses",
-                        |(op, left, right)| {
-                            !(COMPARISONS.contains(op)
-                                && (matches!(left, Ex::Null) || matches!(right, Ex::Null)))
-                        }
-                    )
-                    .prop_map(|(op, left, right)| Ex::Binary(op, Box::new(left), Box::new(right))),
-                (inner.clone(), any::<bool>())
-                    .prop_map(|(ex, negated)| Ex::IsNull(Box::new(ex), negated)),
-                (inner.clone(), inner.clone(), inner.clone()).prop_map(|(c, t, e)| Ex::Case(
-                    Box::new(c),
-                    Box::new(t),
-                    Box::new(e)
-                )),
-                vec(inner.clone(), 2..4).prop_map(Ex::Coalesce),
-                (
-                    select(&FUNCTIONS[..]),
-                    vec(inner.clone(), 0..3),
-                    0u8..3,
-                    option::of(over(inner)),
-                )
-                    .prop_map(|(name, args, raw, over)| {
-                        let qualifier = match (raw, args.is_empty()) {
-                            (1, true) => CallQualifier::Star,
-                            (2, false) => CallQualifier::Distinct,
-                            _ => CallQualifier::Plain,
-                        };
-                        Ex::Call(Call {
-                            name: name.to_owned(),
-                            args,
-                            qualifier,
-                            over,
-                            at: 0,
-                        })
-                    }),
-            ]
-        })
-        .boxed()
+    fn expression(tc: &TestCase, columns: Leaf<'_>, depth: u8) -> Ex {
+        if depth > 0 && tc.draw(gs::booleans()) {
+            let inner = |tc: &TestCase| expression(tc, columns, depth.saturating_sub(1));
+            return compound(tc, &inner, Some(columns));
+        }
+        match choose(tc, &[4, 1, 1, 1, 1]) {
+            0 => columns(tc),
+            1 => number(tc),
+            2 => Ex::Text(tc.draw(gs::from_regex("[a-z '%-]{0,6}"))),
+            3 => Ex::Bool(tc.draw(gs::booleans())),
+            _ => Ex::Null,
+        }
     }
 
-    fn any_select() -> impl Strategy<Value = Select> {
-        let column = (option::of(word()), word())
-            .prop_map(|(alias, column)| Ex::Column(alias, column))
-            .boxed();
-        let ex = expression(column);
-        let item = prop_oneof![
-            1 => Just(Item { ex: Ex::Null, alias: None, star: true, at: 0 }),
-            6 => (ex.clone(), option::of(word()))
-                .prop_map(|(ex, alias)| Item { ex, alias, star: false, at: 0 }),
-        ];
-        let source =
-            ("[A-Za-z][A-Za-z0-9_.]{0,8}", word()).prop_map(|(name, alias)| Source { name, alias });
-        let join =
-            (source.clone(), any::<bool>(), ex.clone()).prop_map(|(source, left, on)| JoinClause {
-                source,
-                left,
-                on,
-                at: 0,
-            });
-        (
-            vec(item, 1..4),
-            source,
-            vec(join, 0..3),
-            option::of(ex.clone()),
-            vec(key(ex), 0..3),
-        )
-            .prop_map(|(items, from, joins, filter, keys)| Select {
-                items,
-                from,
-                joins,
-                filter,
-                group_by: keys.into_iter().map(|key| (key, 0)).collect(),
-            })
+    fn any_select(tc: &TestCase) -> Select {
+        let column = |tc: &TestCase| Ex::Column(maybe(tc, || word(tc)), word(tc));
+        let ex = |tc: &TestCase| expression(tc, &column, 3);
+        let item = || {
+            if choose(tc, &[1, 6]) == 0 {
+                Item {
+                    ex: Ex::Null,
+                    alias: None,
+                    star: true,
+                    at: 0,
+                }
+            } else {
+                Item {
+                    ex: ex(tc),
+                    alias: maybe(tc, || word(tc)),
+                    star: false,
+                    at: 0,
+                }
+            }
+        };
+        let source = || Source {
+            name: tc.draw(gs::from_regex("[A-Za-z][A-Za-z0-9_.]{0,8}")),
+            alias: word(tc),
+        };
+        let items = many(tc, 1, 3, item);
+        let from = source();
+        let joins = many(tc, 0, 2, || JoinClause {
+            source: source(),
+            left: tc.draw(gs::booleans()),
+            on: ex(tc),
+            at: 0,
+        });
+        let filter = maybe(tc, || ex(tc));
+        let keys = many(tc, 0, 2, || key(tc, &ex, &column));
+        Select {
+            items,
+            from,
+            joins,
+            filter,
+            group_by: keys.into_iter().map(|key| (key, 0)).collect(),
+        }
     }
 
     fn column(alias: &str, name: &str) -> Ex {
@@ -1877,143 +1909,136 @@ mod properties {
 
     /// In-dialect queries over the shop catalog: a projection, a grouped
     /// query or a window, with up to two declared joins and an optional filter.
-    fn shop_query() -> impl Strategy<Value = Vec<Select>> {
-        (0..3_usize, any::<bool>()).prop_flat_map(|(joins, left)| {
-            let mut names = vec![
-                ("o", "id"),
-                ("o", "amount"),
-                ("o", "rate"),
-                ("o", "note"),
-                ("o", "placed_at"),
-            ];
-            let mut clauses = Vec::new();
-            if joins >= 1 {
-                names.extend([("c", "id"), ("c", "email"), ("c", "region")]);
-                clauses.push(JoinClause {
-                    source: Source {
-                        name: "shop.Customer".to_owned(),
-                        alias: "c".to_owned(),
-                    },
-                    left,
-                    on: Ex::Binary(
-                        "==",
-                        Box::new(column("o", "customer")),
-                        Box::new(column("c", "id")),
-                    ),
-                    at: 0,
-                });
-            }
-            if joins >= 2 {
-                names.extend([("l", "id"), ("l", "email"), ("l", "source")]);
-                clauses.push(JoinClause {
-                    source: Source {
-                        name: "shop.Lead".to_owned(),
-                        alias: "l".to_owned(),
-                    },
-                    left: false,
-                    on: Ex::Binary(
-                        "==",
-                        Box::new(column("l", "email")),
-                        Box::new(column("c", "email")),
-                    ),
-                    at: 0,
-                });
-            }
-            let columns = select(names)
-                .prop_map(|(alias, name)| column(alias, name))
-                .boxed();
-            let ex = expression(columns.clone());
-            let week = call(
-                "date_trunc",
-                vec![Ex::Text("week".to_owned()), column("o", "placed_at")],
-                false,
-                None,
-            );
-            let projection = vec(ex.clone(), 1..4)
-                .prop_map(|items| -> (Vec<Item>, Vec<Ex>) {
-                    (
-                        items
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, ex)| aliased(i, ex))
-                            .collect(),
-                        Vec::new(),
-                    )
-                })
-                .boxed();
-            let grouped = (
-                vec(prop_oneof![3 => columns.clone(), 1 => Just(week)], 1..3),
-                vec(
-                    (
-                        select(&["sum", "count", "min", "max"][..]),
-                        columns.clone(),
-                        any::<bool>(),
-                    ),
-                    0..3,
-                ),
-            )
-                .prop_map(|(keys, measures)| -> (Vec<Item>, Vec<Ex>) {
-                    let mut items: Vec<Item> = keys
-                        .iter()
-                        .cloned()
-                        .enumerate()
-                        .map(|(i, key)| aliased(i, key))
-                        .collect();
-                    for (function, measured, distinct) in measures {
-                        let distinct = distinct && function == "count";
-                        items.push(aliased(
-                            items.len(),
-                            call(function, vec![measured], distinct, None),
-                        ));
-                    }
-                    (items, keys)
-                })
-                .boxed();
-            let windowed = (
-                vec(columns.clone(), 1..3),
-                select(&["row_number", "rank", "lag", "sum"][..]),
-                columns.clone(),
-                columns,
-            )
-                .prop_map(
-                    |(plain, function, partition, value)| -> (Vec<Item>, Vec<Ex>) {
-                        let args = if matches!(function, "lag" | "sum") {
-                            vec![value]
-                        } else {
-                            Vec::new()
-                        };
-                        let over = Over {
-                            partition: vec![partition],
-                            order: vec![(column("o", "id"), false)],
-                        };
-                        let mut items: Vec<Item> = plain
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, ex)| aliased(i, ex))
-                            .collect();
-                        items.push(aliased(
-                            items.len(),
-                            call(function, args, false, Some(over)),
-                        ));
-                        (items, Vec::new())
-                    },
-                )
-                .boxed();
-            (prop_oneof![projection, grouped, windowed], option::of(ex)).prop_map(
-                move |((items, keys), filter): ((Vec<Item>, Vec<Ex>), Option<Ex>)| {
-                    vec![Select {
-                        items,
-                        from: Source {
-                            name: "shop.Order".to_owned(),
-                            alias: "o".to_owned(),
-                        },
-                        joins: clauses.clone(),
-                        filter,
-                        group_by: keys.into_iter().map(|key| (key, 0)).collect(),
-                    }]
+    fn shop_query(tc: &TestCase) -> Vec<Select> {
+        let joins = tc.draw(gs::integers::<usize>().max_value(2));
+        let left = tc.draw(gs::booleans());
+        let mut names = vec![
+            ("o", "id"),
+            ("o", "amount"),
+            ("o", "rate"),
+            ("o", "note"),
+            ("o", "placed_at"),
+        ];
+        let mut clauses = Vec::new();
+        if joins >= 1 {
+            names.extend([("c", "id"), ("c", "email"), ("c", "region")]);
+            clauses.push(JoinClause {
+                source: Source {
+                    name: "shop.Customer".to_owned(),
+                    alias: "c".to_owned(),
                 },
-            )
-        })
+                left,
+                on: Ex::Binary(
+                    "==",
+                    Box::new(column("o", "customer")),
+                    Box::new(column("c", "id")),
+                ),
+                at: 0,
+            });
+        }
+        if joins >= 2 {
+            names.extend([("l", "id"), ("l", "email"), ("l", "source")]);
+            clauses.push(JoinClause {
+                source: Source {
+                    name: "shop.Lead".to_owned(),
+                    alias: "l".to_owned(),
+                },
+                left: false,
+                on: Ex::Binary(
+                    "==",
+                    Box::new(column("l", "email")),
+                    Box::new(column("c", "email")),
+                ),
+                at: 0,
+            });
+        }
+        let columns = |tc: &TestCase| {
+            let (alias, name) = tc.draw(gs::sampled_from(names.clone()));
+            column(alias, name)
+        };
+        let ex = |tc: &TestCase| expression(tc, &columns, 3);
+        let week = call(
+            "date_trunc",
+            vec![Ex::Text("week".to_owned()), column("o", "placed_at")],
+            false,
+            None,
+        );
+        let (items, keys): (Vec<Item>, Vec<Ex>) = match choose(tc, &[1, 1, 1]) {
+            0 => (
+                many(tc, 1, 3, || ex(tc))
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, ex)| aliased(i, ex))
+                    .collect(),
+                Vec::new(),
+            ),
+            1 => {
+                let keys = many(tc, 1, 2, || {
+                    if choose(tc, &[3, 1]) == 0 {
+                        columns(tc)
+                    } else {
+                        week.clone()
+                    }
+                });
+                let measures = many(tc, 0, 2, || {
+                    (
+                        tc.draw(gs::sampled_from(&["sum", "count", "min", "max"][..])),
+                        columns(tc),
+                        tc.draw(gs::booleans()),
+                    )
+                });
+                let mut items: Vec<Item> = keys
+                    .iter()
+                    .cloned()
+                    .enumerate()
+                    .map(|(i, key)| aliased(i, key))
+                    .collect();
+                for (function, measured, distinct) in measures {
+                    let distinct = distinct && function == "count";
+                    items.push(aliased(
+                        items.len(),
+                        call(function, vec![measured], distinct, None),
+                    ));
+                }
+                (items, keys)
+            }
+            _ => {
+                let plain = many(tc, 1, 2, || columns(tc));
+                let function = tc.draw(gs::sampled_from(&["row_number", "rank", "lag", "sum"][..]));
+                let partition = columns(tc);
+                let value = columns(tc);
+                let args = if matches!(function, "lag" | "sum") {
+                    vec![value]
+                } else {
+                    Vec::new()
+                };
+                let over = Over {
+                    partition: vec![partition],
+                    order: vec![(column("o", "id"), false)],
+                };
+                let mut items: Vec<Item> = plain
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, ex)| aliased(i, ex))
+                    .collect();
+                items.push(aliased(
+                    items.len(),
+                    call(function, args, false, Some(over)),
+                ));
+                (items, Vec::new())
+            }
+        };
+        let filter = maybe(tc, || ex(tc));
+        vec![Select {
+            items,
+            from: Source {
+                name: "shop.Order".to_owned(),
+                alias: "o".to_owned(),
+            },
+            joins: clauses,
+            filter,
+            group_by: keys.into_iter().map(|key| (key, 0)).collect(),
+        }]
     }
 
     fn entity(name: &str, object_type: Value) -> ArtifactEnvelope {
@@ -2080,16 +2105,15 @@ mod properties {
         )
     }
 
-    fn registered(found: &[Diagnostic]) -> Result<(), TestCaseError> {
-        prop_assert!(!found.is_empty(), "a refusal names at least one code");
+    fn registered(found: &[Diagnostic]) {
+        assert!(!found.is_empty(), "a refusal names at least one code");
         for diagnostic in found {
-            prop_assert!(
+            assert!(
                 codes::lookup(diagnostic.code.as_str()).is_some(),
                 "unregistered code {}",
                 diagnostic.code.as_str()
             );
         }
-        Ok(())
     }
 
     const SOUP: [&str; 48] = [
@@ -2204,64 +2228,40 @@ mod properties {
     /// Row expressions over adversarial names and text: ZEN keywords as
     /// (quoted) column names, and text with quotes, backslashes, template
     /// markers, control characters and non-ASCII.
-    fn adversarial_expression() -> BoxedStrategy<Ex> {
-        let columns = (option::of(Just("o".to_owned())), select(&TRICKY[..]))
-            .prop_map(|(alias, column)| Ex::Column(alias, column.to_owned()))
-            .boxed();
-        let leaf = prop_oneof![
-            3 => columns,
-            1 => "[0-9]{1,4}(\\.[0-9]{1,2})?".prop_map(Ex::Number),
-            2 => "[a-z\"\\\\'`$}{\n\t é漢😀-]{0,8}".prop_map(Ex::Text),
-            1 => any::<bool>().prop_map(Ex::Bool),
-            1 => Just(Ex::Null),
-        ];
-        leaf.prop_recursive(3, 16, 3, |inner| {
-            prop_oneof![
-                inner.clone().prop_map(|ex| Ex::Not(Box::new(ex))),
-                inner.clone().prop_map(|ex| Ex::Negate(Box::new(ex))),
-                (select(&OPERATORS[..]), inner.clone(), inner.clone())
-                    .prop_filter(
-                        "a comparison with a NULL literal refuses",
-                        |(op, left, right)| {
-                            !(COMPARISONS.contains(op)
-                                && (matches!(left, Ex::Null) || matches!(right, Ex::Null)))
-                        }
-                    )
-                    .prop_map(|(op, left, right)| Ex::Binary(op, Box::new(left), Box::new(right))),
-                (inner.clone(), any::<bool>())
-                    .prop_map(|(ex, negated)| Ex::IsNull(Box::new(ex), negated)),
-                (inner.clone(), inner.clone(), inner.clone()).prop_map(|(c, t, e)| Ex::Case(
-                    Box::new(c),
-                    Box::new(t),
-                    Box::new(e)
-                )),
-                vec(inner, 2..4).prop_map(Ex::Coalesce),
-            ]
-        })
-        .boxed()
+    fn adversarial_expression(tc: &TestCase, depth: u8) -> Ex {
+        if depth > 0 && tc.draw(gs::booleans()) {
+            let inner = |tc: &TestCase| adversarial_expression(tc, depth.saturating_sub(1));
+            return compound(tc, &inner, None);
+        }
+        match choose(tc, &[3, 1, 2, 1, 1]) {
+            0 => Ex::Column(
+                maybe(tc, || "o".to_owned()),
+                tc.draw(gs::sampled_from(&TRICKY[..])).to_owned(),
+            ),
+            1 => number(tc),
+            2 => Ex::Text(tc.draw(gs::from_regex("[a-z\"\\\\'`$}{\n\t é漢😀-]{0,8}"))),
+            3 => Ex::Bool(tc.draw(gs::booleans())),
+            _ => Ex::Null,
+        }
     }
 
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(512))]
-
-        /// `zen()` builds ZEN text; this proves the text means the SQL. A
-        /// query filtering and projecting adversarial expressions is lowered,
-        /// and each emitted ZEN expression, parsed by the engine's own ZEN
-        /// parser, equals the parsed SQL expression node for node: the same
-        /// operators, column references, literals and null handling.
-        #[test]
-        fn emitted_zen_parses_to_the_sql_tree(
-            filter in adversarial_expression(),
-            value in adversarial_expression(),
-        ) {
+    /// `zen()` builds ZEN text; this proves the text means the SQL. A
+    /// query filtering and projecting adversarial expressions is lowered,
+    /// and each emitted ZEN expression, parsed by the engine's own ZEN
+    /// parser, equals the parsed SQL expression node for node: the same
+    /// operators, column references, literals and null handling.
+    #[test]
+    fn emitted_zen_parses_to_the_sql_tree() {
+        crate::hegel(512, |tc| {
+            let filter = adversarial_expression(&tc, 3);
+            let value = adversarial_expression(&tc, 3);
             let sql = format!(
                 "SELECT {} AS v FROM \"shop.Order\" AS o WHERE {}",
                 print_ex_with(&value, true),
                 print_ex_with(&filter, true)
             );
-            let parsed = parse(&sql).map_err(|refused| {
-                TestCaseError::fail(format!("{sql}: {} at {}", refused.message, refused.at))
-            })?;
+            let parsed = parse(&sql)
+                .unwrap_or_else(|refused| panic!("{sql}: {} at {}", refused.message, refused.at));
             let select = parsed.first().expect("one select");
             let scope = Scope {
                 aliases: std::collections::BTreeMap::from([(
@@ -2275,17 +2275,19 @@ mod properties {
             let plan = match lower_sql(&sql, &catalog) {
                 Ok(plan) => plan,
                 Err(found) => {
-                    prop_assert!(
+                    assert!(
                         unquotable(&filter)
                             || unquotable(&value)
                             || pathless(&filter, &scope)
                             || pathless(&value, &scope),
-                        "{}: {:?}",
-                        sql,
-                        found
+                        "{sql}: {found:?}"
                     );
-                    prop_assert!(found.iter().all(|d| d.code.as_str() == super::SQL_UNSUPPORTED));
-                    return Ok(());
+                    assert!(
+                        found
+                            .iter()
+                            .all(|d| d.code.as_str() == super::SQL_UNSUPPORTED)
+                    );
+                    return;
                 }
             };
             let nodes = plan.nodes.as_object().expect("nodes");
@@ -2301,50 +2303,70 @@ mod properties {
                 .find(|column| column["name"] == "v")
                 .and_then(|column| column["expression"].as_str())
                 .expect("the projected value");
-            for (zen, ex) in [(predicate, select.filter.as_ref().expect("filter")), (projected, &select.items[0].ex)] {
+            for (zen, ex) in [
+                (predicate, select.filter.as_ref().expect("filter")),
+                (projected, &select.items[0].ex),
+            ] {
                 let tree = norn_expr::row_expression(zen, "input")
-                    .map_err(|error| TestCaseError::fail(format!("{zen:?} does not parse: {error}")))?;
-                prop_assert_eq!(tree, expected(ex, &scope), "SQL {} lowered to {:?}", sql, zen);
+                    .unwrap_or_else(|error| panic!("{zen:?} does not parse: {error}"));
+                assert_eq!(tree, expected(ex, &scope), "SQL {sql} lowered to {zen:?}");
             }
-        }
+        });
+    }
 
-        /// print → parse → print is the identity: the parser reads every
-        /// construct of the dialect as written, with nothing dropped.
-        #[test]
-        fn a_printed_query_parses_back_to_itself(query in vec(any_select(), 1..3)) {
+    /// print → parse → print is the identity: the parser reads every
+    /// construct of the dialect as written, with nothing dropped.
+    #[test]
+    fn a_printed_query_parses_back_to_itself() {
+        crate::hegel(512, |tc| {
+            let query = many(&tc, 1, 2, || any_select(&tc));
             let text = print_query(&query);
-            let parsed = parse(&text).map_err(|refused| {
-                TestCaseError::fail(format!("{text}: {} at {}", refused.message, refused.at))
-            })?;
-            prop_assert_eq!(print_query(&parsed), text);
-        }
+            let parsed = parse(&text)
+                .unwrap_or_else(|refused| panic!("{text}: {} at {}", refused.message, refused.at));
+            assert_eq!(print_query(&parsed), text);
+        });
+    }
 
-        /// Every query the parser accepts lowers to a plan that the checker
-        /// admits or refuses with a registered code.
-        #[test]
-        fn an_accepted_query_is_admitted_or_refused_with_a_registered_code(query in shop_query()) {
+    /// Every query the parser accepts lowers to a plan that the checker
+    /// admits or refuses with a registered code.
+    #[test]
+    fn an_accepted_query_is_admitted_or_refused_with_a_registered_code() {
+        crate::hegel(512, |tc| {
+            let query = shop_query(&tc);
             let text = print_query(&query);
-            prop_assert!(parse(&text).is_ok(), "the parser refused its own print: {}", text);
+            assert!(
+                parse(&text).is_ok(),
+                "the parser refused its own print: {text}"
+            );
             match compile(&text) {
                 Ok(artifact) => {
-                    prop_assert_eq!(artifact["payload"]["calc"]["kind"].as_str(), Some("relational"));
+                    assert_eq!(
+                        artifact["payload"]["calc"]["kind"].as_str(),
+                        Some("relational")
+                    );
                 }
-                Err(found) => registered(&found)?,
+                Err(found) => registered(&found),
             }
-        }
+        });
+    }
 
-        /// No text panics the dialect or the checker behind it; anything
-        /// refused is refused with a registered code.
-        #[test]
-        fn no_text_panics_and_every_refusal_is_registered(
-            text in prop_oneof![
-                "\\PC{0,80}",
-                vec(select(&SOUP[..]), 0..30).prop_map(|tokens| tokens.join(" ")),
-            ]
-        ) {
+    /// No text panics the dialect or the checker behind it; anything
+    /// refused is refused with a registered code.
+    #[test]
+    fn no_text_panics_and_every_refusal_is_registered() {
+        crate::hegel(512, |tc| {
+            let text = if tc.draw(gs::booleans()) {
+                tc.draw(
+                    gs::text()
+                        .max_size(80)
+                        .exclude_categories(&["Cc", "Cf", "Cs", "Co", "Cn"]),
+                )
+            } else {
+                many(&tc, 0, 29, || tc.draw(gs::sampled_from(&SOUP[..]))).join(" ")
+            };
             if let Err(found) = compile(&text) {
-                registered(&found)?;
+                registered(&found);
             }
-        }
+        });
     }
 }

@@ -8,17 +8,18 @@
 
 use crate::ir_fixture as ir;
 use norn_checker::entity_instance::EffectiveProperty;
+use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
-proptest::proptest! {
+#[test]
+fn record_constraints_follow_persisted_nfc() {
+    crate::checker_fixture::hegel(256, |tc| {
+        let count = tc.draw(gs::integers::<usize>().min_value(1usize).max_value(15));
+        let min = tc.draw(gs::integers::<usize>().min_value(1usize).max_value(15));
+        let nested = tc.draw(gs::booleans());
 
-    #[test]
-    fn record_constraints_follow_persisted_nfc(
-        count in 1usize..16,
-        min in 1usize..16,
-        nested in proptest::bool::ANY,
-    ) {
         let record = |member: Value| json!({"kind":"record","members":[member]});
-        let leaf = json!({"id":"name","type":ir::primitive("text"),"constraints":{"minLength":min}});
+        let leaf =
+            json!({"id":"name","type":ir::primitive("text"),"constraints":{"minLength":min}});
         let wrap = |member: Value| {
             if nested {
                 json!({"detail":member})
@@ -46,5 +47,5 @@ proptest::proptest! {
             stored,
             norn_ir::RuntimeValue::from_json(wrap(json!({"name":"é".repeat(count)}))).expect("NFC")
         );
-    }
+    });
 }

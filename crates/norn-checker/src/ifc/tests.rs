@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 use super::{DECLASSIFICATION_SLOT, check};
 use crate::entity_scopes::ScopedViews;
+use norn_testkit::hegel::generators as gs;
 
 const DOSSIER: &str = include_str!(
     "../../../../fixtures/packs/compartmented-ifc/artifacts/intel.Dossier.entity.json"
@@ -113,14 +114,13 @@ fn build_cleared_action(
     action
 }
 
-proptest::proptest! {
+#[test]
+fn caller_clearance_cannot_waive_data_flows() {
+    crate::hegel(256, |tc| {
+        let role = tc.draw(gs::from_regex("[a-z]{1,12}"));
+        let grant = tc.draw(gs::booleans());
+        let access = tc.draw(gs::booleans());
 
-    #[test]
-    fn caller_clearance_cannot_waive_data_flows(
-        role in "[a-z]{1,12}",
-        grant in proptest::bool::ANY,
-        access in proptest::bool::ANY,
-    ) {
         let policy = |id: &str, rules: Value| {
             json!({
                 "artifactId": id, "version": "1.0.0", "irVersion": "0.1", "scope": {},
@@ -174,13 +174,15 @@ proptest::proptest! {
                 can_clear && grant && access
             );
         }
-    }
-    #[test]
-    fn explicit_declassification_requires_audit_scope_and_never_waives_pc(
-        audited in proptest::bool::ANY,
-        residual in proptest::bool::ANY,
-        reason in "[a-z]{1,18}",
-    ) {
+    });
+}
+#[test]
+fn explicit_declassification_requires_audit_scope_and_never_waives_pc() {
+    crate::hegel(256, |tc| {
+        let audited = tc.draw(gs::booleans());
+        let residual = tc.draw(gs::booleans());
+        let reason = tc.draw(gs::from_regex("[a-z]{1,18}"));
+
         let mut action: Value = serde_json::from_str(ACTION).expect("fixture");
         let payload = object(&mut action, "/payload");
         payload.insert("preconditions".into(), json!(["slice.dossier.code != ''"]));
@@ -239,5 +241,5 @@ proptest::proptest! {
             }),
         );
         assert_eq!(run(implicit_pc), ["/payload/commands/0"]);
-    }
+    });
 }

@@ -851,6 +851,7 @@ fn writer_fired_guards<'g, 'a>(
 
 #[cfg(test)]
 mod tests {
+    use norn_testkit::hegel::generators as gs;
 
     use super::*;
 
@@ -895,15 +896,14 @@ mod tests {
         ScopedView::of(&artifacts[0], artifacts, &[], &BTreeSet::new())
     }
 
-    proptest::proptest! {
+    #[test]
+    fn protected_creator_requires_a_single_stamp_on_create() {
+        crate::hegel(256, |tc| {
+            let stamp = tc.draw(gs::booleans());
+            let spoof = tc.draw(gs::optional(gs::from_regex("[a-z]{1,14}")));
+            let update = tc.draw(gs::booleans());
+            let writer = tc.draw(gs::booleans());
 
-        #[test]
-        fn protected_creator_requires_a_single_stamp_on_create(
-            stamp in proptest::bool::ANY,
-            spoof in proptest::option::of("[a-z]{1,14}"),
-            update in proptest::bool::ANY,
-            writer in proptest::bool::ANY,
-        ) {
             let artifacts = artifacts();
             let view = scoped(&artifacts);
             let (artifact, mut submit) = root(&artifacts, "ledger.invoice.submit.action");
@@ -933,8 +933,9 @@ mod tests {
             let documents = mutated(|docs| {
                 if writer {
                     let rule = document(docs, "ledger.invoice.writer.rule");
-                    rule["payload"]["outputSchema"]["properties"]["facts"]["items"]["properties"]["patch"]
-                        ["properties"]["submitted_by"] = serde_json::json!({"type":"string"});
+                    rule["payload"]["outputSchema"]["properties"]["facts"]["items"]["properties"]
+                        ["patch"]["properties"]["submitted_by"] =
+                        serde_json::json!({"type":"string"});
                 }
             });
             let payload = synchronous_writer_payload(&submit, &documents, &[]).expect("writer");
@@ -942,6 +943,6 @@ mod tests {
                 writer_protected_findings(&artifact, &payload, view.model()).is_empty(),
                 !writer
             );
-        }
+        });
     }
 }

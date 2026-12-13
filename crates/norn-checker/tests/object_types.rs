@@ -18,6 +18,7 @@
 
 use norn_checker::{check_object_type_defs, object_types::codes};
 use norn_ir::ObjectTypeDef;
+use norn_testkit::hegel::generators as gs;
 use std::collections::BTreeSet;
 fn inherited_identity_definitions() -> Vec<ObjectTypeDef> {
     let mut root: ObjectTypeDef = serde_json::from_str(include_str!(
@@ -38,14 +39,13 @@ fn inherited_identity_definitions() -> Vec<ObjectTypeDef> {
     sibling.name = norn_ir::ObjectTypeName("identity.Sibling".to_owned());
     vec![root, child, sibling]
 }
-proptest::proptest! {
+#[test]
+fn inherited_key_names_are_reserved() {
+    crate::checker_fixture::hegel(256, |tc| {
+        let child = tc.draw(gs::integers::<usize>().min_value(1usize).max_value(2));
+        let redeclare = tc.draw(gs::booleans());
+        let suffix = tc.draw(gs::from_regex("[a-z]{1,14}"));
 
-    #[test]
-    fn inherited_key_names_are_reserved(
-        child in 1usize..3,
-        redeclare in proptest::bool::ANY,
-        suffix in "[a-z]{1,14}",
-    ) {
         let mut defs = inherited_identity_definitions();
         defs[child].name = norn_ir::ObjectTypeName(format!("identity.Child{suffix}"));
         if redeclare {
@@ -59,5 +59,5 @@ proptest::proptest! {
                 .any(|d| d.code.as_str() == codes::DUPLICATE_KEY_NAME),
             redeclare
         );
-    }
+    });
 }

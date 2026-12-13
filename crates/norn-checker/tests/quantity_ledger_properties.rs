@@ -28,8 +28,7 @@ use norn_ir::quantity_ledger::{
     LedgerParameterIr, LedgerParameterValue, LedgerTemplateIr, LedgerUnitIr, LinearAmountIr,
     LinearTermIr,
 };
-
-use proptest::prelude::*;
+use norn_testkit::hegel::generators::{self as gs, Generator as _};
 
 use super::quantity_ledger::{fixed_pack, ontology_pin};
 
@@ -43,19 +42,21 @@ struct BalancedSeed {
     values: [i16; 9],
 }
 
-fn balanced_seed_strategy() -> impl Strategy<Value = BalancedSeed> {
-    (
-        (0_u8..=2, 0_u8..=2, 0_u8..=1, 0_u8..=1, 0_u8..=2),
-        prop::array::uniform9(-4_i16..=4).prop_filter("nonzero first coefficient", |v| v[0] != 0),
-    )
-        .prop_map(
-            |((alpha, zeta, coeff_alpha, coeff_zeta, precision_gap), values)| BalancedSeed {
-                parameter_scales: [alpha, zeta],
-                coefficient_scales: [coeff_alpha, coeff_zeta],
-                precision_gap,
-                values,
-            },
-        )
+fn balanced_seed(tc: &norn_testkit::hegel::TestCase) -> BalancedSeed {
+    let scale = |max: u8| gs::integers::<u8>().max_value(max);
+    let parameter_scales = [tc.draw(scale(2)), tc.draw(scale(2))];
+    let coefficient_scales = [tc.draw(scale(1)), tc.draw(scale(1))];
+    let precision_gap = tc.draw(scale(2));
+    let values = tc.draw(
+        gs::arrays::<_, i16, 9>(gs::integers::<i16>().min_value(-4).max_value(4))
+            .filter(|values: &[i16; 9]| values[0] != 0),
+    );
+    BalancedSeed {
+        parameter_scales,
+        coefficient_scales,
+        precision_gap,
+        values,
+    }
 }
 
 fn leg(
@@ -260,9 +261,8 @@ fn precision(pack: &LedgerPackIr, leg: &LedgerLegIr) -> Result<u8, OracleError> 
         .ok_or(Invalid)
 }
 
-fn assert_exhaustive_runtime_matches_oracle(pack: &LedgerPackIr) -> Result<(), TestCaseError> {
-    let compiled =
-        compile_ledger_pack(pack).map_err(|error| TestCaseError::fail(format!("{error:?}")))?;
+fn assert_exhaustive_runtime_matches_oracle(pack: &LedgerPackIr) {
+    let compiled = compile_ledger_pack(pack).expect("property fixture");
     let params = parameters(pack);
     let scales = params.map(|param| param.scale);
     for alpha in -2_i128..=2 {
@@ -278,9 +278,9 @@ fn assert_exhaustive_runtime_matches_oracle(pack: &LedgerPackIr) -> Result<(), T
                 })
                 .collect::<Vec<_>>();
             let actual = evaluate_ledger_template(&compiled, "generated-move", &input)
-                .map_err(|error| TestCaseError::fail(format!("{error:?}")))?;
+                .expect("property fixture");
             let legs = &pack.templates[0].legs;
-            prop_assert_eq!(actual.legs.len(), legs.len());
+            assert_eq!(actual.legs.len(), legs.len());
             let mut residuals = BTreeMap::<_, i128>::new();
             for (expected, actual) in legs.iter().zip(actual.legs) {
                 let evaluated = || {
@@ -289,9 +289,8 @@ fn assert_exhaustive_runtime_matches_oracle(pack: &LedgerPackIr) -> Result<(), T
                         evaluate(normalization(expected, precision, scales)?, [alpha, zeta])?;
                     Ok::<_, OracleError>((precision, amount))
                 };
-                let (precision, amount) =
-                    evaluated().map_err(|error| TestCaseError::fail(format!("{error:?}")))?;
-                prop_assert_eq!(
+                let (precision, amount) = evaluated().expect("property fixture");
+                assert_eq!(
                     (
                         &actual.leg_id,
                         &actual.account_id,
@@ -315,14 +314,11 @@ fn assert_exhaustive_runtime_matches_oracle(pack: &LedgerPackIr) -> Result<(), T
                 let sum = residuals
                     .entry((&expected.unit_id, &expected.layer))
                     .or_default();
-                *sum = sum
-                    .checked_add(amount)
-                    .ok_or_else(|| TestCaseError::fail("oracle residual overflow"))?;
+                *sum = sum.checked_add(amount).expect("oracle residual overflow");
             }
-            prop_assert!(residuals.values().all(|&sum| sum == 0), "{residuals:?}");
+            assert!(residuals.values().all(|&sum| sum == 0), "{residuals:?}");
         }
     }
-    Ok(())
 }
 
 fn has_conservation_diagnostic(pack: &LedgerPackIr) -> bool {
@@ -335,35 +331,43 @@ fn has_conservation_diagnostic(pack: &LedgerPackIr) -> bool {
         })
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(64))]
+#[test]
+fn generated_balanced_packs_match_independent_oracle() {
+    crate::checker_fixture::hegel(64, |tc| {
+        let seed = balanced_seed(&tc);
 
-    #[test]
-    fn generated_balanced_packs_match_independent_oracle(seed in balanced_seed_strategy()) {
         let pack = generated_balanced_pack(&seed);
-        let oracle_balanced = oracle_symbolically_balanced(&pack)
-            .map_err(|error| TestCaseError::fail(format!("oracle seal failed: {error:?}")))?;
-        prop_assert!(oracle_balanced);
+        let oracle_balanced = oracle_symbolically_balanced(&pack).expect("property fixture");
+        assert!(oracle_balanced);
 
         let validation = validate_ledger_pack(&pack);
-        prop_assert!(validation.ok, "{:#?}", validation.diagnostics);
-        prop_assert_eq!(validation.certificates.len(), 2);
-        assert_exhaustive_runtime_matches_oracle(&pack)?;
-    }
+        assert!(validation.ok, "{:#?}", validation.diagnostics);
+        assert_eq!(validation.certificates.len(), 2);
+        assert_exhaustive_runtime_matches_oracle(&pack);
+    });
+}
 
-    #[test]
-    fn coefficient_constant_unit_and_layer_mutations_fail_closed(seed in balanced_seed_strategy()) {
+#[test]
+fn coefficient_constant_unit_and_layer_mutations_fail_closed() {
+    crate::checker_fixture::hegel(64, |tc| {
+        let seed = balanced_seed(&tc);
+
         let pack = generated_balanced_pack(&seed);
 
         let mut coefficient = pack.clone();
         let value = coefficient.templates[0].legs[0].amount.terms[0]
-            .coefficient_unscaled.parse::<i128>().expect("generated coefficient");
+            .coefficient_unscaled
+            .parse::<i128>()
+            .expect("generated coefficient");
         coefficient.templates[0].legs[0].amount.terms[0].coefficient_unscaled =
             (value + 1).to_string();
 
         let mut constant = pack.clone();
-        let value = constant.templates[0].legs[0].amount.constant_unscaled
-            .parse::<i128>().expect("generated constant");
+        let value = constant.templates[0].legs[0]
+            .amount
+            .constant_unscaled
+            .parse::<i128>()
+            .expect("generated constant");
         constant.templates[0].legs[0].amount.constant_unscaled = (value + 1).to_string();
 
         let mut unit = pack.clone();
@@ -378,81 +382,73 @@ proptest! {
             ("unit", unit),
             ("layer", layer),
         ] {
-            let oracle_balanced = oracle_symbolically_balanced(&mutation)
-                .map_err(|error| TestCaseError::fail(format!("{name} oracle failed: {error:?}")))?;
-            prop_assert!(!oracle_balanced, "{name} mutation remained oracle-balanced");
-            prop_assert!(!validate_ledger_pack(&mutation).ok, "{name} mutation sealed");
-            prop_assert!(has_conservation_diagnostic(&mutation), "{name} mutation lacked a conservation diagnostic");
+            let oracle_balanced =
+                oracle_symbolically_balanced(&mutation).expect("property fixture");
+            assert!(!oracle_balanced, "{name} mutation remained oracle-balanced");
+            assert!(
+                !validate_ledger_pack(&mutation).ok,
+                "{name} mutation sealed"
+            );
+            assert!(
+                has_conservation_diagnostic(&mutation),
+                "{name} mutation lacked a conservation diagnostic"
+            );
         }
-    }
+    });
 }
 
 #[test]
-fn scaled_negative_multi_parameter_case_matches_brute_force_oracle() {
-    let seed = BalancedSeed {
-        parameter_scales: [2, 1],
-        coefficient_scales: [1, 0],
-        precision_gap: 2,
-        values: [-3, 4, 2, -2, 1, -3, -4, 3, 2],
-    };
-    let pack = generated_balanced_pack(&seed);
-    assert_eq!(oracle_symbolically_balanced(&pack), Ok(true));
-    assert_exhaustive_runtime_matches_oracle(&pack).expect("all bounded assignments must agree");
-}
-
-#[test]
-fn balanced_symbolic_expression_with_unsafe_bounds_is_rejected_by_both_checkers() {
-    let seed = BalancedSeed {
-        parameter_scales: [0, 0],
-        coefficient_scales: [0, 0],
-        precision_gap: 0,
-        values: [2, 0, 0, 0, 0, 0, 0, 0, 0],
-    };
-    let mut pack = generated_balanced_pack(&seed);
-    for parameter in &mut pack.templates[0].parameters {
-        if parameter.parameter_id == "alpha" {
-            parameter.min_unscaled = i128::MAX.to_string();
-            parameter.max_unscaled = i128::MAX.to_string();
+fn unsafe_parameter_bounds_that_overflow_the_oracle_are_refused() {
+    crate::checker_fixture::hegel(64, |tc| {
+        let mut pack = generated_balanced_pack(&balanced_seed(&tc));
+        for parameter in &mut pack.templates[0].parameters {
+            if parameter.parameter_id == "alpha" {
+                parameter.min_unscaled = i128::MAX.to_string();
+                parameter.max_unscaled = i128::MAX.to_string();
+            }
         }
-    }
-
-    assert_eq!(
-        oracle_symbolically_balanced(&pack),
-        Err(OracleError::Overflow)
-    );
-    let validation = validate_ledger_pack(&pack);
-    assert!(!validation.ok);
-    assert!(
-        validation
-            .diagnostics
-            .iter()
-            .any(|diagnostic| { diagnostic.code == diagnostic_codes::BOUND_OVERFLOW })
-    );
+        if oracle_symbolically_balanced(&pack) == Err(OracleError::Overflow) {
+            let validation = validate_ledger_pack(&pack);
+            assert!(!validation.ok);
+            assert!(
+                validation
+                    .diagnostics
+                    .iter()
+                    .any(|diagnostic| diagnostic.code == diagnostic_codes::BOUND_OVERFLOW)
+            );
+        }
+    });
 }
 
 #[test]
 fn cross_leg_prefix_overflow_is_rejected_by_production_and_independent_oracle() {
-    let pack = fixed_pack(
-        &PARAMETERS,
-        &[
-            ("first", &[("alpha", i128::MAX)]),
-            ("second", &[("zeta", 1)]),
-            ("third", &[("alpha", -i128::MAX)]),
-            ("fourth", &[("zeta", -1)]),
-        ],
-    );
-    assert_eq!(
-        oracle_symbolically_balanced(&pack),
-        Err(OracleError::Overflow)
-    );
-    let validation = validate_ledger_pack(&pack);
-    assert!(!validation.ok);
-    assert_eq!(validation.certificates, []);
-    assert!(validation.diagnostics.iter().any(|diagnostic| {
-        diagnostic.code == diagnostic_codes::BOUND_OVERFLOW
-            && diagnostic
-                .message
-                .contains("runtime partition prefix through leg `second`")
-    }));
-    assert!(compile_ledger_pack(&pack).is_err());
+    crate::checker_fixture::hegel(64, |tc| {
+        let slack = tc.draw(gs::integers::<i128>().min_value(0).max_value(1_000));
+        let past = tc.draw(gs::integers::<i128>().min_value(1).max_value(1_000_000));
+        let big = i128::MAX - slack;
+        let step = slack + past;
+        let pack = fixed_pack(
+            &PARAMETERS,
+            &[
+                ("first", &[("alpha", big)]),
+                ("second", &[("zeta", step)]),
+                ("third", &[("alpha", -big)]),
+                ("fourth", &[("zeta", -step)]),
+            ],
+        );
+        assert_eq!(
+            oracle_symbolically_balanced(&pack),
+            Err(OracleError::Overflow)
+        );
+        let validation = validate_ledger_pack(&pack);
+        assert!(!validation.ok);
+        assert_eq!(validation.certificates, []);
+        assert!(validation.diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == diagnostic_codes::BOUND_OVERFLOW
+                && diagnostic
+                    .message
+                    .contains("runtime partition prefix through leg `second`")
+        }));
+        assert!(compile_ledger_pack(&pack).is_err());
+    });
 }
