@@ -35,6 +35,61 @@ fn exact_integer_wire_has_one_encoding_per_value() {
 }
 
 #[test]
+fn collection_constructors_and_inputs_obey_the_same_item_limits() {
+    let row = json!({"kind":"record","members":{"qty":int()}});
+    for (max, count, accepted) in [
+        (0, 0, true),
+        (1, 2, false),
+        (20_000, 10_000, true),
+        (20_000, 10_001, false),
+    ] {
+        let list = json!({"kind":"list","maxLen":max,"elem":row});
+        let rows = vec![json!({"qty":7}); count];
+        let constructed = program(
+            &[
+                constant(0, &int(), "int", json!(7)),
+                bind(1, &row, json!({"kind":"record","fields":{"qty":0}})),
+                bind(2, &list, json!({"kind":"list","items":vec![1;count]})),
+            ],
+            2,
+        );
+        let mut read = program(&[bind(0, &list, json!({"kind":"param","param":0}))], 0);
+        read["params"] = json!([{"name":"rows","ty":list}]);
+        for req in [
+            json!({"program":constructed,"input":{}}),
+            json!({"program":read,"input":{"rows":rows}}),
+        ] {
+            let got = execute("eval-program", &req);
+            if accepted {
+                assert_eq!(got.unwrap()["value"], json!(rows));
+            } else {
+                assert_eq!(got.unwrap_err().code(), "list-too-long");
+            }
+        }
+    }
+}
+
+#[test]
+fn text_limits_count_utf8_bytes_even_when_declared_wider() {
+    for (max, repeats, accepted) in [
+        (1, 1, false),
+        (2, 1, true),
+        (2_000_000, 524_288, true),
+        (2_000_000, 524_289, false),
+    ] {
+        let ty = json!({"kind":"text","maxBytes":max});
+        let text = "é".repeat(repeats);
+        let p = program(&[constant(0, &ty, "text", json!(text))], 0);
+        let got = execute("eval-program", &json!({"program":p,"input":{}}));
+        if accepted {
+            assert_eq!(got.unwrap()["value"], text);
+        } else {
+            assert_eq!(got.unwrap_err().code(), "text-too-long");
+        }
+    }
+}
+
+#[test]
 fn scoped_fold_unwrap_field_and_fuel() {
     let optional = json!({"kind":"option","inner":int()});
     let record = json!({"kind":"record","members":{"qty":optional}});

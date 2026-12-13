@@ -151,7 +151,19 @@ fn numeric_text(raw: &Json) -> Result<String> {
     }
 }
 
+// Mirror the hard ceilings in norn-ir's limit profile without linking the engine.
+const MAX_LIST_ITEMS: usize = 10_000;
+const MAX_TEXT_BYTES: usize = 1 << 20;
+
 impl Ty {
+    pub fn check_list_len(&self, len: usize) -> Result<()> {
+        match self {
+            Self::List { max_len, .. } if len <= (*max_len).min(MAX_LIST_ITEMS) => Ok(()),
+            Self::List { .. } => Err(Fault::Code("list-too-long")),
+            _ => Err(Fault::Code("type")),
+        }
+    }
+
     pub fn read(&self, raw: &Json) -> Result<Value> {
         let v = match self {
             Self::Bool => Value::Bool(raw.as_bool().ok_or(Fault::Code("type"))?),
@@ -183,6 +195,7 @@ impl Ty {
             }),
             Self::List { elem, .. } => {
                 let items = raw.as_array().ok_or(Fault::Code("type"))?;
+                self.check_list_len(items.len())?;
                 Value::List(items.iter().map(|v| elem.read(v)).collect::<Result<_>>()?)
             }
             Self::Record { members } => {
@@ -222,7 +235,7 @@ impl Ty {
             }
             (Self::Int { .. } | Self::Enum { .. }, _) => Err(Fault::Code("out-of-range")),
             (Self::Text { max_bytes }, Value::Text(s)) => {
-                if s.len() > *max_bytes {
+                if s.len() > (*max_bytes).min(MAX_TEXT_BYTES) {
                     Err(Fault::Code("text-too-long"))
                 } else {
                     Ok(Value::Text(s))
@@ -247,10 +260,8 @@ impl Ty {
                 };
                 Ok(Value::Option(Some(Box::new(inner.conform(v)?))))
             }
-            (Self::List { max_len, elem }, Value::List(items)) => {
-                if items.len() > *max_len {
-                    return Err(Fault::Code("list-too-long"));
-                }
+            (Self::List { elem, .. }, Value::List(items)) => {
+                self.check_list_len(items.len())?;
                 Ok(Value::List(
                     items
                         .into_iter()

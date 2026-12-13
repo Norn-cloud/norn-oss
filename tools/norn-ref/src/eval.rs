@@ -204,6 +204,7 @@ impl Machine<'_> {
                 Ok(Value::Record(out))
             }
             Op::List { items } => {
+                ty.check_list_len(items.len())?;
                 let mut out = Vec::with_capacity(items.len());
                 for id in items {
                     out.push(get(id)?.clone());
