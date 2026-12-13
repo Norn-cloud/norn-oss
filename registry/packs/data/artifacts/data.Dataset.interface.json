@@ -12,14 +12,215 @@
       "description": "A logical dataset governed by a schema URI and optional freshness SLA (W3C DCAT v3 dcat:Dataset + ISO/IEC 11179).",
       "invariants": [
         {
-          "expression": "(self.freshness_sla_ms == null) or ((self.freshness_sla_ms ?? 0) > 0)",
+          "classification": "integrity",
           "id": "positive_freshness_sla",
-          "message": "freshness_sla_ms must be null or strictly positive."
+          "message": "freshness_sla_ms must be null or strictly positive.",
+          "rule": {
+            "output": {
+              "kind": "bool"
+            },
+            "params": {},
+            "program": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "property": "freshness_sla_ms"
+                      }
+                    },
+                    "ty": {
+                      "inner": {
+                        "hi": "9223372036854775807",
+                        "kind": "int",
+                        "lo": "-9223372036854775808"
+                      },
+                      "kind": "option"
+                    }
+                  },
+                  {
+                    "id": 1,
+                    "op": {
+                      "arg": 0,
+                      "fun": "is-some",
+                      "kind": "un"
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  },
+                  {
+                    "id": 6,
+                    "op": {
+                      "cond": 1,
+                      "kind": "if",
+                      "otherwise": {
+                        "lets": [
+                          {
+                            "id": 5,
+                            "op": {
+                              "kind": "const",
+                              "value": {
+                                "kind": "bool",
+                                "value": true
+                              }
+                            },
+                            "ty": {
+                              "kind": "bool"
+                            }
+                          }
+                        ],
+                        "result": 5
+                      },
+                      "then": {
+                        "lets": [
+                          {
+                            "id": 2,
+                            "op": {
+                              "kind": "unwrap",
+                              "value": 0
+                            },
+                            "ty": {
+                              "hi": "9223372036854775807",
+                              "kind": "int",
+                              "lo": "-9223372036854775808"
+                            }
+                          },
+                          {
+                            "id": 3,
+                            "op": {
+                              "kind": "const",
+                              "value": {
+                                "kind": "int",
+                                "value": 0
+                              }
+                            },
+                            "ty": {
+                              "hi": "9223372036854775807",
+                              "kind": "int",
+                              "lo": "-9223372036854775808"
+                            }
+                          },
+                          {
+                            "id": 4,
+                            "op": {
+                              "fun": "gt",
+                              "kind": "bin",
+                              "lhs": 2,
+                              "rhs": 3
+                            },
+                            "ty": {
+                              "kind": "bool"
+                            }
+                          }
+                        ],
+                        "result": 4
+                      }
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  }
+                ],
+                "result": 6
+              },
+              "params": []
+            },
+            "ruleId": "positive_freshness_sla",
+            "ruleVersion": "3",
+            "slice": [
+              {
+                "key": "triggerObject",
+                "name": "self",
+                "objectType": "data.Dataset"
+              }
+            ]
+          }
         },
         {
-          "expression": "self.schema_uri != ''",
+          "classification": "integrity",
           "id": "non_empty_schema_uri",
-          "message": "schema_uri must be non-empty."
+          "message": "schema_uri must be non-empty.",
+          "rule": {
+            "output": {
+              "kind": "bool"
+            },
+            "params": {},
+            "program": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "property": "schema_uri"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  },
+                  {
+                    "id": 1,
+                    "op": {
+                      "arg": 0,
+                      "fun": "len",
+                      "kind": "un"
+                    },
+                    "ty": {
+                      "hi": "9223372036854775807",
+                      "kind": "int",
+                      "lo": "-9223372036854775808"
+                    }
+                  },
+                  {
+                    "id": 2,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "int",
+                        "value": 0
+                      }
+                    },
+                    "ty": {
+                      "hi": "9223372036854775807",
+                      "kind": "int",
+                      "lo": "-9223372036854775808"
+                    }
+                  },
+                  {
+                    "id": 3,
+                    "op": {
+                      "fun": "gt",
+                      "kind": "bin",
+                      "lhs": 1,
+                      "rhs": 2
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  }
+                ],
+                "result": 3
+              },
+              "params": []
+            },
+            "ruleId": "non_empty_schema_uri",
+            "ruleVersion": "3",
+            "slice": [
+              {
+                "key": "triggerObject",
+                "name": "self",
+                "objectType": "data.Dataset"
+              }
+            ]
+          }
         }
       ],
       "links": [

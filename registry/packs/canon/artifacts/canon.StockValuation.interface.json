@@ -11,9 +11,290 @@
     "interface": {
       "invariants": [
         {
-          "expression": "(self.stock_cost == null) or (self.cost_currency != null)",
+          "classification": "integrity",
           "id": "cost_has_currency",
-          "message": "A stock cost names its currency."
+          "message": "A stock cost names its currency.",
+          "rule": {
+            "output": {
+              "kind": "bool"
+            },
+            "params": {},
+            "program": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "property": "stock_cost"
+                      }
+                    },
+                    "ty": {
+                      "inner": {
+                        "hi": "79228162514264337593543.950335",
+                        "kind": "decimal",
+                        "lo": "-79228162514264337593543.950335",
+                        "scale": 6
+                      },
+                      "kind": "option"
+                    }
+                  },
+                  {
+                    "id": 1,
+                    "op": {
+                      "arg": 0,
+                      "fun": "is-some",
+                      "kind": "un"
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  },
+                  {
+                    "id": 2,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "property": "cost_currency"
+                      }
+                    },
+                    "ty": {
+                      "inner": {
+                        "kind": "enum",
+                        "values": [
+                          "AED",
+                          "AFN",
+                          "ALL",
+                          "AMD",
+                          "AOA",
+                          "ARS",
+                          "AUD",
+                          "AWG",
+                          "AZN",
+                          "BAM",
+                          "BBD",
+                          "BDT",
+                          "BHD",
+                          "BIF",
+                          "BMD",
+                          "BND",
+                          "BOB",
+                          "BOV",
+                          "BRL",
+                          "BSD",
+                          "BTN",
+                          "BWP",
+                          "BYN",
+                          "BZD",
+                          "CAD",
+                          "CDF",
+                          "CHE",
+                          "CHF",
+                          "CHW",
+                          "CLF",
+                          "CLP",
+                          "CNY",
+                          "COP",
+                          "COU",
+                          "CRC",
+                          "CUP",
+                          "CVE",
+                          "CZK",
+                          "DJF",
+                          "DKK",
+                          "DOP",
+                          "DZD",
+                          "EGP",
+                          "ERN",
+                          "ETB",
+                          "EUR",
+                          "FJD",
+                          "FKP",
+                          "GBP",
+                          "GEL",
+                          "GHS",
+                          "GIP",
+                          "GMD",
+                          "GNF",
+                          "GTQ",
+                          "GYD",
+                          "HKD",
+                          "HNL",
+                          "HTG",
+                          "HUF",
+                          "IDR",
+                          "ILS",
+                          "INR",
+                          "IQD",
+                          "IRR",
+                          "ISK",
+                          "JMD",
+                          "JOD",
+                          "JPY",
+                          "KES",
+                          "KGS",
+                          "KHR",
+                          "KMF",
+                          "KPW",
+                          "KRW",
+                          "KWD",
+                          "KYD",
+                          "KZT",
+                          "LAK",
+                          "LBP",
+                          "LKR",
+                          "LRD",
+                          "LSL",
+                          "LYD",
+                          "MAD",
+                          "MDL",
+                          "MGA",
+                          "MKD",
+                          "MMK",
+                          "MNT",
+                          "MOP",
+                          "MRU",
+                          "MUR",
+                          "MVR",
+                          "MWK",
+                          "MXN",
+                          "MXV",
+                          "MYR",
+                          "MZN",
+                          "NAD",
+                          "NGN",
+                          "NIO",
+                          "NOK",
+                          "NPR",
+                          "NZD",
+                          "OMR",
+                          "PAB",
+                          "PEN",
+                          "PGK",
+                          "PHP",
+                          "PKR",
+                          "PLN",
+                          "PYG",
+                          "QAR",
+                          "RON",
+                          "RSD",
+                          "RUB",
+                          "RWF",
+                          "SAR",
+                          "SBD",
+                          "SCR",
+                          "SDG",
+                          "SEK",
+                          "SGD",
+                          "SHP",
+                          "SLE",
+                          "SOS",
+                          "SRD",
+                          "SSP",
+                          "STN",
+                          "SVC",
+                          "SYP",
+                          "SZL",
+                          "THB",
+                          "TJS",
+                          "TMT",
+                          "TND",
+                          "TOP",
+                          "TRY",
+                          "TTD",
+                          "TWD",
+                          "TZS",
+                          "UAH",
+                          "UGX",
+                          "USD",
+                          "USN",
+                          "UYI",
+                          "UYU",
+                          "UYW",
+                          "UZS",
+                          "VED",
+                          "VES",
+                          "VND",
+                          "VUV",
+                          "WST",
+                          "XAD",
+                          "XAF",
+                          "XAG",
+                          "XAU",
+                          "XBA",
+                          "XBB",
+                          "XBC",
+                          "XBD",
+                          "XCD",
+                          "XCG",
+                          "XDR",
+                          "XOF",
+                          "XPD",
+                          "XPF",
+                          "XPT",
+                          "XSU",
+                          "XUA",
+                          "YER",
+                          "ZAR",
+                          "ZMW",
+                          "ZWG"
+                        ]
+                      },
+                      "kind": "option"
+                    }
+                  },
+                  {
+                    "id": 3,
+                    "op": {
+                      "arg": 2,
+                      "fun": "is-some",
+                      "kind": "un"
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  },
+                  {
+                    "id": 4,
+                    "op": {
+                      "arg": 1,
+                      "fun": "not",
+                      "kind": "un"
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  },
+                  {
+                    "id": 5,
+                    "op": {
+                      "fun": "or",
+                      "kind": "bin",
+                      "lhs": 4,
+                      "rhs": 3
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  }
+                ],
+                "result": 5
+              },
+              "params": []
+            },
+            "ruleId": "cost_has_currency",
+            "ruleVersion": "3",
+            "slice": [
+              {
+                "key": "triggerObject",
+                "name": "self",
+                "objectType": "canon.StockValuation"
+              }
+            ]
+          }
         }
       ],
       "name": "canon.StockValuation",

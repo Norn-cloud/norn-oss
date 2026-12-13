@@ -11,9 +11,248 @@
     "interface": {
       "invariants": [
         {
-          "expression": "(self.status == 'building') or ((((self.reason != '') and (self.slice_ids != '')) and (self.candidate != '')) and (self.candidate_digest != ''))",
+          "classification": "integrity",
           "id": "complete_candidate",
-          "message": "Approval requires a complete staged analytical generation."
+          "message": "Approval requires a complete staged analytical generation.",
+          "rule": {
+            "output": {
+              "kind": "bool"
+            },
+            "params": {},
+            "program": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "text",
+                        "value": ""
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 1
+                    }
+                  },
+                  {
+                    "id": 1,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "property": "reason"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  },
+                  {
+                    "id": 2,
+                    "op": {
+                      "fun": "ne",
+                      "kind": "bin",
+                      "lhs": 1,
+                      "rhs": 0
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  },
+                  {
+                    "id": 3,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "property": "slice_ids"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  },
+                  {
+                    "id": 4,
+                    "op": {
+                      "fun": "ne",
+                      "kind": "bin",
+                      "lhs": 3,
+                      "rhs": 0
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  },
+                  {
+                    "id": 5,
+                    "op": {
+                      "fun": "and",
+                      "kind": "bin",
+                      "lhs": 2,
+                      "rhs": 4
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  },
+                  {
+                    "id": 6,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "property": "candidate"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  },
+                  {
+                    "id": 7,
+                    "op": {
+                      "fun": "ne",
+                      "kind": "bin",
+                      "lhs": 6,
+                      "rhs": 0
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  },
+                  {
+                    "id": 8,
+                    "op": {
+                      "fun": "and",
+                      "kind": "bin",
+                      "lhs": 5,
+                      "rhs": 7
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  },
+                  {
+                    "id": 9,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "property": "candidate_digest"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  },
+                  {
+                    "id": 10,
+                    "op": {
+                      "fun": "ne",
+                      "kind": "bin",
+                      "lhs": 9,
+                      "rhs": 0
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  },
+                  {
+                    "id": 11,
+                    "op": {
+                      "fun": "and",
+                      "kind": "bin",
+                      "lhs": 8,
+                      "rhs": 10
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  },
+                  {
+                    "id": 12,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "property": "status"
+                      }
+                    },
+                    "ty": {
+                      "kind": "enum",
+                      "values": [
+                        "building",
+                        "ready",
+                        "approved",
+                        "active"
+                      ]
+                    }
+                  },
+                  {
+                    "id": 13,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "enum",
+                        "value": "building"
+                      }
+                    },
+                    "ty": {
+                      "kind": "enum",
+                      "values": [
+                        "building",
+                        "ready",
+                        "approved",
+                        "active"
+                      ]
+                    }
+                  },
+                  {
+                    "id": 14,
+                    "op": {
+                      "fun": "eq",
+                      "kind": "bin",
+                      "lhs": 12,
+                      "rhs": 13
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  },
+                  {
+                    "id": 15,
+                    "op": {
+                      "fun": "or",
+                      "kind": "bin",
+                      "lhs": 14,
+                      "rhs": 11
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  }
+                ],
+                "result": 15
+              },
+              "params": []
+            },
+            "ruleId": "complete_candidate",
+            "ruleVersion": "3",
+            "slice": [
+              {
+                "key": "triggerObject",
+                "name": "self",
+                "objectType": "core.analytics.RestatementEvidence"
+              }
+            ]
+          }
         }
       ],
       "name": "core.analytics.RestatementEvidence",

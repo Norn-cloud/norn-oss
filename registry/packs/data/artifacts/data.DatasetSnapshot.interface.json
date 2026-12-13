@@ -12,14 +12,276 @@
       "description": "An immutable content-addressed snapshot of a dataset with bitemporal effective_at and known_at instants (W3C DCAT v3 DatasetSeries member + W3C PROV-O prov:Entity).",
       "invariants": [
         {
-          "expression": "(self.record_count >= 0) and (self.byte_size >= 0)",
+          "classification": "integrity",
           "id": "non_negative_counts",
-          "message": "record_count and byte_size must be non-negative."
+          "message": "record_count and byte_size must be non-negative.",
+          "rule": {
+            "output": {
+              "kind": "bool"
+            },
+            "params": {},
+            "program": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "property": "record_count"
+                      }
+                    },
+                    "ty": {
+                      "hi": "9223372036854775807",
+                      "kind": "int",
+                      "lo": "-9223372036854775808"
+                    }
+                  },
+                  {
+                    "id": 1,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "int",
+                        "value": 0
+                      }
+                    },
+                    "ty": {
+                      "hi": "9223372036854775807",
+                      "kind": "int",
+                      "lo": "-9223372036854775808"
+                    }
+                  },
+                  {
+                    "id": 2,
+                    "op": {
+                      "fun": "ge",
+                      "kind": "bin",
+                      "lhs": 0,
+                      "rhs": 1
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  },
+                  {
+                    "id": 3,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "property": "byte_size"
+                      }
+                    },
+                    "ty": {
+                      "hi": "9223372036854775807",
+                      "kind": "int",
+                      "lo": "-9223372036854775808"
+                    }
+                  },
+                  {
+                    "id": 4,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "int",
+                        "value": 0
+                      }
+                    },
+                    "ty": {
+                      "hi": "9223372036854775807",
+                      "kind": "int",
+                      "lo": "-9223372036854775808"
+                    }
+                  },
+                  {
+                    "id": 5,
+                    "op": {
+                      "fun": "ge",
+                      "kind": "bin",
+                      "lhs": 3,
+                      "rhs": 4
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  },
+                  {
+                    "id": 6,
+                    "op": {
+                      "fun": "and",
+                      "kind": "bin",
+                      "lhs": 2,
+                      "rhs": 5
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  }
+                ],
+                "result": 6
+              },
+              "params": []
+            },
+            "ruleId": "non_negative_counts",
+            "ruleVersion": "3",
+            "slice": [
+              {
+                "key": "triggerObject",
+                "name": "self",
+                "objectType": "data.DatasetSnapshot"
+              }
+            ]
+          }
         },
         {
-          "expression": "(self.content_sha256 != '') and (self.schema_digest != '')",
+          "classification": "integrity",
           "id": "non_empty_digests",
-          "message": "content_sha256 and schema_digest must be non-empty."
+          "message": "content_sha256 and schema_digest must be non-empty.",
+          "rule": {
+            "output": {
+              "kind": "bool"
+            },
+            "params": {},
+            "program": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "property": "content_sha256"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  },
+                  {
+                    "id": 1,
+                    "op": {
+                      "arg": 0,
+                      "fun": "len",
+                      "kind": "un"
+                    },
+                    "ty": {
+                      "hi": "9223372036854775807",
+                      "kind": "int",
+                      "lo": "-9223372036854775808"
+                    }
+                  },
+                  {
+                    "id": 2,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "int",
+                        "value": 0
+                      }
+                    },
+                    "ty": {
+                      "hi": "9223372036854775807",
+                      "kind": "int",
+                      "lo": "-9223372036854775808"
+                    }
+                  },
+                  {
+                    "id": 3,
+                    "op": {
+                      "fun": "gt",
+                      "kind": "bin",
+                      "lhs": 1,
+                      "rhs": 2
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  },
+                  {
+                    "id": 4,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "property": "schema_digest"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  },
+                  {
+                    "id": 5,
+                    "op": {
+                      "arg": 4,
+                      "fun": "len",
+                      "kind": "un"
+                    },
+                    "ty": {
+                      "hi": "9223372036854775807",
+                      "kind": "int",
+                      "lo": "-9223372036854775808"
+                    }
+                  },
+                  {
+                    "id": 6,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "int",
+                        "value": 0
+                      }
+                    },
+                    "ty": {
+                      "hi": "9223372036854775807",
+                      "kind": "int",
+                      "lo": "-9223372036854775808"
+                    }
+                  },
+                  {
+                    "id": 7,
+                    "op": {
+                      "fun": "gt",
+                      "kind": "bin",
+                      "lhs": 5,
+                      "rhs": 6
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  },
+                  {
+                    "id": 8,
+                    "op": {
+                      "fun": "and",
+                      "kind": "bin",
+                      "lhs": 3,
+                      "rhs": 7
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  }
+                ],
+                "result": 8
+              },
+              "params": []
+            },
+            "ruleId": "non_empty_digests",
+            "ruleVersion": "3",
+            "slice": [
+              {
+                "key": "triggerObject",
+                "name": "self",
+                "objectType": "data.DatasetSnapshot"
+              }
+            ]
+          }
         }
       ],
       "links": [

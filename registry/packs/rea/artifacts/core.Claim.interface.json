@@ -28,9 +28,76 @@
       ],
       "invariants": [
         {
-          "expression": "self.amount > 0",
+          "classification": "integrity",
           "id": "positive_amount",
-          "message": "A claim amount must be strictly positive."
+          "message": "A claim amount must be strictly positive.",
+          "rule": {
+            "output": {
+              "kind": "bool"
+            },
+            "params": {},
+            "program": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "property": "amount"
+                      }
+                    },
+                    "ty": {
+                      "hi": "79228162514264337593543.950335",
+                      "kind": "decimal",
+                      "lo": "-79228162514264337593543.950335",
+                      "scale": 6
+                    }
+                  },
+                  {
+                    "id": 1,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "decimal",
+                        "value": "0"
+                      }
+                    },
+                    "ty": {
+                      "hi": "79228162514264337593543.950335",
+                      "kind": "decimal",
+                      "lo": "-79228162514264337593543.950335",
+                      "scale": 6
+                    }
+                  },
+                  {
+                    "id": 2,
+                    "op": {
+                      "fun": "gt",
+                      "kind": "bin",
+                      "lhs": 0,
+                      "rhs": 1
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  }
+                ],
+                "result": 2
+              },
+              "params": []
+            },
+            "ruleId": "positive_amount",
+            "ruleVersion": "3",
+            "slice": [
+              {
+                "key": "triggerObject",
+                "name": "self",
+                "objectType": "core.Claim"
+              }
+            ]
+          }
         }
       ],
       "links": [

@@ -224,9 +224,465 @@
       "interface": {
         "invariants": [
           {
-            "expression": "self.quantity >= 0 and self.gross >= 0 and self.value >= self.value - self.value and self.purity >= 0 and self.purity <= 1000 and self.mass_basis == 1 and self.purity_basis == 1000 and self.quantity == round(self.gross / self.mass_basis, 6, 'refuse') * round(self.purity / self.purity_basis, 6, 'refuse')",
+            "classification": "integrity",
             "id": "measured_holding",
-            "message": "Measured fine mass and original value remain nonnegative."
+            "message": "Measured fine mass remains nonnegative and matches the normalized gross mass and purity.",
+            "rule": {
+              "output": {
+                "kind": "bool"
+              },
+              "params": {},
+              "program": {
+                "body": {
+                  "lets": [
+                    {
+                      "id": 0,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "quantity"
+                        }
+                      },
+                      "ty": {
+                        "hi": "79228162514264337593543.950335",
+                        "kind": "decimal",
+                        "lo": "-79228162514264337593543.950335",
+                        "scale": 6
+                      }
+                    },
+                    {
+                      "id": 1,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "decimal",
+                          "value": "0"
+                        }
+                      },
+                      "ty": {
+                        "hi": "0",
+                        "kind": "decimal",
+                        "lo": "0",
+                        "scale": 6
+                      }
+                    },
+                    {
+                      "id": 2,
+                      "op": {
+                        "fun": "ge",
+                        "kind": "bin",
+                        "lhs": 0,
+                        "rhs": 1
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 3,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "gross"
+                        }
+                      },
+                      "ty": {
+                        "amount": {
+                          "hi": "79228162514264337593543950.335",
+                          "lo": "-79228162514264337593543950.335",
+                          "scale": 3
+                        },
+                        "kind": "quantity",
+                        "unit": {
+                          "code": "g",
+                          "system": "ucum"
+                        }
+                      }
+                    },
+                    {
+                      "id": 4,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "decimal",
+                          "value": "0"
+                        }
+                      },
+                      "ty": {
+                        "amount": {
+                          "hi": "0",
+                          "lo": "0",
+                          "scale": 3
+                        },
+                        "kind": "quantity",
+                        "unit": {
+                          "code": "g",
+                          "system": "ucum"
+                        }
+                      }
+                    },
+                    {
+                      "id": 5,
+                      "op": {
+                        "fun": "ge",
+                        "kind": "bin",
+                        "lhs": 3,
+                        "rhs": 4
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 6,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "purity"
+                        }
+                      },
+                      "ty": {
+                        "amount": {
+                          "hi": "79228162514264337593543950335",
+                          "lo": "-79228162514264337593543950335",
+                          "scale": 0
+                        },
+                        "kind": "quantity",
+                        "unit": {
+                          "code": "[ppth]",
+                          "system": "ucum"
+                        }
+                      }
+                    },
+                    {
+                      "id": 7,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "decimal",
+                          "value": "0"
+                        }
+                      },
+                      "ty": {
+                        "amount": {
+                          "hi": "0",
+                          "lo": "0",
+                          "scale": 0
+                        },
+                        "kind": "quantity",
+                        "unit": {
+                          "code": "[ppth]",
+                          "system": "ucum"
+                        }
+                      }
+                    },
+                    {
+                      "id": 8,
+                      "op": {
+                        "fun": "ge",
+                        "kind": "bin",
+                        "lhs": 6,
+                        "rhs": 7
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 9,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "decimal",
+                          "value": "1000"
+                        }
+                      },
+                      "ty": {
+                        "amount": {
+                          "hi": "1000",
+                          "lo": "1000",
+                          "scale": 0
+                        },
+                        "kind": "quantity",
+                        "unit": {
+                          "code": "[ppth]",
+                          "system": "ucum"
+                        }
+                      }
+                    },
+                    {
+                      "id": 10,
+                      "op": {
+                        "fun": "le",
+                        "kind": "bin",
+                        "lhs": 6,
+                        "rhs": 9
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 11,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "mass_basis"
+                        }
+                      },
+                      "ty": {
+                        "amount": {
+                          "hi": "79228162514264337593543950.335",
+                          "lo": "-79228162514264337593543950.335",
+                          "scale": 3
+                        },
+                        "kind": "quantity",
+                        "unit": {
+                          "code": "g",
+                          "system": "ucum"
+                        }
+                      }
+                    },
+                    {
+                      "id": 12,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "decimal",
+                          "value": "1"
+                        }
+                      },
+                      "ty": {
+                        "amount": {
+                          "hi": "1",
+                          "lo": "1",
+                          "scale": 3
+                        },
+                        "kind": "quantity",
+                        "unit": {
+                          "code": "g",
+                          "system": "ucum"
+                        }
+                      }
+                    },
+                    {
+                      "id": 13,
+                      "op": {
+                        "fun": "eq",
+                        "kind": "bin",
+                        "lhs": 11,
+                        "rhs": 12
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 14,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "purity_basis"
+                        }
+                      },
+                      "ty": {
+                        "amount": {
+                          "hi": "79228162514264337593543950335",
+                          "lo": "-79228162514264337593543950335",
+                          "scale": 0
+                        },
+                        "kind": "quantity",
+                        "unit": {
+                          "code": "[ppth]",
+                          "system": "ucum"
+                        }
+                      }
+                    },
+                    {
+                      "id": 15,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "decimal",
+                          "value": "1000"
+                        }
+                      },
+                      "ty": {
+                        "amount": {
+                          "hi": "1000",
+                          "lo": "1000",
+                          "scale": 0
+                        },
+                        "kind": "quantity",
+                        "unit": {
+                          "code": "[ppth]",
+                          "system": "ucum"
+                        }
+                      }
+                    },
+                    {
+                      "id": 16,
+                      "op": {
+                        "fun": "eq",
+                        "kind": "bin",
+                        "lhs": 14,
+                        "rhs": 15
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 17,
+                      "op": {
+                        "den": 11,
+                        "kind": "div",
+                        "num": 3,
+                        "rounding": "refuse",
+                        "scale": 6
+                      },
+                      "ty": {
+                        "hi": "79228162514264337593543.950335",
+                        "kind": "decimal",
+                        "lo": "-79228162514264337593543.950335",
+                        "scale": 6
+                      }
+                    },
+                    {
+                      "id": 18,
+                      "op": {
+                        "den": 14,
+                        "kind": "div",
+                        "num": 6,
+                        "rounding": "refuse",
+                        "scale": 6
+                      },
+                      "ty": {
+                        "hi": "79228162514264337593543.950335",
+                        "kind": "decimal",
+                        "lo": "-79228162514264337593543.950335",
+                        "scale": 6
+                      }
+                    },
+                    {
+                      "id": 19,
+                      "op": {
+                        "fun": "mul",
+                        "kind": "bin",
+                        "lhs": 17,
+                        "rhs": 18
+                      },
+                      "ty": {
+                        "hi": "79228162514264337.593543950335",
+                        "kind": "decimal",
+                        "lo": "-79228162514264337.593543950335",
+                        "scale": 12
+                      }
+                    },
+                    {
+                      "id": 20,
+                      "op": {
+                        "fun": "eq",
+                        "kind": "bin",
+                        "lhs": 0,
+                        "rhs": 19
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 21,
+                      "op": {
+                        "fun": "and",
+                        "kind": "bin",
+                        "lhs": 2,
+                        "rhs": 5
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 22,
+                      "op": {
+                        "fun": "and",
+                        "kind": "bin",
+                        "lhs": 21,
+                        "rhs": 8
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 23,
+                      "op": {
+                        "fun": "and",
+                        "kind": "bin",
+                        "lhs": 22,
+                        "rhs": 10
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 24,
+                      "op": {
+                        "fun": "and",
+                        "kind": "bin",
+                        "lhs": 23,
+                        "rhs": 13
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 25,
+                      "op": {
+                        "fun": "and",
+                        "kind": "bin",
+                        "lhs": 24,
+                        "rhs": 16
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 26,
+                      "op": {
+                        "fun": "and",
+                        "kind": "bin",
+                        "lhs": 25,
+                        "rhs": 20
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 26
+                },
+                "params": []
+              },
+              "ruleId": "measured_holding",
+              "ruleVersion": "3",
+              "slice": [
+                {
+                  "key": "triggerObject",
+                  "name": "self",
+                  "objectType": "inventory.CycleMeasuredHolding"
+                }
+              ]
+            }
           }
         ],
         "name": "inventory.CycleMeasuredHolding",
@@ -1080,7 +1536,27 @@
                   "draft"
                 ],
                 "guards": [
-                  "self.eligible"
+                  {
+                    "body": {
+                      "lets": [
+                        {
+                          "id": 0,
+                          "op": {
+                            "kind": "read",
+                            "path": {
+                              "alias": "self",
+                              "property": "eligible"
+                            }
+                          },
+                          "ty": {
+                            "kind": "bool"
+                          }
+                        }
+                      ],
+                      "result": 0
+                    },
+                    "params": []
+                  }
                 ],
                 "id": "post",
                 "to": "posted"
@@ -1328,7 +1804,27 @@
                   "draft"
                 ],
                 "guards": [
-                  "self.eligible"
+                  {
+                    "body": {
+                      "lets": [
+                        {
+                          "id": 0,
+                          "op": {
+                            "kind": "read",
+                            "path": {
+                              "alias": "self",
+                              "property": "eligible"
+                            }
+                          },
+                          "ty": {
+                            "kind": "bool"
+                          }
+                        }
+                      ],
+                      "result": 0
+                    },
+                    "params": []
+                  }
                 ],
                 "id": "post",
                 "to": "posted"
