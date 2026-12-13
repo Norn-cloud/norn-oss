@@ -31,209 +31,43 @@ use norn_ir::v2::idx::{Idx, IdxVec, ParamId, ValueId};
 use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange};
 use norn_ir::{DecimalLiteral, Rounding};
 
-const INT: CoreType = CoreType::Int(IntRange {
-    lo: i64::MIN,
-    hi: i64::MAX,
-});
-fn vid(raw: u32) -> ValueId {
-    ValueId::from_raw(raw)
-}
-fn binding(id: u32, ty: CoreType, op: Op) -> Let {
-    Let {
-        id: vid(id),
-        ty,
-        op,
-    }
-}
-fn dec2() -> CoreType {
-    CoreType::Decimal(Box::new(DecimalTy {
-        scale: 2,
-        lo: DecimalLiteral("-999999.99".into()),
-        hi: DecimalLiteral("999999.99".into()),
-        rounding: None,
-    }))
-}
+#[rustfmt::skip]
+const INT: CoreType = CoreType::Int(IntRange { lo: i64::MIN, hi: i64::MAX });
+#[rustfmt::skip]
+fn v(id: u32) -> ValueId { ValueId::from_raw(id) }
+#[rustfmt::skip]
+fn b(id: u32, ty: CoreType, op: Op) -> Let { Let { id: v(id), ty, op } }
+#[rustfmt::skip]
+fn ci(id: u32, n: i64) -> Let { b(id, INT, Op::Const { value: Literal::Int(n) }) }
+#[rustfmt::skip]
+fn dec2() -> CoreType { CoreType::Decimal(Box::new(DecimalTy { scale: 2, lo: DecimalLiteral("-999999.99".into()), hi: DecimalLiteral("999999.99".into()), rounding: None })) }
+#[rustfmt::skip]
 fn eval(lets: Vec<Let>, result: u32, params: Vec<(Param, CoreValue)>) -> Result<Value, ExprError> {
-    let mut pdefs = IdxVec::new();
-    let mut pvals = Vec::with_capacity(params.len());
-    for (p, v) in params {
-        pdefs.push(p).expect("param");
-        pvals.push(v);
-    }
-    let prog = CoreProgram {
-        params: pdefs,
-        tables: IdxVec::new(),
-        body: Block {
-            lets,
-            result: vid(result),
-        },
-    };
-    let env = CoreEnv {
-        aliases: BTreeMap::new(),
-        budget: 10_000,
-    };
-    let core = admit_core(prog, &env).expect("admit");
+    let (mut pdefs, mut pvals) = (IdxVec::new(), Vec::with_capacity(params.len()));
+    for (p, val) in params { pdefs.push(p).expect("param"); pvals.push(val); }
+    let core = admit_core(CoreProgram { params: pdefs, tables: IdxVec::new(), body: Block { lets, result: v(result) } }, &CoreEnv { aliases: BTreeMap::new(), budget: 10_000 }).expect("admit");
     let inputs = ValidatedInputs::new(&core, pvals, BTreeMap::new()).expect("inputs");
-    evaluate_core_metered(&core, &inputs, EvaluationBudget::new(10_000))
-        .result
-        .map(norn_expr::Evaluation::into_value)
+    evaluate_core_metered(&core, &inputs, EvaluationBudget::new(10_000)).result.map(norn_expr::Evaluation::into_value)
 }
 
 #[test]
+#[rustfmt::skip]
 fn typed_core_arithmetic_div_date_text_and_option_corpus() {
-    for (op, a, b, want) in [
-        (BinOp::Add, 7_i64, 5_i64, 12_i64),
-        (BinOp::Sub, 7, 5, 2),
-        (BinOp::Mul, -3, 4, -12),
-        (BinOp::Min, 7, 5, 5),
-        (BinOp::Max, 7, 5, 7),
-    ] {
-        let lets = vec![
-            binding(
-                0,
-                INT,
-                Op::Const {
-                    value: Literal::Int(a),
-                },
-            ),
-            binding(
-                1,
-                INT,
-                Op::Const {
-                    value: Literal::Int(b),
-                },
-            ),
-            binding(
-                2,
-                INT,
-                Op::Bin {
-                    fun: op,
-                    lhs: vid(0),
-                    rhs: vid(1),
-                },
-            ),
-        ];
-        assert_eq!(eval(lets, 2, Vec::new()).expect("arith"), Value::from(want));
+    for (fun, x, y, want) in [(BinOp::Add, 7_i64, 5_i64, 12_i64), (BinOp::Sub, 7, 5, 2), (BinOp::Mul, -3, 4, -12), (BinOp::Min, 7, 5, 5), (BinOp::Max, 7, 5, 7)] {
+        assert_eq!(eval(vec![ci(0, x), ci(1, y), b(2, INT, Op::Bin { fun, lhs: v(0), rhs: v(1) })], 2, Vec::new()).expect("arith"), Value::from(want));
     }
-    for (mode, want) in [
-        (Rounding::TowardZero, Some("0.33")),
-        (Rounding::Floor, Some("0.33")),
-        (Rounding::HalfEven, Some("0.33")),
-        (Rounding::HalfAwayFromZero, Some("0.33")),
-        (Rounding::Refuse, None),
-    ] {
-        let lets = vec![
-            binding(
-                0,
-                INT,
-                Op::Const {
-                    value: Literal::Int(1),
-                },
-            ),
-            binding(
-                1,
-                INT,
-                Op::Const {
-                    value: Literal::Int(3),
-                },
-            ),
-            binding(
-                2,
-                dec2(),
-                Op::Div {
-                    num: vid(0),
-                    den: vid(1),
-                    rounding: mode,
-                    scale: 2,
-                },
-            ),
-        ];
-        let res = eval(lets, 2, Vec::new());
-        match want {
-            Some(s) => assert_eq!(res.expect("div"), Value::Number(s.parse().expect("n"))),
-            None => assert!(res.is_err()),
-        }
+    for (rounding, want) in [(Rounding::TowardZero, Some("0.33")), (Rounding::Floor, Some("0.33")), (Rounding::HalfEven, Some("0.33")), (Rounding::HalfAwayFromZero, Some("0.33")), (Rounding::Refuse, None)] {
+        let res = eval(vec![ci(0, 1), ci(1, 3), b(2, dec2(), Op::Div { num: v(0), den: v(1), rounding, scale: 2 })], 2, Vec::new());
+        assert_eq!(res.ok(), want.map(|s| Value::Number(s.parse().expect("n"))));
     }
-    for (mode, ok) in [
-        (DateOverflowMode::Clamp, true),
-        (DateOverflowMode::Reject, false),
-    ] {
-        let lets = vec![
-            binding(
-                0,
-                CoreType::Date,
-                Op::Const {
-                    value: Literal::Date("2024-01-31".into()),
-                },
-            ),
-            binding(
-                1,
-                INT,
-                Op::Const {
-                    value: Literal::Int(1),
-                },
-            ),
-            binding(
-                2,
-                CoreType::Date,
-                Op::DateAddMonths {
-                    date: vid(0),
-                    months: vid(1),
-                    mode,
-                },
-            ),
-        ];
-        let res = eval(lets, 2, Vec::new());
-        if ok {
-            assert_eq!(res.expect("clamp"), Value::from("2024-02-29"));
-        } else {
-            assert!(res.is_err());
-        }
+    for (mode, ok) in [(DateOverflowMode::Clamp, true), (DateOverflowMode::Reject, false)] {
+        let d = b(0, CoreType::Date, Op::Const { value: Literal::Date("2024-01-31".into()) });
+        let res = eval(vec![d, ci(1, 1), b(2, CoreType::Date, Op::DateAddMonths { date: v(0), months: v(1), mode })], 2, Vec::new());
+        assert_eq!(res.ok(), ok.then(|| Value::from("2024-02-29")));
     }
-    let text_ty = CoreType::Text { max_bytes: 32 };
-    let len_lets = vec![
-        binding(
-            0,
-            text_ty.clone(),
-            Op::Param {
-                param: ParamId::from_raw(0),
-            },
-        ),
-        binding(
-            1,
-            INT,
-            Op::Un {
-                fun: UnOp::Len,
-                arg: vid(0),
-            },
-        ),
-    ];
-    assert_eq!(
-        eval(
-            len_lets,
-            1,
-            vec![(
-                Param {
-                    name: "s".into(),
-                    ty: text_ty
-                },
-                CoreValue::Text("hello".into())
-            )]
-        )
-        .expect("len"),
-        Value::from(5_i64)
-    );
-    let unwrap_lets = vec![
-        binding(
-            0,
-            CoreType::Option {
-                inner: Box::new(INT),
-            },
-            Op::Const {
-                value: Literal::None,
-            },
-        ),
-        binding(1, INT, Op::Unwrap { value: vid(0) }),
-    ];
-    assert!(eval(unwrap_lets, 1, Vec::new()).is_err());
+    let tty = CoreType::Text { max_bytes: 32 };
+    let ll = vec![b(0, tty.clone(), Op::Param { param: ParamId::from_raw(0) }), b(1, INT, Op::Un { fun: UnOp::Len, arg: v(0) })];
+    assert_eq!(eval(ll, 1, vec![(Param { name: "s".into(), ty: tty }, CoreValue::Text("hello".into()))]).expect("len"), Value::from(5_i64));
+    let ul = vec![b(0, CoreType::Option { inner: Box::new(INT) }, Op::Const { value: Literal::None }), b(1, INT, Op::Unwrap { value: v(0) })];
+    assert!(eval(ul, 1, Vec::new()).is_err());
 }

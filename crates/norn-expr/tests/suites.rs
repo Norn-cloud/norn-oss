@@ -76,6 +76,8 @@ mod decision_support;
 #[rustfmt::skip]
 #[path = "decision/table_decimals.rs"]
 mod decision_table_decimals;
+#[path = "ordered_fold_oracles.rs"]
+mod ordered_fold_oracles;
 #[path = "profile_conformance.rs"]
 mod profile_conformance;
 #[rustfmt::skip]
