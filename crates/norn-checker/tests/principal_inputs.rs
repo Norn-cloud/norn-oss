@@ -5,10 +5,9 @@ use std::collections::BTreeSet;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const UNDECLARED: &str = "rule.validation.principal_input_undeclared";
 const UNKNOWN: &str = "artifact_set.decision.principal_input_unknown";
-const INPUTS: &str = include_str!("../../norn-cell/tests/fixtures/principal-inputs.json");
 
 fn codes(read: &str, role: &str) -> TestResult<BTreeSet<String>> {
-    let documents: Vec<Value> = serde_json::from_str(INPUTS)?;
+    let documents: Vec<Value> = serde_json::from_str(crate::ir_fixture::PRINCIPAL_SCENARIO)?;
     let mut artifacts = Vec::<ArtifactEnvelope>::new();
     for mut doc in documents {
         match doc.get("artifactId").and_then(Value::as_str) {

@@ -167,7 +167,7 @@
     ],
     "extensions": {
       "norn.profile/1.0.0": {
-        "digest": "17f8cc07c737640c86ea6714bb75ba888604bbd6773ee8cf7cdb1e7f8e6684dd",
+        "digest": "8d05dd7c7dd86b7ea7555d20b987398909c10a83e3fb8c060b75f309ad6c8fdd",
         "laws": [
           "data.Derivation.distinct_snapshots",
           "data.Derivation.input_known_before_activity_end",
@@ -198,12 +198,12 @@
           },
           {
             "artifactId": "data.Derivation.distinct_snapshots.law",
-            "digest": "dd5f4f7258c7e550bc766de1699df0c6cc49aaff5151d01b12378036b3abe400",
+            "digest": "129efa8becd06bc88bbc415d8ef5d35a35156eba6b52d66caccd02da52800e8e",
             "version": "0.1.0"
           },
           {
             "artifactId": "data.Derivation.input_known_before_activity_end.law",
-            "digest": "a8e5898484124e524ef379a77e1a087f6e78b0616f7bc39de4604b52ac93cf66",
+            "digest": "c7b43df8512df3694e5ea7049dd4ade1c19f35a3f375f68f7c89149212c5426b",
             "version": "0.1.0"
           },
           {
@@ -213,12 +213,12 @@
           },
           {
             "artifactId": "data.Derivation.monotonic_knowledge_time.law",
-            "digest": "8a855e47382a41afcf2f72edcfad625340bcf4d53856c8314f14af285fcdeff7",
+            "digest": "ee036007c10bb8d37b7a07b8f2b600603b924f8454ffa1e7510ded504ca8be1d",
             "version": "0.1.0"
           },
           {
             "artifactId": "data.Derivation.output_known_after_activity_start.law",
-            "digest": "ad7e41b0e6732288d8666bb302ac99d5b078b6e2262a3e6f35a766b1ff21d56e",
+            "digest": "2d8ecacfe16703bf582b918d80b7b543396d7732e0b68c89214d923c5f266e39",
             "version": "0.1.0"
           },
           {
@@ -248,7 +248,7 @@
           },
           {
             "artifactId": "data.QualityFinding.non_empty_offending_path.law",
-            "digest": "e936a4ebe3363e8efdca12b3adc9353181d35fff9de4c5989a8e8a5b5e5d46a7",
+            "digest": "4519ed29d3eb80ddb5a451cd3d5b832b887fac24d94f38a15d4556bc69cadfae",
             "version": "0.1.0"
           },
           {
@@ -298,7 +298,7 @@
           },
           {
             "artifactId": "data.snapshot_record.record.action",
-            "digest": "985f3c691cf24b73a3fc425dcbe78e2077068e52faa2ae7600c3f43a44950a77",
+            "digest": "f0ca8bcea89ece839ea83122b060cd1d9b93d91fe2e57b7f98e80ab672ccc03d",
             "version": "0.1.0"
           },
           {

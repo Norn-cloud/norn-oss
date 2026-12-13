@@ -59,7 +59,7 @@
     ],
     "extensions": {
       "norn.profile/1.0.0": {
-        "digest": "c7d552212c8c0c01894e735f9de25ac63e4d9c0f8a582effb02360bc3bab7101",
+        "digest": "c7c7a9fffa2330556242bdf78378aa336f86a0ae24128d7d409a1578e6b1e87a",
         "laws": [
           "location.GeoLocated.wgs84_bounds"
         ],
@@ -71,7 +71,7 @@
           },
           {
             "artifactId": "location.GeoLocated.wgs84_bounds.law",
-            "digest": "dae6196a2863607adfac0cfb861319593ce6f24f904120b281e5602690e923c1",
+            "digest": "cca0c80bdeb3e5ce42c6fa95bbc2c32abb00ddf045d9e1e6804e23f615ccf5f1",
             "version": "0.1.0"
           },
           {
@@ -91,17 +91,17 @@
           },
           {
             "artifactId": "location.region.register.action",
-            "digest": "4a32a871b101478983333110a4991cd53a7e5fe1961464c32ddd98c87521fecf",
+            "digest": "ea95486f4f1c58c2de917533df0a31d0353a33bc8ffe15195532c043e851a361",
             "version": "0.1.0"
           },
           {
             "artifactId": "location.site.register.action",
-            "digest": "17a5893ea658a3a4545c3ba3284a340e98eec3565d91f34c2babc22e5f20367f",
+            "digest": "bc6049bcde61a6688536cb28a98690555dd135aa1fc9216b1ca44769feb088ed",
             "version": "0.1.0"
           },
           {
             "artifactId": "location.space.register.action",
-            "digest": "4b96d0aa77e11fe492902f1cb4055d47311bfc39803f0c0d0c05bd77aeb6266c",
+            "digest": "121a159f6e919c5ab3768b78284a3f856eaf1637534d2631bca73411254db9ef",
             "version": "0.1.0"
           }
         ]

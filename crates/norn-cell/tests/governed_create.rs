@@ -160,7 +160,7 @@ fn routed_invoice_rule() -> SynchronousRule {
         members.insert("transition".to_owned(), t_ty);
     }
     if let CoreType::List { elem, .. } = &mut list.ty {
-        *elem = Box::new(rec.ty.clone());
+        **elem = rec.ty.clone();
     }
     *inv.pointer_mut(CELL).unwrap() = serde_json::to_value(&facts).unwrap();
     admit_rule(INVOICE_RULE, &decode(inv["payload"].clone()))

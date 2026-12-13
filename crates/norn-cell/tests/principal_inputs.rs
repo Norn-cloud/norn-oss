@@ -63,7 +63,7 @@ fn governed_type(name: &str, id: &str) -> TestResult<ObjectTypeDef> {
             slice: Vec::new(),
             program: compiled(&law, "/payload/response/expression")?,
             bound: None,
-            on_unknown: Default::default(),
+            on_unknown: norn_ir::v2::closure::LawPolicy::ImplicitRefusal,
         },
         message: compiled(&law, "/payload/rationale")?,
     });

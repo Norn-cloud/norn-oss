@@ -47,7 +47,7 @@
     ],
     "extensions": {
       "norn.profile/1.0.0": {
-        "digest": "f3a8532e77af8fb1c3328dc632e1e68cd4ee1e98fd5e18c494ccf63b3b407bd2",
+        "digest": "b53fee960794044c5f9e85af57bdd33e0b8deda0de1ec6c4d26d7faf1a9e5cd4",
         "laws": [
           "org.Membership.valid_date_range",
           "org.OrgUnit.kind_is_organization"
@@ -65,7 +65,7 @@
           },
           {
             "artifactId": "org.Membership.valid_date_range.law",
-            "digest": "389f88d1e08354cf6cea3fb5e2317999cfc3889c0e7a33d8e0c08dfa8b286525",
+            "digest": "385771a7d620b23cdabec83843d386ae52be9059bd7c1293f78ec344ce7bff66",
             "version": "0.1.0"
           },
           {
@@ -75,7 +75,7 @@
           },
           {
             "artifactId": "org.OrgUnit.kind_is_organization.law",
-            "digest": "9d17848f3cb7d21918bfb2eea67475620a6f4f32d47435bb27924d3888fb2918",
+            "digest": "b72e36b4b4f6974897e744d8361aea386c66fed0df1d3666a355057171b984c1",
             "version": "0.1.0"
           },
           {

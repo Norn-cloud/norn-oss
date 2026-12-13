@@ -136,10 +136,12 @@ fn fields<const N: usize>(entries: [(&str, Value); N]) -> Map<String, Value> {
         .map(|(key, value)| (key.to_owned(), value))
         .collect()
 }
-const GOVERNED_SCENARIO: &str =
+pub(crate) const PRINCIPAL_SCENARIO: &str =
+    include_str!("../../../norn-cell/tests/fixtures/principal-inputs.json");
+pub(crate) const GOVERNED_SCENARIO: &str =
     include_str!("../../../norn-cell/tests/fixtures/governed-create.json");
-pub(crate) fn compiled_governed_artifact(artifact_id: &str) -> Option<Value> {
-    serde_json::from_str::<Vec<Value>>(GOVERNED_SCENARIO)
+pub(crate) fn compiled_artifact(scenario: &str, artifact_id: &str) -> Option<Value> {
+    serde_json::from_str::<Vec<Value>>(scenario)
         .ok()?
         .into_iter()
         .find(|doc| doc.get("artifactId").and_then(Value::as_str) == Some(artifact_id))

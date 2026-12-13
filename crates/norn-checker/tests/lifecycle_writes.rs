@@ -16,7 +16,8 @@ fn patch_rule(
     schemas: &serde_json::Map<String, Value>,
     fields: &[String],
 ) -> Value {
-    let mut rule = ir::compiled_governed_artifact("ledger.invoice.writer.rule").expect("rule");
+    let mut rule =
+        ir::compiled_artifact(ir::GOVERNED_SCENARIO, "ledger.invoice.writer.rule").expect("rule");
     rule["artifactId"] = json!(format!("commerce.patch_target_{index}.rule"));
     rule["namespace"] = json!("commerce");
     rule["payload"]["ruleId"] = json!(format!("commerce.patch_target_{index}"));
@@ -95,7 +96,8 @@ fn generated_literal_patch_sets_keep_errors_on_their_own_target() {
         let (mut artifacts, mut schemas) = (Vec::new(), serde_json::Map::new());
         for (i, kind) in kinds.iter().enumerate() {
             let mut entity =
-                ir::compiled_governed_artifact("ledger.Invoice.entity").expect("entity");
+                ir::compiled_artifact(ir::PRINCIPAL_SCENARIO, "expense.Expense.entity")
+                    .expect("entity");
             entity["artifactId"] = json!(format!("{kind}.entity"));
             entity["namespace"] = json!("example");
             entity["payload"]["objectType"]["name"] = json!(kind);
