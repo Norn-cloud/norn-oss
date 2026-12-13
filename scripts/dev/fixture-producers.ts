@@ -4,6 +4,8 @@ import { homedir } from "node:os"
 import { join, relative, resolve, sep } from "node:path"
 import { canonicalJson, parseArtifactJson, toJson } from "../../tools/norn-ts/src/canonical.ts"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "../../tools/norn-ts/src/file-system.ts"
+import { call, gt, lit, lowerCore, ref } from "../../tools/norn-ts/src/builder/expr.ts"
+import { text } from "../../tools/norn-ts/src/builder/schema.ts"
 import { lowerFlow, type FlowDef } from "../../tools/norn-ts/src/builder/index.ts"
 import { compileDefinitionFiles, compileDefinitions, compileFile } from "../../tools/norn-ts/src/native-compiler.ts"
 import retryTimer from "../../tools/norn-ts/fixtures/flows/retry-timer.builder.ts"
@@ -91,6 +93,16 @@ export function refreshJewelryDemo(): void {
   const artifacts = definitions(join(root, sourcePath), sourcePath)
   assert(artifacts.length > 0, `${sourcePath} produced no artifacts`)
   writeLike("crates/norn-checker/tests/fixtures/jewelry_demo.json", artifacts)
+}
+
+export function refreshSalesOrderGuard(): void {
+  const field = "so_number"
+  const guard = lowerCore(gt(call("len", ref(field)), lit(0)), new Map([[field, { zen: "input.so_number", schema: text() }]]))
+  const file = "fixtures/ir/commerce-sales-order-submit-invoice.action.json"
+  const action = read(file) as { payload: { preconditions: unknown[] } }
+  assert.equal(action.payload.preconditions.length, 1)
+  action.payload.preconditions = [guard]
+  writeLike(file, action)
 }
 
 export function refreshConstitution(): void {

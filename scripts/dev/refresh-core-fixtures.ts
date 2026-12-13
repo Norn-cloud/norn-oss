@@ -17,6 +17,7 @@ import {
   refreshInventory,
   refreshJewelryDemo,
   refreshPacks,
+  refreshSalesOrderGuard,
   refreshStress,
   root,
   writeLike,
@@ -259,6 +260,7 @@ if (import.meta.main) await Effect.runPromise(Effect.gen(function* () {
   refreshPacks()
   refreshInventory()
   refreshIdentityFixtures()
+  refreshSalesOrderGuard()
   refreshStress()
   yield* refreshBusinessPacks(nornBin)
   refreshLawIrFixtures()
