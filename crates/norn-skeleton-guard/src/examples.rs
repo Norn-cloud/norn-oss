@@ -129,7 +129,7 @@ impl TypeScript {
                 r#"(?s)//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|[\w$]+|[^\s]"#,
             )?,
             pillar: regex(
-                r"\b(?:(?:fc|FastCheck)\.(?:asyncProperty|property)|hegel|assertOracle|checkOracle|assertDifferential|checkDifferential|datafox|assertLint)\(",
+                r"\b(?:checkProperty|checkOracle|checkContract)\(",
             )?,
         })
     }

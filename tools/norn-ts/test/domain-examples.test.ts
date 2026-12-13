@@ -1,10 +1,10 @@
-import { Effect } from "effect"
 import { test } from "bun:test"
 import assert from "node:assert/strict"
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "../src/file-system.ts"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { resolveNornBin } from "../src/native-compiler.ts"
+import { Effect, checkProperty } from "./property.ts"
 
 const root = join(import.meta.dir, "../../../fixtures/authoring_v2/domain_examples")
 const scope = ["--org", "org_demo", "--env", "dev"]
@@ -34,7 +34,10 @@ function typecheck(dir: string, ...files: string[]) {
 
 const actor = (userId: string, ...roles: string[]) => ({ userId, roles, attributes: { subject_id: userId } })
 
-test.each(cases)("$ns enforces independent approval and preserves its typed client", (domain) => inTempDir("domain-", dir => {
+test("every domain example enforces independent approval and preserves its typed client", () => Effect.runPromise(checkProperty(
+  "the native journey runner accepts each domain's maker-checker journey across source and artifact boots",
+  cases,
+  domain => Effect.sync(() => inTempDir("domain-", dir => {
   const { ns, object, create, decide, maker, checker, outcome } = domain
   const source = join(root, ns + ".ts")
   const base = ["--base", catalog]
@@ -109,4 +112,5 @@ test.each(cases)("$ns enforces independent approval and preserves its typed clie
       run("test", flag, join(boot, file), scenario)
     }
   }
-}), 60_000)
+})),
+)), 120_000)

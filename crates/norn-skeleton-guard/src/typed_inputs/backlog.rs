@@ -18,6 +18,4 @@ pub(super) const READS: &[(&str, &str)] = &[
     ("crates/norn-skeleton-guard/src/workspace_files.rs", "verification/ordered-fold-v1/partition-reads.toml"),
     ("scripts/ci/test_affected.py", "NORN_STYLE.toml"),
     ("tools/norn-ts/src/init.ts", "templates/starter/AGENTS.md"),
-    ("tools/norn-ts/test/init.test.ts", "AGENTS.md"),
-    ("tools/norn-ts/test/init.test.ts", "templates/starter/AGENTS.md"),
 ];

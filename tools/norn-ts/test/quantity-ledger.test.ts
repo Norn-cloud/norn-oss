@@ -1,7 +1,6 @@
 import { spawn, spawnSync } from "../src/runtime-process.ts"
 import { randomUUID } from "node:crypto"
 import { request } from "../src/script-runtime.ts"
-import { Effect } from "effect"
 import { environment } from "../src/environment.ts"
 const settings = environment("CI", "NORN_BIN", "NORN_DEV_TOKEN", "HOME", "PATH", "TMPDIR", "LD_LIBRARY_PATH", "RUSTUP_TOOLCHAIN", "CARGO_HOME", "CARGO_TARGET_DIR")
 import { Database } from "bun:sqlite"
@@ -13,6 +12,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
 import { TOOL_ROOT } from "../src/profile.ts"
+import { Effect, between, checkProperty } from "./property.ts"
 
 const nornBin = settings.NORN_BIN
 if (settings.CI && !nornBin) assert.fail("quantity ledger test requires NORN_BIN")
@@ -26,7 +26,10 @@ if (settings.CI && !nornBin) assert.fail("quantity ledger test requires NORN_BIN
       }), Effect.sync(() => { conn.close(false) })))
     }
 
-test.each([1, 10, 99])("restore conserves a %i unit transfer across retries and rejected writes", (amount) => Effect.runPromise(Effect.gen(function* () {
+test.skipIf(!nornBin)("restore conserves a transfer across retries and rejected writes", () => Effect.runPromise(checkProperty(
+  "a restored cell replays the receipt and refuses every conflicting or unfunded write without changing state",
+  between(1, 99),
+  amount => Effect.gen(function* () {
     if (!nornBin) return
     const root = mkdtempSync(join(tmpdir(), "norn-quantity-"))
     const fixtures = join(TOOL_ROOT, "../../verification")
@@ -118,4 +121,6 @@ test.each([1, 10, 99])("restore conserves a %i unit transfer across retries and 
             }
           }))
       }), Effect.sync(() => { rmSync(root, { force: true, recursive: true }) })))
-  })), 90_000)
+  }),
+  { runs: 3, maxShrinks: 0 },
+)), 270_000)
