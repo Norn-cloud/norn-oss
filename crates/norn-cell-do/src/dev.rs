@@ -1091,7 +1091,7 @@ mod tests {
             symlink(&target, token(6)).unwrap();
             remove_stale_principal_tokens(&state, keep).unwrap();
             for index in 0..=6 {
-                crate::storage::assert_oracle(
+                crate::storage::assert_oracle!(
                     (keep, index),
                     token(index).exists(),
                     (1..=keep).contains(&index),
@@ -1126,7 +1126,7 @@ mod tests {
             let removed = worker
                 .get_envs()
                 .filter_map(|(k, v)| v.is_none().then_some(k.to_owned()));
-            crate::storage::assert_oracle(
+            crate::storage::assert_oracle!(
                 suffix,
                 removed.collect::<std::collections::BTreeSet<_>>(),
                 secrets.into_iter().collect(),
@@ -1159,7 +1159,7 @@ mod tests {
                 let name = format!("{}cell.sqlite", format!("{segment}/").repeat(depth));
                 assert!(cell_path(&root, &format!(".norn/{name}")).is_ok());
                 let escaped = cell_path(&root, &format!("linked/{name}"));
-                crate::storage::assert_oracle(
+                crate::storage::assert_oracle!(
                     depth,
                     escaped.err().unwrap().code.to_string(),
                     "norn.project.cell_outside".to_owned(),
@@ -1187,7 +1187,7 @@ mod tests {
             write_private(&token, &next).unwrap();
             let mut seen = String::new();
             std::io::Read::read_to_string(&mut reader, &mut seen).unwrap();
-            crate::storage::assert_oracle(mode, seen, previous);
+            crate::storage::assert_oracle!(mode, seen, previous);
             assert_eq!(std::fs::read_to_string(&token).unwrap(), next);
             previous = next;
         }
@@ -1221,7 +1221,7 @@ mod tests {
                     .code,
                 "norn.dev.unsafe_state"
             );
-            crate::storage::assert_oracle(&target, target.exists(), exists);
+            crate::storage::assert_oracle!(&target, target.exists(), exists);
             if exists {
                 assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
             }

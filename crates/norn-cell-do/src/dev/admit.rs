@@ -447,7 +447,7 @@ mod trusted_base_tests {
             })
             .collect();
         host.sort_by_cached_key(Value::to_string);
-        crate::storage::assert_oracle("trusted-base", &listed["artifactIds"], &Value::Array(host));
+        crate::storage::assert_oracle!("trusted-base", &listed["artifactIds"], &Value::Array(host));
     }
 
     #[test]

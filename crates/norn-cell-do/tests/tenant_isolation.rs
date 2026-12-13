@@ -585,7 +585,7 @@ fn isolation_matrix_covers_the_dispatch_routes_and_the_tools_an_owner_sees() {
         for (method, path, _) in cases {
             assert!(!path.contains('{'), "unfilled route template: {path}");
             assert_eq!(Route::of(&path), Some(*route), "{method} {path}");
-            crate::storage::assert_oracle(&path, method, route.signature().0);
+            crate::storage::assert_oracle!(&path, method, route.signature().0);
         }
     }
     let list = host.at(
@@ -734,7 +734,7 @@ fn a_member_naming_another_tenant_in_its_own_cell_learns_nothing() {
                     "{role}: {method} {path}?{named_at}",
                 );
                 if other_scope {
-                    crate::storage::assert_oracle(path, named.engine, empty.engine);
+                    crate::storage::assert_oracle!(path, named.engine, empty.engine);
                     assert!(!(200..300).contains(&named.response.status));
                 } else {
                     for id in [&ids.decision, &ids.run] {
@@ -865,7 +865,7 @@ fn the_storage_free_gate_answers_outsiders_as_the_cell_does() {
             let gated = gate.outsider::<Counting>(&tokens, &req).unwrap();
             let served = send(&mut b, method, &path, &at, outsider.as_deref(), &body);
             assert_eq!(gated.status, served.response.status, "{method} {path}");
-            crate::storage::assert_oracle(
+            crate::storage::assert_oracle!(
                 &path,
                 without_incident_ids(&gated.body),
                 served.response.body,

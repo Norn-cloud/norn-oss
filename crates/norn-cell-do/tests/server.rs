@@ -104,7 +104,7 @@ fn path_segments_match_their_percent_encoding_and_reject_invalid_utf8() {
         let path = format!("/v1/objects/{name}");
         let escaped = path.replace('.', "%2E").replace('-', "%2D");
         assert_eq!(status(&path), 200);
-        crate::storage::assert_oracle(&escaped, status(&escaped), status(&path));
+        crate::storage::assert_oracle!(&escaped, status(&escaped), status(&path));
         assert_ne!(status(&format!("{path}&x=1")), 200);
         for byte in 128..=255 {
             assert_eq!(status(&format!("{path}%{byte:02X}")), 400);
@@ -161,7 +161,7 @@ fn every_served_route_is_documented_or_named_as_undocumented() {
     let served: std::collections::BTreeSet<(String, String)> = server::Route::ALL.iter()
         .filter(|route| !UNDOCUMENTED.contains(route))
         .map(|route| { let (m, t) = route.signature(); (m.to_owned(), t.to_owned()) }).collect();
-    crate::storage::assert_oracle("openapi",documented,served);
+    crate::storage::assert_oracle!("openapi",documented,served);
 
     let demo = host();
     for &route in server::Route::ALL {

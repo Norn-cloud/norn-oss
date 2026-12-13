@@ -414,7 +414,7 @@ fn a_loaded_datasets_grid_equals_the_native_grid_of_the_same_rows() {
                     rows.sort_by_key(Value::to_string);
                     rows
                 };
-                crate::storage::assert_oracle((&name, &filter), sorted(got), sorted(want));
+                crate::storage::assert_oracle!((&name, &filter), sorted(got), sorted(want));
             }
         }
         let listed: Value =

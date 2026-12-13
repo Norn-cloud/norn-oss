@@ -67,7 +67,7 @@ fn the_engine_profile_equals_the_exact_profile_of_every_demo_type() {
             super::analytics_backend::ENGINE_ID.as_str(),
             "{name}"
         );
-        crate::storage::assert_oracle(&name, profile_of(&engine), profile_of(&exact));
+        crate::storage::assert_oracle!(&name, profile_of(&engine), profile_of(&exact));
     }
 }
 

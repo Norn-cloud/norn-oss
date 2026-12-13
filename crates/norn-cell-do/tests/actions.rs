@@ -327,7 +327,7 @@ fn studio_call_commits_replays_and_matches_the_client_contract() {
         std::fs::rename(tmp, &path).unwrap();
     }
     let expected: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    crate::storage::assert_oracle(path, actual, expected);
+    crate::storage::assert_oracle!(path, actual, expected);
 }
 
 #[test]

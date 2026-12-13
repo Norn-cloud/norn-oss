@@ -1057,7 +1057,7 @@ mod caller_slot_tests {
                             }
                         }
                         for (turn, value) in seen.into_iter().enumerate() {
-                            crate::storage::assert_oracle(
+                            crate::storage::assert_oracle!(
                                 (turn, id),
                                 value,
                                 (turn <= id).then(|| subject.clone()),

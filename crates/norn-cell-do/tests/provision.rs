@@ -230,7 +230,7 @@ fn the_compiled_in_base_matches_the_reserved_seed() {
     let mut compiled: Vec<_> = base::SOURCES.iter().map(|text| j(text)).collect();
     seeded.sort_by_key(id);
     compiled.sort_by_key(id);
-    crate::storage::assert_oracle("reserved seed", compiled, seeded);
+    crate::storage::assert_oracle!("reserved seed", compiled, seeded);
     let root = crate::hosted::root();
     for src in base::SOURCES {
         let path = format!("artifacts/{}.json", id(&j(src)));

@@ -292,7 +292,7 @@ fn hosted_timers_quint_traces() {
             let (before, after) = (&pair[0], &pair[1]);
             let now = int(before, "now");
             let asked = next_due(&cell).unwrap().map(|at| at.max(ms(now)));
-            crate::storage::assert_oracle((name, step), asked, wake_ms(before));
+            crate::storage::assert_oracle!((&name, step), asked, wake_ms(before));
             let (old, new) = (slots(before), slots(after));
             if old == new {
                 continue;

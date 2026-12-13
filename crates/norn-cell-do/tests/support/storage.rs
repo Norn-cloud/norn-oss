@@ -108,11 +108,9 @@ pub(crate) fn assert_laws<T: Termination>(laws: &[fn() -> T]) {
     }
 }
 
-#[track_caller]
-pub(crate) fn assert_oracle<T: std::fmt::Debug + PartialEq>(
-    case: impl std::fmt::Debug,
-    observed: T,
-    model: T,
-) {
-    assert_eq!(observed, model, "{case:?}");
+macro_rules! assert_oracle {
+    ($input:expr, $observed:expr, $model:expr $(,)?) => {
+        assert_eq!($observed, $model, "oracle divergence for {:?}", $input)
+    };
 }
+pub(crate) use assert_oracle;

@@ -400,7 +400,7 @@ mod parity {
             for ((id, values), (remote, embedded)) in
                 rows.iter().zip(visible.into_iter().zip(local_visible))
             {
-                crate::storage::assert_oracle(
+                crate::storage::assert_oracle!(
                     (role, id),
                     (direct(CHILD, Some((id, values))), point(&who, id)),
                     (remote, embedded),

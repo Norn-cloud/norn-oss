@@ -197,7 +197,7 @@ fn a_flow_listing_says_who_may_start_it() {
         assert_eq!(flow["id"], json!(FLOW_ID), "{page}");
         let can_start = flow["canStart"].as_bool().expect("a flow says canStart");
         let (status, started) = start(&cell, auth, FLOW_ID, run);
-        crate::storage::assert_oracle((auth, started), status == 201, can_start);
+        crate::storage::assert_oracle!((auth, started), status == 201, can_start);
     }
     let (_, guest) = cell.get("/v1/definitions:list", "&kind=flow", GUEST);
     assert_eq!(guest["items"][0]["canStart"], json!(false));
