@@ -386,6 +386,7 @@ pub(super) fn discover(
 ) -> Vec<BindingObligation> {
     let index = DiscoveryIndex::new(releases, declarations, valid);
     let dependents = crate::graph::dependents(edges);
+    let all: BTreeSet<usize> = (0..declarations.len()).collect();
     let mut unavailable = BTreeMap::<ScopeKey, BTreeSet<&str>>::new();
     for (_, _, instance) in blocked.iter().filter_map(|&i| declarations.get(i)) {
         unavailable
@@ -415,7 +416,7 @@ pub(super) fn discover(
             obligations.push(item);
         };
         let upstream = std::cell::LazyCell::new(|| {
-            crate::graph::reachable(n, &dependents, valid)
+            crate::graph::reachable(n, &dependents, &all)
                 .into_iter()
                 .filter_map(|i| {
                     declarations
@@ -485,7 +486,7 @@ fn check_imports<'a>(
             .copied();
         let provider = instance.and_then(|instance| index.contracts.get(&instance.pack.sha256));
         if contract.is_none()
-            && provider.is_none()
+            && provider.is_none_or(|c| c.offers.is_empty())
             && instance.is_some_and(|instance| instance.pack == target.pack)
         {
             continue;

@@ -22,7 +22,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use norn_checker::{EntityArtifactSetContext, TenantLayer, check_artifact_set};
-use norn_ir::{ArtifactEnvelope, ExtensionNamespace, PropertyTypeName};
+use norn_ir::{ArtifactEnvelope, ExtensionNamespace, PropertyTypeName, ScopeRef};
 use serde_json::{Value, json};
 
 fn fixtures() -> PathBuf {
@@ -50,12 +50,9 @@ fn artifacts(case: &Value, key: &str) -> Vec<ArtifactEnvelope> {
         .map_or_default(|entries| entries.iter().map(artifact).collect())
 }
 
-fn located(finding: norn_checker::Diagnostic) -> Vec<String> {
-    vec![
-        finding.artifact_id.unwrap_or_default(),
-        finding.code.as_str().to_owned(),
-        finding.span.map_or_default(|span| span.pointer),
-    ]
+fn located(f: norn_checker::Diagnostic) -> Vec<String> {
+    let (id, code) = (f.artifact_id.unwrap_or_default(), f.code.as_str().to_owned());
+    vec![id, code, f.span.map_or_default(|span| span.pointer)]
 }
 
 /// `(artifactId, code, pointer)` of every [`check_artifact_set`] finding.
@@ -64,8 +61,7 @@ fn run(case: &Value) -> Vec<Vec<String>> {
 }
 
 fn diagnostics(case: &Value) -> Vec<norn_checker::Diagnostic> {
-    let base = artifacts(case, "base");
-    let candidates = artifacts(case, "artifacts");
+    let (base, candidates) = (artifacts(case, "base"), artifacts(case, "artifacts"));
     let registry: BTreeSet<PropertyTypeName> = case
         .get("registry")
         .map_or_default(|names| serde_json::from_value(names.clone()).expect("registry names"));
@@ -104,29 +100,25 @@ fn every_case_reports_exactly_its_expected_findings() {
 
 #[test]
 fn a_narrower_scope_sees_a_broader_one_but_not_the_reverse() {
-    use norn_checker::scope_conflict;
-    use norn_ir::ScopeRef;
     let registry = ScopeRef {
         org_id: Some("org_demo".to_owned()),
         environment_id: Some("dev".to_owned()),
         ..ScopeRef::default()
     };
-    let [mut tenant, mut other_tenant, mut other_org] = [(); 3].map(|()| registry.clone());
+    let [mut tenant, mut other, mut other_org] = [(); 3].map(|()| registry.clone());
     tenant.tenant_id = Some("tenant_acme".into());
-    other_tenant.tenant_id = Some("tenant_beta".into());
+    other.tenant_id = Some("tenant_beta".into());
     other_org.org_id = Some("org_other".into());
-    let mismatch = Some(("tenantId", "tenant_acme", Some("tenant_beta")));
-    let org_mismatch = Some(("orgId", "org_other", Some("org_demo")));
     for (reader, target, expected) in [
         (&tenant, &registry, None),
         (&registry, &registry, None),
         (&registry, &tenant, Some(("tenantId", "tenant_acme", None))),
-        (&other_tenant, &tenant, mismatch),
-        (&tenant, &other_org, org_mismatch),
+        (&other, &tenant, Some(("tenantId", "tenant_acme", Some("tenant_beta")))),
+        (&tenant, &other_org, Some(("orgId", "org_other", Some("org_demo")))),
     ] {
-        assert_eq!(scope_conflict(reader, target), expected);
+        assert_eq!(norn_checker::scope_conflict(reader, target), expected);
     }
-    assert!(scope_conflict(&ScopeRef::default(), &registry).is_some());
+    assert!(norn_checker::scope_conflict(&ScopeRef::default(), &registry).is_some());
 }
 
 fn instance_case(cycle: bool, suffix: &str) -> Value {
@@ -158,23 +150,22 @@ proptest::proptest! {
         let mut case = instance_case(cycle, &suffix);
         let findings = run(&case);
         proptest::prop_assert_eq!(findings.iter().any(|finding| finding[1] == "core.composition.instance_cycle"), cycle);
-        let set = artifacts(&case, "artifacts");
-        let roots = ["retail.pack.core".to_owned()].into();
+        let (set, roots) = (artifacts(&case, "artifacts"), ["retail.pack.core".to_owned()].into());
         let sealed = norn_checker::artifact_set::protected_closure(&set, &roots);
         proptest::prop_assert_eq!(sealed.is_err(), cycle);
         if !cycle {
-            proptest::prop_assert!(findings.is_empty());
-            proptest::prop_assert!(sealed.expect("resolved").iter().any(|a| a.artifact_id == "retail.pack.leaf"));
-            case["artifacts"][0]["patch"]["payload"]["instances"][0]["instanceId"] = json!(format!("b:e\u{301}:{suffix}"));
-            proptest::prop_assert!(run(&case).iter().any(|f| f[1] == "core.composition.duplicate_instance"));
+            proptest::prop_assert!(findings.is_empty() && sealed.expect("resolved").iter().any(|a| a.artifact_id == "retail.pack.leaf"));
             let mut stale = case["artifacts"][0]["patch"]["payload"]["instances"][1].clone();
-            stale["pack"]["sha256"] = json!("a".repeat(64));
-            for bad in [json!({}), json!([{"instanceId":suffix}]), json!([stale])] {
+            let mut blank = stale.clone();
+            (stale["instanceId"], stale["pack"]["sha256"], blank["scope"]["tenantId"]) = (json!(format!("b:e\u{301}:{suffix}")), json!("a".repeat(64)), json!(" "));
+            case["artifacts"][0]["patch"]["payload"]["instances"].as_array_mut().expect("instances").push(stale.clone());
+            let dup = run(&case);
+            proptest::prop_assert!(dup.iter().any(|f| f[1] == "core.composition.duplicate_instance") && dup.iter().any(|f| f[1] == "core.composition.unresolved_pin" && f[2] == "/payload/instances/0"));
+            for bad in [json!({}), json!([{"instanceId":suffix}]), json!([stale]), json!([blank])] {
                 case["artifacts"][0]["patch"]["payload"]["instances"] = bad;
                 let invalid = artifacts(&case, "artifacts");
                 let errors = norn_checker::artifact_set::protected_closure(&invalid, &roots).expect_err("missing or stale pin");
-                let review = norn_checker::artifact_set::review_pack_bindings(&invalid, &[]);
-                proptest::prop_assert_eq!(errors, review.findings);
+                proptest::prop_assert_eq!(errors, norn_checker::artifact_set::review_pack_bindings(&invalid, &[]).findings);
             }
         }
     }
@@ -214,7 +205,7 @@ fn reconcile_scoped_instances_before_admission() {
             (payload["packId"], payload["provides"]) = (json!(id), json!(["p.e\u{0301}"]));
             payload["extensions"] = if mismatch == "version" {
                 json!({"norn.bindings/2.0.0":{"requires":{"réserve":contract},"offers":{}}})
-            } else if (matches!(mismatch, "legacy" | "dependency") && i == 0)
+            } else if (matches!(mismatch, "legacy" | "dependency" | "empty") && i == 0)
                 || (mismatch == "unrelated" && i < 2)
             {
                 json!({})
@@ -222,7 +213,8 @@ fn reconcile_scoped_instances_before_admission() {
                 json!({"norn.bindings/1.0.0":{"requires":{"réserve":effect},
                     "offers":if mismatch == "self" {json!({"p.é":contract})} else {json!({})}}})
             } else {
-                json!({"norn.bindings/1.0.0":{"requires":{},"offers":{"p.é":contract}}})
+                json!({"norn.bindings/1.0.0":{"requires":{},
+                    "offers":if mismatch == "empty" {json!({})} else {json!({"p.é":contract})}}})
             };
             entry["patch"]["artifactId"] = json!(id);
             if i == 0 && matches!(mismatch, "dependency" | "reviewed" | "conflict") {
@@ -239,7 +231,7 @@ fn reconcile_scoped_instances_before_admission() {
             let target = json!({"instanceId":id,"pack":endpoint});
             instances.push(json!({"instanceId":id,"scope":pack.scope,"pack":endpoint,"imports":{},
                 "instances":if mismatch == "alternative" && i == 1 {&[][..]} else {children.as_slice()}}));
-            if matches!(mismatch, "upstream" | "alternative" | "dangling") {
+            if matches!(mismatch, "upstream" | "alternative" | "dangling" | "bad_cycle") {
                 children = vec![target.clone()];
             }
             if selected == Some(i) {
@@ -254,6 +246,10 @@ fn reconcile_scoped_instances_before_admission() {
             "removed" => instances.truncate(1),
             "dangling" => instances[1]["instances"][0]["instanceId"] = json!("missing"),
             "downstream" => instances[1]["instances"] = json!([import["re\u{0301}serve"]]),
+            "bad_cycle" => {
+                let target = instances[1]["instances"][0].clone();
+                instances[1]["imports"] = json!({" ": target});
+            }
             _ => {}
         }
         instances[0]["imports"] = import;
@@ -281,12 +277,13 @@ fn reconcile_scoped_instances_before_admission() {
             assert_eq!(proposal.provider.instance_id, "retail.pack.node1");
             assert_eq!(items[0].required.is_some(), mismatch == "alternative");
         }
-        if expected == "instance_cycle" && mismatch != "downstream" {
+        if expected.ends_with("instance_cycle") && mismatch != "downstream" {
             assert_eq!(json!(items[0].reason), "cyclic_selection");
-            assert_eq!(items[0].proposal_count, u64::from(mismatch != "self"));
+            assert_eq!(items[0].proposal_count, u64::from(mismatch == "alternative"));
         }
         let codes: Vec<_> = findings.iter().map(|d| d.code.as_str()).collect();
-        let wanted = (!expected.is_empty()).then(|| format!("core.composition.{expected}"));
+        let wanted = expected.split('+').filter(|c| !c.is_empty());
+        let wanted: Vec<_> = wanted.map(|c| format!("core.composition.{c}")).collect();
         assert_eq!(codes, wanted.as_slice(), "{mismatch}: {findings:?}");
         assert!((!expected.is_empty() && !blocked) || items.is_empty());
         if mismatch.is_empty() && count > 0 && selected.is_none() {

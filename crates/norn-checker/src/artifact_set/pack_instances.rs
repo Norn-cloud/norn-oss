@@ -117,6 +117,10 @@ fn valid_import_aliases(instance: &PackInstance) -> bool {
         .all(|alias| !alias.trim().is_empty() && aliases.insert(norn_canonical::nfc(alias)))
 }
 
+fn has_blank_scope(scope: &crate::entity_scopes::ScopeKey) -> bool {
+    scope.iter().flatten().any(|value| value.trim().is_empty())
+}
+
 /// Discover bindings across candidates and the retained base without mutating either.
 #[must_use]
 pub fn review_pack_bindings(
@@ -192,7 +196,10 @@ fn resolve_instances<'a>(
                     && pack.version == instance.pack.version
                     && scope_conflict(&instance.scope, &pack.scope).is_none()
             });
-        if !pinned || scope_conflict(&instance.scope, &owner.scope).is_some() {
+        if !pinned
+            || has_blank_scope(&instance_scope)
+            || scope_conflict(&instance.scope, &owner.scope).is_some()
+        {
             reject(
                 "core.composition.unresolved_pin",
                 "instance pack must resolve uniquely by scope, exact version and semantic digest",
@@ -213,19 +220,17 @@ fn resolve_instances<'a>(
         }
         let targets = edges.entry(index).or_insert_with(BTreeSet::new);
         for reference in instance.imports.values().chain(&instance.instances) {
-            let resolved: Vec<_> = by_identity
+            let resolved = by_identity
                 .get(&(instance_scope.clone(), reference.instance_id.as_str()))
-                .into_iter()
-                .flatten()
-                .copied()
+                .filter(|ids| ids.len() == 1)
+                .and_then(|ids| ids.first().copied())
                 .filter(|&target| {
                     declarations
                         .get(target)
                         .is_some_and(|(_, _, decl)| decl.pack == reference.pack)
-                })
-                .collect();
-            if let [target] = resolved.as_slice() {
-                targets.insert(*target);
+                });
+            if let Some(target) = resolved {
+                targets.insert(target);
             } else {
                 dangling.insert(index);
                 reject(

@@ -34,6 +34,8 @@
   [2, 1, "conflict", "review_binding"],
   [2, 2, "alternative", "instance_cycle"],
   [2, 1, "dangling", "unresolved_pin"],
-  [1, 1, "downstream", "instance_cycle"]
+  [1, 1, "downstream", "instance_cycle"],
+  [1, 1, "empty", ""],
+  [2, 1, "bad_cycle", "unresolved_pin+instance_cycle"]
 ]
 ]
