@@ -1,6 +1,6 @@
 import { test } from "bun:test"
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
+import { readFileSync } from "../src/file-system.ts"
 import { join } from "node:path"
 import { TOOL_ROOT } from "../src/profile.ts"
 import { REGISTRY_VALUE_TYPES } from "../src/compiler/value-types.ts"

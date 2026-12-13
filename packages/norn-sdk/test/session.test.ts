@@ -21,7 +21,7 @@ class MockSocket implements SocketLike {
 test.each([0, 1, 7])("auth gates %i offline operations and telemetry excludes every private field", count => Effect.runPromise(Effect.gen(function* () {
   const socket = new MockSocket()
   const delivered: Array<{ url: string; body: string }> = []
-  const capture = async (url: string, init: { readonly body: string }) => { delivered.push({ url, body: init.body }); return { ok: true } }
+  const capture = (url: string, init: { readonly body: string }) => Promise.resolve().then(() => { delivered.push({ url, body: init.body }); return { ok: true } })
   const posthog = createPostHogSink({ apiKey: "phc_test", host: "https://ingest.example", batchSize: 1, flushIntervalMs: 0, fetch: capture })
   const nornSink = createNornEventSink({ ingestUrl: "https://analytics.norn.example/v1/telemetry", batchSize: 1, flushIntervalMs: 0, fetch: capture })
   const telemetry = createCompositeTelemetrySink([posthog, nornSink])

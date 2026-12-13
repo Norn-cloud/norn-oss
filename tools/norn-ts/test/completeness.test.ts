@@ -1,25 +1,28 @@
+import { Effect } from "effect"
+import { environment } from "../src/environment.ts"
+const settings = environment("CI", "NORN_BIN", "NORN_CHECKER_WASM_PKG")
 import { test } from "bun:test"
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "../src/file-system.ts"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { checker } from "./checker.ts"
 
-const { NORN_BIN: native, NORN_CHECKER_WASM_PKG: pkg } = process.env
-if (process.env.CI && (!native || !pkg || !checker)) throw new Error("Client comparison requires the built CLI and WASM checker")
+const { NORN_BIN: native, NORN_CHECKER_WASM_PKG: pkg } = settings
+if (settings.CI && (!native || !pkg || !checker)) assert.fail("Client comparison requires the built CLI and WASM checker")
 
 test.each(["commerce", "commerce-windowed", "operations", "publication"])("%s report agrees across the CLI and WASM with unobserved clients left unknown", journey => {
   if (!native || !pkg || !checker) return
   const js = join(pkg, "norn_checker_wasm.js")
   const { compareClients } = import.meta.require(js) as { compareClients: (input: string) => string }
-  if (typeof compareClients !== "function") throw new Error("Missing compareClients export")
+  if (typeof compareClients !== "function") assert.fail("Missing compareClients export")
   const fixture = (suffix: string) => JSON.parse(readFileSync(join(import.meta.dir, "../../../fixtures/completeness", journey.replace("-windowed", "") + suffix + ".json"), "utf8"))
   const [probe, policy] = [fixture(""), fixture(".policy")]
   const hasWindows = journey !== "commerce"
   if (hasWindows) for (const window of fixture(".windows")) probe.evidence.push({ pins: probe.pins, observations: [], window })
   const dir = mkdtempSync(join(tmpdir(), "norn-comparison-"))
-  try {
+  Effect.runSync(Effect.ensuring(Effect.sync(() => {
     const file = join(dir, "comparison.json")
     const cli = (input: string) => {
       writeFileSync(file, input)
@@ -84,7 +87,7 @@ test.each(["commerce", "commerce-windowed", "operations", "publication"])("%s re
     assert.equal(error.code, "cli.error")
     assert.match(error.message, /duplicate JSON key/)
     assert.throws(() => compareClients(duplicate), /duplicate JSON key/)
-  } finally {
+  }), Effect.sync(() => {
     rmSync(dir, { recursive: true, force: true })
-  }
+  })))
 })

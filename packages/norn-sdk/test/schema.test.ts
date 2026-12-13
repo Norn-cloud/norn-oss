@@ -30,7 +30,7 @@ test("every generated local schema reference resolves in the retained contract",
       if (key === "$ref" && typeof child === "string" && child.startsWith("#/")) {
         let target: unknown = value
         for (const token of child.slice(2).split("/")) {
-          if (typeof target !== "object" || target === null || !(token in target)) throw new Error(`unresolved schema reference ${child}`)
+          if (typeof target !== "object" || target === null || !(token in target)) assert.fail(`unresolved schema reference ${child}`)
           target = Reflect.get(target, token)
         }
         assert.notEqual(target, undefined)

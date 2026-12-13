@@ -1,6 +1,6 @@
 import { test } from "bun:test"
 import assert from "node:assert/strict"
-import { readdirSync } from "node:fs"
+import { readdirSync } from "../src/file-system.ts"
 import { join } from "node:path"
 import { lowerFlow, type FlowDef } from "../src/builder/index.ts"
 import { TOOL_ROOT } from "../src/profile.ts"
@@ -50,7 +50,7 @@ test("every invalid fixture has an expected code", () => {
 
 test("every retry receipt, failure and timer is fenced to its originating attempt", () => {
   const built = lowerFlow(retry, { scope: { orgId: "org_demo", environmentId: "dev" }, sourcePath: "retry-timer.flow.ts" })
-  if (!built.ok) throw new Error(JSON.stringify(built.diagnostics))
+  if (!built.ok) assert.fail(JSON.stringify(built.diagnostics))
   const rows = decisionRows(built.artifacts)
   for (const attempt of [1, 2, 3, 4]) {
     const prefix = `awaiting_retry_charge_attempt_${attempt}/`

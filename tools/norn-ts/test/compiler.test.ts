@@ -2,7 +2,7 @@ import { test } from "bun:test"
 import assert from "node:assert/strict"
 import { Data, Effect } from "effect"
 import { spawnSync } from "node:child_process"
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "../src/file-system.ts"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import sequence from "../fixtures/flows/sequence.builder.ts"
@@ -52,7 +52,7 @@ function parity(artifacts: readonly unknown[], context: unknown, admitted: boole
       writeFileSync(file, JSON.stringify(artifacts))
       const result = spawnSync(resolveNornBin(), ["check", "--artifacts", file, "--context", base, "--json"], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 })
       assert.equal(result.status, admitted ? 0 : 1, result.stderr)
-      if (!checker) throw new Error("WASM checker required")
+      if (!checker) assert.fail("WASM checker required")
       const web = checker.checkArtifactSet(artifacts, context)
       assert.equal(web.admitted, admitted, JSON.stringify(web.diagnostics))
       const native = JSON.parse(result.stdout) as Record<string, unknown>
@@ -88,7 +88,7 @@ test.each(["sequence", "route", "typed-failure", "retry-timer", "terminal-fact",
   }
   const built = lowerFlow(twins[name]!, options)
   const compiled = compileFile(prefix + ".source.ts", options)
-  if (!compiled.ok || !built.ok) throw new Error(JSON.stringify({ compiled, built }))
+  if (!compiled.ok || !built.ok) assert.fail(JSON.stringify({ compiled, built }))
   const json = canonicalJson(compiled.artifacts)
   assert.equal(json, canonicalJson(built.artifacts))
   assert.equal(json, readFileSync(prefix + ".ir.json", "utf8"))
@@ -107,7 +107,7 @@ test.each(["forward", "reverse"])("rejection diagnostics are independent of %s b
     model: ([, file]) => JSON.parse(readFileSync(join(dir, file.replace(/\.ts$/, ".expected.json")), "utf8")).diagnostics,
     driver: ([i, file]) => {
       const result = results[i]!
-      if (result.ok) throw new Error(`admitted ${file}`)
+      if (result.ok) assert.fail(`admitted ${file}`)
       return result.diagnostics.map(d => ({
         code: d.code, start: `${d.start.line}:${d.start.column}`, end: `${d.end.line}:${d.end.column}`, construct: d.construct,
       }))
@@ -131,7 +131,7 @@ test.each([
 ] as const)("%s typed definitions agree with the %s contract", (name, crate) => {
   const fixture = join(TOOL_ROOT, "fixtures", crate === "api" ? "host" : "decisions", name + ".source.ts")
   const pack = compilePack(fixture, { scope, root: crate === "api" ? TOOL_ROOT : root, modules: [fixture] })
-  if (!pack.ok) throw new Error(JSON.stringify(pack.failures))
+  if (!pack.ok) assert.fail(JSON.stringify(pack.failures))
   assert.deepEqual(pack.artifacts, JSON.parse(readFileSync(join(root, `crates/norn-${crate}/tests/fixtures/${name}.json`), "utf8")))
   if (name !== "governed-create") return
   for (const derive of [true, false]) for (const independent of [true, false]) {

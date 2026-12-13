@@ -63,7 +63,7 @@ const Policy = domain.access({id: "dx.policy", title: "Policy", rules: [
 
 test("domain actions, identity, links and expressions preserve native artifact bytes", () => {
   const original = build(verbose), ergonomic = build(concise)
-  if (!original.ok || !ergonomic.ok) throw new Error(JSON.stringify({ original, ergonomic }))
+  if (!original.ok || !ergonomic.ok) assert.fail(JSON.stringify({ original, ergonomic }))
   assert.equal(ergonomic.artifacts?.length, 5)
   assert.equal(JSON.stringify(ergonomic.artifacts), JSON.stringify(original.artifacts))
   if (checker) {
@@ -91,7 +91,7 @@ test("source dataset and ontology defaults preserve native artifact bytes", () =
   }))
   const full = build(source.replace("DATASET", `datasets: [{id: "projects", nativeName: "projects", kind: "table"}], fields: ${JSON.stringify(fields)}`)
     .replace("AUTHORITY", 'semanticAuthority: "semantic_only"'))
-  if (!readable.ok || !full.ok) throw new Error(JSON.stringify({ readable, full }))
+  if (!readable.ok || !full.ok) assert.fail(JSON.stringify({ readable, full }))
   assert.equal(JSON.stringify(readable.artifacts), JSON.stringify(full.artifacts))
   assert.equal(build(source.replace("DATASET", `datasets: {projects: {fields: {id: JSON.parse('"string"')}}}`).replace("AUTHORITY", "")).ok, false)
 })

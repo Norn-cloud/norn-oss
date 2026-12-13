@@ -1,6 +1,9 @@
+import { Effect } from "effect"
+import { environment } from "../src/environment.ts"
+const settings = environment("CI")
 import { test } from "bun:test"
 import assert from "node:assert/strict"
-import { readFileSync, mkdtempSync, writeFileSync, rmSync } from "node:fs"
+import { readFileSync, mkdtempSync, writeFileSync, rmSync } from "../src/file-system.ts"
 import { join } from "node:path"
 import { L } from "../src/builder/index.ts"
 import { canonicalJson } from "../src/canonical.ts"
@@ -8,7 +11,7 @@ import { compileDefinitionFiles, compileDefinitions } from "../src/native-compil
 import { fromStatement, toStatement, parseSentence, renderSentence, serializeStatement, parseStatement } from "../src/law-statement.ts"
 import { TOOL_ROOT } from "../src/profile.ts"
 import { checker, CHECKER_PKG_ENV } from "./checker.ts"
-if (!checker && process.env.CI) throw new Error(`${CHECKER_PKG_ENV} is required in CI`)
+if (!checker && settings.CI) assert.fail(`${CHECKER_PKG_ENV} is required in CI`)
 const ROOT = join(TOOL_ROOT, "..", "..", "fixtures/law-ir")
 const goldens = JSON.parse(readFileSync(join(ROOT, "laws.json"), "utf8")) as Array<{ artifactId: string; name: string; version: string; payload: L.LawIR; dependencies: L.LawDef["dependencies"] }>
 const statements = JSON.parse(readFileSync(join(ROOT, "statements.json"), "utf8")) as unknown[]
@@ -16,7 +19,7 @@ const options = { scope: { orgId: "org_demo", environmentId: "dev" }, sourcePath
 
 test("TS, builder, LawIR and structured statement goldens are byte identical", () => {
   const compiled = compileDefinitions(join(ROOT, "laws.source.ts"), options)
-  if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics))
+  if (!compiled.ok) assert.fail(JSON.stringify(compiled.diagnostics))
   assert.equal(canonicalJson(compiled.artifacts), canonicalJson(goldens))
   for (const [index, golden] of goldens.entries()) {
     const meta = { id: golden.artifactId, title: golden.name, version: golden.version, law: golden.payload, dependencies: golden.dependencies }
@@ -27,7 +30,7 @@ test("TS, builder, LawIR and structured statement goldens are byte identical", (
     assert.deepEqual(fromStatement(parseSentence(renderSentence(statement), statement.metadata)), golden.payload)
   }
   const dir = mkdtempSync(join(ROOT, "printed-"))
-  try {
+  Effect.runSync(Effect.ensuring(Effect.sync(() => {
     const paths = goldens.map((golden, index) => {
       const source = join(dir, `law-${index}.ts`)
       writeFileSync(source, L.printLaw({ id: golden.artifactId, title: golden.name, version: golden.version, law: golden.payload, dependencies: golden.dependencies }))
@@ -35,10 +38,10 @@ test("TS, builder, LawIR and structured statement goldens are byte identical", (
     })
     const printed = compileDefinitionFiles(paths, options)
     for (const [index, result] of printed.entries()) {
-      if (!result.ok) throw new Error(JSON.stringify(result.diagnostics))
+      if (!result.ok) assert.fail(JSON.stringify(result.diagnostics))
       assert.equal(canonicalJson(result.artifacts[0]), canonicalJson(goldens[index]))
     }
-  } finally { rmSync(dir, { recursive: true, force: true }) }
+  }), Effect.sync(() => { rmSync(dir, { recursive: true, force: true }) })))
 
   if (checker) {
     const entities = JSON.parse(readFileSync(join(ROOT, "entities.json"), "utf8")) as unknown[]

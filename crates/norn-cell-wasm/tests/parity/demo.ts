@@ -1,26 +1,28 @@
-import { readFileSync } from "node:fs"
+import { Effect, Console } from "../../../../tools/norn-ts/src/script-runtime.ts"
+import assert from "node:assert/strict"
+import { readFileSync } from "../../../../tools/norn-ts/src/file-system.ts"
 import { resolve } from "node:path"
 import { createInterface } from "node:readline"
 import { pathToFileURL } from "node:url"
 import { actionCaller, createNornClient, hostedTransport, type NornTransport, type Send, wasmLocalCell } from "../../../../tools/norn-ts/src/client/index.ts"
 
 const [pkgDir, nativeDir] = process.argv.slice(2)
-if (!pkgDir || !nativeDir) throw new Error("usage: bun demo.ts <cell-pkg-dir> <native-out-dir>, spawned by the local_cell test")
+if (!pkgDir || !nativeDir) assert.fail("usage: bun demo.ts <cell-pkg-dir> <native-out-dir>, spawned by the local_cell test")
 const wasm = await import(pathToFileURL(resolve(pkgDir, "norn_cell_wasm.js")).href)
 wasm.initSync({ module: readFileSync(resolve(pkgDir, "norn_cell_wasm_bg.wasm")) })
 const { definitions, cases } = JSON.parse(readFileSync(resolve(nativeDir, "cases.json"), "utf8"))
 function fail(message: string): never {
-  throw new Error(message)
+  assert.fail(message)
 }
 const snapshotOf = (name: string): string => (cases.find((c: { name: string }) => c.name === name) ?? fail(`no case ${name}`)).snapshot
 
 const replies = createInterface({ input: process.stdin })[Symbol.asyncIterator]()
-const viaHost: Send = async (url, init) => {
-  process.stdout.write(`POST ${new URL(url).pathname} ${String(init?.body)}\n`)
-  const reply: string = (await replies.next()).value ?? fail("the host closed")
-  const space = reply.indexOf(" ")
-  return new Response(reply.slice(space + 1), { status: Number(reply.slice(0, space)), headers: { "content-type": "application/json" } })
-}
+const viaHost: Send = (url, init) => Effect.runPromise(Effect.gen(function* () {
+    process.stdout.write(`POST ${new URL(url).pathname} ${String(init?.body)}\n`)
+    const reply: string = ((yield* Effect.promise(() => replies.next()))).value ?? fail("the host closed")
+    const space = reply.indexOf(" ")
+    return new Response(reply.slice(space + 1), { status: Number(reply.slice(0, space)), headers: { "content-type": "application/json" } })
+  }))
 const hosted = hostedTransport("http://cell.local", viaHost)
 const offline: NornTransport = hostedTransport("http://cell.local", () => Promise.reject(new Error("offline")))
 const dropped: NornTransport = { ...hosted, submit: () => Promise.reject(new Error("connection reset")) }
@@ -63,5 +65,5 @@ const outcome = lost.useNornAction(reconcile).settlement
 if (unknown.ok || unknown.refusal.code !== "norn.submit.unknown" || outcome?.status !== "unknown" || outcome.idempotencyKey !== "t9" || lostStates.join(",") !== "pending,unknown") {
   fail(`expected an unknown outcome, got ${JSON.stringify(outcome)}`)
 }
-console.log(`demo: offline ${unsigned.refusal.code}; hosted commit ${settled.receiptHash} == preview; refused locally (${blocked.refusal.code}: ${fix}); lost reply settles ${outcome.status}`)
+Effect.runSync(Console.log(`demo: offline ${unsigned.refusal.code}; hosted commit ${settled.receiptHash} == preview; refused locally (${blocked.refusal.code}: ${fix}); lost reply settles ${outcome.status}`))
 process.exit(0)

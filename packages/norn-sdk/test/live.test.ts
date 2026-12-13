@@ -1,3 +1,4 @@
+import { Effect } from "effect"
 import { test } from "bun:test"
 import assert from "node:assert/strict"
 import { LiveClient, type LiveClientRefusal, type LiveRefusal, type SocketLike } from "@norn/sdk/live"
@@ -35,32 +36,32 @@ function harness() {
     onState: (state) => states.push(state),
     onRefused: (refusal) => refusals.push(refusal),
   })
-  const flush = () => new Promise<void>(resolve => { setTimeout(resolve, 0) })
+  const flush = () => Effect.runPromise(Effect.sleep(1))
   return { client, sockets, timers, states, refusals, flush }
 }
 
 
-test("the encoded frame limit isolates oversize subscriptions from healthy ones", async () => {
-  for (const symbol of ["a", "é", "🚀"]) for (const delta of [-1, 0, 1]) {
-    const { client, sockets, flush } = harness()
-    const received: string[] = []
-    const refused: LiveRefusal[] = []
-    const stop = client.subscribe("/good", frame => received.push(frame.digest))
-    await flush()
-    const socket = sockets[0]!
-    socket.emit("open")
-    const frame = (path: string) => ({ type: "subscribe", id: "s2", path })
-    const size = 4096 + delta - Buffer.byteLength(JSON.stringify(frame("/")))
-    const width = Buffer.byteLength(symbol)
-    const path = "/" + symbol.repeat(Math.floor(size / width)) + "x".repeat(size % width)
-    const unsubscribe = client.subscribe(path, () => {}, { onRefused: r => refused.push(r) })
-    await flush()
-    assert(socket.sent.length === (delta > 0 ? 1 : 2))
-    if (delta > 0) assert.deepEqual(refused.map(r => r.code), ["live.not_subscribable"])
-    else assert.deepEqual(socket.sent[1], frame(path))
-    socket.snapshot("s1", "after", {})
-    assert.deepEqual(received, ["after"])
-    unsubscribe()
-    stop()
-  }
-})
+test("the encoded frame limit isolates oversize subscriptions from healthy ones", () => Effect.runPromise(Effect.gen(function* () {
+    for (const symbol of ["a", "é", "🚀"]) for (const delta of [-1, 0, 1]) {
+      const { client, sockets, flush } = harness()
+      const received: string[] = []
+      const refused: LiveRefusal[] = []
+      const stop = client.subscribe("/good", frame => received.push(frame.digest))
+      ;(yield* Effect.promise(() => flush()))
+      const socket = sockets[0]!
+      socket.emit("open")
+      const frame = (path: string) => ({ type: "subscribe", id: "s2", path })
+      const size = 4096 + delta - Buffer.byteLength(JSON.stringify(frame("/")))
+      const width = Buffer.byteLength(symbol)
+      const path = "/" + symbol.repeat(Math.floor(size / width)) + "x".repeat(size % width)
+      const unsubscribe = client.subscribe(path, () => {}, { onRefused: r => refused.push(r) })
+      ;(yield* Effect.promise(() => flush()))
+      assert(socket.sent.length === (delta > 0 ? 1 : 2))
+      if (delta > 0) assert.deepEqual(refused.map(r => r.code), ["live.not_subscribable"])
+      else assert.deepEqual(socket.sent[1], frame(path))
+      socket.snapshot("s1", "after", {})
+      assert.deepEqual(received, ["after"])
+      unsubscribe()
+      stop()
+    }
+  })))

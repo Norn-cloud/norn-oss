@@ -1,11 +1,12 @@
+import { Result, Effect, Console } from "../../../../tools/norn-ts/src/script-runtime.ts"
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync } from "../../../../tools/norn-ts/src/file-system.ts";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const [pkgDir, nativeDir] = process.argv.slice(2);
 if (!pkgDir || !nativeDir) {
-  console.error("usage: node parity.mjs <pkg-dir> <native-out-dir>");
+  Effect.runSync(Console.error("usage: node parity.mjs <pkg-dir> <native-out-dir>"));
   process.exit(2);
 }
 
@@ -88,11 +89,11 @@ const { cases } = JSON.parse(readFileSync(join(here, "cases.json"), "utf8"));
 let failures = 0;
 for (const c of cases) {
   let output;
-  try {
-    output = calls[c.call](c);
-  } catch (error) {
+  const outputResult = Result.try(() => calls[c.call](c))
+  if (Result.isFailure(outputResult)) {
+    const error = outputResult.failure
     output = `error: ${error instanceof Error ? error.message : String(error)}`;
-  }
+  } else { output = outputResult.success }
   const native = readFileSync(join(nativeDir, `${c.name}.out`), "utf8");
   if (c.expectedRuleErrors) {
     for (const raw of [native, output]) {
@@ -133,13 +134,13 @@ for (const c of cases) {
   const confirmsBaseMatch = c.name !== "structural-with-base" ||
     (match?.baseCoverage === 1 && match?.similarityBps === 5000);
   if (output === native && confirmsBaseMatch) {
-    console.log(`ok   ${c.name} (${Buffer.byteLength(output)} bytes)`);
+    Effect.runSync(Console.log(`ok   ${c.name} (${Buffer.byteLength(output)} bytes)`));
   } else {
     failures += 1;
-    console.log(`FAIL ${c.name}\n  native: ${native}\n  wasm:   ${output}`);
+    Effect.runSync(Console.log(`FAIL ${c.name}\n  native: ${native}\n  wasm:   ${output}`));
   }
 }
-console.log(`${cases.length - failures}/${cases.length} cases byte-identical`);
+Effect.runSync(Console.log(`${cases.length - failures}/${cases.length} cases byte-identical`));
 
 // Exercise the public review loop using only receipt pins and explicit choices.
 {
@@ -187,13 +188,13 @@ console.log(`${cases.length - failures}/${cases.length} cases byte-identical`);
   assert.equal(drift.admitted, false);
   assert.ok(drift.diagnostics.diagnostics.some(d => d.code === "core.composition.unresolved_pin"));
   assert.ok(drift.bindingObligations.every(obligation => obligation.proposals.length === 0));
-  console.log("ok   pack proposal, explicit selection and release drift");
+  Effect.runSync(Console.log("ok   pack proposal, explicit selection and release drift"));
 }
 
 const reference = JSON.parse(read("fixtures/completeness/commerce.report.json"));
 const exercise = (surface, expectedAccess, outcome) => ({ surface, expectedAccess, outcome });
 const result = (input) => JSON.parse(abi.compareClient(JSON.stringify(reference), JSON.stringify(input)));
-try {
+const operationResult = Result.try(() => {
   assert.equal(result(exercise("web", "allowed", { projection: reference })).verdict, "match");
   const probe = JSON.parse(read("fixtures/completeness/commerce.json"));
   const batch = (exercises) => JSON.parse(abi.compareClients(JSON.stringify({ probe, exercises })));
@@ -351,7 +352,7 @@ try {
           [[control.verdict, control.reason]], `${journey} ${label} (${order})`);
       }
     }
-    console.log(`ok   ${journey} ${controls.length} reviewed controls in both orders`);
+    Effect.runSync(Console.log(`ok   ${journey} ${controls.length} reviewed controls in both orders`));
   }
   const doc = JSON.parse(read("fixtures/completeness/publication.json"));
   const policy = JSON.parse(read("fixtures/completeness/publication.policy.json"));
@@ -385,10 +386,12 @@ try {
   policy.decisions.pop();
   policy.bindingRevision = "stale";
   assert.throws(checkReview, /stale comparison policy/);
-  console.log("ok   completeness client parity controls");
-} catch (error) {
+  Effect.runSync(Console.log("ok   completeness client parity controls"));
+})
+if (Result.isFailure(operationResult)) {
+  const error = operationResult.failure
   failures += 1;
-  console.error(`FAIL completeness client parity controls\n  ${error}`);
+  Effect.runSync(Console.error(`FAIL completeness client parity controls\n  ${error}`));
 }
-console.log(`${failures === 0 ? "PASS" : "FAIL"} client parity boundary`);
+Effect.runSync(Console.log(`${failures === 0 ? "PASS" : "FAIL"} client parity boundary`));
 process.exit(failures === 0 ? 0 : 1);

@@ -1,8 +1,9 @@
+import { Effect } from "effect"
 import { test } from "bun:test"
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { existsSync, readFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, mkdtempSync, rmSync, writeFileSync } from "../src/file-system.ts"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { gzipSync } from "node:zlib"
@@ -12,20 +13,20 @@ import { credentialsAllowed, normalizeTargetUrl } from "../src/apply.ts"
 const enc = new TextEncoder()
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
 
-async function withScratch<T>(fn: (root: string) => Promise<T> | T): Promise<T> {
-  const root = mkdtempSync(join(tmpdir(), "norn-local-runtime-"))
-  try { return await fn(root) } finally { rmSync(root, { recursive: true, force: true }) }
-}
+function withScratch<T>(fn: (root: string) => Promise<T> | T): Promise<T> { return Effect.runPromise(Effect.gen(function* () {
+    const root = mkdtempSync(join(tmpdir(), "norn-local-runtime-"))
+    return (yield* Effect.ensuring(Effect.gen(function* () { return (yield* Effect.promise(() => Promise.resolve(fn(root)))) }), Effect.sync(() => { rmSync(root, { recursive: true, force: true }) })))
+  })) }
 
 function makeTarGz(files: Record<string, string | Uint8Array>): Uint8Array {
   const dir = mkdtempSync(join(tmpdir(), "norn-tar-"))
-  try {
+  return Effect.runSync(Effect.ensuring(Effect.sync(() => {
     const names = Object.entries(files).map(([name, content]) => { writeFileSync(join(dir, name), content); return name })
     const out = join(dir, "archive.tar.gz")
     const run = spawnSync("tar", ["-czf", out, "-C", dir, ...names], { encoding: "utf8" })
-    if (run.status !== 0) throw new Error(`tar failed: ${run.stderr}`)
+    if (run.status !== 0) assert.fail(`tar failed: ${run.stderr}`)
     return readFileSync(out)
-  } finally { rmSync(dir, { recursive: true, force: true }) }
+  }), Effect.sync(() => { rmSync(dir, { recursive: true, force: true }) })))
 }
 
 function finalizeTarChecksum(header: Uint8Array): void {
@@ -129,46 +130,46 @@ function startReleaseServer(platform: string, overrides: {
   return { baseUrl: `http://127.0.0.1:${server.port}`, close: () => server.stop(true), digests }
 }
 
-test("every redirect and credential destination preserves transport policy and secret redaction", async () => {
-  for (const host of ["localhost", "[::1]", "127.0.0.1", "localhost.example", "studio.example"]) {
-    for (const protocol of ["https", "http", "ftp"]) for (const auth of ["", "alice:pwsecret@"]) {
-      const url = `${protocol}://${auth}${host}/path`
-      const safe = !auth && (protocol === "https" || (protocol === "http" && !host.endsWith(".example")))
-      assert(isFetchableUrl(url) === safe, url)
-      for (const suffix of ["", "?", "#", "?querysecret#fragsecret"]) {
-        assert.equal(credentialsAllowed(url + suffix), safe && !suffix)
-        if (auth || suffix || protocol === "ftp") assert.throws(() => normalizeTargetUrl(url + suffix), error =>
-          error instanceof Error && !/pwsecret|querysecret|fragsecret/.test(error.message))
-      }
-      for (const hops of [1, 2]) {
-        let calls = 0
-        const result = fetchBounded("https://mirror.example/", 1024, 5000, async () => {
-          calls++
-          return calls > hops ? new Response("ok") : new Response(null, { status: 302, headers: { location: calls === hops ? url : "/next" } })
-        })
-        if (protocol === "https" && safe) assert.equal(new TextDecoder().decode(await result), "ok")
-        else {
-          await assert.rejects(result, error => error instanceof Error && /refusing redirect/.test(error.message) && !error.message.includes("pwsecret"))
-          assert.equal(calls, hops)
+test("every redirect and credential destination preserves transport policy and secret redaction", () => Effect.runPromise(Effect.gen(function* () {
+    for (const host of ["localhost", "[::1]", "127.0.0.1", "localhost.example", "studio.example"]) {
+      for (const protocol of ["https", "http", "ftp"]) for (const auth of ["", "alice:pwsecret@"]) {
+        const url = `${protocol}://${auth}${host}/path`
+        const safe = !auth && (protocol === "https" || (protocol === "http" && !host.endsWith(".example")))
+        assert(isFetchableUrl(url) === safe, url)
+        for (const suffix of ["", "?", "#", "?querysecret#fragsecret"]) {
+          assert.equal(credentialsAllowed(url + suffix), safe && !suffix)
+          if (auth || suffix || protocol === "ftp") assert.throws(() => normalizeTargetUrl(url + suffix), error =>
+            error instanceof Error && !/pwsecret|querysecret|fragsecret/.test(error.message))
+        }
+        for (const hops of [1, 2]) {
+          let calls = 0
+          const result = fetchBounded("https://mirror.example/", 1024, 5000, () => Promise.resolve().then(() => {
+            calls++
+            return calls > hops ? new Response("ok") : new Response(null, { status: 302, headers: { location: calls === hops ? url : "/next" } })
+          }))
+          if (protocol === "https" && safe) assert.equal(new TextDecoder().decode((yield* Effect.promise(() => result))), "ok")
+          else {
+            ;(yield* Effect.promise(() => assert.rejects(result, error => error instanceof Error && /refusing redirect/.test(error.message) && !error.message.includes("pwsecret"))))
+            assert.equal(calls, hops)
+          }
         }
       }
     }
-  }
-})
+  })))
 
-test("corruption or missing integrity for any release member prevents cache publication", () => withScratch(async root => {
-  const platform = detectPlatform()
-  for (const asset of ["norn-checker-wasm.tar.gz", `norn-dev-host-${platform}.tar.gz`, `norn-${platform}.tar.gz`]) {
-    for (const fault of ["corruptAsset", "omitSumFor"]) {
-      const server = startReleaseServer(platform, { [fault]: asset })
-      const cacheDir = join(root, asset + fault)
-      try {
-        await assert.rejects(setupLocalRuntime({ baseUrl: server.baseUrl, cacheDir, platform }), /checksum/)
-        assert(!existsSync(cacheDir))
-      } finally { server.close() }
+test("corruption or missing integrity for any release member prevents cache publication", () => withScratch((root) => Effect.runPromise(Effect.gen(function* () {
+    const platform = detectPlatform()
+    for (const asset of ["norn-checker-wasm.tar.gz", `norn-dev-host-${platform}.tar.gz`, `norn-${platform}.tar.gz`]) {
+      for (const fault of ["corruptAsset", "omitSumFor"]) {
+        const server = startReleaseServer(platform, { [fault]: asset })
+        const cacheDir = join(root, asset + fault)
+        ;(yield* Effect.ensuring(Effect.gen(function* () {
+            ;(yield* Effect.promise(() => assert.rejects(setupLocalRuntime({ baseUrl: server.baseUrl, cacheDir, platform }), /checksum/)))
+            assert(!existsSync(cacheDir))
+          }), Effect.sync(() => { server.close() })))
+      }
     }
-  }
-}), 30_000)
+  }))), 30_000)
 
 test("unsafe entries and ambiguous headers fail before any file is extracted", () => withScratch(root => {
   const file = { name: "safe.txt", typeflag: "0", content: enc.encode("ok") }
