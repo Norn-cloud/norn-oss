@@ -178,6 +178,36 @@ impl ProgramIfc<'_> {
             Op::Bin { lhs, rhs, .. } => self.join2(*lhs, *rhs),
             Op::Div { num, den, .. } => self.join2(*num, *den),
             Op::DateAddMonths { date, months, .. } => self.join2(*date, *months),
+            Op::StartsWith { text, prefix } => self.join2(*text, *prefix),
+            Op::Take { text, .. } | Op::Tokens { text, .. } => self.label_of(*text),
+            Op::DaysBetween { from, to } | Op::SecondsBetween { from, to } => {
+                self.join2(*from, *to)
+            }
+            Op::AddDays { date, days } => self.join2(*date, *days),
+            Op::AddSeconds { instant, seconds } => self.join2(*instant, *seconds),
+            Op::ListConcat { lhs, rhs } | Op::ScaledBinary { lhs, rhs, .. } => {
+                self.join2(*lhs, *rhs)
+            }
+            Op::IntervalsOverlap {
+                a_start,
+                a_end,
+                b_start,
+                b_end,
+            } => Ok(self
+                .join2(*a_start, *a_end)?
+                .join(&self.join2(*b_start, *b_end)?)),
+            Op::ResolveLocalTimestamp {
+                local,
+                zone,
+                policy,
+            } => Ok(self.join2(*local, *zone)?.join(&self.label_of(*policy)?)),
+            Op::Tally { list, filter, .. } => {
+                let label = self.label_of(*list)?;
+                match filter {
+                    Some(filter) => Ok(label.join(&self.label_of(filter.rhs)?)),
+                    None => Ok(label),
+                }
+            }
             Op::If {
                 cond,
                 then,
