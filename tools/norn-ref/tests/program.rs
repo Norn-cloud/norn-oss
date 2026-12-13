@@ -1537,7 +1537,8 @@ fn list_concat_enforces_bounds_canonical_bytes_order_and_traps() {
         p
     };
 
-    // Order preservation, empty operands, duplicates, and 1-unit fuel convention.
+    // Order preservation, empty operands, duplicates, and static left.weight + right.weight fuel
+    // on top of the reference 1-unit per-binding convention (3 + 5 + 5 = 13).
     let ints4 = list_of(4, &int());
     let basic = concat_prog(&ints4, &ints4, &ints4);
     for (a, b, want) in [
@@ -1548,22 +1549,22 @@ fn list_concat_enforces_bounds_canonical_bytes_order_and_traps() {
     ] {
         let got = execute(
             "eval-program",
-            &json!({"program":basic,"input":{"a":a,"b":b},"fuel":3}),
+            &json!({"program":basic,"input":{"a":a,"b":b},"fuel":13}),
         )
         .unwrap();
-        assert_eq!(got, json!({"value":want,"fuelUsed":3}));
+        assert_eq!(got, json!({"value":want,"fuelUsed":13}));
     }
     assert_eq!(
         execute(
             "eval-program",
-            &json!({"program":basic,"input":{"a":[1],"b":[2]},"fuel":2})
+            &json!({"program":basic,"input":{"a":[],"b":[]},"fuel":12})
         )
         .unwrap_err()
         .code(),
         "out-of-fuel"
     );
 
-    // Self-concatenation (lhs == rhs) preserves order and duplicates.
+    // Self-concatenation (lhs == rhs) preserves order, duplicates, and charges 2 + 5 + 5 = 12.
     let mut self_cat = program(
         &[
             bind(0, &ints4, json!({"kind":"param","param":0})),
@@ -1575,10 +1576,19 @@ fn list_concat_enforces_bounds_canonical_bytes_order_and_traps() {
     assert_eq!(
         execute(
             "eval-program",
-            &json!({"program":self_cat,"input":{"a":[1, 2]},"fuel":2})
+            &json!({"program":self_cat,"input":{"a":[1, 2]},"fuel":12})
         )
         .unwrap(),
-        json!({"value":[1, 2, 1, 2],"fuelUsed":2})
+        json!({"value":[1, 2, 1, 2],"fuelUsed":12})
+    );
+    assert_eq!(
+        execute(
+            "eval-program",
+            &json!({"program":self_cat,"input":{"a":[1, 2]},"fuel":11})
+        )
+        .unwrap_err()
+        .code(),
+        "out-of-fuel"
     );
 
     // Declared maxLen and hard 10_000 item ceiling enforced before copying.
@@ -1875,6 +1885,301 @@ fn list_concat_enforces_bounds_canonical_bytes_order_and_traps() {
         .unwrap_err()
         .code(),
         "out-of-range"
+    );
+}
+
+#[test]
+fn list_concat_charges_static_weights_narrowed_bounds_and_skips_dormant() {
+    let list_of = |max: usize, elem: &Value| json!({"kind":"list","maxLen":max,"elem":elem});
+    let text = |max: usize| json!({"kind":"text","maxBytes":max});
+    let opt = |inner: &Value| json!({"kind":"option","inner":inner});
+    let boolean = json!({"kind":"bool"});
+    let concat_prog = |left_ty: &Value, right_ty: &Value, out_ty: &Value| {
+        let mut p = program(
+            &[
+                bind(0, left_ty, json!({"kind":"param","param":0})),
+                bind(1, right_ty, json!({"kind":"param","param":1})),
+                bind(2, out_ty, json!({"kind":"list-concat","lhs":0,"rhs":1})),
+            ],
+            2,
+        );
+        p["params"] = json!([{"name":"a","ty":left_ty},{"name":"b","ty":right_ty}]);
+        p
+    };
+
+    // Static composite left.weight + right.weight (plus 3 binding units) under hard limit clamps.
+    let rec = json!({"kind":"record","members":{"a":int(),"b":text(64)}});
+    let inner_ints = list_of(3, &int());
+    for (left_ty, right_ty, out_ty, exact_fuel) in [
+        (
+            list_of(2, &int()),
+            list_of(5, &int()),
+            list_of(7, &int()),
+            12_u64,
+        ),
+        (
+            list_of(0, &text(1024)),
+            list_of(0, &text(1024)),
+            list_of(0, &text(1024)),
+            5,
+        ),
+        (
+            list_of(2, &text(128)),
+            list_of(1, &text(64)),
+            list_of(3, &text(128)),
+            13,
+        ),
+        (
+            list_of(2, &opt(&text(128))),
+            list_of(1, &opt(&text(64))),
+            list_of(3, &opt(&text(128))),
+            16,
+        ),
+        (list_of(2, &rec), list_of(1, &rec), list_of(3, &rec), 17),
+        (
+            list_of(2, &inner_ints),
+            list_of(1, &inner_ints),
+            list_of(3, &inner_ints),
+            17,
+        ),
+        (
+            list_of(20_000, &int()),
+            list_of(20_000, &int()),
+            list_of(20_000, &int()),
+            20_005,
+        ),
+        (
+            list_of(1, &text(2_000_000)),
+            list_of(1, &text(2_000_000)),
+            list_of(2, &text(2_000_000)),
+            32_775,
+        ),
+    ] {
+        let p = concat_prog(&left_ty, &right_ty, &out_ty);
+        assert_eq!(
+            execute(
+                "eval-program",
+                &json!({"program":p,"input":{"a":[],"b":[]},"fuel":exact_fuel})
+            )
+            .unwrap(),
+            json!({"value":[],"fuelUsed":exact_fuel})
+        );
+        assert_eq!(
+            execute(
+                "eval-program",
+                &json!({"program":p,"input":{"a":[],"b":[]},"fuel":exact_fuel - 1})
+            )
+            .unwrap_err()
+            .code(),
+            "out-of-fuel"
+        );
+    }
+
+    // Narrow outputs cannot make wide copies cheap, and out-of-fuel fires before length/element traps.
+    let ints4 = list_of(4, &int());
+    let wide_to_narrow = concat_prog(&ints4, &ints4, &list_of(1, &int()));
+    assert_eq!(
+        execute(
+            "eval-program",
+            &json!({"program":wide_to_narrow,"input":{"a":[],"b":[]},"fuel":13})
+        )
+        .unwrap(),
+        json!({"value":[],"fuelUsed":13})
+    );
+    let wide_to_narrow_elem = concat_prog(
+        &ints4,
+        &ints4,
+        &list_of(8, &json!({"kind":"int","lo":0,"hi":4})),
+    );
+    for (p, a, b, trap_with_fuel) in [
+        (&wide_to_narrow, json!([1]), json!([2]), "list-too-long"),
+        (&wide_to_narrow_elem, json!([1]), json!([9]), "out-of-range"),
+    ] {
+        assert_eq!(
+            execute(
+                "eval-program",
+                &json!({"program":p,"input":{"a":a,"b":b},"fuel":12})
+            )
+            .unwrap_err()
+            .code(),
+            "out-of-fuel"
+        );
+        assert_eq!(
+            execute(
+                "eval-program",
+                &json!({"program":p,"input":{"a":a,"b":b},"fuel":13})
+            )
+            .unwrap_err()
+            .code(),
+            trap_with_fuel
+        );
+    }
+
+    // Dormant branches (untaken If, empty Fold) do not charge ListConcat fuel; taken branch does.
+    let big_list = list_of(10_000, &int());
+    let mut branch_prog = program(
+        &[
+            bind(0, &boolean, json!({"kind":"param","param":0})),
+            bind(1, &big_list, json!({"kind":"param","param":1})),
+            bind(
+                2,
+                &big_list,
+                json!({
+                    "kind":"if",
+                    "cond":0,
+                    "then":{
+                        "lets":[bind(3, &big_list, json!({"kind":"list-concat","lhs":1,"rhs":1}))],
+                        "result":3
+                    },
+                    "otherwise":{"lets":[],"result":1}
+                }),
+            ),
+        ],
+        2,
+    );
+    branch_prog["params"] = json!([{"name":"take","ty":boolean},{"name":"big","ty":big_list}]);
+    assert_eq!(
+        execute(
+            "eval-program",
+            &json!({"program":branch_prog,"input":{"take":false,"big":[1]},"fuel":3})
+        )
+        .unwrap(),
+        json!({"value":[1],"fuelUsed":3})
+    );
+    assert_eq!(
+        execute(
+            "eval-program",
+            &json!({"program":branch_prog,"input":{"take":true,"big":[1]},"fuel":20_006})
+        )
+        .unwrap(),
+        json!({"value":[1, 1],"fuelUsed":20_006})
+    );
+    assert_eq!(
+        execute(
+            "eval-program",
+            &json!({"program":branch_prog,"input":{"take":true,"big":[1]},"fuel":20_005})
+        )
+        .unwrap_err()
+        .code(),
+        "out-of-fuel"
+    );
+
+    let small_list = list_of(2, &int());
+    let mut empty_fold = program(
+        &[
+            bind(0, &small_list, json!({"kind":"param","param":0})),
+            bind(1, &big_list, json!({"kind":"param","param":1})),
+            bind(
+                2,
+                &big_list,
+                json!({
+                    "kind":"fold",
+                    "list":0,
+                    "init":1,
+                    "acc":3,
+                    "elem":4,
+                    "step":{
+                        "lets":[bind(5, &big_list, json!({"kind":"list-concat","lhs":3,"rhs":1}))],
+                        "result":5
+                    }
+                }),
+            ),
+        ],
+        2,
+    );
+    empty_fold["params"] = json!([{"name":"items","ty":small_list},{"name":"big","ty":big_list}]);
+    assert_eq!(
+        execute(
+            "eval-program",
+            &json!({"program":empty_fold,"input":{"items":[],"big":[7]},"fuel":3})
+        )
+        .unwrap(),
+        json!({"value":[7],"fuelUsed":3})
+    );
+
+    // Narrowed bounds from Take -> List -> ListConcat propagate (and empty wide-declared list
+    // does not widen the element bound): 6 bindings + 1 (take) + (2 + 1) + (2 + 2) = 14.
+    let wide_text = text(1024);
+    let wide_text_list = list_of(10, &wide_text);
+    let wider_text_list = list_of(20, &wide_text);
+    let mut take_chain = program(
+        &[
+            bind(0, &wide_text, json!({"kind":"param","param":0})),
+            bind(1, &wide_text, json!({"kind":"take","text":0,"count":4})),
+            bind(2, &wide_text_list, json!({"kind":"list","items":[1]})),
+            bind(3, &wide_text_list, json!({"kind":"list","items":[]})),
+            bind(
+                4,
+                &wider_text_list,
+                json!({"kind":"list-concat","lhs":2,"rhs":3}),
+            ),
+            bind(
+                5,
+                &wider_text_list,
+                json!({"kind":"list-concat","lhs":4,"rhs":2}),
+            ),
+        ],
+        5,
+    );
+    take_chain["params"] = json!([{"name":"s","ty":wide_text}]);
+    assert_eq!(
+        execute(
+            "eval-program",
+            &json!({"program":take_chain,"input":{"s":"abcdef"},"fuel":14})
+        )
+        .unwrap(),
+        json!({"value":["abcd", "abcd"],"fuelUsed":14})
+    );
+    assert_eq!(
+        execute(
+            "eval-program",
+            &json!({"program":take_chain,"input":{"s":"abcdef"},"fuel":13})
+        )
+        .unwrap_err()
+        .code(),
+        "out-of-fuel"
+    );
+
+    // Narrowed Param -> Declassify -> Record/Field -> narrow-output ListConcat -> ListConcat:
+    // 6 bindings + (3 + 3) + (2 + 2) = 16.
+    let wide100 = list_of(100, &int());
+    let rec_list = json!({"kind":"record","members":{"xs":wide100}});
+    let mut propagated = program(
+        &[
+            bind(0, &wide100, json!({"kind":"param","param":0})),
+            bind(
+                1,
+                &wide100,
+                json!({"kind":"declassify","rule":"r1","value":0}),
+            ),
+            bind(2, &rec_list, json!({"kind":"record","fields":{"xs":1}})),
+            bind(3, &wide100, json!({"kind":"field","record":2,"field":"xs"})),
+            bind(
+                4,
+                &list_of(1, &int()),
+                json!({"kind":"list-concat","lhs":3,"rhs":0}),
+            ),
+            bind(5, &wide100, json!({"kind":"list-concat","lhs":4,"rhs":4})),
+        ],
+        5,
+    );
+    propagated["params"] = json!([{"name":"a","ty":small_list}]);
+    assert_eq!(
+        execute(
+            "eval-program",
+            &json!({"program":propagated,"input":{"a":[]},"fuel":16})
+        )
+        .unwrap(),
+        json!({"value":[],"fuelUsed":16})
+    );
+    assert_eq!(
+        execute(
+            "eval-program",
+            &json!({"program":propagated,"input":{"a":[]},"fuel":15})
+        )
+        .unwrap_err()
+        .code(),
+        "out-of-fuel"
     );
 }
 
