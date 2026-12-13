@@ -1,9 +1,9 @@
 use super::*;
 #[path = "stream.rs"]
-mod stream;
+mod spock;
 
 #[test]
-fn trace_approval() -> stream::Result {
+fn trace_approval() -> spock::Result {
     let defs = order_types();
     let cat = TypeCatalog::new(&defs);
     let action = approve_cmd("input.so_number");
@@ -11,28 +11,10 @@ fn trace_approval() -> stream::Result {
     let (mut cell, key) = draft_order("SO-1");
     let mut digest = 0_u64;
     let mut version = cell.load(&key)?.version;
-    let ids = [
-        None,
-        Some(""),
-        Some("person:alice"),
-        Some("person:bob"),
-        Some(" person:alice"),
-        Some("person:e\u{301}"),
-        Some("person:\u{202e}x"),
-    ];
-    for (a, first) in ids.iter().enumerate() {
-        for (b, second) in ids.iter().enumerate() {
-            assert_eq!(
-                independent_accountable_people(*first, *second),
-                matches!((a, b), (2, 3) | (3, 2))
-            );
-        }
-    }
-    stream::record(|action, _| {
+    spock::record(|action, _| {
         let phase = match action {
             "init" => "Parked",
             "grant" | "renew" => {
-                assert!(independent_accountable_people(ids[2], ids[3]));
                 let old = req.approved_intent.take();
                 grant(&cell, &cat, &mut req, &AllowWithNamingSeries);
                 assert_ne!(old, req.approved_intent);

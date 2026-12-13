@@ -126,13 +126,13 @@
       "verification/kernel-v2/models/overlay.spock": "26efdaece3bc47424541ac4e504ab467047b2ba030c12190c802afed9a8482a1",
       "verification/kernel-v2/models/timers.spock": "bdc105f2978407a887f3c0898003a7adefd58dc4be780226a18729de5647859e",
       "verification/kernel-v2/conformance.mjs": "037184e28b4c032a34b3dfe3354c4da4f2f6bbcf41bbb199921bab3e8e458d76",
-      "verification/kernel-v2/drivers/approval.rs": "92c80627e8cba6fc40272ac96975a91ebcd7bb9a0a905e8b0390321923ee5780",
-      "verification/kernel-v2/drivers/migration.rs": "e61a3ec1bf6af12aa0927044c37084e1fbc66de83856e007eafbef28922a14d4",
-      "verification/kernel-v2/drivers/outbox.rs": "228c0e338f63b259978a667932caac451e4d8e3a68aab16b98acfa7693e92bc5",
-      "verification/kernel-v2/drivers/overlay.rs": "8faa867485f9b2a31dbca90773efdf3de2d2fd31b1bdfbaf7858615ebdfcfc1b",
+      "verification/kernel-v2/drivers/approval.rs": "f49f63dbd541423ccdf9be9f6379a146f63a2ab009baa85e2f8e920bd60b08c0",
+      "verification/kernel-v2/drivers/migration.rs": "74b4c8c88f581c80b9acb03313c4b45b4a3ab89d1a880d556c0cd6d74a99bc5f",
+      "verification/kernel-v2/drivers/outbox.rs": "e8ba720673b0d4fdd895f644153f6dc5eb72ea10e48d41e7e998a8f342855775",
+      "verification/kernel-v2/drivers/overlay.rs": "ebca491267ea06fcf26715897c8118d5e22a76244e0ecf31fef43c1a1307b30b",
       "verification/kernel-v2/drivers/stream.rs": "2449c72d69ebf4d12ea98b309d4fc7126e37e157ffe1156f54551005658749c7",
-      "verification/kernel-v2/drivers/timers.rs": "b5aa23246a91d9d50fe2917105a0298e4c06b67e0e19e7e949ae1fe5bad73ad6",
-      "verification/kernel-v2/drivers/visibility.rs": "eade9a714bf04621a43f3f18f98c66115cbac757e548aee8930b67f2376db39c",
+      "verification/kernel-v2/drivers/timers.rs": "7c706d8adad21592d60cdee7e0a382c5a524cfe2b85ab9d6cd47ccdfd63455bc",
+      "verification/kernel-v2/drivers/visibility.rs": "98f3236ce930c60dbeff396d95a8d8db65d9e63d5cf61e06860aade2ec00fcf9",
       "verification/kernel-v2/drivers/lookups.rs": "d557132b1bf2b745b4aa25cfc0d24b83bc9721c605dcd47c97a1ac57eff994a7"
     }
   },
@@ -173,7 +173,7 @@
       "crates/norn-kernel/src/action_commit/approval.rs": "5d5a576393c8af2f0dec633e45cb2847ac194410363e8c2de59cbd3ae9843d1a",
       "crates/norn-api/src/approvals.rs": "8fae96822aa32683285afc22158aece26bdbe1b63a2fdbd09c2e4ed1210eebc6",
       "crates/norn-api/tests/fixtures/parked-approval.json": "eb969281693b0574faf8416283667a1dc0c3ef59c9167c11648115359560fd5e",
-      "verification/kernel-v2/drivers/approval.rs": "92c80627e8cba6fc40272ac96975a91ebcd7bb9a0a905e8b0390321923ee5780",
+      "verification/kernel-v2/drivers/approval.rs": "f49f63dbd541423ccdf9be9f6379a146f63a2ab009baa85e2f8e920bd60b08c0",
       "verification/kernel-v2/models/approval.spock": "6373db897acc296de062137b768c4f4cdcad56095fb4830acb2ce3667a262d24",
       "verification/hosted-timers-v1/models/approval-fencing.qnt": "c047e4b5a96e293c24afc7a7e933a4c88ac87b60c5b8158066e65f4800d0d5f4",
       "verification/hosted-timers-v1/models/ApprovalFencingProofs.lean": "a6a8e71e8c7b0e6bf1a236f5e619d733223650ace788a07d5d82c9be46c9f1c2"

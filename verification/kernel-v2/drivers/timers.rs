@@ -2,14 +2,14 @@ use super::*;
 use norn_kernel::TimerId;
 use norn_kernel::timer_schedule::{deadline, effective_now};
 #[path = "stream.rs"]
-mod stream;
+mod spock;
 
 #[test]
-fn trace_timers() -> stream::Result {
+fn trace_timers() -> spock::Result {
     let mut host = LawSqlite::<false>::sim_new();
     let empty = json!({"status":"Empty","due":0,"incarnation":0,"moved":false});
     let mut state = json!({"a":empty,"b":empty,"floor":0,"last":-1,"clamped":false,"overflow":false,"tied":false});
-    stream::record(|action, a| {
+    spock::record(|action, a| {
         let now = host.cell.now().as_millis();
         let id = if a[0] == true { "b" } else { "a" };
         match action {

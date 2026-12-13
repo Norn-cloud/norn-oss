@@ -2,7 +2,7 @@ use super::*;
 use norn_kernel::world::outbox_ledger::{CompensationStatus, GenerationRecord};
 use serde_json::{Value, json};
 #[path = "stream.rs"]
-mod stream;
+mod spock;
 
 fn entry(ledger: &OperationLedger, g: u64) -> Value {
     let r = ledger.generation(g);
@@ -16,7 +16,7 @@ fn entry(ledger: &OperationLedger, g: u64) -> Value {
     })
 }
 
-fn command(op: OperationKey, a: &Value) -> stream::Result<OutboxRecord> {
+fn command(op: OperationKey, a: &Value) -> spock::Result<OutboxRecord> {
     let g = a[1].as_u64().ok_or("generation")?;
     let result = u8::try_from(a[2].as_u64().ok_or("result")?)?;
     let claim = g.saturating_add(100);
@@ -39,10 +39,10 @@ fn command(op: OperationKey, a: &Value) -> stream::Result<OutboxRecord> {
 }
 
 #[test]
-fn trace_outbox() -> stream::Result {
+fn trace_outbox() -> spock::Result {
     let op = op_key("trace");
     let mut ledger = OperationLedger::start(&req(op, 0, 1, Dedup::None, 1))?;
-    stream::record(|action, a| {
+    spock::record(|action, a| {
         let applied = match action {
             "init" => true,
             "request" => {

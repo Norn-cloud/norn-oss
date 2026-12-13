@@ -1,8 +1,8 @@
 use super::*;
 #[path = "stream.rs"]
-mod stream;
+mod spock;
 
-fn policy(store: &HostStore) -> stream::Result<(&'static str, u64)> {
+fn policy(store: &HostStore) -> spock::Result<(&'static str, u64)> {
     let current = store
         .read()
         .installed_definitions(None)?
@@ -21,12 +21,12 @@ fn policy(store: &HostStore) -> stream::Result<(&'static str, u64)> {
 }
 
 #[test]
-fn trace_migration() -> stream::Result {
+fn trace_migration() -> spock::Result {
     let cm = contact_model("email", &[CONTACT]);
     let mut store = HostStore::open_in_memory(cm.clone())?;
     install(&mut store, &cm, install_input("initial", 1, &cm), 0);
     let (mut widened, mut tightened, mut turns, mut at) = (false, false, 0_u64, 1_u64);
-    stream::record(|action, _| {
+    spock::record(|action, _| {
         at = at.saturating_add(1);
         let (old, version) = policy(&store)?;
         match action {
