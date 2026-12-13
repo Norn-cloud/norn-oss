@@ -58,59 +58,188 @@ BOUNDS_TESTS = sorted(BOUNDS_MODULE + name for name in (
     "the_field_bound_is_the_same_for_csv_and_parquet",
 ))
 ADAPTER = "norn-olap-datafusion"
+CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
+CHECKSUM_RE = re.compile(r"^[0-9a-f]{64}$")
+SIBLING_ENGINES = ("cedar-policy", "datafox", "duckdb", "hegeltest", "redb")
+WORKSPACE_CONFIGS = (
+    "Cargo.toml",
+    ".cargo/config.toml",
+    ".cargo/config",
+    "rust-toolchain.toml",
+    "rust-toolchain",
+)
+BUILD_ENV_BLOCKLIST = (
+    "RUSTC",
+    "RUSTFLAGS",
+    "CARGO_ENCODED_RUSTFLAGS",
+    "CARGO_BUILD_RUSTFLAGS",
+)
+RUNTIME_ENV_SCRUB = ("RUST_LOG", "RUST_TEST_NOCAPTURE", "RUST_TEST_THREADS")
+METRICS = ("wall_sec", "peak_rss_kib", "user_cpu_sec", "system_cpu_sec")
 BUILD = ["cargo", "test", "--locked", "-p", ADAPTER, "--lib", "--no-run",
          "--message-format=json-render-diagnostics"]
 
 
-def lock_versions(root: Path) -> dict[str, list[str]]:
-    """Follow adapter edges. Other workspace crates can use unrelated Arrow pins."""
+def lock_graph(root: Path) -> dict[str, Any]:
+    """Follow adapter edges, verify crates.io family closure, and isolate sibling engines."""
     import tomllib
+    from collections import deque
 
     lock_path = root / "Cargo.lock"
     with lock_path.open("rb") as source:
         packages = tomllib.load(source)["package"]
 
+    def resolve_dep(ref: str) -> dict[str, Any]:
+        name = ref.split()[0]
+        matches = [
+            p for p in packages if p["name"] == name and ref in (
+                name, f"{name} {p['version']}", f"{name} {p['version']} ({p.get('source')})"
+            )
+        ]
+        if len(matches) != 1:
+            raise ValueError(f"{lock_path}: missing or ambiguous dependency {ref!r}")
+        return matches[0]
+
     def resolve(name: str, parent: dict[str, Any] | None = None) -> dict[str, Any]:
-        matches = [p for p in packages if p["name"] == name]
         if parent is not None:
             refs = [dep for dep in parent.get("dependencies", []) if dep.split()[0] == name]
             if len(refs) != 1:
                 raise ValueError(f"{lock_path}: expected one {parent['name']} -> {name} edge")
-            matches = [
-                p for p in matches if refs[0] in (
-                    name, f"{name} {p['version']}", f"{name} {p['version']} ({p.get('source')})"
-                )
-            ]
+            return resolve_dep(refs[0])
+        matches = [p for p in packages if p["name"] == name]
         if len(matches) != 1:
             raise ValueError(f"{lock_path}: missing or ambiguous {name} package")
         return matches[0]
 
+    def require_registry(pkg: dict[str, Any]) -> None:
+        checksum = pkg.get("checksum")
+        if pkg.get("source") != CRATES_IO or not isinstance(checksum, str) or not CHECKSUM_RE.fullmatch(checksum):
+            raise ValueError(
+                f"{lock_path}: {pkg['name']} {pkg['version']} must be a checksummed crates.io package"
+            )
+
     adapter = resolve(ADAPTER)
+    if "source" in adapter:
+        raise ValueError(f"{lock_path}: {ADAPTER} must be a local workspace package")
     engine = resolve("datafusion", adapter)
     parquet = resolve("parquet", adapter)
     arrow = resolve("arrow", engine)
-    family = [engine, parquet, arrow]
     if resolve("parquet", engine) != parquet:
         raise ValueError("adapter and DataFusion resolve different Parquet packages")
-    for dep in ("arrow-array", "arrow-schema"):
-        selected = resolve(dep, arrow)
-        if selected != resolve(dep, parquet):
-            raise ValueError(f"Arrow and Parquet resolve different {dep} packages")
-        if dep == "arrow-schema" and resolve(dep, engine) != selected:
-            raise ValueError("DataFusion and Arrow resolve different schema packages")
-        family.append(selected)
-    return {p["name"]: [p["version"]] for p in family}
+    arrow_array = resolve("arrow-array", arrow)
+    if arrow_array != resolve("arrow-array", parquet):
+        raise ValueError("Arrow and Parquet resolve different arrow-array packages")
+    arrow_schema = resolve("arrow-schema", arrow)
+    if arrow_schema != resolve("arrow-schema", parquet):
+        raise ValueError("Arrow and Parquet resolve different arrow-schema packages")
+    if resolve("arrow-schema", engine) != arrow_schema:
+        raise ValueError("DataFusion and Arrow resolve different schema packages")
+
+    arrow_dep_names = {dep.split()[0] for dep in arrow.get("dependencies", [])}
+    for dep in parquet.get("dependencies", []):
+        dname = dep.split()[0]
+        if dname.startswith("arrow-") and dname in arrow_dep_names:
+            pq_pkg = resolve(dname, parquet)
+            if pq_pkg != resolve(dname, arrow):
+                raise ValueError(f"Arrow and Parquet resolve different {dname} packages")
+            require_registry(pq_pkg)
+
+    family = [engine, parquet, arrow, arrow_array, arrow_schema]
+    for pkg in family:
+        require_registry(pkg)
+
+    df_seen: set[tuple[str, str, str | None]] = set()
+    df_queue = deque([engine])
+    while df_queue:
+        pkg = df_queue.popleft()
+        key = (pkg["name"], pkg["version"], pkg.get("source"))
+        if key in df_seen:
+            continue
+        df_seen.add(key)
+        require_registry(pkg)
+        if pkg["version"] != engine["version"]:
+            raise ValueError(
+                f"{lock_path}: {pkg['name']} {pkg['version']} disagrees with datafusion {engine['version']}"
+            )
+        for dep in pkg.get("dependencies", []):
+            dname = dep.split()[0]
+            if dname == "datafusion" or dname.startswith("datafusion-"):
+                df_queue.append(resolve_dep(dep))
+            elif dname == "parquet" and resolve_dep(dep) != parquet:
+                raise ValueError(f"{lock_path}: {pkg['name']} resolves a different parquet package")
+            elif dname == "arrow" and resolve_dep(dep) != arrow:
+                raise ValueError(f"{lock_path}: {pkg['name']} resolves a different arrow package")
+            elif dname == "arrow-schema" and resolve_dep(dep) != arrow_schema:
+                raise ValueError(f"{lock_path}: {pkg['name']} resolves a different arrow-schema package")
+            elif dname == "arrow-array" and resolve_dep(dep) != arrow_array:
+                raise ValueError(f"{lock_path}: {pkg['name']} resolves a different arrow-array package")
+
+    ws_seen: set[tuple[str, str]] = set()
+    ws_queue = deque([adapter])
+    workspace_crates: set[str] = set()
+    sibling_engines: dict[str, set[tuple[str, str, str]]] = {}
+    other_direct_deps: dict[str, set[str]] = {}
+    while ws_queue:
+        pkg = ws_queue.popleft()
+        key = (pkg["name"], pkg["version"])
+        if key in ws_seen:
+            continue
+        ws_seen.add(key)
+        if pkg["name"] != ADAPTER:
+            workspace_crates.add(pkg["name"])
+        for dep in pkg.get("dependencies", []):
+            child = resolve_dep(dep)
+            if "source" not in child:
+                ws_queue.append(child)
+                continue
+            cname = child["name"]
+            if cname in SIBLING_ENGINES:
+                sibling_engines.setdefault(cname, set()).add(
+                    (child["version"], str(child.get("source", "")), str(child.get("checksum", "")))
+                )
+            elif cname not in ("datafusion", "parquet", "arrow") and not cname.startswith(("datafusion-", "arrow-")):
+                marker = child.get("checksum") or child.get("source") or ""
+                other_direct_deps.setdefault(cname, set()).add(f"{child['version']}@{marker}")
+
+    return {
+        "versions": {p["name"]: [p["version"]] for p in family},
+        "checksums": {p["name"]: p["checksum"] for p in family},
+        "sources": {p["name"]: p["source"] for p in family},
+        "datafusion_crates": len(df_seen),
+        "workspace_crates": sorted(workspace_crates),
+        "sibling_engines": {
+            name: [{"version": v, "source": s, "checksum": c} for v, s, c in sorted(entries)]
+            for name, entries in sorted(sibling_engines.items())
+        },
+        "other_direct_deps": {name: sorted(entries) for name, entries in sorted(other_direct_deps.items())},
+    }
 
 
-def build_adapter(root: Path, versions: dict[str, list[str]]) -> tuple[Path, dict[str, Any]]:
+def lock_versions(root: Path) -> dict[str, list[str]]:
+    """Follow adapter edges. Other workspace crates can use unrelated Arrow pins."""
+    return lock_graph(root)["versions"]
+
+
+def build_adapter(
+    root: Path,
+    versions: dict[str, list[str]],
+    sources: dict[str, str] | None = None,
+) -> tuple[Path, dict[str, Any]]:
     """Bind the binary selection to a locked Cargo invocation in this checkout."""
     import tomllib
 
+    overrides = sorted(
+        key for key, value in os.environ.items()
+        if value and (key in BUILD_ENV_BLOCKLIST or key.startswith("CARGO_PROFILE_"))
+    )
+    if overrides:
+        raise ValueError(f"ambient build override env vars set: {', '.join(overrides)}")
+    expected_sources = sources or {name: CRATES_IO for name in versions}
     env = {**os.environ, "RUSTUP_TOOLCHAIN": "1.100.0"}
     proc = subprocess.run(BUILD, cwd=root, env=env, text=True, stdout=subprocess.PIPE, check=False)
     if proc.returncode:
         raise RuntimeError(f"locked adapter build failed in {root} ({proc.returncode})")
-    messages = [json.loads(line) for line in proc.stdout.splitlines()]
+    messages = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
     if not messages or messages[-1] != {"reason": "build-finished", "success": True}:
         raise ValueError(f"{root}: missing successful Cargo completion")
     artifacts = [m for m in messages if m["reason"] == "compiler-artifact"]
@@ -122,52 +251,94 @@ def build_adapter(root: Path, versions: dict[str, list[str]]) -> tuple[Path, dic
     if len(tests) != 1:
         raise ValueError(f"{root}: expected one adapter library test executable")
     test = tests[0]
-    packages = {}
+    packages: dict[str, str] = {}
+    dependency_profiles: dict[str, Any] = {}
+    dependency_features: dict[str, list[str]] = {}
     for artifact in artifacts:
         name = artifact["target"]["name"].replace("_", "-")
-        if name not in versions or artifact["target"]["kind"] != ["lib"]:
+        if name not in versions or artifact["target"]["kind"] != ["lib"] or artifact["profile"]["test"]:
             continue
         with Path(artifact["manifest_path"]).open("rb") as source:
             package = tomllib.load(source)["package"]
-        if package["name"] == name and package["version"] in versions[name]:
-            if packages.setdefault(name, artifact["package_id"]) != artifact["package_id"]:
-                raise ValueError(f"{root}: ambiguous compiled dependency {name}")
+        if package["name"] != name:
+            continue
+        if package["version"] not in versions[name]:
+            raise ValueError(
+                f"{root}: compiled unexpected {name} {package['version']} (expected {versions[name]})"
+            )
+        if expected_sources[name] not in artifact["package_id"]:
+            raise ValueError(
+                f"{root}: compiled {name} package_id {artifact['package_id']!r} "
+                f"does not match locked source {expected_sources[name]!r}"
+            )
+        if packages.setdefault(name, artifact["package_id"]) != artifact["package_id"]:
+            raise ValueError(f"{root}: ambiguous compiled dependency {name}")
+        dependency_profiles[name] = artifact["profile"]
+        dependency_features[name] = sorted(artifact["features"])
     if packages.keys() != versions.keys():
         raise ValueError(f"{root}: missing compiled dependencies {sorted(versions.keys() - packages.keys())}")
     return Path(test["executable"]).resolve(strict=True), {
         "command": BUILD, "toolchain": env["RUSTUP_TOOLCHAIN"], "packages": packages,
+        "dependency_profiles": dependency_profiles, "dependency_features": dependency_features,
         "profile": test["profile"], "features": sorted(test["features"]), "fresh": test["fresh"],
     }
 
 
-def find_cases(binary: Path) -> list[str]:
+def find_cases(binary: Path) -> tuple[list[str], list[str]]:
     proc = subprocess.run(
-        [str(binary), "--list"], text=True, capture_output=True, check=False, timeout=30
+        [str(binary), "--list"],
+        stdin=subprocess.DEVNULL,
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=30,
     )
     if proc.returncode != 0:
         raise RuntimeError(f"{binary} --list failed ({proc.returncode}): {proc.stderr.strip()}")
-    matches = sorted(
-        line.removesuffix(": test")
-        for line in proc.stdout.splitlines()
-        if line.startswith(BOUNDS_MODULE) and line.endswith(": test")
+    lines = proc.stdout.splitlines()
+    all_tests = [line.removesuffix(": test") for line in lines if line.endswith(": test")]
+    if len(all_tests) != len(set(all_tests)):
+        raise ValueError(f"{binary}: duplicate test names in --list")
+    benches = sorted(
+        line.removesuffix(": benchmark")
+        for line in lines
+        if line.endswith(": benchmark") and BOUNDS_MODULE in line
     )
+    if benches:
+        raise ValueError(f"{binary}: unexpected benchmarks matching {BOUNDS_MODULE!r}: {benches!r}")
+    matches = sorted(name for name in all_tests if BOUNDS_MODULE in name)
     if matches != BOUNDS_TESTS:
         raise ValueError(f"{binary}: expected {BOUNDS_TESTS!r} in --list, found {matches!r}")
-    return matches
+    return matches, sorted(all_tests)
 
 
-def run_once(binary: Path, root: Path, timeout: float) -> dict[str, float]:
+def run_once(binary: Path, root: Path, timeout: float, total_tests: int) -> dict[str, float]:
     if platform.system() != "Linux" or not hasattr(os, "pidfd_open"):
         raise RuntimeError("per-process peak RSS requires Linux pidfd_open and wait4")
     command = [str(binary), BOUNDS_MODULE, "--test-threads=1", "--format=pretty", "--color=never"]
-    with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
+    expected_filtered = total_tests - len(BOUNDS_TESTS)
+    summary_re = re.compile(
+        rf"^test result: ok\. {len(BOUNDS_TESTS)} passed; 0 failed; 0 ignored; 0 measured; "
+        rf"(\d+) filtered out; finished in [0-9]+(?:\.[0-9]+)?s$"
+    )
+    with (
+        tempfile.TemporaryDirectory(prefix="norn-df-pair-") as tmpdir,
+        tempfile.TemporaryFile() as stdout_file,
+        tempfile.TemporaryFile() as stderr_file,
+    ):
+        run_env = {
+            key: value for key, value in os.environ.items()
+            if key not in RUNTIME_ENV_SCRUB and not key.startswith("DATAFUSION_")
+        }
+        run_env.update(LC_ALL="C", RUST_BACKTRACE="0", TMPDIR=tmpdir)
         started = time.perf_counter()
         proc = subprocess.Popen(
             command,
             cwd=root,
+            stdin=subprocess.DEVNULL,
             stdout=stdout_file,
             stderr=stderr_file,
-            env={**os.environ, "LC_ALL": "C"},
+            env=run_env,
         )
         try:
             fd = os.pidfd_open(proc.pid)
@@ -185,15 +356,23 @@ def run_once(binary: Path, root: Path, timeout: float) -> dict[str, float]:
         elapsed = time.perf_counter() - started
         stdout_file.seek(0)
         stderr_file.seek(0)
-        transcript = (stdout_file.read() + stderr_file.read()).decode("utf-8", errors="replace")
-        tests = re.findall(r"^test (.+?) \.\.\. (.+)$", transcript, re.MULTILINE)
-        summary = f"test result: ok. {len(BOUNDS_TESTS)} passed; 0 failed; 0 ignored; 0 measured;"
-        results = [line for line in transcript.splitlines() if line.startswith("test result:")]
-        if (proc.returncode != 0 or sorted(tests) != [(case, "ok") for case in BOUNDS_TESTS]
-                or len(results) != 1 or not results[0].startswith(summary)):
+        stdout_text = stdout_file.read().decode("utf-8", errors="replace")
+        stderr_text = stderr_file.read().decode("utf-8", errors="replace")
+        stdout_lines = stdout_text.splitlines()
+        running_lines = [line for line in stdout_lines if re.fullmatch(r"running \d+ tests?", line)]
+        tests = re.findall(r"^test (.+?) \.\.\. (.+)$", stdout_text, re.MULTILINE)
+        results = [line for line in stdout_lines if line.startswith("test result:")]
+        summary_match = summary_re.fullmatch(results[0]) if len(results) == 1 else None
+        if (
+            proc.returncode != 0
+            or running_lines != [f"running {len(BOUNDS_TESTS)} tests"]
+            or sorted(tests) != [(case, "ok") for case in BOUNDS_TESTS]
+            or summary_match is None
+            or int(summary_match.group(1)) != expected_filtered
+        ):
             raise RuntimeError(
-                f"{binary} did not pass exactly {BOUNDS_TESTS!r} (exit {proc.returncode}); "
-                f"output:\n{transcript[-4000:]}"
+                f"{binary} did not pass exactly {BOUNDS_TESTS!r} with {expected_filtered} filtered out "
+                f"(exit {proc.returncode}); stdout:\n{stdout_text[-2000:]}\nstderr:\n{stderr_text[-2000:]}"
             )
         return {
             "wall_sec": elapsed,
@@ -211,17 +390,20 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def adapter_inputs(root: Path) -> tuple[str, dict[str, Any]]:
+def adapter_inputs(root: Path) -> tuple[str, dict[str, Any], dict[str, str]]:
     """Only engine versions may vary in a paired adapter measurement."""
     import tomllib
 
     adapter = root / "crates" / ADAPTER
     with (adapter / "Cargo.toml").open("rb") as source:
         manifest = tomllib.load(source)
+    reqs: dict[str, str] = {}
     for name in ("datafusion", "parquet"):
         dependency = manifest["dependencies"][name]
-        if not isinstance(dependency, dict) or not dependency.pop("version", None):
+        version = dependency.pop("version", None) if isinstance(dependency, dict) else None
+        if not isinstance(version, str) or not version.strip():
             raise ValueError(f"{root}: expected a direct {name} version")
+        reqs[name] = version.strip()
     files = sorted(p for p in (adapter / "src").rglob("*") if p.is_file())
     if (adapter / "build.rs").exists():
         files.append(adapter / "build.rs")
@@ -229,14 +411,53 @@ def adapter_inputs(root: Path) -> tuple[str, dict[str, Any]]:
         raise ValueError(f"{adapter}: no adapter sources")
     inputs = {path.relative_to(adapter).as_posix(): sha256_file(path) for path in files}
     digest = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
-    return digest, manifest
+    return digest, manifest, reqs
+
+
+def workspace_inputs(root: Path, workspace_crates: list[str]) -> str:
+    """Hash workspace build config and reachable workspace dependency crates."""
+    import tomllib
+
+    root_manifest = root / "Cargo.toml"
+    with root_manifest.open("rb") as source:
+        root_toml = tomllib.load(source)
+    inputs: dict[str, str] = {}
+    for rel in WORKSPACE_CONFIGS:
+        path = root / rel
+        if path.exists():
+            inputs[rel] = sha256_file(path)
+    member_map: dict[str, Path] = {}
+    for member in root_toml.get("workspace", {}).get("members", []):
+        member_path = root / member
+        with (member_path / "Cargo.toml").open("rb") as source:
+            member_name = tomllib.load(source)["package"]["name"]
+        member_map[member_name] = member_path
+    for crate in sorted(workspace_crates):
+        if crate not in member_map:
+            raise ValueError(f"{root}: local dependency {crate} is not a workspace member")
+        crate_dir = member_map[crate]
+        files = [crate_dir / "Cargo.toml"]
+        if (crate_dir / "build.rs").exists():
+            files.append(crate_dir / "build.rs")
+        if (crate_dir / "src").is_dir():
+            files.extend(p for p in (crate_dir / "src").rglob("*") if p.is_file())
+        for path in sorted(files):
+            inputs[path.relative_to(root).as_posix()] = sha256_file(path)
+    return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
 
 
 def measure_datafusion(args: argparse.Namespace) -> dict[str, Any]:
     """Run paired measurements after checking both lockfile trees."""
+    if args.out is not None:
+        if args.out.exists():
+            raise FileExistsError(f"output path already exists: {args.out}")
+        if not args.out.parent.is_dir():
+            raise FileNotFoundError(f"output directory does not exist: {args.out.parent}")
     pins: dict[Path, str] = {}
     variants: dict[str, dict[str, Any]] = {}
+    graphs: dict[str, dict[str, Any]] = {}
     manifests = []
+    listed_suites: dict[str, list[str]] = {}
     for key in ("baseline", "candidate"):
         root = getattr(args, key + "_root").resolve(strict=True)
         source = root / "crates/norn-olap-datafusion/src/datafusion/tests_bounds.rs"
@@ -244,16 +465,32 @@ def measure_datafusion(args: argparse.Namespace) -> dict[str, Any]:
         manifest = root / "crates" / ADAPTER / "Cargo.toml"
         for path in (source, lock, manifest):
             pins[path] = sha256_file(path)
-        adapter_digest, settings = adapter_inputs(root)
+        graph = lock_graph(root)
+        adapter_digest, settings, reqs = adapter_inputs(root)
+        for name, req in reqs.items():
+            if req.startswith("=") and req.removeprefix("=").strip() != graph["versions"][name][0]:
+                raise ValueError(
+                    f"{root}: manifest pin {name} {req!r} disagrees with Cargo.lock {graph['versions'][name][0]!r}"
+                )
+        ws_digest = workspace_inputs(root, graph["workspace_crates"])
+        graphs[key] = graph
         manifests.append(settings)
         variants[key] = {
             "adapter_source_sha256": adapter_digest,
+            "workspace_inputs_sha256": ws_digest,
+            "workspace_crates": graph["workspace_crates"],
             "root": str(root), "adapter_manifest_sha256": pins[manifest],
             "test_source_sha256": pins[source], "cargo_lock_sha256": pins[lock],
-            "versions": lock_versions(root), "runs": [],
+            "versions": graph["versions"],
+            "family_checksums": graph["checksums"],
+            "datafusion_crates": graph["datafusion_crates"],
+            "sibling_engines": graph["sibling_engines"],
+            "runs": [],
         }
 
     base, candidate = variants.values()
+    if base["root"] == candidate["root"]:
+        raise ValueError("baseline and candidate roots must be distinct")
     if base["versions"]["datafusion"] == candidate["versions"]["datafusion"]:
         raise ValueError("the two lockfiles resolve the same DataFusion version")
     if base["test_source_sha256"] != candidate["test_source_sha256"]:
@@ -262,25 +499,52 @@ def measure_datafusion(args: argparse.Namespace) -> dict[str, Any]:
         raise ValueError("paired runs require identical adapter sources")
     if manifests[0] != manifests[1]:
         raise ValueError("adapter manifests differ outside DataFusion and Parquet versions")
+    if base["workspace_inputs_sha256"] != candidate["workspace_inputs_sha256"]:
+        raise ValueError("workspace build config or reachable workspace crates differ between roots")
+    if base["sibling_engines"] != candidate["sibling_engines"]:
+        raise ValueError("sibling engine pins differ between roots; qualify engines independently")
     for key, variant in variants.items():
         if args.build:
-            binary, variant["build"] = build_adapter(Path(variant["root"]), variant["versions"])
+            binary, variant["build"] = build_adapter(
+                Path(variant["root"]), variant["versions"], graphs[key]["sources"]
+            )
         else:
             binary = getattr(args, key + "_binary").resolve(strict=True)
         if binary in pins:
             raise ValueError(f"{binary} reused across pins")
         pins[binary] = sha256_file(binary)
-        variant.update(binary=str(binary), binary_sha256=pins[binary], tests=find_cases(binary))
-    if args.build and any(base["build"][k] != candidate["build"][k] for k in ("profile", "features")):
-        raise ValueError("adapter feature set or test profile differs between builds")
+        bounds_tests, all_tests = find_cases(binary)
+        listed_suites[key] = all_tests
+        variant.update(
+            binary=str(binary),
+            binary_sha256=pins[binary],
+            tests=bounds_tests,
+            listed_test_count=len(all_tests),
+        )
+    if listed_suites["baseline"] != listed_suites["candidate"]:
+        raise ValueError("paired binaries list different library test inventories")
+    if args.build:
+        for field in ("profile", "features", "dependency_profiles"):
+            if base["build"][field] != candidate["build"][field]:
+                raise ValueError(f"adapter build {field} differs between pins")
     if base["binary_sha256"] == candidate["binary_sha256"]:
         raise ValueError("the two binaries are byte-identical")
 
     for index in range(-args.warmups, args.runs):
-        for variant in ((base, candidate) if index % 2 == 0 else (candidate, base)):
-            sample = run_once(Path(variant["binary"]), Path(variant["root"]), args.timeout)
+        pair = (base, candidate) if index % 2 == 0 else (candidate, base)
+        for position, variant in enumerate(pair):
+            sample = run_once(
+                Path(variant["binary"]),
+                Path(variant["root"]),
+                args.timeout,
+                variant["listed_test_count"],
+            )
             if index >= 0:
-                variant["runs"].append(sample)
+                variant["runs"].append({
+                    **sample,
+                    "round": index,
+                    "order": "first" if position == 0 else "second",
+                })
     for path, digest in pins.items():
         if sha256_file(path) != digest:
             raise ValueError(f"{path} changed during measurement")
@@ -288,14 +552,42 @@ def measure_datafusion(args: argparse.Namespace) -> dict[str, Any]:
         root = Path(variant["root"])
         if adapter_inputs(root)[0] != variant["adapter_source_sha256"]:
             raise ValueError(f"{root}: adapter sources changed during measurement")
-    ratios = {}
-    for metric in ("wall_sec", "peak_rss_kib", "user_cpu_sec", "system_cpu_sec"):
+        if workspace_inputs(root, variant["workspace_crates"]) != variant["workspace_inputs_sha256"]:
+            raise ValueError(f"{root}: workspace build config or dependency crates changed during measurement")
+
+    base_other = graphs["baseline"]["other_direct_deps"]
+    cand_other = graphs["candidate"]["other_direct_deps"]
+    non_family_changes = {
+        name: {"baseline": base_other.get(name, []), "candidate": cand_other.get(name, [])}
+        for name in sorted(base_other.keys() | cand_other.keys())
+        if base_other.get(name, []) != cand_other.get(name, [])
+    }
+
+    ratios: dict[str, float | None] = {}
+    paired_ratios: dict[str, dict[str, float] | None] = {}
+    for metric in METRICS:
         for variant in variants.values():
-            variant.setdefault("medians", {})[metric] = statistics.median(
-                row[metric] for row in variant["runs"]
-            )
+            values = [row[metric] for row in variant["runs"]]
+            med = statistics.median(values)
+            variant.setdefault("medians", {})[metric] = med
+            variant.setdefault("spread", {})[metric] = {
+                "min": min(values), "median": med, "max": max(values),
+            }
         denominator = base["medians"][metric]
         ratios[metric] = candidate["medians"][metric] / denominator if denominator else None
+        round_ratios = [
+            candidate["runs"][i][metric] / base["runs"][i][metric]
+            for i in range(args.runs)
+            if base["runs"][i][metric]
+        ]
+        paired_ratios[metric] = (
+            {
+                "min": min(round_ratios),
+                "median": statistics.median(round_ratios),
+                "max": max(round_ratios),
+            }
+            if len(round_ratios) == args.runs else None
+        )
     return {
         "schema": "norn.datafusion-paired-measurement/v3",
         "evidence": "sampled",
@@ -303,12 +595,14 @@ def measure_datafusion(args: argparse.Namespace) -> dict[str, Any]:
         "warmups_per_pin": args.warmups,
         "measured_runs_per_pin": args.runs,
         "variants": variants,
+        "non_family_dependency_changes": non_family_changes,
         "candidate_over_baseline_median": ratios,
+        "paired_round_ratios": paired_ratios,
         "limits": [
             ("Cargo artifact selection permits cache reuse and does not attest reproducible builds."
              if args.build else "Prebuilt binaries have no checked build provenance."),
             "Wall time and Linux wait4 peak RSS cover process startup and the full bounds module together.",
-            "Adapter sources and manifest settings are paired. Other workspace code and transitive dependencies may differ.",
+            "Adapter sources, workspace build config, reachable workspace crates and sibling engines are paired; other third-party transitive dependencies may still differ.",
             "Host contention, clock speed and thermal state are uncontrolled.",
         ],
     }
