@@ -943,6 +943,20 @@ fn validate_action_derivation_declarations(
     (optional_targets, required_targets)
 }
 
+pub(crate) fn admit_action_derivation(
+    step: &ActionInputDerivation,
+    environment: &ZenTypeEnv,
+    target: &Type,
+    budget: u64,
+) -> Result<norn_core::AdmittedCore, crate::core_expr::CoreAdmissionError> {
+    let result_type = if matches!(target, Type::Text { .. }) && step.is_unscaled_amount() {
+        &Type::Number
+    } else {
+        target
+    };
+    admit_program_against_env(&step.expression, environment, result_type, budget)
+}
+
 fn validate_action_derivation_steps(
     derive: &[ActionInputDerivation],
     input_schema: &JsonValue,
@@ -981,13 +995,7 @@ fn validate_action_derivation_steps(
         };
         let path = format!("payload.derive[{index}].expression");
         let budget = action_input_expression_limits().turn.fuel_units;
-        let result_type =
-            if matches!(expected, Type::Text { .. }) && derivation.is_unscaled_amount() {
-                &Type::Number
-            } else {
-                &expected
-            };
-        match admit_program_against_env(&derivation.expression, &environment, result_type, budget) {
+        match admit_action_derivation(derivation, &environment, &expected, budget) {
             Ok(admitted) => {
                 result.cost = result.cost.saturating_add(admitted.report().cost_bound);
                 result
@@ -1197,8 +1205,7 @@ pub(crate) fn action_post_derivation_fields_prefix(
     for step in all_derive.iter().take(limit) {
         let environment = action_derivation_environment(fields.clone())?;
         let expected = action_input_field_type(Some(schema), &step.field)?;
-        let admitted =
-            admit_program_against_env(&step.expression, &environment, &expected, budget).ok()?;
+        let admitted = admit_action_derivation(step, &environment, &expected, budget).ok()?;
         cost = cost.saturating_add(admitted.report().cost_bound);
         fields.insert(
             step.field.clone(),

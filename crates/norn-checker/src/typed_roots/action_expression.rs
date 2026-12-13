@@ -54,7 +54,12 @@ pub(super) fn check_action_expression_with_cost(
         limits,
     } = site;
     let budget = limits.turn.fuel_units;
-    match admit_program_against_env(program, environment, expected, budget) {
+    let admission = if matches!(expected, Type::Json) {
+        crate::core_expr::admit_program_against_env_any(program, environment, budget)
+    } else {
+        admit_program_against_env(program, environment, expected, budget)
+    };
+    match admission {
         Ok(admitted) => Some(admitted.report().cost_bound),
         Err(error) => {
             diagnostics.push_core_error(&error, path, label, ACTION_CODE, artifact_id);

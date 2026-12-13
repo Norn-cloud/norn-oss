@@ -9,14 +9,13 @@ use norn_ir::{
 };
 
 use crate::core_expr::{
-    admit_program_against_env, first_slice_derivation_index, first_slice_derivation_index_for,
-    refined_derivation_type,
+    first_slice_derivation_index, first_slice_derivation_index_for, refined_derivation_type,
 };
 use crate::envelope::invalid_diagnostic;
 use crate::expression_diagnostics::{ExpressionDiagnostics, ExpressionLocations};
 use crate::typed_roots::{
     ACTION_CODE, action_derivation_target_type, action_input_field_type,
-    action_post_derivation_fields_prefix, bind_flat_input_aliases, codes,
+    action_post_derivation_fields_prefix, admit_action_derivation, bind_flat_input_aliases, codes,
 };
 
 fn post_slice_key_cycle_findings(
@@ -200,12 +199,7 @@ fn check_single_post_slice_step(
 ) -> Option<(Type, u64)> {
     let path = format!("payload.derive[{index}].expression");
     let budget = ResourceLimitProfile::norn_limits_v1().turn.fuel_units;
-    let result_type = if matches!(expected, Type::Text { .. }) && derivation.is_unscaled_amount() {
-        &Type::Number
-    } else {
-        expected
-    };
-    match admit_program_against_env(&derivation.expression, environment, result_type, budget) {
+    match admit_action_derivation(derivation, environment, expected, budget) {
         Ok(admitted) => Some((
             refined_derivation_type(expected.clone(), admitted.range()),
             admitted.report().cost_bound,
@@ -269,8 +263,7 @@ pub(crate) fn post_slice_fields_and_cost(
             fields.clone(),
         )?;
         let expected = action_input_field_type(Some(input_schema), &step.field)?;
-        let admitted =
-            admit_program_against_env(&step.expression, &environment, &expected, budget).ok()?;
+        let admitted = admit_action_derivation(step, &environment, &expected, budget).ok()?;
         total_cost = total_cost.saturating_add(admitted.report().cost_bound);
         fields.insert(
             step.field.clone(),
