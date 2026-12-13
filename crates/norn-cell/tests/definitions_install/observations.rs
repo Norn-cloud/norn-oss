@@ -585,7 +585,7 @@ proptest::proptest! {
         let req = ActionCall {
             action: &act, action_artifact_id: "quality.measurement.check.action", action_version: "1.0.0",
             scope: BTreeMap::from([("orgId".into(), "org_demo".into()), ("environmentId".into(), "dev".into())]),
-            actor: "auditor".into(), approved_intent: None, input: from_str(r#"{"target_id":other.as_str(),"purity":"0.96"}"#).expect("i"),
+            actor: "auditor".into(), approved_intent: None, input: from_value(json!({"target_id":other,"purity":"0.96"})).expect("i"),
             idempotency_key: "dp1".into(), object_type: None, trace: None,
             turn: DecisionTurn { id: "t".into(), now: LogicalTime::from_millis(2_000), world: World::Main, consumes: None },
         };
