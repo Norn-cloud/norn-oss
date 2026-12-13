@@ -736,14 +736,33 @@ pub(crate) fn check(
 }
 
 /// Evaluate every `[[datalog_law]]` of `manifest` over `storage`.
+/// A law must never shadow or augment scanned facts, even indirectly via
+/// rule heads. Reject the ambiguity before delegating to the engine.
 pub(crate) fn evaluate(
     manifest: &Manifest,
     storage: &InMemoryStorage,
 ) -> Result<Vec<Violation>, String> {
+    let scanned: BTreeSet<_> = storage.predicates().collect();
     let mut violations = Vec::new();
     for law in &manifest.datalog_law {
         let program = parse_program(&law.program)
             .map_err(|err| format!("{MANIFEST}: datalog_law `{}` parse error: {err}", law.id))?;
+        let mut defined = program
+            .facts
+            .iter()
+            .map(|atom| atom.predicate.as_str())
+            .chain(
+                program
+                    .rules
+                    .iter()
+                    .map(|rule| rule.head.predicate.as_str()),
+            );
+        if let Some(name) = defined.find(|name| scanned.contains(name)) {
+            return Err(format!(
+                "{MANIFEST}: datalog_law `{}` defines scanned predicate `{name}`",
+                law.id
+            ));
+        }
         let wanted = [law.predicate.as_str()];
         let derived = datafox::evaluate(&program, storage, Some(&wanted))
             .map_err(|err| format!("{MANIFEST}: datalog_law `{}` eval error: {err}", law.id))?;
@@ -766,20 +785,19 @@ pub(crate) fn evaluate(
 #[rustfmt::skip]
 mod tests {
     #[test]
+    fn laws_cannot_replace_scanned_inputs() -> Result<(), Box<dyn std::error::Error>> {
+        let facts = super::InMemoryStorage::from_facts([("crate_dep".into(), vec![vec![super::Value::string("a"); 2]])]);
+        for clause in ["crate_dep(1,2).", "crate_dep(X,Y) :- reaches(X,Y)."] {
+            let laws = toml::from_str(&include_str!("../../../LAWS.toml").replace("crate_cycle(A) :-", &format!("{clause} crate_cycle(A) :-")))?;
+            assert!(matches!(super::evaluate(&laws, &facts), Err(e) if e.contains("defines scanned predicate `crate_dep`")));
+        }
+        Ok(())
+    }
+    #[test]
     fn ambient_env_catches_item_use_aliases_and_ignores_tests() -> Result<(), String> {
-        let cases = [
-            ("use std::env::var; fn f() { let _ = var(\"X\"); }", true),
-            ("use std::env::var as v; fn f() { let _ = v(\"X\"); }", true),
-            ("use std::env::{self, var_os}; fn f() { let _ = var_os(\"X\"); }", true),
-            ("use std::env::*; fn f() { let _ = vars(); }", true),
-            ("use std::env as e; fn f() { let _ = e::vars_os(); }", true),
-            ("fn f() { let _ = std::env::var_os(\"X\"); }", true),
-            ("fn f() { let _ = std::env::current_dir(); }", false),
-            ("#[cfg(test)] mod t { use std::env::var; fn f() { let _ = var(\"X\"); } }", false),
-            ("#[cfg(test)] use std::env::var as v; fn f() {}", false),
-        ];
-        for (src, want) in cases {
-            assert_eq!(super::SourceFacts::scan(src, &syn::parse_file(src).map_err(|err| err.to_string())?).reads_env, want, "{src}");
+        let (reads, safe): ([&str;6],[&str;3]) = serde_json::from_str(include_str!("../tests/fixtures/ambient-env.json")).map_err(|e| e.to_string())?;
+        for (want, cases) in [(true, reads.as_slice()), (false, safe.as_slice())] { for &src in cases {
+            assert_eq!(super::SourceFacts::scan(src, &syn::parse_file(src).map_err(|err| err.to_string())?).reads_env, want, "{src}"); }
         }
         Ok(())
     }

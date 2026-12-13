@@ -108,6 +108,8 @@ impl RecursiveBatch {
 
 /// Load `inputs` into `datafox`, evaluate `program` to its fixpoint, and
 /// materialize `output` as a labelled Arrow batch.
+/// Multiple batches can supply one predicate. A needed Arrow predicate
+/// cannot also be a program fact or rule head, even for an empty batch.
 pub fn evaluate_recursive(
     program: &str,
     inputs: &[DatalogRelation<'_>],
@@ -125,6 +127,18 @@ pub fn evaluate_recursive(
             .entry(relation.predicate)
             .or_default()
             .push(relation);
+    }
+    let mut defined = parsed
+        .facts
+        .iter()
+        .map(|atom| atom.predicate.as_str())
+        .chain(parsed.rules.iter().map(|rule| rule.head.predicate.as_str()));
+    if let Some(name) =
+        defined.find(|name| needed.contains(*name) && by_predicate.contains_key(*name))
+    {
+        return Err(BridgeError::Program(format!(
+            "program defines governed input predicate `{name}`"
+        )));
     }
     for predicate in &needed {
         let Some(predicate_relations) = by_predicate.get(predicate.as_str()) else {

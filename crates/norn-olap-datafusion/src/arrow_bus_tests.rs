@@ -101,14 +101,21 @@ async fn one_snapshot_feeds_closure_sql_forecast_plan_and_ocel_and_fails_closed(
     let out = DatalogOutput { predicate: "reach", columns: &[("ancestor", Text), ("component", Text)] };
     let bus = ArrowSnapshotBus::new(8);
     let [part, bom] = snapshot("x", COSTS, "0.5");
-    let supply = table("Supply name:0:t=a,b cost:2:f=1,5 cap:0:f=10,90");
-    let ev = table("Ev id:1:t=e1,e2,e3 act:0:t=create,approve,ship ts:0:i=0,100,400");
-    let rel = table("Rel ev:0:t=e3,e1,e2 ty:0:t=order,order,order ob:0:t=o1,o1,o1");
+    let [supply, ev, rel] = ["Supply name:0:t=a,b cost:2:f=1,5 cap:0:f=10,90", "Ev id:1:t=e1,e2,e3 act:0:t=create,approve,ship ts:0:i=0,100,400", "Rel ev:0:t=e3,e1,e2 ty:0:t=order,order,order ob:0:t=o1,o1,o1"].map(table);
     bus.publish(1, &[part, bom, demand(1500), supply, ev, rel]).unwrap();
     let dag = bus.read(&level(3), &edges).unwrap();
     let rel_in = |batch| DatalogRelation { predicate: "bom", batch, columns: &["parent", "child"], acyclic: true };
-    let closure = evaluate_recursive(REACH, &[rel_in(dag.table("Bom").unwrap())], &out, BUDGET).unwrap();
-    assert_eq!((closure.batch.num_rows(), &closure.label), (20, &level(1)));
+    let (batch, b) = (dag.table("Bom").unwrap(), DatalogBudget::new);
+    let closure = evaluate_recursive(REACH, &[rel_in(batch)], &out, b(6,20)).unwrap();
+    assert_eq!((closure.input_facts, closure.batch.num_rows(), &closure.label), (6,20, &level(1)));
+    let (empty, split) = (batch.slice(0,0), [batch.slice(0,3), batch.slice(3,3)]);
+    for (input, clause) in [(batch, "bom(1,2)."), (&empty, "bom(A,B) :- injected(A,B).")] {
+        assert!(matches!(evaluate_recursive(&format!("injected(1,2). {clause} {REACH}"), &[rel_in(input)], &out, BUDGET), Err(crate::datalog_bridge::BridgeError::Program(e)) if e == "program defines governed input predicate `bom`"));
+    }
+    let combined = evaluate_recursive(REACH, &split.each_ref().map(rel_in), &out, BUDGET).unwrap();
+    assert_eq!((&combined.batch, combined.input_facts, &combined.label), (&closure.batch, 6, &closure.label));
+    let zero = evaluate_recursive(REACH, &[rel_in(&empty)], &out, b(0,0)).unwrap();
+    assert_eq!((zero.input_facts, zero.batch.num_rows(), &zero.label), (0,0,&level(1)));
     let closure_marks = label_markings(&closure.label);
     let ctx = SessionContext::new();
     closure.register(&ctx, "reach").unwrap();
@@ -137,11 +144,10 @@ async fn one_snapshot_feeds_closure_sql_forecast_plan_and_ocel_and_fails_closed(
     let cyclic = bus.read(&level(3), &edges).unwrap();
     let raw: ArrayRef = Arc::new(StringArray::from(vec!["a"]));
     let bare = RecordBatch::try_from_iter([("parent", Arc::clone(&raw)), ("child", raw)]).unwrap();
-    let (dag, cyc, b) = (dag.table("Bom").unwrap(), cyclic.table("Bom").unwrap(), DatalogBudget::new);
     for (batch, budget, refusal) in [
-        (dag, b(5, 64), "InputBudget { limit: 5 }"),
-        (dag, b(64, 19), "OutputBudget { limit: 19, derived: 20 }"),
-        (cyc, BUDGET, r#"Cycle { predicate: "bom", node: "p0" }"#),
+        (batch, b(5, 64), "InputBudget { limit: 5 }"),
+        (batch, b(64, 19), "OutputBudget { limit: 19, derived: 20 }"),
+        (cyclic.table("Bom").unwrap(), BUDGET, r#"Cycle { predicate: "bom", node: "p0" }"#),
         (&bare, BUDGET, r#"Ungoverned { predicate: "bom", column: "norn.rows_label" }"#),
     ] { assert_eq!(format!("{:?}", evaluate_recursive(REACH, &[rel_in(batch)], &out, budget).unwrap_err()), refusal); }
 }
