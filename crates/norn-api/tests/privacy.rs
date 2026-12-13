@@ -27,7 +27,7 @@ use norn_api::privacy::{
 use norn_api::privacy_guard::{NornGuardRef, NornGuardRequest, NornGuarded, guard};
 use norn_api::refusal::Refusal;
 use norn_api::scope::{CellScope, ScopeQuery as Sq};
-use norn_cell::engine::{NativeEngine, SqlEngine as _, SqlValue};
+use norn_cell::engine::{NativeEngine, SqlValue};
 use norn_cell::{CellError, CommitBatch, FactWriteRow, HostStore, Model};
 use norn_ir::RuntimeValue as V;
 use norn_testkit::hegel;

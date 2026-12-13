@@ -2,19 +2,19 @@
 //! page per call, decided here and fetched by a host's egress client, never
 //! by the kernel.
 //!
-//! [`WebFetchPolicy`] fails closed: an empty or unlisted domain, a scheme
+//! `WebFetchPolicy` fails closed: an empty or unlisted domain, a scheme
 //! other than HTTPS, credentials in the URL, an IP literal and an internal
 //! host name are refused before a connection opens, and the body is refused
 //! once it passes the byte cap. The host's transport resolves the admitted
 //! name itself and refuses any internal address (loopback, private,
 //! link-local, cloud metadata) it resolves to, with no proxy or redirect, as
 //! `norn-cell-rivet`'s pinned egress client does. A
-//! [`WebFetchReach::LocalStub`] policy admits plain HTTP and loopback for
+//! `WebFetchReach::LocalStub` policy admits plain HTTP and loopback for
 //! deterministic local test stubs only.
 //!
-//! [`receipt`] turns an admitted response into clean text with a SHA-256
+//! `receipt` turns an admitted response into clean text with a SHA-256
 //! evidence digest of the exact bytes read, stamped
-//! [`IntegrityLevel::Untrusted`] under the [`UNTRUSTED_WEB_MARKING`] marking:
+//! `IntegrityLevel::Untrusted` under the `UNTRUSTED_WEB_MARKING` marking:
 //! a host that keeps fetched content records it under that marking, so every
 //! value read from it is untrusted and reaches governed state only through an
 //! approved `Norn.endorse`.

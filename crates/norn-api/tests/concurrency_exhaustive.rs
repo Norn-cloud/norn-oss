@@ -112,7 +112,10 @@ fn live_order(batch: &LiveBatch, order: [usize; 3]) {
 
 fn schedule(tc: &hegel::TestCase) -> [usize; 3] {
     let order = tc.draw(hegel::generators::permutations(vec![0_usize, 1, 2]));
-    order.try_into().expect("three operations")
+    match order.as_slice() {
+        [a, b, c] => [*a, *b, *c],
+        _ => unreachable!("three operations"),
+    }
 }
 
 #[hegel::test(crate::hegel_cases(12))]

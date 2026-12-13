@@ -11,7 +11,7 @@ const DEFINITIONS: [u8; 32] = [7; 32];
 const FRAME: [u8; 32] = [3; 32];
 const MULTIPLIER: &str = r"[-+]?([0-9]{1,3}|[1-9][0-9]{17,19})(/[-+]?[0-9]{0,3}){0,2}|[x. ]{0,2}";
 
-fn dot(left: impl IntoIterator<Item = i128>, right: impl IntoIterator<Item = &i64>) -> i128 {
+fn dot<'a>(left: impl IntoIterator<Item = i128>, right: impl IntoIterator<Item = &'a i64>) -> i128 {
     let terms = left.into_iter().zip(right);
     terms.map(|(a, b)| a.saturating_mul(i128::from(*b))).sum()
 }
@@ -143,7 +143,8 @@ fn farkas_verdict_matches_exact_rational_reference(tc: hegel::TestCase) {
     let overflow = mode == 3 && multipliers.len() >= 3;
     match mode {
         1 => {
-            multipliers[tc.draw(ints(0_usize, weights.len()))] = tc.draw(gs::from_regex(MULTIPLIER))
+            multipliers[tc.draw(ints(0_usize, weights.len()))] =
+                tc.draw(gs::from_regex(MULTIPLIER));
         }
         2 if tc.draw(gs::booleans()) => drop(multipliers.pop()),
         2 => multipliers.push("1".to_owned()),
@@ -246,7 +247,7 @@ fn finite_enumeration_matches_pointwise_reference(tc: hegel::TestCase) {
         certificate,
     };
     let verdict = verify(&goal, &bound, &budget).map(|sealed| sealed.binding());
-    assert_eq!(verdict, expected.map_or(Ok(goal.binding()), Err));
+    assert_eq!(verdict, expected.map_or_else(|| Ok(goal.binding()), Err));
 }
 
 #[test]

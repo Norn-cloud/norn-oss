@@ -215,7 +215,7 @@ fn withheld_values_never_change_a_population_only_response(tc: hegel::TestCase) 
         (i.as_deref(), m.as_deref())
     }
     let secret = || {
-        let input = gs::from_regex("[0-9]{1,5}([.][0-9]{1,2})?");
+        let input = gs::from_regex("(0|[1-9][0-9]{0,4})([.][0-9]{1,2})?");
         let metal = gs::from_regex("gold|silver|copper|[a-z]{1,6}");
         let input = tc.draw(gs::booleans()).then(|| tc.draw(input));
         (input, tc.draw(gs::booleans()).then(|| tc.draw(metal)))
@@ -378,7 +378,15 @@ fn rows_hidden_from_the_caller_never_count_toward_the_scan_bound(tc: hegel::Test
     let total = within("few").unwrap().total.unwrap();
     assert_eq!((total.count, total.approximate), (8, false));
     match within("full") {
-        Ok(page) => assert!(hidden + 8 <= BOUND && page.records.len() == hidden + 8),
+        Ok(page) => {
+            let total = page.total.unwrap();
+            assert!(hidden + 8 <= BOUND);
+            assert_eq!((total.count, total.approximate), (hidden + 8, false));
+            assert_eq!(
+                page.records.len(),
+                (hidden + 8).min(norn_api::object_query::DEFAULT_LIMIT)
+            );
+        }
         Err(refused) => {
             assert!(hidden + 8 > BOUND);
             assert_eq!(

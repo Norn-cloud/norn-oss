@@ -29,6 +29,9 @@
 //!   that is already the active one installs nothing (`unchanged`).
 
 mod disclosure;
+mod refusals;
+
+pub use refusals::live_law_refusal;
 
 use std::collections::BTreeMap;
 
@@ -44,7 +47,7 @@ use crate::authz::Operation;
 use crate::definition_routes::DefinitionKinds;
 use crate::host::{DevHost, reopen_model, serves_actions};
 use crate::kernel_set::{self, AdmittedSet, KernelRefusal};
-use crate::refusal::{Refusal, RefusalDiagnostic, RefusalSpan};
+use crate::refusal::{Refusal, RefusalDiagnostic};
 use crate::scope::ScopeQuery;
 
 /// The plan route.
@@ -650,80 +653,6 @@ fn install_input(
         installed_at: installed_at.max(active.installed_at.saturating_add(1)),
         layout: None,
     }
-}
-
-/// HOST-INSTALL-LIVE-1: the definitions refusal of a store's live-law
-/// check, which every install runs at the shared install boundary
-/// (`norn_cell`'s migration preflight, over the migration candidate's view):
-/// a violation is an error finding naming the object and the law; an object
-/// no candidate law could be evaluated on is a `defs.live_data_unchecked`
-/// finding (published as a warning) that holds the set back by its code; too
-/// many objects to check is `defs.live_data_unbounded`. `None` for any other
-/// error.
-#[must_use]
-pub fn live_law_refusal(error: &CellError) -> Option<Refusal> {
-    if let CellError::DefinitionLawUnbounded { object_type, limit } = error {
-        return Some(conflict(
-            codes::LIVE_DATA_UNBOUNDED,
-            "the change would need more stored objects checked than one plan evaluates",
-            format!(
-                "a change that alters the laws of {object_type} is checked against at most {limit} stored objects"
-            ),
-        ));
-    }
-    let CellError::DefinitionLawRefused { findings, .. } = error else {
-        return None;
-    };
-    let diagnostics: Vec<RefusalDiagnostic> = findings
-        .iter()
-        .map(|finding| RefusalDiagnostic {
-            code: if finding.unchecked {
-                codes::LIVE_DATA_UNCHECKED
-            } else {
-                codes::LIVE_DATA_VIOLATION
-            }
-            .to_owned(),
-            severity: if finding.unchecked {
-                "warning"
-            } else {
-                "error"
-            }
-            .to_owned(),
-            message: finding.message.clone(),
-            law: finding.law.clone(),
-            span: Some(RefusalSpan {
-                pointer: format!("/objects/{}/{}", finding.object_type, finding.id),
-            }),
-            witness: None,
-        })
-        .collect();
-    Some(
-        held_back(&diagnostics)
-            .unwrap_or_else(|| Refusal::host("a refused live-law check carried no finding")),
-    )
-}
-
-/// The live-data refusal of `findings`, if any is an error: a violation or
-/// an object no candidate law could be evaluated on.
-fn held_back(findings: &[RefusalDiagnostic]) -> Option<Refusal> {
-    let errors: Vec<RefusalDiagnostic> = findings
-        .iter()
-        .filter(|finding| finding.severity == "error" || finding.code == codes::LIVE_DATA_UNCHECKED)
-        .cloned()
-        .collect();
-    if errors.is_empty() {
-        return None;
-    }
-    let mut refusal = conflict(
-        codes::LIVE_DATA_REFUSED,
-        "stored objects break the candidate laws; the definitions are held back",
-        format!(
-            "{} stored object finding(s); correct the objects or the laws, then plan again. Nothing was changed",
-            errors.len()
-        ),
-    );
-    refusal.diagnostics = errors;
-    Some(refusal)
 }
 
 /// `POST /v1/cell/definitions:plan`: what applying the submission over the

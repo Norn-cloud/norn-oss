@@ -149,7 +149,7 @@ fn a_count_is_the_lists_total_and_an_unlistable_type_has_none(tc: hegel::TestCas
                 approximate: seen > limit,
             }
         });
-        assert_eq!(counts.get(ty).copied(), expected, "{}", ty);
+        assert_eq!(counts.get(ty).copied(), expected, "{ty}");
         let listed = get_object_query(
             &cell,
             &scope,
