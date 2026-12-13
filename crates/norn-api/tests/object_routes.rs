@@ -86,8 +86,8 @@ fn host() -> (DevHost<NativeEngine>, tempfile::TempDir) {
         let rows = fixture_writes();
         let batch = crate::cell_fixture::writes(key.clone(), query_support::CLOCK, rows);
         store.commit(&batch).unwrap();
-        let mut cell = norn_cell::SqliteCell::new(store, &key, |_| BTreeMap::new()).unwrap();
-        capture_quality(&mut cell, 80_000, "bad-source");
+        let cell = norn_cell::SqliteCell::new(store, &key, |_| BTreeMap::new()).unwrap();
+        let _ = capture_quality(cell, 80_000, "bad-source");
     }
     let store = HostStore::open(&path, model, StoreOptions::default()).unwrap();
     let host = DevHost::from_store(store, physical(), |command| command.payload.clone())
