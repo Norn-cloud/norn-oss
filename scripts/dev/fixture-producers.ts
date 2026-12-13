@@ -29,7 +29,7 @@ const layouts: readonly ((value: unknown) => string)[] = [
 
 export function layoutOf(file: string): (value: unknown) => string {
   const path = join(root, file)
-  if (file.startsWith("registry/") || !existsSync(path)) return canonicalJson
+  if (file.startsWith("registry/") || file.startsWith("crates/") || !existsSync(path)) return canonicalJson
   const text = readFileSync(path, "utf8")
   const value = parseArtifactJson(text)
   return layouts.find(layout => layout(value) === text) ?? canonicalJson

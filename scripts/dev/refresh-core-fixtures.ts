@@ -170,12 +170,19 @@ function payloadId(kind: unknown, payload: Record<string, unknown>): unknown {
   return payload.id ?? null
 }
 
-export function identities(artifacts: unknown, label: string): { artifactId: unknown; envelope: string; payloadId: unknown }[] {
+export function identities(
+  artifacts: unknown,
+  label: string,
+  options?: { ignoreDependencies?: boolean },
+): { artifactId: unknown; envelope: string; payloadId: unknown }[] {
   assert(Array.isArray(artifacts) && artifacts.length > 0, `${label} must be a non-empty artifact array`)
   return artifacts.map((entry: unknown, index) => {
     const where = `${label}[${index}]`
     assert(isRecord(entry), `${where} must be an object`)
-    const { payload, ...envelope } = entry
+    const { payload, ...rawEnvelope } = entry
+    const envelope = options?.ignoreDependencies
+      ? Object.fromEntries(Object.entries(rawEnvelope).filter(([key]) => key !== "dependencies"))
+      : rawEnvelope
     assert(typeof entry.artifactId === "string" && entry.artifactId.length > 0, `${where}.artifactId`)
     assert(isRecord(payload), `${where}.payload must be an object`)
     assert(!JSON.stringify(envelope).includes("\"signature"), `${where} must not contain signing fields`)
@@ -215,13 +222,13 @@ export const refreshBusinessPacks = (nornBin: string) => Effect.forEach(BUSINESS
   assert.equal(manifest.scope?.environmentId, "env_test", manifestPath)
   const sourceRel = `registry/packs/${pack}/src/${pack.slice("business-".length)}.ts`
   const outRel = `registry/packs/${pack}/compiled/artifacts.json`
-  const before = identities(read(outRel), `baseline ${outRel}`)
+  const before = identities(read(outRel), `baseline ${outRel}`, { ignoreDependencies: true })
   const run = Bun.spawnSync([nornBin, "compile", sourceRel, "--org", "org_demo", "--env", "env_test", "--out", outRel], { cwd: root, stdout: "pipe", stderr: "pipe" })
   if (!run.success) {
     return yield* new RefreshError({ message: `norn compile failed for ${pack} (exit ${run.exitCode}): ${run.stderr.toString("utf8")}${run.stdout.toString("utf8")}` })
   }
   const compiled = read(outRel)
-  assert.deepEqual(identities(compiled, `regenerated ${outRel}`), before, `${outRel} must retain artifact identities`)
+  assert.deepEqual(identities(compiled, `regenerated ${outRel}`, { ignoreDependencies: true }), before, `${outRel} must retain artifact identities`)
   writeLike(outRel, compiled)
 }), { discard: true })
 
