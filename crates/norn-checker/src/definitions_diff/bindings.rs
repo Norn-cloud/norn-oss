@@ -65,13 +65,9 @@ fn consumers(instances: &[PackInstance]) -> BTreeMap<(ScopeKey, &str), Consumer<
             Entry::Occupied(mut slot) => {
                 let consumer = slot.get_mut();
                 consumer.instance = None;
+                consumer.imports.extend(canonical_imports(instance));
                 for binding in consumer.imports.values_mut() {
                     *binding = Binding::Duplicate;
-                }
-                for alias in instance.imports.keys() {
-                    consumer
-                        .imports
-                        .insert(norn_canonical::nfc(alias), Binding::Duplicate);
                 }
             }
         }
