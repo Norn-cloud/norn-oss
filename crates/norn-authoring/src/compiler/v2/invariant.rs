@@ -30,7 +30,7 @@ fn rewrite_snapshot_alias(program: &mut CoreProgram, alias: &str) {
     fn visit(current: &mut Block, alias: &str) {
         for binding in &mut current.lets {
             match &mut binding.op {
-                Op::Read { path } | Op::Exists { path } => path.alias = alias.to_owned(),
+                Op::Read { path } | Op::Exists { path } => alias.clone_into(&mut path.alias),
                 Op::If {
                     then, otherwise, ..
                 } => {
@@ -38,13 +38,24 @@ fn rewrite_snapshot_alias(program: &mut CoreProgram, alias: &str) {
                     visit(otherwise, alias);
                 }
                 Op::Fold { step, .. } => visit(step, alias),
-                _ => {}
+                Op::Const { .. }
+                | Op::Param { .. }
+                | Op::Un { .. }
+                | Op::Bin { .. }
+                | Op::Div { .. }
+                | Op::DateAddMonths { .. }
+                | Op::Match { .. }
+                | Op::Unwrap { .. }
+                | Op::Field { .. }
+                | Op::Declassify { .. }
+                | Op::Endorse { .. }
+                | Op::ReadSetting { .. } => {}
             }
         }
     }
     visit(&mut program.body, alias);
-    for table in &mut program.tables {
-        for arm in &mut table.arms {
+    for table in program.tables.iter_mut() {
+        for arm in table.arms.iter_mut() {
             if let Some(guard) = &mut arm.guard {
                 visit(guard, alias);
             }
