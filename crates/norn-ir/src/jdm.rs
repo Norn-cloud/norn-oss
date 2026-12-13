@@ -11,8 +11,9 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::JsonValue;
 use crate::members::present_non_null;
-use crate::{JsonValue, ZenExpression};
+use crate::v2::core::CoreProgram;
 
 /// The JDM `contentType` emitted by `jdm-editor`.
 pub const JDM_CONTENT_TYPE: &str = "application/vnd.gorules.decision";
@@ -356,8 +357,12 @@ pub struct JdmTableOutput {
 }
 
 /// One decision-table row: a stable `_id`, an optional `_description`, and one
-/// ZEN Expression cell per column id (unary tests for inputs, expressions for
-/// outputs). An empty cell matches anything.
+/// typed Core program cell per present column id.
+///
+/// An absent input cell is a wildcard matching any value. For unary input cells
+/// (columns declaring `field`), the subject is `Op::Param` index 0 named `"$"`
+/// of the declared column type, bound exclusively by the evaluator; malformed
+/// present cells are rejected.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct JdmTableRow {
     #[serde(rename = "_id")]
@@ -371,7 +376,7 @@ pub struct JdmTableRow {
     #[schemars(with = "String")]
     pub description: Option<String>,
     #[serde(flatten)]
-    pub cells: BTreeMap<String, ZenExpression>,
+    pub cells: BTreeMap<String, CoreProgram>,
 }
 
 /// Expression-node content (`ExpressionNodeContent`).
@@ -405,7 +410,7 @@ pub struct JdmExpressionContent {
 pub struct JdmExpression {
     pub id: String,
     pub key: String,
-    pub value: ZenExpression,
+    pub value: CoreProgram,
 }
 
 /// Switch-node content (`SwitchNodeContent`).
@@ -428,10 +433,9 @@ pub struct JdmSwitchContent {
 #[serde(deny_unknown_fields)]
 pub struct JdmSwitchStatement {
     pub id: String,
-    /// Boolean ZEN Expression; empty means the default branch.
-    pub condition: ZenExpression,
-    /// Editor default-branch marker. Evaluation treats an empty `condition`
-    /// as the default branch; this flag is editor metadata.
+    /// Boolean Core program condition for this switch branch.
+    pub condition: CoreProgram,
+    /// Editor default-branch marker.
     #[serde(rename = "isDefault", default, skip_serializing_if = "Option::is_none")]
     pub is_default: Option<bool>,
 }
@@ -497,8 +501,8 @@ pub struct OrderedFold {
     pub item_schema: crate::rule::JsonObject,
     /// Closed schema of the initial and every subsequent accumulator.
     pub accumulator_schema: crate::rule::JsonObject,
-    /// Exact expression evaluated once against the node input.
-    pub initial: crate::ZenExpression,
+    /// Exact Core program evaluated once against the node input.
+    pub initial: CoreProgram,
     #[serde(deserialize_with = "crate::members::deserialize_u32")]
     pub max_items: u32,
     /// Canonical encoded byte bound, checked initially and after every step.

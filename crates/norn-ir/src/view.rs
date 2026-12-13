@@ -17,6 +17,8 @@ use serde::{Deserialize, Serialize};
 use crate::members::{IrVersion01, WholeNumber, present_non_null};
 use crate::metric::TimeGrain;
 use crate::rule::JsonObject;
+use crate::v2::core::{CoreProgram, Op, ReadPath};
+use crate::v2::idx::Idx;
 
 /// Primitive-basis classification of an artifact as Source, Derived, Mutation, or Effect.
 /// Derived views must be pure, deterministic, and declared over Source facts and other views.
@@ -163,9 +165,9 @@ pub struct RelationalPlan {
 pub enum ViewNode {
     /// Every readable row of one declared input; its grain is the object id.
     Scan(ScanNode),
-    /// Rows whose ZEN predicate is `true`.
+    /// Rows whose Boolean Core predicate is `true`.
     Filter(FilterNode),
-    /// Exactly the listed columns, each a typed ZEN expression over the row.
+    /// Exactly the listed columns, each a typed Core program over the row.
     Project(ProjectNode),
     /// A join along a declared link or a declared key equivalence.
     Join(JoinNode),
@@ -188,24 +190,25 @@ pub struct ScanNode {
 }
 
 /// Keeps the rows for which `predicate` is `true`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FilterNode {
     /// The node filtered.
     pub input: String,
-    /// A Boolean ZEN expression over `input.<column>`.
-    pub predicate: String,
+    /// A Boolean Core program over `input.<column>` (`Op::Read` with alias `"input"`, no hops).
+    pub predicate: CoreProgram,
 }
 
 /// One output column of a projection.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProjectColumn {
     /// The output column name.
     pub name: String,
-    /// A ZEN expression over `input.<column>`; `input.c` alone passes the
-    /// column through with its full contract.
-    pub expression: String,
+    /// A Core program over `input.<column>` (`Op::Read` with alias `"input"`,
+    /// no hops); a direct single-read program passes the column through with
+    /// its full contract (see [`ProjectColumn::direct_input_column`]).
+    pub expression: CoreProgram,
     /// What readers call the column (Studio's Business view); `name` stays
     /// its id. Kept wherever the column passes through unchanged.
     #[serde(
@@ -215,6 +218,43 @@ pub struct ProjectColumn {
     )]
     #[schemars(with = "String")]
     pub label: Option<String>,
+}
+
+impl ProjectColumn {
+    /// If `self.expression` is a direct column pass-through (`input.<column>`
+    /// with no parameters, match tables, hops, extra bindings, or
+    /// transformations), returns the source column name.
+    #[must_use]
+    pub fn direct_input_column(&self) -> Option<&str> {
+        direct_input_column(&self.expression)
+    }
+}
+
+/// Whether `program` is a direct `input.<column>` projection: empty `params`
+/// and `tables`, one let binding `id == 0` with `Op::Read` (`alias == "input"`,
+/// empty `hops`), and `body.result == 0`.
+#[must_use]
+pub fn direct_input_column(program: &CoreProgram) -> Option<&str> {
+    if !program.params.is_empty() || !program.tables.is_empty() {
+        return None;
+    }
+    let [only] = program.body.lets.as_slice() else {
+        return None;
+    };
+    if only.id.raw() != 0 || program.body.result != only.id {
+        return None;
+    }
+    match &only.op {
+        Op::Read {
+            path:
+                ReadPath {
+                    alias,
+                    hops,
+                    property,
+                },
+        } if alias == "input" && hops.is_empty() => Some(property.as_str()),
+        _ => None,
+    }
 }
 
 /// Outputs exactly the listed columns; the input grain must pass through.

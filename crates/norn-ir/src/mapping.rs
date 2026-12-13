@@ -7,7 +7,7 @@ use crate::members::present_non_null;
 use crate::provenance::InstanceProvenance;
 use crate::rule::JsonObject;
 use crate::v2::core::CoreProgram;
-use crate::{LinkId, ObjectTypeName, PropertyId, RuntimeObject, ZenExpression};
+use crate::{LinkId, ObjectTypeName, PropertyId, RuntimeObject};
 
 pub mod source_acl;
 
@@ -94,15 +94,6 @@ pub struct MemberInterpretation {
     pub source: crate::definition_catalog::MemberRef,
     /// Corresponding target identity, resolved within the pinned target layer.
     pub target: crate::definition_catalog::MemberRef,
-    /// Absent means identity. Expressions require checked conformance;
-    /// declaring one does not establish preservation.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "ZenExpression")]
-    pub transform: Option<ZenExpression>,
 }
 
 /// An interface-scoped mapping from one source schema: the payload of a
@@ -480,14 +471,14 @@ pub struct ObjectMap {
         deserialize_with = "present_non_null",
         skip_serializing_if = "Option::is_none"
     )]
-    #[schemars(with = "String")]
-    pub when: Option<ZenExpression>,
-    /// The object's key: a text expression over `input` (the subject rule).
-    pub subject: ZenExpression,
-    /// The source record's identity in the source system (`input.name`): a
-    /// text expression over `input`, recorded as provenance. Several source
-    /// identities may resolve to one object; this is never a key property.
-    pub source_record: ZenExpression,
+    #[schemars(with = "CoreProgram")]
+    pub when: Option<CoreProgram>,
+    /// The object's key: a text Core program over `input` (the subject rule).
+    pub subject: CoreProgram,
+    /// The source record's identity in the source system: a text Core program
+    /// over `input`, recorded as provenance. Several source identities may
+    /// resolve to one object; this is never a key property.
+    pub source_record: CoreProgram,
     /// Property maps. Omitted when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub properties: Vec<PropertyMap>,
@@ -564,9 +555,9 @@ pub struct MapTarget {
 pub struct PropertyMap {
     /// The target property (stored, never computed or a lifecycle property).
     pub property: PropertyId,
-    /// The value: an expression over the parent `input`, or over each
+    /// The value: a Core program over the parent `input`, or over each
     /// matching child row's `input` when `nested` is present.
-    pub value: ZenExpression,
+    pub value: CoreProgram,
     /// The parent collection and child-row predicate for a nested pivot.
     /// Exactly one matching row supplies `value`; more than one is refused.
     /// Omitted for a direct property expression.
@@ -588,9 +579,9 @@ pub struct NestedPropertySource {
     pub dataset: String,
     /// The parent dataset field holding rows of `dataset`.
     pub field: String,
-    /// A non-null boolean expression over a child row's `input`.
+    /// A non-null boolean Core program over a child row's `input`.
     #[serde(rename = "where")]
-    pub predicate: ZenExpression,
+    pub predicate: CoreProgram,
 }
 
 /// One link rule: the produced object links to the object another map
@@ -613,11 +604,11 @@ pub struct LinkMap {
     /// table instead of treating it as a Norn object key.
     #[serde(default, skip_serializing_if = "is_false")]
     pub identity_binding: bool,
-    /// The linked object's key: a nullable text expression over `input`
+    /// The linked object's key: a nullable text Core program over `input`
     /// (`null`: no link). Reviewed reference evidence may bind several
     /// disjoint nullable chunks for one link. They resolve once per record;
     /// multiple non-null chunks refuse rather than emitting duplicate effects.
-    pub key: ZenExpression,
+    pub key: CoreProgram,
 }
 
 /// One lifecycle observation rule of a lifecycle property.
@@ -631,15 +622,15 @@ pub struct LinkMap {
 pub struct LifecycleMap {
     /// The lifecycle property.
     pub property: PropertyId,
-    /// The observed target state: a nullable expression over `input` whose
+    /// The observed target state: a nullable Core program over `input` whose
     /// non-null values are states of the property's lifecycle.
     #[serde(
         default,
         deserialize_with = "present_non_null",
         skip_serializing_if = "Option::is_none"
     )]
-    #[schemars(with = "String")]
-    pub state: Option<ZenExpression>,
+    #[schemars(with = "CoreProgram")]
+    pub state: Option<CoreProgram>,
     /// Legacy form naming the observed declared transition. Its destination
     /// state becomes the lifecycle snapshot. `null` means no observation.
     #[serde(
@@ -647,8 +638,8 @@ pub struct LifecycleMap {
         deserialize_with = "present_non_null",
         skip_serializing_if = "Option::is_none"
     )]
-    #[schemars(with = "String")]
-    pub transition: Option<ZenExpression>,
+    #[schemars(with = "CoreProgram")]
+    pub transition: Option<CoreProgram>,
     /// The terminal state a source delete of the record means (`cancelled`),
     /// reached by observed transitions when the lifecycle declares a unique
     /// shortest path to it; otherwise the deleted object is tombstoned
