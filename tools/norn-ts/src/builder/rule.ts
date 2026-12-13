@@ -1,7 +1,7 @@
 import type { Json } from "../canonical.ts"
 import type { ScopeDimension } from "./access.ts"
 import { type BuildDiagnostic, Diagnostics, type SourceLocation, located } from "./diagnostics.ts"
-import { type EnvelopeOptions, type DependencyPin, envelope, pinnedDependencies } from "./envelope.ts"
+import { type EnvelopeOptions, type DependencyPin, envelope, isDottedId, pinnedDependencies } from "./envelope.ts"
 import type { ObjectSchema } from "./schema.ts"
 import type { Localized } from "./labels.ts"
 
@@ -99,13 +99,12 @@ export type DecisionBuildResult =
   | { readonly ok: true; readonly artifact: Json }
   | { readonly ok: false; readonly diagnostics: ReadonlyArray<BuildDiagnostic> }
 
-const RULE_ID = /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/
 const omitEmpty = <T>(list: ReadonlyArray<T>): ReadonlyArray<T> | undefined => (list.length === 0 ? undefined : list)
 
 /** Lower one decision to its RuleIR v2 `rule` artifact. */
 export function lowerDecision(def: DecisionDef, options: EnvelopeOptions): DecisionBuildResult {
   const diagnostics = new Diagnostics()
-  if (!RULE_ID.test(def.id)) diagnostics.report("NORN-FLOW-LITERAL", `rule id ${JSON.stringify(def.id)} must be dotted lower-case segments (commerce.rule.credit_hold)`, def.at)
+  if (!isDottedId(def.id)) diagnostics.report("NORN-FLOW-LITERAL", `rule id ${JSON.stringify(def.id)} must be dotted lower-case segments (commerce.rule.credit_hold)`, def.at)
   if (!diagnostics.empty) return { ok: false, diagnostics: diagnostics.items }
   const payload = {
     ruleId: def.id,

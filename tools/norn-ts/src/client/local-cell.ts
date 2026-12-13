@@ -1,3 +1,4 @@
+import { Schema } from "effect"
 import type { MaskedField, OptimisticPreview, Refusal, RevealPrompt } from "../v2/hooks.ts"
 
 export interface LocalActionMsg {
@@ -54,14 +55,15 @@ export interface CellWasm<Cell extends { apply: (delta: string) => void }> {
   readonly explain: (refusal: string) => string
 }
 
+const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown))
 const text = (value: unknown): string => (typeof value === "string" ? value : JSON.stringify(value))
 
 export function wasmLocalCell<Cell extends { apply: (delta: string) => void }>(wasm: CellWasm<Cell>, definitions: unknown, snapshot: unknown): LocalCell {
   const cell = wasm.loadSnapshot(text(definitions), text(snapshot))
   return {
     preflight: (msg, token, nowMs) =>
-      JSON.parse(wasm.preflight(JSON.stringify(msg), cell, BigInt(Math.max(0, Math.floor(nowMs))), token === null ? undefined : JSON.stringify(token))) as LocalPreflight,
-    explain: (refusal) => JSON.parse(wasm.explain(JSON.stringify(refusal))) as Explanation,
+      decodeJson(wasm.preflight(JSON.stringify(msg), cell, BigInt(Math.max(0, Math.floor(nowMs))), token === null ? undefined : JSON.stringify(token))) as LocalPreflight,
+    explain: (refusal) => decodeJson(wasm.explain(JSON.stringify(refusal))) as Explanation,
     apply: (delta) => cell.apply(text(delta)),
   }
 }

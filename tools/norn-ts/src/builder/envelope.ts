@@ -1,3 +1,4 @@
+import { Schema } from "effect"
 /**
  * The artifact envelope every builder emits (`irVersion` 0.1). Scope and
  * provenance are install-time facts from {@link EnvelopeOptions}, never part
@@ -5,6 +6,8 @@
  * produce the same bytes.
  */
 import { type Json, toJson } from "../canonical.ts"
+
+export const isDottedId = Schema.is(Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/)))
 
 export interface EnvelopeOptions {
   /** Envelope scope (`orgId`, `environmentId`, …). */

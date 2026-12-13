@@ -1,7 +1,7 @@
 import type { Json } from "../canonical.ts"
 import { type BuildDiagnostic, Diagnostics, type SourceLocation, located } from "./diagnostics.ts"
 import type { ExtensionDef, ObjectTypeDef } from "./entity.ts"
-import { type EnvelopeOptions, type DependencyPin, envelope, pinnedDependencies } from "./envelope.ts"
+import { type EnvelopeOptions, type DependencyPin, envelope, isDottedId, pinnedDependencies } from "./envelope.ts"
 import type { InputGroup, Labels, ObjectSchema } from "./schema.ts"
 import type { PredicateWindow, SliceDecl } from "./rule.ts"
 import type { Localized } from "./labels.ts"
@@ -272,7 +272,6 @@ export type ActionBuildResult =
   | { readonly ok: true; readonly artifact: Json }
   | { readonly ok: false; readonly diagnostics: ReadonlyArray<BuildDiagnostic> }
 
-const ACTION_ID = /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/
 const omitEmpty = <T>(list: ReadonlyArray<T>): ReadonlyArray<T> | undefined => (list.length === 0 ? undefined : list)
 
 function labelledInput(def: ActionDef): ObjectSchema {
@@ -287,7 +286,7 @@ function labelledInput(def: ActionDef): ObjectSchema {
 /** Lower one action to its `action` artifact (`<id>.action`). */
 export function lowerAction(def: ActionDef, options: EnvelopeOptions): ActionBuildResult {
   const diagnostics = new Diagnostics()
-  if (!ACTION_ID.test(def.id)) diagnostics.report("NORN-FLOW-LITERAL", `action id ${JSON.stringify(def.id)} must be dotted lower-case segments (commerce.sales_order.approve)`, def.at)
+  if (!isDottedId(def.id)) diagnostics.report("NORN-FLOW-LITERAL", `action id ${JSON.stringify(def.id)} must be dotted lower-case segments (commerce.sales_order.approve)`, def.at)
   if (!diagnostics.empty) return { ok: false, diagnostics: diagnostics.items }
   const payload = {
     actionId: def.id,

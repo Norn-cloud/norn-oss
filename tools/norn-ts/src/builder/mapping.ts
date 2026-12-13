@@ -15,7 +15,7 @@
  */
 import type { Json } from "../canonical.ts"
 import { type BuildDiagnostic, Diagnostics, type SourceLocation, located } from "./diagnostics.ts"
-import { type EnvelopeOptions, envelope } from "./envelope.ts"
+import { type EnvelopeOptions, envelope, isDottedId } from "./envelope.ts"
 
 export interface SourceBinding {
   readonly schemaId: string
@@ -78,7 +78,6 @@ export type MappingBuildResult =
   | { readonly ok: true; readonly artifact: Json }
   | { readonly ok: false; readonly diagnostics: ReadonlyArray<BuildDiagnostic> }
 
-const MAPPING_ID = /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/
 const omitEmpty = <T>(list: ReadonlyArray<T> | undefined): ReadonlyArray<T> | undefined => (list === undefined || list.length === 0 ? undefined : list)
 
 /**
@@ -88,7 +87,7 @@ const omitEmpty = <T>(list: ReadonlyArray<T> | undefined): ReadonlyArray<T> | un
  */
 export function lowerMapping(def: MappingDef, options: EnvelopeOptions): MappingBuildResult {
   const diagnostics = new Diagnostics()
-  if (!MAPPING_ID.test(def.id)) diagnostics.report("NORN-FLOW-LITERAL", `mapping id ${JSON.stringify(def.id)} must be dotted lower-case segments (erpnext.sales_order)`, def.at)
+  if (!isDottedId(def.id)) diagnostics.report("NORN-FLOW-LITERAL", `mapping id ${JSON.stringify(def.id)} must be dotted lower-case segments (erpnext.sales_order)`, def.at)
   if (!diagnostics.empty) return { ok: false, diagnostics: diagnostics.items }
   const dependencies: Json[] = [{ artifactId: def.source.schemaId, kind: "source_schema", version: def.source.version, required: true }]
   const pinned = new Map([[def.source.schemaId, def.source.version]])

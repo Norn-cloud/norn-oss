@@ -1,3 +1,4 @@
+import { Schema } from "effect"
 import { type Json, toJson } from "../canonical.ts"
 import { type EnvelopeOptions, envelope } from "./envelope.ts"
 
@@ -38,13 +39,13 @@ export const SETTING_VALUE_TYPES: ReadonlySet<string> = new Set(["text", "number
 export const SETTING_REVIEW_STATES: ReadonlySet<string> = new Set(["draft", "proposed", "approved", "active", "rejected", "superseded"])
 export const SETTING_SCOPE_DIMENSIONS: ReadonlySet<string> = new Set(["orgId", "tenantId", "workspaceId", "environmentId", "businessUnitId"])
 
-const DECIMAL_LITERAL_PATTERN = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/
+const decimalLiteral = Schema.is(Schema.String.check(Schema.isPattern(/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/)))
 const MAX_DECIMAL_SCALE = 28
 const MAX_DECIMAL_MANTISSA = (1n << 96n) - 1n
 const RFC3339_PATTERN = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-](\d{2}):(\d{2}))$/i
 
 export function isValidDecimalLiteral(text: string): boolean {
-  if (!DECIMAL_LITERAL_PATTERN.test(text)) return false
+  if (!decimalLiteral(text)) return false
   const unsigned = text.startsWith("-") ? text.slice(1) : text
   const dot = unsigned.indexOf(".")
   const intPart = dot === -1 ? unsigned : unsigned.slice(0, dot)
