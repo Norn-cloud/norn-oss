@@ -194,18 +194,35 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn verify_spools_prefix_to_disk_with_one_fetch_per_commit() {
+    #[test]
+    fn verified_spool_tracks_each_generated_commit() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        norn_testkit::check_property(
+            &norn_testkit::Settings::new(file!()).cases(4),
+            &(32u64..96, 1800usize..3000),
+            |(commits, width)| {
+                runtime.block_on(verify_spools_prefix_to_disk_with_one_fetch_per_commit(
+                    commits, width,
+                ));
+                Ok(())
+            },
+        );
+    }
+
+    async fn verify_spools_prefix_to_disk_with_one_fetch_per_commit(commits: u64, width: usize) {
         let def: norn_ir::ObjectTypeDef = serde_json::from_value(
             serde_json::json!({"name": "spool.Item", "properties": [{"id": "note", "type": {"kind": "text"}}]}),
         )
         .expect("def");
         let mut store = HostStore::open_in_memory(Model::from_definitions(&[def], &[]).expect("m"))
             .expect("store");
-        let payload = "x".repeat(2_048);
+        let payload = "x".repeat(width);
         let storage = CountingStorage::default();
         let mut pub_exp = StorageExporter::from_storage(storage.clone());
-        let commits = 64_u64;
+
         for seq in 1..=commits {
             store
                 .commit(&CommitBatch {
