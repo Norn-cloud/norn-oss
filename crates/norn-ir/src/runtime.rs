@@ -267,6 +267,47 @@ impl Decimal {
         self.0.scale()
     }
 
+    /// Quantize once at a declared property site. A wider target must still
+    /// fit the 96-bit coefficient *before* removing insignificant zeros.
+    ///
+    /// # Errors
+    /// Refuses site scales above 18, overflow and unapproved rounding.
+    pub fn quantize(self, scale: u64, mode: crate::Rounding) -> Result<Self, String> {
+        let scale = u32::try_from(scale).map_err(|error| {
+            format!("expression evaluation failed: unsupported exact-site scale: {error}")
+        })?;
+        if scale > 18 {
+            return Err("number is outside the declared exact scale".into());
+        }
+        let value = self.0.normalize();
+        let factor = 10_i128
+            .checked_pow(scale.abs_diff(value.scale()))
+            .ok_or("scaled coefficient overflow")?;
+        let coefficient = if scale >= value.scale() {
+            value
+                .mantissa()
+                .checked_mul(factor)
+                .ok_or("scaled coefficient overflow")?
+        } else {
+            crate::rounding::round_div(value.mantissa(), factor, mode).map_err(|trap| {
+                if trap == crate::v2::core::TrapKind::RoundingRequired {
+                    "inexact result refused"
+                } else {
+                    "rounding overflow"
+                }
+            })?
+        };
+        rust_decimal::Decimal::try_from_i128_with_scale(coefficient, scale)
+            .map(|exact| Self(exact.normalize()))
+            .map_err(|error| match error {
+                rust_decimal::Error::ExceedsMaximumPossibleValue
+                | rust_decimal::Error::LessThanMinimumPossibleValue => {
+                    "number exceeds the exact decimal range".to_owned()
+                }
+                other => other.to_string(),
+            })
+    }
+
     /// Whether the value is an integer.
     #[must_use]
     pub fn is_integer(&self) -> bool {

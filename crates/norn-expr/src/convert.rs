@@ -32,16 +32,12 @@ pub fn rescale_decimal(site: &norn_ir::PropertyType, value: &Number) -> Result<N
         input: value.as_str().to_owned(),
         reason,
     };
-    let profile = scaled_site(scale.0, rounding.unwrap_or(norn_ir::Rounding::Refuse))
-        .map_err(|error| invalid(error.to_string()))?;
-    let parsed = value
-        .as_str()
-        .parse()
-        .map_err(|error| invalid(format!("{error}")))?;
-    let result = profile
-        .rescale(parsed)
-        .map_err(|reason| invalid(reason.to_owned()))?;
-    Ok(Number::from_canonical(result.normalize().to_string()))
+    let parsed =
+        norn_ir::Decimal::parse_wire(value.as_str()).map_err(|error| invalid(error.to_string()))?;
+    let result = parsed
+        .quantize(scale.0, norn_ir::Rounding::effective(*rounding))
+        .map_err(invalid)?;
+    Ok(Number::from_canonical(result.canonical()))
 }
 
 pub(crate) fn scaled_site(

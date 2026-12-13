@@ -90,7 +90,7 @@ pub mod quantity_ledger;
 pub mod requirement_display;
 pub mod reviewed_locale;
 pub use payload_root::PayloadRootDecodeError;
-mod rounding;
+pub mod rounding;
 pub use rounding::Rounding;
 pub mod rule;
 pub mod runtime;

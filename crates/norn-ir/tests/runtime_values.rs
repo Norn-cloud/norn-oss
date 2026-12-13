@@ -26,6 +26,7 @@ fn golden() -> Value {
 
 #[test]
 fn golden_decimals_are_exact_and_canonical() {
+    type Site = (String, u64, norn_ir::Rounding, Result<String, String>);
     let corpus = golden();
     for case in corpus["exact"].as_array().expect("exact cases") {
         let input = case["input"].as_str().expect("input");
@@ -43,6 +44,11 @@ fn golden_decimals_are_exact_and_canonical() {
             };
             assert!(refused, "{input}: {parsed:?}");
         }
+    }
+    let sites: Vec<Site> = serde_json::from_value(corpus["quantize"].clone()).expect("sites");
+    for (input, scale, mode, expected) in sites {
+        let actual = dec(&input).quantize(scale, mode).map(|n| n.canonical());
+        assert_eq!(actual, expected, "{input} {scale} {mode:?}");
     }
 }
 
@@ -227,28 +233,18 @@ fn a_pointer_selects_an_array_item_only_by_an_rfc_6901_index() {
 #[test]
 fn fact_changes_decode_exactly_and_refuse_foreign_members_even_when_null() {
     use norn_ir::FactChange;
-    let set: FactChange = serde_json::from_str(
-        r#"{"op":"set","objectType":"T","key":"1","property":"p","value":0.3000000000000000000000000001}"#,
-    )
-    .expect("decodes");
-    let FactChange::Set { value, .. } = set else {
-        panic!("a set");
-    };
-    assert_eq!(
-        value,
-        RuntimeValue::Number(dec("0.3000000000000000000000000001"))
-    );
-    let null: FactChange = serde_json::from_str(
-        r#"{"op":"set","objectType":"T","key":"1","property":"p","value":null}"#,
-    )
-    .expect("decodes");
-    let FactChange::Set {
-        value: null_value, ..
-    } = null
-    else {
-        panic!("a set");
-    };
-    assert_eq!(null_value, RuntimeValue::Null);
+    let precise = "0.3000000000000000000000000001";
+    for (raw, expected) in [
+        (precise, RuntimeValue::Number(dec(precise))),
+        ("null", RuntimeValue::Null),
+    ] {
+        let text =
+            format!(r#"{{"op":"set","objectType":"T","key":"1","property":"p","value":{raw}}}"#);
+        let FactChange::Set { value, .. } = serde_json::from_str(&text).expect("decodes") else {
+            panic!("a set");
+        };
+        assert_eq!(value, expected, "{text}");
+    }
     for refused in [
         r#"{"op":"delete","objectType":"T","key":"1","values":null}"#,
         r#"{"op":"create","objectType":"T","key":"1"}"#,

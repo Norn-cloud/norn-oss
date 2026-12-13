@@ -824,36 +824,27 @@ impl EffectiveProperty {
         &self,
         value: &'v RuntimeValue,
     ) -> Result<std::borrow::Cow<'v, RuntimeValue>, InstanceError> {
-        let EffectiveKind::Base(
-            site @ PropertyType::Decimal {
-                rounding: Some(mode),
-                ..
-            },
-        ) = &self.kind
+        let EffectiveKind::Base(PropertyType::Decimal {
+            scale,
+            rounding: Some(mode),
+            ..
+        }) = &self.kind
         else {
             return Ok(std::borrow::Cow::Borrowed(value));
         };
         if *mode == norn_ir::Rounding::Refuse || value.is_null() {
             return Ok(std::borrow::Cow::Borrowed(value));
         }
-        let inexact = |reason: String| {
-            InstanceError::ConstraintViolation(format!(
-                "{}: {reason}",
-                crate::property_codec::INEXACT
-            ))
-        };
         let number = value
             .as_decimal()
-            .ok_or(InstanceError::TypeMismatch("decimal"))?
-            .canonical()
-            .parse::<norn_expr::Number>()
-            .map_err(|reason| inexact(reason.to_string()))?;
-        let rounded = norn_expr::rescale_decimal(site, &number)
-            .map_err(|reason| inexact(reason.to_string()))?;
-        let decimal = rounded
-            .as_str()
-            .parse()
-            .map_err(|reason| inexact(format!("{reason}")))?;
+            .ok_or(InstanceError::TypeMismatch("decimal"))?;
+        let decimal = number.quantize(scale.0, *mode).map_err(|reason| {
+            InstanceError::ConstraintViolation(format!(
+                "{}: invalid number `{}`: {reason}",
+                crate::property_codec::INEXACT,
+                number.canonical()
+            ))
+        })?;
         Ok(std::borrow::Cow::Owned(RuntimeValue::Number(decimal)))
     }
 
