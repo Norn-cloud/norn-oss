@@ -1,5 +1,6 @@
 /** Structured normative authoring data. Rust owns the wire contract and lowering.
  * This builder grants no permissions and verifies no authority signatures. */
+import { Data, Effect } from "effect"
 import { toJson } from "../canonical.ts"
 import type { LawException, LawIR } from "./law.ts"
 
@@ -38,19 +39,23 @@ export function deontic(definition: DeonticIR): DeonticIR {
   return definition
 }
 
-/** A controlled sentence retaining exact ontology identities and typed CoreProgram predicates.
- * JSON quoting prevents conditions/identities from masquerading as prose slots. */
+export class DeonticExceptionHomes extends Data.TaggedError("DeonticExceptionHomes")<{ readonly message: string }> {}
+
 export function renderDeontic(rule: DeonticRule): string {
+  return Effect.runSync(checkRenderDeontic(rule))
+}
+
+export const checkRenderDeontic = (rule: DeonticRule): Effect.Effect<string, DeonticExceptionHomes> => Effect.suspend(() => {
   const quote = (value: unknown) => JSON.stringify(toJson(value))
   const grade = { obligation: "must", permission: "may", prohibition: "must not" }[rule.modality]
   const when = rule.law.condition === undefined ? "" : ` WHEN ${quote(rule.law.condition)}`
   const timing = rule.law.timing === undefined ? "" : ` WITH TIMING ${quote(rule.law.timing)}`
   if (rule.exceptions?.length && rule.law.exceptions?.length) {
-    throw new Error("law.exception.two_homes: declare exceptions on the rule or on law.exceptions, not both")
+    return Effect.fail(new DeonticExceptionHomes({ message: "law.exception.two_homes: declare exceptions on the rule or on law.exceptions, not both" }))
   }
   const declared = rule.exceptions?.length ? rule.exceptions : (rule.law.exceptions ?? [])
   const lifts = (e: LawException) => (e.overrides === rule.law.id ? "" : ` OVERRIDING ${quote(e.overrides)}`)
   const exceptions = declared.map(e => ` EXCEPT ${quote(e.id)}${lifts(e)} WHEN ${quote(e.condition)}`).join("")
   const priority = (rule.defeatedBy ?? []).map(id => ` YIELDING TO ${quote(id)}`).join("")
-  return `IN ${quote(rule.law.scope)}${when}, ${quote(rule.law.subject)} ${grade} WITH MODALITY ${quote(rule.law.modality)} ${quote(rule.law.response)}${timing}${exceptions}${priority} ACCORDING TO ${quote(rule.authorityId)} VERSION ${quote(rule.authorityVersion)}.`
-}
+  return Effect.succeed(`IN ${quote(rule.law.scope)}${when}, ${quote(rule.law.subject)} ${grade} WITH MODALITY ${quote(rule.law.modality)} ${quote(rule.law.response)}${timing}${exceptions}${priority} ACCORDING TO ${quote(rule.authorityId)} VERSION ${quote(rule.authorityVersion)}.`)
+})

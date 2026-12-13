@@ -7,7 +7,11 @@
  * preventing callers from accidentally monetizing patient/human safety into a
  * lower-tier dollar objective.
  */
+import { Data, Effect } from "effect"
 import type { Json } from "../canonical.ts"
+
+export class GoalSpecError extends Data.TaggedError("GoalSpecError")<{ readonly message: string }> {}
+const refuse = (message: string): Effect.Effect<never, GoalSpecError> => Effect.fail(new GoalSpecError({ message }))
 
 /** Preemptive lexicographic priority tier (lower rank strictly dominates). */
 export type PriorityTier =
@@ -118,11 +122,18 @@ export function constraint(
     | (GoalConstraintBase & { readonly priorityTier: HardNonCompensatoryTier; readonly nonCompensatory: true })
     | (GoalConstraintBase & { readonly priorityTier: SoftPriorityTier; readonly nonCompensatory: boolean }),
 ): GoalConstraintDecl {
+  return Effect.runSync(checkConstraint(def))
+}
+
+export function checkConstraint(
+  def:
+    | (GoalConstraintBase & { readonly priorityTier: HardNonCompensatoryTier; readonly nonCompensatory: true })
+    | (GoalConstraintBase & { readonly priorityTier: SoftPriorityTier; readonly nonCompensatory: boolean }),
+): Effect.Effect<GoalConstraintDecl, GoalSpecError> {
   const raw = def as GoalConstraintBase & { readonly priorityTier: PriorityTier; readonly nonCompensatory: boolean }
-  if ((raw.priorityTier === "constitutional_hard" || raw.priorityTier === "safety_harm_floor") && !raw.nonCompensatory) {
-    throw new Error(`constraint ${raw.id} at tier ${raw.priorityTier} must be nonCompensatory: true`)
-  }
-  return { _tag: "GoalConstraint", ...def } as GoalConstraintDecl
+  return (raw.priorityTier === "constitutional_hard" || raw.priorityTier === "safety_harm_floor") && !raw.nonCompensatory
+    ? refuse(`constraint ${raw.id} at tier ${raw.priorityTier} must be nonCompensatory: true`)
+    : Effect.succeed({ _tag: "GoalConstraint", ...def } as GoalConstraintDecl)
 }
 
 export const contribution = (def: Omit<GoalContributionDecl, "_tag">): GoalContributionDecl => ({
@@ -186,6 +197,11 @@ export function lowerGoalProgram(def: GoalProgramDef): Json {
  * `goals.Goal`, `goals.Objective`, `goals.Constraint`, and `goals.Contribution`.
  */
 export function lowerGoalProgramToRecords(def: GoalRecordProgramDef): ReadonlyArray<GoalRecordTuple> {
+  return Effect.runSync(checkGoalProgramRecords(def))
+}
+
+export function checkGoalProgramRecords(def: GoalRecordProgramDef): Effect.Effect<ReadonlyArray<GoalRecordTuple>, GoalSpecError> {
+  return Effect.gen(function* () {
   const records: Array<GoalRecordTuple> = []
   for (const g of def.goals) {
     records.push([
@@ -222,7 +238,7 @@ export function lowerGoalProgramToRecords(def: GoalRecordProgramDef): ReadonlyAr
   }
   for (const c of def.constraints) {
     if (!CONSTRAINT_RECORD_TIERS.has(c.priorityTier)) {
-      throw new Error(
+      return yield* refuse(
         `constraint ${c.id} tier "${c.priorityTier}" is not supported by shipped goals.Constraint entity records (allowed: constitutional_hard, safety_harm_floor, legal_normative)`,
       )
     }
@@ -258,4 +274,5 @@ export function lowerGoalProgramToRecords(def: GoalRecordProgramDef): ReadonlyAr
     ])
   }
   return records
+  })
 }

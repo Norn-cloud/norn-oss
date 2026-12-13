@@ -1,6 +1,5 @@
 import { readFileSync } from "./src/file-system.ts"
 import { currentProcess } from "./src/runtime-process.ts"
-import { limitsFor } from "../../crates/norn-skeleton-guard/effect-exceptions.ts"
 import { Console, Effect, Data, Schema } from "effect"
 import { resolve, relative } from "node:path"
 import ts from "typescript"
@@ -45,7 +44,7 @@ const inventory = (paths: readonly string[]) => Effect.gen(function* () {
       const source = yield* Effect.try(() => readFileSync(resolve(root, file), "utf8"))
       const imports = ts.preProcessFile(source, true, true).importedFiles
       const usesEffect = imports.some(({ fileName }) => /^effect(?:\/|$)/.test(fileName) || fileName.endsWith("/script-runtime.ts"))
-      const status = limitsFor(file) || !usesEffect ? "needs-effect" : "effect"
+      const status = usesEffect ? "effect" : "needs-effect"
       rows.push(`${status}\t${file}`)
     }
   }

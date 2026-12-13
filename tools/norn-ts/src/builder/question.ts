@@ -1,4 +1,5 @@
 /** Candidate questions lower to the existing QuestionIR; Rust admission is required. */
+import { Data, Effect } from "effect"
 import { toJson, type Json } from "../canonical.ts"
 
 export interface QuestionFilter {
@@ -81,12 +82,19 @@ function fieldName(time: MetricIdSpec["time"]): string {
  * The cell still admits the question against the metric space it derives; an
  * id naming no derived candidate refuses there.
  */
+export class LinkedSnapshotTime extends Data.TaggedError("LinkedSnapshotTime")<{ readonly message: string }> {}
+
 export function derivedMetricId(spec: MetricIdSpec): string {
+  return Effect.runSync(checkDerivedMetricId(spec))
+}
+
+export const checkDerivedMetricId = (spec: MetricIdSpec): Effect.Effect<string, LinkedSnapshotTime> => Effect.suspend(() => {
   const object = `analysis.object_${encodedName(spec.of)}.${spec.property}`
   if (spec.kind === "as_of") {
-    if (spec.time.links?.length) throw new Error("METRIC-SNAPSHOT-ASOF-1: a snapshot keeps its own valid time; it has no linked time")
-    return `${object}.as_of_${spec.time.property}`
+    return spec.time.links?.length
+      ? Effect.fail(new LinkedSnapshotTime({ message: "METRIC-SNAPSHOT-ASOF-1: a snapshot keeps its own valid time; it has no linked time" }))
+      : Effect.succeed(`${object}.as_of_${spec.time.property}`)
   }
   const sum = `${object}.by_${spec.time.links?.length ? fieldName(spec.time) : spec.time.property}`
-  return spec.kind === "ratio" ? `${sum}.ratio_of_sums` : sum
-}
+  return Effect.succeed(spec.kind === "ratio" ? `${sum}.ratio_of_sums` : sum)
+})

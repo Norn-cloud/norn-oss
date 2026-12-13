@@ -1,4 +1,5 @@
 /** Law authoring lowers typed predicates directly to the Rust-owned LawIR CoreProgram contract. */
+import { Data, Effect } from "effect"
 import { type Json, toJson } from "../canonical.ts"
 import type { CoreProgram } from "../v2/core-wire.ts"
 import { type EnvelopeOptions, envelope } from "./envelope.ts"
@@ -64,27 +65,29 @@ export interface LawDef extends Localized {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
 
-function rejectUnknownMembers(obj: Record<string, unknown>, allowed: ReadonlyArray<string>, owner: string): void {
-  for (const key of Object.keys(obj)) {
-    if (!allowed.includes(key)) throw new TypeError(`${owner} has unknown member ${JSON.stringify(key)}`)
-  }
+export class LawShapeError extends Data.TaggedError("LawShapeError")<{ readonly message: string }> {}
+const shape = (message: string): Effect.Effect<never, LawShapeError> => Effect.fail(new LawShapeError({ message }))
+
+const rejectUnknownMembers = (obj: Record<string, unknown>, allowed: ReadonlyArray<string>, owner: string): Effect.Effect<void, LawShapeError> => {
+  const unknown = Object.keys(obj).find((key) => !allowed.includes(key))
+  return unknown === undefined ? Effect.void : shape(`${owner} has unknown member ${JSON.stringify(unknown)}`)
 }
 
-function assertLawCoreBlock(body: unknown, slot: string, checkBoolResult: boolean, depth: number): void {
-  if (depth > 64) throw new TypeError(`${slot} CoreProgram block nesting exceeds 64`)
-  if (!isRecord(body)) throw new TypeError(`${slot} CoreProgram must have a body block`)
-  rejectUnknownMembers(body, ["lets", "result"], `${slot} CoreProgram body`)
+const checkLawCoreBlock = (body: unknown, slot: string, checkBoolResult: boolean, depth: number): Effect.Effect<void, LawShapeError> => Effect.gen(function* () {
+  if (depth > 64) return yield* shape(`${slot} CoreProgram block nesting exceeds 64`)
+  if (!isRecord(body)) return yield* shape(`${slot} CoreProgram must have a body block`)
+  yield* rejectUnknownMembers(body, ["lets", "result"], `${slot} CoreProgram body`)
   if (!Array.isArray(body.lets) || typeof body.result !== "number" || !Number.isInteger(body.result)) {
-    throw new TypeError(`${slot} CoreProgram body must contain lets and an integer result id`)
+    return yield* shape(`${slot} CoreProgram body must contain lets and an integer result id`)
   }
   for (const entry of body.lets) {
-    if (!isRecord(entry)) throw new TypeError(`${slot} CoreProgram let must be an object`)
+    if (!isRecord(entry)) return yield* shape(`${slot} CoreProgram let must be an object`)
     const { ty, op } = entry
     if (typeof entry.id !== "number" || !Number.isInteger(entry.id) || !isRecord(ty) || typeof ty.kind !== "string" || !isRecord(op) || typeof op.kind !== "string") {
-      throw new TypeError(`${slot} CoreProgram let must contain integer id, ty and op`)
+      return yield* shape(`${slot} CoreProgram let must contain integer id, ty and op`)
     }
     if (op.kind === "param" || op.kind === "declassify" || op.kind === "endorse") {
-      throw new TypeError(`${slot} CoreProgram forbids ${op.kind} ops`)
+      return yield* shape(`${slot} CoreProgram forbids ${op.kind} ops`)
     }
     if (op.kind === "read" || op.kind === "exists") {
       const path = op.path
@@ -94,81 +97,87 @@ function assertLawCoreBlock(body: unknown, slot: string, checkBoolResult: boolea
         typeof path.property !== "string" ||
         (path.hops !== undefined && (!Array.isArray(path.hops) || !path.hops.every((h) => typeof h === "string")))
       ) {
-        throw new TypeError(`${slot} CoreProgram reads only self paths`)
+        return yield* shape(`${slot} CoreProgram reads only self paths`)
       }
     } else if (op.kind === "if") {
-      assertLawCoreBlock(op.then, slot, false, depth + 1)
-      assertLawCoreBlock(op.otherwise, slot, false, depth + 1)
+      yield* checkLawCoreBlock(op.then, slot, false, depth + 1)
+      yield* checkLawCoreBlock(op.otherwise, slot, false, depth + 1)
     } else if (op.kind === "fold") {
-      assertLawCoreBlock(op.step, slot, false, depth + 1)
+      yield* checkLawCoreBlock(op.step, slot, false, depth + 1)
     }
   }
   if (checkBoolResult) {
     const resultLet = body.lets.find((entry) => isRecord(entry) && entry.id === body.result) as { ty?: { kind?: unknown } } | undefined
     if (!resultLet || resultLet.ty?.kind !== "bool") {
-      throw new TypeError(`${slot} CoreProgram must return boolean`)
+      return yield* shape(`${slot} CoreProgram must return boolean`)
     }
   }
-}
+})
 
-/** Validate the structural envelope of a parameter-free boolean CoreProgram slot. */
-export function assertLawCoreProgram(value: unknown, slot: string): CoreProgram {
+export const checkLawCoreProgram = (value: unknown, slot: string): Effect.Effect<CoreProgram, LawShapeError> => Effect.gen(function* () {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new TypeError(`${slot} must be a typed CoreProgram object`)
+    return yield* shape(`${slot} must be a typed CoreProgram object`)
   }
   const obj = value as Record<string, unknown>
-  rejectUnknownMembers(obj, ["params", "tables", "body"], `${slot} CoreProgram`)
+  yield* rejectUnknownMembers(obj, ["params", "tables", "body"], `${slot} CoreProgram`)
   if (!Array.isArray(obj.params) || obj.params.length !== 0) {
-    throw new TypeError(`${slot} CoreProgram must have empty params`)
+    return yield* shape(`${slot} CoreProgram must have empty params`)
   }
   if (obj.tables !== undefined) {
     if (!Array.isArray(obj.tables)) {
-      throw new TypeError(`${slot} CoreProgram tables must be an array`)
+      return yield* shape(`${slot} CoreProgram tables must be an array`)
     }
     for (const table of obj.tables) {
-      if (!isRecord(table)) throw new TypeError(`${slot} CoreProgram table must be an object`)
-      if (!Array.isArray(table.arms)) throw new TypeError(`${slot} CoreProgram table must have arms`)
+      if (!isRecord(table)) return yield* shape(`${slot} CoreProgram table must be an object`)
+      if (!Array.isArray(table.arms)) return yield* shape(`${slot} CoreProgram table must have arms`)
       for (const arm of table.arms) {
-        if (!isRecord(arm)) throw new TypeError(`${slot} CoreProgram table arm must be an object`)
-        if (arm.guard !== undefined) assertLawCoreBlock(arm.guard, slot, false, 1)
-        assertLawCoreBlock(arm.body, slot, false, 1)
+        if (!isRecord(arm)) return yield* shape(`${slot} CoreProgram table arm must be an object`)
+        if (arm.guard !== undefined) yield* checkLawCoreBlock(arm.guard, slot, false, 1)
+        yield* checkLawCoreBlock(arm.body, slot, false, 1)
       }
     }
   }
-  assertLawCoreBlock(obj.body, slot, true, 0)
+  yield* checkLawCoreBlock(obj.body, slot, true, 0)
   return value as CoreProgram
+})
+export function assertLawCoreProgram(value: unknown, slot: string): CoreProgram {
+  return Effect.runSync(checkLawCoreProgram(value, slot))
 }
 
-/** Validate a LawModality, enforcing a typed boolean CoreProgram predicate on `until`. */
-export function assertLawModality(value: unknown, slot = "law.modality"): LawModality {
+export const checkLawModality = (value: unknown, slot = "law.modality"): Effect.Effect<LawModality, LawShapeError> => Effect.gen(function* () {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new TypeError(`${slot} must be a LawModality object`)
+    return yield* shape(`${slot} must be a LawModality object`)
   }
   const obj = value as Record<string, unknown>
   if (obj.kind === "until") {
-    rejectUnknownMembers(obj, ["kind", "predicate"], slot)
-    assertLawCoreProgram(obj.predicate, `${slot}.predicate`)
+    yield* rejectUnknownMembers(obj, ["kind", "predicate"], slot)
+    yield* checkLawCoreProgram(obj.predicate, `${slot}.predicate`)
     return value as LawModality
   }
   if (obj.kind === "always" || obj.kind === "never" || obj.kind === "eventually") {
-    rejectUnknownMembers(obj, ["kind"], slot)
+    yield* rejectUnknownMembers(obj, ["kind"], slot)
     return value as LawModality
   }
-  throw new TypeError(`${slot} has unsupported modality kind`)
+  return yield* shape(`${slot} has unsupported modality kind`)
+})
+export function assertLawModality(value: unknown, slot = "law.modality"): LawModality {
+  return Effect.runSync(checkLawModality(value, slot))
 }
 
-export function law(meta: Omit<LawDef, "_tag">): LawDef {
-  // Refuse function-valued/non-JSON data and legacy string predicates before any artifact is emitted.
+export const lawEffect = (meta: Omit<LawDef, "_tag">): Effect.Effect<LawDef, LawShapeError> => Effect.gen(function* () {
   toJson(meta)
-  if (meta.law.condition !== undefined) assertLawCoreProgram(meta.law.condition, "law.condition")
-  assertLawModality(meta.law.modality, "law.modality")
-  if (meta.law.response.kind === "predicate") assertLawCoreProgram(meta.law.response.expression, "law.response.expression")
+  if (meta.law.condition !== undefined) yield* checkLawCoreProgram(meta.law.condition, "law.condition")
+  yield* checkLawModality(meta.law.modality, "law.modality")
+  if (meta.law.response.kind === "predicate") yield* checkLawCoreProgram(meta.law.response.expression, "law.response.expression")
   if (meta.law.exceptions !== undefined) {
     for (const [idx, ex] of meta.law.exceptions.entries()) {
-      assertLawCoreProgram(ex.condition, `law.exceptions[${idx}].condition`)
+      yield* checkLawCoreProgram(ex.condition, `law.exceptions[${idx}].condition`)
     }
   }
-  return { _tag: "Law", ...meta }
+  return { _tag: "Law", ...meta } as const
+})
+export function law(meta: Omit<LawDef, "_tag">): LawDef {
+  return Effect.runSync(lawEffect(meta))
 }
 
 export function lowerLaw(def: LawDef, options: EnvelopeOptions): { readonly ok: true; readonly artifact: Json } {

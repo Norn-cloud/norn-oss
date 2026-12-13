@@ -1,5 +1,4 @@
 import { relative } from "node:path"
-import { limitsFor } from "../../../crates/norn-skeleton-guard/effect-exceptions.ts"
 
 const property = node => node.computed ? node.property.value : node.property.name
 const globalName = node => node.type === "Identifier" ? node.name :
@@ -7,10 +6,8 @@ const globalName = node => node.type === "Identifier" ? node.name :
 
 function create(context) {
   const path = relative(context.cwd, context.filename)
-  const remaining = { ...limitsFor(path) }
   function check(node, rule) {
-    if (remaining[rule] > 0) remaining[rule]--
-    else context.report({ node, message: `Use Effect instead of ${rule} (${path})` })
+    context.report({ node, message: `Use Effect instead of ${rule} (${path})` })
   }
   const checkFunction = node => { if (node.async) check(node, "async") }
   return {
@@ -29,11 +26,6 @@ function create(context) {
     VariableDeclarator(node) {
       if (node.id.type === "ObjectPattern" && node.init && globalName(node.init) === "process" &&
         node.id.properties.some(item => item.key?.name === "env" || item.key?.value === "env")) check(node, "environment")
-    },
-    "Program:exit"(node) {
-      for (const [rule, count] of Object.entries(remaining)) {
-        if (count > 0) context.report({ node, message: `Remove ${count} unused ${rule} exceptions for ${path}` })
-      }
     },
   }
 }
