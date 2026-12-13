@@ -9,9 +9,9 @@
 //!
 //! Each fixture must decode into the closed `ArtifactPayload` root selected by
 //! its `kind`, re-encode to the same canonical JSON (`norn-canonical` Norn1
-//! hash unchanged), and re-encode to the same raw `serde_json` bytes that were
-//! pinned before the payload roots became a tagged enum. The raw-byte pin
-//! protects the original `RuleIR` definition hash input, `serde_json::to_vec(artifact)`.
+//! hash unchanged), and retain the exact `serde_json::to_vec(artifact)` bytes
+//! used for definition hashes. Integral metadata now emits integer tokens.
+//! The SKU v2 fixture also pins its typed computed program.
 
 use norn_canonical::HashProfile;
 use norn_ir::{ArtifactEnvelope, ArtifactKind};
@@ -23,7 +23,7 @@ struct Fixture {
     kind: ArtifactKind,
     /// Norn1 canonical JSON hash of the source fixture.
     canonical_hash: &'static str,
-    /// SHA-256 of `serde_json::to_vec(&envelope)` on the pre-enum baseline.
+    /// SHA-256 of `serde_json::to_vec(&envelope)` for the current typed wire format.
     raw_sha256: &'static str,
 }
 
@@ -45,7 +45,7 @@ fn fixtures() -> Vec<Fixture> {
             source: include_str!("../../../fixtures/ir/retail-inventory.connector.json").into(),
             kind: ArtifactKind::Connector,
             canonical_hash: "b1a8fa96a78bf57965f7ca1c781f288576a6f94c6de28897f7f634f23c92d385",
-            raw_sha256: "c7e70be8b7e56664a0c8f9b23cda97c4a29269be3385b49efa89d6550fe7e681",
+            raw_sha256: "5c437c145523f7c7b001aa128c2603b8d12622c8b29a63f969c750b2af3a537a",
         },
         Fixture {
             name: "fixtures/ir/retail-replenishment.widget.json",
@@ -65,8 +65,8 @@ fn fixtures() -> Vec<Fixture> {
             name: "fixtures/ir/retail-sku-v2.entity.json",
             source: include_str!("../../../fixtures/ir/retail-sku-v2.entity.json").into(),
             kind: ArtifactKind::Entity,
-            canonical_hash: "463acbcaef48bc08d4f241b51b287a6ecbc60fd6767ab2a0105e415b9141525e",
-            raw_sha256: "a039fdac156c3dbcd16ef6d84cff07d82d33848fde24aa0e8163e5aef32c7f92",
+            canonical_hash: "822ebc201d170716422002625588cfd8d82e14d84061c04831017c7b84dd9556",
+            raw_sha256: "3c0a934bcf67957a6fdbb211dabe8dbd8c265837fb3d4f6cb480cd36b05ec4cd",
         },
         Fixture {
             name: "fixtures/ir/retail-sku-supplier.relation.json",
@@ -83,7 +83,7 @@ fn fixtures() -> Vec<Fixture> {
             .into(),
             kind: ArtifactKind::BusinessPack,
             canonical_hash: "ac62a2d1cd4e3eea1e3f1132d91be9cc587aa714510c2558f2a4ff8929ded202",
-            raw_sha256: "c98dc82f0972fd422410580b3506f47485d007c2d40263b8aff829dd003589ca",
+            raw_sha256: "9a6d080b78efb01d865d81b9a1396585f19b808a0acbf23a2092e60f5a9c774c",
         },
         Fixture {
             name: "verification/ontology/packs/quantity-units-v0/pack.json",
@@ -93,14 +93,14 @@ fn fixtures() -> Vec<Fixture> {
             .into(),
             kind: ArtifactKind::BusinessPack,
             canonical_hash: "264c2007efbc6b81feeb55688456b81be7701c1a8771fc0709dc5c339af382aa",
-            raw_sha256: "aa1c39e6c0352843dfb630bc76af01688ff46591a375ac028ad2848e52ffb9e2",
+            raw_sha256: "432c879d0d6bd69db783dd3d47af9473d7ebac68a35af14f958ea2c64fab1985",
         },
         Fixture {
             name: "verification/archive/rules-dmn-v1/fixtures/conformance.json#artifact",
             source: rule_artifact,
             kind: ArtifactKind::Rule,
             canonical_hash: "524b3f6aa2a26011d6d84f7964abf2df06c9c2436e97f1aa52734b34d922a2bc",
-            raw_sha256: "2c8dbae5b4896a9dec87ce752ecdf8bb9b8d968bd682d1511cc15e41834f6001",
+            raw_sha256: "2604d7652824296331a973db13eae72d12e9834e3afa9aa1feeafec6ac9c6682",
         },
     ]
 }
