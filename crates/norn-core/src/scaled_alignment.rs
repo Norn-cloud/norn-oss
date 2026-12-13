@@ -750,11 +750,21 @@ const fn strip_pow10_mag(mag: u128, scale: u8, places: u8, factor: u128) -> (u12
     if scale >= places && remainder == 0_u128 {
         let next_scale: u8 = sub_u8(scale, places);
         #[cfg(verus_keep_ghost)]
-        proof! { lemma_strip_step(mag as int, scale as nat, places as nat, quotient as int); }
+        proof! {
+            lemma_strip_step(mag as int, scale as nat, places as nat, quotient as int);
+            assert((scale - next_scale) as nat == places as nat);
+            assert(mag as int == (quotient as int) * (factor as int));
+            assert((quotient as int) * pow10_int((scale - next_scale) as nat) == mag as int);
+        }
         (quotient, next_scale)
     } else {
         #[cfg(verus_keep_ghost)]
-        proof! { assert(pow10_int(0) == 1); }
+        proof! {
+            assert((scale - scale) as nat == 0nat);
+            assert(pow10_int(0) == 1);
+            lemma_mul_alg(mag as int, 1, 1);
+            assert((mag as int) * pow10_int((scale - scale) as nat) == mag as int);
+        }
         (mag, scale)
     }
 }
@@ -773,17 +783,19 @@ const fn checked_mul_pos(mantissa: i128, factor: u128) -> Option<i128> {
     } else {
         MAX_MAGNITUDE
     };
-    let (max_mag, limit_rem) = div_rem_mag(limit, factor);
+    let (max_mag, _) = div_rem_mag(limit, factor);
     if mag > max_mag {
         #[cfg(verus_keep_ghost)]
         proof! {
-            lemma_mul_gt_limit(mag as int, factor as int, limit as int, max_mag as int, limit_rem as int);
+            let limit_rem: int = (limit as int) % (factor as int);
+            lemma_mul_gt_limit(mag as int, factor as int, limit as int, max_mag as int, limit_rem);
         }
         return None;
     }
     #[cfg(verus_keep_ghost)]
     proof! {
-        lemma_mul_le_limit(mag as int, factor as int, limit as int, max_mag as int, limit_rem as int);
+        let limit_rem: int = (limit as int) % (factor as int);
+        lemma_mul_le_limit(mag as int, factor as int, limit as int, max_mag as int, limit_rem);
     }
     Some(to_signed_exact(mul_mag_bounded(mag, factor), negative))
 }
