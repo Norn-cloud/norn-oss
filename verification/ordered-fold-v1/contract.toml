@@ -37,7 +37,7 @@ nulls and wrong types refuse. Enumeration order cannot break ties.
 evidence = [
   "crates/norn-expr/src/decision/fold.rs",
   "crates/norn-expr/src/decision/step.rs",
-  "crates/norn-testkit/tests/decision/evaluate.rs",
+  "crates/norn-expr/tests/decision/evaluate.rs",
 ]
 
 [[rule]]
@@ -60,7 +60,7 @@ evidence = [
   "crates/norn-expr/src/decision/fold.rs",
   "crates/norn-expr/src/decision/step.rs",
   "crates/norn-expr/src/schema.rs",
-  "crates/norn-testkit/tests/decision/evaluate.rs",
+  "crates/norn-expr/tests/decision/evaluate.rs",
 ]
 
 [[rule]]
@@ -107,7 +107,7 @@ ordinary ZEN division or nullable arithmetic fallback satisfies this policy.
 evidence = [
   "vendor/zen/core/expression/src/scaled.rs",
   "vendor/zen/core/expression/src/vm/vm.rs",
-  "crates/norn-testkit/tests/decision/evaluate.rs",
+  "crates/norn-expr/tests/decision/evaluate.rs",
 ]
 
 [[invariant]]
@@ -125,7 +125,7 @@ branch, bounds, rounding mode, declaration digest and semantics version.
 evidence = [
   "crates/norn-expr/src/decision/fold.rs",
   "crates/norn-expr/src/decision/step.rs",
-  "crates/norn-testkit/tests/decision/evaluate.rs",
+  "crates/norn-expr/tests/decision/evaluate.rs",
 ]
 
 [[section]]
@@ -146,7 +146,7 @@ The capacity declaration refuses zero or negative grants, including a bad grant
 after a successful step; later positive grants cannot conceal a negative allocation.
 '''
 evidence = [
-  "crates/norn-testkit/tests/decision/evaluate.rs",
+  "crates/norn-expr/tests/decision/evaluate.rs",
 ]
 
 [[rule]]
@@ -170,7 +170,7 @@ input, duplicate identity, equal primary keys, oversized state, exhausted fuel
 and a step failing after earlier success are mandatory refusal witnesses.
 '''
 evidence = [
-  "crates/norn-testkit/tests/decision/evaluate.rs",
+  "crates/norn-expr/tests/decision/evaluate.rs",
   "tools/norn-ts/fixtures/jewelry/cp1-inventory.source.ts",
 ]
 
@@ -188,7 +188,7 @@ evidence = [
   "crates/norn-checker/src/jdm_profile.rs",
   "crates/norn-expr/src/decision/admit.rs",
   "crates/norn-expr/src/decision/step.rs",
-  "crates/norn-testkit/tests/decision/evaluate.rs",
+  "crates/norn-expr/tests/decision/evaluate.rs",
 ]
 
 [[section]]
@@ -212,7 +212,7 @@ half_even tests coefficient parity, including negative values. Scale is 0..18.
 '''
 evidence = [
   "vendor/zen/core/expression/src/scaled.rs",
-  "crates/norn-testkit/tests/decision/evaluate.rs",
+  "crates/norn-expr/tests/decision/evaluate.rs",
 ]
 
 [[invariant]]
@@ -235,7 +235,7 @@ and VM dispatch with shared fuel. The scaled policy is scoped to this fold and i
 evidence = [
   "vendor/zen/core/expression/src/scaled.rs",
   "vendor/zen/core/expression/src/vm/vm.rs",
-  "crates/norn-testkit/tests/decision/evaluate.rs",
+  "crates/norn-expr/tests/decision/evaluate.rs",
 ]
 
 [[rule]]
@@ -255,7 +255,7 @@ evidence = [
   "crates/norn-checker/src/jdm_profile.rs",
   "crates/norn-expr/src/schema.rs",
   "crates/norn-expr/src/decision/step.rs",
-  "crates/norn-testkit/tests/decision/evaluate.rs",
+  "crates/norn-expr/tests/decision/evaluate.rs",
 ]
 
 [[section]]
@@ -283,7 +283,7 @@ evidence = [
   "crates/norn-expr/src/decision/fold.rs",
   "crates/norn-expr/src/decision/step.rs",
   "vendor/zen/core/expression/src/meter.rs",
-  "crates/norn-testkit/tests/decision/evaluate.rs",
+  "crates/norn-expr/tests/decision/evaluate.rs",
 ]
 
 [[rule]]
@@ -315,7 +315,7 @@ evidence = [
   "crates/norn-expr/tests/fixtures/decision/fold-fifo-oracle.json",
   "crates/norn-expr/tests/fixtures/decision/fold-average-oracle.json",
   "tools/norn-ts/fixtures/jewelry/cp1-inventory.source.ts",
-  "crates/norn-testkit/tests/decision/evaluate.rs",
+  "crates/norn-expr/tests/decision/evaluate.rs",
 ]
 
 [[invariant]]
@@ -332,7 +332,7 @@ evidence = [
   "crates/norn-expr/src/decision/fold.rs",
   "crates/norn-expr/src/decision/step.rs",
   "vendor/zen/core/expression/src/scaled.rs",
-  "crates/norn-testkit/tests/decision/evaluate.rs",
+  "crates/norn-expr/tests/decision/evaluate.rs",
 ]
 
 [[rule]]
@@ -389,7 +389,6 @@ work. No caller can attach a profile and pass excess-precision values through.
 evidence = [
   "vendor/zen/core/expression/src/vm/vm.rs",
   "vendor/zen/core/expression/src/scaled.rs",
-  "crates/norn-testkit/tests/decision/evaluate.rs",
 ]
 
 [[rule]]
@@ -402,7 +401,7 @@ Oversell, zero/negative requests and malformed source amounts refuse through the
 declared schema/output guards; none is a privileged evaluator condition.
 '''
 evidence = [
-  "crates/norn-testkit/tests/decision/evaluate.rs",
+  "crates/norn-expr/tests/decision/evaluate.rs",
   "tools/norn-ts/fixtures/jewelry/cp1-inventory.source.ts",
 ]
 
@@ -443,7 +442,7 @@ Three-engine queries, freshness envelopes and commit effects remain outside A2.
 '''
 evidence = [
   "crates/norn-expr/src/decision/fold.rs",
-  "crates/norn-testkit/tests/decision/evaluate.rs",
+  "crates/norn-expr/tests/decision/evaluate.rs",
   "tools/norn-ts/fixtures/jewelry/cp1-inventory.source.ts",
 ]
 
@@ -462,7 +461,6 @@ loading, so a standalone proof of that path is not supplied here. The arithmetic
 and meter proofs cover only the engine methods and scopes listed below.
 '''
 evidence = [
-  "crates/norn-testkit/tests/decision/evaluate.rs",
   "vendor/zen/core/expression/src/scaled.rs",
   "vendor/zen/core/expression/src/meter.rs",
 ]
@@ -503,7 +501,6 @@ evidence = [
   "vendor/zen/core/expression/src/meter_core.rs",
   "vendor/zen/core/expression/src/meter.rs",
   "vendor/zen/core/expression/src/scaled.rs",
-  "crates/norn-testkit/tests/decision/evaluate.rs",
   "verification/exact-arith-v1/QuotientProof.lean",
   "verification/exact-arith-v1/ScaledProof.lean",
 ]
@@ -541,7 +538,7 @@ covers the extracted rescale core over all inputs.
 '''
 evidence = [
   "vendor/zen/core/expression/src/scaled.rs",
-  "crates/norn-testkit/tests/decision/evaluate.rs",
+  "crates/norn-expr/tests/decision/evaluate.rs",
   "verification/exact-arith-v1/ScaledProof.lean",
 ]
 
@@ -581,7 +578,7 @@ evidence = [
   "tools/norn-ts/test/authoring-sdk.test.ts",
   "tools/norn-ts/fixtures/decisions/ordered-fold.source.ts",
   "crates/norn-expr/tests/fixtures/decision/typed-ordered-fold.json",
-  "crates/norn-testkit/tests/decision/evaluate.rs",
+  "crates/norn-expr/tests/decision/evaluate.rs",
 ]
 
 [[rule]]
@@ -595,7 +592,7 @@ The evaluator tests never spawn a compiler or acquire a process capability.
 evidence = [
   "tools/norn-ts/test/authoring-sdk.test.ts",
   "crates/norn-expr/tests/fixtures/decision/typed-ordered-fold.json",
-  "crates/norn-testkit/tests/decision/evaluate.rs",
+  "crates/norn-expr/tests/decision/evaluate.rs",
 ]
 
 [[rule]]
@@ -665,5 +662,5 @@ evidence = [
   "tools/norn-ts/fixtures/jewelry/cp3-folds.source.ts",
   "tools/norn-ts/test/authoring-sdk.test.ts",
   "crates/norn-expr/tests/fixtures/decision/jewelry-folds.json",
-  "crates/norn-testkit/tests/decision/evaluate.rs",
+  "crates/norn-expr/tests/decision/evaluate.rs",
 ]

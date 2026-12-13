@@ -333,6 +333,8 @@ pub(crate) fn spec_links(root: &Path) -> Result<Vec<Violation>, String> {
         "registry/packs/projection.toml",
         "docs/repo-settings.toml",
         crate::laws::MANIFEST,
+        "verification/ordered-fold-v1/contract.toml",
+        "verification/ordered-fold-v1/partition-reads.toml",
     ] {
         let source = crate::workspace_policy::read(&root.join(manifest))?;
         let document: toml::Value =
