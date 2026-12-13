@@ -395,8 +395,7 @@ pub fn validate_date(value: &str) -> Result<(), TemporalError> {
 /// Returns [`TemporalError::InvalidTimestamp`] when the spelling, calendar
 /// value, offset, precision, or normalized UTC year is unsupported.
 pub fn canonical_timestamp(value: &str) -> Result<String, TemporalError> {
-    timestamp_shape(value)?;
-    let canonical = rfc3339_utc(&utc_reading(value)?)?;
+    let canonical = rfc3339_utc(&parse_timestamp(value)?)?;
 
     timestamp_shape(&canonical)?;
     Ok(canonical)
@@ -409,8 +408,7 @@ pub fn canonical_timestamp(value: &str) -> Result<String, TemporalError> {
 /// # Errors
 /// Returns [`TemporalError::InvalidTimestamp`] for unsupported timestamps.
 pub fn timestamp_ordering_key(value: &str) -> Result<(i64, u32), TemporalError> {
-    let canonical = canonical_timestamp(value)?;
-    let utc = utc_reading(&canonical)?;
+    let utc = parse_timestamp(value)?;
     let since_epoch = utc.duration_since(DateTime::constant(1970, 1, 1, 0, 0, 0, 0));
     let seconds = since_epoch
         .as_secs()
@@ -442,11 +440,13 @@ fn calendar_date(bytes: &[u8]) -> Option<Date> {
     Date::new(year, month, day).ok()
 }
 
-/// The UTC wall-clock reading of a value that passed [`timestamp_shape`].
+/// Shared by literal admission, wire normalization and ordering. The UTC
+/// year must fit the wire even when the local date itself is in range.
 /// RFC 3339 ranges: hour 00-23, minute and second 00-59, offset hour 00-23
 /// and offset minute 00-59.
-fn utc_reading(value: &str) -> Result<DateTime, TemporalError> {
+pub(crate) fn parse_timestamp(value: &str) -> Result<DateTime, TemporalError> {
     const INVALID: TemporalError = TemporalError::InvalidTimestamp;
+    timestamp_shape(value)?;
     let bytes = value.as_bytes();
     let field = |range: Range<usize>| number(bytes, range).ok_or(INVALID);
     let (hour, minute, second) = (field(11..13)?, field(14..16)?, field(17..19)?);
@@ -499,6 +499,7 @@ fn utc_reading(value: &str) -> Result<DateTime, TemporalError> {
         date.to_datetime(time),
         offset_seconds.checked_neg().ok_or(INVALID)?.into(),
     )
+    .filter(has_wire_year)
     .ok_or(INVALID)
 }
 
@@ -538,9 +539,13 @@ pub fn format_utc_millis(millis: u64) -> Result<String, TemporalError> {
     rfc3339_utc(&utc).map_err(|_error| TemporalError::InstantOutOfRange)
 }
 
+fn has_wire_year(utc: &DateTime) -> bool {
+    matches!(utc.year(), 0..=9_999)
+}
+
 /// RFC 3339 with `Z` and the shortest exact fraction of 0, 3, 6 or 9 digits.
 fn rfc3339_utc(utc: &DateTime) -> Result<String, TemporalError> {
-    if !(0..=9_999).contains(&utc.year()) {
+    if !has_wire_year(utc) {
         return Err(TemporalError::InvalidTimestamp);
     }
     let nanos = utc.subsec_nanosecond();
@@ -568,7 +573,7 @@ fn digits(bytes: &[u8]) -> bool {
     !bytes.is_empty() && bytes.iter().all(u8::is_ascii_digit)
 }
 
-/// Checks the RFC 3339 spelling constraints; [`utc_reading`] then checks
+/// Checks the RFC 3339 spelling constraints; [`parse_timestamp`] then checks
 /// calendar, time, and offset validity.
 fn timestamp_shape(value: &str) -> Result<(), TemporalError> {
     let bytes = value.as_bytes();

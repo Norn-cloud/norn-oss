@@ -1965,9 +1965,9 @@ impl<'a> Checker<'a> {
         let actual = self.value(node, None)?;
         if let Node::String(text) = unparenthesized(node) {
             let valid = if date {
-                zen_expression::temporal::Temporal::date(text).is_ok()
+                crate::temporal::validate_date(text).is_ok()
             } else {
-                zen_expression::temporal::Temporal::timestamp(text).is_ok()
+                crate::temporal::parse_timestamp(text).is_ok()
             };
             if !valid {
                 return self.report(

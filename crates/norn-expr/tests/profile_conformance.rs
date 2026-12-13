@@ -144,6 +144,39 @@ fn year_zero_wire_values_evaluate_as_temporals() {
 }
 
 #[test]
+fn temporal_literals_match_wire_and_evaluation() {
+    use norn_expr::temporal::{canonical_timestamp, timestamp_ordering_key, validate_date};
+    let env = probe_env();
+    for line in include_str!("fixtures/temporal_literals.txt").lines() {
+        let (raw, expected) = line.split_once('|').expect("input|canonical or empty");
+        let (kind, wire) = if raw.contains('T') {
+            let key = timestamp_ordering_key(raw).ok();
+            assert_eq!(key.is_some(), !expected.is_empty(), "{raw}");
+            if let Some(key) = key {
+                assert_eq!(timestamp_ordering_key(expected), Ok(key), "{raw}");
+            }
+            ("timestamp", canonical_timestamp(raw).ok())
+        } else {
+            ("date", validate_date(raw).ok().map(|()| raw.to_owned()))
+        };
+        assert_eq!(
+            wire.as_deref(),
+            (!expected.is_empty()).then_some(expected),
+            "{raw}"
+        );
+        for source in [format!("{kind}('{raw}')"), format!("{kind}(('{raw}'))")] {
+            if expected.is_empty() {
+                refused(&env, &source, &Type::Json, &[codes::TYPE_ERROR]);
+                assert!(eval(&source, Value::Null).is_err(), "{source}");
+            } else {
+                admitted(&source, &Type::Json);
+                assert_eq!(eval(&source, Value::Null).unwrap(), Value::from(expected));
+            }
+        }
+    }
+}
+
+#[test]
 fn scientific_literals_are_refused_before_evaluation() {
     for source in [
         "0.00000000000000000000000000001e0",
