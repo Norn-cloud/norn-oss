@@ -735,9 +735,47 @@ pub(crate) fn check(
     evaluate(manifest, &storage)
 }
 
+/// Scanner ownership is independent of whether this checkout produced a row.
+fn scanner_arity(name: &str) -> Option<usize> {
+    match name {
+        "norn_crate"
+        | "non_zero_ring"
+        | "outbox_sql_write"
+        | "ambient_env_read"
+        | "kernel_system_type"
+        | "reserved_kernel_type"
+        | "dummy_size_of_marker"
+        | "silent_policy_degrade"
+        | "ambient_wall_clock"
+        | "ambient_rng"
+        | "runtime_entry" => Some(1),
+        "crate_ring"
+        | "allowed_norn"
+        | "crate_dep"
+        | "crate_normal_dep"
+        | "crate_ident_ref"
+        | "sm_state"
+        | "sm_initial"
+        | "sm_terminal"
+        | "ext_slot_in_path"
+        | "ext_slot_literal"
+        | "ext_slot_major_literal"
+        | "ext_key_read"
+        | "trait_hook_called"
+        | "prod_code_uses_crate" => Some(2),
+        "sm_edge"
+        | "ext_key_written"
+        | "trait_default_hook"
+        | "trait_default_deny"
+        | "trait_prod_override" => Some(3),
+        _ => None,
+    }
+}
+
 /// Evaluate every `[[datalog_law]]` of `manifest` over `storage`.
 /// A law must never shadow or augment scanned facts, even indirectly via
-/// rule heads. Reject the ambiguity before delegating to the engine.
+/// rule heads. Only negated shrink-only waivers may have zero definitions.
+/// Reject ambiguity before delegating to the engine.
 pub(crate) fn evaluate(
     manifest: &Manifest,
     storage: &InMemoryStorage,
@@ -747,21 +785,45 @@ pub(crate) fn evaluate(
     for law in &manifest.datalog_law {
         let program = parse_program(&law.program)
             .map_err(|err| format!("{MANIFEST}: datalog_law `{}` parse error: {err}", law.id))?;
-        let mut defined = program
-            .facts
+        let defined = program.defined();
+        if let Some(name) = defined
             .iter()
-            .map(|atom| atom.predicate.as_str())
-            .chain(
-                program
-                    .rules
-                    .iter()
-                    .map(|rule| rule.head.predicate.as_str()),
-            );
-        if let Some(name) = defined.find(|name| scanned.contains(name)) {
+            .copied()
+            .find(|name| scanned.contains(name) || scanner_arity(name).is_some())
+        {
             return Err(format!(
                 "{MANIFEST}: datalog_law `{}` defines scanned predicate `{name}`",
                 law.id
             ));
+        }
+        if !program
+            .rules
+            .iter()
+            .any(|rule| rule.head.predicate == law.predicate)
+        {
+            return Err(format!(
+                "{MANIFEST}: datalog_law {} has no rule for output {}",
+                law.id, law.predicate
+            ));
+        }
+        let arities = program
+            .arities()
+            .map_err(|err| format!("{MANIFEST}: datalog_law {}: {err}", law.id))?;
+        for (name, arity) in arities {
+            if let Some(expected) = scanner_arity(&name) {
+                if expected != arity {
+                    return Err(format!(
+                        "{MANIFEST}: datalog_law {} reads {name} with arity {arity}, expected {expected}",
+                        law.id
+                    ));
+                }
+            } else if !defined.contains(name.as_str())
+                && !scanned.contains(name.as_str())
+                && (!name.ends_with("_waived") || program.rules.iter().flat_map(|rule| &rule.body)
+                    .any(|clause| matches!(clause, datafox::Clause::Atom(atom) if atom.predicate == name)))
+            {
+                return Err(format!("{MANIFEST}: datalog_law {} reads unknown input {name}", law.id));
+            }
         }
         let wanted = [law.predicate.as_str()];
         let derived = datafox::evaluate(&program, storage, Some(&wanted))
@@ -787,9 +849,10 @@ mod tests {
     #[test]
     fn laws_cannot_replace_scanned_inputs() -> Result<(), Box<dyn std::error::Error>> {
         let facts = super::InMemoryStorage::from_facts([("crate_dep".into(), vec![vec![super::Value::string("a"); 2]])]);
-        for clause in ["crate_dep(1,2).", "crate_dep(X,Y) :- reaches(X,Y)."] {
-            let laws = toml::from_str(&include_str!("../../../LAWS.toml").replace("crate_cycle(A) :-", &format!("{clause} crate_cycle(A) :-")))?;
-            assert!(matches!(super::evaluate(&laws, &facts), Err(e) if e.contains("defines scanned predicate `crate_dep`")));
+        for [old, new, diagnostic] in serde_json::from_str::<[[&str; 3]; 6]>(include_str!("../tests/fixtures/datalog-inputs.json"))? {
+            let laws = toml::from_str(&include_str!("../../../LAWS.toml").replacen(old, new, 1))?;
+            for storage in [&super::InMemoryStorage::new(), &facts] {
+                assert!(matches!(super::evaluate(&laws, storage), Err(e) if e.contains(diagnostic)), "{new}"); }
         }
         Ok(())
     }
