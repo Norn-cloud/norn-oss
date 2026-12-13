@@ -343,34 +343,47 @@ pub(crate) fn check(root: &Path, files: &[Entry]) -> Result<Vec<Violation>, Stri
 
 #[cfg(test)]
 mod tests {
-    const SOURCE: &str = r#"const x = { labelEn: 'Invoice' }
-const m = { en: "Invoice", "ar-EG": "فاتورة" }
-const ok = { hidden: true, sidebar: open ? en : ar, labelEnabled: 1 }
-// labelEn and { en: "a", ar: "b" }
-const l = Norn.lexicon({
-  entries: [{ label: { en: "A (1)", ar: "أ" } }],
-})
-const viewLabels = { en: 'a', ar: 'b' }"#;
+    use super::*;
+    use hegel::{Database, HealthCheck, Hegel, Settings, generators as gs};
 
     #[test]
     fn locale_maps_are_flagged_by_key_outside_lexicon_calls_only() {
-        let layered = "const multiline = {\n  en: \"Invoice\",\n  \"ar-EG\": \"فاتورة\",\n}\nconst unrelated = { en: enabled, nested: { ar: archived } }\nconst hint = \"labelEn\"\nconst quoted = { \"labelEn\": \"Invoice\" }\nconst x = Norn.lexicon ({\n  entries: [{ label: { en: \"A (1)\", ar: \"أ\" } }], // ( keeps no depth\n}); const after = { labelAr: \"Invoice\" }\nconst tail = { labelEn: \"Invoice\" } // labelEn is ignored\nconst commentOnly = { en: 1, /* ar: 2 */ }\n";
-        let after_lexicon = "Norn.lexicon ({ en: 1 })\nconst m = { en: 'a', ar: 'b' }";
-        for (source, expected) in [
-            (SOURCE, &[1, 2, 8, 8][..]),
-            (after_lexicon, &[2]),
-            (layered, &[1, 7, 10, 11]),
-            ("const text = `${props.labelEn}`;", &[1]),
-            (
-                "const ui = <h1>Don't stop</h1>;\nconst labels = { labelEn: \"Invoice\" };",
-                &[2],
-            ),
-        ] {
-            let lines: Vec<usize> = super::scan_source("apps/studio/src/view.tsx", source)
-                .into_iter()
-                .filter_map(|finding| finding.message.split(':').nth(1)?.parse().ok())
+        Hegel::new(|tc| {
+            let kinds = tc.draw(gs::vecs(gs::integers::<u8>().max_value(9)).min_size(1).max_size(6));
+            let k = tc.draw(gs::integers::<usize>().max_value(FORBIDDEN_IDENTIFIERS.len().saturating_sub(1)));
+            let region = tc.draw(gs::from_regex("[A-Z]{2}"));
+            let val = tc.draw(gs::from_regex("[a-z]{1,4}"));
+            let bad = FORBIDDEN_IDENTIFIERS[k];
+            let stmts = [
+                format!("const a = {{ {bad}: \"{val}\" }};"),
+                format!("const b = {{ \"{bad}\": \"{val}\" }};"),
+                format!("const c = {{ en: \"{val}\", \"ar-{region}\": \"{val}\" }};"),
+                format!("const d = `${{props.{bad}}}`;"),
+                format!("const e = \"{bad}\";"),
+                "const f = { en: 1, nested: { ar: 2 } };".to_owned(),
+                format!("const g = Norn.lexicon({{ label: {{ en: \"({val})\", ar: \"{val}\" }}, {bad}: 1 }});"),
+                format!("const h = {{ en: 1, /* ar: 2 */ }}; // {bad}"),
+                format!("const u = <h1>Don't {val}</h1>;"),
+                format!("const ok = {{ en: open ? en : ar, {bad}X: 1 }};"),
+            ];
+            let src = kinds.iter().map(|&i| stmts[usize::from(i)].as_str()).collect::<Vec<_>>().join("\n");
+            let want: Vec<_> = kinds
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &m)| (m <= 3).then_some(i.saturating_add(1)))
                 .collect();
-            assert_eq!(lines, expected);
-        }
+            let got: Vec<usize> = scan_source("apps/studio/src/view.tsx", &src)
+                .into_iter()
+                .filter_map(|v| v.message.split(':').nth(1)?.parse().ok())
+                .collect();
+            assert_eq!(got, want);
+        })
+        .settings(
+            Settings::new()
+                .test_cases(16)
+                .database(Database::Disabled)
+                .suppress_health_check([HealthCheck::TooSlow]),
+        )
+        .run();
     }
 }

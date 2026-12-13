@@ -191,55 +191,60 @@ fn workspace_raw_json_calls(root: &Path, sources: &CrateSources) -> Vec<String> 
 
 #[cfg(test)]
 mod tests {
+    use hegel::{Database, HealthCheck, Hegel, Settings, generators as gs};
+
     use super::*;
 
     #[test]
-    fn reports_line_and_block_comments() {
-        let source = r"#!/usr/bin/env rust-script
-//! Module documentation.
-fn borrow<'a>(value: &'a str) -> &'a str {
-    let _ = value; // inline comment
-    /* outer
-       /* nested */ */
-    value
-}
-//// Four slashes.
-/*** Three stars. */
-/**/
-";
-        let path = Path::new("crates/example/src/lib.rs");
-        let diagnostics: Vec<_> = rust_comments(path, source)
-            .into_iter()
-            .map(|entry| entry.to_string())
-            .collect();
-        assert_eq!(
-            diagnostics,
-            [
-                "[non-doc-comment] crates/example/src/lib.rs:4: remove the non-doc line comment",
-                "[non-doc-comment] crates/example/src/lib.rs:5: remove the non-doc block comment",
-                "[non-doc-comment] crates/example/src/lib.rs:9: remove the non-doc line comment",
-                "[non-doc-comment] crates/example/src/lib.rs:10: remove the non-doc block comment",
-                "[non-doc-comment] crates/example/src/lib.rs:11: remove the non-doc block comment",
-            ],
-        );
-    }
-
-    #[test]
-    fn accepts_rustdoc_and_literal_contents() {
-        let source = r##"//! Module documentation with // and /* markers.
-/*! Inner block documentation. */
-/// Item documentation.
-/** Outer block documentation. */
-fn literals() {
-    let _ = "https://example.com/\"/*";
-    let _ = r#"raw "// /*"#;
-    let _ = b"// /*";
-    let _ = br#"// /*"#;
-    let _ = c"// /*";
-    let _ = cr#"// /*"#;
-    let _ = ('/', b'/', '\'');
-}
-"##;
-        assert_eq!(rust_comments(Path::new("example.rs"), source), []);
+    fn reports_non_doc_comments_and_ignores_docs_and_literals() {
+        Hegel::new(|tc| {
+            let (bom, shebang) = tc.draw(hegel::tuples!(gs::booleans(), gs::booleans()));
+            let item = hegel::tuples!(
+                gs::integers::<u8>().max_value(7),
+                gs::text().alphabet("ab ").min_size(1).max_size(3)
+            );
+            let (mut lines, mut want, mut ln) = (Vec::new(), Vec::new(), 1_usize);
+            if shebang {
+                lines.push("#!/usr/bin/env rust-script".to_owned());
+                ln = ln.saturating_add(1);
+            }
+            for (kind, s) in tc.draw(gs::vecs(item).max_size(8)) {
+                let (code, hit, span) = match kind {
+                    0 => (format!("let _ = 1; // {s}"), Some("line"), 1_usize),
+                    1 => (format!("//// {s}"), Some("line"), 1),
+                    2 => (format!("/* {s}\n /* nested */ */"), Some("block"), 2),
+                    3 => (format!("/*** {s} */"), Some("block"), 1),
+                    4 => ("/**/".to_owned(), Some("block"), 1),
+                    5 => (format!("/// doc // /* {s}\n//! {s}"), None, 2),
+                    6 => (format!("/** doc {s} */\n/*! {s} */"), None, 2),
+                    _ => (
+                        format!("let _ = (\"// /* {s}\", r#\"//\"#, b\"/*\", '/');"),
+                        None,
+                        1,
+                    ),
+                };
+                if let Some(k) = hit {
+                    want.push(format!(
+                        "[non-doc-comment] a.rs:{ln}: remove the non-doc {k} comment"
+                    ));
+                }
+                lines.push(code);
+                ln = ln.saturating_add(span);
+            }
+            let body = lines.join("\n");
+            let src = if bom { format!("\u{feff}{body}") } else { body };
+            let got: Vec<String> = rust_comments(Path::new("a.rs"), &src)
+                .into_iter()
+                .map(|v| v.to_string())
+                .collect();
+            assert_eq!(got, want);
+        })
+        .settings(
+            Settings::new()
+                .test_cases(16)
+                .database(Database::Disabled)
+                .suppress_health_check([HealthCheck::TooSlow]),
+        )
+        .run();
     }
 }

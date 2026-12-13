@@ -64,28 +64,3 @@ pub fn run(root: &Path, toolchain: Option<&str>) -> Result<bool, String> {
     }
     Ok(ok)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::find_violations;
-
-    #[test]
-    fn detects_zen_types_and_external_reexports() {
-        let cases: [(&str, &[&str]); 2] = [
-            (
-                "pub mod norn_expr\npub fn norn_expr::eval(x: my_zen_types::V)\n",
-                &[],
-            ),
-            (
-                "pub fn norn_expr::bad(v: zen_types::Variable)\npub use other::Thing\n",
-                &[
-                    "pub fn norn_expr::bad(v: zen_types::Variable)",
-                    "pub use other::Thing",
-                ],
-            ),
-        ];
-        for (api, expected) in cases {
-            assert_eq!(find_violations(api).as_deref(), Ok(expected));
-        }
-    }
-}

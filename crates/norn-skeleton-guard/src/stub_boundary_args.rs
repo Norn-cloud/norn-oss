@@ -159,20 +159,56 @@ impl<'ast> Visit<'ast> for Scan<'_> {
 mod tests {
     use super::*;
     use crate::source_guards::Allowances;
+    use hegel::{Database, HealthCheck, Hegel, Settings, generators as gs};
 
     #[test]
-    #[rustfmt::skip]
     fn flags_stub_boundary_args_and_honors_allowance() {
-        for (src, expected) in [
-            ("fn f() { grade_rules(a, &[], &BTreeSet::new()); }", 2usize),
-            ("fn f() { classify_law_honesty_with_evidence(a, &BTreeMap::new()); }", 1),
-            ("fn f() { prove_thing(LawProofStatus::Unknown); }", 1),
-            ("fn f() { normal_helper(&[], &BTreeSet::new(), Status::Unknown); }", 0),
-            ("fn f() {\n// norn-guard: allow-stub-boundary-arg\ngrade_rules(a, &[]);\n}", 0),
-        ] {
-            let (ast, allowances, mut findings) = (syn::parse_file(src).expect("parse"), Allowances::scan_for_test(src), Vec::new());
-            Scan { findings: &mut findings, allowances: &allowances }.visit_file(&ast);
-            assert_eq!(findings.len(), expected, "{src}");
-        }
+        Hegel::new(|tc| {
+            let (boundary, as_method) = tc.draw(hegel::tuples!(gs::booleans(), gs::booleans()));
+            let allowed = tc.draw(gs::booleans());
+            let idx = tc
+                .draw(gs::integers::<usize>().max_value(BOUNDARY_PREFIXES.len().saturating_sub(1)));
+            let suffix = tc.draw(gs::from_regex("[a-z_]{0,4}"));
+            let args = tc.draw(gs::vecs(gs::integers::<u8>().max_value(4)).max_size(4));
+            let callee = if boundary {
+                format!("{}{suffix}", BOUNDARY_PREFIXES[idx])
+            } else {
+                format!("normal_{suffix}")
+            };
+            let forms = [
+                "&[]",
+                "&BTreeSet::new()",
+                "BTreeMap::new()",
+                "Status::Unknown",
+                "live",
+            ];
+            let arg_list = args
+                .iter()
+                .map(|&k| forms[usize::from(k)])
+                .collect::<Vec<_>>()
+                .join(", ");
+            let note = if allowed {
+                "// norn-guard: allow-stub-boundary-arg\n"
+            } else {
+                ""
+            };
+            let recv = if as_method { "x." } else { "" };
+            let src = format!("fn f() {{\n{note}{recv}{callee}({arg_list});\n}}");
+            let (allowances, mut findings) = (Allowances::scan_for_test(&src), Vec::new());
+            Scan {
+                findings: &mut findings,
+                allowances: &allowances,
+            }
+            .visit_file(&syn::parse_file(&src).unwrap());
+            let stubs = args.iter().filter(|&&k| k < 4).count();
+            assert_eq!(findings.len(), if boundary && !allowed { stubs } else { 0 });
+        })
+        .settings(
+            Settings::new()
+                .test_cases(16)
+                .database(Database::Disabled)
+                .suppress_health_check([HealthCheck::TooSlow]),
+        )
+        .run();
     }
 }

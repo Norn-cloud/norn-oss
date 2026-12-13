@@ -812,25 +812,77 @@ pub(crate) fn evaluate(
 }
 
 #[cfg(test)]
-#[rustfmt::skip]
 mod tests {
+    use super::*;
+    use hegel::{Database, HealthCheck, Hegel, Settings, generators as gs};
+
     #[test]
-    fn laws_cannot_replace_scanned_inputs() -> Result<(), Box<dyn std::error::Error>> {
-        let facts = super::InMemoryStorage::from_facts([("crate_dep".into(), vec![vec![super::Value::string("a"); 2]])]);
-        for [old, new, diagnostic] in serde_json::from_str::<[[&str; 3]; 6]>(include_str!("../tests/fixtures/datalog-inputs.json"))? {
-            let mut laws = crate::laws::load();
-            if let Some(law) = laws.datalog_law.iter_mut().find(|law| law.program.contains(old)) { law.program = law.program.replacen(old, new, 1).leak(); }
-            for storage in [&super::InMemoryStorage::new(), &facts] {
-                assert!(matches!(super::evaluate(&laws, storage), Err(e) if e.contains(diagnostic)), "{new}"); }
-        }
-        Ok(())
-    }
-    #[test]
-    fn ambient_env_catches_item_use_aliases_and_ignores_tests() -> Result<(), String> {
-        let (reads, safe): ([String;6],[String;3]) = serde_json::from_str(include_str!("../tests/fixtures/ambient-env.json")).map_err(|e| e.to_string())?;
-        for (want, cases) in [(true, reads.as_slice()), (false, safe.as_slice())] { for src in cases {
-            assert_eq!(super::SourceFacts::scan(src, &syn::parse_file(src).map_err(|err| err.to_string())?).reads_env, want, "{src}"); }
-        }
-        Ok(())
+    fn datalog_inputs_and_ambient_env_match_reference_model() {
+        let base = include_str!("../../../LAWS.toml");
+        Hegel::new(|tc| {
+            let kind = tc.draw(gs::integers::<u8>().max_value(6));
+            let with_fact = tc.draw(gs::booleans());
+            let id = tc.draw(gs::from_regex("[a-z]{2,4}"));
+            let form = tc.draw(gs::integers::<u8>().max_value(6));
+            let var_fn = tc.draw(gs::integers::<u8>().max_value(4));
+            let in_test = tc.draw(gs::booleans());
+            let progs = [
+                format!("crate_dep(\"a\", \"{id}\"). out(X) :- crate_dep(X, _)."),
+                "crate_dep(X, Y) :- t(X, Y). t(1, 2). out(X) :- crate_dep(X, _).".to_owned(),
+                format!("other_{id}(X) :- crate_dep(X, _)."),
+                format!("out(X) :- unk_{id}(X)."),
+                "out(X) :- sm_state(X, _, X).".to_owned(),
+                format!("out(X) :- {id}_waived(X)."),
+            ];
+            let diags = [
+                "defines scanned predicate `crate_dep`".to_owned(),
+                "defines scanned predicate `crate_dep`".to_owned(),
+                "no rule for output out".to_owned(),
+                format!("unknown input unk_{id}"),
+                "reads sm_state with arity 3".to_owned(),
+                format!("unknown input {id}_waived"),
+            ];
+            let idx = usize::from(kind);
+            let hdr =
+                "law=[]\n[[datalog_law]]\nid=\"t\"\nrule=\"r\"\npredicate=\"out\"\nstatement=\"s\"";
+            let text = progs.get(idx).map_or_else(
+                || base.to_owned(),
+                |prog| format!("{hdr}\nprogram='''{prog}'''"),
+            );
+            let laws: Manifest = toml::from_str(&text).expect("laws");
+            let mut storage = InMemoryStorage::new();
+            if with_fact {
+                storage.insert(
+                    "crate_dep",
+                    vec![Value::string("a"), Value::string(id.as_str())],
+                );
+            }
+            let res = evaluate(&laws, &storage);
+            match diags.get(idx) {
+                Some(want) => assert!(res.is_err_and(|e| e.contains(want.as_str()))),
+                None => assert!(res.is_ok()),
+            }
+            let name = ["var", "var_os", "vars", "vars_os", "current_dir"][usize::from(var_fn)];
+            let attr = if in_test { "#[cfg(test)] " } else { "" };
+            let forms = [
+                format!("{attr}use std::env::{name}; fn f() {{ let _ = {name}(); }}"),
+                format!("{attr}use std::env::{name} as ev_{id}; fn f() {{ let _ = ev_{id}(); }}"),
+                format!("{attr}use std::env::{{self, {name}}}; fn f() {{ let _ = {name}(); }}"),
+                format!("{attr}use std::env::*; fn f() {{ let _ = {name}(); }}"),
+                format!("{attr}use std::env as ev_{id}; fn f() {{ let _ = ev_{id}::{name}(); }}"),
+                format!("{attr}fn f() {{ let _ = std::env::{name}(); }}"),
+                format!("{attr}mod m {{ use std::env::{name}; fn f() {{ let _ = {name}(); }} }}"),
+            ];
+            let src = &forms[usize::from(form)];
+            let got = SourceFacts::scan(src, &syn::parse_file(src).expect("parse")).reads_env;
+            assert_eq!(got, !in_test && (form == 3 || var_fn < 4));
+        })
+        .settings(
+            Settings::new()
+                .test_cases(16)
+                .database(Database::Disabled)
+                .suppress_health_check([HealthCheck::TooSlow]),
+        )
+        .run();
     }
 }

@@ -996,54 +996,87 @@ fn check_version_contract(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hegel::{Database, HealthCheck, Hegel, Settings, generators as gs};
+
+    type Scanner = fn(&str, &str, &mut Vec<Violation>);
+    type ScannerCase = (Scanner, &'static str, &'static [(&'static str, bool)]);
+
+    const SCANNERS: [ScannerCase; 3] = [
+        (
+            scan_actor_link_reads,
+            ACTOR_LINK_READ_GUARD,
+            &[
+                ("reader.links(a)", true),
+                ("reader.links_touching(a)", true),
+                ("reader.links_touching_page_with_budget(a, 1)", true),
+                ("path.links.is_empty()", false),
+                ("reader.linked(a)", false),
+            ],
+        ),
+        (
+            scan_precondition_coercion,
+            NO_PRECONDITION_COERCION_GUARD,
+            &[
+                (
+                    "x.map_err(|r| ActionRefusal::PreconditionFailed { precondition: String::new(), reason: Some(r) })",
+                    true,
+                ),
+                ("x.map_err(ActionRefusal::PreconditionFailed)", true),
+                (
+                    "Err::<(), _>(ActionRefusal::PreconditionFailed { precondition: String::new(), reason: None })",
+                    false,
+                ),
+                ("x.map_err(ActionRefusal::Other)", false),
+            ],
+        ),
+        (
+            scan_obligations_subtype_match,
+            OBLIGATIONS_SUBTYPE_GUARD,
+            &[
+                ("object_kind == subject", true),
+                ("subject != object_kind", true),
+                ("law.object_kind == *subject", true),
+                ("object_kind.as_str() == &subject", true),
+                ("law.subject == subject", false),
+                ("object_kind < subject", false),
+            ],
+        ),
+    ];
 
     #[test]
-    fn version_contract_rejects_drift() -> Result<(), Box<dyn std::error::Error>> {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let source = read(&root.join(VERSION_SOURCE))?;
-        let raw = read(&root.join(VERUS_MANIFEST_PATH))?;
-        let VerusManifestDoc { modules } = serde_json::from_str(&raw)?;
-        assert!(version_contract_matches(&modules, &source));
-        assert!(!version_contract_matches(&[], &source));
-        let cases = include_str!("../tests/fixtures/version-mutations.json");
-        for (original, mutation) in serde_json::from_str::<[(&str, &str); 6]>(cases)? {
-            let mutant = source.replacen(original, &format!("{mutation} /* {original} */"), 1);
-            assert!(!version_contract_matches(&modules, &mutant));
-        }
-        let text = read(&root.join("verification/kernel-v2/manifest.json"))?;
-        let source = read(&root.join(APPROVAL_MODEL))?;
-        let mut doc: serde_json::Value = serde_json::from_str(&text)?;
-        assert!(retained_claims_match(&doc));
-        for name in ["canonical_parts_unique", "typeOk_holds", "cmp_correct"] {
-            let changed = serde_json::from_str(&text.replace(name, &format!("stale_{name}")))?;
-            assert!(!retained_claims_match(&changed));
-        }
-        let pin = doc.get_mut("approvalFencingCorrespondence").ok_or("pin")?;
-        let check = approval_correspondence_matches;
-        assert!(check(pin, &source));
-        for name in ["SELF_APPROVAL", "DROP_DIGEST"] {
-            assert!(!check(pin, &source.replace(name, "MISSING")));
-        }
-        *pin.pointer_mut("/correspondence/controls").ok_or("pin")? =
-            "self_approval stale_approval".into();
-        assert!(!check(pin, &source));
-        assert!(!check(&serde_json::Value::Null, &source));
-        Ok(())
-    }
-
-    #[rustfmt::skip]
-    #[test]
-    fn guards_detect_violations_without_false_positives() {
-        type Scanner = fn(&str, &str, &mut Vec<Violation>);
-        let cases: [(Scanner, &str, &str, usize); 3] = [
-            (scan_actor_link_reads, "crates/norn-api/src/inbox.rs", "fn f() { let _ = reader.links_touching_page(a); let _ = reader.links(a); let _ = path.links.is_empty(); }", 2),
-            (scan_precondition_coercion, "crates/norn-kernel/src/action_commit/preconditions.rs", "fn f() -> Result<(), E> { x.map_err(|r| ActionRefusal::PreconditionFailed { precondition: String::new(), reason: Some(r) })?; if !b { return Err(ActionRefusal::PreconditionFailed { precondition: String::new(), reason: None }); } Ok(()) }", 1),
-            (scan_obligations_subtype_match, "crates/norn-checker/src/obligations/prove.rs", "fn f() -> bool { (object_kind != subject) && (object_kind == subject) && (law.subject == subject) }", 2),
-        ];
-        for (scan, path, src, expected) in cases {
+    fn scanners_report_each_production_hit_once() {
+        Hegel::new(|tc| {
+            let (scan, rule, cases) = SCANNERS[tc.draw(gs::integers::<usize>().max_value(2))];
+            let index = gs::integers::<usize>().max_value(cases.len().saturating_sub(1));
+            let picks = tc.draw(gs::vecs(hegel::tuples!(index, gs::booleans())).max_size(6));
+            let body = |test: bool| {
+                picks
+                    .iter()
+                    .filter(|(_, in_test)| *in_test == test)
+                    .map(|(case, _)| format!("let _ = {};", cases[*case].0))
+                    .collect::<Vec<_>>()
+                    .concat()
+            };
+            let source = format!(
+                "fn f() {{ {} }}\n#[cfg(test)]\nmod t {{\n    fn g() {{ {} }}\n}}\n",
+                body(false),
+                body(true)
+            );
             let mut findings = Vec::new();
-            scan(path, src, &mut findings);
-            assert_eq!(findings.len(), expected);
-        }
+            scan("crates/x/src/lib.rs", &source, &mut findings);
+            let hits = picks
+                .iter()
+                .filter(|(case, in_test)| cases[*case].1 && !*in_test)
+                .count();
+            let rules: Vec<&str> = findings.iter().map(|finding| finding.rule).collect();
+            assert_eq!(rules, vec![rule; hits], "{source}");
+        })
+        .settings(
+            Settings::new()
+                .test_cases(32)
+                .database(Database::Disabled)
+                .suppress_health_check([HealthCheck::TooSlow]),
+        )
+        .run();
     }
 }

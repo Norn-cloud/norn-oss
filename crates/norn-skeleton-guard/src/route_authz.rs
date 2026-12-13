@@ -546,27 +546,58 @@ pub(crate) fn check(root: &Path, graph: &ModuleGraph<'_>) -> Vec<Violation> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hegel::{Database, HealthCheck, Hegel, Settings, generators as gs};
 
     #[test]
-    fn rejects_invalid_metadata_and_collects_method_alternatives() -> syn::Result<()> {
-        let file = syn::parse_file(
-            r#"const ROUTE_TABLE: &[RouteMeta] = &[RouteMeta { method: "POST", template: "/healthz", authz: AuthzPolicy::PublicHealth, effect: RouteEffect::Reads }, RouteMeta { method: "POST", template: "/healthz", ..DEFAULT }];"#,
-        )?;
-        let mut f = Vec::new();
-        assert_eq!(validate_table(&file, &mut f).len(), 1);
-        assert_eq!(
-            f.iter().map(|v| v.rule).collect::<Vec<_>>(),
-            [
-                "route-public-unapproved",
-                "route-effect-invalid",
-                "route-authz-invalid",
-                "route-table-invalid"
+    fn validates_route_table_and_collects_production_dispatches() {
+        Hegel::new(|tc| {
+            let method =
+                ["GET", "POST", "DELETE"][usize::from(tc.draw(gs::integers::<u8>().max_value(2)))];
+            let (healthz, public) = tc.draw(hegel::tuples!(gs::booleans(), gs::booleans()));
+            let (good_effect, dup) = tc.draw(hegel::tuples!(gs::booleans(), gs::booleans()));
+            let guarded = tc.draw(gs::booleans());
+            let seg = tc.draw(gs::from_regex("[a-z]{1,4}"));
+            let tpl = if healthz { "/healthz" } else { "/items" };
+            let authz = if public { "PublicHealth" } else { "CellAuthz" };
+            let effect = if good_effect { "Reads" } else { "Bad" };
+            let extra = if dup {
+                format!(", RouteMeta {{ method: \"{method}\", template: \"{tpl}\", authz: AuthzPolicy::CellAuthz, effect: RouteEffect::Reads }}")
+            } else {
+                String::new()
+            };
+            let table = format!(
+                "const ROUTE_TABLE: &[RouteMeta] = &[RouteMeta {{ method: \"{method}\", template: \"{tpl}\", authz: AuthzPolicy::{authz}, effect: RouteEffect::{effect} }}{extra}];"
+            );
+            let mut found = Vec::new();
+            assert_eq!(validate_table(&syn::parse_file(&table).unwrap(), &mut found).len(), 1);
+            let want: Vec<&str> = [
+                (!good_effect).then_some("route-effect-invalid"),
+                (public && (method != "GET" || !healthz)).then_some("route-public-unapproved"),
+                dup.then_some("route-table-invalid"),
             ]
-        );
-        let src = r#"fn dispatch() { match (method, path) { ("GET" | "HEAD", "/a" | "/b") => {}, (_, "/w") => {}, #[cfg(test)] ("DELETE", "/test") => {}, _ => {} } match method { _ if method == Method::DELETE => { if path == "/g" {} } _ => {} } #[cfg(kani)] matches!(path, "/__p"); }"#;
-        let d = summarize(src, &syn::parse_file(src)?)?;
-        assert_eq!(d.len(), 6);
-        assert!(d.iter().any(|x| x.method.as_deref() == Some("DELETE")));
-        Ok(())
+            .into_iter()
+            .flatten()
+            .collect();
+            assert_eq!(found.iter().map(|v| v.rule).collect::<Vec<_>>(), want);
+            let live = if guarded {
+                format!("if method == Method::{method} && path == \"/{seg}\" {{}}")
+            } else {
+                String::new()
+            };
+            let src = format!("fn d() {{ {live} }} #[cfg(test)] fn t() {{ if path == \"/x\" {{}} }}");
+            let dispatches = summarize(&src, &syn::parse_file(&src).unwrap()).unwrap();
+            assert_eq!(dispatches.len(), usize::from(guarded));
+            if let Some(hit) = dispatches.first() {
+                assert_eq!(hit.method.as_deref(), Some(method));
+                assert_eq!(hit.path, format!("/{seg}"));
+            }
+        })
+        .settings(
+            Settings::new()
+                .test_cases(16)
+                .database(Database::Disabled)
+                .suppress_health_check([HealthCheck::TooSlow]),
+        )
+        .run();
     }
 }

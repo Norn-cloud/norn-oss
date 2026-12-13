@@ -1,537 +1,668 @@
-//! Per-file non-test LOC cap and shrink-only baseline canaries.
-#![allow(
-    clippy::expect_used,
-    reason = "test helpers fail fast on unreadable fixtures"
-)]
-
-mod common;
-
-use common::{render, rules_of};
-use std::collections::BTreeMap;
-use std::fmt::Write as _;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use norn_skeleton_guard::{
-    config::Config,
-    loc_cap::{MAX_NON_TEST_LOC, check_loc_cap, loc_baseline_json, loc_counts, non_test_loc},
-    markdown::{MARKDOWN_BASELINE, check_markdown_docs},
-    test_loc::TEST_LOC_BASELINE,
-    workspace::{Options, run},
-};
+use hegel::generators as gs;
+use hegel::{Database, HealthCheck, Hegel, Settings, TestCase};
+use norn_skeleton_guard::config::Config;
+use norn_skeleton_guard::loc_cap::{MAX_NON_TEST_LOC, check_loc_cap, loc_counts};
+use norn_skeleton_guard::markdown::{MARKDOWN_BASELINE, check_markdown_docs};
+use norn_skeleton_guard::test_loc::{TEST_LOC_BASELINE, rust_test_loc};
+use norn_skeleton_guard::workspace::{GuardReport, Options, run};
 use serde_json::{Value, json};
 
-fn repeat_lines(count: usize) -> String {
-    let mut out = String::new();
-    for idx in 0..count {
-        writeln!(out, "const LINE_{idx}: usize = {idx};").expect("write line");
-    }
-    out
+type Files = BTreeMap<String, String>;
+type Counts = BTreeMap<String, usize>;
+
+const LOC: &str = "crates/norn-skeleton-guard/loc-baseline.json";
+const SKELETON: &str = "crates/norn-skeleton-guard/baseline.json";
+const QUALITY: &str = "crates/norn-skeleton-guard/quality-baseline.json";
+const SHELFWARE: &str = "crates/norn-skeleton-guard/shelfware-baseline.json";
+const ALLOWLIST: &str = "crates/norn-skeleton-guard/non-toml-allowlist.toml";
+const LIB: &str = "src/lib.rs";
+const LINE: &str = "const L: u8 = 0;\n";
+const PROBE: &str = "\n[[test]]\nname = \"probe\"\npath = \"checks/main.rs\"\n";
+const SEGMENTS: [(&str, usize, usize); 7] = [
+    (
+        "mod checks {\n#[test]\nfn c() {\nassert!(true);\n}\n}\n",
+        6,
+        4,
+    ),
+    (
+        "// #[cfg(test)]\nconst S: &str = \"#[cfg(test)]\\nmod fake {}\";\n",
+        2,
+        0,
+    ),
+    (
+        "const A: u8 = 1; #[cfg(test)] mod t {}\n#[cfg(test)] mod u {} const B: u8 = 2;\n",
+        2,
+        0,
+    ),
+    ("struct S {\n#[cfg(test)]\nx: (),\n}\n", 4, 0),
+    ("enum E {\n#[cfg(test)]\nV,\n}\n", 4, 0),
+    ("pub fn f(#[cfg(test)] x: ()) {\nlet _v = 0;\n}\n", 3, 0),
+    (
+        "pub fn g() {\nlet _f = |#[cfg(test)] x: ()| {\nlet _v = 0;\n};\n}\n",
+        5,
+        0,
+    ),
+];
+const MODS: [(&str, &str); 5] = [
+    ("pub mod huge;", "huge.rs"),
+    (
+        r#"#[path = "real"] pub mod a { pub mod huge; }"#,
+        "real/huge.rs",
+    ),
+    (
+        r#"#[cfg_attr(all(), path = "rc")] pub mod b { pub mod hc; }"#,
+        "rc/hc.rs",
+    ),
+    (r#"#[cfg_attr(all(), path = "ha.rs")] pub mod pa;"#, "ha.rs"),
+    (r#"#[cfg_attr(true, path = "ht.rs")] pub mod pt;"#, "ht.rs"),
+];
+type Section = (
+    &'static str,
+    &'static str,
+    &'static str,
+    [&'static str; 3],
+    usize,
+    u8,
+);
+
+const SECTIONS: [Section; 7] = [
+    (LOC, "/files", "@.files.", ["crates/l"; 3], 1_001, 0),
+    (
+        SKELETON,
+        "/ratchets/too-many-lines-allow",
+        "@.ratchets.too-many-lines-allow.",
+        ["r"; 3],
+        1,
+        1,
+    ),
+    (QUALITY, "", "", ["norn-q"; 3], 1, 1),
+    (
+        MARKDOWN_BASELINE,
+        "/editable",
+        "@.editable: ",
+        ["docs/e"; 3],
+        1,
+        0,
+    ),
+    (
+        MARKDOWN_BASELINE,
+        "/shrink_only",
+        "@.shrink_only: ",
+        ["docs/s"; 3],
+        1,
+        0,
+    ),
+    (
+        TEST_LOC_BASELINE,
+        "/rust",
+        "rust.",
+        ["crates/old", "named", "crates/t"],
+        1,
+        2,
+    ),
+    (
+        TEST_LOC_BASELINE,
+        "/ts",
+        "ts.",
+        ["apps/olda", "@old/a", "apps/w"],
+        1,
+        2,
+    ),
+];
+const SETS: [(&str, &str, &str); 3] = [
+    (SKELETON, "/ring0_ui_modules", "ui"),
+    (SHELFWARE, "", "norn-cell::m"),
+    (ALLOWLIST, "", "legacy"),
+];
+
+fn num(tc: &TestCase, max: usize) -> usize {
+    tc.draw(gs::integers::<usize>().max_value(max))
 }
 
-fn write_file(root: &Path, rel: &str, text: &str) {
-    let path = root.join(rel);
-    std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
-    std::fs::write(path, text).expect("write");
+fn flag(tc: &TestCase) -> bool {
+    tc.draw(gs::booleans())
 }
 
-#[test]
-fn loc_cap_checks_new_and_allowlisted_files() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let empty = loc_baseline_json(&BTreeMap::new()).to_string();
-    let ceiling = MAX_NON_TEST_LOC.saturating_add(25);
-    let rel = "crates/demo/src/lib.rs";
-    let counts = |lines| {
-        write_file(dir.path(), rel, &repeat_lines(lines));
-        loc_counts(dir.path()).expect("scan")
-    };
-    let initial = counts(ceiling);
-    assert_eq!(initial.get(rel), Some(&ceiling));
-    let recorded = loc_baseline_json(&initial).to_string();
-    for (baseline, lines, limit) in [
-        (&empty, MAX_NON_TEST_LOC, MAX_NON_TEST_LOC),
-        (&empty, MAX_NON_TEST_LOC.saturating_add(1), MAX_NON_TEST_LOC),
-        (&recorded, ceiling, ceiling),
-        (&recorded, ceiling.saturating_sub(1), ceiling),
-        (&recorded, ceiling.saturating_add(1), ceiling),
-        (&recorded, 10, ceiling),
-    ] {
-        let findings = check_loc_cap(&counts(lines), baseline).expect("check");
-        if lines > limit {
-            assert_eq!(rules_of(&findings), ["loc-cap-exceeded"]);
-            let message = render(&findings);
-            assert!(message.contains(rel), "{message}");
-            assert!(message.contains(&limit.to_string()), "{message}");
-        } else {
-            assert!(findings.is_empty(), "{}", render(&findings));
-        }
-    }
+fn picks(tc: &TestCase, len: usize) -> Vec<usize> {
+    tc.draw(gs::vecs(gs::integers::<usize>().max_value(len.saturating_sub(1))).max_size(3))
 }
 
-#[test]
-fn non_test_loc_excludes_cfg_test_items_and_test_files_accurately() {
-    let (body, suite) = (repeat_lines(MAX_NON_TEST_LOC), repeat_lines(500));
-    let (over, extra) = (MAX_NON_TEST_LOC.saturating_add(5), repeat_lines(5));
-    let comment = "// #[cfg(test)]\nconst S: &str = \"#[cfg(test)]\\nmod fake {{}}\";\n".to_owned();
-    for (source, expected) in [
-        (
-            format!("{body}#[cfg(test)]\nmod tests {{\n{suite}}}\n"),
-            MAX_NON_TEST_LOC,
-        ),
-        (format!("#[cfg(test)]\nmod sub_tests;\n{body}{extra}"), over),
-        (comment, 2),
-    ] {
-        assert_eq!(non_test_loc(&source), expected);
+fn cfg(cases: u64) -> Settings {
+    Settings::new()
+        .test_cases(cases)
+        .database(Database::Disabled)
+        .suppress_health_check([HealthCheck::TooSlow])
+}
+
+fn write(root: &Path, files: &Files) -> std::io::Result<()> {
+    for (rel, text) in files {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap_or(root))?;
+        std::fs::write(path, text)?;
     }
-    let dir = tempfile::tempdir().expect("tempdir");
-    let lib = "#[cfg(test)]\nmod helper_tests;\npub fn ok() {}\n".to_owned();
-    for (file, source) in [
-        ("src/lib.rs", lib),
-        ("src/helper_tests.rs", repeat_lines(1_500)),
-        ("tests/integration.rs", repeat_lines(2_000)),
-    ] {
-        write_file(dir.path(), &format!("crates/demo/{file}"), &source);
-    }
-    let expected = BTreeMap::from([("crates/demo/src/lib.rs".into(), 1)]);
-    assert_eq!(loc_counts(dir.path()).expect("scan"), expected);
+    Ok(())
 }
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "test-only guard exercising its own CI shrink-only guard in a temp git repo"
+    reason = "initialize a disposable git repo for guards that compare against a base commit"
 )]
-fn run_shrink_gate(repo: &Path) -> (bool, String) {
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_norn-gate"))
-        .args(["check", "--only", "baseline-shrink-only"])
-        .args(["--base", "HEAD", "--top", "0"])
-        .current_dir(repo)
-        .output()
-        .expect("run baseline-shrink-only");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    (output.status.success(), format!("{stdout}{stderr}"))
-}
-
-#[expect(
-    clippy::disallowed_methods,
-    reason = "initialize a disposable git repo to test baseline-shrink-only"
-)]
-fn init_shrink_repo(files: &[(&str, &str)]) -> tempfile::TempDir {
-    let dir = tempfile::tempdir().expect("tempdir");
-    for &(path, text) in files {
-        write_file(dir.path(), path, text);
-    }
-    let git = |args: &[&str]| {
+fn repo(files: &Files, git: bool) -> std::io::Result<tempfile::TempDir> {
+    let dir = tempfile::tempdir()?;
+    write(dir.path(), files)?;
+    let steps = [
+        &["init", "--quiet"][..],
+        &["add", "."],
+        &["commit", "--quiet", "--allow-empty", "-m", "base"],
+    ];
+    for args in steps.into_iter().filter(|_| git) {
         let status = std::process::Command::new("git")
             .current_dir(dir.path())
             .args(["-c", "user.email=test@example.com", "-c", "user.name=Test"])
             .args(args)
-            .status()
-            .expect("git");
-        assert!(status.success(), "git {args:?}");
-    };
-    git(&["init", "--quiet"]);
-    git(&["add", "."]);
-    git(&["commit", "--quiet", "-m", "base"]);
-    dir
-}
-
-const BASELINE: &str = "crates/norn-skeleton-guard/baseline.json";
-const LOC: &str = "crates/norn-skeleton-guard/loc-baseline.json";
-const SHELFWARE: &str = "crates/norn-skeleton-guard/shelfware-baseline.json";
-const QUALITY: &str = "crates/norn-skeleton-guard/quality-baseline.json";
-const STRICT_DOC: &str = "docs/spec.md";
-const EDITABLE_DOC: &str = "README.md";
-
-#[test]
-fn first_toml_allowlist_only_grandfathers_paths_from_the_base() {
-    let allowlist = "crates/norn-skeleton-guard/src/workspace_files/non_toml.rs";
-    let dir = init_shrink_repo(&[("legacy.yml", "{}")]);
-    for (paths, expected) in [(r#"["legacy.yml"]"#, true), (r#"["new.json"]"#, false)] {
-        write_file(
-            dir.path(),
-            allowlist,
-            &format!("const PATHS: &[&str] = &{paths};"),
-        );
-        let (ok, out) = run_shrink_gate(dir.path());
-        assert_eq!(ok, expected, "{out}");
+            .status()?;
+        if !status.success() {
+            return Err(std::io::Error::other(format!("git {args:?}")));
+        }
     }
+    Ok(dir)
 }
 
-fn loc_fixtures() -> [(&'static str, String); 2] {
-    let skeleton = json!({
-        "norn_edges": [], "third_party": [], "norn_ir_validators": [],
-        "ring0_ui_modules": ["crates/norn-checker/src/ui_view.rs"],
-        "ratchets": {
-            "ignore-without-issue": {}, "test-sleep": {}, "test-without-assertion": {},
-            "too-many-lines-allow": { "crates/a/src/lib.rs": 2 }, "inner-allow": {}
+fn guard(
+    root: &Path,
+    only: &[&str],
+    base: Option<&str>,
+    cache: Option<&Path>,
+) -> Result<GuardReport, String> {
+    let options = Options {
+        only,
+        base,
+        cache,
+        ..Options::default()
+    };
+    run(root, &Config::default(), &options)
+}
+
+fn messages(report: &GuardReport) -> Vec<String> {
+    let checks = report.checks.iter();
+    let mut out: Vec<String> = checks
+        .flat_map(|check| check.violations.iter().map(ToString::to_string))
+        .collect();
+    out.sort();
+    out
+}
+
+#[derive(Default)]
+struct Tree {
+    files: Files,
+    loc: Counts,
+    tests: Counts,
+    broken: bool,
+}
+
+fn draw_crate_extras(
+    tc: &TestCase,
+    idx: usize,
+    name: Option<&str>,
+    parts: &mut Vec<(String, String, Option<usize>, usize)>,
+) -> bool {
+    let mut add = |rel: &str, text: String, loc: Option<usize>, test: usize| {
+        parts.push((format!("crates/c{idx}/{rel}"), text, loc, test));
+    };
+    if let Some((decl, file)) = MODS.get(num(tc, MODS.len())) {
+        let lines = num(tc, 3);
+        add(LIB, format!("{decl}\n"), Some(1), 0);
+        if flag(tc) {
+            add(
+                LIB,
+                format!("#[cfg(test)]\n#[path = \"{file}\"]\nmod decoy;\n"),
+                Some(0),
+                3,
+            );
+        }
+        add(&format!("src/{file}"), LINE.repeat(lines), Some(lines), 0);
+    }
+    if flag(tc) {
+        let lines = num(tc, 3);
+        add(LIB, "pub mod tests;\n".into(), Some(1), 0);
+        add("src/tests/mod.rs", "pub mod big;\n".into(), Some(1), 0);
+        add("src/tests/big.rs", LINE.repeat(lines), Some(lines), 0);
+    }
+    if flag(tc) {
+        let lines = num(tc, 3);
+        add("tests/suite.rs", LINE.repeat(lines), None, lines);
+    }
+    let probe = name.is_some() && flag(tc);
+    if probe {
+        let (main, part) = (num(tc, 3), num(tc, 3).saturating_add(1));
+        add("checks/part.rs", LINE.repeat(main), Some(main), main);
+        add(
+            "checks/main.rs",
+            format!("mod part;\n{}", LINE.repeat(part.saturating_sub(1))),
+            Some(part),
+            part,
+        );
+    }
+    probe
+}
+
+fn draw_crate(tc: &TestCase, idx: usize, tree: &mut Tree) {
+    let name = flag(tc).then(|| {
+        if idx == 0 && flag(tc) {
+            "norn-testkit".to_owned()
+        } else {
+            format!("pkg-{idx}")
         }
     });
-    [
-        (BASELINE, skeleton.to_string()),
-        (LOC, loc_fixture(&json!({ "crates/a/src/lib.rs": 1_200 }))),
-    ]
-}
-
-fn loc_fixture(files: &Value) -> String {
-    json!({ "max_non_test_loc": MAX_NON_TEST_LOC, "files": files }).to_string()
-}
-
-fn assert_shrink(repo: &Path, expected: &[&str]) {
-    let (ok, out) = run_shrink_gate(repo);
-    assert_eq!(ok, expected.is_empty(), "{out}");
-    for &needle in expected {
-        assert!(out.contains(needle), "missing {needle:?} in:\n{out}");
-    }
-}
-
-#[test]
-fn shrink_only_guard_rejects_loc_ratchet_and_ui_growth() {
-    let [(base, base_json), (loc, loc_json)] = loc_fixtures();
-    let dir = init_shrink_repo(&[(base, &base_json), (loc, &loc_json)]);
-    let root = dir.path();
-    assert_shrink(root, &[]);
-    let mut skeleton: Value = serde_json::from_str(&base_json).expect("fixture");
-    skeleton["ring0_ui_modules"] = json!([]);
-    skeleton["ratchets"]["too-many-lines-allow"]["crates/a/src/lib.rs"] = json!(1);
-    write_file(root, base, &skeleton.to_string());
-    write_file(
-        root,
-        loc,
-        &loc_fixture(&json!({ "crates/a/src/lib.rs": 1_150 })),
-    );
-    assert_shrink(root, &[]);
-    for (files, message) in [
-        (json!({ "crates/a/src/lib.rs": 1_201 }), "ceiling rose"),
-        (
-            json!({ "crates/a/src/lib.rs": 1_200, "crates/b/src/lib.rs": 1_050 }),
-            "new entry",
-        ),
-    ] {
-        write_file(root, loc, &loc_fixture(&files));
-        assert_shrink(root, &[message]);
-    }
-    write_file(root, loc, &loc_json);
-    skeleton["ring0_ui_modules"] = json!([
-        "crates/norn-checker/src/ui_view.rs",
-        "crates/norn-checker/src/ui_new.rs"
-    ]);
-    write_file(root, base, &skeleton.to_string());
-    assert_shrink(root, &["ring0_ui_modules"]);
-}
-
-#[test]
-fn runtime_reachability_checks_callers_and_shelfware_baseline() -> Result<(), String> {
-    let dir = init_shrink_repo(&[(SHELFWARE, r#"["norn-cell::direct","norn-cell::removed"]"#)]);
-    let root = dir.path();
-    let cell = "pub mod direct {} pub mod named { pub struct Named; } pub mod glob { pub struct ViaGlob; } pub mod unused {} pub mod test_only { pub fn run() {} } #[cfg(test)] pub mod ignored {} pub use self::named::{Named as Alias}; pub use glob::*; pub use norn_projections::cross as handoff;";
-    let runtime = "use norn_cell::{direct as alias, Alias, ViaGlob}; fn entry() { norn_cell::handoff::run(); } #[cfg(kani)] mod test_only; fn check() { #[cfg(kani)] { norn_cell::test_only::run(); } } #[test] fn helper() { norn_cell::test_only::run(); }";
-    let test_only = "use norn_cell::test_only;";
-    for (file, source) in [
-        ("norn-cell/src/lib.rs", cell),
-        (
-            "norn-projections/src/lib.rs",
-            "pub mod cross { pub fn run() {} }",
-        ),
-        ("norn-api/src/lib.rs", runtime),
-        ("norn-api/src/test_only.rs", test_only),
-        ("norn-api/src/tests/mod.rs", test_only),
-    ] {
-        write_file(root, &format!("crates/{file}"), source);
-    }
-    let opts = Options {
-        only: &["runtime-reachability"],
-        ..Options::default()
+    let mut parts: Vec<(String, String, Option<usize>, usize)> = Vec::new();
+    let mut add = |rel: &str, text: String, loc: Option<usize>, test: usize| {
+        parts.push((format!("crates/c{idx}/{rel}"), text, loc, test));
     };
-    let report = run(root, &Config::default(), &opts)?;
-    assert!(report.cargo_fallback.is_none());
-    let check = report.checks.first().ok_or("expected one check")?;
-    let findings: Vec<_> = check
-        .violations
-        .iter()
-        .map(|v| (v.rule, v.message.split_whitespace().next()))
-        .collect();
-    assert_eq!(
-        findings,
-        [
-            ("shelfware-stale", Some("norn-cell::direct")),
-            ("shelfware-stale", Some("norn-cell::removed")),
-            ("shelfware-unwired", Some("norn-cell::test_only")),
-            ("shelfware-unwired", Some("norn-cell::unused")),
-        ]
-    );
-    write_file(root, SHELFWARE, "[]");
-    assert_shrink(root, &[]);
-    write_file(root, SHELFWARE, r#"["norn-cell::unused"]"#);
-    assert_shrink(root, &["baseline is shrink-only", "norn-cell::unused"]);
-    Ok(())
-}
-
-#[test]
-fn workspace_file_checks_see_violations_on_cache_hits() -> Result<(), String> {
-    let suite = r#"#[path="../../b/tests/support/rest.rs"] mod rest; mod present;"#;
-    let shared = "fn demo() { crate::absent::scope(); crate::present::scope(); }";
-    let verus = "verus! { proof fn sample() { assume(false); } }";
-    let lean = "-- axiom ignored\n/- /- sorry -/ admit -/\naxiom missing : True";
-    let dir = init_shrink_repo(&[
-        ("crates/a/src/lib.rs", verus),
-        ("crates/a/tests/suites.rs", suite),
-        ("crates/b/tests/support/rest.rs", shared),
-        ("verification/Main.lean", lean),
-        (
-            "verification/archive/Old.lean",
-            "theorem retired : True := sorry",
-        ),
-        ("app/wrangler.jsonc", "{}"),
-        (
-            "package.json",
-            r#"{"scripts":{"deploy":"wrangler pages deploy dist"}}"#,
-        ),
-        ("fixtures/allowed.yaml", "{}"),
-    ]);
-    let root = dir.path();
-    let cache = root.join(".git/scan");
-    let (proof, iac) = ("proof-hygiene", "alchemy-only-iac");
-    let opts = Options {
-        only: &[proof, iac, "toml-first", "shared-fixture-root"],
-        cache: Some(&cache),
-        ..Options::default()
-    };
-    write_file(root, "new.json", "{}");
-    for hits in [0, 3] {
-        let report = run(root, &Config::default(), &opts)?;
-        for check in &report.checks {
-            let expected = if [proof, iac].contains(&check.name) {
-                2
-            } else {
-                1
-            };
-            assert_eq!(check.violations.len(), expected, "{}", check.name);
-        }
-        assert_eq!(report.scan.cache_hits, hits);
-    }
-    Ok(())
-}
-
-#[test]
-fn shrink_only_guard_freezes_quality_ceilings() {
-    let dir = init_shrink_repo(&[(QUALITY, r#"{"norn-a":{"option-soup":2}}"#)]);
-    let root = dir.path();
-    write_file(root, QUALITY, r#"{"norn-a":{"option-soup":1}}"#);
-    assert_shrink(root, &[]);
-    let raised = r#"{"norn-a":{"option-soup":3,"fn-bool-params":1},"norn-b":{"option-soup":1}}"#;
-    write_file(root, QUALITY, raised);
-    assert_shrink(
-        root,
-        &[
-            "norn-a.option-soup: ceiling rose from 2 to 3",
-            "norn-a.fn-bool-params: ceiling rose from 0 to 1",
-            "norn-b.option-soup: ceiling rose from 0 to 1",
-        ],
-    );
-}
-
-#[test]
-fn shrink_only_guard_rejects_raised_test_loc_ceilings_and_old_unit_entries() {
-    let base = json!({ "rust": { "crates/a": 100 }, "ts": { "apps/web": 40 } });
-    let named = "[package]\nname = \"named-pkg\"\n\n[[test]]\nname = \"suites\"\n";
-    let dir = init_shrink_repo(&[
-        (TEST_LOC_BASELINE, &base.to_string()),
-        ("crates/old/src/lib.rs", ""),
-        ("apps/old/package.json", "{}"),
-        ("crates/named/Cargo.toml", named),
-        ("packages/ui/package.json", r#"{"name": "@demo/ui"}"#),
-    ]);
-    let root = dir.path();
-    write_file(root, "crates/new/src/lib.rs", "");
-    let updated = |section: &str, unit: &str, value| {
-        let mut payload = base.clone();
-        payload[section][unit] = value;
-        payload
-    };
-    let (raised, existing, malformed) =
-        (Some("ceiling rose"), Some("exists on"), Some("malformed"));
-    for (payload, refusal) in [
-        (base.clone(), None),
-        (json!({ "rust": { "crates/a": 99 }, "ts": {} }), None),
-        (updated("rust", "crates/new", json!(7)), None),
-        (updated("rust", "crates/a", json!(101)), raised),
-        (updated("ts", "apps/web", json!(41)), raised),
-        (updated("rust", "crates/old", json!(1)), existing),
-        (updated("ts", "apps/old", json!(1)), existing),
-        (updated("rust", "named-pkg", json!(1)), existing),
-        (updated("ts", "@demo/ui", json!(1)), existing),
-        (updated("rust", "suites", json!(3)), None),
-        (updated("rust", "fresh-pkg", json!(3)), None),
-        (json!({ "rust": { "crates/a": 100 } }), malformed),
-        (json!({ "rust": { "crates/a": 1.5 }, "ts": {} }), malformed),
-    ] {
-        write_file(root, TEST_LOC_BASELINE, &payload.to_string());
-        assert_shrink(root, refusal.as_slice());
-    }
-}
-
-#[test]
-fn shrink_only_guard_rejects_empty_and_malformed_json() {
-    let [(base, base_json), (loc, loc_json)] = loc_fixtures();
-    let dir = init_shrink_repo(&[(base, &base_json), (loc, &loc_json)]);
-    let root = dir.path();
-    for (rel, original, extra) in [
-        (loc, loc_json, [r#"{"max_non_test_loc": 1000, "files": null}"#, r#"{"max_non_test_loc": "1000", "files": {}}"#].as_slice()),
-        (base, base_json, [r#"{"norn_edges":[],"third_party":[],"norn_ir_validators":[],"ring0_ui_modules":null,"ratchets":{}}"#].as_slice()),
-    ] {
-        for bad in ["", "null", "{}"].into_iter().chain(extra.iter().copied()) {
-            write_file(root, rel, bad);
-            let (ok, out) = run_shrink_gate(root);
-            assert!(!ok, "{rel} with `{bad}` must fail closed; got:\n{out}");
-        }
-        write_file(root, rel, &original);
-    }
-}
-
-fn markdown_fixture(bytes: u64) -> String {
-    json!({ "editable": { EDITABLE_DOC: 4 }, "shrink_only": { STRICT_DOC: bytes } }).to_string()
-}
-
-#[test]
-fn markdown_guard_checks_paths_bytes_and_both_budget_modes() {
-    let (base, shrunk) = (markdown_fixture(2), markdown_fixture(1));
-    let dir = init_shrink_repo(&[(STRICT_DOC, "é"), (EDITABLE_DOC, "a")]);
-    let root = dir.path();
-    let check = |doc: &str, ratchet| {
-        rules_of(&check_markdown_docs(root, doc, ratchet).expect("Markdown check"))
-    };
-    for (path, body, doc, ratchet, expected) in [
-        (EDITABLE_DOC, "abcd", &base, true, None),
-        (EDITABLE_DOC, "abcde", &base, true, Some("markdown-ceiling")),
-        (EDITABLE_DOC, "abcd", &base, true, None),
-        (STRICT_DOC, "é!", &base, false, Some("markdown-ceiling")),
-        (STRICT_DOC, "a", &base, false, None),
-        (STRICT_DOC, "a", &base, true, Some("markdown-ratchet")),
-        (STRICT_DOC, "a", &shrunk, true, None),
-        ("docs/new.MD", "", &shrunk, true, Some("markdown-unlisted")),
-    ] {
-        write_file(root, path, body);
-        assert_eq!(check(doc, ratchet), expected.as_slice());
-    }
-}
-
-#[test]
-fn shrink_only_guard_freezes_markdown_paths_and_ceilings() {
-    let dir = init_shrink_repo(&[(MARKDOWN_BASELINE, &markdown_fixture(2))]);
-    let root = dir.path();
-    let raised = json!({ "editable": { EDITABLE_DOC: 5 }, "shrink_only": {} }).to_string();
-    let moved = json!({ "editable": { STRICT_DOC: 2 }, "shrink_only": {} }).to_string();
-    for (next, message) in [
-        (markdown_fixture(1), None),
-        (markdown_fixture(3), Some("ceiling rose")),
-        (raised, Some("ceiling rose")),
-        (moved, Some("new entry")),
-    ] {
-        write_file(root, MARKDOWN_BASELINE, &next);
-        assert_shrink(root, message.as_slice());
-    }
-    std::fs::remove_file(root.join(MARKDOWN_BASELINE)).expect("remove baseline");
-    assert_shrink(root, &["missing or malformed"]);
-}
-
-#[test]
-fn non_item_cfg_test_attributes_cannot_swallow_production_lines() {
-    let over = MAX_NON_TEST_LOC.saturating_add(5);
-    let body = repeat_lines(over);
-    let mut stmts = String::new();
-    for idx in 0..over {
-        writeln!(stmts, "    let _v_{idx} = {idx};").expect("write stmt");
-    }
-    for source in [
-        format!("struct S {{\n    #[cfg(test)]\n    _x: (),\n}}\n{body}"),
-        format!("enum E {{\n    #[cfg(test)]\n    Variant,\n}}\n{body}"),
-        format!("pub fn huge(#[cfg(test)] _x: ()) {{\n{stmts}}}\n"),
-        format!("pub fn wrap() {{\n    let _f = |#[cfg(test)] _x: ()| {{\n{stmts}    }};\n}}\n"),
-    ] {
-        assert!(
-            non_test_loc(&source) > MAX_NON_TEST_LOC,
-            "test marker hid production LOC"
+    let broken = idx == 0 && flag(tc) && flag(tc);
+    if broken {
+        add(
+            LIB,
+            "#[cfg_attr(true)]\npub mod broken;\n".into(),
+            Some(0),
+            0,
         );
     }
-    let same =
-        "const A: usize = 1; #[cfg(test)] mod t {}\n#[cfg(test)] mod u {} const B: usize = 2;\n";
-    assert_eq!(non_test_loc(same), 2);
-}
-
-#[test]
-fn dual_included_and_src_tests_production_files_are_not_exempted() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let over = repeat_lines(MAX_NON_TEST_LOC.saturating_add(5));
-    let lib = "pub mod huge;\n#[cfg(test)]\n#[path = \"huge.rs\"]\nmod _alias;\npub mod tests;\n";
-    let (huge, big) = ("crates/foo/src/huge.rs", "crates/foo/src/tests/big.rs");
-    for (rel, body) in [
-        ("crates/foo/src/lib.rs", lib),
-        (huge, over.as_str()),
-        ("crates/foo/src/tests/mod.rs", "pub mod big;\n"),
-        (big, over.as_str()),
-    ] {
-        write_file(dir.path(), rel, body);
+    let prod = num(tc, 3);
+    add(LIB, LINE.repeat(prod), Some(prod), 0);
+    if flag(tc) {
+        let unit = num(tc, 3);
+        add(
+            LIB,
+            format!("#[cfg(test)]\nmod unit {{\n{}}}\n", LINE.repeat(unit)),
+            Some(0),
+            unit.saturating_add(3),
+        );
     }
-    assert_production_over_cap(dir.path(), &[huge, big]);
-}
-
-#[test]
-fn inline_path_and_cfg_attr_path_mods_cannot_be_exempted_by_test_decoy() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let over = repeat_lines(MAX_NON_TEST_LOC.saturating_add(5));
-    let (mut source, mut paths) = (String::new(), Vec::new());
-    for (idx, (file, decl)) in [
-        (
-            "real/huge.rs",
-            r#"#[path = "real"] pub mod a { pub mod huge; }"#,
-        ),
-        (
-            "real_cfg/huge_cfg.rs",
-            r#"#[cfg_attr(all(), path = "real_cfg")] pub mod b { pub mod huge_cfg; }"#,
-        ),
-        (
-            "huge_all.rs",
-            r#"#[cfg_attr(all(), path = "huge_all.rs")] pub mod prod_alias;"#,
-        ),
-        (
-            "huge_true.rs",
-            r#"#[cfg_attr(true, path = "huge_true.rs")] pub mod prod_alias_true;"#,
-        ),
-    ]
-    .into_iter()
-    .enumerate()
+    for (text, loc, test) in picks(tc, SEGMENTS.len())
+        .into_iter()
+        .filter_map(|i| SEGMENTS.get(i))
     {
-        writeln!(
-            source,
-            "{decl}\n#[cfg(test)]\n#[path = {file:?}]\nmod _decoy_{idx};"
-        )
-        .expect("write source");
-        let path = format!("crates/foo/src/{file}");
-        write_file(dir.path(), &path, &over);
-        paths.push(path);
+        add(LIB, (*text).to_owned(), Some(*loc), *test);
     }
-    write_file(dir.path(), "crates/foo/src/lib.rs", &source);
-    assert_production_over_cap(dir.path(), &paths);
-    let bad = tempfile::tempdir().expect("tempdir");
-    let broken = "#[cfg_attr(true)]\npub mod broken;\n";
-    write_file(bad.path(), "crates/foo/src/lib.rs", broken);
-    assert!(loc_counts(bad.path()).is_err());
+    if flag(tc) {
+        let lines = num(tc, 3);
+        add(LIB, "#[cfg(test)]\nmod helper;\n".into(), Some(0), 2);
+        add("src/helper.rs", LINE.repeat(lines), None, lines);
+    }
+    let probe = draw_crate_extras(tc, idx, name.as_deref(), &mut parts);
+    let support = name.as_deref() == Some("norn-testkit");
+    let mut tests = 0_usize;
+    for (path, text, loc, test) in parts {
+        tests = tests.saturating_add(if support { text.lines().count() } else { test });
+        if let Some(loc) = loc {
+            let slot = tree.loc.entry(path.clone()).or_insert(0);
+            *slot = slot.saturating_add(loc);
+        }
+        tree.files.entry(path).or_default().push_str(&text);
+    }
+    if let Some(name) = &name {
+        let manifest = format!(
+            "[package]\nname = \"{name}\"\n{}",
+            if probe { PROBE } else { "" }
+        );
+        tree.files
+            .insert(format!("crates/c{idx}/Cargo.toml"), manifest);
+    }
+    if tests > 0 {
+        tree.tests
+            .insert(name.unwrap_or_else(|| format!("crates/c{idx}")), tests);
+    }
+    tree.broken |= broken;
 }
 
-fn assert_production_over_cap(root: &Path, paths: &[impl AsRef<str>]) {
-    let counts = loc_counts(root).expect("scan");
-    let baseline = loc_baseline_json(&BTreeMap::new()).to_string();
-    let violations = check_loc_cap(&counts, &baseline).expect("check");
-    let msg = render(&violations);
-    assert_eq!(
-        rules_of(&violations),
-        vec!["loc-cap-exceeded"; paths.len()],
-        "{msg}"
-    );
-    for path in paths {
-        let p = path.as_ref();
-        let ok = counts.get(p).is_some_and(|loc| *loc > MAX_NON_TEST_LOC)
-            && violations.iter().any(|v| v.message.contains(p));
-        assert!(ok, "{p}: {counts:?}\n{msg}");
+fn draw_tree(tc: &TestCase) -> Tree {
+    let mut tree = Tree::default();
+    for idx in 0..=num(tc, 2) {
+        draw_crate(tc, idx, &mut tree);
     }
+    tree
+}
+
+#[test]
+fn crate_tree_loc_matches_model() {
+    Hegel::new(|tc| {
+        let tree = draw_tree(&tc);
+        let dir = repo(&tree.files, false).unwrap();
+        let counted = loc_counts(dir.path());
+        if tree.broken {
+            assert!(counted.is_err(), "{:?}", tree.files);
+        } else {
+            assert_eq!(counted.unwrap(), tree.loc, "{:?}", tree.files);
+            assert_eq!(rust_test_loc(dir.path()).unwrap(), tree.tests);
+        }
+    })
+    .settings(cfg(48))
+    .run();
+}
+
+#[test]
+fn loc_cap_verdict_matches_model() {
+    Hegel::new(|tc| {
+        let path = |idx: usize| format!("crates/f{idx}/src/lib.rs");
+        let near = || {
+            MAX_NON_TEST_LOC
+                .saturating_sub(1)
+                .saturating_add(num(&tc, 3))
+        };
+        let found: Counts = (0..num(&tc, 4)).map(|idx| (path(idx), near())).collect();
+        let ceilings: Counts = (0..4)
+            .filter(|_| flag(&tc))
+            .map(|idx| (path(idx), near()))
+            .collect();
+        let (shift, shape) = (num(&tc, 1), num(&tc, 2));
+        let cap = MAX_NON_TEST_LOC.saturating_add(shift);
+        let mut baseline = json!({ "max_non_test_loc": cap, "files": ceilings });
+        if let Some(object) = baseline.as_object_mut() {
+            object.remove(["", "files", "max_non_test_loc"][shape]);
+        }
+        let low = ceilings.values().any(|c| *c <= MAX_NON_TEST_LOC);
+        let expected = (shift == 0 && shape == 0 && !low).then(|| {
+            let over = |(path, loc): &(&String, &usize)| {
+                **loc > *ceilings.get(*path).unwrap_or(&MAX_NON_TEST_LOC)
+            };
+            found
+                .iter()
+                .filter(over)
+                .map(|(path, _)| path.clone())
+                .collect::<Vec<_>>()
+        });
+        let verdict = check_loc_cap(&found, &baseline.to_string()).map(|found| {
+            let paths = found
+                .iter()
+                .filter_map(|v| v.message.split_whitespace().next());
+            paths.map(str::to_owned).collect::<Vec<_>>()
+        });
+        assert_eq!(verdict.ok(), expected, "{baseline}");
+    })
+    .settings(cfg(48))
+    .run();
+}
+
+fn raised(key: &str, was: usize, now: usize) -> String {
+    format!("[baseline-raised-count] {key}: ceiling rose from {was} to {now}")
+}
+
+fn put(docs: &mut BTreeMap<&str, Value>, doc: &str, pointer: &str, key: &str, value: Value) {
+    if let Some(slot) = docs.get_mut(doc).and_then(|doc| doc.pointer_mut(pointer)) {
+        if let Some(object) = slot.as_object_mut() {
+            object.insert(key.to_owned(), value);
+        } else if let Some(list) = slot.as_array_mut() {
+            list.push(value);
+        }
+    }
+}
+
+struct Shrink {
+    base: Files,
+    head: Files,
+    malformed: bool,
+    expected: Vec<String>,
+}
+
+fn draw_shrink_sections(
+    tc: &TestCase,
+    base: &mut BTreeMap<&'static str, Value>,
+    head: &mut BTreeMap<&'static str, Value>,
+    expected: &mut Vec<String>,
+) {
+    for (doc, pointer, label, stems, floor, rule) in SECTIONS {
+        for idx in 0..3 {
+            let stem = num(tc, 2);
+            let unit = format!("{}{idx}", stems.get(stem).copied().unwrap_or_default());
+            let suffix = if doc == QUALITY { ".option-soup" } else { "" };
+            let key = format!("{}{unit}{suffix}", label.replace('@', doc));
+            let [was, now] =
+                [flag(tc), flag(tc)].map(|on| on.then(|| floor.saturating_add(num(tc, 2))));
+            let val = |c: usize| {
+                if doc == QUALITY {
+                    json!({ "option-soup": c })
+                } else {
+                    json!(c)
+                }
+            };
+            for (docs, count) in [(&mut *base, was), (&mut *head, now)] {
+                if let Some(count) = count {
+                    put(docs, doc, pointer, &unit, val(count));
+                }
+            }
+            let entry = |rest: &str| format!("[baseline-added-entry] {key}: {rest}");
+            match (was, now) {
+                (Some(w), Some(n)) if n > w => expected.push(raised(&key, w, n)),
+                (None, Some(_)) if rule == 0 => expected.push(entry("new entry is forbidden")),
+                (None, Some(n)) if rule == 1 => expected.push(raised(&key, 0, n)),
+                (None, Some(_)) if idx < 2 && stem < 2 && rule == 2 => {
+                    expected.push(entry("package exists on base and has no new test budget"));
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn draw_shrink(tc: &TestCase) -> Shrink {
+    let ratchets = json!({ "ignore-without-issue": {}, "test-sleep": {}, "test-without-assertion": {}, "too-many-lines-allow": {}, "inner-allow": {} });
+    let skeleton = json!({ "norn_edges": [], "third_party": [], "norn_ir_validators": [], "ring0_ui_modules": [], "ratchets": ratchets });
+    let blank = BTreeMap::from([
+        (
+            LOC,
+            json!({ "max_non_test_loc": MAX_NON_TEST_LOC, "files": {} }),
+        ),
+        (SKELETON, skeleton),
+        (QUALITY, json!({})),
+        (
+            MARKDOWN_BASELINE,
+            json!({ "editable": {}, "shrink_only": {} }),
+        ),
+        (TEST_LOC_BASELINE, json!({ "rust": {}, "ts": {} })),
+        (SHELFWARE, json!([])),
+    ]);
+    let (mut base, mut head, mut expected) = (blank.clone(), blank, Vec::new());
+    let mut tree = Files::new();
+    for idx in 0..2 {
+        tree.insert(
+            format!("crates/old{idx}/Cargo.toml"),
+            format!("[package]\nname = \"named{idx}\"\n"),
+        );
+        tree.insert(
+            format!("apps/olda{idx}/package.json"),
+            json!({ "name": format!("@old/a{idx}") }).to_string(),
+        );
+    }
+    draw_shrink_sections(tc, &mut base, &mut head, &mut expected);
+    let mut allowed = Vec::new();
+    for (doc, pointer, stem) in SETS {
+        for idx in 0..3 {
+            let name = format!("{stem}{idx}{}", if doc == ALLOWLIST { ".yml" } else { "" });
+            let (was, now) = (flag(tc), flag(tc));
+            if doc == ALLOWLIST {
+                tree.extend(was.then(|| (name.clone(), "{}".to_owned())));
+                allowed.extend(now.then(|| name.clone()));
+            }
+            for (docs, on) in [(&mut base, was), (&mut head, now)] {
+                if on && doc != ALLOWLIST {
+                    put(docs, doc, pointer, "", json!(name));
+                }
+            }
+            if now && !was && doc == SKELETON {
+                expected.push(format!("[baseline-added-entry] {SKELETON}.ring0_ui_modules.{name}: new entry is forbidden"));
+            } else if now && !was {
+                expected.push(format!("[baseline-added-entry] {doc}: {name:?} was added relative to HEAD (baseline is shrink-only)"));
+            }
+        }
+    }
+    let max = MAX_NON_TEST_LOC.saturating_add(num(tc, 1));
+    if let Some(slot) = head
+        .get_mut(LOC)
+        .and_then(|l| l.pointer_mut("/max_non_test_loc"))
+    {
+        *slot = json!(max);
+    }
+    if max > MAX_NON_TEST_LOC {
+        expected.push(raised(
+            &format!("{LOC}.max_non_test_loc"),
+            MAX_NON_TEST_LOC,
+            max,
+        ));
+    }
+    expected.sort();
+    let render = |docs: &BTreeMap<&str, Value>| -> Files {
+        docs.iter()
+            .map(|(doc, value)| ((*doc).to_owned(), value.to_string()))
+            .collect()
+    };
+    let mut head_files = render(&head);
+    head_files.insert(ALLOWLIST.to_owned(), format!("paths = {}", json!(allowed)));
+    let malformed = flag(tc) && flag(tc);
+    let doc = base.keys().nth(num(tc, 5)).copied().unwrap_or(LOC);
+    if let Some(text) = head_files.get_mut(doc).filter(|_| malformed) {
+        text.truncate(num(tc, text.len().saturating_sub(1)));
+    }
+    tree.extend(render(&base));
+    Shrink {
+        base: tree,
+        head: head_files,
+        malformed,
+        expected,
+    }
+}
+
+#[test]
+fn shrink_only_baselines_match_model() {
+    Hegel::new(|tc| {
+        let case = draw_shrink(&tc);
+        let dir = repo(&case.base, true).unwrap();
+        write(dir.path(), &case.head).unwrap();
+        let report = guard(dir.path(), &["baseline-shrink-only"], Some("HEAD"), None);
+        if case.malformed {
+            assert!(report.is_err(), "{:?}", case.head);
+        } else {
+            assert_eq!(messages(&report.unwrap()), case.expected, "{:?}", case.head);
+        }
+    })
+    .settings(cfg(12))
+    .run();
+}
+
+#[test]
+fn runtime_reachability_matches_model() {
+    Hegel::new(|tc| {
+        let modules = num(&tc, 4);
+        let links: Vec<Option<usize>> = (0..modules)
+            .map(|_| flag(&tc).then(|| num(&tc, modules.saturating_sub(1))))
+            .collect();
+        let uses: Vec<usize> = (0..modules).map(|_| num(&tc, 4)).collect();
+        let listed: BTreeSet<String> = (0..modules.saturating_add(2))
+            .filter(|_| flag(&tc))
+            .map(|idx| format!("norn-cell::m{idx}"))
+            .collect();
+        let mut wired: BTreeSet<usize> = (0..modules)
+            .filter(|idx| matches!(uses[*idx], 1 | 2))
+            .collect();
+        while let Some(next) = wired
+            .iter()
+            .filter_map(|idx| links[*idx])
+            .find(|to| !wired.contains(to))
+        {
+            wired.insert(next);
+        }
+        let unwired: BTreeSet<String> = (0..modules)
+            .filter(|idx| !wired.contains(idx))
+            .map(|idx| format!("norn-cell::m{idx}"))
+            .collect();
+        let stale = listed.difference(&unwired).map(|name| {
+            format!("[shelfware-stale] {name} is reachable or absent; delete it from {SHELFWARE}")
+        });
+        let fresh = unwired
+            .difference(&listed)
+            .map(|name| format!("[shelfware-unwired] {name} has no runtime caller"));
+        let mut expected: Vec<String> = stale.chain(fresh).collect();
+        expected.sort();
+        let cell = links.iter().enumerate().map(|(idx, link)| {
+            let call = link.map_or_default(|to| format!("crate::m{to}::f();"));
+            format!("pub mod m{idx} {{ pub fn f() {{ {call} }} }}\n")
+        });
+        let api = uses.iter().enumerate().map(|(idx, kind)| {
+            let invoke = format!("norn_cell::m{idx}::f();");
+            match kind {
+                1 => format!("use norn_cell::m{idx};\n"),
+                2 => format!("pub fn e{idx}() {{ {invoke} }}\n"),
+                3 => format!("#[test]\nfn t{idx}() {{ {invoke} }}\n"),
+                4 => format!("fn k{idx}() {{ #[cfg(kani)] {{ {invoke} }} }}\n"),
+                _ => String::new(),
+            }
+        });
+        let files = Files::from([
+            (
+                "crates/norn-cell/src/lib.rs".to_owned(),
+                cell.collect::<Vec<_>>().concat(),
+            ),
+            (
+                "crates/norn-api/src/lib.rs".to_owned(),
+                api.collect::<Vec<_>>().concat(),
+            ),
+            (SHELFWARE.to_owned(), json!(listed).to_string()),
+        ]);
+        let dir = repo(&files, true).unwrap();
+        let report = guard(dir.path(), &["runtime-reachability"], None, None).unwrap();
+        assert_eq!(messages(&report), expected, "{files:?}");
+    })
+    .settings(cfg(12))
+    .run();
+}
+
+#[test]
+fn markdown_budget_matches_model() {
+    Hegel::new(|tc| {
+        let (docs, gone, ratchet) = (num(&tc, 3), num(&tc, 1), flag(&tc));
+        let (mut sections, mut files, mut expected): ([Counts; 2], Files, Vec<String>) =
+            Default::default();
+        for idx in 0..docs {
+            let (path, body) = (
+                format!("docs/d{idx}.md"),
+                tc.draw(gs::text().alphabet("aé").max_size(3)),
+            );
+            let (section, ceiling, bytes) = (num(&tc, 2), num(&tc, 4), body.len());
+            files.insert(path.clone(), body);
+            if section == 0 {
+                expected.push(format!("[markdown-unlisted] {path}: new Markdown path"));
+                continue;
+            }
+            sections[section.saturating_sub(1)].insert(path.clone(), ceiling);
+            if bytes > ceiling {
+                expected.push(format!(
+                    "[markdown-ceiling] {path}: {bytes} bytes exceeds the {ceiling}-byte ceiling"
+                ));
+            } else if ratchet && section == 2 && bytes < ceiling {
+                expected.push(format!(
+                    "[markdown-ratchet] {path}: lower the ceiling from {ceiling} to {bytes} bytes"
+                ));
+            }
+        }
+        for idx in 0..gone {
+            let path = format!("docs/gone{idx}.md");
+            if ratchet {
+                expected.push(format!(
+                    "[markdown-ratchet] {path}: remove the baseline entry"
+                ));
+            }
+            sections[0].insert(path, 1);
+        }
+        expected.sort();
+        let baseline = json!({ "editable": sections[0], "shrink_only": sections[1] }).to_string();
+        let dir = repo(&files, true).unwrap();
+        let found = check_markdown_docs(dir.path(), &baseline, ratchet).unwrap();
+        let mut found: Vec<String> = found.iter().map(ToString::to_string).collect();
+        found.sort();
+        assert_eq!(found, expected, "{baseline}");
+    })
+    .settings(cfg(16))
+    .run();
 }

@@ -733,20 +733,12 @@
       "crates/norn-projections/tests/sqlite_ddl.rs: clippy::panic": 1,
       "crates/norn-projections/tests/sqlite_ddl.rs: missing_docs": 1,
       "crates/norn-projections/tests/suites.rs: dead_code": 1,
-      "crates/norn-projections/tests/suites.rs: unreachable_pub": 1,
-      "crates/norn-skeleton-guard/tests/lint_pin.rs: clippy::expect_used": 1,
-      "crates/norn-skeleton-guard/tests/loc_cap.rs: clippy::expect_used": 1,
-      "crates/norn-skeleton-guard/tests/ratchet.rs: clippy::expect_used": 1,
-      "crates/norn-skeleton-guard/tests/ring0_boundary.rs: clippy::expect_used": 1,
-      "crates/norn-skeleton-guard/tests/ring0_boundary.rs: clippy::indexing_slicing": 1,
-      "crates/norn-skeleton-guard/tests/skeleton.rs: clippy::expect_used": 1,
-      "crates/norn-skeleton-guard/tests/skeleton.rs: clippy::indexing_slicing": 1
+      "crates/norn-projections/tests/suites.rs: unreachable_pub": 1
     },
     "test-sleep": {},
     "test-without-assertion": {
       "crates/norn-kernel/tests/result_reconciliation.rs": 1,
-      "crates/norn-kernel/tests/snapshot_observe.rs": 1,
-      "crates/norn-skeleton-guard/tests/skeleton.rs": 1
+      "crates/norn-kernel/tests/snapshot_observe.rs": 1
     },
     "too-many-lines-allow": {
       "crates/norn-api/src/analytics_routes.rs": 3,

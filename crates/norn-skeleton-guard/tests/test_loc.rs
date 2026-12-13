@@ -1,163 +1,198 @@
-//! Per-unit test LOC ceilings: the workspace stays within its baseline, the
-//! counter measures exactly the lines the non-test LOC cap subtracts, and the
-//! shrink-only gate refuses raised ceilings and new entries for old units.
-mod common;
-
-use common::{render, rules_of};
-
-use std::fmt::Write as _;
 use std::path::Path;
 
-use norn_skeleton_guard::loc_cap::loc_counts;
+use hegel::generators as gs;
+use hegel::{Database, HealthCheck, Hegel, Settings, TestCase};
 use norn_skeleton_guard::test_loc::{
-    TestLoc, check_test_loc, is_ts_test_file, rust_test_loc, test_loc_baseline_json, ts_test_loc,
+    TS_PACKAGE_PARENTS, TestLoc, check_test_loc, is_ts_test_file, test_loc_baseline_json,
+    ts_test_loc,
 };
 
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+const DIRS: [&str; 9] = [
+    "src",
+    "test",
+    "tests",
+    "__tests__",
+    "e2e",
+    "node_modules",
+    ".cache",
+    "dist",
+    "fixtures",
+];
+const INFIXES: [&str; 4] = ["", ".test", ".spec", ".e2e"];
+const EXTENSIONS: [&str; 6] = ["ts", "tsx", "mjs", "js", "json", "md"];
 
-fn lines(count: usize) -> TestResult<String> {
-    let mut out = String::new();
-    for idx in 0..count {
-        writeln!(out, "const LINE_{idx}: usize = {idx};")?;
-    }
-    Ok(out)
+fn settings(cases: u64) -> Settings {
+    Settings::new()
+        .test_cases(cases)
+        .database(Database::Disabled)
+        .suppress_health_check([HealthCheck::TooSlow])
 }
 
-fn write_file(root: &Path, rel: &str, text: &str) -> TestResult {
-    let path = root.join(rel);
-    std::fs::create_dir_all(path.parent().ok_or("no parent")?)?;
-    std::fs::write(path, text)?;
-    Ok(())
+fn num(tc: &TestCase, max: usize) -> usize {
+    tc.draw(gs::integers::<usize>().max_value(max))
 }
 
-fn units(pairs: &[(&str, usize)]) -> TestLoc {
-    pairs
-        .iter()
-        .map(|(unit, count)| ((*unit).to_owned(), *count))
+fn units(tc: &TestCase, prefix: &str, floor: usize) -> TestLoc {
+    (0..4)
+        .filter(|_| tc.draw(gs::booleans()))
+        .map(|idx| (format!("{prefix}{idx}"), floor.saturating_add(num(tc, 3))))
         .collect()
 }
 
-#[test]
-fn rust_test_loc_counts_test_sources_by_package_name() -> TestResult {
-    let dir = tempfile::tempdir()?;
-    let root = dir.path();
-    write_file(
-        root,
-        "crates/demo/Cargo.toml",
-        "[package]\nname = \"demo-pkg\"\n",
-    )?;
-    let lib = format!(
-        "{}#[cfg(test)]\nmod helper;\n#[cfg(test)]\nmod tests {{\n    const X: u8 = 1;\n}}\n",
-        lines(3)?
-    );
-    write_file(root, "crates/demo/src/lib.rs", &lib)?;
-    write_file(root, "crates/demo/src/helper.rs", &lines(7)?)?;
-    write_file(root, "crates/demo/tests/suite.rs", &lines(11)?)?;
-    write_file(root, "crates/demo/tests/support/mod.rs", &lines(5)?)?;
-    write_file(root, "crates/prod/src/lib.rs", &lines(9)?)?;
-    assert_eq!(rust_test_loc(root)?, units(&[("demo-pkg", 29)]));
-    let before = loc_counts(root)?;
-    let non_test: usize = before.values().sum();
-    let physical: usize = [lib.lines().count(), 7, 11, 5, 9].iter().sum();
-    assert_eq!(non_test.saturating_add(29), physical);
-    let test_fn = "mod tests {\n    #[test]\n    fn checks() {\n        assert!(true);\n    }\n}\n";
-    let prod = lines(9)? + test_fn;
-    write_file(root, "crates/prod/src/lib.rs", &prod)?;
-    let manifest =
-        "[package]\nname = \"prod\"\n\n[[test]]\nname = \"probe\"\npath = \"checks/main.rs\"\n";
-    write_file(root, "crates/prod/Cargo.toml", manifest)?;
-    let probe = format!("mod part;\n{}", lines(3)?);
-    write_file(root, "crates/prod/checks/main.rs", &probe)?;
-    write_file(root, "crates/prod/checks/part.rs", &lines(2)?)?;
-    let testkit = "[package]\nname = \"norn-testkit\"\n";
-    write_file(root, "crates/norn-testkit/Cargo.toml", testkit)?;
-    write_file(root, "crates/norn-testkit/src/lib.rs", &lines(6)?)?;
-    let expected = units(&[("demo-pkg", 29), ("norn-testkit", 6), ("prod", 10)]);
-    assert_eq!(rust_test_loc(root)?, expected);
-    let after = loc_counts(root)?;
-    for (path, count) in before
-        .iter()
-        .filter(|(path, _)| *path != "crates/prod/src/lib.rs")
-    {
-        assert_eq!(after.get(path), Some(count), "{path}");
+fn verdict_model(
+    found: [&TestLoc; 2],
+    ceilings: [&TestLoc; 2],
+    base: Option<[&TestLoc; 2]>,
+) -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    for (idx, key) in ["rust", "ts"].into_iter().enumerate() {
+        let (Some(found), Some(ceilings)) = (found.get(idx).copied(), ceilings.get(idx).copied())
+        else {
+            continue;
+        };
+        for (unit, lines) in found {
+            match ceilings.get(unit) {
+                Some(ceiling) if lines > ceiling => out.push(("test-loc-exceeded", unit.clone())),
+                Some(_) => {}
+                None => out.push(("test-loc-unrecorded", unit.clone())),
+            }
+        }
+        let Some(base) = base.and_then(|base| base.get(idx).copied()) else {
+            continue;
+        };
+        for (unit, ceiling) in ceilings {
+            if !base.contains_key(unit) && found.get(unit).unwrap_or(&0) != ceiling {
+                out.push(("test-loc-new-entry-inexact", format!("`{key}.\"{unit}\"`")));
+            }
+        }
     }
-    assert_eq!(after.get("crates/prod/src/lib.rs"), Some(&15));
-    Ok(())
+    out.sort();
+    out
 }
 
 #[test]
-fn units_above_ceiling_or_unrecorded_fail_and_shrinking_passes() -> TestResult {
-    let baseline =
-        test_loc_baseline_json(&units(&[("crates/a", 100)]), &units(&[("apps/web", 40)]))
-            .to_string();
-    let at_ceiling: &[&str] = &[];
-    let exceeded = &["test-loc-exceeded"][..];
-    let unrecorded = &["test-loc-unrecorded"][..];
-    for (rust, ts, expected) in [
-        (Some(("crates/a", 100)), Some(("apps/web", 40)), at_ceiling),
-        (Some(("crates/a", 1)), None, at_ceiling),
-        (Some(("crates/a", 101)), None, exceeded),
-        (None, Some(("apps/web", 41)), exceeded),
-        (Some(("crates/b", 1)), None, unrecorded),
-        (Some(("apps/web", 1)), None, unrecorded),
-    ] {
-        let label = format!("Rust {rust:?}, TypeScript {ts:?}");
-        let (rust, ts) = (units(rust.as_slice()), units(ts.as_slice()));
-        let v = check_test_loc(&rust, &ts, &baseline, None)?;
-        assert_eq!(rules_of(&v), expected, "{label}: {}", render(&v));
-    }
-
-    let base = test_loc_baseline_json(&units(&[("crates/a", 100)]), &TestLoc::new()).to_string();
-    let exact: &[&str] = &[];
-    let slack = &["test-loc-new-entry-inexact"][..];
-    let rust = units(&[("crates/a", 90)]);
-    for (label, measured, expected) in [("exact", 40, exact), ("slack", 39, slack)] {
-        let ts = units(&[("apps/web", measured)]);
-        let v = check_test_loc(&rust, &ts, &baseline, Some(&base))?;
-        assert_eq!(rules_of(&v), expected, "{label}: {}", render(&v));
-    }
-    Ok(())
+fn ts_test_loc_matches_model() {
+    Hegel::new(|tc| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut expected = TestLoc::new();
+        for package in 0..tc.draw(gs::integers::<usize>().max_value(3)) {
+            let parent = TS_PACKAGE_PARENTS
+                .get(num(&tc, 2))
+                .copied()
+                .unwrap_or("apps");
+            let root = dir.path().join(parent).join(format!("p{package}"));
+            std::fs::create_dir_all(&root).unwrap();
+            let name = tc.draw(gs::booleans()).then(|| format!("@demo/p{package}"));
+            if let Some(name) = &name {
+                std::fs::write(
+                    root.join("package.json"),
+                    json!({ "name": name }).to_string(),
+                )
+                .unwrap();
+            }
+            let mut total = 0_usize;
+            for idx in 0..num(&tc, 3) {
+                let dirs: Vec<&str> = (0..num(&tc, 2))
+                    .filter_map(|_| DIRS.get(num(&tc, 8)).copied())
+                    .collect();
+                let infix = INFIXES.get(num(&tc, 3)).copied().unwrap_or_default();
+                let ext = EXTENSIONS.get(num(&tc, 5)).copied().unwrap_or_default();
+                let test = ["ts", "tsx", "mjs", "js"].contains(&ext)
+                    && (!infix.is_empty()
+                        || dirs
+                            .iter()
+                            .any(|d| ["test", "tests", "__tests__", "e2e"].contains(d)));
+                let skipped = dirs
+                    .iter()
+                    .any(|d| d.starts_with('.') || ["node_modules", "dist"].contains(d));
+                let file = format!("f{idx}{infix}.{ext}");
+                let rel = dirs
+                    .iter()
+                    .copied()
+                    .chain([file.as_str()])
+                    .collect::<Vec<_>>()
+                    .join("/");
+                let lines = num(&tc, 3);
+                let path = root.join(&rel);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, "a\n".repeat(lines)).unwrap();
+                assert_eq!(is_ts_test_file(Path::new(&rel)), test, "{rel}");
+                if test && !skipped {
+                    total = total.saturating_add(lines);
+                }
+            }
+            if total > 0 {
+                expected.insert(
+                    name.unwrap_or_else(|| format!("{parent}/p{package}")),
+                    total,
+                );
+            }
+        }
+        assert_eq!(ts_test_loc(dir.path()).unwrap(), expected);
+    })
+    .settings(settings(32))
+    .run();
 }
 
 #[test]
-fn ts_test_files_are_classified_by_name_or_directory() -> TestResult {
-    for (rel, expected) in [
-        ("src/app.test.ts", true),
-        ("src/app.spec.tsx", true),
-        ("src/flow.e2e.ts", true),
-        ("test/helpers.ts", true),
-        ("e2e/matrix/main.tsx", true),
-        ("src/__tests__/x.mjs", true),
-        ("worker/tests/run.js", true),
-        ("src/app.ts", false),
-        ("src/testing.ts", false),
-        ("test/fixtures/data.json", false),
-        ("src/latest.tsx", false),
-    ] {
-        assert_eq!(is_ts_test_file(Path::new(rel)), expected, "{rel}");
-    }
-
-    let dir = tempfile::tempdir()?;
-    let root = dir.path();
-    write_file(root, "apps/web/src/app.ts", "a\nb\n")?;
-    write_file(root, "apps/web/src/app.test.ts", "a\nb\nc\n")?;
-    write_file(root, "apps/web/e2e/flow.ts", "a\n")?;
-    write_file(root, "apps/web/node_modules/dep/index.test.js", "a\nb\n")?;
-    write_file(root, "apps/web/.cache/x.test.ts", "a\n")?;
-    write_file(root, "apps/empty/src/main.ts", "a\n")?;
-    let sdk = r#"{"name": "@demo/sdk"}"#;
-    write_file(root, "packages/sdk/package.json", sdk)?;
-    write_file(root, "packages/sdk/test/sdk.test.ts", "a\nb\n")?;
-    write_file(root, "tools/norn-ts/test/cli.test.ts", "a\nb\nc\nd\n")?;
-    write_file(root, "tools/proofs/check.test.ts", "a\n")?;
-    assert_eq!(
-        ts_test_loc(root)?,
-        units(&[
-            ("@demo/sdk", 2),
-            ("apps/web", 4),
-            ("tools/norn-ts", 4),
-            ("tools/proofs", 1)
-        ])
-    );
-    Ok(())
+fn test_loc_verdict_matches_model() {
+    Hegel::new(|tc| {
+        let found = [units(&tc, "crates/u", 0), units(&tc, "apps/u", 0)];
+        let ceilings = [units(&tc, "crates/u", 1), units(&tc, "apps/u", 1)];
+        let base = tc
+            .draw(gs::booleans())
+            .then(|| [units(&tc, "crates/u", 1), units(&tc, "apps/u", 1)]);
+        let mut baseline = test_loc_baseline_json(&ceilings[0], &ceilings[1]);
+        let bad = [
+            json!(0),
+            json!(-1),
+            json!("1"),
+            json!(1.5),
+            json!([]),
+            json!(null),
+        ];
+        let corrupt = num(&tc, bad.len())
+            .checked_sub(1)
+            .and_then(|idx| bad.get(idx));
+        if let Some(value) = corrupt {
+            let section = ["rust", "ts"][num(&tc, 1)];
+            if tc.draw(gs::booleans()) {
+                baseline[section] = value.clone();
+            } else {
+                baseline[section]["x9"] = value.clone();
+            }
+        }
+        let base_json = base
+            .as_ref()
+            .map(|b| test_loc_baseline_json(&b[0], &b[1]).to_string());
+        let verdict = check_test_loc(
+            &found[0],
+            &found[1],
+            &baseline.to_string(),
+            base_json.as_deref(),
+        )
+        .map(|hits| {
+            let mut pairs: Vec<_> = hits
+                .iter()
+                .map(|v| {
+                    let first = v.message.split_whitespace().next().unwrap_or_default();
+                    (v.rule, first.to_owned())
+                })
+                .collect();
+            pairs.sort();
+            pairs
+        });
+        let model = verdict_model(
+            [&found[0], &found[1]],
+            [&ceilings[0], &ceilings[1]],
+            base.as_ref().map(|b| [&b[0], &b[1]]),
+        );
+        assert_eq!(
+            verdict.ok(),
+            corrupt.is_none().then_some(model),
+            "{baseline}"
+        );
+    })
+    .settings(settings(48))
+    .run();
 }

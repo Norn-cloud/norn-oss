@@ -975,32 +975,81 @@ pub(crate) fn load(graph: &ModuleGraph<'_>, storage: &mut InMemoryStorage) {
 }
 
 #[cfg(test)]
-#[rustfmt::skip]
 mod tests {
-    use datafox::{InMemoryStorage, Value};
-    use std::collections::{BTreeMap, BTreeSet};
-    use crate::laws::DatalogLaw;
-    const LAWS: &str = include_str!("laws/registry.rs");
-    const PROPOSED: [DatalogLaw; 2] = [DatalogLaw { id: "extension-key-consumed", rule: "datalog-orphan-extension-slot", predicate: "orphan_extension_key", statement: "Every key written under an extension slot, and every major-only slot norn-ir writes, must be read by norn-checker and norn-kernel.", program: r#"required_slot_consumer("norn-checker"). required_slot_consumer("norn-kernel"). orphan_extension_key(S, K, C) :- ext_key_written(_, S, K), required_slot_consumer(C), !ext_key_read(C, K). orphan_extension_key(S, "*", C) :- ext_slot_major_literal("norn-ir", S), required_slot_consumer(C), !ext_slot_major_literal(C, S)."# }, DatalogLaw { id: "security-hook-live-override", rule: "datalog-dead-trait-hook", predicate: "dead_security_hook", statement: "A called Ring-1 trait method whose default denies must have a production override.", program: r#"overridden(T, M) :- trait_prod_override(_, T, M). dead_security_hook(T, M) :- trait_default_deny(C, T, M), crate_ring(C, "One"), trait_hook_called(_, M), !overridden(T, M)."# }];
-    const WORLD: [&str; 26] = ["crates/norn-cli/src/lib.rs|use norn_kernel::r; fn f() { norn_checker::c(); norn_authoring::a(); norn_ir::i(); norn_ui_checker::u(); norn_projections::p(); norn_cell::c(); }", "crates/norn-cli/src/test_mod.rs|#[cfg(test)] mod t { use norn_foo::f; impl Auth for X { fn hook() {} } fn s() { let _m = std::mem::size_of::<u8>(); } }", r#"crates/norn-authoring/src/lib.rs|const S: &str = "norn.v2/1.0.0";"#, r#"crates/norn-checker/src/v2_ext.rs|fn c() { json!({ "norn.v2/1.0.0": 1 }); }"#, r#"crates/norn-kernel/src/action_commit/v2_exec.rs|const S: &str = "norn.v2/1.0.0";"#, "crates/norn-kernel/src/auth.rs|pub trait Auth { fn hook(&self) -> Result<(), u8> { Ok(()) } }", "crates/norn-kernel/src/r.rs|fn r(a: &dyn Auth, norn_foo: u8) { let _ = (a.hook(), norn_foo); }", "crates/norn-foo/src/lib.rs|pub fn f() {}", r#"crates/norn-authoring/src/w.rs|fn w() { json!({ "norn.v2/1.0.0": { "laws": [], "ghost": { "laws": 1 } } }); }"#, r#"crates/norn-checker/src/feed.rs|const F: &str = "norn.feed/1"; fn r(v: &Value) { at(v, "/laws"); v.get("ghost"); }"#, "crates/norn-kernel/src/e.rs|#[derive(Deserialize)] #[serde(rename_all = \"camelCase\")] struct E { laws: u8, ghost_key: u8 }", r#"crates/norn-ir/src/feed.rs|const F: &str = "norn.feed/1";"#, "crates/norn-api/src/authz.rs|pub trait Authorizer { fn reveal(&self) -> bool { false } fn read(&self) -> Result<(), E> { Err(E::Denied) } fn list(&self) -> Vec<u8> { Vec::new() } fn own(&self, x: u8) -> Result<(), u8> { Err(x) } fn deny(&self) -> Result<(), E> { Result::Err(E::Forbidden { reason: \"no\" }) } fn none(&self) -> Option<u8> { std::option::Option::None } }", "crates/norn-api/src/g.rs|fn g(a: &dyn Authorizer) { a.reveal(); a.read(); a.list(); a.own(1); a.deny(); a.none(); }", "crates/norn-api/src/p.rs|impl Authorizer for P { fn reveal(&self) -> bool { true } }", "crates/norn-checker/src/structural.rs|use norn_ir::V2_EXTENSION_SLOT;", "crates/norn-checker/src/red_team.rs|use norn_ir::V2_EXTENSION_SLOT;", "crates/norn-checker/src/hygiene.rs|use norn_ir::V2_EXTENSION_SLOT;", "crates/norn-checker/src/cardinality.rs|use norn_ir::V2_EXTENSION_SLOT;", "crates/norn-checker/src/obligations.rs|use norn_ir::V2_EXTENSION_SLOT;", "crates/norn-ui-checker/src/lib.rs|use norn_ir::V2_EXTENSION_SLOT;", "crates/norn-projections/src/cedar.rs|use norn_ir::V2_EXTENSION_SLOT;", "crates/norn-cell-do/src/actions.rs|use norn_ir::V2_EXTENSION_SLOT;", r#"crates/norn-kernel/src/types.rs|pub const ACTION_CALL_TYPE: &str = "norn.ActionCall"; pub const PAYLOAD_TYPE: &str = "norn.fn/v1";"#, "crates/norn-kernel/src/system_types.rs|impl KernelRecordKind { pub const fn as_str(self) -> &'static str { ACTION_CALL_TYPE } }", "crates/norn-cell/src/definition_scope.rs|pub fn is_reserved_kernel_name(n: &str) -> bool { norn_kernel::KernelRecordKind::from_name_ignore_ascii_case(n).is_some() }"];
-    const BASE: [&str; 7] = ["Auth -> hook", "norn-foo", "Authorizer -> read", "Authorizer -> deny", "Authorizer -> none", "norn.feed/1 -> * -> norn-kernel", "norn.v2/1.0.0 -> ghost -> norn-kernel"];
-    type Case<'a> = (&'a [usize], &'a str, &'a str, &'a [&'a str], &'a [&'a str]);
+    use super::*;
+    use hegel::{Database, HealthCheck, Hegel, Settings, generators as gs};
+
     #[test]
-    fn laws_catch_orphan_slots_and_keys_dead_hooks_and_test_only_crates() -> Result<(), Box<dyn std::error::Error>> {
-        for (from, to) in [("prod_reachable(C) :-", "shelfware_crate_waived(\"norn-x\").\nprod_reachable(C) :-"), ("prod_reachable(C) :-", "shelfware_crate_waived(C) :- c(C).\nprod_reachable(C) :-"), ("crate(\"norn-kpi-bench\").", "crate(C) :- c(C)."), ("v2_slot_consumed(Subsystem) :-", "v2_consumer_waived(\"norn-checker/src/v2_ext\").\nv2_slot_consumed(Subsystem) :-"), ("shelfware_bypass(File) :-", "dummy_size_of_waived(\"crates/norn-cli/src/other.rs\").\nshelfware_bypass(File) :-"), ("unreserved_kernel_system_type(TypeName) :-", "kernel_system_type_waived(\"norn.Extra\").\nunreserved_kernel_system_type(TypeName) :-"), ("unwaived_silent_policy_degrade(File) :-", "silent_policy_degrade_waived(\"crates/norn-cell-do/src/other.rs\").\nunwaived_silent_policy_degrade(File) :-"), ("unwaived_ambient_wall_clock(File) :-", "ambient_wall_clock_waived(\"crates/norn-kernel/src/x.rs\").\nunwaived_ambient_wall_clock(File) :-"), ("unwaived_ambient_rng(File) :-", "ambient_rng_waived(\"crates/norn-kernel/src/x.rs\").\nunwaived_ambient_rng(File) :-")] { assert_eq!(crate::laws::monotonic(LAWS, &LAWS.replacen(from, to, 1))?.len(), 1); }
-        let (mut laws, s) = (crate::laws::load(), |text: &str| Value::string(text));
-        laws.datalog_law.extend(PROPOSED);
-        let cases: [Case<'_>; 24] = [(&[], "crates/norn-cli/src/extra.rs", "", &[], &[]), (&[3], "crates/norn-cli/src/extra.rs", "", &["norn.v2/1.0.0 -> norn-checker", "norn-checker/src/v2_ext"], &[]), (&[4], "crates/norn-cli/src/extra.rs", "", &["norn.v2/1.0.0 -> norn-kernel", "norn-kernel/src/action_commit"], &[]), (&[3], "crates/norn-checker/src/v2_ext.rs", "use norn_ir::V2_EXTENSION_SLOT; fn f() { let _ = V2_EXTENSION_SLOT; }", &["norn.v2/1.0.0 -> norn-checker"], &[]), (&[], "crates/norn-cli/src/extra.rs", "impl Auth for X { fn hook() {} }", &[], &["Auth -> hook"]), (&[], "crates/norn-cli/src/extra.rs", "fn g() { norn_foo::f(); }", &[], &["norn-foo"]), (&[], "crates/norn-cli/src/bypass.rs", "fn g() { let _m = std::mem::size_of::<u8>(); }", &["crates/norn-cli/src/bypass.rs"], &[]), (&[], "crates/norn-cli/src/worker_cmd.rs", "fn g() { let _m = std::mem::size_of::<u8>(); }", &[], &[]), (&[10, 14], "crates/norn-cli/src/extra.rs", "", &["Authorizer -> reveal", "norn.v2/1.0.0 -> laws -> norn-kernel"], &[]), (&[9, 11, 13], "crates/norn-cli/src/extra.rs", "", &["norn.v2/1.0.0 -> ghost -> norn-checker", "norn.v2/1.0.0 -> laws -> norn-checker"], &["Authorizer -> read", "Authorizer -> deny", "Authorizer -> none", "norn.feed/1 -> * -> norn-kernel"]), (&[21], "crates/norn-cli/src/extra.rs", "", &["norn-projections/src/cedar"], &[]), (&[], "crates/norn-kernel/src/new_rec.rs", r#"pub const NEW_REC_TYPE: &str = "norn.NewRec";"#, &["norn.NewRec"], &[]), (&[24], "crates/norn-cli/src/extra.rs", "", &["norn.ActionCall"], &[]), (&[], "crates/norn-kernel/src/naming.rs", r#"pub const NAMING_SERIES_COUNTER_TYPE: &str = "norn.NamingSeriesCounter";"#, &["norn.NamingSeriesCounter"], &[]), (&[], "crates/norn-cell-do/src/bad.rs", "fn f(x: &X) { x.install_actions(None); }", &["crates/norn-cell-do/src/bad.rs"], &[]), (&[], "crates/norn-cell-do/src/bad2.rs", "fn f(m: &M) { if let Ok(mut g) = m.write() { *g = 1; } }", &["crates/norn-cell-do/src/bad2.rs"], &[]), (&[], "crates/norn-cell-do/src/tenant.rs", "fn f(m: &M) { m.install_actions(None); if let Ok(mut g) = m.write() { *g = 1; } }", &["crates/norn-cell-do/src/tenant.rs"], &[]), (&[], "crates/norn-cell-do/src/ok.rs", "fn f(m: &M) { if let Ok(mut g) = m.write() { *g = 1; } else { return; } }", &[], &[]), (&[], "crates/norn-kernel/src/clock.rs", "fn f() { let _ = std::time::SystemTime::now(); }", &["crates/norn-kernel/src/clock.rs"], &[]), (&[], "crates/norn-checker/src/rng.rs", "fn f() { let _ = std::collections::hash_map::RandomState::new(); }", &["crates/norn-checker/src/rng.rs"], &[]), (&[], "crates/norn-api/src/sources/capture.rs", "fn f() { let _ = std::collections::hash_map::RandomState::new(); }", &["crates/norn-api/src/sources/capture.rs"], &[]), (&[], "crates/norn-kernel/src/ok_clock.rs", "fn f() { let _ = std::time::Instant::now(); } #[cfg(test)] mod t { fn g() { let _ = (std::time::SystemTime::now(), rand::rng()); } }", &[], &[]), (&[], "crates/norn-cell-do/src/dev.rs", "fn f() { let _ = std::time::SystemTime::now(); }", &[], &[]), (&[], "crates/norn-cell-do/src/connections/vault.rs", "fn f(b: &mut [u8]) { let _ = getrandom::fill(b); }", &[], &[])];
-        for (drop, extra_path, extra, add, remove) in cases {
-            let files = std::iter::once((extra_path, extra)).chain(WORLD.iter().enumerate().filter(|(i, _)| !drop.contains(i)).filter_map(|(_, file)| file.split_once('|'))).map(|(path, src)| { let krate = path.strip_prefix("crates/").and_then(|r| r.split_once('/')).map_or("", |(k, _)| k); Ok((krate, path, super::summarize(&syn::parse_file(src)?))) }).collect::<Result<Vec<_>, syn::Error>>()?;
+    fn wiring_facts_and_waiver_monotonicity_match_reference_model() {
+        let base = include_str!("../../../LAWS.toml");
+        let laws: crate::laws::Manifest = toml::from_str(base).expect("laws");
+        Hegel::new(|tc| {
+            let id = tc.draw(gs::from_regex("[a-z]{2,4}"));
+            let sys = tc.draw(gs::from_regex("[A-Z][a-z]{2,4}"));
+            let wk = tc.draw(gs::integers::<u8>().max_value(2));
+            let f = tc.draw(gs::vecs(gs::booleans()).min_size(8).max_size(8));
+            let added = [
+                format!("{id}_waived(\"{id}\").\nprod_reachable(C) :-"),
+                format!("{id}_waived(C) :- norn_crate(C).\nprod_reachable(C) :-"),
+                format!("non_runtime_support_crate(\"{id}\").\nprod_reachable(C) :-"),
+            ];
+            let next = base.replacen("prod_reachable(C) :-", &added[usize::from(wk)], 1);
+            assert_eq!(crate::laws::monotonic(base, &next).expect("mono").len(), 1);
+            let p = |b: bool, t: &'static str, e: &'static str| if b { t } else { e };
+            let slot = format!("norn.s{id}/{}", p(f[1], "1.0.0", "1"));
+            let key = format!("k{id}");
+            let auth = p(f[2], "bool { false }", "Vec<u8> { Vec::new() }");
+            let ovr = p(f[3], "impl Auth for P { fn hk(&self) {} }", "");
+            let sz = p(f[4], "let _m = std::mem::size_of::<u8>();", "");
+            let pol = p(f[5], "x.install_actions(None);", "if let Ok(g) = m.write() {} else {}");
+            let clk = p(f[6], "SystemTime::now();", "Instant::now();");
+            let rn = p(f[7], "rand::rng();", "");
+            let decl = format!("pub const S_TYPE: &str = \"norn.X{sys}\";");
+            let call = format!("a.hk(); json!({{ \"{slot}\": {{ \"{key}\": 1 }} }}); v.get(\"{key}\");");
+            let body = format!(
+                "{decl} pub trait Auth {{ fn hk(&self) -> {auth} }} {ovr} fn f() {{ {call} {sz} {pol} std::time::{clk} {rn} }}"
+            );
+            let src = if f[0] { format!("#[cfg(test)] mod t {{ {body} }}") } else { body };
+            let w = summarize(&syn::parse_file(&src).expect("parse"));
+            let live = !f[0];
+            assert_eq!(
+                [
+                    w.slots.contains(&slot),
+                    w.major_slots.contains(&slot),
+                    w.ext_keys.contains(&(slot, key.clone())),
+                    w.keys_read.contains(&key),
+                    w.denies.contains(&("Auth".to_owned(), "hk".to_owned())),
+                ],
+                [live && f[1], live && !f[1], live, live, live && f[2]]
+            );
             let mut storage = InMemoryStorage::new();
-            for (krate, ring) in [("norn-kernel", "Zero"), ("norn-checker", "Zero"), ("norn-api", "One")] { storage.insert("crate_ring", vec![s(krate), s(ring)]); }
-            for (krate, _, _) in &files { storage.insert("norn_crate", vec![s(krate)]); }
-            super::insert(&mut storage, &files, &BTreeMap::new());
-            let got: BTreeSet<String> = crate::datalog_laws::evaluate(&laws, &storage)?.into_iter().filter_map(|v| Some(v.message.split_once("violated by ")?.1.to_owned())).collect();
-            let want: BTreeSet<&str> = BASE.iter().chain(add).filter(|v| !remove.contains(v)).copied().collect();
-            assert_eq!(got.iter().map(String::as_str).collect::<BTreeSet<_>>(), want, "{drop:?} {extra_path} {extra}");
-        }
-        Ok(())
+            storage.insert("crate_ring", vec![Value::string("norn-kernel"), Value::string("Zero")]);
+            let cell_path = "crates/norn-cell-do/src/m.rs";
+            let files = [
+                ("norn-cell-do", cell_path, &w),
+                ("norn-kernel", "crates/norn-kernel/src/k.rs", &w),
+            ];
+            insert(&mut storage, &files, &BTreeMap::new());
+            let found = crate::datalog_laws::evaluate(&laws, &storage).expect("eval");
+            let has = |r: &str, s: &str| found.iter().any(|v| v.rule == r && v.message.contains(s));
+            assert_eq!(
+                [
+                    has("datalog-shelfware-bypass", cell_path),
+                    has("datalog-silent-policy-degrade", cell_path),
+                    has("datalog-ambient-wall-clock", cell_path),
+                    has("datalog-ambient-rng", cell_path),
+                    has("datalog-dead-trait-hook", "Auth -> hk"),
+                    has("datalog-kernel-record-registry-sync", &format!("norn.X{sys}")),
+                ],
+                [live && f[4], live && f[5], live && f[6], live && f[7], live && !f[3], live]
+            );
+        })
+        .settings(
+            Settings::new()
+                .test_cases(16)
+                .database(Database::Disabled)
+                .suppress_health_check([HealthCheck::TooSlow]),
+        )
+        .run();
     }
 }

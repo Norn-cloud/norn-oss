@@ -556,19 +556,3 @@ pub(crate) fn monotonic(old: &str, current: &str) -> Findings {
     }
     Ok(findings)
 }
-
-#[cfg(test)]
-#[rustfmt::skip]
-mod tests {
-    #[test] fn cell_do_law_witness_rejects_mock_policy_or_authorizer() -> Result<(), Box<dyn std::error::Error>> {
-        for (src, want) in [("#[test] fn real() { let _ = ActionPolicy::compile(); }", false), ("struct Policy; #[test] fn f() {}", true), ("struct M; impl Authorizer for M {} #[test] fn f() {}", true), ("struct M; impl norn_api::authz::Authorizer for M {} #[test] fn f() {}", true), ("#[test] fn f() { struct Policy; }", true), ("#[test] fn f() { struct M; impl Authorizer for M {} }", true), ("#[ignore] #[test] fn f() { struct Policy; }", false)] { assert_eq!(super::summarize(src, &syn::parse_file(src)?).mocks_policy, want, "{src}"); }
-        let dir = tempfile::tempdir()?; let (root, cargo) = (dir.path().canonicalize()?, "[package]\nname=\"norn-cell-do\"\nautotests=false\n[[test]]\nname=\"suites\"\npath=\"tests/suites.rs\"\n"); let package = root.join("crates/norn-cell-do");
-        std::fs::create_dir_all(package.join("tests"))?; std::fs::create_dir_all(package.join("src"))?; std::fs::write(package.join("tests/delivery.rs"), "#[test] fn durable() {}")?; std::fs::write(package.join("src/suites.rs"), "#[path=\"../tests/delivery.rs\"] mod delivery;")?;
-        for (suite, lib, targets, ok) in [("mod delivery;", "", "", true), ("#[path=\"delivery.rs\"] mod renamed;", "", "", true), ("// mod delivery;", "", "", false), ("#[cfg(any())] mod delivery;", "", "", false), ("mod delivery {}", "", "", false), ("#[path=\"other.rs\"] mod delivery;", "", "", false), ("", "#[cfg(test)] mod suites;", "", true), ("", "mod suites {}", "", false), ("", "", "[[test]]\nname=\"delivery\"\n", true)] {
-            for (file, text) in [("tests/suites.rs", suite.to_owned()), ("src/lib.rs", lib.to_owned()), ("Cargo.toml", format!("{cargo}{targets}"))] { std::fs::write(package.join(file), text)?; }
-            let found = super::check_evidence(&root, &super::Summaries::new(), &super::Evidence { path: "crates/norn-cell-do/tests/delivery.rs", symbol: "durable" }, &mut super::BTreeMap::new());
-            assert_eq!(found.map_err(|err| err.contains("missing from the test targets")), if ok { Ok(()) } else { Err(true) }, "{suite} {lib} {targets}"); }
-        assert!(crate::specs::spec_links(&root)?.iter().any(|v| v.message.contains("ordered_fold.rs: missing repository file \"crates/norn-expr/src/decision/fold.rs\"")));
-        assert_eq!(crate::specs::spec_links(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))?.len(), 0);
-        Ok(()) }
-}

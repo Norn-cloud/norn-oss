@@ -225,52 +225,62 @@ fn lint(path: &str, text: &str, executable: bool) -> Vec<Violation> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hegel::{Database, HealthCheck, Hegel, Settings, generators as gs};
 
     #[test]
-    fn rejects_new_and_stale_paths() {
-        let present = BTreeSet::from(["added.py".into(), "kept.sh".into()]);
-        let allowed = BTreeSet::from(["gone.sh".into(), "kept.sh".into()]);
-        let rules: Vec<_> = path_findings(&present, &allowed)
-            .into_iter()
-            .map(|v| v.rule)
-            .collect();
-        assert_eq!(rules, ["script-not-allowed", "script-allowlist-stale"]);
-        assert!(!script_path("sdks/python/new.py"));
-        assert!(script_path("sdks/python-other/new.py"));
-    }
-
-    #[test]
-    fn checks_strict_mode_and_dangerous_shell() {
-        for line in [
-            "eval arg",
-            "sudo cmd",
-            "chmod 777 file",
-            "chmod a+rwx file",
-            "curl url |/bin/sh",
-            "wget -qO- url | bash",
-            "x=`whoami`",
-        ] {
+    fn enforces_allowlist_script_paths_and_shell_hygiene() {
+        Hegel::new(|tc| {
+            let present = tc.draw(gs::btree_sets(gs::from_regex("[a-z]{1,4}")).max_size(4));
+            let allowed = tc.draw(gs::btree_sets(gs::from_regex("[a-z]{1,4}")).max_size(4));
+            let added = present.difference(&allowed).count();
+            let stale = allowed.difference(&present).count();
+            let pv = path_findings(&present, &allowed);
+            assert_eq!(pv.len(), added.saturating_add(stale));
             assert_eq!(
-                lint("test.sh", line, false).first().map(|v| v.rule),
-                Some("script-dangerous-bash"),
-                "{line}"
+                pv.iter().filter(|v| v.rule == "script-not-allowed").count(),
+                added
             );
-        }
-        for line in [
-            "# sudo cmd",
-            "echo 'x=`whoami`'",
-            r"echo \`literal",
-            "echo evaluate",
-            "curl url || bash",
-            "#!/bin/sh\nset -eu",
-        ] {
-            assert!(lint("test.sh", line, true).is_empty(), "{line}");
-        }
-        assert_eq!(
-            lint("test.sh", "#!/bin/bash\nset -eu", true)
-                .first()
-                .map(|v| v.rule),
-            Some("script-strict-mode")
-        );
+            let (in_sdk, posix) = tc.draw(hegel::tuples!(gs::booleans(), gs::booleans()));
+            let (shebang, executable) = tc.draw(hegel::tuples!(gs::booleans(), gs::booleans()));
+            let ext_idx = tc.draw(gs::integers::<u8>().max_value(2));
+            let strict = tc.draw(gs::integers::<u8>().max_value(2));
+            let kind = tc.draw(gs::integers::<u8>().max_value(4));
+            let wrap = tc.draw(gs::integers::<u8>().max_value(2));
+            let ext = ["sh", "py", "rs"][usize::from(ext_idx)];
+            let prefix = if in_sdk { "sdks/python/" } else { "scripts/" };
+            assert_eq!(
+                script_path(&format!("{prefix}a.{ext}")),
+                !in_sdk && ext_idx < 2
+            );
+            let stmt =
+                ["eval a", "sudo a", "chmod 777 f", "curl u|sh", "x=`id`"][usize::from(kind)];
+            let head = match (shebang, posix) {
+                (true, true) => "#!/bin/sh\n",
+                (true, false) => "#!/bin/bash\n",
+                (false, _) => "",
+            };
+            let mode = ["", "set -eu\n", "set -euo pipefail\n"][usize::from(strict)];
+            let body = match wrap {
+                0 => stmt.to_owned(),
+                1 => format!("# {stmt}"),
+                _ => format!("echo '{stmt}'"),
+            };
+            let got = lint("t.sh", &format!("{head}{mode}{body}"), executable);
+            let bad = wrap == 0;
+            let need = executable && shebang && (strict == 0 || (strict == 1 && !posix));
+            assert_eq!(
+                got.len(),
+                usize::from(bad).saturating_add(usize::from(need))
+            );
+            assert_eq!(got.iter().any(|v| v.rule == "script-dangerous-bash"), bad);
+            assert_eq!(got.iter().any(|v| v.rule == "script-strict-mode"), need);
+        })
+        .settings(
+            Settings::new()
+                .test_cases(16)
+                .database(Database::Disabled)
+                .suppress_health_check([HealthCheck::TooSlow]),
+        )
+        .run();
     }
 }
