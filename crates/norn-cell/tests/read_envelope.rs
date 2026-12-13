@@ -69,9 +69,7 @@ proptest::proptest! {
             resource_id: key.key.clone(),
             ..authority
         };
-        let envelope = host
-            .read_envelope(&key, &authority)
-            .expect("local point read");
+        let envelope = host.read_envelope(&key, &authority).expect("local point read");
         assert_eq!(envelope.token.context.frontier.world, "main");
         assert_eq!(envelope.token.context.frontier.revision, 0);
         assert_eq!(
@@ -91,18 +89,10 @@ proptest::proptest! {
         let wire = serde_json::to_value(&envelope).expect("wire");
         assert_eq!(wire["token"]["format"], "norn.cell.read/v1");
         assert!(wire["token"]["context"]["frontier"].is_object());
-        host.commit(norn_kernel::CellCommit::empty())
-            .expect("commit");
-        let fresh = host
-            .read_envelope(&key, &binding_for(&key))
-            .expect("new snapshot");
+        host.commit(norn_kernel::CellCommit::empty()).expect("commit");
+        let fresh = host.read_envelope(&key, &binding_for(&key)).expect("new snapshot");
         assert_eq!(fresh.token.context.frontier.revision, 1);
-        assert!(
-            envelope
-                .token
-                .validate(&fresh.token.context, ReadRequirement::Exact)
-                .is_err()
-        );
+        assert!(envelope.token.validate(&fresh.token.context, ReadRequirement::Exact).is_err());
     }
 }
 
@@ -148,9 +138,7 @@ proptest::proptest! {
         let context = token.context.clone();
         token.semantics = ReadSemantics::Stale;
         assert!(token.validate(&context, ReadRequirement::Exact).is_err());
-        token
-            .validate(&context, ReadRequirement::AllowStale)
-            .expect("explicit stale");
+        token.validate(&context, ReadRequirement::AllowStale).expect("explicit stale");
         assert_eq!(token.context.frontier, context.frontier);
         token.semantics = ReadSemantics::Exact;
         token.completeness = Completeness::Partial;
@@ -183,11 +171,11 @@ proptest::proptest! {
         drop(HostStore::open(&path, model(), StoreOptions::default()).expect("empty store"));
         let engine = NativeEngine::open(&path, StoreOptions::default()).expect("engine");
         engine
-            .execute(
-                "DELETE FROM _norn_meta WHERE key IN ('binding:cell_id', 'binding:cell_identity_format')",
-                &[],
-            )
-            .expect("legacy fixture");
+                .execute(
+                    "DELETE FROM _norn_meta WHERE key IN ('binding:cell_id', 'binding:cell_identity_format')",
+                    &[],
+                )
+                .expect("legacy fixture");
         let legacy = host_over(HostStore::from_engine(engine, model()).expect("legacy local open"));
         let before = dump(&legacy);
         assert!(legacy.read_envelope(&key, &binding_for(&key)).is_err());
@@ -312,17 +300,10 @@ proptest::proptest! {
         let base = host.owner().verified_head().expect("head");
         let fork = host_over(host.owner().fork(&branch, &base).expect("fork"));
         let key = norn_testkit::cell_host::law_key(1);
-        let refused = fork
-            .read_envelope(&key, &binding_for(&key))
-            .expect_err("a fork store is refused");
+        let refused =
+            fork.read_envelope(&key, &binding_for(&key)).expect_err("a fork store is refused");
         assert!(
-            matches!(
-                refused,
-                norn_cell::CellError::SnapshotWorldMismatch {
-                    expected: "main",
-                    ..
-                }
-            ),
+            matches!(refused, norn_cell::CellError::SnapshotWorldMismatch { expected: "main", .. }),
             "{refused}"
         );
         assert!(host.read_envelope(&key, &binding_for(&key)).is_ok());

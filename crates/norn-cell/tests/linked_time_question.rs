@@ -195,32 +195,14 @@ proptest::proptest! {
             ],
         );
         let weeks = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
-            pairs
-                .iter()
-                .map(|(w, t)| ((*w).to_owned(), (*t).to_owned()))
-                .collect()
+            pairs.iter().map(|(w, t)| ((*w).to_owned(), (*t).to_owned())).collect()
         };
-        let expected = weeks(&[
-            ("2026-07-06", "30"),
-            ("2026-07-13", "5"),
-            ("2026-07-20", "3"),
-        ]);
+        let expected = weeks(&[("2026-07-06", "30"), ("2026-07-13", "5"), ("2026-07-20", "3")]);
         assert_eq!(answer(&store, &plan), (expected, 1));
-        commit(
-            &mut store,
-            2,
-            vec![event("e2", "2026-07-08T00:00:00Z")],
-            Vec::new(),
-        );
-        assert_eq!(
-            answer(&store, &plan),
-            (weeks(&[("2026-07-06", "35"), ("2026-07-20", "3")]), 1)
-        );
+        commit(&mut store, 2, vec![event("e2", "2026-07-08T00:00:00Z")], Vec::new());
+        assert_eq!(answer(&store, &plan), (weeks(&[("2026-07-06", "35"), ("2026-07-20", "3")]), 1));
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn a_linked_time_question_at_a_knowledge_cutoff_is_refused(event_id in "id-[a-z0-9]{1,20}") {
         let (mut store, plan) = fixture();
@@ -231,10 +213,7 @@ proptest::proptest! {
         let empty_err = store
             .evaluate_question_known_at(&plan, query_ctx("all-entries"), cut0, |_| Ok(true))
             .expect_err("refuse on empty");
-        assert!(matches!(
-            empty_err,
-            CellError::ComputeRefused("core.compute.unsupported_engine")
-        ));
+        assert!(matches!(empty_err, CellError::ComputeRefused("core.compute.unsupported_engine")));
         commit(
             &mut store,
             1,
@@ -248,15 +227,9 @@ proptest::proptest! {
         let err = store
             .evaluate_question_known_at(&plan, query_ctx("all-entries"), cut1, |_| Ok(true))
             .expect_err("refuse on non-empty");
-        assert!(matches!(
-            err,
-            CellError::ComputeRefused("core.compute.unsupported_engine")
-        ));
+        assert!(matches!(err, CellError::ComputeRefused("core.compute.unsupported_engine")));
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn a_linked_time_target_denied_by_row_gate_is_never_bucketed(event_id in "id-[a-z0-9]{1,20}") {
         let (mut store, plan) = fixture();
@@ -282,27 +255,19 @@ proptest::proptest! {
         assert_eq!(only.value, Some(Decimal::parse("10").expect("dec")));
         assert!(only.members.contains_key("x1") && !only.members.contains_key("x2"));
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn answer_source_disagreements_live_linked_time_passes_linked_target_role(event_id in "id-[a-z0-9]{1,20}") {
         let (mut store, plan) = derive_linked(PART_TYPES, Some("unit"));
         let part_entry = |key: &str, amount: &str, unit: &str| {
-            let vals = BTreeMap::from([
-                ("unit".into(), V::from(unit)),
-                ("amount".into(), dec(amount)),
-            ]);
+            let vals =
+                BTreeMap::from([("unit".into(), V::from(unit)), ("amount".into(), dec(amount))]);
             put("demo.Entry", key, vals)
         };
         commit(
             &mut store,
             1,
-            vec![
-                event(event_id.as_str(), "2026-07-07T10:00:00Z"),
-                part_entry("x1", "10", "g"),
-            ],
+            vec![event(event_id.as_str(), "2026-07-07T10:00:00Z"), part_entry("x1", "10", "g")],
             vec![link("x1", event_id.as_str())],
         );
         commit(&mut store, 2, vec![part_entry("x1", "10", "kg")], vec![]);
@@ -315,7 +280,10 @@ proptest::proptest! {
             })
             .expect("disagreements");
         assert!(counts.is_none());
-        assert!(disagree_roles.contains(&(event_id.as_str().to_owned(), RowVisibilityRole::LinkedTarget)));
+        assert!(
+            disagree_roles
+                .contains(&(event_id.as_str().to_owned(), RowVisibilityRole::LinkedTarget))
+        );
         let mut eval_roles = Vec::new();
         let res = store
             .evaluate_question_with_role(&plan, ctx, |row, role| {
@@ -325,7 +293,9 @@ proptest::proptest! {
             .expect("evaluate");
         assert_eq!(res.rows.len(), 1);
         assert!(eval_roles.contains(&("x1".to_owned(), RowVisibilityRole::Grain)));
-        assert!(eval_roles.contains(&(event_id.as_str().to_owned(), RowVisibilityRole::LinkedTarget)));
+        assert!(
+            eval_roles.contains(&(event_id.as_str().to_owned(), RowVisibilityRole::LinkedTarget))
+        );
     }
 }
 
@@ -394,12 +364,7 @@ proptest::proptest! {
             ("occurred_at".into(), V::from("2026-07-21T10:00:00Z")),
             ("amount".into(), dec("2")),
         ]);
-        commit(
-            &mut store,
-            2,
-            vec![put("demo.Order", "parent-2", upd)],
-            vec![],
-        );
+        commit(&mut store, 2, vec![put("demo.Order", "parent-2", upd)], vec![]);
         let mut adv_roles = Vec::new();
         ivm.advance_with_role(&store, ctx, |row, role| {
             adv_roles.push((row.id.clone(), row.object_type.clone(), role));
@@ -408,10 +373,7 @@ proptest::proptest! {
         .expect("ivm advance");
         assert!(adv_roles.contains(&tag("parent-2", RowVisibilityRole::LinkedTarget)));
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn polymorphic_linked_time_target_refuses_admission_as_unsupported_engine(subtype in "demo.Priority[A-Za-z]{1,15}") {
         let base: ObjectTypeDef = serde_json::from_str(SELF_ORDER).expect("order");
@@ -428,10 +390,7 @@ proptest::proptest! {
             .any(|d| d.code.as_str() == "core.compute.unsupported_engine");
         assert!(has_code, "{findings:?}");
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn grain_filter_excludes_row_before_linked_target_visibility_gate(event_id in "id-[a-z0-9]{1,20}") {
         let defs: [ObjectTypeDef; 2] = serde_json::from_str(FILT_TYPES).expect("defs");
@@ -439,15 +398,13 @@ proptest::proptest! {
         let catalog = ScopedView::uniform(&envs, &BTreeSet::new()).into_catalog();
         let metric = simple_metric("filtered_entry_amount", "demo.Entry", "event");
         let question: QuestionIR = serde_json::from_str(FILT_QUESTION).expect("question");
-        let plan =
-            norn_checker::metric::compute::admit(&[metric], &question, &catalog, 100).expect("plan");
+        let plan = norn_checker::metric::compute::admit(&[metric], &question, &catalog, 100)
+            .expect("plan");
         let model = Model::from_definitions(&defs, &[]).expect("model");
         let mut store = HostStore::open_in_memory(model).expect("cell");
         let filt = |key: &str, status: &str, amt: &str| {
-            let vals = BTreeMap::from([
-                ("status".into(), V::from(status)),
-                ("amount".into(), dec(amt)),
-            ]);
+            let vals =
+                BTreeMap::from([("status".into(), V::from(status)), ("amount".into(), dec(amt))]);
             put("demo.Entry", key, vals)
         };
         commit(
@@ -459,22 +416,23 @@ proptest::proptest! {
                 filt("x-active", "active", "15"),
                 filt("x-excluded", "archived", "99"),
             ],
-            vec![
-                link("x-active", "e-allowed"),
-                link("x-excluded", event_id.as_str()),
-            ],
+            vec![link("x-active", "e-allowed"), link("x-excluded", event_id.as_str())],
         );
         let mut target_ids = Vec::new();
         let res = store
-            .evaluate_question_with_role(&plan, query_ctx("grain-filter-before-link"), |row, role| {
-                if role == RowVisibilityRole::LinkedTarget {
-                    target_ids.push(row.id.clone());
-                    if row.id == event_id.as_str() {
-                        return Ok(false);
+            .evaluate_question_with_role(
+                &plan,
+                query_ctx("grain-filter-before-link"),
+                |row, role| {
+                    if role == RowVisibilityRole::LinkedTarget {
+                        target_ids.push(row.id.clone());
+                        if row.id == event_id.as_str() {
+                            return Ok(false);
+                        }
                     }
-                }
-                Ok(true)
-            })
+                    Ok(true)
+                },
+            )
             .expect("evaluate");
         assert_eq!(target_ids, vec!["e-allowed".to_owned()]);
         assert_eq!((res.rows.len(), res.unlinked), (1, 0));

@@ -250,23 +250,15 @@ proptest::proptest! {
         load(&mut store, 3);
         let mut context = context();
         context.now_ms = CLOCK.checked_add(1_000_000).expect("clock");
-        let answer = store
-            .evaluate_question(&plan, context.clone(), |_| Ok(true))
-            .expect("answered");
+        let answer =
+            store.evaluate_question(&plan, context.clone(), |_| Ok(true)).expect("answered");
         let (bucket, members) = answer
             .rows
             .iter()
             .find(|(_, row)| !row.members.is_empty())
             .map(|(bucket, row)| (bucket.clone(), row.members.len()))
             .expect("a week with members");
-        commit(
-            &mut store,
-            later,
-            "s1",
-            Some(1),
-            "2026-07-07T12:00:00Z",
-            "north",
-        );
+        commit(&mut store, later, "s1", Some(1), "2026-07-07T12:00:00Z", "north");
         let lineage = answer.lineage_ref.clone();
         let traced = store
             .trace_question_answered_matching(
@@ -293,7 +285,7 @@ proptest::proptest! {
     #[test]
     fn a_stock_grouped_by_location_is_read_as_of_the_windows_end(southern in 1i64..1000) {
         let (mut store, plan) = grouped(false, &json!([{"path": {"property": "location"}}]));
-        load(&mut store,southern);
+        load(&mut store, southern);
         let expected = BTreeMap::from([
             ("north".to_owned(), ("102".to_owned(), 1)),
             ("south".to_owned(), (southern.to_string(), 0)),
@@ -467,18 +459,15 @@ proptest::proptest! {
         let db_path = dir.path().join("asof.sqlite");
         let (_, plan) = question(false);
         let model = Model::from_definitions(&[object_type()], &[]).expect("model");
-        let mut store = HostStore::open(&db_path, model.clone(), StoreOptions::default()).expect("db");
-        for (t, q, at) in [
-            (1, 10, "2026-07-07T10:00:00Z"),
-            (2, winner, "2026-07-07T12:00:00+02:00"),
-        ] {
+        let mut store =
+            HostStore::open(&db_path, model.clone(), StoreOptions::default()).expect("db");
+        for (t, q, at) in
+            [(1, 10, "2026-07-07T10:00:00Z"), (2, winner, "2026-07-07T12:00:00+02:00")]
+        {
             commit(&mut store, t, "s1", Some(q), at, "north");
         }
         let head = |s: &HostStore, dt| {
-            (
-                CLOCK.checked_add(dt).expect("c"),
-                s.verified_head().expect("h").commits,
-            )
+            (CLOCK.checked_add(dt).expect("c"), s.verified_head().expect("h").commits)
         };
         let c_live = head(&store, 2);
         store
@@ -497,7 +486,8 @@ proptest::proptest! {
         ] {
             commit(&mut store, t, "s1", Some(q), at, "2026-07-01");
         }
-        let recreated = week_map([winner, winner, recreated_value, recreated_value, recreated_value]);
+        let recreated =
+            week_map([winner, winner, recreated_value, recreated_value, recreated_value]);
         let live_map = week_map([winner; 5]);
         assert_eq!(answer(&store, &plan), recreated);
         assert_eq!(eval_known_at(&store, &plan, c_live), live_map);
@@ -518,27 +508,14 @@ proptest::proptest! {
         assert_eq!(crate::history::proven_snapshot_count(), 2);
         let raw = rusqlite::Connection::open(&db_path).expect("raw");
         assert_eq!(
-            q1(
-                &raw,
-                "SELECT COUNT(*) FROM _norn_fact_time_index WHERE property = 'region'"
-            ),
+            q1(&raw, "SELECT COUNT(*) FROM _norn_fact_time_index WHERE property = 'region'"),
             0
         );
         let wm_sql = "SELECT commit_seq FROM _norn_fact_time_state WHERE id = 1";
         let rollback_wm = q1(&raw, wm_sql).saturating_sub(2);
-        raw.execute(
-            "UPDATE _norn_fact_time_state SET commit_seq = ?1 WHERE id = 1",
-            [rollback_wm],
-        )
-        .expect("wm");
-        commit(
-            &mut reopened,
-            6,
-            "s1",
-            Some(40),
-            "2026-07-21T00:00:00.000000002Z",
-            "north",
-        );
+        raw.execute("UPDATE _norn_fact_time_state SET commit_seq = ?1 WHERE id = 1", [rollback_wm])
+            .expect("wm");
+        commit(&mut reopened, 6, "s1", Some(40), "2026-07-21T00:00:00.000000002Z", "north");
         assert_eq!(q1(&raw, wm_sql), rollback_wm);
         drop((raw, reopened));
         let recovered = open_db();

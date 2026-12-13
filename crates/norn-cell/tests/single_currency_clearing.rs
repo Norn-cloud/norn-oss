@@ -643,13 +643,14 @@ proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn clearing_pack_passes_admission_red_team_and_law_honesty(offset in 0usize..1000) {
-        let mut pack = Pack::load(); let raw_by = offset.checked_rem(pack.raw.len()).expect("pack"); pack.raw.rotate_left(raw_by); let by = offset.checked_rem(pack.envelopes.len()).expect("artifacts"); pack.envelopes.rotate_left(by);
+        let mut pack = Pack::load();
+        let raw_by = offset.checked_rem(pack.raw.len()).expect("pack");
+        pack.raw.rotate_left(raw_by);
+        let by = offset.checked_rem(pack.envelopes.len()).expect("artifacts");
+        pack.envelopes.rotate_left(by);
         let sources = ReceiptSources::new(&pack.raw, &[]).expect("sources");
-        let context = EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &[],
-            tenant: None,
-        };
+        let context =
+            EntityArtifactSetContext { registry: &BTreeSet::new(), base: &[], tenant: None };
         let checked = check_artifact_set_with_receipt(
             &sources,
             &context,
@@ -657,10 +658,7 @@ proptest::proptest! {
         )
         .expect("admission");
         assert!(
-            checked
-                .diagnostics
-                .iter()
-                .all(|d| d.severity != DiagnosticSeverity::Error),
+            checked.diagnostics.iter().all(|d| d.severity != DiagnosticSeverity::Error),
             "{:?}",
             checked.diagnostics
         );
@@ -677,11 +675,7 @@ proptest::proptest! {
         );
         let honesty = classify_law_honesty(&pack.envelopes);
         assert_eq!(honesty.len(), 3);
-        assert!(
-            honesty
-                .iter()
-                .all(|entry| entry.enforcement == LawEnforcementStatus::Enforced)
-        );
+        assert!(honesty.iter().all(|entry| entry.enforcement == LawEnforcementStatus::Enforced));
     }
 }
 
@@ -850,12 +844,8 @@ proptest::proptest! {
     fn cedar_roles_scope_independence_and_receipt_authority_are_enforced(payment_id in "PMT-[0-9]{4,8}") {
         let pack = Pack::load();
         let dir = tempfile::tempdir().expect("directory");
-        let payment = Payment {
-            id: payment_id.as_str(),
-            hold: "RES-2",
-            decimal: "1000.00",
-            minor: "100000",
-        };
+        let payment =
+            Payment { id: payment_id.as_str(), hold: "RES-2", decimal: "1000.00", minor: "100000" };
         let evidence = Evidence::new(payment.id, Some("clear"));
         let mut cell = pack.funded(&dir.path().join("auth.sqlite"), &evidence.receipt);
         let initiate = &pack.actions["clearing.payment.initiate"];
@@ -863,21 +853,16 @@ proptest::proptest! {
             (CHECKER, ORG, "action.permission_denied"),
             (MAKER, "org_other", "action.target_not_found"),
         ] {
-            let trial = Payment {
-                id: actor,
-                ..payment
-            };
+            let trial = Payment { id: actor, ..payment };
             let err = refused(&mut cell, |cell| {
                 pack.run(cell, initiate, (actor, org, "role-scope", 0), trial.input())
             });
             assert_eq!(err.code(), code, "{err}");
         }
         payment.transition(&pack, &mut cell, "initiate", DUAL, 0, payment.input());
-        for (step, actor, time) in [
-            ("approve", DUAL, 500),
-            ("approve", MAKER, 600),
-            ("reserve", MAKER, 1_500),
-        ] {
+        for (step, actor, time) in
+            [("approve", DUAL, 500), ("approve", MAKER, 600), ("reserve", MAKER, 1_500)]
+        {
             let input = if step == "reserve" {
                 payment.transition(
                     &pack,
@@ -892,12 +877,7 @@ proptest::proptest! {
                 json!({"id":payment.id})
             };
             let err = refused(&mut cell, |cell| {
-                pack.call(
-                    cell,
-                    &format!("payment.{step}"),
-                    (actor, "denied", time),
-                    input,
-                )
+                pack.call(cell, &format!("payment.{step}"), (actor, "denied", time), input)
             });
             assert_eq!(err.code(), "action.permission_denied", "{err}");
         }
@@ -930,10 +910,7 @@ proptest::proptest! {
         }
         assert_eq!(balances(&cell)[0], 1_000_000);
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn settlement_refusals_leave_payment_and_balances_untouched(payment_id in "PMT-[0-9]{4,8}") {
         let pack = Pack::load();
@@ -958,12 +935,8 @@ proptest::proptest! {
             if case == "stale" {
                 let entries = fences.as_array_mut().expect("fences");
                 assert!(entries.len() >= 2);
-                entries[0]["version"] = json!(
-                    entries[0]["version"]
-                        .as_u64()
-                        .expect("version")
-                        .saturating_add(1)
-                );
+                entries[0]["version"] =
+                    json!(entries[0]["version"].as_u64().expect("version").saturating_add(1));
             }
             let err = refused(&mut cell, |cell| {
                 pack.call(
@@ -994,29 +967,21 @@ proptest::proptest! {
                 "{case}: {err}"
             );
             assert_eq!(balances(&cell), [1_000_000, 0]);
-            assert_eq!(
-                values(&cell, PAYMENT, payment.id)["status"].as_str(),
-                Some("reserved")
-            );
+            assert_eq!(values(&cell, PAYMENT, payment.id)["status"].as_str(), Some("reserved"));
             if case == "expired" {
-                let mut expire = quantity(QuantityOperation::Expire {
-                    reservation_id: payment.hold.into(),
-                });
+                let mut expire =
+                    quantity(QuantityOperation::Expire { reservation_id: payment.hold.into() });
                 expire.balance_versions = cell
                     .owner()
                     .read()
                     .quantity_balance_versions(MAIN_WORLD, &expire)
                     .expect("expiry fences");
-                cell.commit_quantity(&expire, "expire")
-                    .expect("expired hold releases");
+                cell.commit_quantity(&expire, "expire").expect("expired hold releases");
                 assert_eq!(balances(&cell), [1_000_000, 0]);
             }
         }
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn failed_outcomes_and_wrong_delivery_generations_cannot_be_retained(payment_id in "PMT-[0-9]{4,8}") {
         let pack = Pack::load();
@@ -1033,9 +998,7 @@ proptest::proptest! {
             payment.prepare(&pack, &mut cell);
             perform(&mut cell, &evidence.dispatch);
             let before = cell.owner().read().dump().expect("before");
-            let err = evidence
-                .retain(&mut cell, generation)
-                .expect_err("refuse intake");
+            let err = evidence.retain(&mut cell, generation).expect_err("refuse intake");
             assert!(
                 matches!(err, ReceiptIntakeError::Refused { .. })
                     || (generation == 2

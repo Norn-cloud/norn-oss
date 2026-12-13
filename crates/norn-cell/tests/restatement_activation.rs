@@ -577,9 +577,8 @@ proptest::proptest! {
         let mut left = host(left);
         let mut right = host(right);
         let ids = slice_ids();
-        let build = left
-            .begin_restatement(ID, context.clone(), 0, &description, &ids)
-            .expect("left build");
+        let build =
+            left.begin_restatement(ID, context.clone(), 0, &description, &ids).expect("left build");
         let _right_build = right
             .begin_restatement(ID, context.clone(), 0, &description, &ids)
             .expect("right build");
@@ -599,13 +598,9 @@ proptest::proptest! {
         };
         assert!(right.stage_restatement(prepare_at_origin(&left)).is_err());
         let prepared = prepare_at_origin(&left);
-        left.stage_restatement(prepared)
-            .expect("same host stages without reopen");
+        left.stage_restatement(prepared).expect("same host stages without reopen");
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn approved_candidate_refuses_an_alternate_kernel_writer_before_activation(forged in "unapproved-[a-z]{1,24}") {
         let directory = tempfile::tempdir().expect("directory");
@@ -653,18 +648,9 @@ proptest::proptest! {
                 ),
                 Err(norn_kernel::DecisionRefusal::ImmutableStateWrite { .. })
             ));
-            assert_eq!(
-                slot_version(&store),
-                slice.get(&key).expect("read").version.0
-            );
+            assert_eq!(slot_version(&store), slice.get(&key).expect("read").version.0);
         }
-        assert!(governed(
-            &path,
-            &model,
-            "activate",
-            "reviewed-activation",
-            true
-        ));
+        assert!(governed(&path, &model, "activate", "reviewed-activation", true));
     }
 }
 
@@ -842,13 +828,8 @@ proptest::proptest! {
         let (mut store, plan, mut context, _model) = setup(&path);
         let point = cutoff(&store, &context);
         let version = slot_version(&store);
-        let build = begin(
-            &mut store,
-            &context,
-            version,
-            "clean build before reclassification",
-        )
-        .expect("private rebuild");
+        let build = begin(&mut store, &context, version, "clean build before reclassification")
+            .expect("private rebuild");
         let prepared = prepare(&store, build, &plan, &context, point).expect("clean cell prepares");
         context.now_ms = CLOCK + 500;
         store

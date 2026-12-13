@@ -531,11 +531,7 @@ proptest::proptest! {
             lines.push(raw);
             inp = Some(pi);
         }
-        for (id, _) in cell
-            .inject_mapping_page(&lines, &inp.expect("i"))
-            .expect("c")
-            .pages
-        {
+        for (id, _) in cell.inject_mapping_page(&lines, &inp.expect("i")).expect("c").pages {
             cell.process_mapping_page(&id).expect("p");
         }
         let rd = cell.owner().read();
@@ -613,10 +609,7 @@ proptest::proptest! {
     fn obs_link_dispute_does_not_end_plan_checks(event in 1u8..200) {
         for (many, row) in [(false, 6), (true, 4)] {
             let steps = [(row, 1, event), (row, 2, event), (0, 0, event.saturating_add(1))];
-            assert_eq!(
-                check_link_plans(many, &steps),
-                ["compared", "quarantined", "compared"]
-            );
+            assert_eq!(check_link_plans(many, &steps), ["compared", "quarantined", "compared"]);
         }
     }
 }

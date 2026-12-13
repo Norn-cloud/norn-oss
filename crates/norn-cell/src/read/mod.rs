@@ -912,74 +912,69 @@ mod link_candidate_index_tests {
         #![proptest_config(proptest::test_runner::Config::with_cases(5))]
         #[test]
             fn directional_candidate_pages_seek_covering_indexes_with_and_without_link_type(anchor in "a[a-z]{1,20}") {
-                let engine = NativeEngine::open_in_memory().expect("opens SQLite");
-                for statement in SYSTEM_DDL {
-                    engine
-                        .execute(statement, &[])
-                        .expect("creates system schema");
-                }
-                let position = LinkPagePosition {
-                    link_table: "_link/test.Node/related".to_owned(),
-                    source: anchor.as_str().to_owned(),
-                    target: anchor.as_str().to_owned(),
-                    row_locator: None,
-                };
-                let both_after_outgoing = LinkPagePosition {
-                    source: anchor.as_str().to_owned(),
-                    target: "target".to_owned(),
-                    ..position.clone()
-                };
-                let both_after_incoming = LinkPagePosition {
-                    source: "source".to_owned(),
-                    target: anchor.as_str().to_owned(),
-                    ..position.clone()
-                };
-
-                assert_covering_plan(
-                    &engine,
-                    anchor.as_str(),
-                    LinkDirection::Out,
-                    None,
-                    None,
-                    "_norn_link_version/source_order",
-                    None,
-                    &[],
-                );
-                assert_covering_plan(
-                    &engine,
-                    anchor.as_str(),
-                    LinkDirection::In,
-                    None,
-                    Some(&position),
-                    "_norn_link_version/target_order",
-                    None,
-                    &["(link_table,source)>(?,?)"],
-                );
-                assert_covering_plan(
-                    &engine,
-                    anchor.as_str(),
-                    LinkDirection::Out,
-                    Some("related"),
-                    Some(&both_after_outgoing),
-                    "_norn_link_version/source_link_order",
-                    None,
-                    &["(link_table,target)>(?,?)"],
-                );
-                assert_covering_plan(
-                    &engine,
-                    anchor.as_str(),
-                    LinkDirection::In,
-                    Some("related"),
-                    Some(&both_after_incoming),
-                    "_norn_link_version/target_link_order",
-                    None,
-                    &["(link_table,source)>(?,?)"],
-                );
+            let engine = NativeEngine::open_in_memory().expect("opens SQLite");
+            for statement in SYSTEM_DDL {
+                engine.execute(statement, &[]).expect("creates system schema");
             }
-    }
+            let position = LinkPagePosition {
+                link_table: "_link/test.Node/related".to_owned(),
+                source: anchor.as_str().to_owned(),
+                target: anchor.as_str().to_owned(),
+                row_locator: None,
+            };
+            let both_after_outgoing = LinkPagePosition {
+                source: anchor.as_str().to_owned(),
+                target: "target".to_owned(),
+                ..position.clone()
+            };
+            let both_after_incoming = LinkPagePosition {
+                source: "source".to_owned(),
+                target: anchor.as_str().to_owned(),
+                ..position.clone()
+            };
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+            assert_covering_plan(
+                &engine,
+                anchor.as_str(),
+                LinkDirection::Out,
+                None,
+                None,
+                "_norn_link_version/source_order",
+                None,
+                &[],
+            );
+            assert_covering_plan(
+                &engine,
+                anchor.as_str(),
+                LinkDirection::In,
+                None,
+                Some(&position),
+                "_norn_link_version/target_order",
+                None,
+                &["(link_table,source)>(?,?)"],
+            );
+            assert_covering_plan(
+                &engine,
+                anchor.as_str(),
+                LinkDirection::Out,
+                Some("related"),
+                Some(&both_after_outgoing),
+                "_norn_link_version/source_link_order",
+                None,
+                &["(link_table,target)>(?,?)"],
+            );
+            assert_covering_plan(
+                &engine,
+                anchor.as_str(),
+                LinkDirection::In,
+                Some("related"),
+                Some(&both_after_incoming),
+                "_norn_link_version/target_link_order",
+                None,
+                &["(link_table,source)>(?,?)"],
+            );
+        }
+
         #[test]
             fn both_locator_branch_ranges_follow_global_tuple_order(anchor in "[b-y][a-z]{1,20}") {
                 let engine = NativeEngine::open_in_memory().expect("opens SQLite");

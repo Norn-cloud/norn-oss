@@ -210,10 +210,7 @@ proptest::proptest! {
             }
         }
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn terminal_retries_duplicates_clock_and_live_invalid_subsets_keep_precedence(held in 2i128..=10) {
         for kind in ["post", "void", "expire"] {
@@ -245,21 +242,14 @@ proptest::proptest! {
                 &mut store,
                 &quantity,
                 now,
-                &if kind == "post" {
-                    QuantityError::Duplicate
-                } else {
-                    QuantityError::Terminal
-                },
+                &if kind == "post" { QuantityError::Duplicate } else { QuantityError::Terminal },
             );
             if kind == "expire" {
                 assert!(matches!(
                     commit(&mut store, &quantity, "regressed", 3),
                     Err(CellError::Quantity(QuantityError::ClockRegression))
                 ));
-                assert_eq!(
-                    before,
-                    store.read().dump().expect("unchanged clock refusal")
-                );
+                assert_eq!(before, store.read().dump().expect("unchanged clock refusal"));
             }
         }
         let mut store = initialized();
@@ -270,10 +260,8 @@ proptest::proptest! {
             let valid = request(0, resolution_operation(kind, subset(1)));
             let before = store.read().dump().expect("before deadline");
             let mut valid = valid;
-            valid.balance_versions = store
-                .read()
-                .quantity_balance_versions("main", &valid)
-                .expect("live dependencies");
+            valid.balance_versions =
+                store.read().quantity_balance_versions("main", &valid).expect("live dependencies");
             assert!(matches!(
                 commit(&mut store, &valid, "deadline", 3),
                 Err(CellError::Quantity(QuantityError::Expired))
@@ -290,19 +278,13 @@ proptest::proptest! {
         state.version = u64::MAX;
         state.identity_exists = true;
         state.reservation = None;
-        assert_eq!(
-            quantity_balance_keys(&quantity, &state),
-            Err(QuantityError::Overflow)
-        );
+        assert_eq!(quantity_balance_keys(&quantity, &state), Err(QuantityError::Overflow));
         assert_eq!(
             prepare_quantity(&quantity, &state, 0).expect_err("revision overflow"),
             QuantityError::Overflow
         );
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn forged_reservation_status_and_remainder_refuse_before_terminal_or_duplicate(held in 2i128..=10) {
         use norn_cell::engine::{NativeEngine, SqlEngine};
@@ -526,10 +508,8 @@ proptest::proptest! {
             fenced(&mut store, &req, k, 0);
         }
         let mut quantity = request(0, resolution_operation("void", QuantityResolution::All));
-        quantity.balance_versions = store
-            .read()
-            .quantity_balance_versions("main", &quantity)
-            .expect("live dependencies");
+        quantity.balance_versions =
+            store.read().quantity_balance_versions("main", &quantity).expect("live dependencies");
         let mixed = CommitBatch {
             world: "main".into(),
             scope: "tenant/dev".into(),
@@ -546,14 +526,13 @@ proptest::proptest! {
             ..CommitBatch::default()
         };
         let first = store.commit(&mixed).expect("atomic marked resolution");
-        assert_eq!(
-            store.commit(&mixed).expect("exact retry").receipt(),
-            first.receipt()
-        );
+        assert_eq!(store.commit(&mixed).expect("exact retry").receipt(), first.receipt());
         let before = store.read().dump().expect("before refusal");
         let refused = CommitBatch {
             idempotency_key: Some("terminal-marked-write".into()),
-            quantity: Some(request(0, resolution_operation("post", subset(held.saturating_add(1)))).into()),
+            quantity: Some(
+                request(0, resolution_operation("post", subset(held.saturating_add(1)))).into(),
+            ),
             ..mixed
         };
         assert_qty_err(&store.commit(&refused), &QuantityError::Terminal);

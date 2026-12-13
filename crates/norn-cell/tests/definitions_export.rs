@@ -151,11 +151,7 @@ proptest::proptest! {
             forged_before[property] = forged;
             assert!(
                 store
-                    .commit(&batch(
-                        3,
-                        values.clone(),
-                        vec![event(forged_before, after.clone())],
-                    ))
+                    .commit(&batch(3, values.clone(), vec![event(forged_before, after.clone())],))
                     .is_err(),
                 "forged before property {property}"
             );
@@ -190,19 +186,14 @@ proptest::proptest! {
             ("defaulted", Some("new default")),
             ("later", None),
         ]);
-        store
-            .install_definitions(later, input(canonical, 4), Some(3), SCOPE)
-            .expect("later model");
+        store.install_definitions(later, input(canonical, 4), Some(3), SCOPE).expect("later model");
         store
             .read()
             .verify_event_snapshots("main", &authentic)
             .expect("historical event uses its emitting model");
         rebuild_history(&store);
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn modified_before_replays_schema_cycles_with_equal_endpoint_hashes(code in "code-[a-z]{1,14}") {
         let (model_a, canonical_a) = definitions_with_fields(&[("note", Some("declared"))]);
@@ -210,12 +201,7 @@ proptest::proptest! {
         let original_hash = model_a.model_hash().to_owned();
         let mut store = HostStore::open_in_memory(model_a.clone()).expect("store");
         store
-            .install_definitions(
-                model_a.clone(),
-                input(canonical_a.clone(), 1),
-                Some(0),
-                SCOPE,
-            )
+            .install_definitions(model_a.clone(), input(canonical_a.clone(), 1), Some(0), SCOPE)
             .expect("install A");
         store
             .commit(&batch(1, json!({"code":code.as_str(),"note":null})))
@@ -232,10 +218,7 @@ proptest::proptest! {
             .object("main", "install.Item", "one")
             .expect("current projection")
             .expect("fact");
-        assert_eq!(
-            current.version, 1,
-            "schema changes do not advance fact versions"
-        );
+        assert_eq!(current.version, 1, "schema changes do not advance fact versions");
         assert_eq!(current.values["note"], RuntimeValue::from("declared"));
         let original = store
             .read()
@@ -271,10 +254,7 @@ proptest::proptest! {
             .verify_event_snapshots("main", &authentic)
             .expect("equal endpoint model hashes still replay intermediate schemas");
         let rebuilt = rebuild_history(&store);
-        rebuilt
-            .read()
-            .verify_event_snapshots("main", &authentic)
-            .expect("replayed before proof");
+        rebuilt.read().verify_event_snapshots("main", &authentic).expect("replayed before proof");
         assert_eq!(
             rebuilt
                 .read()

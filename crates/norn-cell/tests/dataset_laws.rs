@@ -598,16 +598,8 @@ proptest::proptest! {
     #[test]
     fn parquet_text_and_out_of_range_decimals_match_per_row(customer in "[a-z]{3,12}") {
         let (_dir, mut cell_with_blanks) = cell(&laws(&[
-            (
-                "customer_not_empty",
-                "error",
-                "(self.customer ?? 'guest') != ''",
-            ),
-            (
-                "customer_not_blank",
-                "warning",
-                "(self.customer ?? 'guest') != ' '",
-            ),
+            ("customer_not_empty", "error", "(self.customer ?? 'guest') != ''"),
+            ("customer_not_blank", "warning", "(self.customer ?? 'guest') != ' '"),
         ]));
         let lines = [Some(""), Some(" "), Some("  "), None, Some(customer.as_str())].map(plain);
         let set = parity(&mut cell_with_blanks, &lines, FileFormat::Parquet);
@@ -616,21 +608,11 @@ proptest::proptest! {
         assert!(set.data.contains(&4));
 
         let (_dir, mut cell) = cell(&[COUNTRY]);
-        let lines = [
-            "80000000000000000000000000000",
-            "-79228162514264337593543950.336",
-            "1.5",
-        ]
-        .map(|price| Line {
-            price: price.into(),
-            ..plain(Some(customer.as_str()))
-        });
+        let lines = ["80000000000000000000000000000", "-79228162514264337593543950.336", "1.5"]
+            .map(|price| Line { price: price.into(), ..plain(Some(customer.as_str())) });
         let (_dir, engine) = engine();
         let (_, landed) = land(&engine, &cell, csv(&lines).as_bytes(), FileFormat::Csv, 7);
-        assert_eq!(
-            landed.expect("land").load.reasons.get("bulk.out_of_range"),
-            Some(&2)
-        );
+        assert_eq!(landed.expect("land").load.reasons.get("bulk.out_of_range"), Some(&2));
         let set = parity(&mut cell, &lines, FileFormat::Csv);
         assert_eq!(set.held, BTreeSet::from([1, 2]));
         assert_eq!(set.data, BTreeSet::from([3]));
@@ -670,10 +652,7 @@ proptest::proptest! {
         use norn_cell::analytics::{ProfileRequest, RowFinding, Source};
         let (_dir, cell) = cell(&laws(&[FUNCTION]));
         let (root, engine) = engine();
-        let first = ["XX", "GB", "GB"].map(|country| Line {
-            country,
-            ..plain(Some("ann"))
-        });
+        let first = ["XX", "GB", "GB"].map(|country| Line { country, ..plain(Some("ann")) });
         let (request, first) = land(&engine, &cell, csv(&first).as_bytes(), FileFormat::Csv, 7);
         let (first, _, _) = settle_all(&engine, &cell, &request, first.expect("first"));
         let stored = store(&engine, request, first);
@@ -681,10 +660,7 @@ proptest::proptest! {
             engine
                 .profile(&ProfileRequest {
                     tenant: tenant(),
-                    source: Source::Dataset {
-                        table: TYPE.into(),
-                        load: stored.clone(),
-                    },
+                    source: Source::Dataset { table: TYPE.into(), load: stored.clone() },
                     columns: vec!["country".into()],
                     model_pin: String::new(),
                     cell_revision: String::new(),
@@ -712,13 +688,8 @@ proptest::proptest! {
         let (request, pending) = start();
         let (other, retry) = start();
         assert_eq!(read(), current);
-        let settle = |land, through, findings| {
-            engine.settle(&SettleRequest {
-                land,
-                through,
-                findings,
-            })
-        };
+        let settle =
+            |land, through, findings| engine.settle(&SettleRequest { land, through, findings });
         let mut load = request.clone();
         load.load.load = "land-2".into();
         let mut pins = request.clone();
@@ -737,9 +708,7 @@ proptest::proptest! {
             (request.clone(), 6, findings),
         ] {
             assert_eq!(
-                settle(forged, end, findings)
-                    .expect_err("wrong contract or page")
-                    .code,
+                settle(forged, end, findings).expect_err("wrong contract or page").code,
                 "core.compute.stale_input"
             );
             assert!(scratch(root.path()).join(&pending.attempt).is_dir());
@@ -751,9 +720,7 @@ proptest::proptest! {
             holds: true,
         };
         assert_eq!(
-            settle(other.clone(), 7, vec![forgery])
-                .expect_err("forged finding")
-                .code,
+            settle(other.clone(), 7, vec![forgery]).expect_err("forged finding").code,
             "bulk.invalid_finding"
         );
         assert_eq!(
@@ -777,10 +744,7 @@ proptest::proptest! {
             (clean.data, clean.held, clean.findings)
         );
 
-        let bytes = csv(&[Line {
-            quantity: 0,
-            ..plain(Some("ann"))
-        }]);
+        let bytes = csv(&[Line { quantity: 0, ..plain(Some("ann")) }]);
         for hold in [false, true] {
             let (request, pending) = land(&engine, &cell, bytes.as_bytes(), FileFormat::Csv, 7);
             let pending = pending.expect("stage");
@@ -796,9 +760,7 @@ proptest::proptest! {
                 findings[0].label = "another rule".into();
             }
             assert_eq!(
-                settle(request, through(&pending), findings)
-                    .expect_err("forged metadata")
-                    .code,
+                settle(request, through(&pending), findings).expect_err("forged metadata").code,
                 "bulk.invalid_finding"
             );
             assert!(!scratch(root.path()).join(&pending.attempt).exists());
@@ -858,10 +820,7 @@ proptest::proptest! {
         ] {
             let (_, landed) = land(&engine, &cell, &bytes, format, page);
             assert_eq!(landed.expect_err("preflight").code, RESIDUE_EXCEEDED);
-            assert_eq!(
-                std::fs::read_dir(scratch(root.path())).map_or(0, Iterator::count),
-                0
-            );
+            assert_eq!(std::fs::read_dir(scratch(root.path())).map_or(0, Iterator::count), 0);
         }
         drop(engine);
         assert!(lineage_keys(root.path(), &tenant()).is_empty());
@@ -869,12 +828,8 @@ proptest::proptest! {
         let (root, engine) = engine_with("256MB");
         let bytes = csv(&over[..pages]);
         let (request, landed) = land(&engine, &cell, bytes.as_bytes(), FileFormat::Csv, 1);
-        let (landed, residue, _) = settle_all(
-            &engine,
-            &cell,
-            &request,
-            landed.expect("at page count bound"),
-        );
+        let (landed, residue, _) =
+            settle_all(&engine, &cell, &request, landed.expect("at page count bound"));
         assert_eq!(residue, u64::try_from(pages).expect("pages"));
         assert!(landed.data.is_some());
         store(&engine, request, landed);
@@ -892,21 +847,13 @@ proptest::proptest! {
         let overhead = serde_json::to_string(&base.residue).expect("page").len() - sample;
         let fits = RESIDUE_PAGE_BYTES - overhead;
         let exact = page_bytes(fits).expect("exact serialized byte limit");
+        assert_eq!(serde_json::to_string(&exact.residue).expect("page").len(), RESIDUE_PAGE_BYTES);
         assert_eq!(
-            serde_json::to_string(&exact.residue).expect("page").len(),
-            RESIDUE_PAGE_BYTES
-        );
-        assert_eq!(
-            page_bytes(fits + 1)
-                .expect_err("page one byte too wide")
-                .code,
+            page_bytes(fits + 1).expect_err("page one byte too wide").code,
             RESIDUE_EXCEEDED
         );
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn wide_residue_rows_page_early_and_settle_once(excess in 1usize..512) {
         let (_dir, cell) = cell(&[FUNCTION]);
@@ -936,33 +883,20 @@ proptest::proptest! {
         let (_, _, rows) = settle_all(&engine, &cell, &request, landed);
         assert!(rows.iter().map(|row| row.row).eq(1..=u64::from(page)));
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn a_row_past_the_fuel_budget_is_left_to_the_per_row_path(size in 560_000usize..=600_000) {
         let (artifacts, base) = support::artifacts_with(
             TYPE,
             &fields(),
-            &[(
-                "customer_is_invoice",
-                "warning",
-                "(self.customer ?? '') == self.invoice",
-            )],
+            &[("customer_is_invoice", "warning", "(self.customer ?? '') == self.invoice")],
             &[],
             &[("customer", 600_000), ("invoice", 600_000)],
         );
         let (_dir, cell) = support::cell_from_artifacts(&artifacts, &base);
         let (_root, engine) = engine_with("256MB");
         let wide = "a".repeat(size);
-        let lines = [
-            Line {
-                invoice: &wide,
-                ..plain(Some(&wide))
-            },
-            plain(Some("A1")),
-        ];
+        let lines = [Line { invoice: &wide, ..plain(Some(&wide)) }, plain(Some("A1"))];
         let (request, landed) = land(&engine, &cell, csv(&lines).as_bytes(), FileFormat::Csv, 7);
         let landed = landed.expect("land");
         assert_eq!(landed.residue_total, 1);
@@ -1000,16 +934,12 @@ proptest::proptest! {
         let table = store.analytics_table(TYPE).expect("table");
         let checks = store.dataset_checks(TYPE, &table).expect("checks");
         assert_eq!(checks.len(), 1);
-        let at =
-            usize::try_from((norn_cell::analytics::row_fuel() - checks[0].fuel) / 2).expect("width");
+        let at = usize::try_from((norn_cell::analytics::row_fuel() - checks[0].fuel) / 2)
+            .expect("width");
 
         assert!(over > at + 1);
         let csv = |widths: &[usize]| {
-            let columns = fields
-                .iter()
-                .map(|field| field.id)
-                .collect::<Vec<_>>()
-                .join(",");
+            let columns = fields.iter().map(|field| field.id).collect::<Vec<_>>().join(",");
             let mut bytes = format!("{columns}\n");
             let suffix = ["1"; TYPED].join(",");
             for (i, width) in widths.iter().enumerate() {
@@ -1021,7 +951,8 @@ proptest::proptest! {
         for (widths, row, valid) in [(&[over][..], 1, false), (&[at, at + 1][..], 2, true)] {
             let (root, engine) = engine_with("2GB");
             let bytes = csv(widths);
-            let (request, landed) = land(&engine, &typed_cell, bytes.as_bytes(), FileFormat::Csv, 7);
+            let (request, landed) =
+                land(&engine, &typed_cell, bytes.as_bytes(), FileFormat::Csv, 7);
             let landed = landed.expect("land");
             assert_eq!(landed.residue_total, 1);
             assert_eq!(landed.residue[0].row, row);
@@ -1029,10 +960,9 @@ proptest::proptest! {
                 let mut boundary = landed.residue[0].clone();
                 boundary.row = 1;
                 for property in ["a", "b"] {
-                    boundary.values.insert(
-                        property.into(),
-                        norn_cell::analytics::Value::Text("x".repeat(at)),
-                    );
+                    boundary
+                        .values
+                        .insert(property.into(), norn_cell::analytics::Value::Text("x".repeat(at)));
                 }
                 assert_eq!(
                     store
@@ -1047,20 +977,14 @@ proptest::proptest! {
             }
         }
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn an_integer_is_typed_in_the_signed_64_bit_range(distance in 1i128..100_000) {
         let (_dir, cell) = support::cell(
             TYPE,
             &[
                 text("id"),
-                field(
-                    "count",
-                    json!({"kind":"integer","additivity":{"kind":"additive"}}),
-                ),
+                field("count", json!({"kind":"integer","additivity":{"kind":"additive"}})),
             ],
             &[],
         );
@@ -1071,7 +995,8 @@ proptest::proptest! {
             writeln!(bytes, "line-{},{value}", index + 1).expect("row");
             let number = Value::from_json_text(value.to_string()).expect("JSON number");
             assert_eq!(
-                norn_checker::property_codec::encode(norn_ir::PropertyKind::Integer, &number).is_ok(),
+                norn_checker::property_codec::encode(norn_ir::PropertyKind::Integer, &number)
+                    .is_ok(),
                 index < 2
             );
         }
@@ -1084,16 +1009,10 @@ proptest::proptest! {
         let (data, _) = files(root.path(), &landed.attempt);
         assert_eq!(
             parquet_rows(&data, "CAST(\"count\" AS VARCHAR), CAST(NULL AS BOOLEAN)"),
-            [
-                (1, Some(min.to_string()), false),
-                (2, Some(max.to_string()), false)
-            ]
+            [(1, Some(min.to_string()), false), (2, Some(max.to_string()), false)]
         );
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn excepted_predicate_laws_match_per_row_evaluation_across_nested_overrides(wholesale in 10..500) {
         let (mut artifacts, base) = support::artifacts(
@@ -1133,9 +1052,9 @@ proptest::proptest! {
                 payload["modality"] = json!({"kind":"never"});
             }
             payload["exceptions"] = json!(exceptions.iter().enumerate().map(|(index, (id, parent, condition))| json!({
-                "id":id,"overrides":parent,"condition":condition,"rationale":id,
-                "source":{"artifactId":format!("bench.{law}.law"),"pointer":format!("/payload/exceptions/{index}")}
-            })).collect::<Vec<_>>());
+                    "id":id,"overrides":parent,"condition":condition,"rationale":id,
+                    "source":{"artifactId":format!("bench.{law}.law"),"pointer":format!("/payload/exceptions/{index}")}
+                })).collect::<Vec<_>>());
             *artifact = serde_json::from_value(wire).expect("law");
         }
         let (_dir, mut cell) = support::cell_from_artifacts(&artifacts, &base);
@@ -1143,16 +1062,13 @@ proptest::proptest! {
         let checks = store
             .dataset_checks(TYPE, &store.analytics_table(TYPE).expect("table"))
             .expect("checks");
-        let check = |label| {
-            checks
-                .iter()
-                .find(|check| check.label == label)
-                .expect("check")
-        };
+        let check = |label| checks.iter().find(|check| check.label == label).expect("check");
         assert!(check("law:price_nonnegative").predicate.is_some());
         let cap = check("law:price_capped");
         assert!(cap.condition.is_none() && cap.predicate.is_none());
-        assert!(cap.fuel >= norn_cell::analytics::rule_fuel(0) + 2 * norn_cell::analytics::RULE_FUEL);
+        assert!(
+            cap.fuel >= norn_cell::analytics::rule_fuel(0) + 2 * norn_cell::analytics::RULE_FUEL
+        );
         let lines = [
             ("IN1", 1, "50", "ann", "XX"),
             ("BLOCK", 1, "5", "bob", "UK"),

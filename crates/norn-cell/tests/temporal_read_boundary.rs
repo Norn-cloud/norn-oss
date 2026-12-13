@@ -86,10 +86,12 @@ proptest::proptest! {
         let model = Model::from_definitions(&object_types, &property_types).expect("model");
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("cell.sqlite");
-        let mut store = HostStore::open(&path, model.clone(), StoreOptions::default()).expect("opens");
+        let mut store =
+            HostStore::open(&path, model.clone(), StoreOptions::default()).expect("opens");
         let offset_ts = "2024-02-29T12:00:00+02:00";
         let record_values = serde_json::from_str(SEED_RECORD_JSON).expect("record values");
-        let wide_values = BTreeMap::from([("tail_at".into(), RuntimeValue::String(offset_ts.into()))]);
+        let wide_values =
+            BTreeMap::from([("tail_at".into(), RuntimeValue::String(offset_ts.into()))]);
         let batch = CommitBatch {
             world: MAIN_WORLD.to_owned(),
             scope: "org_demo/dev".to_owned(),
@@ -129,19 +131,17 @@ proptest::proptest! {
                 .find(|t| t.object_type.as_str() == ty)
                 .expect("table")
         };
-        let (record_table, wide_table) = (find_table("temporal.Record"), find_table("temporal.Wide"));
-        let tail = wide_table
-            .columns
-            .iter()
-            .find(|c| c.property.as_str() == "tail_at")
-            .expect("tail");
+        let (record_table, wide_table) =
+            (find_table("temporal.Record"), find_table("temporal.Wide"));
+        let tail =
+            wide_table.columns.iter().find(|c| c.property.as_str() == "tail_at").expect("tail");
         assert!(tail.column.is_none(), "tail_at must exercise JSON overflow");
 
         let raw = Connection::open(&path).expect("raw SQLite");
         let col = |p: &str| quote_identifier(&column_name(&model, "temporal.Record", p));
         let record_update = format!(
             "UPDATE {} SET {} = ?1, {} = ?2, {} = ?3, {} = ?4, {} = ?5 \
-             WHERE \"_world\" = ?6 AND \"_id\" = ?7",
+                 WHERE \"_world\" = ?6 AND \"_id\" = ?7",
             quote_identifier(&record_table.table),
             col("a"),
             col("b"),
@@ -168,11 +168,7 @@ proptest::proptest! {
         );
         raw.execute(
             &wide_sql,
-            rusqlite::params![
-                r#"{"tail_at":"2024-02-29T12:00:00+02:00"}"#,
-                MAIN_WORLD,
-                "wide"
-            ],
+            rusqlite::params![r#"{"tail_at":"2024-02-29T12:00:00+02:00"}"#, MAIN_WORLD, "wide"],
         )
         .expect("writes legacy overflow spelling");
         let link_table = model
@@ -192,33 +188,23 @@ proptest::proptest! {
             quote_identifier(&link_table.table),
             quote_identifier(link_col),
         );
-        raw.execute(
-            &link_sql,
-            rusqlite::params![offset_ts, MAIN_WORLD, "legacy", "legacy"],
-        )
-        .expect("writes legacy inherited link spelling");
+        raw.execute(&link_sql, rusqlite::params![offset_ts, MAIN_WORLD, "legacy", "legacy"])
+            .expect("writes legacy inherited link spelling");
         drop(raw);
 
         let store = HostStore::open(&path, model, StoreOptions::default()).expect("reopens");
         let expected = RuntimeValue::String("2024-02-29T10:00:00Z".into());
         let reader = store.read();
-        let record = reader
-            .object(MAIN_WORLD, "temporal.Record", "legacy")
-            .expect("ok")
-            .expect("row");
+        let record =
+            reader.object(MAIN_WORLD, "temporal.Record", "legacy").expect("ok").expect("row");
         assert_eq!(record.object_type, "temporal.Child");
         assert_eq!(record.values.get("a"), Some(&expected));
         assert_eq!(record.values.get("b"), Some(&expected));
         let invalid = RuntimeValue::String("not-a-timestamp".into());
         assert_eq!(record.values.get("invalid_at"), Some(&invalid));
         assert_eq!(record.values.get("optional_at"), Some(&RuntimeValue::Null));
-        assert_eq!(
-            record.values.get("note"),
-            Some(&RuntimeValue::String(offset_ts.into()))
-        );
-        let listed = reader
-            .list(MAIN_WORLD, "temporal.Record", limit)
-            .expect("lists");
+        assert_eq!(record.values.get("note"), Some(&RuntimeValue::String(offset_ts.into())));
+        let listed = reader.list(MAIN_WORLD, "temporal.Record", limit).expect("lists");
         assert_eq!(listed[0].values.get("b"), Some(&expected));
         let BudgetedRead::Found(budgeted) = reader
             .object_with_budget(MAIN_WORLD, "temporal.Record", "legacy", &mut budget())
@@ -241,26 +227,16 @@ proptest::proptest! {
             panic!("selected property should fit the budget")
         };
         assert_eq!(selected.values.get("b"), Some(&expected));
-        let wide = reader
-            .object(MAIN_WORLD, "temporal.Wide", "wide")
-            .expect("ok")
-            .expect("wide");
+        let wide = reader.object(MAIN_WORLD, "temporal.Wide", "wide").expect("ok").expect("wide");
         assert_eq!(wide.values.get("tail_at"), Some(&expected));
-        let links = reader
-            .links(MAIN_WORLD, "temporal.Child", "temporal", "legacy")
-            .expect("links");
-        assert_eq!(
-            (links.len(), links[0].values.get("occurred_at")),
-            (1, Some(&expected))
-        );
+        let links =
+            reader.links(MAIN_WORLD, "temporal.Child", "temporal", "legacy").expect("links");
+        assert_eq!((links.len(), links[0].values.get("occurred_at")), (1, Some(&expected)));
 
         let mut slice = FactSlice::new();
         slice.insert(
             FactKey::new("temporal.Child", "legacy"),
-            FactState {
-                version: FactVersion(record.version),
-                values: Some(record.values),
-            },
+            FactState { version: FactVersion(record.version), values: Some(record.values) },
         );
         let catalog = TypeCatalog::new(object_types.iter()).with_property_types(&property_types);
         let output: DecisionOutput = serde_json::from_str(ACCEPT_OUTPUT_JSON).expect("decision");

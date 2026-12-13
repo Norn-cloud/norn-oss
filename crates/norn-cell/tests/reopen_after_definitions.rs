@@ -140,9 +140,7 @@ proptest::proptest! {
     fn migrated_rows_remain_proven_under_their_writing_contract(grade in "standard[a-z]{1,10}") {
         let cases = [
             (
-                vec![j(
-                    r#"{"id":"started_on","type":{"kind":"text"},"default":"1970-01-01"}"#,
-                )],
+                vec![j(r#"{"id":"started_on","type":{"kind":"text"},"default":"1970-01-01"}"#)],
                 vec![("started_on", Value::from("1970-01-01"))],
             ),
             (
@@ -153,10 +151,7 @@ proptest::proptest! {
             ),
             (
                 defaulted(grade.as_str()).to_vec(),
-                vec![
-                    ("grade", Value::from(grade.as_str())),
-                    ("weight", Value::from(3_i64)),
-                ],
+                vec![("grade", Value::from(grade.as_str())), ("weight", Value::from(3_i64))],
             ),
         ];
         for (profile, values) in cases {
@@ -310,14 +305,11 @@ proptest::proptest! {
             let (first, first_set) = definitions_with_law(&item(&[]), "code_ok", law);
             let (second, second_set) = definitions_with_law(&v2_def, "code_ok", law);
             let store = seeded(&path, &first, &first_set, 10);
-            let mut cell = norn_cell::SqliteCell::new(store, SCOPE, |_| BTreeMap::new()).expect("c");
+            let mut cell =
+                norn_cell::SqliteCell::new(store, SCOPE, |_| BTreeMap::new()).expect("c");
             capture_observed_item(&mut cell, delivery.as_str(), "a", "bad");
             assert!(
-                cell.owner()
-                    .read()
-                    .authoritative_object(W, ITEM, "a")
-                    .expect("a")
-                    .is_none(),
+                cell.owner().read().authoritative_object(W, ITEM, "a").expect("a").is_none(),
                 "{label}: v1 observation should be quarantined"
             );
             cell.install_definitions(second.clone(), input(&second_set, 20), Some(1))
@@ -334,35 +326,22 @@ proptest::proptest! {
                 let read = cell.owner().read();
                 let row = item_row(&read, "a");
                 assert_eq!(
-                    read.observations_quarantined_batch(W, &[&row])
-                        .expect("batch"),
+                    read.observations_quarantined_batch(W, &[&row]).expect("batch"),
                     vec![true],
                     "{label}: batch retains finding"
                 );
                 let findings = read.observation_findings(W, ITEM, "a").expect("f");
                 assert_eq!(findings.len(), 1, "{label}: {findings:?}");
                 assert_eq!(findings[0].status, norn_ir::DataQualityFindingStatus::Open);
-                assert!(
-                    read.observation_is_quarantined(W, &row).expect("q"),
-                    "{label}"
-                );
-                assert!(
-                    read.authoritative_object(W, ITEM, "a")
-                        .expect("a")
-                        .is_none(),
-                    "{label}"
-                );
+                assert!(read.observation_is_quarantined(W, &row).expect("q"), "{label}");
+                assert!(read.authoritative_object(W, ITEM, "a").expect("a").is_none(), "{label}");
             }
             drop(cell);
             edit_rows(&path, tamper_sql);
             let reopened = open(&path, served);
             let read = reopened.read();
             let row = item_row(&read, "a");
-            assert_unproven(
-                read.observations_quarantined_batch(W, &[&row]),
-                label,
-                "batch",
-            );
+            assert_unproven(read.observations_quarantined_batch(W, &[&row]), label, "batch");
             assert_unproven_item(&read, &row, label);
         }
     }
@@ -736,20 +715,15 @@ proptest::proptest! {
         let listed = read.list(W, ITEM, limit).expect("rows");
         assert_eq!(listed.len(), 6);
         let rows: Vec<_> = listed.iter().chain(listed.iter().rev()).collect();
-        let point: Vec<bool> = rows
-            .iter()
-            .map(|r| read.observation_is_quarantined(W, r).expect("point"))
-            .collect();
+        let point: Vec<bool> =
+            rows.iter().map(|r| read.observation_is_quarantined(W, r).expect("point")).collect();
         assert_eq!(point.iter().filter(|h| **h).count(), 6, "{point:?}");
         let (ev, rc) = evidence_sizes(&path);
         let (ev_b, rc_b) = (bounds(ev), bounds(rc));
         let mut taken = BatchFallbacks::default();
         for &evidence_bytes in &ev_b {
             for &receipt_prefetch_bytes in &rc_b {
-                let budgets = BatchBudgets {
-                    evidence_bytes,
-                    receipt_prefetch_bytes,
-                };
+                let budgets = BatchBudgets { evidence_bytes, receipt_prefetch_bytes };
                 let (batch, fb, st) = quarantine_batch(&read, &rows, budgets);
                 assert_eq!(batch.expect("batch"), point, "{budgets:?}");
                 let lim = evidence_bytes.unwrap_or(RECORD_READ_EVIDENCE_BYTES);
@@ -763,7 +737,9 @@ proptest::proptest! {
             }
         }
         assert!(
-            taken.deferred_records > 0 && taken.budget_point_reads > 0 && taken.receipt_point_reads > 0,
+            taken.deferred_records > 0
+                && taken.budget_point_reads > 0
+                && taken.receipt_point_reads > 0,
             "fallbacks: {taken:?}"
         );
     }
@@ -774,24 +750,14 @@ proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn batched_quarantine_refuses_a_missing_or_altered_emitting_receipt(limit in 16..128) {
-        let skipped = BatchFallbacks {
-            receipt_point_reads: 1,
-            ..BatchFallbacks::default()
-        };
-        let lone = BatchFallbacks {
-            budget_point_reads: 1,
-            ..BatchFallbacks::default()
-        };
-        let unproven: fn(&CellError) -> bool = |e| matches!(e, CellError::HistoricalValueUnproven(_));
-        let corrupt: fn(&CellError) -> bool =
-            |e| matches!(e, CellError::LedgerCorrupt { reason, .. } if reason.contains("receipt hash"));
+        let skipped = BatchFallbacks { receipt_point_reads: 1, ..BatchFallbacks::default() };
+        let lone = BatchFallbacks { budget_point_reads: 1, ..BatchFallbacks::default() };
+        let unproven: fn(&CellError) -> bool =
+            |e| matches!(e, CellError::HistoricalValueUnproven(_));
+        let corrupt: fn(&CellError) -> bool = |e| matches!(e, CellError::LedgerCorrupt { reason, .. } if reason.contains("receipt hash"));
         let alt_sql = "UPDATE _norn_receipt SET receipt = replace(receipt, '\"logicalTime\":', '\"logicalTime\":1') WHERE commit_seq = ?1 AND instr(receipt, '\"logicalTime\":') > 0";
         let damages = [
-            (
-                "DELETE FROM _norn_receipt WHERE commit_seq = ?1",
-                skipped,
-                unproven,
-            ),
+            ("DELETE FROM _norn_receipt WHERE commit_seq = ?1", skipped, unproven),
             (alt_sql, BatchFallbacks::default(), corrupt),
         ];
         for (damage, production, refusal) in damages {
@@ -801,24 +767,15 @@ proptest::proptest! {
             let raw = rusqlite::Connection::open(&path).expect("seam");
             let q = "SELECT commit_seq FROM _norn_fact_values WHERE world = ?1 AND id = 'k0'";
             let commit: i64 = raw.query_row(q, [W], |r| r.get(0)).expect("k0");
-            assert_eq!(
-                raw.execute(damage, [commit]).expect("tamper"),
-                1,
-                "{damage}"
-            );
+            assert_eq!(raw.execute(damage, [commit]).expect("tamper"), 1, "{damage}");
             drop(raw);
             let read = cell.owner().read();
             let listed = read.list(W, ITEM, limit).expect("rows");
             let rows: Vec<_> = listed.iter().collect();
             assert_eq!(rows[0].id, "k0");
-            let refused = read
-                .observation_is_quarantined(W, rows[0])
-                .expect_err("ref");
+            let refused = read.observation_is_quarantined(W, rows[0]).expect_err("ref");
             assert!(refusal(&refused), "{damage}: {refused:?}");
-            let skip_b = BatchBudgets {
-                evidence_bytes: None,
-                receipt_prefetch_bytes: Some(0),
-            };
+            let skip_b = BatchBudgets { evidence_bytes: None, receipt_prefetch_bytes: Some(0) };
             for (budgets, expected) in [
                 (BatchBudgets::default(), production),
                 (skip_b, skipped),

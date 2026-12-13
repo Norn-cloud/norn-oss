@@ -448,12 +448,14 @@ proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn c7_supersede_never_erase(record in "rec-[a-z]{1,20}") {
-        let mut cell = MemoryCell::<String, JsonObject, JsonObject>::new(|c: &Command<JsonObject>| {
-            c.payload.clone()
-        });
+        let mut cell =
+            MemoryCell::<String, JsonObject, JsonObject>::new(|c: &Command<JsonObject>| {
+                c.payload.clone()
+            });
         let key = FactKey::new("witness.Record", record.as_str());
         let put = |expected: FactVersion, rev: &str| {
-            let values = JsonObject::from([("rev".to_owned(), RuntimeValue::String(rev.to_owned()))]);
+            let values =
+                JsonObject::from([("rev".to_owned(), RuntimeValue::String(rev.to_owned()))]);
             CellCommit {
                 writes: vec![FactWrite {
                     key: key.clone(),
@@ -463,17 +465,10 @@ proptest::proptest! {
                 ..CellCommit::empty()
             }
         };
-        let v1 = cell
-            .commit(put(FactVersion::ABSENT, "v1"))
-            .expect("v1")
-            .written[0]
-            .version;
+        let v1 = cell.commit(put(FactVersion::ABSENT, "v1")).expect("v1").written[0].version;
         let v2 = cell.commit(put(v1, "v2")).expect("v2").written[0].version;
         assert!(v2 > v1, "superseding correction must advance version");
-        assert!(matches!(
-            cell.commit(put(v1, "overwrite-v1")),
-            Err(CommitError::Conflict { .. })
-        ));
+        assert!(matches!(cell.commit(put(v1, "overwrite-v1")), Err(CommitError::Conflict { .. })));
         let del = CellCommit {
             writes: vec![FactWrite {
                 key: key.clone(),
@@ -488,19 +483,14 @@ proptest::proptest! {
             cell.commit(put(FactVersion::ABSENT, "erased")),
             Err(CommitError::IdentityReuse | CommitError::Conflict { .. })
         ));
-        assert!(matches!(
-            cell.commit(put(v3, "reused")),
-            Err(CommitError::IdentityReuse)
-        ));
+        assert!(matches!(cell.commit(put(v3, "reused")), Err(CommitError::IdentityReuse)));
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn c2_time_roles_stay_separate_and_allow_forecasts(end in 11i64..100) {
         let at = LogicalTime::from_millis;
-        let forecast = ObservationTimeRoles::new(PhenomenonTime::Instant(at(900)), at(100), at(200));
+        let forecast =
+            ObservationTimeRoles::new(PhenomenonTime::Instant(at(900)), at(100), at(200));
         let span = PhenomenonInterval::new(at(10), at(end)).expect("proper interval");
         let rt: ObservationTimeRoles =
             serde_json::from_str(&serde_json::to_string(&forecast).expect("enc")).expect("dec");
@@ -508,18 +498,12 @@ proptest::proptest! {
         assert_eq!((span.start(), span.end()), (at(10), at(end)));
         assert_eq!(
             PhenomenonInterval::new(at(end), at(10)),
-            Err(ConstitutionError::ImproperInterval {
-                start: at(end),
-                end: at(10)
-            })
+            Err(ConstitutionError::ImproperInterval { start: at(end), end: at(10) })
         );
         assert!(serde_json::from_str::<PhenomenonInterval>(r#"{"start":9,"end":8}"#).is_err());
         assert!(serde_json::from_str::<ObservationEvent>(NULL_ROLES_JSON).is_err());
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn c3_commit_attribution_requires_verified_delegation(principal in "agent:[a-z]{1,16}") {
         let principal = VerifiedPrincipal::new(
@@ -533,11 +517,7 @@ proptest::proptest! {
         let attr = CommitAttribution::verified(&principal, direct, Some("alice")).expect("admits");
         assert_eq!(
             (attr.principal(), attr.actor_kind(), attr.delegation()),
-            (
-                principal.as_str(),
-                ActorKind::Agent,
-                VerifiedDelegation::Direct
-            )
+            (principal.as_str(), ActorKind::Agent, VerifiedDelegation::Direct)
         );
         assert_eq!(
             VerifiedDelegation::try_from(&Delegation::Biscuit("tok".into())),
@@ -548,10 +528,7 @@ proptest::proptest! {
             Err(ConstitutionError::InvalidAccountableDelegator)
         );
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn c4_evidence_bound_to_issuer_version_digest_and_frontier(issuer in "[a-z]{1,16}") {
         let good = Digest::from_hex(&"ab".repeat(32));

@@ -952,8 +952,8 @@ proptest::proptest! {
         let mut store = initialized(&db);
         let reserve = request(
             json!({"kind":"reserve","reservation_id":reservation.as_str(), "template_id":"move0-0",
-            "parameters":[{"parameterId":"out","scale":0,"unscaled":"2"},
-                          {"parameterId":"back","scale":0,"unscaled":"0"}], "expires_at":3}),
+                "parameters":[{"parameterId":"out","scale":0,"unscaled":"2"},
+                              {"parameterId":"back","scale":0,"unscaled":"0"}], "expires_at":3}),
             vec![fence(1, 1)],
         );
         commit_quantity(&mut store, reserve, "reserve", 0, None).expect("reserve");
@@ -970,14 +970,11 @@ proptest::proptest! {
         assert_eq!(closed.status, ReservationStatus::Void);
         let subset = request(
             json!({"kind":"void","reservation_id":reservation.as_str(), "resolution":{"kind":"subset",
-            "legs":[{"legId":"out","amountUnscaled":"-1"},{"legId":"dest","amountUnscaled":"1"}]}}),
+                "legs":[{"legId":"out","amountUnscaled":"-1"},{"legId":"dest","amountUnscaled":"1"}]}}),
             vec![],
         );
         let state = QuantityState {
-            version: store
-                .read()
-                .quantity_version("main", "proof")
-                .expect("version"),
+            version: store.read().quantity_version("main", "proof").expect("version"),
             pack: Some(serde_json::from_value(pack()).expect("pack")),
             reservation: Some(closed),
             ..QuantityState::default()
@@ -987,18 +984,15 @@ proptest::proptest! {
             QuantityError::Terminal
         );
         let before = store.read().dump().expect("before refused request");
-        let actual =
-            commit_quantity(&mut store, subset, "closed-subset", 0, None).expect_err("cell refuses");
+        let actual = commit_quantity(&mut store, subset, "closed-subset", 0, None)
+            .expect_err("cell refuses");
         assert_eq!(before, store.read().dump().expect("refusal is atomic"));
         assert!(
             matches!(actual, CellError::Quantity(QuantityError::Terminal)),
             "pure kernel refuses Terminal; cell refused {actual:?}"
         );
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn complete_contract_keeps_workflow_unknowns_and_generates_receipt_goals(receipt in "receipt-[a-z]{1,24}") {
         use norn_checker::obligations::{ApprovedContract, DefinitionSource, quint::Bounds};
@@ -1029,22 +1023,16 @@ proptest::proptest! {
             ]),
             seed: 0,
         };
-        let batch = authority
-            .quint(&source, &registry, &bounds)
-            .expect("generated inventory");
+        let batch = authority.quint(&source, &registry, &bounds).expect("generated inventory");
         assert_eq!(batch.goals.iter().filter(|g| g.is_ok()).count(), 3);
         assert!(batch.goals.iter().any(|g| {
-            g.as_ref()
-                .is_err_and(|e| e.contains("outside selected one-create pointwise relation"))
+            g.as_ref().is_err_and(|e| e.contains("outside selected one-create pointwise relation"))
         }));
         let workflow = authority
             .quint(
                 &source,
                 &registry,
-                &Bounds {
-                    action: "stress.purchase.approve.action".into(),
-                    ..bounds
-                },
+                &Bounds { action: "stress.purchase.approve.action".into(), ..bounds },
             )
             .expect("workflow inventory");
         let inventory = workflow
@@ -1067,10 +1055,7 @@ proptest::proptest! {
                 | "lifecycle_no_stuck_non_terminal"
                 | "lifecycle_transition_non_vacuity" => {
                     lifecycle_goals += 1;
-                    assert_eq!(
-                        goal.get("assessment").and_then(Value::as_str),
-                        Some("unknown")
-                    );
+                    assert_eq!(goal.get("assessment").and_then(Value::as_str), Some("unknown"));
                     assert_eq!(
                         goal.get("reason").and_then(Value::as_str),
                         Some(
@@ -1083,11 +1068,7 @@ proptest::proptest! {
                 | "open_boundary" => "only create-only input writers supported",
                 other => panic!("unclassified workflow goal {other}"),
             };
-            assert_eq!(
-                result.as_ref().err().map(String::as_str),
-                Some(expected),
-                "{goal}"
-            );
+            assert_eq!(result.as_ref().err().map(String::as_str), Some(expected), "{goal}");
         }
         assert_eq!(lifecycle_goals, 6);
     }

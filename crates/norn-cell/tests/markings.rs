@@ -254,12 +254,7 @@ proptest::proptest! {
     #[test]
     fn malformed_marking_slots_refuse_without_rewriting_storage(malformed in "bad[a-z]{0,64}") {
         let m = contact_model("value", &[CONTACT]);
-        let defects = [
-            "nullable_world",
-            "wrong_primary_key",
-            "version_text",
-            "invalid_markings",
-        ];
+        let defects = ["nullable_world", "wrong_primary_key", "version_text", "invalid_markings"];
         for legacy in [true, false] {
             for table in ["_norn_marking_current", "_norn_marking_version"] {
                 for defect in defects {
@@ -275,11 +270,7 @@ proptest::proptest! {
                     };
                     for slot in ["_norn_marking_current", "_norn_marking_version"] {
                         let fault = if slot == table { defect } else { "" };
-                        let req = if fault == "nullable_world" {
-                            ""
-                        } else {
-                            " NOT NULL"
-                        };
+                        let req = if fault == "nullable_world" { "" } else { " NOT NULL" };
                         let sfx = match (fault, slot) {
                             ("wrong_primary_key", _) => "",
                             (_, "_norn_marking_version") => ", property, version",
@@ -552,62 +543,38 @@ proptest::proptest! {
                 }
             }
             for v in [1, 2, 3] {
-                assert_eq!(
-                    labels(&s, OUTPUT, "derived", Some(v), "preserved"),
-                    UNMARKED
-                );
+                assert_eq!(labels(&s, OUTPUT, "derived", Some(v), "preserved"), UNMARKED);
             }
             assert_eq!(labels(&s, OUTPUT, "derived", Some(1), "value"), UNMARKED);
-            let mreads = if explicit {
-                vec![pin(OUTPUT, "canonical", 2)]
-            } else {
-                vec![]
-            };
+            let mreads = if explicit { vec![pin(OUTPUT, "canonical", 2)] } else { vec![] };
             let w3 = vec![
                 out("canonical", "replacement"),
                 out("sibling", "public"),
                 put("norn.RuleRun", "protocol", &[("value", "advanced")]),
             ];
-            let vreads = vec![
-                pin("norn.RuleRun", "protocol", 1),
-                pin(OUTPUT, "canonical", 2),
-            ];
-            let b3 = CommitBatch {
-                marking_value_reads: vreads,
-                marking_reads: mreads,
-                ..batch(3, w3)
-            };
+            let vreads = vec![pin("norn.RuleRun", "protocol", 1), pin(OUTPUT, "canonical", 2)];
+            let b3 =
+                CommitBatch { marking_value_reads: vreads, marking_reads: mreads, ..batch(3, w3) };
             s.commit(&b3).expect("3");
             let f4 = vec![set(OUTPUT, "canonical", "value", Value::from("partial"))];
-            s.commit(&CommitBatch {
-                facts: f4,
-                ..batch(4, vec![])
-            })
-            .expect("4");
+            s.commit(&CommitBatch { facts: f4, ..batch(4, vec![]) }).expect("4");
             assert_union(&s, OUTPUT, "canonical", &[CONTACT], &[3, 4]);
             let exp = if explicit { vec![CONTACT] } else { vec![] };
             assert_union(&s, OUTPUT, "sibling", &exp, &[1]);
             let mut rule_exp = vec![UNKNOWN];
             rule_exp.extend(exp);
-            assert_eq!(
-                labels(&s, "norn.RuleRun", "protocol", Some(2), "value"),
-                rule_exp
-            );
+            assert_eq!(labels(&s, "norn.RuleRun", "protocol", Some(2), "value"), rule_exp);
         }
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn retained_source_lineage_refuses_classification_edits(key in "source-[a-z0-9]{1,28}") {
         let src_inst = |m: &Model, marked: bool, rename: bool| {
             let (tag, at) = if marked { ("sm", 1) } else { ("su", 3) };
             let mut inp = install_input(tag, at, m);
             let mut arts: Vec<Json> = serde_json::from_str(&inp.canonical_set).expect("a");
-            let mut src = j(include_str!(
-                "../../../fixtures/ir/synthetic-contact.source_schema.json"
-            ));
+            let mut src =
+                j(include_str!("../../../fixtures/ir/synthetic-contact.source_schema.json"));
             let fs = src["payload"]["fields"].as_array_mut().expect("f");
             let f = fs.iter_mut().find(|f| f["name"] == "customer").expect("c");
             f["markings"] = if marked { json!([CONTACT]) } else { json!([]) };
@@ -644,10 +611,7 @@ proptest::proptest! {
             for v in [1, 2] {
                 assert_eq!(email(&s, key.as_str(), Some(v)), lbls);
             }
-            let cur = s
-                .read()
-                .object(MAIN_WORLD, CONTACT_TYPE, key.as_str())
-                .expect("r");
+            let cur = s.read().object(MAIN_WORLD, CONTACT_TYPE, key.as_str()).expect("r");
             assert_eq!(cur.is_none(), deleted);
         }
     }
@@ -986,8 +950,7 @@ proptest::proptest! {
             let pt: Vec<_> = rs
                 .iter()
                 .map(|r| {
-                    rd.effective_markings(MAIN_WORLD, &r.object_type, &r.id, None)
-                        .expect("pt")
+                    rd.effective_markings(MAIN_WORLD, &r.object_type, &r.id, None).expect("pt")
                 })
                 .collect();
             assert_eq!(act.expect("b"), pt);
@@ -1047,16 +1010,11 @@ proptest::proptest! {
         let txt = "x".repeat(intact.max_bytes.saturating_mul(4).saturating_add(padding));
         for (dmg, rst) in [(DMG_SNAP, RST_SNAP), (DMG_CUR, RST_CUR)] {
             assert_eq!(raw.execute(dmg, [&txt]).expect("d"), 1);
-            let pt = rd
-                .effective_markings(MAIN_WORLD, CONTACT_TYPE, "m1", None)
-                .expect_err("err");
+            let pt = rd.effective_markings(MAIN_WORLD, CONTACT_TYPE, "m1", None).expect_err("err");
             assert!(matches!(&pt, CellError::Engine(r) if r.contains("integer")));
             for bud in [None, Some(intact.max_bytes), Some(0)] {
                 let (batch_result, fb, st) = meas(bud);
-                assert_eq!(
-                    format!("{:?}", batch_result.expect_err("b")),
-                    format!("{pt:?}")
-                );
+                assert_eq!(format!("{:?}", batch_result.expect_err("b")), format!("{pt:?}"));
                 assert_eq!(fb.budget_point_reads, usize::from(bud.is_some()));
                 if let Some(b) = bud {
                     assert!(st.max_bytes <= b && st.rows == 0);
@@ -1067,26 +1025,14 @@ proptest::proptest! {
         raw.execute_batch(DMG_INC).expect("inc");
         let all = list_marking_rows(&s);
         let all_refs: Vec<_> = all.iter().collect();
-        assert_eq!(
-            rd.effective_markings_batch(MAIN_WORLD, &all_refs)
-                .expect("b"),
-            vec![None; 3]
-        );
+        assert_eq!(rd.effective_markings_batch(MAIN_WORLD, &all_refs).expect("b"), vec![None; 3]);
         for r in all {
             let (ty, id) = (&r.object_type, &r.id);
-            assert_eq!(
-                rd.effective_markings(MAIN_WORLD, ty, id, None).expect("p"),
-                None
-            );
-            assert_eq!(
-                rd.fact_occurrence_markings(MAIN_WORLD, ty, id, None)
-                    .expect("o"),
-                None
-            );
+            assert_eq!(rd.effective_markings(MAIN_WORLD, ty, id, None).expect("p"), None);
+            assert_eq!(rd.fact_occurrence_markings(MAIN_WORLD, ty, id, None).expect("o"), None);
         }
         assert_eq!(
-            rd.property_marking_summary(MAIN_WORLD, CONTACT_TYPE, "email")
-                .expect("sum"),
+            rd.property_marking_summary(MAIN_WORLD, CONTACT_TYPE, "email").expect("sum"),
             None
         );
     }

@@ -787,10 +787,7 @@ proptest::proptest! {
     fn inv_cp1_moving_average_64_16_declared_actions_and_reopen(excess in 6u32..10_000) {
         cp1(excess, "moving_average", "64", "0.4", "6.4", "0.6", "9.6");
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn inv_one_lot_fifo_delivery_has_no_placeholder_and_reopens(excess in 11u32..10_000) {
         let fixture = Fixture::load();
@@ -801,24 +798,13 @@ proptest::proptest! {
         assert_eq!(rows(&cell, "Holding"), []);
         assert_eq!(rows(&cell, "Leg"), []);
         fixture.draft(&mut cell, "createexchange", "RECEIPT-R1", "draft-receive");
-        fixture.operate(
-            &mut cell,
-            "receive",
-            receive("R1", 10, 2, "fifo"),
-            "receive",
-        );
+        fixture.operate(&mut cell, "receive", receive("R1", 10, 2, "fifo"), "receive");
         exact(&cell, "Holding", "R1", "quantity", "10");
         exact(&cell, "Holding", "R1", "value", "20");
         fixture.draft(&mut cell, "createexchange", "DELIVERY", "draft-deliver");
         let input = json!({"id":"DELIVERY","holding":"R1","allocation":"DELIVERY-ALLOCATION","company":"BUSINESS","party":"PARTY","event":"DELIVERY-EVENT","debit":"DELIVERY-COGS","credit":"DELIVERY-STOCK","quantity":3});
         let overdraw = with(input.clone(), "quantity", json!(excess));
-        let code = refused(
-            &fixture,
-            &mut cell,
-            "deliver_single",
-            overdraw,
-            "single-overdraw",
-        );
+        let code = refused(&fixture, &mut cell, "deliver_single", overdraw, "single-overdraw");
         assert_eq!(code, "decision.guard_false");
         fixture.operate(&mut cell, "deliver_single", input.clone(), "deliver");
         exact(&cell, "Holding", "R1", "quantity", "7");
@@ -829,18 +815,8 @@ proptest::proptest! {
         assert_eq!(rows(&cell, "Allocation").len(), 1);
         assert_eq!(rows(&cell, "Event").len(), 2);
         assert!(!cell.load(&key("Holding", "R2")).unwrap().exists());
-        accounts(
-            &cell,
-            &[
-                ("Inventory", "14"),
-                ("ReceivedNotBilled", "-20"),
-                ("COGS", "6"),
-            ],
-        );
-        let (source, target) = (
-            key("Allocation", "DELIVERY-ALLOCATION"),
-            key("Holding", "R1"),
-        );
+        accounts(&cell, &[("Inventory", "14"), ("ReceivedNotBilled", "-20"), ("COGS", "6")]);
+        let (source, target) = (key("Allocation", "DELIVERY-ALLOCATION"), key("Holding", "R1"));
         assert!(linked(&cell, source, "source", target));
         let dump = cell.owner().read().dump().unwrap();
         drop(cell);
@@ -855,10 +831,7 @@ proptest::proptest! {
         let code = refused(&fixture, &mut cell, "deliver_single", changed, "deliver");
         assert_eq!(code, "action.idempotency_conflict");
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn inv_stock_scope_and_principal_are_authoritative(foreign in "other_[a-z]{1,16}") {
         let fixture = Fixture::load();
@@ -929,11 +902,8 @@ proptest::proptest! {
             assert_eq!(code, "decision.guard_false", "{operation}");
         }
         let books = rows(&cell, "Leg");
-        let ActionOutcome::Committed {
-            receipt: moved_receipt,
-            record: moved_record,
-            ..
-        } = fixture.operate(&mut cell, "transfer", movement.clone(), "move")
+        let ActionOutcome::Committed { receipt: moved_receipt, record: moved_record, .. } =
+            fixture.operate(&mut cell, "transfer", movement.clone(), "move")
         else {
             panic!("transfer commits once")
         };
@@ -948,10 +918,7 @@ proptest::proptest! {
         exact(&cell, "Holding", "R1", "value", "0");
         exact(&cell, "Holding", "ZZZ-R1", "quantity", "2");
         exact(&cell, "Holding", "ZZZ-R1", "value", "20");
-        assert_eq!(
-            values(&cell, "Holding", "ZZZ-R1")["origin_layer"].as_str(),
-            Some("R1")
-        );
+        assert_eq!(values(&cell, "Holding", "ZZZ-R1")["origin_layer"].as_str(), Some("R1"));
         assert_eq!(
             values(&cell, "Event", "MOVE-EVENT")["action"].as_str(),
             Some("transfer_custody")
@@ -967,30 +934,22 @@ proptest::proptest! {
             assert!(linked(&cell, from, link, to), "{source}.{link}");
         }
         state(&cell, "Transfer", "MOVE", "posted");
-        let moved_export = cell
-            .owner()
-            .export_record(moved_receipt.seq.0)
-            .unwrap()
-            .unwrap();
+        let moved_export = cell.owner().export_record(moved_receipt.seq.0).unwrap().unwrap();
         let moved = cell.owner().read().dump().unwrap();
         drop(cell);
         let mut cell = open(&path, &fixture);
         assert_eq!(cell.owner().read().dump().unwrap(), moved);
         assert_eq!(
             fixture.operate(&mut cell, "transfer", movement, "move"),
-            ActionOutcome::Replayed {
-                record: moved_record
-            }
+            ActionOutcome::Replayed { record: moved_record }
         );
         assert_eq!(cell.owner().read().dump().unwrap(), moved);
         fixture.draft(&mut cell, "createexchange", "DELIVERY", "draft-sale");
         let sale = with(deliver(), "first", json!("ZZZ-R1"));
         let excessive = with(sale.clone(), "quantity", json!(excess));
         refused(&fixture, &mut cell, "sell", excessive, "workflow-overdraw");
-        let ActionOutcome::Committed {
-            record: sold_record,
-            ..
-        } = fixture.operate(&mut cell, "sell", sale.clone(), "sell")
+        let ActionOutcome::Committed { record: sold_record, .. } =
+            fixture.operate(&mut cell, "sell", sale.clone(), "sell")
         else {
             panic!("sale commits once")
         };
@@ -999,14 +958,7 @@ proptest::proptest! {
         exact(&cell, "Holding", "R2", "quantity", "1");
         exact(&cell, "Holding", "R2", "value", "20");
         inventory(&cell, "1", "20", "0", "1");
-        accounts(
-            &cell,
-            &[
-                ("Inventory", "20"),
-                ("ReceivedNotBilled", "-80"),
-                ("COGS", "60"),
-            ],
-        );
+        accounts(&cell, &[("Inventory", "20"), ("ReceivedNotBilled", "-80"), ("COGS", "60")]);
         assert_eq!(cell.owner().read().pending_commands().unwrap(), []);
         let final_dump = cell.owner().read().dump().unwrap();
         let head = cell.owner().read().verify_ledger().unwrap();
@@ -1014,18 +966,10 @@ proptest::proptest! {
         let mut cell = open(&path, &fixture);
         assert_eq!(cell.owner().read().dump().unwrap(), final_dump);
         assert_eq!(cell.owner().read().verify_ledger().unwrap(), head);
-        assert_eq!(
-            cell.owner()
-                .export_record(moved_receipt.seq.0)
-                .unwrap()
-                .unwrap(),
-            moved_export
-        );
+        assert_eq!(cell.owner().export_record(moved_receipt.seq.0).unwrap().unwrap(), moved_export);
         assert_eq!(
             fixture.operate(&mut cell, "sell", sale.clone(), "sell"),
-            ActionOutcome::Replayed {
-                record: sold_record
-            }
+            ActionOutcome::Replayed { record: sold_record }
         );
         assert_eq!(cell.owner().read().dump().unwrap(), final_dump);
         let changed = with(sale, "quantity", json!(3));

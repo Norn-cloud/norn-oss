@@ -291,10 +291,7 @@ proptest::proptest! {
                 .max_candidate_bytes_per_commit
                 .checked_sub(bd.remaining_bytes())
                 .expect("charged bytes"),
-            max_scan: l
-                .max_scan
-                .checked_sub(bd.remaining_rows())
-                .expect("charged rows"),
+            max_scan: l.max_scan.checked_sub(bd.remaining_rows()).expect("charged rows"),
             ..l
         };
         let mut bd = DecodeBudget::new(&ex);
@@ -318,10 +315,7 @@ proptest::proptest! {
                 && bd.remaining_rows() == 0
         );
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn historical_receipts_require_the_exact_identity_and_proofs(wrong in "missing-[a-z]{1,12}") {
         let l = limits();
@@ -331,10 +325,7 @@ proptest::proptest! {
         let r3 = write_at(&mut s, 302, put(ITEM, "other", "3"));
         drop(s);
         let s = disk(&p);
-        assert_eq!(
-            version_receipt(&s, MAIN_WORLD, ITEM, "item", 1).expect("r"),
-            *r1.receipt()
-        );
+        assert_eq!(version_receipt(&s, MAIN_WORLD, ITEM, "item", 1).expect("r"), *r1.receipt());
         for (w, ty, k, v) in [
             ("w", ITEM, "item", 1),
             (MAIN_WORLD, "proof.Input", "item", 1),
@@ -349,11 +340,7 @@ proptest::proptest! {
             );
         }
         for (bytes, rows) in [(0, 100), (1_000_000, 1)] {
-            let bl = ReactiveLimits {
-                max_candidate_bytes_per_commit: bytes,
-                max_scan: rows,
-                ..l
-            };
+            let bl = ReactiveLimits { max_candidate_bytes_per_commit: bytes, max_scan: rows, ..l };
             assert!(
                 s.read()
                     .receipt_for_fact_version_with_budget(
@@ -461,18 +448,12 @@ proptest::proptest! {
     #[test]
     fn knowledge_selection_keeps_tombstones_and_refuses_partial_answers(before in 10u64..20) {
         let l = limits();
-        let tiny = ReactiveLimits {
-            max_candidate_bytes_per_commit: 0,
-            ..l
-        };
+        let tiny = ReactiveLimits { max_candidate_bytes_per_commit: 0, ..l };
         let mut s = mem();
         for (t, w) in [(10, item("old")), (20, item("corr")), (30, item_delete())] {
             write_at(&mut s, t, w);
         }
-        assert!(matches!(
-            known_evidence(&s, 9, 3, &l).expect("ok"),
-            HistoricalEvidence::Missing
-        ));
+        assert!(matches!(known_evidence(&s, 9, 3, &l).expect("ok"), HistoricalEvidence::Missing));
         assert!(matches!(
             known_evidence(&s, 20, 3, &tiny).expect("ok"),
             HistoricalEvidence::Exhausted
@@ -489,14 +470,17 @@ proptest::proptest! {
         }
         let mut partial = false;
         for bytes in (1..16_384).step_by(32) {
-            let bl = ReactiveLimits {
-                max_candidate_bytes_per_commit: bytes,
-                ..l
-            };
+            let bl = ReactiveLimits { max_candidate_bytes_per_commit: bytes, ..l };
             let mut bd = DecodeBudget::new(&bl);
             match s
                 .read()
-                .fact_evidence_known_at_with_budget(MAIN_WORLD, ITEM, "item", cutoff(20, 3), &mut bd)
+                .fact_evidence_known_at_with_budget(
+                    MAIN_WORLD,
+                    ITEM,
+                    "item",
+                    cutoff(20, 3),
+                    &mut bd,
+                )
                 .expect("ok")
             {
                 HistoricalEvidence::Exhausted => {
@@ -508,17 +492,11 @@ proptest::proptest! {
         }
         assert!(partial);
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn historical_revision_reproduces_its_prefix_within_budget(second in 11u64..1000) {
         let limits = limits();
-        let tiny = ReactiveLimits {
-            max_candidate_bytes_per_commit: 0,
-            ..limits
-        };
+        let tiny = ReactiveLimits { max_candidate_bytes_per_commit: 0, ..limits };
         let mut r = mem();
         commit(&mut r, &timed_batch(10, vec![]));
         let old = r.verified_head().expect("h");
@@ -531,8 +509,7 @@ proptest::proptest! {
             },
         );
         let hr = |f, lm: &ReactiveLimits| {
-            r.read()
-                .historical_revision_with_budget(cutoff(10, f), &mut DecodeBudget::new(lm))
+            r.read().historical_revision_with_budget(cutoff(10, f), &mut DecodeBudget::new(lm))
         };
         assert!(
             hr(1, &limits).expect("1") == Some(old)
@@ -543,18 +520,12 @@ proptest::proptest! {
                 && matches!(hr(2, &limits), Err(CellError::TemporalLeakage))
         );
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn every_written_version_requires_a_receipt_commitment(next in "next-[a-z]{1,12}") {
         let (_dir, pm, mut m) = disk_fixture();
         let l = limits();
-        let out = write(
-            &mut m,
-            vec![item("1"), item(next.as_str()), item_delete(), item_delete()],
-        );
+        let out = write(&mut m, vec![item("1"), item(next.as_str()), item_delete(), item_delete()]);
         assert_eq!(out.receipt().body.written.len(), 4);
         for row in &out.receipt().body.written {
             let p = version_evidence(&m, MAIN_WORLD, ITEM, "item", row.version, &l)
@@ -574,9 +545,7 @@ proptest::proptest! {
         let mut rc = out.receipt().clone();
         rc.body.written[0].snapshot_sha256 = None;
         let enc = serde_json::to_string(&rc.body).expect("e");
-        rc.hash = norn_ir::canonical::HashProfile::Norn1
-            .hash_json(&enc)
-            .expect("h");
+        rc.hash = norn_ir::canonical::HashProfile::Norn1.hash_json(&enc).expect("h");
         execute_sql(
             &pm,
             "UPDATE _norn_receipt SET receipt=?1,receipt_hash=?2",
@@ -588,10 +557,7 @@ proptest::proptest! {
                 && unproven(&version_receipt(&m, MAIN_WORLD, ITEM, "item", 1))
         );
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn fact_event_proofs_refuse_substitution_and_duplicate_disclosure(next in "next-[a-z]{1,12}") {
         for op in ["created", "set", "modified"] {
@@ -606,10 +572,7 @@ proptest::proptest! {
                 if matches!(op, "created" | "modified") {
                     assert!(unproven(&out));
                     assert_eq!(before, s.read().dump().expect("after refusal"));
-                    assert!(unproven(&historical_object(
-                        &s,
-                        if op == "created" { 1 } else { 2 }
-                    )));
+                    assert!(unproven(&historical_object(&s, if op == "created" { 1 } else { 2 })));
                 } else {
                     out.expect("ok");
                     assert_no_fact_proof(&s);
@@ -633,41 +596,32 @@ proptest::proptest! {
             }
         }
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn history_masks_opaque_payload_kinds(command in "cmd-[a-z]{1,12}") {
         let opaques: Vec<Json> = serde_json::from_str(&format!(r#"[
-            {{"type":"command.result","message":"{CLASSIFIED}"}},
-            {{"op":"command_enqueued","commandId":"{command}","generation":1,"idempotencyKey":"{command}","actionCall":"a","payload":{{"message":"{CLASSIFIED}"}}}},
-            {{"op":"naming_series_allocated","key":{{"objectType":"proof.Item","key":"item"}},"counter":{{"objectType":"proof.Item","key":"item"}},"pattern":"{CLASSIFIED}","timezone":"Etc/UTC","epochMillis":0,"tzdbVersion":"2026b","scope":{{}},"period":"","value":1,"resetPolicy":"never","gapPolicy":"gapless_within_commit"}},
-            {{"op":"naming_series_counter_seeded","counter":{{"objectType":"proof.Item","key":"item"}},"objectType":"proof.Item","keyName":"value","scope":{{"value":"{CLASSIFIED}"}},"period":"","current":1}},
-            {{"op":"transitioned","key":{{"objectType":"proof.Item","key":"item"}},"lifecycle":"value","transition":"change","from":"{CLASSIFIED}","to":"public"}},
-            {{"op":"invariant_refused","key":{{"objectType":"proof.Item","key":"item"}},"owner":{{"kind":"object","name":"proof.Item"}},"id":"{command}","message":"{CLASSIFIED}","outcome":{{"kind":"not_satisfied"}},"attemptId":"a"}},
-            {{"op":"observed_transition","key":{{"objectType":"proof.Item","key":"item"}},"property":"value","transition":"change","from":"{CLASSIFIED}","to":"public"}},
-            {{"op":"observed_deleted","key":{{"objectType":"proof.Item","key":"item"}},"tombstoned":false,"provenance":{{"source":{{"system":"public","record":"{CLASSIFIED}"}}}}}},
-            {{"type":"observation.recorded","payload":{{"message":"{CLASSIFIED}"}}}}
-        ]"#)).expect("j");
+                {{"type":"command.result","message":"{CLASSIFIED}"}},
+                {{"op":"command_enqueued","commandId":"{command}","generation":1,"idempotencyKey":"{command}","actionCall":"a","payload":{{"message":"{CLASSIFIED}"}}}},
+                {{"op":"naming_series_allocated","key":{{"objectType":"proof.Item","key":"item"}},"counter":{{"objectType":"proof.Item","key":"item"}},"pattern":"{CLASSIFIED}","timezone":"Etc/UTC","epochMillis":0,"tzdbVersion":"2026b","scope":{{}},"period":"","value":1,"resetPolicy":"never","gapPolicy":"gapless_within_commit"}},
+                {{"op":"naming_series_counter_seeded","counter":{{"objectType":"proof.Item","key":"item"}},"objectType":"proof.Item","keyName":"value","scope":{{"value":"{CLASSIFIED}"}},"period":"","current":1}},
+                {{"op":"transitioned","key":{{"objectType":"proof.Item","key":"item"}},"lifecycle":"value","transition":"change","from":"{CLASSIFIED}","to":"public"}},
+                {{"op":"invariant_refused","key":{{"objectType":"proof.Item","key":"item"}},"owner":{{"kind":"object","name":"proof.Item"}},"id":"{command}","message":"{CLASSIFIED}","outcome":{{"kind":"not_satisfied"}},"attemptId":"a"}},
+                {{"op":"observed_transition","key":{{"objectType":"proof.Item","key":"item"}},"property":"value","transition":"change","from":"{CLASSIFIED}","to":"public"}},
+                {{"op":"observed_deleted","key":{{"objectType":"proof.Item","key":"item"}},"tombstoned":false,"provenance":{{"source":{{"system":"public","record":"{CLASSIFIED}"}}}}}},
+                {{"type":"observation.recorded","payload":{{"message":"{CLASSIFIED}"}}}}
+            ]"#)).expect("j");
         for (i, pl) in opaques.into_iter().enumerate() {
             let mut s = mem();
             record(&mut s, runtime(pl), vec![item("p")]);
             assert_masked(&s, i == 0);
         }
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn history_masks_unproven_findings_and_consumed_payloads(delivery in "obs-[a-z]{1,12}") {
         let ts = UtcTimestamp("2026-10-08T00:00:00Z".into());
         let f = DataQualityFinding::v2(
-            DataQualityRuleRef::Builtin {
-                id: "u".into(),
-                version: "1".into(),
-            },
+            DataQualityRuleRef::Builtin { id: "u".into(), version: "1".into() },
             vec![DataQualitySubject::new(ObjectTypeName(ITEM.into()), "item")],
             DataQualitySeverity::Error,
             CLASSIFIED,
@@ -685,20 +639,13 @@ proptest::proptest! {
             runtime(json!({"input":{"message":CLASSIFIED,"markings":["pii.contact"]}}));
         let observation =
             runtime(json!({"type":"observation.recorded","payload":{"message":CLASSIFIED}}));
-        let consume_observation = Consumption::Observation {
-            observation_id: delivery.into(),
-        };
+        let consume_observation = Consumption::Observation { observation_id: delivery.into() };
         for (event, consumes) in [(finding, None), (observation, Some(consume_observation))] {
             let mut store = mem();
             if consumes.is_some() {
-                store
-                    .inject("obs", &classified_input)
-                    .expect("inject observation");
+                store.inject("obs", &classified_input).expect("inject observation");
             }
-            let batch = CommitBatch {
-                consumes,
-                ..event_batch(vec![event], vec![item("p")])
-            };
+            let batch = CommitBatch { consumes, ..event_batch(vec![event], vec![item("p")]) };
             commit(&mut store, &batch);
             for version in [&store, &replay(&store, 1)] {
                 assert_masked(version, true);
@@ -715,31 +662,24 @@ proptest::proptest! {
         };
         commit(
             &mut s,
-            &CommitBatch {
-                effects: vec![EffectRow::Enqueue { command: cmd }],
-                ..batch(vec![])
-            },
+            &CommitBatch { effects: vec![EffectRow::Enqueue { command: cmd }], ..batch(vec![]) },
         );
-        s.record_performed("c", 1, &classified_input)
-            .expect("record performed result");
+        s.record_performed("c", 1, &classified_input).expect("record performed result");
         let res_ev = runtime(
             json!({"type":"command.result","commandId":"c","generation":1,"result":{"message":CLASSIFIED,"markings":["pii.contact"]}}),
         );
         commit(
             &mut s,
             &CommitBatch {
-                consumes: Some(Consumption::Result {
-                    command_id: "c".into(),
-                    generation: 1,
-                }),
+                consumes: Some(Consumption::Result { command_id: "c".into(), generation: 1 }),
                 events: vec![res_ev],
                 ..batch(vec![item("p")])
             },
         );
         for cur in [&s, &replay(&s, 2)] {
             let ev = history_proofs(cur).0.expect("t");
-            let pg =
-                serde_json::to_string(&cur.read().verified_ledger_page(0, 10).expect("p")).expect("j");
+            let pg = serde_json::to_string(&cur.read().verified_ledger_page(0, 10).expect("p"))
+                .expect("j");
             assert!(
                 ev.get("commandId").and_then(Value::as_str) == Some("c")
                     && ev.get("result").is_none()

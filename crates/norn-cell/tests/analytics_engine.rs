@@ -487,9 +487,7 @@ proptest::proptest! {
         let wide_answer = store.evaluate_question(&wide, ctx.clone(), |_| Ok(true));
         let expected = wide_answer.expect("wide exact");
         sync(&store, &engine, WORLD);
-        let prepared = store
-            .analytics_prepare(&narrow, ctx, &tenant())
-            .expect("prepared");
+        let prepared = store.analytics_prepare(&narrow, ctx, &tenant()).expect("prepared");
         let wire = response(&engine, prepared.request()).expect("digest answer");
         assert_eq!(wire.buckets.len(), expected.rows.len());
         for bucket in &wire.buckets {
@@ -502,10 +500,10 @@ proptest::proptest! {
             let query = prepared.request();
             loop {
                 #[rustfmt::skip]
-                let request = MembersRequest {
-                    tenant: tenant(), source: query.source.clone(), query: query.query.clone(),
-                    group: bucket.group.clone(), after, limit: 2, model_pin: Some(query.model_pin.clone()),
-                };
+                    let request = MembersRequest {
+                        tenant: tenant(), source: query.source.clone(), query: query.query.clone(),
+                        group: bucket.group.clone(), after, limit: 2, model_pin: Some(query.model_pin.clone()),
+                    };
                 let page = engine.members(&request).expect("members");
                 let Some(last) = page.members.last() else {
                     break;
@@ -519,9 +517,7 @@ proptest::proptest! {
             assert_eq!(members, exact.members.keys().cloned().collect());
             assert_eq!(digest.finish(), bucket.digest);
         }
-        let answer = store
-            .analytics_answer(prepared, wire)
-            .expect("accepted digests");
+        let answer = store.analytics_answer(prepared, wire).expect("accepted digests");
         for (key, actual) in answer.rows {
             let expected = &expected.rows[&key];
             assert_eq!(actual.null_counts, expected.null_counts);
@@ -822,14 +818,14 @@ proptest::proptest! {
         let plan = metal_plan(100);
         let bytes = format!("{HEADER}\n{GOOD}\n{SILVER}\n{BAD_TIME}\n{BAD_DECIMAL}\n");
         #[rustfmt::skip]
-        let request = LandRequest {
-            load: load_request(&plan, "landing", analytics::hex_digest(bytes.as_bytes())),
-            pins: ManifestPins {
-                definitions_version: 1, model_hash: "m".into(), binding: "b".into(),
-                mapping: "synthetic.mapping".into(), laws: "l".into(),
-            },
-            landing: "first".into(), attempt: String::new(), checks: Vec::new(), residue_page: page,
-        };
+            let request = LandRequest {
+                load: load_request(&plan, "landing", analytics::hex_digest(bytes.as_bytes())),
+                pins: ManifestPins {
+                    definitions_version: 1, model_hash: "m".into(), binding: "b".into(),
+                    mapping: "synthetic.mapping".into(), laws: "l".into(),
+                },
+                landing: "first".into(), attempt: String::new(), checks: Vec::new(), residue_page: page,
+            };
         let mut named = request.clone();
         named.attempt = "unissued".into();
         let land_named = engine.land(&named, |_| panic!("unexpected fetch"));
@@ -850,10 +846,7 @@ proptest::proptest! {
         let data = landed.data.as_ref().expect("data");
         let held = landed.held.as_ref().expect("held");
         assert_eq!((data.rows, held.rows), (2, 2));
-        assert_eq!(
-            (landed.load.rows, landed.load.rejected),
-            (data.rows, held.rows)
-        );
+        assert_eq!((landed.load.rows, landed.load.rejected), (data.rows, held.rows));
         let range = landed.valid_time.first().expect("valid-time range");
         assert_eq!(landed.valid_time.len(), 1);
         assert_eq!(range.column, "occurred_at");
@@ -878,9 +871,9 @@ proptest::proptest! {
         let mut leg = request;
         leg.attempt.clone_from(&landed.attempt);
         #[rustfmt::skip]
-        let honest = StoreRequest {
-            land: leg, landed: landed.clone(), data: stored_object(data), held: stored_object(held),
-        };
+            let honest = StoreRequest {
+                land: leg, landed: landed.clone(), data: stored_object(data), held: stored_object(held),
+            };
         let replay = |body: &StoreRequest| engine.store(body, |_, _| panic!("unexpected upload"));
         let mut edited = honest.clone();
         edited.landed.load.rows = 99;
@@ -889,13 +882,13 @@ proptest::proptest! {
         assert_eq!(committed.stored.as_deref(), Some(cache.as_str()));
         assert!(!tenant_dir.join("scratch").join(&landed.attempt).exists());
         #[rustfmt::skip]
-        let edits: [(_, fn(&mut StoreRequest)); 5] = [
-            (STALE, |r| r.landed.load.rows = 1000),
-            (STALE, |r| { r.land.landing = "other".into(); r.landed.landing = "other".into(); }),
-            (STALE, |r| { r.land.load.load = "other".into(); r.landed.load.load = "other".into(); }),
-            (STALE, |r| r.data.uri = "s3://synthetic/other.parquet".into()),
-            (analytics_backend::ATTEMPT_UNKNOWN, |r| { r.land.attempt = "unissued".into(); r.landed.attempt = "unissued".into(); }),
-        ];
+            let edits: [(_, fn(&mut StoreRequest)); 5] = [
+                (STALE, |r| r.landed.load.rows = 1000),
+                (STALE, |r| { r.land.landing = "other".into(); r.landed.landing = "other".into(); }),
+                (STALE, |r| { r.land.load.load = "other".into(); r.landed.load.load = "other".into(); }),
+                (STALE, |r| r.data.uri = "s3://synthetic/other.parquet".into()),
+                (analytics_backend::ATTEMPT_UNKNOWN, |r| { r.land.attempt = "unissued".into(); r.landed.attempt = "unissued".into(); }),
+            ];
         for (refusal, edit) in edits {
             let mut body = honest.clone();
             edit(&mut body);
@@ -909,7 +902,8 @@ proptest::proptest! {
         let kept = tenant_dir.join("objects").join(object);
         let original = std::fs::read(&kept).expect("kept objects");
         use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o600)).expect("operator edit");
+        std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o600))
+            .expect("operator edit");
         std::fs::write(&kept, b"PAR1 changed").expect("changed object");
         let query = dataset_query(&plan, &cache);
         let fault = engine.evaluate(&query).expect_err("digest");

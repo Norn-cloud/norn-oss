@@ -286,9 +286,7 @@ proptest::proptest! {
         let mut sibling = open(&path).expect("checkpointed open");
         let head = sibling.verified_head().expect("open head");
         let sql = "SELECT seq FROM _norn_open_checkpoint";
-        let seq: i64 = raw(&path)
-            .query_row(sql, &[], |r| r.get(0))
-            .expect("covered head");
+        let seq: i64 = raw(&path).query_row(sql, &[], |r| r.get(0)).expect("covered head");
         let after = u64::try_from(seq).expect("sequence");
         let suffix = sibling.read().ledger_page(after, 1).expect("suffix page");
         assert_eq!(suffix.len(), 1);
@@ -311,38 +309,34 @@ proptest::proptest! {
                 assert!(matches!(driver.scrub_to_end(), ScrubStatus::Fenced { .. }));
             }
             macro_rules! reads {
-                ($($read:expr),+ $(,)?) => {
-                    for (name, result) in [$( (stringify!($read), status($read)), )+] {
-                        assert_eq!(result, state, "{name}");
-                    }
-                };
-            }
+                    ($($read:expr),+ $(,)?) => {
+                        for (name, result) in [$( (stringify!($read), status($read)), )+] {
+                            assert_eq!(result, state, "{name}");
+                        }
+                    };
+                }
             #[rustfmt::skip]
-            reads![
-                reader.ledger(0),
-                reader.ledger_page(0, 1),
-                sibling.export_commit_count(),
-                sibling.export_record(1),
-                sibling.transparency_checkpoint(),
-                sibling.transparency_inclusion(0),
-                sibling.transparency_consistency(1),
-                reader.historical_revision_with_budget(cutoff, &mut DecodeBudget::new(&limits)),
-                reader.fact_evidence_known_at_with_budget(WORLD, ITEM, "c0", cutoff, &mut DecodeBudget::new(&limits)),
-                reader.version_as_of(WORLD, ITEM, "c0", 10),
-                sibling.analytics_delta(&tenant, WORLD, 0, 100),
-                sibling.dataset_manifest(WORLD, ITEM),
-                sibling.analytics_source(WORLD, SCOPE, ITEM),
-                reader.observation_is_quarantined(WORLD, &record),
-                reader.observation_findings(WORLD, ITEM, "c0"),
-                reader.dump(),
-                reader.dump_filtered(|_| true),
-                sibling.fork(&branch, &head),
-            ];
-            let live = if state == "fenced" {
-                "fenced"
-            } else {
-                "served"
-            };
+                reads![
+                    reader.ledger(0),
+                    reader.ledger_page(0, 1),
+                    sibling.export_commit_count(),
+                    sibling.export_record(1),
+                    sibling.transparency_checkpoint(),
+                    sibling.transparency_inclusion(0),
+                    sibling.transparency_consistency(1),
+                    reader.historical_revision_with_budget(cutoff, &mut DecodeBudget::new(&limits)),
+                    reader.fact_evidence_known_at_with_budget(WORLD, ITEM, "c0", cutoff, &mut DecodeBudget::new(&limits)),
+                    reader.version_as_of(WORLD, ITEM, "c0", 10),
+                    sibling.analytics_delta(&tenant, WORLD, 0, 100),
+                    sibling.dataset_manifest(WORLD, ITEM),
+                    sibling.analytics_source(WORLD, SCOPE, ITEM),
+                    reader.observation_is_quarantined(WORLD, &record),
+                    reader.observation_findings(WORLD, ITEM, "c0"),
+                    reader.dump(),
+                    reader.dump_filtered(|_| true),
+                    sibling.fork(&branch, &head),
+                ];
+            let live = if state == "fenced" { "fenced" } else { "served" };
             let live_checks = [
                 status(reader.object(WORLD, ITEM, "c0")),
                 status(reader.version(WORLD, ITEM, "c0")),
@@ -359,17 +353,11 @@ proptest::proptest! {
             assert!(live_checks.into_iter().all(|result| result == live));
         }
         assert_eq!(status(sibling.commit(&batch(138, 1))), "fenced");
-        assert_eq!(
-            status(sibling.inject("hold", &RuntimeValue::Null)),
-            "fenced"
-        );
+        assert_eq!(status(sibling.inject("hold", &RuntimeValue::Null)), "fenced");
         assert!(!sibling.scrub_pending());
         assert!(matches!(sibling.scrub_step(), ScrubStatus::Fenced { .. }));
         assert_eq!(checkpoint(&path), None);
-        assert_eq!(
-            (status(open(&path)), status(genesis(&path))),
-            ("fenced", "fenced")
-        );
+        assert_eq!((status(open(&path)), status(genesis(&path))), ("fenced", "fenced"));
     }
 }
 proptest::proptest! {
@@ -386,23 +374,21 @@ proptest::proptest! {
         assert!(miss().expect("miss after receipts").is_none());
         drop(store);
         #[rustfmt::skip]
-        let covered = [
-            ("hidden key", "UPDATE _norn_receipt SET idempotency_key = 'hidden' WHERE commit_seq = 109"),
-            ("covered receipt digest", "UPDATE _norn_receipt SET receipt_hash = 'bad' WHERE commit_seq = 7"),
-            ("changed selector", "UPDATE _norn_receipt SET world = 'shadow' WHERE commit_seq = 7"),
-            ("changed receipt", "UPDATE _norn_receipt SET receipt = json_set(receipt, '$.logicalTime', 1) WHERE commit_seq = 7"),
-            ("changed fact", "UPDATE _norn_fact_values SET hash = 'bad' WHERE commit_seq = 7"),
-            ("changed event", "UPDATE _norn_ledger SET event = replace(event, 'fixture.put', 'fixture.pux') WHERE commit_seq = 7"),
-        ];
+            let covered = [
+                ("hidden key", "UPDATE _norn_receipt SET idempotency_key = 'hidden' WHERE commit_seq = 109"),
+                ("covered receipt digest", "UPDATE _norn_receipt SET receipt_hash = 'bad' WHERE commit_seq = 7"),
+                ("changed selector", "UPDATE _norn_receipt SET world = 'shadow' WHERE commit_seq = 7"),
+                ("changed receipt", "UPDATE _norn_receipt SET receipt = json_set(receipt, '$.logicalTime', 1) WHERE commit_seq = 7"),
+                ("changed fact", "UPDATE _norn_fact_values SET hash = 'bad' WHERE commit_seq = 7"),
+                ("changed event", "UPDATE _norn_ledger SET event = replace(event, 'fixture.put', 'fixture.pux') WHERE commit_seq = 7"),
+            ];
         for (name, sql) in covered {
             let path = fixture.copy(name);
             execute(&path, sql);
             let mut store = open(&path).expect("covered damage waits for scrub");
             let reader = store.read();
-            let at_seven = matches!(
-                name,
-                "covered receipt digest" | "changed selector" | "changed receipt"
-            );
+            let at_seven =
+                matches!(name, "covered receipt digest" | "changed selector" | "changed receipt");
             let damaged = at_seven || name == "hidden key";
             assert_eq!(reader.receipts().is_err(), damaged, "{name}");
             assert_eq!(reader.receipts_after(6, 1).is_err(), at_seven, "{name}");
@@ -410,20 +396,11 @@ proptest::proptest! {
             let shadow = reader.receipt_by_idempotency_key("shadow", "put-6");
             assert!(!matches!(shadow, Ok(Some(_))));
             let retry_of = if name == "hidden key" { 108 } else { 138 };
-            let retry = CommitBatch {
-                logical_time: 10_200,
-                ..batch(retry_of, 1)
-            };
+            let retry = CommitBatch { logical_time: 10_200, ..batch(retry_of, 1) };
             assert_eq!(status(store.commit(&retry)), "verifying");
             assert!(genesis(&path).is_err(), "{name}");
-            assert!(
-                matches!(store.scrub_to_end(), ScrubStatus::Fenced { .. }),
-                "{name}"
-            );
-            assert_eq!(
-                (status(store.commit(&retry)), checkpoint(&path)),
-                ("fenced", None)
-            );
+            assert!(matches!(store.scrub_to_end(), ScrubStatus::Fenced { .. }), "{name}");
+            assert_eq!((status(store.commit(&retry)), checkpoint(&path)), ("fenced", None));
         }
     }
 }
@@ -431,7 +408,7 @@ proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(3))]
     #[test]
     fn restore_and_sibling_seed_model(gap in 1u64..56) {
-        for (cut, next) in [128_u64,256,384].map(|next|(next.saturating_sub(gap),next)) {
+        for (cut, next) in [128_u64, 256, 384].map(|next| (next.saturating_sub(gap), next)) {
             let fixture = Fixture::new(cut, false);
             let restored = fixture.copy("restored");
             let mut writer = open(&fixture.path()).expect("writer");
@@ -439,13 +416,9 @@ proptest::proptest! {
             append(&mut writer, cut, 514);
             drop(writer);
             let sql = "SELECT * FROM _norn_open_checkpoint";
-            let later = raw(&fixture.path())
-                .query(sql, &[])
-                .expect("later checkpoint");
+            let later = raw(&fixture.path()).query(sql, &[]).expect("later checkpoint");
             execute(&restored, DROP_CHECKPOINT);
-            raw(&restored)
-                .execute(PAST_END, later.first().expect("row"))
-                .expect("stale");
+            raw(&restored).execute(PAST_END, later.first().expect("row")).expect("stale");
             let mut store = open(&restored).expect("trimmed restore");
             assert_eq!(status(store.read().ledger(0)), "served");
             if cut > 256 {
@@ -531,16 +504,10 @@ proptest::proptest! {
         let fixture = Fixture::new(count, false);
         let path = fixture.path();
         let (store, probe) = observe(&path);
-        assert!(
-            probe.rows.get() < 240,
-            "checkpoint open scanned {} rows",
-            probe.rows.get()
-        );
-        for (phase, next, rollbacks) in [
-            ("receipts", "history", 1),
-            ("history", "seed", 2),
-            ("seed", "", 3),
-        ] {
+        assert!(probe.rows.get() < 240, "checkpoint open scanned {} rows", probe.rows.get());
+        for (phase, next, rollbacks) in
+            [("receipts", "history", 1), ("history", "seed", 2), ("seed", "", 3)]
+        {
             let before = store.scrub_status();
             probe.rollback_after.set(Some(0));
             let after = store.scrub_step();
@@ -574,10 +541,7 @@ proptest::proptest! {
         probe.fence_on_begin.set(true);
         assert_eq!(status(binder.bind("late", "forbidden")), "fenced");
         let sql = "SELECT value FROM _norn_meta WHERE key = 'binding:late'";
-        assert_eq!(
-            raw(&early.path()).query(sql, &[]).expect("bindings").len(),
-            0
-        );
+        assert_eq!(raw(&early.path()).query(sql, &[]).expect("bindings").len(), 0);
     }
 }
 fn bounded_scrub(store: &HostStore<ObservedEngine>, probe: &Probe) {
@@ -604,10 +568,7 @@ proptest::proptest! {
             let fixture = Fixture::new(EVERY, with_quantity);
             let path = fixture.path();
             let (measured, probe) = observe(&path);
-            assert!(matches!(
-                measured.scrub_step(),
-                ScrubStatus::Verifying { .. }
-            ));
+            assert!(matches!(measured.scrub_step(), ScrubStatus::Verifying { .. }));
             let mut sibling = open(&path).expect("sibling");
             until(&sibling, |s| at_phase(s, "history"));
             for n in EVERY..end {
@@ -629,11 +590,11 @@ proptest::proptest! {
             }
         }
         #[rustfmt::skip]
-        let corruptions = [
-            (false, MISSING_VERSION),
-            (false, "DELETE FROM _norn_fact_values WHERE commit_seq = 129"),
-            (true, "UPDATE _norn_quantity_history SET posted = '999999' WHERE commit_seq = 129"),
-        ];
+            let corruptions = [
+                (false, MISSING_VERSION),
+                (false, "DELETE FROM _norn_fact_values WHERE commit_seq = 129"),
+                (true, "UPDATE _norn_quantity_history SET posted = '999999' WHERE commit_seq = 129"),
+            ];
         for (with_quantity, sql) in corruptions {
             let fixture = Fixture::new(EVERY, with_quantity);
             let path = fixture.path();
@@ -645,10 +606,7 @@ proptest::proptest! {
                 append(&mut store, EVERY, 129);
             }
             execute(&path, sql);
-            assert!(
-                matches!(store.scrub_to_end(), ScrubStatus::Fenced { .. }),
-                "{sql}"
-            );
+            assert!(matches!(store.scrub_to_end(), ScrubStatus::Fenced { .. }), "{sql}");
             assert_eq!(checkpoint(&path), None);
         }
     }
@@ -659,12 +617,12 @@ proptest::proptest! {
     fn quantity_projection_matches_verified_history(funding in 1i128..100) {
         let fixture = Fixture::new(EVERY, true);
         #[rustfmt::skip]
-        let cases = [
-            ("balance", "UPDATE _norn_quantity_balance SET posted = '11' WHERE account = 'lot'"),
-            ("balance and history", "UPDATE _norn_quantity_balance SET posted = '11' WHERE account = 'lot'; UPDATE _norn_quantity_history SET posted = '11' WHERE account = 'lot'"),
-            ("hold", "UPDATE _norn_quantity_balance SET held = '0'; UPDATE _norn_quantity_history SET held = '0'"),
-            ("timer", "DELETE FROM _norn_timer WHERE timer_id LIKE 'norn.quantity.expiry/%'"),
-        ];
+            let cases = [
+                ("balance", "UPDATE _norn_quantity_balance SET posted = '11' WHERE account = 'lot'"),
+                ("balance and history", "UPDATE _norn_quantity_balance SET posted = '11' WHERE account = 'lot'; UPDATE _norn_quantity_history SET posted = '11' WHERE account = 'lot'"),
+                ("hold", "UPDATE _norn_quantity_balance SET held = '0'; UPDATE _norn_quantity_history SET held = '0'"),
+                ("timer", "DELETE FROM _norn_timer WHERE timer_id LIKE 'norn.quantity.expiry/%'"),
+            ];
         for (name, sql) in cases {
             let path = fixture.copy(name);
             execute(&path, sql);

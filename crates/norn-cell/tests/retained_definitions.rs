@@ -258,30 +258,26 @@ proptest::proptest! {
     #[test]
     fn a_retained_revision_cannot_change_the_kernel_set_or_receipt(altered in "b[0-9a-f]{63}") {
         let (mut store, model, canonical) = seeded_store();
-        let dashboard = change(
-            "studio.dashboard.k",
-            1,
-            RetainedLifecycle::Active,
-            "K",
-            None,
-        );
+        let dashboard = change("studio.dashboard.k", 1, RetainedLifecycle::Active, "K", None);
         let mut other_receipt = input(&canonical, 20);
         other_receipt.receipt_sha256 = altered;
         let mut other_set = input(&canonical, 20);
         other_set.canonical_set = "[]".to_owned();
         for changed in [other_receipt, other_set] {
             assert!(matches!(
-                store.install_retained_definition(model.clone(), &changed, Some(1), SCOPE, &dashboard),
+                store.install_retained_definition(
+                    model.clone(),
+                    &changed,
+                    Some(1),
+                    SCOPE,
+                    &dashboard
+                ),
                 Err(CellError::DefinitionReceiptInvalid(_))
             ));
         }
-        let installed =
-            install_rev(&mut store, &model, &canonical, 20, 1, &dashboard).expect("unchanged kernel");
-        let before = store
-            .read()
-            .installed_definitions(Some(1))
-            .expect("read")
-            .expect("v1");
+        let installed = install_rev(&mut store, &model, &canonical, 20, 1, &dashboard)
+            .expect("unchanged kernel");
+        let before = store.read().installed_definitions(Some(1)).expect("read").expect("v1");
         assert_eq!(installed.version, 2);
         assert_eq!(installed.receipt_sha256, before.receipt_sha256);
     }
@@ -313,13 +309,7 @@ proptest::proptest! {
 
         let mut store = HostStore::provision_definitions(open(), model.clone(), &kernel, SCOPE)
             .expect("provisioning reopen of an older file");
-        let dashboard = change(
-            "studio.dashboard.old",
-            1,
-            RetainedLifecycle::Active,
-            "Old",
-            None,
-        );
+        let dashboard = change("studio.dashboard.old", 1, RetainedLifecycle::Active, "Old", None);
         install_rev(&mut store, &model, &canonical, at, 1, &dashboard)
             .expect("retained install on the reopened file");
         let listed = store
@@ -484,11 +474,7 @@ proptest::proptest! {
             .expect("the committed install is answered");
         assert_eq!((installed.version, &installed.canonical_set), (2, &next));
         tripped.set(false);
-        let active = store
-            .read()
-            .installed_definitions(None)
-            .expect("read")
-            .expect("active");
+        let active = store.read().installed_definitions(None).expect("read").expect("active");
         assert_eq!(active, installed, "the answer is the committed revision");
     }
 }

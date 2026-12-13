@@ -375,12 +375,8 @@ proptest::proptest! {
         assert_refuse(&mut cell, "action.permission_denied", |cell| {
             commit(cell, &catalog, &own, &members)
         });
-        let independent = call(
-            &release,
-            CUSTODIAN,
-            json!({"transfer_id":document.as_str()}),
-            "release",
-        );
+        let independent =
+            call(&release, CUSTODIAN, json!({"transfer_id":document.as_str()}), "release");
         let preparation = prepare_action_input_for_call::<CellError>(
             &release,
             &independent.input,
@@ -400,10 +396,7 @@ proptest::proptest! {
         assert_eq!(transfer["status"], "released");
         assert_eq!(transfer["requested_by"], REQUESTER);
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn secondary_transition_requires_bound_unguarded_policy(document in "id-[a-z0-9]{1,20}") {
         let fixture = Definitions::new();
@@ -441,9 +434,7 @@ proptest::proptest! {
             ))
             .contains(GUARDED)
         );
-        let catalog = fixture
-            .catalog(&rules)
-            .with_transition_guards(&fixture.guards);
+        let catalog = fixture.catalog(&rules).with_transition_guards(&fixture.guards);
         committed(commit(&mut cell, &catalog, &request, &members));
         assert_eq!(values(&cell, PAYABLE, "PAY-1")["submitted_by"], SUBMITTER);
         assert_eq!(values(&cell, RECEIPT, document.as_str())["status"], "matched");

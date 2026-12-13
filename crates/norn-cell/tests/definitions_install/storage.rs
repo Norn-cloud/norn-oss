@@ -17,12 +17,8 @@ proptest::proptest! {
             item_type(vec![json!({"id":"name", "type":{"kind":"integer"}})]),
             json!({"name":name}),
         ]);
-        let added_table = candidate
-            .schema()
-            .object_table(&name)
-            .expect("new type table")
-            .table
-            .clone();
+        let added_table =
+            candidate.schema().object_table(&name).expect("new type table").table.clone();
         let mut store = open_at(&path, original.clone());
         store.inst(&original, "v1", 1, Some(0));
 
@@ -37,10 +33,7 @@ proptest::proptest! {
             )
             .expect("query schema")
             .is_some();
-        assert!(
-            !table_exists,
-            "the failed install rolled back its new table"
-        );
+        assert!(!table_exists, "the failed install rolled back its new table");
     }
 }
 
@@ -61,20 +54,17 @@ proptest::proptest! {
 
         let tamper = raw_engine(&path);
         tamper
-            .definition_writes(|| {
-                tamper.execute(
-                    "UPDATE \"_norn_definition_version\" SET \"canonical_set\" = ?1 WHERE \"version\" = 1",
-                    &[SqlValue::from(format!(r#"["{tamper_value}"]"#))],
-                )
-            })
-            .expect("tamper retained artifact bytes");
+                .definition_writes(|| {
+                    tamper.execute(
+                        "UPDATE \"_norn_definition_version\" SET \"canonical_set\" = ?1 WHERE \"version\" = 1",
+                        &[SqlValue::from(format!(r#"["{tamper_value}"]"#))],
+                    )
+                })
+                .expect("tamper retained artifact bytes");
         drop(tamper);
         assert_corrupt(&HostStore::open(&path, original, StoreOptions::default()));
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn pack_seal_binding_verifies_committed_receipt_and_rejects_forged_journal(pin in "[0-9a-f]{64}") {
         let directory = tempfile::tempdir().expect("temp directory");
@@ -102,9 +92,13 @@ proptest::proptest! {
         let (old_receipt, old_hash) = admission_receipt("0.1.0", "norn-zen/4");
         let mut v1_in = sealed_input(json!({"packSealPolicy": pin}), 1);
         (v1_in.receipt_sha256, v1_in.admission_receipt) = (old_hash.clone(), Some(old_receipt));
-        let mut store =
-            HostStore::provision_definitions(raw_engine(&sealed_path), original.clone(), &v1_in, SCOPE)
-                .expect("sealed provision");
+        let mut store = HostStore::provision_definitions(
+            raw_engine(&sealed_path),
+            original.clone(),
+            &v1_in,
+            SCOPE,
+        )
+        .expect("sealed provision");
 
         let (new_receipt, new_hash) = admission_receipt("0.1.0", "norn-zen/6");
         let mut v2_in = sealed_input(json!({"packSealPolicy": pin}), 2);
@@ -126,24 +120,17 @@ proptest::proptest! {
             Some(pin.clone())
         );
         assert_eq!(
-            open_at(&sealed_path, original.clone())
-                .pack_seal_binding()
-                .expect("reopen binding"),
+            open_at(&sealed_path, original.clone()).pack_seal_binding().expect("reopen binding"),
             Some(pin)
         );
 
-        let mut forged = store
-            .export_record(active.commit_seq)
-            .expect("journal")
-            .expect("record");
+        let mut forged = store.export_record(active.commit_seq).expect("journal").expect("record");
         raw.definition_writes(|| {
-            raw.execute(
-                r#"DELETE FROM "_norn_meta" WHERE "key" = 'binding:packSealPolicy'"#,
-                &[],
-            )
+            raw.execute(r#"DELETE FROM "_norn_meta" WHERE "key" = 'binding:packSealPolicy'"#, &[])
         })
         .expect("delete seal binding");
-        let open_sealed = || HostStore::open(&sealed_path, original.clone(), StoreOptions::default());
+        let open_sealed =
+            || HostStore::open(&sealed_path, original.clone(), StoreOptions::default());
         assert_corrupt(&open_sealed());
 
         forged.bindings.remove("packSealPolicy");
@@ -158,12 +145,12 @@ proptest::proptest! {
             SqlValue::Integer(i64::try_from(active.commit_seq).expect("seq")),
         ];
         raw.definition_writes(|| {
-            raw.execute(
-                r#"UPDATE "_norn_export_journal" SET "hash" = ?1, "record" = ?2 WHERE "commit_seq" = ?3"#,
-                &params,
-            )
-        })
-        .expect("overwrite journal");
+                raw.execute(
+                    r#"UPDATE "_norn_export_journal" SET "hash" = ?1, "record" = ?2 WHERE "commit_seq" = ?3"#,
+                    &params,
+                )
+            })
+            .expect("overwrite journal");
         let unsealed = sealed_input(json!({}), 3);
         assert_corrupt(&HostStore::read_pack_seal(&raw, &active));
         assert_corrupt(&open_sealed());
@@ -333,20 +320,15 @@ proptest::proptest! {
                 "org_demo/dev",
             )
             .expect("empty identity scan passes");
-        let (sql, plan) = grouped_query
-            .0
-            .borrow()
-            .clone()
-            .expect("identity grouping query was captured");
+        let (sql, plan) =
+            grouped_query.0.borrow().clone().expect("identity grouping query was captured");
         assert!(
             sql.contains("SELECT \"rowid\" AS _migration_rowid")
                 && sql.contains("ORDER BY \"rowid\" LIMIT ?1"),
             "a `rowid` property column (`p:rowid`) must not shadow the hidden rowid: {sql}"
         );
         assert!(
-            !plan
-                .iter()
-                .any(|detail| detail.contains("USE TEMP B-TREE FOR ORDER BY")),
+            !plan.iter().any(|detail| detail.contains("USE TEMP B-TREE FOR ORDER BY")),
             "bounded identity query sorted before its limit: {plan:?}"
         );
     }
@@ -409,14 +391,11 @@ proptest::proptest! {
     #[test]
     fn mixed_or_incomplete_property_column_layouts_are_refused_and_left_untouched(identity in "by_code_[a-z]{1,10}") {
         let definition = serde_json::from_value(json!({ "name":"defs.Item", "properties":[{"id":"name", "type":{"kind":"text"}}, {"id":"code", "type":{"kind":"text"}}, {"id":"note", "type":{"kind":"text"}, "constraints":{"nullable":true}}], "identity":[{"name":identity, "properties":["code"]}] }))
-        .expect("object type decodes");
+            .expect("object type decodes");
         let model = Model::from_definitions(&[definition], &[]).expect("model projects");
         let directory = tempfile::tempdir().expect("temp directory");
         let cases: [(&str, &[&str]); 2] = [
-            (
-                "mixed",
-                &["ALTER TABLE \"o:defs.Item\" RENAME COLUMN \"p:name\" TO \"name\""],
-            ),
+            ("mixed", &["ALTER TABLE \"o:defs.Item\" RENAME COLUMN \"p:name\" TO \"name\""]),
             (
                 "incomplete",
                 &[
@@ -446,11 +425,7 @@ proptest::proptest! {
                 refused.err()
             );
             let engine = raw_engine(&path);
-            assert_eq!(
-                table_columns(&engine, "o:defs.Item"),
-                before,
-                "{case}: no rename kept"
-            );
+            assert_eq!(table_columns(&engine, "o:defs.Item"), before, "{case}: no rename kept");
             let marker = engine
                 .query(
                     "SELECT \"value\" FROM \"_norn_meta\" WHERE \"key\" = 'property_columns'",
@@ -460,20 +435,14 @@ proptest::proptest! {
             assert_eq!(marker.len(), 0, "{case}: the layout marker is not written");
         }
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn active_definition_pointer_and_latest_version_share_one_snapshot_during_install(at in 2u64..100_000) {
         let directory = tempfile::tempdir().expect("directory");
         let path = directory.path().join("cell.sqlite");
         let initial = model(false);
         let counter = WriteCounter::default();
-        let engine = CountedEngine {
-            inner: raw_engine(&path),
-            counter: counter.clone(),
-        };
+        let engine = CountedEngine { inner: raw_engine(&path), counter: counter.clone() };
         let mut reader = HostStore::from_engine(engine, initial.clone()).expect("reader store");
         reader.inst(&initial, "v1", 1, Some(0));
         let mut writer = open_at(&path, initial.clone());
@@ -482,10 +451,7 @@ proptest::proptest! {
             Ok(())
         }));
         let before = reader.defs(None).expect("v1");
-        assert!(
-            counter.after_active_read.borrow().is_none(),
-            "install was interleaved"
-        );
+        assert!(counter.after_active_read.borrow().is_none(), "install was interleaved");
         assert_eq!(before.version, 1);
         assert_eq!(before.receipt_sha256, "receipt-v1");
         let after = reader.defs(None).expect("v2");
@@ -599,10 +565,7 @@ proptest::proptest! {
                 assert!(
                     matches!(result, Err(CellError::DefinitionMigrationRefused(message)) if message.contains("4,096-row migration scan limit"))
                 );
-                assert_eq!(
-                    store.read().dump().expect("incomplete proof rolls back"),
-                    before
-                );
+                assert_eq!(store.read().dump().expect("incomplete proof rolls back"), before);
             }
         }
     }
@@ -634,33 +597,25 @@ proptest::proptest! {
         assert!(candidate.schema().object_tables[0].has_overflow);
         let mut store = seeded(&original, "before");
         let suffix = "x".repeat(width);
-        let rows = (0..4096)
-            .map(|i| put_type(ITEM, &format!("{i:04}{suffix}"), "same", None))
-            .collect();
+        let rows =
+            (0..4096).map(|i| put_type(ITEM, &format!("{i:04}{suffix}"), "same", None)).collect();
         seed_batch(&mut store, 2, MAIN_WORLD, rows, vec![]);
         assert_byte_limit(check_and_install(&mut store, &candidate, 1, 3));
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
     #[test]
     fn sqlite_keywords_and_system_names_round_trip_through_columns_and_indexes(key_id in "item-[a-z0-9]{1,30}") {
         let keywords = SQLITE_KEYWORDS.split_whitespace().collect::<Vec<_>>();
         assert_eq!(keywords.len(), 147);
         let reserved: Vec<_> = RESERVED_PROPERTY_IDS.split_whitespace().collect();
-        let keyword_cases = keywords
-            .chunks(50)
-            .map(|ids| (ids, [ids[0], ids[1]], ids[2]));
+        let keyword_cases = keywords.chunks(50).map(|ids| (ids, [ids[0], ids[1]], ids[2]));
         for (ids, key, sort) in
             std::iter::once((reserved.as_slice(), ["rowid", "_id"], "oid")).chain(keyword_cases)
         {
-            let properties: Vec<_> = ids
-                .iter()
-                .map(|id| json!({"id":id, "type":{"kind":"text"}}))
-                .collect();
+            let properties: Vec<_> =
+                ids.iter().map(|id| json!({"id":id, "type":{"kind":"text"}})).collect();
             let definition = serde_json::from_value(json!({"name":ITEM, "properties":properties,
-                "identity":[{"name":"lookup", "properties":key}]}))
+                    "identity":[{"name":"lookup", "properties":key}]}))
             .expect("definition");
             let model = Model::from_definitions_with_binding_indexes(
                 &[definition],
@@ -691,15 +646,10 @@ proptest::proptest! {
             for id in ids {
                 assert_eq!(row.values.get(*id), Some(&reserved_value(id, 2)), "{id}");
             }
-            binding_lookups(
-                &store,
-                &key.map(|id| (id.into(), reserved_value(id, 2))),
-                sort,
-            );
+            binding_lookups(&store, &key.map(|id| (id.into(), reserved_value(id, 2))), sort);
             let engine = NativeEngine::open(&path, StoreOptions::default()).expect("column reader");
-            let mut expected = ["_world", "_id", "_type", "_scope", "_version"]
-                .map(str::to_owned)
-                .to_vec();
+            let mut expected =
+                ["_world", "_id", "_type", "_scope", "_version"].map(str::to_owned).to_vec();
             expected.extend(ids.iter().map(|id| format!("p:{id}")));
             assert_eq!(table_columns(&engine, "o:defs.Item"), expected);
         }

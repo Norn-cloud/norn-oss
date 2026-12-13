@@ -276,7 +276,7 @@ proptest::proptest! {
         let (fresh_app, empty) = (&fresh["tables"]["_norn_approved_call"]["rows"], json!([]));
         assert!(arr(fresh_app).len() == 1 && fresh_app[0][2] == ef::APPROVAL_DECISION);
         #[rustfmt::skip]
-        let cases = [(1_u32, 3_u64, true, Some(("after-upgrade", 4_000_u64))), (2, ef::COMMITS, false, None), (3, ef::COMMITS, true, None), (4, ef::COMMITS, true, None), (5, ef::COMMITS, true, Some(("after-v5-upgrade", 6_000)))];
+            let cases = [(1_u32, 3_u64, true, Some(("after-upgrade", 4_000_u64))), (2, ef::COMMITS, false, None), (3, ef::COMMITS, true, None), (4, ef::COMMITS, true, None), (5, ef::COMMITS, true, Some(("after-v5-upgrade", 6_000)))];
         for (ver, commits, reopen, post) in cases {
             let img: Value = control::image(FIX[usize::try_from(ver - 1).expect("i")]).expect("f");
             let dir = tempfile::tempdir().expect("d");
@@ -284,23 +284,17 @@ proptest::proptest! {
             ef::load(&img, &p);
             assert!(img["storage"] == ver && ef::image_of(&p) == img);
             if ver == 1 {
-                assert_eq!(
-                    er::stored_version(&raw(&p)).expect("v"),
-                    StoredVersion::Unstamped
-                );
+                assert_eq!(er::stored_version(&raw(&p)).expect("v"), StoredVersion::Unstamped);
             }
-            assert_eq!(
-                er::admission(&raw(&p)).expect("a"),
-                Admission::Upgrade { from: ver }
-            );
+            assert_eq!(er::admission(&raw(&p)).expect("a"), Admission::Upgrade { from: ver });
             let mut st = open(&p).expect("o");
-            let (head, recs) = (
-                st.read().verify_ledger().expect("l"),
-                st.read().receipts().expect("r"),
-            );
+            let (head, recs) =
+                (st.read().verify_ledger().expect("l"), st.read().receipts().expect("r"));
             assert!(head.commits == commits && u64::try_from(recs.len()).expect("u") == commits);
             for (b, r) in ef::batches().iter().zip(&recs) {
-                assert!(matches!(st.commit(b).expect("r"), CommitOutcome::Replayed(ref rr) if rr == r));
+                assert!(
+                    matches!(st.commit(b).expect("r"), CommitOutcome::Replayed(ref rr) if rr == r)
+                );
             }
             if reopen {
                 assert_eq!(st.verified_head().expect("h"), head);
@@ -308,14 +302,11 @@ proptest::proptest! {
             drop(st);
             let aft = ef::image_of(&p);
             if ver == 2 {
-                assert!(
-                    arr(&img["tables"]["_norn_decision"]["rows"])
-                        .iter()
-                        .any(|r| r[2] == ef::APPROVAL_DECISION
-                            && r[3] == ef::APPROVAL_COMMAND
-                            && r[7] == "decided"
-                            && r[8] == "approve")
-                );
+                assert!(arr(&img["tables"]["_norn_decision"]["rows"]).iter().any(|r| r[2]
+                    == ef::APPROVAL_DECISION
+                    && r[3] == ef::APPROVAL_COMMAND
+                    && r[7] == "decided"
+                    && r[8] == "approve"));
             }
             if ver == 3 {
                 let app = &img["tables"]["_norn_approved_call"]["rows"];
@@ -661,12 +652,12 @@ proptest::proptest! {
             let (bef, file) = (ef::image_of(path), std::fs::read(path).expect("r"));
             let ro = || NativeEngine::open_read_only(path).expect("ro");
             #[rustfmt::skip]
-            let rs = [
-                NativeEngine::open(path, StoreOptions::default()).err(), NativeEngine::open(path, opts(true)).err(),
-                open(path).err(), HostStore::<NativeEngine>::read_binding(&ro(), "scope").err(),
-                HostStore::<NativeEngine>::read_active_definitions(&ro()).err(),
-                HostStore::from_engine(ro(), ef::model()).err(), HostStore::diagnose_history(path).err(),
-            ];
+                let rs = [
+                    NativeEngine::open(path, StoreOptions::default()).err(), NativeEngine::open(path, opts(true)).err(),
+                    open(path).err(), HostStore::<NativeEngine>::read_binding(&ro(), "scope").err(),
+                    HostStore::<NativeEngine>::read_active_definitions(&ro()).err(),
+                    HostStore::from_engine(ro(), ef::model()).err(), HostStore::diagnose_history(path).err(),
+                ];
             for r in rs {
                 assert!(r.expect("refuse").to_string().starts_with(pfx));
             }
@@ -678,10 +669,7 @@ proptest::proptest! {
         let StoredVersion::Stamped(stamp_txt) = er::stored_version(&raw(&pn)).expect("v") else {
             panic!("st")
         };
-        assert_eq!(
-            from_str::<EngineStamp>(&stamp_txt).expect("j"),
-            EngineStamp::current()
-        );
+        assert_eq!(from_str::<EngineStamp>(&stamp_txt).expect("j"), EngineStamp::current());
 
         let prb = v1_at(&dir, "rb");
         let bef = ef::image_of(&prb);
@@ -698,17 +686,10 @@ proptest::proptest! {
 
         let pup = v1_at(&dir, "up");
         drop(open(&pup).expect("up"));
-        let old = EngineVersion {
-            storage: 1,
-            upgrades_from: 1,
-        };
+        let old = EngineVersion { storage: 1, upgrades_from: 1 };
         assert!(matches!(
             er::admit(&er::stored_version(&raw(&pup)).expect("v"), old),
-            Err(CellError::EngineDowngrade {
-                cell: STORAGE_VERSION,
-                engine: 1,
-                ..
-            })
+            Err(CellError::EngineDowngrade { cell: STORAGE_VERSION, engine: 1, .. })
         ));
 
         set_stamp(&pup, &newer);
@@ -716,7 +697,7 @@ proptest::proptest! {
         assert!(jmode(&pup) == "delete" && !pup.with_extension("sqlite-wal").exists());
 
         #[rustfmt::skip]
-        let bads = [r#"{"format":"norn.cell.engine/2","storage":7,"writer":"drop-120","layout":"columnar"}"#, r#"{"format":"norn.cell.engine/1","storage":99999999999,"writer":"drop-120"}"#, "not a stamp"];
+            let bads = [r#"{"format":"norn.cell.engine/2","storage":7,"writer":"drop-120","layout":"columnar"}"#, r#"{"format":"norn.cell.engine/1","storage":99999999999,"writer":"drop-120"}"#, "not a stamp"];
         for bad in bads {
             set_stamp(&pup, bad);
             every_refuse(&pup, norn_checker::ENGINE_UNKNOWN_VERSION);
@@ -729,10 +710,7 @@ proptest::proptest! {
         );
         every_refuse(&pup, norn_checker::ENGINE_UNKNOWN_VERSION);
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
     #[test]
     fn verification_refusals_races_and_fork_guard(distance in 1u32..100_000) {
         let dir = tempfile::tempdir().expect("d");
@@ -742,13 +720,11 @@ proptest::proptest! {
         bad_l["tables"]["_norn_ledger"]["rows"][1][4] =
             json!(r#"{"key":"a3","type":"fixture.deleted"}"#);
         let mut bad_p = v1;
-        let meta = bad_p["tables"]["_norn_meta"]["rows"]
-            .as_array_mut()
-            .expect("m");
+        let meta = bad_p["tables"]["_norn_meta"]["rows"].as_array_mut().expect("m");
         let rid = meta.iter().filter_map(|r| r[0].as_i64()).max().expect("m");
         let base = json!({"seq":99,"hash":"0".repeat(64),"commits":99}).to_string();
         #[rustfmt::skip]
-        let fks = [(1, "fork:world", "what-if"), (2, "fork:parent", "main"), (3, "fork:base", base.as_str()), (4, "fork:main_horizon", "99")];
+            let fks = [(1, "fork:world", "what-if"), (2, "fork:parent", "main"), (3, "fork:base", base.as_str()), (4, "fork:main_horizon", "99")];
         for (off, key, val) in fks {
             meta.push(json!([rid + off, key, val]));
         }
@@ -795,7 +771,8 @@ proptest::proptest! {
             matches!(prov(eng), Err(CellError::EngineDowngrade { cell, .. }) if cell == STORAGE_VERSION.saturating_add(distance))
         );
         assert!(
-            std::fs::read(&tp).expect("r") == raced_b.borrow().clone().expect("r") && ddl.get() == 0
+            std::fs::read(&tp).expect("r") == raced_b.borrow().clone().expect("r")
+                && ddl.get() == 0
         );
         del_stamp();
         drop(prov(raw(&tp)).expect("re"));
@@ -805,9 +782,6 @@ proptest::proptest! {
         let st = open(&fp).expect("up");
         let head = st.verified_head().expect("h");
         set_stamp(&fp, &newer);
-        assert!(matches!(
-            st.fork("what-if", &head),
-            Err(CellError::EngineDowngrade { .. })
-        ));
+        assert!(matches!(st.fork("what-if", &head), Err(CellError::EngineDowngrade { .. })));
     }
 }

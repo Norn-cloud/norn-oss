@@ -3649,27 +3649,27 @@ mod identity_history_tests {
         #![proptest_config(proptest::test_runner::Config::with_cases(5))]
         #[test]
             fn a_fork_reopened_through_provisioning_keeps_its_pin(world in "branch-[a-z0-9]{1,28}") {
-                let current = Model::from_snapshot(&snapshot(1)).expect("current model");
-                let input = definition_input(&current);
-                let main = HostStore::provision_definitions(
-                    NativeEngine::open_in_memory().expect("engine"),
-                    current.clone(),
-                    &input,
-                    "s",
-                )
-                .expect("public provisioning");
-                let base = main.verified_head().expect("head");
-                let fork = main.fork(world.as_str(), &base).expect("forks");
-                let pin = fork.fork_pin().cloned();
-                let mut reopened =
-                    HostStore::provision_definitions(fork.conn, current, &input, "s").expect("reopens");
-                assert_eq!(reopened.fork_pin(), pin.as_ref());
-                assert!(pin.is_some());
-                assert!(matches!(
-                    reopened.record_performed("c", 0, &Value::Null),
-                    Err(CellError::WorldPerformForbidden)
-                ));
-            }
+            let current = Model::from_snapshot(&snapshot(1)).expect("current model");
+            let input = definition_input(&current);
+            let main = HostStore::provision_definitions(
+                NativeEngine::open_in_memory().expect("engine"),
+                current.clone(),
+                &input,
+                "s",
+            )
+            .expect("public provisioning");
+            let base = main.verified_head().expect("head");
+            let fork = main.fork(world.as_str(), &base).expect("forks");
+            let pin = fork.fork_pin().cloned();
+            let mut reopened =
+                HostStore::provision_definitions(fork.conn, current, &input, "s").expect("reopens");
+            assert_eq!(reopened.fork_pin(), pin.as_ref());
+            assert!(pin.is_some());
+            assert!(matches!(
+                reopened.record_performed("c", 0, &Value::Null),
+                Err(CellError::WorldPerformForbidden)
+            ));
+        }
     }
 
     /// FORK-PIN-1: provisioning refuses a fork whose pinned base is past
@@ -3678,110 +3678,98 @@ mod identity_history_tests {
         #![proptest_config(proptest::test_runner::Config::with_cases(5))]
         #[test]
             fn provisioning_refuses_a_fork_pinned_past_its_head(world in "branch-[a-z0-9]{1,28}") {
-                let current = Model::from_snapshot(&snapshot(1)).expect("current model");
-                let input = definition_input(&current);
-                let main = HostStore::provision_definitions(
-                    NativeEngine::open_in_memory().expect("engine"),
-                    current.clone(),
-                    &input,
-                    "s",
-                )
-                .expect("public provisioning");
-                let base = main.verified_head().expect("head");
-                let fork = main.fork(world.as_str(), &base).expect("forks");
-                let mut pin = fork.fork_pin().cloned().expect("pin");
-                pin.base.commits += 1;
-                crate::fork::write_pin(&fork.conn, &pin).expect("rewrites the pin");
-                assert!(matches!(
-                    HostStore::provision_definitions(fork.conn, current, &input, "s"),
-                    Err(CellError::Encoding(message)) if message.contains("past the store's head")
-                ));
-            }
-    }
+            let current = Model::from_snapshot(&snapshot(1)).expect("current model");
+            let input = definition_input(&current);
+            let main = HostStore::provision_definitions(
+                NativeEngine::open_in_memory().expect("engine"),
+                current.clone(),
+                &input,
+                "s",
+            )
+            .expect("public provisioning");
+            let base = main.verified_head().expect("head");
+            let fork = main.fork(world.as_str(), &base).expect("forks");
+            let mut pin = fork.fork_pin().cloned().expect("pin");
+            pin.base.commits += 1;
+            crate::fork::write_pin(&fork.conn, &pin).expect("rewrites the pin");
+            assert!(matches!(
+                HostStore::provision_definitions(fork.conn, current, &input, "s"),
+                Err(CellError::Encoding(message)) if message.contains("past the store's head")
+            ));
+        }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(5))]
         #[test]
             fn retained_identity_lookup_and_provision_retry_preserve_inactive_profiles(steps in 17usize..32) {
-                let dir = tempfile::tempdir().expect("directory");
-                let path = dir.path().join("provisioned.sqlite");
-                let current = Model::from_snapshot(&snapshot(1)).expect("current model");
-                let input = definition_input(&current);
-                let mut store = HostStore::provision_definitions(
-                    NativeEngine::open(&path, StoreOptions::default()).expect("engine"),
-                    current.clone(),
-                    &input,
-                    "s",
+            let dir = tempfile::tempdir().expect("directory");
+            let path = dir.path().join("provisioned.sqlite");
+            let current = Model::from_snapshot(&snapshot(1)).expect("current model");
+            let input = definition_input(&current);
+            let mut store = HostStore::provision_definitions(
+                NativeEngine::open(&path, StoreOptions::default()).expect("engine"),
+                current.clone(),
+                &input,
+                "s",
+            )
+            .expect("public provisioning");
+            store.commit(&batch(vec![put("first", "abc")])).expect("live fact");
+            let legacy =
+                Model::from_retained_snapshot(&snapshot(steps)).expect("legacy projection");
+            let legacy_input = definition_input(&legacy);
+            let mut retained = store.export_record(1).expect("export").expect("record");
+            retained.batch = batch(vec![]);
+            retained.batch.events = vec![
+                super::definition_event(
+                    2,
+                    Some(1),
+                    &legacy_input.receipt_sha256,
+                    &legacy_input.registry,
+                    &legacy_input.diff,
+                    None,
                 )
-                .expect("public provisioning");
+                .expect("retained install event"),
+            ];
+            retained.model_hash = legacy.model_hash().to_owned();
+            retained.ddl_hash = legacy.ddl_hash().to_owned();
+            retained.ddl_sql = legacy.ddl_sql().to_owned();
+            retained.receipt.body.commit_seq = 3;
+            store
+                .install_definitions_from_origin(
+                    legacy.clone(),
+                    &legacy_input,
+                    Some(1),
+                    "s",
+                    None,
+                    super::CommitOrigin::Retained(&retained),
+                )
+                .expect("legacy-shaped install through the shared writer");
+            store
+                .install_definitions(current.clone(), input.clone(), Some(2), "s")
+                .expect("current active profile");
+            let lookup =
+                store.read().retained_definition_model(2).expect("inactive metadata lookup");
+            assert_eq!(lookup.definitions_snapshot(), snapshot(steps));
+            assert_eq!(lookup.model_hash(), legacy.model_hash());
+            assert_eq!(
                 store
-                    .commit(&batch(vec![put("first", "abc")]))
-                    .expect("live fact");
-                let legacy = Model::from_retained_snapshot(&snapshot(steps)).expect("legacy projection");
-                let legacy_input = definition_input(&legacy);
-                let mut retained = store.export_record(1).expect("export").expect("record");
-                retained.batch = batch(vec![]);
-                retained.batch.events = vec![
-                    super::definition_event(
-                        2,
-                        Some(1),
-                        &legacy_input.receipt_sha256,
-                        &legacy_input.registry,
-                        &legacy_input.diff,
-                        None,
-                    )
-                    .expect("retained install event"),
-                ];
-                retained.model_hash = legacy.model_hash().to_owned();
-                retained.ddl_hash = legacy.ddl_hash().to_owned();
-                retained.ddl_sql = legacy.ddl_sql().to_owned();
-                retained.receipt.body.commit_seq = 3;
-                store
-                    .install_definitions_from_origin(
-                        legacy.clone(),
-                        &legacy_input,
-                        Some(1),
-                        "s",
-                        None,
-                        super::CommitOrigin::Retained(&retained),
-                    )
-                    .expect("legacy-shaped install through the shared writer");
-                store
-                    .install_definitions(current.clone(), input.clone(), Some(2), "s")
-                    .expect("current active profile");
-                let lookup = store
                     .read()
-                    .retained_definition_model(2)
-                    .expect("inactive metadata lookup");
-                assert_eq!(lookup.definitions_snapshot(), snapshot(steps));
-                assert_eq!(lookup.model_hash(), legacy.model_hash());
-                assert_eq!(
-                    store
-                        .read()
-                        .governing_laws_at(2, "identity.Legacy")
-                        .expect("public retained lookup"),
-                    []
-                );
-                let expected = store.read().dump().expect("before retry");
-                drop(store);
-                let retried = HostStore::provision_definitions(
-                    NativeEngine::open(&path, StoreOptions::default()).expect("engine"),
-                    current.clone(),
-                    &input,
-                    "s",
-                )
-                .expect("public provisioning retry preserves inactive metadata");
-                assert_eq!(retried.model().model_hash(), current.model_hash());
-                assert_eq!(retried.read().dump().expect("after retry"), expected);
-                assert_eq!(
-                    retried.read().receipts().expect("unchanged receipts").len(),
-                    4
-                );
-            }
-    }
+                    .governing_laws_at(2, "identity.Legacy")
+                    .expect("public retained lookup"),
+                []
+            );
+            let expected = store.read().dump().expect("before retry");
+            drop(store);
+            let retried = HostStore::provision_definitions(
+                NativeEngine::open(&path, StoreOptions::default()).expect("engine"),
+                current.clone(),
+                &input,
+                "s",
+            )
+            .expect("public provisioning retry preserves inactive metadata");
+            assert_eq!(retried.model().model_hash(), current.model_hash());
+            assert_eq!(retried.read().dump().expect("after retry"), expected);
+            assert_eq!(retried.read().receipts().expect("unchanged receipts").len(), 4);
+        }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(5))]
         #[test]
             #[rustfmt::skip]
             fn model_hash_cache_survives_writes_and_invalidates_on_install_or_tamper(missing in 3u64..100_000) {
@@ -3976,64 +3964,59 @@ mod journal_proof_tests {
         #![proptest_config(proptest::test_runner::Config::with_cases(5))]
         #[test]
             fn a_created_event_is_proven_against_the_persisted_receipt(scope in "foreign/[a-z]{1,14}") {
-                let store = store();
-                let conn = &store.conn;
-                let mut rebind = |point: CommitPoint| -> Result<(), CellError> {
-                    if point == CommitPoint::EffectsEnqueued {
-                        let rows = conn.query(
-                            "SELECT \"snapshot\" FROM \"_norn_fact_values\" WHERE \"id\" = 'item' AND \"version\" = 1",
-                            &[],
-                        )?;
-                        let text: String = SqlRow(rows[0].clone()).get(0)?;
-                        let mut snapshot: FactSnapshot = serde_json::from_str(&text)?;
-                        snapshot.scope = scope.clone();
-                        conn.execute(
-                            "UPDATE \"_norn_fact_values\" SET \"snapshot\" = ?1, \"hash\" = ?2 WHERE \"id\" = 'item' AND \"version\" = 1",
-                            params![
-                                crate::codec::canonical_json(&snapshot)?,
-                                crate::codec::hash_json(&snapshot)?
-                            ],
-                        )?;
-                    }
-                    Ok(())
-                };
-                let outcome = store.commit_guarded_inner(
+            let store = store();
+            let conn = &store.conn;
+            let mut rebind = |point: CommitPoint| -> Result<(), CellError> {
+                if point == CommitPoint::EffectsEnqueued {
+                    let rows = conn.query(
+                                    "SELECT \"snapshot\" FROM \"_norn_fact_values\" WHERE \"id\" = 'item' AND \"version\" = 1",
+                                    &[],
+                                )?;
+                    let text: String = SqlRow(rows[0].clone()).get(0)?;
+                    let mut snapshot: FactSnapshot = serde_json::from_str(&text)?;
+                    snapshot.scope = scope.clone();
+                    conn.execute(
+                                    "UPDATE \"_norn_fact_values\" SET \"snapshot\" = ?1, \"hash\" = ?2 WHERE \"id\" = 'item' AND \"version\" = 1",
+                                    params![
+                                        crate::codec::canonical_json(&snapshot)?,
+                                        crate::codec::hash_json(&snapshot)?
+                                    ],
+                                )?;
+                }
+                Ok(())
+            };
+            let outcome = store.commit_guarded_inner(
+                &created(),
+                None,
+                None,
+                CommitOrigin::Current,
+                |_reader| Ok::<_, CellError>(((), None)),
+                &mut rebind,
+            );
+            assert!(
+                matches!(
+                    outcome,
+                    Err(super::GuardedError::Store(CellError::HistoricalValueUnproven(_)))
+                ),
+                "{outcome:?}"
+            );
+            assert_eq!(store.export_commit_count().expect("journal head"), 0);
+            assert_eq!(store.read().ledger(0).expect("ledger"), []);
+
+            let store = self::store();
+            store
+                .commit_guarded_inner(
                     &created(),
                     None,
                     None,
                     CommitOrigin::Current,
                     |_reader| Ok::<_, CellError>(((), None)),
-                    &mut rebind,
-                );
-                assert!(
-                    matches!(
-                        outcome,
-                        Err(super::GuardedError::Store(
-                            CellError::HistoricalValueUnproven(_)
-                        ))
-                    ),
-                    "{outcome:?}"
-                );
-                assert_eq!(store.export_commit_count().expect("journal head"), 0);
-                assert_eq!(store.read().ledger(0).expect("ledger"), []);
-
-                let store = self::store();
-                store
-                    .commit_guarded_inner(
-                        &created(),
-                        None,
-                        None,
-                        CommitOrigin::Current,
-                        |_reader| Ok::<_, CellError>(((), None)),
-                        &mut |_point| Ok(()),
-                    )
-                    .expect("authentic commit");
-                let record = store
-                    .export_record(1)
-                    .expect("record reads")
-                    .expect("record");
-                assert_eq!(record.entries.len(), 1);
-            }
+                    &mut |_point| Ok(()),
+                )
+                .expect("authentic commit");
+            let record = store.export_record(1).expect("record reads").expect("record");
+            assert_eq!(record.entries.len(), 1);
+        }
     }
     /// an event both classifiers claim, an `observed_fact` whose
     /// nested event is a proven `created` and whose outer `type` is
@@ -4044,48 +4027,41 @@ mod journal_proof_tests {
         #![proptest_config(proptest::test_runner::Config::with_cases(5))]
         #[test]
             fn an_observed_created_command_result_journals_its_full_result(width in 2048usize..8192) {
-                let store = store();
-                let mut batch = created();
-                let event = Value::from_json(serde_json::json!({
-                    "op": "observed_fact",
-                    "type": "command.result",
-                    "result": {"blob": "x".repeat(width)},
-                    "event": {
-                        "op": "created",
-                        "key": {"objectType": "proof.Item", "key": "item"},
-                        "values": {"value": "one"}
-                    }
-                }))
-                .expect("event");
-                batch.events = vec![event.clone()];
-                store
-                    .commit_guarded_inner(
-                        &batch,
-                        None,
-                        None,
-                        CommitOrigin::Current,
-                        |_reader| Ok::<_, CellError>(((), None)),
-                        &mut |_point| Ok(()),
-                    )
-                    .expect("the overlapping event commits");
-                let stored: i64 = store
-                    .conn
-                    .query_row(
-                        "SELECT COUNT(*) FROM \"_norn_ledger_payload\"",
-                        &[],
-                        |row| row.get(0),
-                    )
-                    .expect("payload rows");
-                assert_eq!(stored, 1, "the result is stored apart");
-                let ledger = store.read().ledger(0).expect("ledger");
-                assert_eq!(ledger.len(), 1);
-                assert_eq!(ledger[0].event, event);
-                let record = store
-                    .export_record(1)
-                    .expect("record reads")
-                    .expect("record");
-                assert_eq!(record.entries.len(), 1);
-                assert_eq!(record.entries[0].event, event);
-            }
+            let store = store();
+            let mut batch = created();
+            let event = Value::from_json(serde_json::json!({
+                "op": "observed_fact",
+                "type": "command.result",
+                "result": {"blob": "x".repeat(width)},
+                "event": {
+                    "op": "created",
+                    "key": {"objectType": "proof.Item", "key": "item"},
+                    "values": {"value": "one"}
+                }
+            }))
+            .expect("event");
+            batch.events = vec![event.clone()];
+            store
+                .commit_guarded_inner(
+                    &batch,
+                    None,
+                    None,
+                    CommitOrigin::Current,
+                    |_reader| Ok::<_, CellError>(((), None)),
+                    &mut |_point| Ok(()),
+                )
+                .expect("the overlapping event commits");
+            let stored: i64 = store
+                .conn
+                .query_row("SELECT COUNT(*) FROM \"_norn_ledger_payload\"", &[], |row| row.get(0))
+                .expect("payload rows");
+            assert_eq!(stored, 1, "the result is stored apart");
+            let ledger = store.read().ledger(0).expect("ledger");
+            assert_eq!(ledger.len(), 1);
+            assert_eq!(ledger[0].event, event);
+            let record = store.export_record(1).expect("record reads").expect("record");
+            assert_eq!(record.entries.len(), 1);
+            assert_eq!(record.entries[0].event, event);
+        }
     }
 }

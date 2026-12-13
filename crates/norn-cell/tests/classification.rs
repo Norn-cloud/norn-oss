@@ -96,19 +96,11 @@ proptest::proptest! {
     fn graph_classify_changes_membership_without_events_or_obligation_changes(high in 101i64..100_000) {
         let (model, input, class) = fixture(10);
         let mut store = HostStore::open_in_memory(model.clone()).expect("cell");
-        store
-            .install_definitions(model, input, Some(0), "test")
-            .expect("install");
+        store.install_definitions(model, input, Some(0), "test").expect("install");
         let empty =
             evaluate(&store, &class, MAIN_WORLD, &mut |_, _| VisibleItem::Visible).expect("empty");
         assert_eq!(empty.members.len(), 0);
-        assert!(
-            empty
-                .dependencies
-                .entries
-                .iter()
-                .any(|d| matches!(d, Dependency::Range { .. }))
-        );
+        assert!(empty.dependencies.entries.iter().any(|d| matches!(d, Dependency::Range { .. })));
         let mut activated = put(high);
         activated.writes.push(put_row(
             "test.Approval",
@@ -130,10 +122,7 @@ proptest::proptest! {
                 .len(),
             0
         );
-        assert_eq!(
-            store.verified_head().expect("no classification effects"),
-            head
-        );
+        assert_eq!(store.verified_head().expect("no classification effects"), head);
         assert_eq!(
             store
                 .read()
@@ -155,14 +144,10 @@ proptest::proptest! {
             evaluate(&store, &class, MAIN_WORLD, &mut |_, _| VisibleItem::Visible),
             Err(ClassificationError::Incomplete)
         ));
-        store
-            .install_definitions(model, input, Some(0), "test")
-            .expect("install");
+        store.install_definitions(model, input, Some(0), "test").expect("install");
         store.commit(&put(high)).expect("base");
         assert!(matches!(
-            evaluate(&store, &class, MAIN_WORLD, &mut |_, _| {
-                VisibleItem::Exhausted
-            }),
+            evaluate(&store, &class, MAIN_WORLD, &mut |_, _| { VisibleItem::Exhausted }),
             Err(ClassificationError::Incomplete)
         ));
         let hidden = evaluate(&store, &class, MAIN_WORLD, &mut |_, _| VisibleItem::Hidden)
@@ -177,9 +162,7 @@ proptest::proptest! {
         );
         let (_, _, foreign) = fixture(9);
         assert!(matches!(
-            evaluate(&store, &foreign, MAIN_WORLD, &mut |_, _| {
-                VisibleItem::Visible
-            }),
+            evaluate(&store, &foreign, MAIN_WORLD, &mut |_, _| { VisibleItem::Visible }),
             Err(ClassificationError::Incomplete)
         ));
     }
@@ -191,10 +174,9 @@ proptest::proptest! {
         let (model, input, class) = fixture(10);
         let dir = tempfile::tempdir().expect("temporary cell");
         let path = dir.path().join("cell.sqlite");
-        let mut store = HostStore::open(&path, model.clone(), StoreOptions::default()).expect("cell");
-        store
-            .install_definitions(model.clone(), input, Some(0), "test")
-            .expect("install");
+        let mut store =
+            HostStore::open(&path, model.clone(), StoreOptions::default()).expect("cell");
+        store.install_definitions(model.clone(), input, Some(0), "test").expect("install");
         store.commit(&put(high)).expect("base");
         let mut writer =
             HostStore::open(&path, model, StoreOptions::default()).expect("concurrent writer");
@@ -268,9 +250,7 @@ proptest::proptest! {
         use norn_ir::definition_catalog::{Member, MemberRef};
         let (model, input, _) = fixture(budget);
         let mut store = HostStore::open_in_memory(model.clone()).expect("cell");
-        store
-            .install_definitions(model, input, Some(0), "test")
-            .expect("install");
+        store.install_definitions(model, input, Some(0), "test").expect("install");
         let snapshot = CatalogSnapshot::read_active(&store, &BTreeSet::new()).expect("catalog");
         let head = store.verified_head().expect("head");
         let limits = ReactiveLimits::from_profile(&ResourceLimitProfile::norn_limits_v1());
@@ -282,30 +262,23 @@ proptest::proptest! {
         };
         let (pdp, request) = catalog_access(&["norn.read"]);
         let scope = request.scope().expect("scope");
-        let result = snapshot
-            .read(&query, &limits, &pdp, &request, scope)
-            .expect("ordinary read");
+        let result = snapshot.read(&query, &limits, &pdp, &request, scope).expect("ordinary read");
         assert_eq!(result.items.len(), 2);
         assert_eq!(result.commit_seq, head.commits);
-        let member: MemberRef = serde_json::from_str(&result.items[1].key).expect("exact MemberRef");
+        let member: MemberRef =
+            serde_json::from_str(&result.items[1].key).expect("exact MemberRef");
         assert_eq!(
             member,
             MemberRef {
                 artifact_id: "test.Scrap.entity".into(),
                 version: "1.0.0".into(),
-                member: Member::Type {
-                    type_name: "test.Scrap".into()
-                }
+                member: Member::Type { type_name: "test.Scrap".into() }
             }
         );
         query.object_type = "norn.catalog.Property".into();
         query.filter.clear();
         assert_eq!(
-            snapshot
-                .read(&query, &limits, &pdp, &request, scope)
-                .expect("properties")
-                .items
-                .len(),
+            snapshot.read(&query, &limits, &pdp, &request, scope).expect("properties").items.len(),
             3
         );
         let (denied, _) = catalog_access(&["norn.admin"]);
@@ -332,10 +305,7 @@ proptest::proptest! {
         let mut truncated = limits;
         truncated.max_canonical_bytes = 1;
         assert!(
-            !snapshot
-                .read(&query, &truncated, &pdp, &request, scope)
-                .expect("byte bound")
-                .complete
+            !snapshot.read(&query, &truncated, &pdp, &request, scope).expect("byte bound").complete
         );
         truncated = limits;
         for (scan, limit, complete) in [(1, 1, true), (0, 1, false), (1, 2, false)] {

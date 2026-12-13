@@ -222,20 +222,13 @@ proptest::proptest! {
         let keyed = plan_over(types_keyed(true), "j", parse(KEYED_NODES));
         let mut store = open_store(types_keyed(true));
         load(&mut store, &[(0, true)], &[(cents, 1, 1, 1, None, Some(0))]);
-        assert!(
-            store
-                .evaluate_transform(&keyed, WORLD, SCOPE, |_| Ok(RowAccess::Read))
-                .is_ok()
-        );
+        assert!(store.evaluate_transform(&keyed, WORLD, SCOPE, |_| Ok(RowAccess::Read)).is_ok());
         assert!(matches!(
             evaluate(&store, &keyed, (WORLD, SCOPE), |_| Ok(RowAccess::Read)),
             Err(CellError::ComputeRefused("core.compute.unsupported_engine"))
         ));
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn an_unsupported_plan_refuses_before_any_read(cents in 1i64..100_000) {
         let compared = plan("late", LATE_NODES);
@@ -251,16 +244,9 @@ proptest::proptest! {
             Err(CellError::ComputeRefused("core.compute.unsupported_engine"))
         ));
         assert_eq!(offered.get(), 0, "nothing was read");
-        assert!(
-            store
-                .evaluate_transform(&compared, WORLD, SCOPE, |_| Ok(RowAccess::Read))
-                .is_ok()
-        );
+        assert!(store.evaluate_transform(&compared, WORLD, SCOPE, |_| Ok(RowAccess::Read)).is_ok());
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn quantities_grouped_by_unit_and_currency_lower_identically(milli in 101u16..999) {
         let order = parse(QTY_ORDER_JSON);
@@ -300,9 +286,8 @@ proptest::proptest! {
                 evaluate(&store, p, (WORLD, SCOPE), |_| Ok(RowAccess::Read)),
             );
         }
-        let exact = store
-            .evaluate_transform(&grouped, WORLD, SCOPE, |_| Ok(RowAccess::Read))
-            .expect("ok");
+        let exact =
+            store.evaluate_transform(&grouped, WORLD, SCOPE, |_| Ok(RowAccess::Read)).expect("ok");
         let kg_usd = exact
             .rows
             .iter()

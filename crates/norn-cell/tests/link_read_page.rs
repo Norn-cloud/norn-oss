@@ -224,7 +224,9 @@ proptest::proptest! {
         let path = directory.path().join("cell.sqlite");
         let mut store = seeded(&path);
         let first = link_commit(&mut store, related(true));
-        for _ in 0..repeats { assert!(link_commit(&mut store, related(true)) > first); }
+        for _ in 0..repeats {
+            assert!(link_commit(&mut store, related(true)) > first);
+        }
         assert_eq!(creation(&store).expect("original creation"), vec![first]);
         drop(store);
         let mut store = open(&path, "reopen");
@@ -241,15 +243,9 @@ proptest::proptest! {
                 ..batch()
             })
             .expect("cascade");
-        let recreate = CommitBatch {
-            facts: vec![create("source")],
-            ..batch()
-        };
+        let recreate = CommitBatch { facts: vec![create("source")], ..batch() };
         let deleted = store.read().dump().expect("deleted state");
-        assert!(matches!(
-            store.commit(&recreate),
-            Err(CellError::IdentityReuse)
-        ));
+        assert!(matches!(store.commit(&recreate), Err(CellError::IdentityReuse)));
         assert_eq!(store.read().dump().expect("authored refusal"), deleted);
         store
             .commit(&CommitBatch {
@@ -266,10 +262,7 @@ proptest::proptest! {
         let after_cascade = link_commit(&mut store, related(true));
         assert_eq!(creation(&store).expect("new life"), vec![after_cascade]);
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn additive_legacy_schema_preserves_unambiguous_evidence_and_refuses_ambiguous_creation(repeats in 1usize..8) {
         use norn_cell::engine::{NativeEngine, SqlEngine};
@@ -306,10 +299,7 @@ proptest::proptest! {
         let recreated = link_commit(&mut store, related(true));
         assert_eq!(creation(&store).expect("recorded anew"), vec![recreated]);
     }
-}
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn interface_target_type_change_with_the_same_key_starts_new_creation(key in "target-[a-z]{1,20}") {
         let definitions = [
@@ -382,11 +372,7 @@ proptest::proptest! {
         engine
             .execute(
                 "UPDATE _norn_link_version SET target = ?1 WHERE source = ?2 AND target = ?3",
-                &[
-                    SqlValue::from("b".repeat(width)),
-                    SqlValue::from("anchor"),
-                    SqlValue::from("b"),
-                ],
+                &[SqlValue::from("b".repeat(width)), SqlValue::from("anchor"), SqlValue::from("b")],
             )
             .expect("legacy candidate");
         drop(engine);
@@ -408,10 +394,8 @@ proptest::proptest! {
                 )
                 .expect("bounded candidate page");
             targets.extend(page.items.into_iter().map(|item| item.edge.target));
-            saw_internal_skip |= page
-                .next_after
-                .as_ref()
-                .is_some_and(|position| position.row_locator.is_some());
+            saw_internal_skip |=
+                page.next_after.as_ref().is_some_and(|position| position.row_locator.is_some());
             if !page.has_more_candidates {
                 break;
             }
@@ -440,7 +424,8 @@ proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
     fn incoming_interface_dependencies_cover_empty_add_remove_and_inherited_target_reads(source in "source-[a-z]{1,20}") {
-        let mut store = HostStore::open_in_memory(inherited_interface_target_model()).expect("store");
+        let mut store =
+            HostStore::open_in_memory(inherited_interface_target_model()).expect("store");
         store
             .commit(&CommitBatch {
                 facts: vec![
@@ -450,7 +435,8 @@ proptest::proptest! {
                 ..batch()
             })
             .expect("endpoints");
-        let mut limits = ReactiveLimits::from_profile(&norn_ir::ResourceLimitProfile::norn_limits_v1());
+        let mut limits =
+            ReactiveLimits::from_profile(&norn_ir::ResourceLimitProfile::norn_limits_v1());
         limits.max_scan = 10;
         limits.max_candidate_bytes_per_commit = 4096;
         for stage in 0..3 {
@@ -487,22 +473,16 @@ proptest::proptest! {
                 assert_eq!(page.items[0].edge.target_type, "test.Target");
             }
             let dependencies = decode.take_dependencies().expect("complete capture");
-            for object_type in [
-                "test.TargetChild",
-                "test.TargetA",
-                "test.SubTarget",
-                "test.Target",
-            ] {
+            for object_type in ["test.TargetChild", "test.TargetA", "test.SubTarget", "test.Target"]
+            {
                 assert!(
-                    dependencies
-                        .entries
-                        .contains(&norn_cell::reactive::Dependency::Links {
-                            object_type: object_type.to_owned(),
-                            key: "target".to_owned(),
-                            link: Some("related".to_owned()),
-                            outgoing: false,
-                            incoming: true,
-                        }),
+                    dependencies.entries.contains(&norn_cell::reactive::Dependency::Links {
+                        object_type: object_type.to_owned(),
+                        key: "target".to_owned(),
+                        link: Some("related".to_owned()),
+                        outgoing: false,
+                        incoming: true,
+                    }),
                     "stage {stage}: stored interface/ancestor aliases must intersect the captured range"
                 );
             }
