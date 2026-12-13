@@ -562,7 +562,12 @@ mod tests {
             assert_eq!(escaped_json_string_len(&text),json!(text).to_string().len());
             let pretty: Option<serde_json::Value> = canonical_json(&doc).ok().and_then(|s| serde_json::from_str(&s).ok());
             assert_eq!(pretty,serde_json::from_str::<serde_json::Value>(&expected).ok());
-            assert_eq!(norn1_sha256(&doc),norn_canonical_hash(&doc));
+            let hash = norn1_sha256(&doc);
+            if text.bytes().any(|byte| byte < 32) {
+                assert!(hash.is_none());
+            } else {
+                assert_eq!(hash,norn_canonical_hash(&doc));
+            }
             assert!(to_canonical_json(&json!({"__proto__":text})).is_err());
             assert!(norn1_sha256(&json!({"frac":f64::from(number)+0.5})).is_none());
         }

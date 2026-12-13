@@ -419,8 +419,6 @@ mod tests {
         }
     }
 
-    /// A v1 data page header (Thrift compact) is read for its sizes and rows,
-    /// with statistics and other fields skipped.
     proptest::proptest! {
     #[test]
     fn header_round_trips_and_rejects_all_truncations(rows in 1_u8..64) {

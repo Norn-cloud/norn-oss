@@ -279,12 +279,14 @@ mod tests {
     proptest::proptest! {
         #![proptest_config(proptest::test_runner::Config::with_cases(12))]
         #[test]
-        fn remote_call_round_trip(key in "[a-z0-9-]{1,40}", digits in "[0-9]{10,40}",
+        fn remote_call_round_trip(key in "[a-z0-9-]{1,40}", digits in "[0-9]{1,9}",
             trace in proptest::bool::ANY, digest in "[a-f0-9]{64}", lines in 1_usize..4) {
             let digest = format!("sha256:{digest}");
             let args = format!(r#"{{"amount":12345678901234567890.{digits}}}"#);
             let cmd = if trace { call(&key,Some(&key),Some("decision:dec_abc"),Some(&digest)) }
                 else { call(&key,None,None,None) };
+            let overflow = format!(r#"{{"amount":12345678901234567890.{digits}0000000001}}"#);
+            assert!(request(&cmd,&overflow).is_err());
             let body = request(&cmd,&args).map_err(proptest::test_runner::TestCaseError::fail)?;
             assert!(body.contains(&args));
             let value: Value = serde_json::from_str(&body)?;

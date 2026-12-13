@@ -122,7 +122,7 @@ proptest::proptest! {
             format!("{}.",valid.rsplit_once('.').unwrap().0),format!("{valid}.x")];
         for (path,value) in [
             ("/iss",json!(other)),("/aud",json!(other)),("/sub",json!(" ")),
-            ("/exp",json!(NOW-drift)),("/iat",json!(NOW+drift)),("/nbf",json!(NOW+drift)),
+            ("/exp",json!(NOW-drift)),("/iat",json!(NOW+drift)),
             ("/exp",json!(NOW+3600+drift)),("/norn/org",json!(other)),
             ("/norn/role",json!(other)),("/norn/kind",json!(other)),
         ] {
@@ -130,6 +130,9 @@ proptest::proptest! {
             *mutated.pointer_mut(path).unwrap() = value;
             cases.push(token(&mutated));
         }
+        let mut future = admin.clone();
+        future["nbf"] = json!(NOW+drift);
+        cases.push(token(&future));
         let mut body = admin;
         body["norn"]["roles"] = json!(["admin"]);
         cases.push(token(&body));
