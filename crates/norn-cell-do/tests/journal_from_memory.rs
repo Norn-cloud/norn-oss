@@ -84,7 +84,11 @@ fn journal_records_of_an_import_equal_the_ledger_read_back() {
             journaled.bytes().unwrap(),
             "commit {commit_seq}: journal bytes differ from the ledger read back"
         );
-        assert_eq!(former.hash().unwrap(), journaled.hash().unwrap());
+        crate::storage::assert_oracle(
+            commit_seq,
+            former.hash().unwrap(),
+            journaled.hash().unwrap(),
+        );
     }
     assert!(events > 40, "the load's events are journaled ({events})");
 }

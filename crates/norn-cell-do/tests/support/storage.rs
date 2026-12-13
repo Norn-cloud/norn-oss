@@ -11,7 +11,7 @@ struct Run {
     files: std::collections::BTreeSet<PathBuf>,
 }
 
-thread_local! { static ACTIVE:RefCell<Option<Run>>=const{RefCell::new(None)}; }
+thread_local! { static ACTIVE: RefCell<Option<Run>> = const { RefCell::new(None) }; }
 
 pub(crate) fn directory() -> std::io::Result<tempfile::TempDir> {
     ACTIVE.with_borrow(|run| {
@@ -70,7 +70,7 @@ fn exercise<T: Termination>(
     Ok(())
 }
 
-pub(crate) fn check<T: Termination>(law: impl Fn() -> T) {
+pub(crate) fn check_property<T: Termination>(law: impl Fn() -> T) {
     assert_hegel(3, |case| {
         let pages = u32::from(case.draw(integers::<u8>())).saturating_add(1);
         for journal_mode in [JournalMode::Delete, JournalMode::Wal] {
@@ -95,16 +95,24 @@ pub(crate) fn assert_hegel(cases: u64, property: impl FnMut(norn_testkit::hegel:
     Hegel::new(property).settings(settings).run();
 }
 
-pub(crate) fn with_command_id<T: Termination>(mut check: impl FnMut(&str) -> T) {
+pub(crate) fn run_property<T: Termination>(mut check: impl FnMut(&str) -> T) {
     assert_hegel(4, |case| {
-        let n = case.draw(norn_testkit::hegel::generators::integers::<u32>());
+        let n = case.draw(integers::<u32>());
         assert_eq!(check(&format!("command-{n}")).report(), ExitCode::SUCCESS);
     });
 }
 
-macro_rules! assert_all {
-    ($($law:ident),+ $(,)?) => {
-        $( $crate::storage::check($law); )+
-    };
+pub(crate) fn assert_laws<T: Termination>(laws: &[fn() -> T]) {
+    for law in laws {
+        check_property(*law);
+    }
 }
-pub(crate) use assert_all;
+
+#[track_caller]
+pub(crate) fn assert_oracle<T: std::fmt::Debug + PartialEq>(
+    case: impl std::fmt::Debug,
+    observed: T,
+    model: T,
+) {
+    assert_eq!(observed, model, "{case:?}");
+}

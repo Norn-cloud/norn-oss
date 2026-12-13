@@ -87,7 +87,7 @@ fn decide(reads: &DeclaredReads, who: &Caller, capability: &str, stage: ReadStag
 
 #[test]
 fn row_values_carry_scalars_and_the_row_marker() {
-    crate::storage::with_command_id(|sample| {
+    crate::storage::run_property(|sample| {
         let values = RuntimeObject::from([
             ("name".to_owned(), RuntimeValue::from(sample)),
             ("open".to_owned(), RuntimeValue::Bool(true)),
@@ -107,7 +107,7 @@ fn row_values_carry_scalars_and_the_row_marker() {
 
 #[test]
 fn generic_entitlement_rules_govern_every_business_type_and_deny() {
-    crate::storage::with_command_id(|sample| -> TestResult {
+    crate::storage::run_property(|sample| -> TestResult {
         let generic = json!([{"ruleId":"entitlement.owner_only","target":{"kind":"allAdmittedObjectTypes"},"actions":{"kind":"allAdmittedActions"},"scope":{"dimensions":["org"]},"allOf":[{"entitlement":{"kind":"ownerOnly"}}]}]);
         let reads = compiled(&[
             till_entity(),
@@ -132,7 +132,7 @@ fn generic_entitlement_rules_govern_every_business_type_and_deny() {
 /// carries no row; every other request is decided as a row.
 #[test]
 fn a_row_request_is_never_decided_as_its_collection() {
-    crate::storage::with_command_id(|sample| -> TestResult {
+    crate::storage::run_property(|sample| -> TestResult {
         use norn_api::authz::ReadCapability;
 
         let reads = compiled(&[
@@ -166,7 +166,7 @@ fn a_row_request_is_never_decided_as_its_collection() {
 
 #[test]
 fn custom_principal_attributes_scope_declared_reads() {
-    crate::storage::with_command_id(|sample| -> TestResult {
+    crate::storage::run_property(|sample| -> TestResult {
         let mut entity = till_entity();
         entity["payload"]["objectType"]["properties"]
             .as_array_mut()
@@ -353,15 +353,22 @@ mod parity {
                 )
                 .is_ok()
         };
-        for (role, gate, visible, keyed_ok, full_ok) in [
-            ("store_manager", true, [true, true], true, true),
-            ("cashier", true, [true, false], true, false),
-            ("range_only", true, [false, false], false, false),
-            ("delegate", true, [false, false], false, false),
-            ("runner", false, [false, false], true, true),
-            ("tenant_reader", false, [false, false], false, false),
-            ("member", false, [false, false], false, false),
+        for role in [
+            "store_manager",
+            "cashier",
+            "range_only",
+            "delegate",
+            "runner",
+            "tenant_reader",
+            "member",
         ] {
+            let full_ok = matches!(role, "store_manager" | "runner");
+            let keyed_ok = full_ok || role == "cashier";
+            let gate = matches!(
+                role,
+                "store_manager" | "cashier" | "range_only" | "delegate"
+            );
+            let visible = [gate && keyed_ok, gate && full_ok];
             let who = if role == "delegate" {
                 delegate.clone()
             } else {
@@ -393,10 +400,10 @@ mod parity {
             for ((id, values), (remote, embedded)) in
                 rows.iter().zip(visible.into_iter().zip(local_visible))
             {
-                assert_eq!(
+                crate::storage::assert_oracle(
+                    (role, id),
                     (direct(CHILD, Some((id, values))), point(&who, id)),
                     (remote, embedded),
-                    "{role} point {id}"
                 );
             }
             let page = local

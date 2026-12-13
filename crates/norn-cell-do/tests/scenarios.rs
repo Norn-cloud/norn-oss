@@ -110,7 +110,7 @@ fn melt(cell: &Cell, prefix: &str, auth: Option<&str>, body: &str) -> (u16, Valu
 
 #[test]
 fn mcp_simulates_actions_reads_and_questions_in_one_fork() {
-    crate::storage::check(|| -> Result<(), Box<dyn std::error::Error>> {
+    crate::storage::check_property(|| -> Result<(), Box<dyn std::error::Error>> {
         let live = forking();
         let refused = |error: Refusal| format!("{error:?}");
         let (model, install) = super::action_cell::melt_install_edited(
@@ -246,7 +246,7 @@ fn mcp_simulates_actions_reads_and_questions_in_one_fork() {
     reason = "scenario dispatch correspondence"
 )]
 fn a_scenario_proposes_as_pending_decisions_and_discards() {
-    crate::storage::check(|| {
+    crate::storage::check_property(|| {
         let live = forking();
         let id = fork(&live, OPERATOR, "proposal");
         let prefix = format!("/v1/scenarios/{id}");
@@ -352,7 +352,7 @@ fn walk(live: &Cell) -> Vec<(u16, Value)> {
 #[test]
 #[allow(clippy::unwrap_used, reason = "scenario dispatch correspondence")]
 fn a_remote_world_answers_and_diffs_as_the_copying_fork() {
-    crate::storage::check(|| {
+    crate::storage::check_property(|| {
         let dir = crate::storage::directory().unwrap();
         let path = dir.path().join("live.sqlite");
         let mut remote = cell_on(

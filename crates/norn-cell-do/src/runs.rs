@@ -723,7 +723,7 @@ mod tests {
 
     #[test]
     fn acting_caller_for_wake_accepts_known_tables_and_fails_closed_otherwise() {
-        crate::storage::with_command_id(|sample| {
+        crate::storage::run_property(|sample| {
             let table = crate::policy::DEMO_GRANTS.version;
             assert!(
                 acting_caller_for_wake(

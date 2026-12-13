@@ -790,7 +790,11 @@ mod tests {
                         for body in [true, false] {
                             let method = if body { Method::POST } else { Method::GET };
                             let result = redirect_hop(&from, &to, status, &method, body);
-                            assert_eq!(result.is_ok(), secure && (same || !body || status <= 303));
+                            crate::storage::assert_oracle(
+                                (status, source, scheme, host, body),
+                                result.is_ok(),
+                                secure && (same || !body || status <= 303),
+                            );
                         }
                     }
                 }
@@ -805,7 +809,7 @@ mod tests {
             for value in ["", "http://proxy.internal:3128", "x"] {
                 let raw = format!("{pad}{value}{pad}");
                 let result = refuse_proxy(Some(&raw));
-                assert_eq!(result.is_ok(), value.is_empty());
+                crate::storage::assert_oracle(n, result.is_ok(), value.is_empty());
                 if let Err(EgressError::Config(why)) = result {
                     assert!(why.contains(PROXY_VAR) && why.contains("not supported"));
                 }
@@ -820,7 +824,7 @@ mod tests {
             let hosts = listed.then(|| "[::1]".to_owned()).into_iter().collect();
             let resolver = Egress::new(hosts, Arc::new(SystemLookup)).resolver;
             let verdict = resolver.policy.check_url(&url("http://[::1]:8080/token"));
-            assert_eq!(verdict.is_ok(), listed);
+            crate::storage::assert_oracle("loopback", verdict.is_ok(), listed);
             let answer = resolver.checked("::1", 8080, Duration::from_secs(1));
             if listed {
                 assert_eq!(answer, Ok(vec![IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)]));

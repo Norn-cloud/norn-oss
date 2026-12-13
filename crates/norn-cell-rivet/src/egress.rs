@@ -228,8 +228,14 @@ mod tests {
             let mut res = vec![at("93.184.216.34"), at(ip)];
             for host in [api, "metrics.internal.example", "METRICS.INTERNAL.EXAMPLE."] {
                 for _ in 0..2 {
-                    let answer = checked(host, res.clone(), &listed);
-                    assert_eq!(answer.ok(), (host != api).then(|| res.clone()));
+                    let check_oracle = |ips: &[SocketAddr]| {
+                        let allowed = host != api;
+                        assert_eq!(
+                            checked(host, ips.to_vec(), &listed).ok().as_deref(),
+                            allowed.then_some(ips)
+                        );
+                    };
+                    check_oracle(&res);
                     res.reverse();
                 }
             }

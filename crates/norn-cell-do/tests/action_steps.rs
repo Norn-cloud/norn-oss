@@ -44,7 +44,7 @@ fn melt(cell: &Cell) -> u16 {
 /// authority and the run completes; the decider's own caller is back after.
 #[test]
 fn an_approved_step_runs_as_the_starter() {
-    crate::hosted::with_command_id(|command_id| {
+    crate::hosted::run_property(|command_id| {
         let cell = cell();
         let decided = start_and_approve(&cell, OPERATOR, command_id);
         assert_eq!(decided["run"]["state"], json!("completed"), "{decided}");
@@ -87,7 +87,7 @@ fn an_approved_step_runs_as_the_starter() {
 /// and nothing is converted.
 #[test]
 fn a_decider_lends_the_run_none_of_its_rights() {
-    crate::hosted::with_command_id(|command_id| {
+    crate::hosted::run_property(|command_id| {
         let cell = cell();
         let decided = start_and_approve(&cell, MEMBER, command_id);
         assert_eq!(decided["run"]["state"], json!("failed_denied"), "{decided}");
@@ -113,7 +113,7 @@ fn a_decider_lends_the_run_none_of_its_rights() {
 /// action definition.
 #[test]
 fn a_parked_step_refuses_when_its_action_definition_changes() {
-    crate::hosted::with_command_id(|command_id| {
+    crate::hosted::run_property(|command_id| {
         let cell = cell();
         let (status, opened) = call(
             &cell,
@@ -315,7 +315,7 @@ fn decide_ask_review_without_driving(cell: &Cell, decision_id: &str, key: &str) 
 /// committed outcome and completes the run.
 #[test]
 fn retry_after_commit_and_definition_change_recovers_committed_outcome() {
-    crate::hosted::with_command_id(|command_id| {
+    crate::hosted::run_property(|command_id| {
         let cell = cell();
         let (status, opened) = call(
             &cell,
@@ -400,7 +400,7 @@ fn retry_after_commit_and_definition_change_recovers_committed_outcome() {
 /// `action_step.pin_mismatch` rather than `defs.stale`.
 #[test]
 fn an_approved_step_preserves_pin_mismatch_when_definitions_version_drifts() {
-    crate::hosted::with_command_id(|command_id| {
+    crate::hosted::run_property(|command_id| {
         let cell = step_cell::cell_on(
             norn_cell::engine::NativeEngine::open_in_memory().unwrap(),
             false,

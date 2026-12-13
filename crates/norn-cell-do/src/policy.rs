@@ -1057,7 +1057,11 @@ mod caller_slot_tests {
                             }
                         }
                         for (turn, value) in seen.into_iter().enumerate() {
-                            assert_eq!(value, (turn <= id).then(|| subject.clone()));
+                            crate::storage::assert_oracle(
+                                (turn, id),
+                                value,
+                                (turn <= id).then(|| subject.clone()),
+                            );
                         }
                     });
                 }

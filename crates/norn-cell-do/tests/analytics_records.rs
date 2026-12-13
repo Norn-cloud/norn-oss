@@ -414,7 +414,7 @@ fn a_loaded_datasets_grid_equals_the_native_grid_of_the_same_rows() {
                     rows.sort_by_key(Value::to_string);
                     rows
                 };
-                assert_eq!(sorted(got), sorted(want), "{name} {filter:?}");
+                crate::storage::assert_oracle((&name, &filter), sorted(got), sorted(want));
             }
         }
         let listed: Value =
@@ -445,7 +445,7 @@ fn a_loaded_datasets_grid_equals_the_native_grid_of_the_same_rows() {
 
 #[test]
 fn dataset_lineage_requires_values_and_sources_capabilities() {
-    crate::storage::check(|| {
+    crate::storage::check_property(|| {
         const LINEAGE_FIXTURES: &[(&str, &[&str])] = &[
             ("admin@demo", &["admin"]),
             ("member@demo", &["member"]),
@@ -590,7 +590,7 @@ fn load_contacts(
 
 #[test]
 fn dataset_point_reads_decide_the_fetched_row() {
-    crate::storage::check(|| {
+    crate::storage::check_property(|| {
         let scope = seed::demo_scope();
         let store = seed::provision(crate::storage::engine().unwrap(), &scope).expect("demo");
         let policy =
@@ -705,7 +705,7 @@ impl Transport for PanicTransport {
 
 #[test]
 fn dataset_markings_enforce_post_load_additions_and_profile_refusal() {
-    crate::storage::check(|| {
+    crate::storage::check_property(|| {
         use norn_api::analytics_routes::EngineQuestions;
         use norn_api::question_routes::AdHocQuestions;
         use norn_cell_do::questions::DerivedQuestions;

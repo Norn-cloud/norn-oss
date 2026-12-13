@@ -1091,7 +1091,11 @@ mod tests {
             symlink(&target, token(6)).unwrap();
             remove_stale_principal_tokens(&state, keep).unwrap();
             for index in 0..=6 {
-                assert_eq!(token(index).exists(), (1..=keep).contains(&index));
+                crate::storage::assert_oracle(
+                    (keep, index),
+                    token(index).exists(),
+                    (1..=keep).contains(&index),
+                );
             }
             for path in [
                 target,
@@ -1122,40 +1126,47 @@ mod tests {
             let removed = worker
                 .get_envs()
                 .filter_map(|(k, v)| v.is_none().then_some(k.to_owned()));
-            assert_eq!(
+            crate::storage::assert_oracle(
+                suffix,
                 removed.collect::<std::collections::BTreeSet<_>>(),
-                secrets.into_iter().collect()
+                secrets.into_iter().collect(),
             );
         }
     }
 
     #[test]
     fn cell_paths_cannot_escape_through_any_component() {
-        let (_dir, root) = project();
-        let outside = tempfile::tempdir().unwrap();
-        symlink(outside.path(), root.join("linked")).unwrap();
-        symlink(outside.path().join("x.sqlite"), root.join("cell.sqlite")).unwrap();
-        for path in [
-            "/tmp/other.sqlite",
-            "../other.sqlite",
-            ".norn/../../other.sqlite",
-            ".",
-            ".norn/.",
-            "",
-            "cell.sqlite",
-        ] {
-            assert_eq!(
-                cell_path(&root, path).err().unwrap().code,
-                "norn.project.cell_outside"
-            );
-        }
-        for depth in 0..5 {
-            let name = format!("{}cell.sqlite", "sub/".repeat(depth));
-            assert!(cell_path(&root, &format!(".norn/{name}")).is_ok());
-            let escaped = cell_path(&root, &format!("linked/{name}"));
-            assert_eq!(escaped.err().unwrap().code, "norn.project.cell_outside");
-        }
-        assert!(!outside.path().join("sub").exists());
+        crate::storage::run_property(|segment| {
+            let (_dir, root) = project();
+            let outside = tempfile::tempdir().unwrap();
+            symlink(outside.path(), root.join("linked")).unwrap();
+            symlink(outside.path().join("x.sqlite"), root.join("cell.sqlite")).unwrap();
+            for path in [
+                "/tmp/other.sqlite",
+                "../other.sqlite",
+                ".norn/../../other.sqlite",
+                ".",
+                ".norn/.",
+                "",
+                "cell.sqlite",
+            ] {
+                assert_eq!(
+                    cell_path(&root, path).err().unwrap().code,
+                    "norn.project.cell_outside"
+                );
+            }
+            for depth in 0..5 {
+                let name = format!("{}cell.sqlite", format!("{segment}/").repeat(depth));
+                assert!(cell_path(&root, &format!(".norn/{name}")).is_ok());
+                let escaped = cell_path(&root, &format!("linked/{name}"));
+                crate::storage::assert_oracle(
+                    depth,
+                    escaped.err().unwrap().code.to_string(),
+                    "norn.project.cell_outside".to_owned(),
+                );
+            }
+            assert!(!outside.path().join(segment).exists());
+        });
     }
 
     #[test]
@@ -1176,7 +1187,7 @@ mod tests {
             write_private(&token, &next).unwrap();
             let mut seen = String::new();
             std::io::Read::read_to_string(&mut reader, &mut seen).unwrap();
-            assert_eq!(seen, previous);
+            crate::storage::assert_oracle(mode, seen, previous);
             assert_eq!(std::fs::read_to_string(&token).unwrap(), next);
             previous = next;
         }
@@ -1210,7 +1221,7 @@ mod tests {
                     .code,
                 "norn.dev.unsafe_state"
             );
-            assert_eq!(target.exists(), exists);
+            crate::storage::assert_oracle(&target, target.exists(), exists);
             if exists {
                 assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
             }

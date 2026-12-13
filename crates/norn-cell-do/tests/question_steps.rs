@@ -652,7 +652,7 @@ fn question_guard_follows_sync_authority_markings_pin_and_overrides() {
 #[test]
 #[rustfmt::skip]
 fn approval_drift_fencing_decider_isolation_and_replay_gate() {
-crate::storage::check(|| {
+crate::storage::check_property(|| {
     type ApprovalDriftCase = (&'static str, Option<fn() -> Cell>, fn(&Cell));
     let dir = tempfile::tempdir().unwrap();
     let seed_db = dir.path().join("seed.sqlite");
@@ -728,7 +728,7 @@ crate::storage::check(|| {
 #[test]
 #[rustfmt::skip]
 fn unsynced_visibility_timer_wake_and_configured_bindings() {
-crate::storage::check(|| {
+crate::storage::check_property(|| {
     let cell = Cell::open(true, false);
     cell.ol_q(60_000, None, None);
     cell.stale_guard(false);
@@ -788,7 +788,7 @@ crate::storage::check(|| {
 #[test]
 #[rustfmt::skip]
 fn inherited_clearance_transitive_routes_transforms_and_isolation() {
-crate::storage::check(|| {
+crate::storage::check_property(|| {
     let obj_p = "/v1/objects/ops.TransitiveGuardRun/transitive";
     for synced in [true, false] {
         let c = Cell::open(true, false);
@@ -886,7 +886,7 @@ crate::storage::check(|| {
 #[test]
 #[rustfmt::skip]
 fn linked_targets_subtypes_keyed_revision_scenarios_and_named_runtime() {
-crate::storage::check(|| {
+crate::storage::check_property(|| {
     type LinkedTargetCase = (Vec<ArtifactEnvelope>, Hook<'static>, &'static str, &'static str, Option<&'static str>);
     let lg = |g: &str, l: &str, t: &str, d: Option<&str>| entity(g, json!({"properties": [amt_prop()], "links": [{"id": l, "target": t, "cardinality": {"to": "one", "from": "many"}}]}), d);
     let sub = |n: &str, b: &str, p: Value| entity(n, json!({"extends": b, "properties": p}), Some(b));

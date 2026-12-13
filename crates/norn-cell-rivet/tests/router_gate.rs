@@ -1,5 +1,3 @@
-//! Router gate and `SessionActor` invariant tests.
-
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use ed25519_dalek::{Signer as _, SigningKey};
 use http::StatusCode;
@@ -172,8 +170,13 @@ async fn standard_http_and_websocket_gate_verify_before_contacting_the_engine() 
             let before = n(&cz_h.1.0);
             let allow = tenant == org && (role == rr || role == "cloud.viewer");
             let reply = req(&cz_h, &cz, Some(&auth), None, None).await;
-            assert_eq!(reply.status(), if allow { 503 } else { 403 });
-            assert_eq!(n(&cz_h.1.0) > before, allow);
+            let assert_oracle = |contact| {
+                assert_eq!(
+                    (reply.status().as_u16(), contact),
+                    (if allow { 503 } else { 403 }, allow)
+                )
+            };
+            assert_oracle(n(&cz_h.1.0) > before);
         }
     }
     let bad = host(config::HostProfile::Standard, true, "dev").await;
@@ -199,13 +202,19 @@ fn session_capabilities_crdt_and_ifc_telemetry_invariants() {
     long.exp_ms = now.saturating_add(ttl).saturating_add(1);
     let (sig, mut hyd) = (s1.sign_control(&key, now, b"cmd"), LoroWireDriver::new());
     let vc = |bytes| s1.verify_control(&sig, &key, bytes, now).err();
-    for at in [now, cap.exp_ms.saturating_sub(1), cap.exp_ms] {
+    let check_oracle = |at| {
         let want = (at >= cap.exp_ms).then_some(Den::Expired);
         assert_eq!(s1.verify(&tok, &addr, at).err(), want);
         assert_eq!(s2.verify(&tok, &addr, at).err(), Some(Den::BadSignature));
         if want.is_none() {
             assert_eq!(s1.verify(&tok, &wrong, at).err(), Some(Den::WrongSession));
         }
+    };
+    for at in (now..=cap.exp_ms)
+        .step_by(10000)
+        .chain([cap.exp_ms.saturating_sub(1)])
+    {
+        check_oracle(at);
     }
     assert_eq!(s1.mint(long, now).err(), Some(Den::TooLong));
     assert_eq!((vc(b"cmd"), vc(b"bad")), (None, Some(Den::BadSignature)));

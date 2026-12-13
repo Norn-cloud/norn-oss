@@ -270,10 +270,7 @@ fn the_reference_record_is_reproducible_and_survives_restarts() {
     assert_eq!(first, in_memory_run(&main), "two fresh runs differ");
     let directory = tempfile::tempdir().unwrap();
     let restarted = reopened_run(&main, &directory.path().join("cell.sqlite"));
-    assert_eq!(
-        first, restarted,
-        "a restart between steps changed the record"
-    );
+    crate::storage::assert_oracle("reopen between every step", &restarted, &first);
 
     let steps = first["steps"].as_array().unwrap();
     assert_eq!(

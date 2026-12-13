@@ -67,7 +67,7 @@ fn the_engine_profile_equals_the_exact_profile_of_every_demo_type() {
             super::analytics_backend::ENGINE_ID.as_str(),
             "{name}"
         );
-        assert_eq!(profile_of(&engine), profile_of(&exact), "{name}");
+        crate::storage::assert_oracle(&name, profile_of(&engine), profile_of(&exact));
     }
 }
 
@@ -92,7 +92,7 @@ impl<F: Fn(&mut EngineAnswer) + Send + Sync> Transport for Edited<F> {
 
 #[test]
 fn a_derived_question_on_the_engine_is_grouped_by_the_unit_sources_it_leaves_free() {
-    crate::storage::check(|| {
+    crate::storage::check_property(|| {
         let (host, principals, _dir, transport) = engine_demo();
         let derived = DerivedQuestions::new([7; 32], host.scope().clone());
         let runtime = derived

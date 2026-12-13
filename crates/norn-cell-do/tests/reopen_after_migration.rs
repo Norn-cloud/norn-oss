@@ -256,7 +256,7 @@ impl Cell {
 
 #[test]
 fn a_migrated_and_backfilled_cell_opens_cold() {
-    crate::storage::check(|| {
+    crate::storage::check_property(|| {
         let directory = crate::storage::directory().unwrap();
         let path = directory.path().join("cell.sqlite");
         let mut cell = Cell::opened(&path);

@@ -101,7 +101,7 @@ fn decide(cell: &Cell, id: &str, auth: Option<&str>, body: &Value, now: u64) -> 
 /// who was first, and a non-decider sees nothing.
 #[test]
 fn a_decider_decides_once_and_the_run_moves_on() {
-    crate::hosted::with_command_id(|command_id| {
+    crate::hosted::run_property(|command_id| {
         let cell = cell();
         let run = start(&cell, command_id);
         assert_eq!(run["state"], json!("awaiting_perform_ask_review"));
@@ -202,7 +202,7 @@ fn a_decider_decides_once_and_the_run_moves_on() {
 /// Choice and note refusals point at the field; nothing is recorded.
 #[test]
 fn a_bad_choice_or_note_is_refused_and_records_nothing() {
-    crate::hosted::with_command_id(|command_id| {
+    crate::hosted::run_property(|command_id| {
         let cell = cell();
         start(&cell, command_id);
         let (_, page) = cell.get("/v1/decisions", "&state=pending", ADMIN);
@@ -246,7 +246,7 @@ fn a_bad_choice_or_note_is_refused_and_records_nothing() {
 /// role without (`member`), while stamping `decidedAt` from the host clock.
 #[test]
 fn decision_law_refusal_discloses_reason_by_policy_and_stamps_decided_at() {
-    crate::hosted::with_command_id(|command_id| {
+    crate::hosted::run_property(|command_id| {
         let patched = LOWERED.replace(
             "decider: {roles: ['admin', 'owner']}",
             "decider: {roles: ['admin', 'member', 'owner'], law: 'ops.refund.finance_limit'}",
@@ -341,7 +341,7 @@ impl norn_api::authz::Authorizer for OnlyDiscloseAction {
 /// solely to `norn.decision.decide`, never to the chosen option's `effect.action`.
 #[test]
 fn flow_decision_refusal_disclosure_binds_solely_to_decision_action() {
-    crate::hosted::with_command_id(|command_id| {
+    crate::hosted::run_property(|command_id| {
         let scope = analytics::analytics_scope();
         let opened = analytics::provision(NativeEngine::open_in_memory().unwrap(), &scope).unwrap();
         let policy =
@@ -394,7 +394,7 @@ fn flow_decision_refusal_disclosure_binds_solely_to_decision_action() {
 /// refusal-detail disclosure authority.
 #[test]
 fn flow_result_turn_refusal_preserves_422_and_discloses_no_operands() {
-    crate::hosted::with_command_id(|command_id| {
+    crate::hosted::run_property(|command_id| {
         let excess_facts = "map([1..40], {op: 'set', objectType: 'ops.ApproveRefundRun', key: slice.run.run_id, property: 'slots', value: {result: {outcome: 'approved'}}})";
         let target = "[{op: 'set', objectType: 'ops.ApproveRefundRun', key: slice.run.run_id, property: 'slots', value: {result: {outcome: 'approved'}}}, {op: 'transition', objectType: 'ops.ApproveRefundRun', key: slice.run.run_id, lifecycle: 'status', transition: 'to_completed'}]";
         let patched = LOWERED.replace(target, excess_facts);

@@ -270,7 +270,7 @@ fn load_past_disputes(disputed: &[usize], valid: usize) -> (u64, u64, u64, u32) 
 
 #[test]
 fn a_read_during_a_load_answers_before_the_load_ends() {
-    crate::storage::check(|| {
+    crate::storage::check_property(|| {
         let ((host, principals), export) = (host(), export());
         let mut history = json!({ "profile": export["profile"] });
         history["snapshot"] = Value::Array(
@@ -325,7 +325,7 @@ fn a_read_during_a_load_answers_before_the_load_ends() {
 
 #[test]
 fn a_load_commits_nothing_while_a_read_is_pinned() {
-    crate::storage::check(|| {
+    crate::storage::check_property(|| {
         let (host, principals) = host();
         let doc = json!({ "profile": export()["profile"], "snapshot": same_item(3) });
         let rows = norn_cell_do::recorded::Recorded::parse(&doc)
@@ -356,7 +356,7 @@ fn a_load_commits_nothing_while_a_read_is_pinned() {
 
 #[test]
 fn signed_worker_completion_and_batches_keep_row_lineage() {
-    crate::storage::check(|| {
+    crate::storage::check_property(|| {
         use norn_api::uploads::{
             S3Config, Store, sha256_hex,
             worker::{self, Batch, Domain, Format, Receipt, Sealed},
@@ -465,7 +465,7 @@ fn signed_worker_completion_and_batches_keep_row_lineage() {
 
 #[test]
 fn verified_upload_ingests_json_and_csv_into_admitted_mapping_with_real_clock_and_quarantine() {
-    crate::storage::check(|| {
+    crate::storage::check_property(|| {
         type UploadCall<'a> = dyn FnMut(&str, &str, u64, Option<&[u8]>) -> (u16, Value) + 'a;
         const REAL_MS: u64 = 1_796_294_400_000;
         let ((host, principals), mut connect) = (host(), connect());

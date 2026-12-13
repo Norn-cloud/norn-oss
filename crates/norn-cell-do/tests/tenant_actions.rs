@@ -158,7 +158,7 @@ fn denial(cell: &mut Cell) -> Response {
 
 #[test]
 fn tenant_actions_under_sqlite_spill_and_reopen() {
-    crate::storage::assert_all!(
+    crate::storage::assert_laws(&[
         an_action_is_callable_only_through_its_own_policy,
         kernel_call_records_are_read_by_admins_and_owners_only,
         relationship_and_context_conditions_never_permit,
@@ -167,8 +167,8 @@ fn tenant_actions_under_sqlite_spill_and_reopen() {
         an_unverified_principal_attribute_never_permits,
         outsiders_cannot_tell_a_vacant_scope_from_a_tenant_with_live_questions,
         a_member_reads_a_records_history_without_its_sources_or_the_calls_input,
-        compiled_v2_actions_and_timers_run_end_to_end_on_a_real_tenant
-    );
+        compiled_v2_actions_and_timers_run_end_to_end_on_a_real_tenant,
+    ]);
 }
 
 #[rustfmt::skip]
@@ -191,7 +191,7 @@ fn an_action_is_callable_only_through_its_own_policy() {
 #[test]
 #[rustfmt::skip]
 fn a_policy_that_does_not_compile_yields_none() {
-    crate::hosted::with_command_id(|suffix| {
+    crate::hosted::run_property(|suffix| {
     let mut artifacts = melt(Some(&access()));
     let mut broken = policy(POLICY, &[MELT_ACTION], &["admin"]);
     broken["payload"]["rules"][0]["resourceType"] = json!(format!("constitution.Unknown{}",suffix.replace('-',"")));
@@ -251,7 +251,7 @@ fn relationship_and_context_conditions_never_permit() {
 #[test]
 #[rustfmt::skip]
 fn cell_store_enforce_invariant_fences_cell_and_refuses_subsequent_writes() {
-crate::storage::with_command_id(|sample| {
+crate::storage::run_property(|sample| {
     use norn_kernel::{CellCommit, CellHost, CommitError};
     let dir = crate::storage::directory().unwrap();
     let all: Vec<norn_ir::ArtifactEnvelope> = base::SOURCES.iter().map(|t| serde_json::from_str(t).unwrap()).collect();
@@ -570,7 +570,7 @@ fn compiled_v2_actions_and_timers_run_end_to_end_on_a_real_tenant() {
 #[test]
 #[rustfmt::skip]
 fn action_policy_accepts_v2_owned_rows_and_rejects_unknown_policy_extensions() {
-    crate::hosted::with_command_id(|suffix| {
+    crate::hosted::run_property(|suffix| {
     let base_docs: Vec<norn_ir::ArtifactEnvelope> = base::SOURCES.iter().map(|t| serde_json::from_str(t).unwrap()).collect();
     let mut with_owned = v2_pack();
     with_owned.push(json!({"artifactId": "till.OrderLine.entity", "dependencies": [], "irVersion": "0.1", "kind": "entity", "lifecycle": "active", "name": "OrderLine", "namespace": "till",

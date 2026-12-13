@@ -191,7 +191,7 @@ fn outsider_requests(
     })
 }
 
-fn assert_outsider_responses_match(
+fn assert_differential(
     first: &mut Cell<NativeEngine>,
     second: &mut Cell<NativeEngine>,
     scope: &CellScope,
@@ -230,7 +230,7 @@ fn the_compiled_in_base_matches_the_reserved_seed() {
     let mut compiled: Vec<_> = base::SOURCES.iter().map(|text| j(text)).collect();
     seeded.sort_by_key(id);
     compiled.sort_by_key(id);
-    assert_eq!(compiled, seeded);
+    crate::storage::assert_oracle("reserved seed", compiled, seeded);
     let root = crate::hosted::root();
     for src in base::SOURCES {
         let path = format!("artifacts/{}.json", id(&j(src)));
@@ -259,14 +259,14 @@ fn the_compiled_in_base_matches_the_reserved_seed() {
 
 #[test]
 fn provision_under_sqlite_spill_and_reopen() {
-    crate::storage::assert_all!(
+    crate::storage::assert_laws(&[
         only_the_scoped_owner_can_provision_a_valid_submission,
         replay_keeps_the_receipt_and_pins_the_original_base,
         provisioned_connections_and_connector_access_follow_membership,
         only_verified_members_learn_that_a_scope_is_vacant,
         organizations_are_isolated_while_environments_share_principals,
-        runtime_types_and_completed_uploads_survive_restart
-    );
+        runtime_types_and_completed_uploads_survive_restart,
+    ]);
 }
 
 fn only_the_scoped_owner_can_provision_a_valid_submission() {
@@ -540,7 +540,7 @@ fn only_verified_members_learn_that_a_scope_is_vacant() {
         Some("Basic b3duZXI6b3duZXI=".into()),
     ];
     let callers = callers.each_ref().map(Option::as_deref);
-    assert_outsider_responses_match(&mut vacant, &mut served, &sc, &callers);
+    assert_differential(&mut vacant, &mut served, &sc, &callers);
     assert!(!vacant.t.is_provisioned());
     let keys = |doc: Value| doc.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
     let denied_keys = keys(json_of(&vacant.defs(None, NOW)));
@@ -639,7 +639,7 @@ fn organizations_are_isolated_while_environments_share_principals() {
     assert_eq!(declined, wrong(&mut cell_a, None));
 }
 
-fn fault_plan(
+fn assert_laws(
     env: (&Path, &CellScope, &str, &str),
     id: usize,
     (kind, tx, stmts): (K, u32, &[u32]),
@@ -705,7 +705,7 @@ fn a_fault_anywhere_in_provisioning_leaves_nothing_half_made() {
     let (vac, whole) = std::thread::scope(|s| {
         let mut handles = Vec::with_capacity(plans.len());
         for (id, plan) in plans.into_iter().enumerate() {
-            handles.push(s.spawn(move || fault_plan(env, id, plan)));
+            handles.push(s.spawn(move || assert_laws(env, id, plan)));
         }
         handles.into_iter().fold((0u32, 0u32), |(vac, whole), h| {
             let (v, w) = h.join().unwrap();
@@ -840,7 +840,7 @@ fn unopenable_cells_are_opaque_and_internal_failures_log_incidents() {
         Some(analyst.as_str()),
         Some("Bearer nonsense"),
     ];
-    assert_outsider_responses_match(&mut broken, &mut vacant, &scope, &callers);
+    assert_differential(&mut broken, &mut vacant, &scope, &callers);
     for role in ROLES {
         let doc = problem(&broken.defs(Some(&ua(role)), NOW), 503, codes::UNOPENABLE);
         let exp = doc["explanation"].as_str().unwrap_or_default();

@@ -104,14 +104,14 @@ fn defs_at(demo: &Demo, authorization: Option<&str>, now: u64) -> server::Respon
 
 #[test]
 fn tokens_under_sqlite_spill_and_reopen() {
-    crate::storage::assert_all!(
+    crate::storage::assert_laws(&[
         signed_session_authority_matches_the_scope_and_credential_model,
         access_documents_agree_with_declared_grants,
         anonymous_foreign_and_out_of_scope_access_reads_share_the_denial,
         jwks_refresh_expiry_and_retry_intervals_enforce_s3,
         clock_rollbacks_stay_denied_until_a_fresh_jwks_refetch,
-        provisioning_a_served_cell_tells_only_its_owner_that_it_exists
-    );
+        provisioning_a_served_cell_tells_only_its_owner_that_it_exists,
+    ]);
 }
 
 fn signed_session_authority_matches_the_scope_and_credential_model() {

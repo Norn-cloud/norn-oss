@@ -173,7 +173,7 @@ fn text(value: &str) -> RuntimeValue {
 
 #[test]
 fn the_verified_caller_resolves_its_own_values_under_a_named_policy_version() {
-    crate::storage::with_command_id(|sample| {
+    crate::storage::run_property(|sample| {
         let actor = format!("user:{sample}");
         let actor = actor.as_str();
         let fixture = Fixture::new();
@@ -213,7 +213,7 @@ fn the_verified_caller_resolves_its_own_values_under_a_named_policy_version() {
 
 #[test]
 fn another_actor_another_scope_or_an_unissued_actor_kind_resolves_nothing() {
-    crate::storage::with_command_id(|sample| {
+    crate::storage::run_property(|sample| {
         let actor = format!("user:{sample}");
         let actor = actor.as_str();
         let fixture = Fixture::new();
@@ -241,7 +241,7 @@ fn another_actor_another_scope_or_an_unissued_actor_kind_resolves_nothing() {
 
 #[test]
 fn without_a_verified_member_or_an_installed_policy_nothing_resolves() {
-    crate::storage::with_command_id(|sample| {
+    crate::storage::run_property(|sample| {
         let actor = format!("user:{sample}");
         let actor = actor.as_str();
         let fixture = Fixture::new();
@@ -255,7 +255,7 @@ fn without_a_verified_member_or_an_installed_policy_nothing_resolves() {
 
 #[test]
 fn the_cells_policy_resolves_for_the_requests_caller_and_never_for_an_acting_one() {
-    crate::storage::with_command_id(|sample| {
+    crate::storage::run_property(|sample| {
         let actor = format!("user:{sample}");
         let actor = actor.as_str();
         let fixture = Fixture::new();

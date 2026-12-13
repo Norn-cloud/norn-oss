@@ -302,7 +302,7 @@ mod tests {
 
     #[test]
     fn the_synthetic_exports_load_whole_snapshot_and_incremental() {
-        crate::storage::check(|| {
+        crate::storage::check_property(|| {
             let admitted = crate::dev::admit::admit(
                 &artifacts(),
                 1_000,

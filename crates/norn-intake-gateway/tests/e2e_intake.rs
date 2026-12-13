@@ -389,7 +389,7 @@ fn assert_linked_pricing_and_search(
     Ok(())
 }
 
-fn assert_non_member_and_widening_controls(
+fn assert_oracle(
     vault: &ScopedIntakeVault,
     scope: &GroupScope,
     alex: MemberId,
@@ -535,13 +535,13 @@ fn end_to_end_whatsapp_zip_intake_and_strict_membership_scope() -> TestResult {
 
     assert_member_artifacts(&vault, &alex_caller)?;
     assert_linked_pricing_and_search(&vault, &alex_caller, &product_query)?;
-    assert_non_member_and_widening_controls(&vault, &scope, alex, &sam, outsider, &product_query)?;
+    assert_oracle(&vault, &scope, alex, &sam, outsider, &product_query)?;
     Ok(())
 }
 
 #[test]
 fn cloudflare_ai_gateway_headers_and_fallback_routing() -> TestResult {
-    for status in 400..=599 {
+    let check_oracle = |status| -> TestResult {
         let mut cfg = GatewayConfig::new("acct-123", "intake-gw")?;
         cfg.auth = GatewayAuth::AuthenticatedGateway {
             api_token: "cf-api-token".to_owned(),
@@ -600,25 +600,25 @@ fn cloudflare_ai_gateway_headers_and_fallback_routing() -> TestResult {
             assert_eq!(header("cf-aig-cache-ttl"), Some("300"));
             assert_eq!(header("cf-aig-collect-log"), Some("true"));
         }
+        Ok(())
+    };
+    for status in 400..=599 {
+        check_oracle(status)?;
     }
     Ok(())
 }
 
 #[test]
 fn gateway_schema_and_zip_traversal_guards_fail_closed() -> TestResult {
-    for dim in [
-        0,
-        128,
-        EMBEDDING_DIM.saturating_sub(1),
-        EMBEDDING_DIM,
-        EMBEDDING_DIM.saturating_add(1),
-    ] {
-        let bad_vec = MultimodalEmbedding::new(EMBEDDING_GEMMA_2_MODEL, vec![1.0_f32; dim]);
-        if dim == EMBEDDING_DIM {
-            assert!(bad_vec.is_ok());
-        } else {
-            assert!(matches!(bad_vec, Err(GatewayError::SchemaViolation(_))));
+    let check_oracle = |dim| {
+        let result = MultimodalEmbedding::new(EMBEDDING_GEMMA_2_MODEL, vec![1.0_f32; dim]);
+        assert_eq!(result.is_ok(), dim == EMBEDDING_DIM);
+        if dim != EMBEDDING_DIM {
+            assert!(matches!(result, Err(GatewayError::SchemaViolation(_))));
         }
+    };
+    for dim in 0..=EMBEDDING_DIM.saturating_add(1) {
+        check_oracle(dim);
     }
 
     let bad_transport = ReplayGatewayTransport::new();

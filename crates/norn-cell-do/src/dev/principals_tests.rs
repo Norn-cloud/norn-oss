@@ -238,7 +238,7 @@ impl Lab {
 
 #[test]
 fn a_named_principal_decides_only_a_decision_its_roles_may() {
-    crate::storage::with_command_id(|sample| {
+    crate::storage::run_property(|sample| {
         let lab = lab();
         let (status, _) = lab.act(
             CLERK,
@@ -282,7 +282,7 @@ fn a_named_principal_decides_only_a_decision_its_roles_may() {
 /// reviewer hold every one.
 #[test]
 fn a_named_principal_holds_no_hosted_admin_operation_its_roles_lack() {
-    crate::storage::with_command_id(|sample| {
+    crate::storage::run_property(|sample| {
         let lab = lab();
         let admin = || {
             [
@@ -344,7 +344,7 @@ fn a_named_principal_holds_no_hosted_admin_operation_its_roles_lack() {
 /// table does not name decides nothing, even a decision naming that role.
 #[test]
 fn a_named_principal_decides_only_with_a_hosted_grant() {
-    crate::storage::with_command_id(|sample| {
+    crate::storage::run_property(|sample| {
         let lab = lab();
         assert!(!lab.authorize(sample, Operation::ReadDefinitions));
         let decide = |roles: &[&str]| Operation::Decide {

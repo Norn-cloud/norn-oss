@@ -28,7 +28,7 @@ fn post(
 
 #[test]
 fn http_and_mcp_optimize_route_solves_and_enforces_contracts() {
-    crate::storage::check(|| -> Result<(), Box<dyn std::error::Error>> {
+    crate::storage::check_property(|| -> Result<(), Box<dyn std::error::Error>> {
         let (h, p) = demo_cell()?;
         let milp: Value = serde_json::from_str(
             r#"{"kind":"milp","variables":[{"name":"x","kind":"binary","lower":0,"upper":1},{"name":"y","kind":"integer","lower":0,"upper":4}],"constraints":[{"name":"cap","sense":"le","rhs":5.0,"terms":{"x":2.0,"y":1.0}}],"stages":[{"tier":"operational_target","label":"primary","sense":"maximize","constant":0.0,"epsilonTolerance":0.0,"terms":{"x":4.0,"y":3.0}}],"decisionEconomics":{"decisionId":"stock.order","kind":"newsvendor_quantile","underageCost":9.0,"overageCost":1.0,"criticalFractile":0.9}}"#,
@@ -76,7 +76,7 @@ fn http_and_mcp_optimize_route_solves_and_enforces_contracts() {
 
 #[test]
 fn http_compose_route_enforces_authz_validation_and_semantics() {
-    crate::storage::check(|| -> Result<(), Box<dyn std::error::Error>> {
+    crate::storage::check_property(|| -> Result<(), Box<dyn std::error::Error>> {
         let (h, p) = demo_cell()?;
         let (h_a, h_b) = ("aa".repeat(32), "bb".repeat(32));
         let payload: Value = serde_json::from_str(&format!(

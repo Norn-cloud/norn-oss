@@ -585,7 +585,7 @@ fn isolation_matrix_covers_the_dispatch_routes_and_the_tools_an_owner_sees() {
         for (method, path, _) in cases {
             assert!(!path.contains('{'), "unfilled route template: {path}");
             assert_eq!(Route::of(&path), Some(*route), "{method} {path}");
-            assert_eq!(method, route.signature().0);
+            crate::storage::assert_oracle(&path, method, route.signature().0);
         }
     }
     let list = host.at(
@@ -622,7 +622,7 @@ fn outsiders() -> &'static [Option<String>] {
     })
 }
 
-fn assert_outsider_matrix(
+fn assert_differential(
     host: &mut Host,
     vacant: &mut Host,
     ids: &Ids,
@@ -665,7 +665,7 @@ fn another_tenants_principal_at_b_learns_nothing() {
     assert_eq!(own.response.status, 200);
     let [object, decision, run, _, guard, upload, _] = ids.names();
     let private = [object, decision, run, guard, upload];
-    let compared = assert_outsider_matrix(&mut b, &mut nowhere, &ids, &queries, &private);
+    let compared = assert_differential(&mut b, &mut nowhere, &ids, &queries, &private);
     assert!(compared > 4000);
     assert_eq!(
         send(&mut b, "GET", ITEMS, &at, Some(&owner), "").response,
@@ -734,7 +734,7 @@ fn a_member_naming_another_tenant_in_its_own_cell_learns_nothing() {
                     "{role}: {method} {path}?{named_at}",
                 );
                 if other_scope {
-                    assert_eq!(named.engine, empty.engine);
+                    crate::storage::assert_oracle(path, named.engine, empty.engine);
                     assert!(!(200..300).contains(&named.response.status));
                 } else {
                     for id in [&ids.decision, &ids.run] {
@@ -837,7 +837,7 @@ fn an_outsider_at_a_cell_with_metrics_and_a_dataset_learns_nothing() {
         question: analytics::QUESTION,
     };
     assert!(
-        assert_outsider_matrix(
+        assert_differential(
             &mut b,
             &mut nowhere,
             &ids,
@@ -865,7 +865,11 @@ fn the_storage_free_gate_answers_outsiders_as_the_cell_does() {
             let gated = gate.outsider::<Counting>(&tokens, &req).unwrap();
             let served = send(&mut b, method, &path, &at, outsider.as_deref(), &body);
             assert_eq!(gated.status, served.response.status, "{method} {path}");
-            assert_eq!(without_incident_ids(&gated.body), served.response.body);
+            crate::storage::assert_oracle(
+                &path,
+                without_incident_ids(&gated.body),
+                served.response.body,
+            );
             assert_eq!(tokens.resolves.get(), served.resolves);
             compared += 1;
         }
@@ -948,7 +952,7 @@ fn park_direct_call(b: &mut Host, key: &str) -> String {
 
 #[test]
 fn a_parked_call_by_id_is_its_requesters_alone() {
-    crate::storage::with_command_id(|key| {
+    crate::storage::run_property(|key| {
         let scope_b = seed::demo_scope();
         let mut b = provisioned(&scope_b);
         let parked = park_direct_call(&mut b, key);

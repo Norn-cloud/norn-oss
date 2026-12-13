@@ -127,12 +127,12 @@ fn read_err_status(
 
 #[test]
 fn read_policy_under_sqlite_spill_and_reopen() {
-    crate::storage::assert_all!(
+    crate::storage::assert_laws(&[
         foreign_scope_and_undeclared_types_are_denied_with_one_document,
         a_kept_grant_is_never_another_caller_s_or_borrowed_by_a_service,
         a_model_change_replaces_every_kept_grant,
-        production_read_policy_and_tenant_wire_fail_closed_result_authorizer
-    );
+        production_read_policy_and_tenant_wire_fail_closed_result_authorizer,
+    ]);
 }
 
 fn foreign_scope_and_undeclared_types_are_denied_with_one_document() {

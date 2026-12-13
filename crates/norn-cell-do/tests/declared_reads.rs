@@ -178,7 +178,7 @@ fn provisioned(path: &Path) -> TestResult<Cell> {
 
 #[test]
 fn due_work_runs_under_the_current_read_rules() {
-    crate::storage::check(|| -> TestResult {
+    crate::storage::check_property(|| -> TestResult {
         let dir = crate::storage::directory()?;
         let mut cell = provisioned(&dir.path().join("till.sqlite"))?;
         let (status, body) = cell.get("/v1/definitions", "manager@demo");
@@ -231,7 +231,7 @@ fn counts(cell: &mut Cell, who: &str) -> TestResult<Option<u64>> {
 
 #[test]
 fn point_list_and_counts_follow_the_declared_till_rules() {
-    crate::storage::check(|| -> TestResult {
+    crate::storage::check_property(|| -> TestResult {
         let dir = crate::storage::directory()?;
         let mut cell = provisioned(&dir.path().join("till.sqlite"))?;
 

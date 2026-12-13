@@ -243,13 +243,13 @@ impl Cell {
 
 #[test]
 fn held_back_under_sqlite_spill_and_reopen() {
-    crate::storage::assert_all!(
+    crate::storage::assert_laws(&[
         a_held_back_invoice_is_read_and_corrected_through_its_own_routes,
         a_host_without_its_lineage_key_says_so_to_its_members,
         a_link_law_change_is_checked_against_the_stored_documents,
         a_law_reads_the_default_the_migration_gives_a_linked_target,
-        a_host_install_is_checked_against_the_stored_documents
-    );
+        a_host_install_is_checked_against_the_stored_documents,
+    ]);
 }
 
 fn a_held_back_invoice_is_read_and_corrected_through_its_own_routes() {
@@ -347,7 +347,7 @@ impl Cell {
 #[test]
 #[allow(clippy::too_many_lines, reason = "one correction, read top to bottom")]
 fn an_agent_reads_why_an_invoice_is_held_and_corrects_it_through_mcp() {
-    crate::storage::check(|| {
+    crate::storage::check_property(|| {
         let directory = crate::storage::directory().unwrap();
         let mut cell = loaded(&directory.path().join("a.sqlite"));
         let listed = cell.mcp("admin", "", &json!({}));

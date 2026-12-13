@@ -156,7 +156,7 @@ fn provisioned(path: &Path) -> Cell {
 
 #[test]
 fn a_pack_is_planned_and_applied_on_a_running_cell() {
-    crate::hosted::with_command_id(|command_id| {
+    crate::hosted::run_property(|command_id| {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("cell.sqlite");
         let mut cell = provisioned(&path);
@@ -294,7 +294,7 @@ impl Cell {
 
 #[test]
 fn failed_gate_changes_leave_actions_absent_and_a_valid_apply_gates_every_call() {
-    crate::hosted::with_command_id(|command_id| {
+    crate::hosted::run_property(|command_id| {
         let dir = tempfile::tempdir().unwrap();
         let mut cell = provisioned(&dir.path().join("cell.sqlite"));
         let base = cell.version();
@@ -463,7 +463,7 @@ fn an_agent_plans_and_applies_a_pack_through_mcp() {
 
 #[test]
 fn an_agent_applies_a_pack_with_its_gate_through_mcp() {
-    crate::hosted::with_command_id(|command_id| {
+    crate::hosted::run_property(|command_id| {
         let directory = tempfile::tempdir().unwrap();
         let mut cell = provisioned(&directory.path().join("cell.sqlite"));
         let base = cell.version();
@@ -513,7 +513,7 @@ fn an_agent_applies_a_pack_with_its_gate_through_mcp() {
 
 #[test]
 fn a_change_moves_a_gate_and_replaces_it() {
-    crate::hosted::with_command_id(|key| {
+    crate::hosted::run_property(|key| {
         const OTHER: &str = "canon.valuation_policy.set";
         let directory = tempfile::tempdir().unwrap();
         let mut cell = provisioned(&directory.path().join("cell.sqlite"));
@@ -676,7 +676,7 @@ impl Cell {
 
 #[test]
 fn principal_inputs_survive_a_rollback_and_a_restart() {
-    crate::hosted::with_command_id(|command_id| {
+    crate::hosted::run_property(|command_id| {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("cell.sqlite");
         let mut cell = provisioned(&path);
@@ -753,7 +753,7 @@ fn principal_inputs_survive_a_rollback_and_a_restart() {
 
 #[test]
 fn a_request_body_carrying_principal_is_refused_on_the_action_and_decide_routes() {
-    crate::hosted::with_command_id(|command_id| {
+    crate::hosted::run_property(|command_id| {
         let directory = tempfile::tempdir().unwrap();
         let mut cell = provisioned(&directory.path().join("cell.sqlite"));
         let base = cell.version();
@@ -887,7 +887,7 @@ impl Cell {
 
 #[test]
 fn an_approved_call_resolves_principal_inputs_on_its_requesters_own_retry() {
-    crate::hosted::with_command_id(|command_id| {
+    crate::hosted::run_property(|command_id| {
         let directory = tempfile::tempdir().unwrap();
         let mut cell = provisioned(&directory.path().join("cell.sqlite"));
         cell.ruled(&[
@@ -933,7 +933,7 @@ fn an_approved_call_resolves_principal_inputs_on_its_requesters_own_retry() {
 
 #[test]
 fn a_flow_step_calling_for_its_starter_resolves_no_principal_input() {
-    crate::hosted::with_command_id(|command_id| {
+    crate::hosted::run_property(|command_id| {
         let directory = tempfile::tempdir().unwrap();
         let mut cell = provisioned(&directory.path().join("cell.sqlite"));
         cell.ruled(&[]);

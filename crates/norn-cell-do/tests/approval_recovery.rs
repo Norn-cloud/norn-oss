@@ -296,7 +296,7 @@ fn restore(path: &Path, target: &Path, directory: &Path) {
 
 #[test]
 fn a_rivals_commit_cannot_be_attributed_to_the_original_approval() {
-    crate::hosted::with_command_id(|command_id| {
+    crate::hosted::run_property(|command_id| {
         let directory = tempfile::tempdir().unwrap();
         for rival_key in ["operator-1", command_id] {
             let path = directory.path().join(format!("{rival_key}.sqlite"));
@@ -433,7 +433,7 @@ enum OutcomeDelivery {
     ApprovalReplay,
 }
 
-fn assert_committed_outcome_delivery(delivery: OutcomeDelivery) {
+fn assert_laws(delivery: OutcomeDelivery) {
     let directory = tempfile::tempdir().unwrap();
     for (path, id) in undelivered(directory.path()) {
         let reopened = cell_on(file(&path), false);
@@ -478,7 +478,7 @@ fn assert_committed_outcome_delivery(delivery: OutcomeDelivery) {
 #[test]
 fn recorded_step_outcomes_survive_wake_and_approval_replay() {
     for delivery in [OutcomeDelivery::Wake, OutcomeDelivery::ApprovalReplay] {
-        assert_committed_outcome_delivery(delivery);
+        assert_laws(delivery);
     }
 }
 
@@ -594,7 +594,7 @@ fn convert_status<E: SqlEngine>(cell: &Cell<E>) -> Value {
     run["steps"][1]["status"].clone()
 }
 
-fn assert_unowned_outcome_rejected(path: &Path, recover: impl FnOnce(&Cell)) {
+fn assert_oracle(path: &Path, recover: impl FnOnce(&Cell)) {
     before_ownership(path);
     let cell = cell_on(file(path), false);
     let (_, before) = melt(&cell);
@@ -605,46 +605,39 @@ fn assert_unowned_outcome_rejected(path: &Path, recover: impl FnOnce(&Cell)) {
 }
 
 #[test]
-fn a_record_under_a_steps_key_its_attempt_never_committed_is_never_replayed_as_its_outcome() {
-    let directory = tempfile::tempdir().unwrap();
-    let crashes = crashes_leaving(directory.path(), (true, true), asked, &approve_crashing);
-    let mut tried = 0;
-    for (path, _ask) in crashes {
-        if run_state(&cell_on(file(&path), false)) == json!("completed")
-            || step_result_recorded(&path)
-        {
-            continue;
-        }
-        tried += 1;
-        assert_unowned_outcome_rejected(&path, |cell| {
-            assert_status(start(cell), 200);
-        });
-    }
-    assert!(
-        tried > 0,
-        "no crash point leaves the call committed and its step pending"
-    );
-}
-
-#[test]
 fn an_unowned_record_under_a_steps_key_is_never_its_recovered_outcome() {
-    let directory = tempfile::tempdir().unwrap();
-    let mut tried = 0;
-    for (path, _id) in undelivered(directory.path()) {
-        if step_result_recorded(&path) {
-            continue;
+    for delivery in [OutcomeDelivery::Wake, OutcomeDelivery::ApprovalReplay] {
+        let directory = tempfile::tempdir().unwrap();
+        let crashes = match delivery {
+            OutcomeDelivery::Wake => undelivered(directory.path()),
+            OutcomeDelivery::ApprovalReplay => {
+                crashes_leaving(directory.path(), (true, true), asked, &approve_crashing)
+            }
+        };
+        let mut tried = false;
+        for (path, _) in crashes {
+            if run_state(&cell_on(file(&path), false)) == json!("completed")
+                || step_result_recorded(&path)
+            {
+                continue;
+            }
+            tried = true;
+            assert_oracle(&path, |cell| match delivery {
+                OutcomeDelivery::ApprovalReplay => {
+                    assert_status(start(cell), 200);
+                }
+                OutcomeDelivery::Wake => {
+                    let due = next_due(&cell.host).unwrap().expect("the outcome is due");
+                    let woke = wake(cell, due.max(NOW * 1000));
+                    assert_eq!(woke.steps, 1, "{woke:?}");
+                }
+            });
         }
-        tried += 1;
-        assert_unowned_outcome_rejected(&path, |cell| {
-            let due = next_due(&cell.host).unwrap().expect("the outcome is due");
-            let woke = wake(cell, due.max(NOW * 1000));
-            assert_eq!(woke.steps, 1, "{woke:?}");
-        });
+        assert!(
+            tried,
+            "no crash point leaves the call committed and step pending"
+        );
     }
-    assert!(
-        tried > 0,
-        "no crash point leaves the step's result unrecorded"
-    );
 }
 
 fn without_attempt(path: &Path) {
@@ -818,7 +811,7 @@ fn approve_racing_a_revision<E: SqlEngine>(cell: &Cell<E>, id: &str) {
 
 #[test]
 fn of_two_approvals_of_a_steps_call_the_later_commit_binds() {
-    crate::hosted::with_command_id(|command_id| {
+    crate::hosted::run_property(|command_id| {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("cell.sqlite");
         let first = parked_step(&path);
@@ -851,7 +844,7 @@ fn of_two_approvals_of_a_steps_call_the_later_commit_binds() {
 
 #[test]
 fn a_recorded_refusal_stays_final_when_the_call_commits_under_another_approval() {
-    crate::hosted::with_command_id(|command_id| {
+    crate::hosted::run_property(|command_id| {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("cell.sqlite");
         let id = parked(&path);

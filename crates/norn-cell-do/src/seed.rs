@@ -214,7 +214,7 @@ mod tests {
 
     #[test]
     fn label_catalogs_change_no_model_and_no_seeded_fact() {
-        crate::storage::check(|| {
+        crate::storage::check_property(|| {
             let labelled: Vec<ArtifactEnvelope> = serde_json::from_str(DEFINITIONS).unwrap();
             let plain: Vec<ArtifactEnvelope> = labelled
                 .iter()
@@ -333,7 +333,7 @@ mod tests {
     /// and the cell keeps its definitions; nothing bypasses the live check.
     #[test]
     fn a_seed_upgrade_is_refused_over_rows_its_laws_break() {
-        crate::storage::check(|| {
+        crate::storage::check_property(|| {
             let directory = crate::storage::directory().unwrap();
             let path = directory.path().join("seed.sqlite");
             let open = || crate::storage::open(&path, norn_cell::StoreOptions::default()).unwrap();

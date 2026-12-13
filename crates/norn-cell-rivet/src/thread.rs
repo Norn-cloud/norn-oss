@@ -264,20 +264,24 @@ async fn actor_jobs_keep_fifo_and_use_only_the_shared_workers() -> anyhow::Resul
         .ok_or_else(|| anyhow::anyhow!("deadline overflow"))?;
     let rpc = tokio::spawn(crate::fork::rpc(limit, async { Ok(blocked.await?) }));
     let mut replies = Vec::new();
-    for _ in 0..128 {
+    for index in 0_u32..128 {
         let mailbox = pool.register(|| Rc::new(0_u32))?;
-        for expected in [0_u32, 1, 2] {
+        for expected in 0..(index % 8).saturating_add(3) {
             let work = move |seq: &mut Rc<u32>| {
-                assert_eq!(**seq, expected);
-                *seq = Rc::new(expected.saturating_add(1));
-                std::thread::current().id()
+                let observed = **seq;
+                *seq = Rc::new(observed.saturating_add(1));
+                (index, expected, observed, std::thread::current().id())
             };
             replies.push(mailbox.submit(work, |_| {}).await?);
         }
     }
     let mut workers = std::collections::HashSet::new();
     for reply in replies {
-        workers.insert(tokio::time::timeout(std::time::Duration::from_secs(5), reply).await???);
+        let (mailbox, expected, observed, worker) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), reply).await???;
+        let assert_oracle = |index| assert_eq!(observed, index, "mailbox {mailbox}");
+        assert_oracle(expected);
+        workers.insert(worker);
     }
     assert!(workers.len() == WORKERS && !rpc.is_finished());
     anyhow::ensure!(release.send(()).is_ok(), "cancelled");

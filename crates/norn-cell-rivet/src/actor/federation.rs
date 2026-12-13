@@ -128,10 +128,21 @@ async fn bounded_reply<T>(reply: impl Future<Output = Option<T>>) -> Option<T> {
 
 #[tokio::test(start_paused = true)]
 async fn stalled_delivery_leaves_time_for_recovery() {
-    use std::task::Poll::{Pending, Ready};
-    for (state, want) in [(Pending, None), (Ready(Some(1)), Some(1))] {
-        assert_eq!(bounded_reply(std::future::poll_fn(|_| state)).await, want);
+    let assert_oracle = async |delay| {
+        let mut clock = tokio::time::interval(delay);
+        clock.tick().await;
+        let reply = async {
+            clock.tick().await;
+            Some(delay)
+        };
+        let observed = bounded_reply(reply).await;
+        assert_eq!(observed, (delay < reply_limit()).then_some(delay));
+    };
+    for ms in (1..super::RECOVERY_MS).step_by(101) {
+        assert_oracle(std::time::Duration::from_millis(ms)).await;
     }
+    let stalled = std::future::pending::<Option<()>>();
+    assert_eq!(bounded_reply(stalled).await, None);
 }
 
 impl CellActor {

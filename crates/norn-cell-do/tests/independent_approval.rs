@@ -205,7 +205,7 @@ fn decide_as(cell: &Cell, as_caller: Caller, id: &str, now: u64) -> Option<u16> 
 
 #[test]
 fn two_sessions_of_one_person_never_approve_a_call() {
-    crate::storage::check(|| -> Checked {
+    crate::storage::check_property(|| -> Checked {
         let cell = cell();
         gate(&cell)?;
         let nobody = caller("operator@steps", "user", None);
@@ -237,7 +237,7 @@ fn two_sessions_of_one_person_never_approve_a_call() {
 
 #[test]
 fn an_approval_runs_only_the_commit_it_was_granted_for() {
-    crate::storage::check(|| -> Checked {
+    crate::storage::check_property(|| -> Checked {
         let directory = crate::storage::directory()?;
         let path = directory.path().join("cell.sqlite");
         approved_on(&path)?;
@@ -263,7 +263,7 @@ fn an_approval_runs_only_the_commit_it_was_granted_for() {
 
 #[test]
 fn a_requester_revoked_after_the_approval_commits_nothing() {
-    crate::storage::check(|| -> Checked {
+    crate::storage::check_property(|| -> Checked {
         let directory = crate::storage::directory()?;
         let path = directory.path().join("cell.sqlite");
         approved_on(&path)?;

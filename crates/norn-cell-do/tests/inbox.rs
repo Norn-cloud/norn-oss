@@ -155,11 +155,11 @@ fn section<'a>(inbox: &'a Value, kind: &str) -> &'a Value {
 
 #[test]
 fn inbox_under_sqlite_spill_and_reopen() {
-    crate::storage::assert_all!(
+    crate::storage::assert_laws(&[
         held_back_records_are_grouped_by_law_with_the_fix_only_for_who_may_make_it,
         a_marked_name_is_a_pseudonym_for_every_caller_and_the_fix_stays,
-        a_connection_whose_connector_is_not_installed_is_not_a_failed_source
-    );
+        a_connection_whose_connector_is_not_installed_is_not_a_failed_source,
+    ]);
 }
 
 fn held_back_records_are_grouped_by_law_with_the_fix_only_for_who_may_make_it() {

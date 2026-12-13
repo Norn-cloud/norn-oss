@@ -415,7 +415,7 @@ fn assert_cas_overwrite(
 
 #[test]
 fn saved_view_admits_space_columns_cas_overwrite_and_retire_undo() {
-    crate::storage::check(|| -> TestResult {
+    crate::storage::check_property(|| -> TestResult {
         let dir = crate::storage::directory()?;
         let mut cell = provisioned(&dir.path().join("funnel.sqlite"), &funnel_artifacts())?;
 

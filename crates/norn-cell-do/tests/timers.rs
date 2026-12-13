@@ -277,46 +277,49 @@ fn failing_items_never_starve_a_healthy_one() {
 /// expires it again, so the run ends `failed_expired`.
 #[test]
 fn a_failed_expiry_commit_is_resumed_after_a_reopen() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("cell.sqlite");
-    let faults = FaultSwitch::default();
-    let file = || NativeEngine::open(&path, StoreOptions::default()).unwrap();
-    let cell = cell_on(FaultEngine::new(file(), faults.clone()));
-    started(&cell, ASK, "ops.approve_refund");
-    let deadline = next_due(&cell.host)
-        .unwrap()
-        .expect("the decision's deadline");
-    let waiting = state(&cell);
+    crate::storage::assert_hegel(4, |case| {
+        let late = u64::from(case.draw(integers::<u16>()));
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cell.sqlite");
+        let faults = FaultSwitch::default();
+        let file = || NativeEngine::open(&path, StoreOptions::default()).unwrap();
+        let cell = cell_on(FaultEngine::new(file(), faults.clone()));
+        started(&cell, ASK, "ops.approve_refund");
+        let deadline = next_due(&cell.host)
+            .unwrap()
+            .expect("the decision's deadline");
+        let waiting = state(&cell);
 
-    faults.arm(EngineFault {
-        kind: EngineFaultKind::Io,
-        transaction: 1,
-        at_statement: 0,
+        faults.arm(EngineFault {
+            kind: EngineFaultKind::Io,
+            transaction: 1,
+            at_statement: 0,
+        });
+        let failed = run_due(&cell.host, at(deadline.saturating_add(late))).unwrap();
+        assert!(faults.disarm(), "the resolving commit was faulted");
+        assert_eq!(
+            (failed.decisions, failed.failed.len()),
+            (0, 1),
+            "{failed:?}"
+        );
+        assert_eq!(state(&cell), waiting);
+        let retry = deadline.saturating_add(late) + norn_api::timers::STUCK_RETRY_MS;
+        assert_eq!(failed.next, Some(retry));
+        assert_eq!(next_due(&cell.host).unwrap(), Some(retry));
+        drop(cell);
+
+        let reopened = cell_on(file());
+        assert_eq!(next_due(&reopened.host).unwrap(), Some(retry));
+        assert!(!run_due(&reopened.host, at(retry - 1)).unwrap().committed());
+        let resumed = run_due(&reopened.host, at(retry)).unwrap();
+        assert_eq!(resumed.decisions, 1, "{resumed:?}");
+        assert_eq!(state(&reopened), json!("failed_expired"));
+        assert_eq!(next_due(&reopened.host).unwrap(), None);
+        assert_eq!(
+            run_due(&reopened.host, at(retry)).unwrap(),
+            DueWork::default()
+        );
     });
-    let failed = run_due(&cell.host, at(deadline)).unwrap();
-    assert!(faults.disarm(), "the resolving commit was faulted");
-    assert_eq!(
-        (failed.decisions, failed.failed.len()),
-        (0, 1),
-        "{failed:?}"
-    );
-    assert_eq!(state(&cell), waiting);
-    let retry = deadline + norn_api::timers::STUCK_RETRY_MS;
-    assert_eq!(failed.next, Some(retry));
-    assert_eq!(next_due(&cell.host).unwrap(), Some(retry));
-    drop(cell);
-
-    let reopened = cell_on(file());
-    assert_eq!(next_due(&reopened.host).unwrap(), Some(retry));
-    assert!(!run_due(&reopened.host, at(retry - 1)).unwrap().committed());
-    let resumed = run_due(&reopened.host, at(retry)).unwrap();
-    assert_eq!(resumed.decisions, 1, "{resumed:?}");
-    assert_eq!(state(&reopened), json!("failed_expired"));
-    assert_eq!(next_due(&reopened.host).unwrap(), None);
-    assert_eq!(
-        run_due(&reopened.host, at(retry)).unwrap(),
-        DueWork::default()
-    );
 }
 
 fn retry_timer() -> String {
@@ -327,7 +330,7 @@ fn retry_timer() -> String {
 
 #[test]
 fn a_flow_timer_runs_under_its_runs_pinned_rule() {
-    crate::storage::with_command_id(|invoice| {
+    crate::storage::run_property(|invoice| {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("cell.sqlite");
         let file = || NativeEngine::open(&path, StoreOptions::default()).unwrap();

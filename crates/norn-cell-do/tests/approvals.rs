@@ -101,7 +101,7 @@ fn melt_status(cell: &Cell) -> u16 {
 /// ungated opaque denial, and no decision is created.
 #[test]
 fn a_caller_without_the_right_parks_nothing() {
-    crate::hosted::with_command_id(|command_id| {
+    crate::hosted::run_property(|command_id| {
         let ungated = cell();
         let denied = assert_status(convert(&ungated, MEMBER, &melt7(command_id)), 403);
         let gated = cell();
@@ -119,7 +119,7 @@ fn a_caller_without_the_right_parks_nothing() {
 /// authority), and the requester's retry commits it once.
 #[test]
 fn an_approved_call_commits_on_its_requesters_retry() {
-    crate::hosted::with_command_id(|command_id| {
+    crate::hosted::run_property(|command_id| {
         let cell = cell();
         gate(&cell, None);
         let body = melt7(command_id);
@@ -186,7 +186,7 @@ fn requested<E: SqlEngine>(cell: &Cell<E>, auth: Option<&str>, id: Option<&str>)
 /// included, ever reads it, and a rejected call is never offered.
 #[test]
 fn the_requester_reads_and_runs_their_approved_call() {
-    crate::hosted::with_command_id(|command_id| {
+    crate::hosted::run_property(|command_id| {
         let cell = cell();
         gate(&cell, None);
         let parked = assert_status(convert(&cell, OPERATOR, &melt7(command_id)), 202);
@@ -284,7 +284,7 @@ fn convert_pinned(cell: &Cell, version: u64, body: &str) -> (u16, Value) {
 /// decision instead of reusing that approval.
 #[test]
 fn an_approval_keeps_the_callers_definitions_pin() {
-    crate::hosted::with_command_id(|command_id| {
+    crate::hosted::run_property(|command_id| {
         let cell = cell();
         gate(&cell, None);
         let pinned = definitions_version(&cell);
@@ -330,7 +330,7 @@ fn an_approval_keeps_the_callers_definitions_pin() {
 /// with another input is another call, and parks on its own.
 #[test]
 fn an_approval_binds_the_input() {
-    crate::hosted::with_command_id(|command_id| {
+    crate::hosted::run_property(|command_id| {
         let cell = cell();
         gate(&cell, None);
         let (_, first) = convert(&cell, OPERATOR, &melt7(command_id));
@@ -343,7 +343,7 @@ fn an_approval_binds_the_input() {
 
 #[test]
 fn rejected_and_expired_calls_remain_uncommitted_on_retry() {
-    crate::hosted::with_command_id(|command_id| {
+    crate::hosted::run_property(|command_id| {
         let path = format!("/v1/actions/{MELT_ACTION}");
         for expired in [true, false] {
             let expires = expired.then_some(60_000);
@@ -382,7 +382,7 @@ fn rejected_and_expired_calls_remain_uncommitted_on_retry() {
 /// decision, not an error, and commits nothing.
 #[test]
 fn an_mcp_tool_call_parks_like_http() {
-    crate::hosted::with_command_id(|command_id| {
+    crate::hosted::run_property(|command_id| {
         let cell = cell();
         gate(&cell, None);
         let rpc = |message: &Value| {
@@ -502,7 +502,7 @@ pub(super) fn assert_dispatched<E: SqlEngine>(
 /// and no new approval parks.
 #[test]
 fn a_revision_racing_the_approved_dispatch_is_fenced() {
-    crate::hosted::with_command_id(|command_id| {
+    crate::hosted::run_property(|command_id| {
         let cell = cell();
         gate(&cell, None);
         let parked = assert_status(convert(&cell, OPERATOR, &melt7(command_id)), 202);
@@ -535,7 +535,7 @@ fn a_revision_racing_the_approved_dispatch_is_fenced() {
 /// commit: the call stands committed, for the approver and the requester.
 #[test]
 fn a_refusal_racing_an_exact_commit_never_masks_it() {
-    crate::hosted::with_command_id(|command_id| {
+    crate::hosted::run_property(|command_id| {
         let cell = cell();
         gate(&cell, None);
         let body = melt7(command_id);
@@ -589,7 +589,7 @@ fn requested_as(cell: &Cell, caller: norn_cell_do::policy::Caller, id: Option<&s
 /// nor its key, and is offered nothing to run, by list or by id.
 #[test]
 fn the_requesters_subject_under_another_kind_or_role_table_reads_nothing() {
-    crate::hosted::with_command_id(|command_id| {
+    crate::hosted::run_property(|command_id| {
         use norn_cell_do::policy::Caller;
         let cell = cell();
         gate(&cell, None);
@@ -694,7 +694,7 @@ impl SqlEngine for Counted {
 /// it is approved. The requester's own id loads its call (the control).
 #[test]
 fn another_requesters_id_loads_no_payload() {
-    crate::hosted::with_command_id(|command_id| {
+    crate::hosted::run_property(|command_id| {
         let counts = std::rc::Rc::new(std::cell::Cell::new((0, 0)));
         let engine = Counted {
             inner: norn_cell::engine::NativeEngine::open_in_memory().unwrap(),
@@ -736,7 +736,7 @@ fn another_requesters_id_loads_no_payload() {
 /// exact same `trace` on receipts and object history.
 #[test]
 fn an_approved_call_preserves_and_binds_trace_context() {
-    crate::hosted::with_command_id(|command_id| {
+    crate::hosted::run_property(|command_id| {
         let cell = cell();
         gate(&cell, None);
         let trace = json!({
@@ -848,7 +848,7 @@ fn start_gated_run(cell: &Cell, run: &str) -> String {
 /// step, so the action never executes under that approval.
 #[test]
 fn a_replayed_approval_never_drives_a_step_past_a_retired_gate() {
-    crate::hosted::with_command_id(|command_id| {
+    crate::hosted::run_property(|command_id| {
         let cell = cell();
         gate(&cell, None);
         let approval = start_gated_run(&cell, command_id);
@@ -881,7 +881,7 @@ fn a_replayed_approval_never_drives_a_step_past_a_retired_gate() {
 /// and answers the committed call again.
 #[test]
 fn a_replayed_approval_of_a_committed_step_replays() {
-    crate::hosted::with_command_id(|command_id| {
+    crate::hosted::run_property(|command_id| {
         let cell = cell();
         gate(&cell, None);
         let approval = start_gated_run(&cell, command_id);

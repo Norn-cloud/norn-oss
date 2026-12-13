@@ -562,12 +562,12 @@ mod tests {
 
     #[test]
     fn definitions_under_sqlite_spill_and_reopen() {
-        crate::storage::assert_all!(
+        crate::storage::assert_laws(&[
             a_refused_approval_installs_no_new_action,
             a_rename_retires_and_replaces_in_one_commit,
             a_refused_replacement_keeps_the_old_gate,
-            a_gate_moves_while_its_old_action_gets_a_replacement
-        );
+            a_gate_moves_while_its_old_action_gets_a_replacement,
+        ]);
     }
 
     fn a_refused_approval_installs_no_new_action() {
@@ -800,7 +800,7 @@ mod read_tests {
 
     #[test]
     fn reads_install_once_update_and_retire_dashboards_first() {
-        crate::storage::check(|| {
+        crate::storage::check_property(|| {
             let dir = crate::storage::directory().unwrap();
             let host = host(dir.path());
             let metrics = DevMetrics::new([7_u8; 32], scope());
@@ -853,7 +853,7 @@ mod read_tests {
 
     #[test]
     fn a_refused_question_keeps_its_active_revision() {
-        crate::storage::check(|| {
+        crate::storage::check_property(|| {
             let dir = crate::storage::directory().unwrap();
             let host = host(dir.path());
             let metrics = DevMetrics::new([7_u8; 32], scope());
@@ -885,7 +885,7 @@ mod read_tests {
 
     #[test]
     fn a_save_reports_the_version_after_its_reads() {
-        crate::storage::with_command_id(|sample| {
+        crate::storage::run_property(|sample| {
             let directory = crate::storage::directory().unwrap();
             let path = directory.path().join("cell.sqlite");
             let serving: crate::dev::http::Serving =

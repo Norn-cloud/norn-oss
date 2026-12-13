@@ -343,4 +343,4 @@ pub(crate) fn dashboard(title: &str) -> serde_json::Result<Value> {
 
 /// Run a hosted property through the dev-only re-export. The attribute macro
 /// requires a direct dependency under the name `hegel`.
-pub(crate) use crate::storage::{assert_hegel, with_command_id};
+pub(crate) use crate::storage::{assert_hegel, run_property};

@@ -43,7 +43,7 @@ fn the_dev_host_serves_issue_preflight_and_commit_and_rechecks_at_commit() {
         (response.status, serde_json::from_str::<Value>(&response.body).unwrap())
     };
     let (served, live, revoked) = (mounted(), FixturePrincipals::new(NAMES, Arc::clone(&caller)), FixturePrincipals::new(REVOKED, Arc::clone(&caller)));
-    crate::hosted::with_command_id(|turn_id| {
+    crate::hosted::run_property(|turn_id| {
     let host = mounted();
     let body = |turn: &str| serde_json::to_string(&treasury::msg("reconcile_count", turn)).unwrap();
     for (principals, verb, status, pointer, want) in [(&live, "/capability", 200, "/claims/decision", "allow"), (&live, "/capability", 200, "/claims/roles/0", "supervisor"), (&live, "/cancel", 404, "/code", "route.not_found"), (&revoked, "", 403, "/refusal/code", "authz.denied")] {

@@ -281,25 +281,27 @@ mod tests {
 
     #[test]
     fn body_matches_the_declared_prefix_or_refuses_short_reads() {
-        for length in 1..=10 {
-            let (mut client, server) = pair();
-            write!(client,"POST /v1/frontier HTTP/1.1\r\nAuthorization: Bearer k\r\ncontent-length: {length}\r\n\r\nhello").unwrap();
-            drop(client);
-            let mut reader =
-                BufReader::new(Deadlined::new(&server, Duration::from_secs(5)).unwrap());
-            let head = read_head(&mut reader).unwrap();
-            assert_eq!(head.authorization.as_deref(), Some("Bearer k"));
-            let result = read_body(&mut reader, head);
-            if let Some(prefix) = b"hello".get(..length) {
-                let request = result.unwrap();
-                assert_eq!(
-                    (request.method.as_str(), request.path.as_str()),
-                    ("POST", "/v1/frontier")
-                );
-                assert_eq!(request.body, prefix);
-            } else {
-                assert!(detail(result).contains(&format!("5 of {length} bytes")));
+        crate::storage::run_property(|payload| {
+            for length in 1..=payload.len().saturating_add(2) {
+                let (mut client, server) = pair();
+                write!(client,"POST /v1/frontier HTTP/1.1\r\nAuthorization: Bearer k\r\ncontent-length: {length}\r\n\r\n{payload}").unwrap();
+                drop(client);
+                let mut reader =
+                    BufReader::new(Deadlined::new(&server, Duration::from_secs(5)).unwrap());
+                let head = read_head(&mut reader).unwrap();
+                assert_eq!(head.authorization.as_deref(), Some("Bearer k"));
+                let result = read_body(&mut reader, head);
+                if let Some(prefix) = payload.as_bytes().get(..length) {
+                    let request = result.unwrap();
+                    assert_eq!(
+                        (request.method.as_str(), request.path.as_str()),
+                        ("POST", "/v1/frontier")
+                    );
+                    assert_eq!(request.body, prefix);
+                } else {
+                    assert!(detail(result).contains(&format!("5 of {length} bytes")));
+                }
             }
-        }
+        });
     }
 }

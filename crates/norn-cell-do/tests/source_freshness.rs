@@ -607,7 +607,7 @@ fn native_clock_aging_ivm_and_failure_freshness_laws() {
 #[test]
 #[allow(clippy::panic, clippy::unwrap_used, reason = "fixed source fixture")]
 fn cursor_disclosure_pinned_trace_multi_source_and_tenant_connect_laws() {
-    crate::storage::check(|| {
+    crate::storage::check_property(|| {
         let e = Env::open(&["erpnext"]);
         sync_erpnext_host(&e.h, &e.sc, CFG, T0, erpnext_pages(None));
         let q = e.oq();
@@ -708,7 +708,7 @@ fn cursor_disclosure_pinned_trace_multi_source_and_tenant_connect_laws() {
 #[test]
 #[allow(clippy::unwrap_used, reason = "fixed source fixture")]
 fn quarantine_sibling_correction_and_uncommitted_partial_laws() {
-    crate::storage::check(|| {
+    crate::storage::check_property(|| {
         let e = Env::open(&["erpnext"]).conns(&["erpnext.a", "erpnext.b"]);
         let pages = erpnext_pages(None);
         for c in ["erpnext.a", "erpnext.b"] {

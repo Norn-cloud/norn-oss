@@ -160,7 +160,7 @@ mod cases {
 
     #[test]
     fn automations_u1_under_sqlite_spill_and_reopen() {
-        crate::storage::assert_all!(
+        crate::storage::assert_laws(&[
             trigger_recorded_in_same_commit_and_replay_dedupes,
             committed_candidate_survives_reopen_and_aborted_write_records_none,
             approved_proposal_records_trigger_candidate_only_on_commit,
@@ -169,8 +169,8 @@ mod cases {
             conditional_grant_is_refused_at_admission_without_role_fallback,
             supertype_automation_requires_author_grant_on_every_subtype,
             public_route_refuses_automation_namespace_idempotency_keys,
-            hidden_automations_are_never_disclosed_in_business_write_responses_or_refusals
-        );
+            hidden_automations_are_never_disclosed_in_business_write_responses_or_refusals,
+        ]);
     }
 
     fn trigger_recorded_in_same_commit_and_replay_dedupes() -> TestResult {

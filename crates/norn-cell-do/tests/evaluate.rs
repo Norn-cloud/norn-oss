@@ -156,14 +156,14 @@ fn evaluate(cell: &Cell, auth: Option<&str>, question: &Value) -> Response {
 
 #[test]
 fn evaluate_under_sqlite_spill_and_reopen() {
-    crate::storage::assert_all!(
+    crate::storage::assert_laws(&[
         an_admitted_ad_hoc_question_answers_exactly_as_the_named_one,
         an_ad_hoc_answer_applies_d53_per_bucket,
         an_ungranted_metric_is_the_opaque_denial_never_a_diagnostic,
         a_ratio_is_refused_unless_the_denominators_type_is_readable_too,
         an_undeclared_metric_is_a_diagnostic_only_for_a_caller_who_reads_every_metric,
-        the_question_catalog_lists_only_what_the_caller_may_read
-    );
+        the_question_catalog_lists_only_what_the_caller_may_read,
+    ]);
 }
 
 fn an_admitted_ad_hoc_question_answers_exactly_as_the_named_one() {

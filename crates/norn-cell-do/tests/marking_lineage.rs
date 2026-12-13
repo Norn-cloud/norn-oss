@@ -108,12 +108,14 @@ fn loaded(path: &Path) -> Cell {
 
 #[test]
 fn marking_lineage_under_sqlite_spill_and_reopen() {
-    crate::storage::assert_all!(
+    crate::storage::assert_laws(&[
         record_investigation_uses_each_disclosed_route,
-        an_uncompilable_reveal_policy_is_refused_and_keeps_previous_grants
-    );
+        an_uncompilable_reveal_policy_is_refused_and_keeps_previous_grants,
+    ]);
     #[cfg(feature = "duckdb")]
-    crate::storage::check(an_unlabeled_type_profiles_on_the_engine_and_a_marked_one_natively);
+    crate::storage::check_property(
+        an_unlabeled_type_profiles_on_the_engine_and_a_marked_one_natively,
+    );
 }
 
 fn record_investigation_uses_each_disclosed_route() {

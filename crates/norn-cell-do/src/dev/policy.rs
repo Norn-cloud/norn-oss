@@ -1018,11 +1018,11 @@ pub(super) mod tests {
 
     #[test]
     fn policy_under_sqlite_spill_and_reopen() {
-        crate::storage::assert_all!(
+        crate::storage::assert_laws(&[
             an_ad_hoc_question_is_answered_and_traced_over_the_derived_metrics,
             a_ratio_is_governed_by_both_operands_types_or_by_none,
-            a_new_revision_is_derived_again_and_an_undeclared_measure_is_no_metric
-        );
+            a_new_revision_is_derived_again_and_an_undeclared_measure_is_no_metric,
+        ]);
     }
 
     fn an_ad_hoc_question_is_answered_and_traced_over_the_derived_metrics() {

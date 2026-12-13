@@ -582,12 +582,12 @@ mod tests {
 
     #[test]
     fn http_under_sqlite_spill_and_reopen() {
-        crate::storage::assert_all!(
+        crate::storage::assert_laws(&[
             no_route_changes_the_definitions_on_the_dev_host,
             a_renamed_approval_keeps_its_action_gated,
             a_refused_approval_set_keeps_the_active_gates,
-            a_load_without_a_session_token_is_answered_as_outside
-        );
+            a_load_without_a_session_token_is_answered_as_outside,
+        ]);
     }
 
     fn no_route_changes_the_definitions_on_the_dev_host() {
@@ -855,7 +855,7 @@ mod keepalive_tests {
 
     #[test]
     fn close_wins_over_keep_alive_in_either_order() {
-        crate::storage::with_command_id(|sample| {
+        crate::storage::run_property(|sample| {
             let (port, _dir) = host();
             let target = format!(
                 "POST /v1/actions/shop.product.add?orgId=local&environmentId=dev HTTP/1.1\r\nhost: {sample}\r\ncontent-length: 2"

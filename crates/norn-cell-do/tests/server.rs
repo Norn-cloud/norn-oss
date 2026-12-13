@@ -45,7 +45,7 @@ fn get(host: &Demo, path: &str, query: &str, auth: Option<&str>) -> (u16, Value)
 
 #[test]
 fn anonymous_foreign_and_unknown_principals_get_one_denial() {
-    crate::storage::check(|| {
+    crate::storage::check_property(|| {
         let host = host();
         let denied = call(&host, "GET", "/v1/definitions", SCOPE, None);
         assert_eq!(denied.status, 403);
@@ -68,7 +68,7 @@ fn anonymous_foreign_and_unknown_principals_get_one_denial() {
 
 #[test]
 fn malformed_requests_and_other_routes_refuse_without_reading() {
-    crate::storage::check(|| {
+    crate::storage::check_property(|| {
         let host = host();
         let path = "/v1/definitions";
         for field in ["sql=select", "orgId=org_demo", "version=-1"] {
@@ -104,7 +104,7 @@ fn path_segments_match_their_percent_encoding_and_reject_invalid_utf8() {
         let path = format!("/v1/objects/{name}");
         let escaped = path.replace('.', "%2E").replace('-', "%2D");
         assert_eq!(status(&path), 200);
-        assert_eq!(status(&escaped), status(&path));
+        crate::storage::assert_oracle(&escaped, status(&escaped), status(&path));
         assert_ne!(status(&format!("{path}&x=1")), 200);
         for byte in 128..=255 {
             assert_eq!(status(&format!("{path}%{byte:02X}")), 400);
@@ -161,7 +161,7 @@ fn every_served_route_is_documented_or_named_as_undocumented() {
     let served: std::collections::BTreeSet<(String, String)> = server::Route::ALL.iter()
         .filter(|route| !UNDOCUMENTED.contains(route))
         .map(|route| { let (m, t) = route.signature(); (m.to_owned(), t.to_owned()) }).collect();
-    assert_eq!(documented, served);
+    crate::storage::assert_oracle("openapi",documented,served);
 
     let demo = host();
     for &route in server::Route::ALL {

@@ -77,7 +77,7 @@ fn start(cell: &Cell, auth: Option<&str>, flow: &str, run: &str) -> (u16, Value)
 /// exact retry, the read and the list return the same document.
 #[test]
 fn a_run_starts_once_and_reads_back_with_its_timeline() {
-    crate::hosted::with_command_id(|command_id| {
+    crate::hosted::run_property(|command_id| {
         let cell = cell();
         install(&cell, "norn.decision");
         let (status, run) = start(&cell, MEMBER, FLOW_ID, command_id);
@@ -115,7 +115,7 @@ fn a_run_starts_once_and_reads_back_with_its_timeline() {
 /// A tool step the cell does not execute waits on an executor.
 #[test]
 fn a_tool_step_waits_on_an_executor_and_is_not_an_error() {
-    crate::hosted::with_command_id(|command_id| {
+    crate::hosted::run_property(|command_id| {
         let cell = cell();
         install(&cell, TOOL);
         let (status, run) = start(&cell, ADMIN, FLOW_ID, command_id);
@@ -132,7 +132,7 @@ fn a_tool_step_waits_on_an_executor_and_is_not_an_error() {
 /// every denial is the same document, and nothing commits.
 #[test]
 fn starts_are_decided_by_the_declared_starters_and_refuse_with_typed_codes() {
-    crate::hosted::with_command_id(|command_id| {
+    crate::hosted::run_property(|command_id| {
         let cell = cell();
         install(&cell, "norn.decision");
         let (status, denied) = start(&cell, GUEST, FLOW_ID, command_id);
@@ -197,7 +197,7 @@ fn a_flow_listing_says_who_may_start_it() {
         assert_eq!(flow["id"], json!(FLOW_ID), "{page}");
         let can_start = flow["canStart"].as_bool().expect("a flow says canStart");
         let (status, started) = start(&cell, auth, FLOW_ID, run);
-        assert_eq!(status == 201, can_start, "{auth:?}: {started}");
+        crate::storage::assert_oracle((auth, started), status == 201, can_start);
     }
     let (_, guest) = cell.get("/v1/definitions:list", "&kind=flow", GUEST);
     assert_eq!(guest["items"][0]["canStart"], json!(false));
@@ -209,7 +209,7 @@ fn a_flow_listing_says_who_may_start_it() {
 /// absent run's refusal.
 #[test]
 fn an_unreadable_run_is_indistinguishable_from_an_absent_one() {
-    crate::hosted::with_command_id(|command_id| {
+    crate::hosted::run_property(|command_id| {
         let cell = cell();
         install(&cell, "norn.decision");
         assert_eq!(start(&cell, MEMBER, FLOW_ID, command_id).0, 201);

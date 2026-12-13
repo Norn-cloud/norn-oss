@@ -59,7 +59,7 @@ fn call_tool(cell: &Cell, auth: Option<&str>, name: &str, arguments: &Value) -> 
 
 #[test]
 fn hosted_schemas_have_constant_size_across_workspace_domains() {
-    crate::storage::check(|| {
+    crate::storage::check_property(|| {
         use norn_projections::tool_manifest::{Domains, ToolManifest, route_tool};
         let paths = norn_api::tool_catalog::tool_operations().unwrap();
         let manifest =
@@ -108,7 +108,7 @@ fn hosted_schemas_have_constant_size_across_workspace_domains() {
 
 #[test]
 fn a_tool_answers_exactly_what_its_route_answers_the_same_caller() {
-    crate::storage::check(|| {
+    crate::storage::check_property(|| {
         let cell = cell();
         for auth in [VIEWER, GUEST] {
             let read = |path: &str, query: &str| {

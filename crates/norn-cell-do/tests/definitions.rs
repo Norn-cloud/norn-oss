@@ -152,13 +152,13 @@ fn diag(code: &str, msg: String, ptr: &str) -> Vec<Diagnostic> {
 
 #[test]
 fn definitions_under_sqlite_spill_and_reopen() {
-    crate::storage::assert_all!(
+    crate::storage::assert_laws(&[
         dashboard_admit_views_origins_and_code_lowering,
         views_questions_and_signoff_restatements_follow_the_contract,
         bindings_jcs_nfc_legacy_fallback_and_agents,
         flows_ownership_commands_reserved_receipts_and_reopen,
-        read_policy_admits_only_compilable_models_and_refuses_unservable_flows
-    );
+        read_policy_admits_only_compilable_models_and_refuses_unservable_flows,
+    ]);
 }
 
 #[rustfmt::skip]

@@ -290,7 +290,7 @@ mod tests {
 
     #[test]
     fn a_marked_page_compiles_one_grant_for_each_caller_and_revision() {
-        crate::storage::check(|| -> Result<(), Box<dyn std::error::Error>> {
+        crate::storage::check_property(|| -> Result<(), Box<dyn std::error::Error>> {
             let scope = demo_scope();
             let set = marked_definitions()?;
             let mut store = open_governed(crate::storage::engine()?, &scope, &set, 1)?;

@@ -59,12 +59,12 @@ fn trace_query(answer: &Value, bucket: &str) -> String {
 
 #[test]
 fn answers_under_sqlite_spill_and_reopen() {
-    crate::storage::assert_all!(
+    crate::storage::assert_laws(&[
         ungranted_foreign_and_anonymous_reads_share_one_denial,
         an_outsiders_question_is_answered_as_a_scope_with_no_cell_on_the_hosted_tenant,
         a_restarted_analytics_cell_answers_identically_without_reloading,
-        an_analytics_cell_without_definitions_upgrades_in_place_once
-    );
+        an_analytics_cell_without_definitions_upgrades_in_place_once,
+    ]);
 }
 
 fn ungranted_foreign_and_anonymous_reads_share_one_denial() {
@@ -193,7 +193,7 @@ fn unkeyed_parts() -> (
 
 #[test]
 fn the_configured_lineage_key_serves_authenticated_answers_and_traces() {
-    crate::storage::check(|| {
+    crate::storage::check_property(|| {
         for short in [None, Some(""), Some("0123456789012345678901234567890")] {
             let Err(refusal) = cell_configured(short) else {
                 panic!("{short:?} must refuse to open");

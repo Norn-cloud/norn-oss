@@ -422,8 +422,10 @@ mod tests {
         for control in ["BEGIN", "COMMIT", "END", "ROLLBACK", "SAVEPOINT", "RELEASE"] {
             for prefix in ["", "-- comment\n", "SELECT 1; /* ; */ "] {
                 let literal = format!("{prefix}INSERT INTO t VALUES ('{control};')");
-                assert!(refuse(&literal).is_ok());
-                assert!(refuse(&format!("{literal}; {prefix}{control}")).is_err());
+                let check_oracle =
+                    |sql: &str, control| assert_eq!(refuse(sql).is_err(), control, "{sql}");
+                check_oracle(&literal, false);
+                check_oracle(&format!("{literal}; {prefix}{control}"), true);
             }
         }
         assert!(refuse("SELECT CASE WHEN 1 THEN 2 END").is_ok());

@@ -237,7 +237,7 @@ impl Drv {
 #[test]
 #[rustfmt::skip]
 fn vault_and_keyring_laws() {
-crate::storage::check(|| {
+crate::storage::check_property(|| {
     let directory = crate::storage::directory().unwrap();
     let vault_path = directory.path().join("v.sqlite");
     let k1: Arc<dyn KeyWrap> = kr("prod-eu-v1", &[("prod-eu-v1", 1)]);
@@ -305,7 +305,7 @@ crate::storage::check(|| {
 #[test]
 #[rustfmt::skip]
 fn egress_ssrf_redirects_and_bounds() {
-crate::storage::with_command_id(|sample| {
+crate::storage::run_property(|sample| {
     let internal = Mock::start(|_| (200, String::new(), "internal".into()));
     let n = Arc::new(AtomicUsize::new(0));
     let n2 = Arc::clone(&n);
@@ -414,7 +414,7 @@ crate::storage::with_command_id(|sample| {
 #[test]
 #[rustfmt::skip]
 fn oauth_refresh_pkce_and_races() {
-crate::storage::check(|| {
+crate::storage::check_property(|| {
     let calls = Arc::new(AtomicUsize::new(0));
     let (gate, hit, rel) = Gate::new();
     let srv = tok_srv(&calls, move |_| gate.hold());
@@ -580,7 +580,7 @@ crate::storage::check(|| {
 #[test]
 #[rustfmt::skip]
 fn providers_routes_authz_handoffs_and_debug() {
-crate::storage::check(|| {
+crate::storage::check_property(|| {
     let mut reg = providers::load().unwrap();
     assert_eq!(reg.keys().map(String::as_str).collect::<Vec<_>>(), ["github", "google.gmail", "shopify"]);
     let shop = reg.remove("shopify").unwrap();

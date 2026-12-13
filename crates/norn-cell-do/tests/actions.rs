@@ -77,32 +77,37 @@ fn fixture_path() -> std::path::PathBuf {
         .join("../../apps/studio/test/fixtures/action-call.json")
 }
 
-fn load_or_bless_fixture() -> Value {
-    if std::env::var("NORN_BLESS").as_deref() == Ok("1") {
-        let first = cell();
-        let commit_body = melt_body("melt-1", "12", "10", "4b7a2c1e-0000-4000-8000-000000000001");
-        let (commit_status, committed) = post(&first, Some(OPERATOR), &commit_body);
-        assert_eq!(commit_status, 200, "{committed}");
-        let changed = melt_body("melt-1", "12", "9", "4b7a2c1e-0000-4000-8000-000000000001");
-        let refusals = [
-            ("conflict", post(&first, Some(OPERATOR), &changed)),
-            ("invalidKey", post(&first, Some(OPERATOR), INVALID_KEY)),
-        ];
-        let second = cell();
-        let body = melt_body("melt-4", "12", "10", "refusals");
-        let mut document = json!({"committed": normalized(committed), "status": {}});
-        for (name, (status, refusal)) in refusals.into_iter().chain(studio_refusals(&second, &body))
-        {
-            document["status"][name] = json!(status);
-            document[name] = refusal;
-        }
-        let path = fixture_path();
-        let text = format!("{}\n", serde_json::to_string_pretty(&document).unwrap());
-        let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
-        std::fs::write(&tmp, &text).unwrap();
-        std::fs::rename(&tmp, &path).unwrap();
+fn studio_document() -> Value {
+    let first = cell();
+    let body = |out| melt_body("melt-1", "12", out, "4b7a2c1e-0000-4000-8000-000000000001");
+    let (status, committed) = post(&first, Some(OPERATOR), &body("10"));
+    assert_eq!(status, 200, "{committed}");
+    let (status, replay) = post(&first, Some(OPERATOR), &body("10"));
+    assert_eq!(status, 200);
+    assert_eq!(replay["outcome"], "replayed");
+    assert_eq!(replay["receipt"], committed["receipt"]);
+    let refusals = [
+        ("conflict", post(&first, Some(OPERATOR), &body("9"))),
+        ("invalidKey", post(&first, Some(OPERATOR), INVALID_KEY)),
+    ];
+    let second = cell();
+    let body = melt_body("melt-4", "12", "10", "refusals");
+    let mut document = json!({"committed": normalized(committed), "status": {}});
+    for (name, (status, refusal)) in refusals.into_iter().chain(studio_refusals(&second, &body)) {
+        document["status"][name] = json!(status);
+        document[name] = refusal;
     }
-    serde_json::from_str(&std::fs::read_to_string(fixture_path()).unwrap()).unwrap()
+    for (route, scope) in [(UNKNOWN_ACTION, SCOPE), (ROUTE, FOREIGN_SCOPE)] {
+        let (status, doc) = send(&second, "POST", route, scope, Some(OPERATOR), &body);
+        assert_eq!(document["status"]["denied"], status);
+        assert_eq!(document["denied"], doc);
+    }
+    let (status, first) = post(&second, Some(OPERATOR), &body);
+    assert_eq!(
+        (status, first["outcome"].as_str()),
+        (200, Some("committed"))
+    );
+    document
 }
 
 /// Server policy: the kernel's Cedar PDP, compiled from an `AccessIR` rule
@@ -310,70 +315,31 @@ fn normalized(mut receipt: Value) -> Value {
 
 #[test]
 fn studio_call_commits_replays_and_matches_the_client_contract() {
-    let fixture = load_or_bless_fixture();
-    let cell = cell();
-    let body = melt_body("melt-1", "12", "10", "4b7a2c1e-0000-4000-8000-000000000001");
-    let (status, committed) = post(&cell, Some(OPERATOR), &body);
-    assert_eq!(status, 200, "{committed}");
-    assert_eq!(normalized(committed.clone()), fixture["committed"]);
-    let (status, replayed) = post(&cell, Some(OPERATOR), &body);
-    assert_eq!(status, 200);
-    assert_eq!(replayed["outcome"], "replayed");
-    assert_eq!(replayed["receipt"], committed["receipt"]);
-
-    let changed = melt_body("melt-1", "12", "9", "4b7a2c1e-0000-4000-8000-000000000001");
-    served(&fixture, "conflict", &post(&cell, Some(OPERATOR), &changed));
-    served(
-        &fixture,
-        "invalidKey",
-        &post(&cell, Some(OPERATOR), INVALID_KEY),
-    );
-}
-
-fn served(fixture: &Value, name: &str, (status, document): &(u16, Value)) {
-    assert_eq!(
-        Some(u64::from(*status)),
-        fixture["status"][name].as_u64(),
-        "{name}: {document}"
-    );
-    assert_eq!(document, &fixture[name], "{name}");
-}
-
-#[test]
-fn studio_refusals_match_the_client_contract() {
-    let fixture = load_or_bless_fixture();
-    let cell = cell();
-    let body = melt_body("melt-4", "12", "10", "refusals");
-    served(
-        &fixture,
-        "denied",
-        &send(&cell, "POST", UNKNOWN_ACTION, SCOPE, Some(OPERATOR), &body),
-    );
-    served(
-        &fixture,
-        "denied",
-        &send(&cell, "POST", ROUTE, FOREIGN_SCOPE, Some(OPERATOR), &body),
-    );
-    for (name, response) in studio_refusals(&cell, &body) {
-        served(&fixture, name, &response);
+    let actual = studio_document();
+    let path = fixture_path();
+    if std::env::var("NORN_BLESS").as_deref() == Ok("1") {
+        let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
+        std::fs::write(
+            &tmp,
+            format!("{}\n", serde_json::to_string_pretty(&actual).unwrap()),
+        )
+        .unwrap();
+        std::fs::rename(tmp, &path).unwrap();
     }
-    let (status, first) = post(&cell, Some(OPERATOR), &body);
-    assert_eq!(
-        (status, first["outcome"].as_str()),
-        (200, Some("committed"))
-    );
+    let expected: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    crate::storage::assert_oracle(path, actual, expected);
 }
 
 #[test]
 fn actions_under_sqlite_spill_and_reopen() {
-    crate::storage::assert_all!(
+    crate::storage::assert_laws(&[
         the_route_refuses_before_any_effect,
         the_catalog_lists_each_action_as_a_form_reads_it,
         the_catalog_is_the_call_gate_and_never_a_grant,
         an_mcp_action_tool_calls_the_same_governed_service,
         mcp_action_tools_propagate_trace_context,
-        mcp_action_tools_refuse_malformed_or_conflicting_trace
-    );
+        mcp_action_tools_refuse_malformed_or_conflicting_trace,
+    ]);
 }
 
 fn the_route_refuses_before_any_effect() {
