@@ -17,7 +17,7 @@ const LOC: &str = "crates/norn-skeleton-guard/loc-baseline.json";
 const SKELETON: &str = "crates/norn-skeleton-guard/baseline.json";
 const QUALITY: &str = "crates/norn-skeleton-guard/quality-baseline.json";
 const SHELFWARE: &str = "crates/norn-skeleton-guard/shelfware-baseline.json";
-const ALLOWLIST: &str = "crates/norn-skeleton-guard/non-toml-allowlist.toml";
+const ALLOWLIST: &str = "crates/norn-skeleton-guard/src/workspace_files/non_toml.rs";
 const LIB: &str = "src/lib.rs";
 const LINE: &str = "const L: u8 = 0;\n";
 const PROBE: &str = "\n[[test]]\nname = \"probe\"\npath = \"checks/main.rs\"\n";
@@ -519,7 +519,10 @@ fn draw_shrink(tc: &TestCase) -> Shrink {
             .collect()
     };
     let mut head_files = render(&head);
-    head_files.insert(ALLOWLIST.to_owned(), format!("paths = {}", json!(allowed)));
+    head_files.insert(
+        ALLOWLIST.to_owned(),
+        format!("const PATHS: &[&str] = &{allowed:?};"),
+    );
     let malformed = flag(tc) && flag(tc);
     let doc = base.keys().nth(num(tc, 5)).copied().unwrap_or(LOC);
     if let Some(text) = head_files.get_mut(doc).filter(|_| malformed) {

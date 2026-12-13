@@ -791,30 +791,24 @@ mod tests {
         tc.draw(gs::btree_sets(gs::text().alphabet(alphabet).min_size(1).max_size(2)).max_size(3))
     }
 
-    fn laws_toml(laws: &BTreeMap<String, BTreeSet<String>>) -> String {
-        let laws: Vec<String> = laws
-            .iter()
-            .map(|(id, witnesses)| {
-                let evidence: Vec<String> = witnesses
-                    .iter()
-                    .map(|symbol| format!("{{ path = \"p\", symbol = \"{symbol}\" }}"))
-                    .collect();
-                format!(
-                    "[[law]]\nid = \"{id}\"\nstatement = \"s\"\nproduction_symbol = \"p\"\nmax_escapes = 0\nenforced_by = [{}]\n",
-                    evidence.join(", ")
-                )
-            })
-            .collect();
-        laws.concat()
+    fn law_registry(laws: &BTreeMap<String, BTreeSet<String>>) -> String {
+        let rows = laws.iter().map(|(id, witnesses)| {
+            let evidence = witnesses.iter().map(|symbol| {
+                format!(r#"Evidence {{ path: "p", symbol: {symbol:?} }}"#)
+            }).collect::<Vec<_>>().join(", ");
+            format!(r#"Law {{ id: {id:?}, statement: "s", production_symbol: "p", max_escapes: 0, enforced_by: &[{evidence}] }}"#)
+        }).collect::<Vec<_>>().join(", ");
+        format!("const LAWS: &[Law] = &[{rows}];")
     }
 
-    fn style_toml(guards: &BTreeSet<String>, deny: bool) -> String {
-        let guards: Vec<String> = guards.iter().map(|guard| format!("\"{guard}\"")).collect();
-        let mode = if deny { "deny" } else { "ratchet" };
-        format!(
-            "toolchain = \"1\"\nedition = \"2024\"\nminimum_test_mode = \"{mode}\"\nguards = [{}]\n[rustfmt]\nstyle_edition = \"2024\"\nnewline_style = \"Unix\"\n[release]\noverflow-checks = true\nstrip = true\nlto = true\n[sources]\nlints = \"l\"\nlaws = \"l\"\nbudgets = \"l\"\ntests = \"l\"\nproofs = \"l\"\ndocumentation = \"l\"\n",
-            guards.join(", ")
-        )
+    fn style_registry(guards: &BTreeSet<String>, deny: bool) -> String {
+        let guards = guards.iter().collect::<Vec<_>>();
+        let mode = if deny {
+            "const TEST_MODE: TestMode = TestMode::Deny;"
+        } else {
+            ""
+        };
+        format!("const GUARDS: &[&str] = &{guards:?}; {mode}")
     }
 
     fn check_style_and_escapes(tc: &TestCase) {
@@ -829,8 +823,8 @@ mod tests {
             .collect();
         let (was_deny, is_deny) = (tc.draw(gs::booleans()), tc.draw(gs::booleans()));
         let style = crate::norn_style::monotonic(
-            &style_toml(&guards, was_deny),
-            &style_toml(&kept, is_deny),
+            &style_registry(&guards, was_deny),
+            &style_registry(&kept, is_deny),
         )
         .unwrap();
         assert_eq!(
@@ -893,7 +887,7 @@ mod tests {
                 new_laws.insert(id.clone(), witnesses.difference(&lost).cloned().collect());
             }
             let laws =
-                crate::laws::monotonic(&laws_toml(&old_laws), &laws_toml(&new_laws)).unwrap();
+                crate::laws::monotonic(&law_registry(&old_laws), &law_registry(&new_laws)).unwrap();
             assert_eq!(laws.iter().map(|f| f.rule).collect::<Vec<_>>(), expected);
             check_style_and_escapes(&tc);
         })

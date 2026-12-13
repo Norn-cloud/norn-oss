@@ -40,7 +40,9 @@ mod tests {
             let pretty = canonical_json_pretty(&parse_json_tokens(&norn1).expect("parse Norn1"));
             assert_eq!(super::stable(&norn1), Ok(true));
             assert_eq!(super::stable(pretty.as_bytes()), Ok(true));
-            assert_eq!(super::stable(pretty.trim_end().as_bytes()), Ok(false));
+            let trimmed = pretty.trim_end().as_bytes();
+            assert_eq!(super::stable(trimmed), Ok(trimmed == norn1.as_slice()));
+            assert_eq!(super::stable(format!(" {pretty}").as_bytes()), Ok(false));
         })
         .settings(Settings::new().test_cases(256))
         .run();
