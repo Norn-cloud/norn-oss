@@ -6,7 +6,6 @@ pub(super) fn normative_schema(
     rules: &[DeonticRule],
 ) -> Result<norn_expr::schema::Schema, String> {
     use norn_expr::schema::Schema;
-    use norn_expr::{ACTOR_VARIABLE, SELF_VARIABLE};
     use std::collections::{BTreeMap, BTreeSet};
     if object.extends.is_some() {
         return Err(
@@ -14,36 +13,30 @@ pub(super) fn normative_schema(
                 .into(),
         );
     }
-    let mut predicates = Vec::new();
+    let mut predicates: Vec<&norn_ir::v2::core::CoreProgram> = Vec::new();
     for rule in rules {
         let law = &rule.law;
-        predicates.extend(law.condition.iter().map(|p| p.0.as_str()));
+        predicates.extend(law.condition.iter());
         if let LawResponse::Predicate { expression } = &law.response {
-            predicates.push(expression.0.as_str());
+            predicates.push(expression);
         }
         predicates.extend(
             rule.exceptions
                 .iter()
                 .chain(&law.exceptions)
-                .map(|exception| exception.condition.0.as_str()),
+                .map(|exception| &exception.condition),
         );
     }
     let mut read = BTreeSet::new();
-    for source in &predicates {
-        let actor = norn_expr::expression_reads(source, ACTOR_VARIABLE)
-            .map_err(|e| format!("normative predicate does not parse: {e}"))?;
-        if actor.whole_root || !actor.fields.is_empty() {
-            return Err(
-                "normative predicate reads `actor`, which is outside the subject domain".into(),
-            );
-        }
-        let paths = norn_expr::expression_read_paths(source, SELF_VARIABLE)
-            .map_err(|e| format!("normative predicate does not parse: {e}"))?;
-        for path in paths {
-            let [property] = path.as_slice() else {
+    for program in &predicates {
+        let admitted = crate::lifecycle_guard::admit(program).map_err(|error| {
+            format!("normative predicate is outside the closed subject domain: {error}")
+        })?;
+        for path in admitted.read_types().keys() {
+            if path.alias != "self" || !path.hops.is_empty() {
                 return Err("normative predicate reads linked, nested or dynamic subject state outside the closed domain".into());
-            };
-            read.insert(property.clone());
+            }
+            read.insert(path.property.0.clone());
         }
     }
     let mut properties = BTreeMap::new();
@@ -115,9 +108,8 @@ fn closed_field(property_type: &norn_ir::PropertyType) -> Option<norn_expr::sche
 fn check_projection(
     object: &norn_ir::ObjectTypeDef,
     projected: Vec<norn_ir::Property>,
-    predicates: &[&str],
+    predicates: &[&norn_ir::v2::core::CoreProgram],
 ) -> Result<(), String> {
-    use norn_expr::Type;
     use std::collections::BTreeSet;
     let mut closed = object.clone();
     closed.properties = projected;
@@ -141,12 +133,11 @@ fn check_projection(
     )
     .and_then(|env| env.bind_self(&object.name).map_err(|e| vec![e]))
     .map_err(|_errors| "normative subject projection has no type environment".to_owned())?;
-    for source in predicates {
-        let expression = norn_expr::Expression::compile(source)
-            .map_err(|e| format!("normative predicate does not compile: {e}"))?;
-        norn_expr::check_expression(&expression, &env, &Type::Bool).map_err(|_diagnostics| {
-            "normative predicate is not Boolean over the closed subject domain".to_owned()
-        })?;
+    for program in predicates {
+        crate::law_core::admit_law_program(program, &env, object.name.as_str(), &[], false)
+            .map_err(|_error| {
+                "normative predicate is not Boolean over the closed subject domain".to_owned()
+            })?;
     }
     Ok(())
 }
@@ -247,7 +238,7 @@ pub(super) fn separate_laws(
             | LawRoot::Cell(id)
             | LawRoot::Entity(id) => id,
         };
-        let (reads, owner) = law_reads(&law, &objects, &interfaces).ok_or_else(mixed)?;
+        let (core_reads, owner) = law_reads(&law, &objects, &interfaces).ok_or_else(mixed)?;
         if [&law.subject, root]
             .into_iter()
             .chain(&law.scope.object_types)
@@ -255,9 +246,9 @@ pub(super) fn separate_laws(
             .chain(law.scope.lifecycle_states.iter().map(|s| &s.object_type))
             .chain(owner)
             .any(|name| related.contains(name))
-            || reads
+            || core_reads
                 .into_iter()
-                .any(|(start, source)| reaches(&env, start, source, &related))
+                .any(|(start, program)| core_reaches(&env, start, program, &related))
         {
             return Err(mixed());
         }
@@ -265,14 +256,17 @@ pub(super) fn separate_laws(
     Ok(())
 }
 
-type LawReads<'l> = (Vec<(&'l str, &'l str)>, Option<&'l String>);
+type LawReads<'l> = (
+    Vec<(&'l str, &'l norn_ir::v2::core::CoreProgram)>,
+    Option<&'l String>,
+);
 
 fn law_reads<'l>(
     law: &'l norn_ir::LawIR,
     objects: &'l [norn_ir::ObjectTypeDef],
     interfaces: &'l [norn_ir::InterfaceDef],
 ) -> Option<LawReads<'l>> {
-    let mut reads: Vec<(&str, &str)> = law
+    let mut core_reads: Vec<(&str, &norn_ir::v2::core::CoreProgram)> = law
         .condition
         .iter()
         .chain(law.exceptions.iter().map(|e| &e.condition))
@@ -282,11 +276,11 @@ fn law_reads<'l>(
             | norn_ir::LawModality::Never {}
             | norn_ir::LawModality::Eventually {} => None,
         })
-        .map(|p| (law.subject.as_str(), p.0.as_str()))
+        .map(|p| (law.subject.as_str(), p))
         .collect();
     let owner = match &law.response {
         LawResponse::Predicate { expression } => {
-            reads.push((law.subject.as_str(), expression.0.as_str()));
+            core_reads.push((law.subject.as_str(), expression));
             None
         }
         LawResponse::Invariant {
@@ -311,56 +305,53 @@ fn law_reads<'l>(
         | LawResponse::Transition { .. }
         | LawResponse::TranslationPreserves { .. } => return None,
     };
-    Some((reads, owner))
+    Some((core_reads, owner))
 }
 
-fn reaches(
+fn core_reaches(
     env: &norn_expr::ZenTypeEnv,
     start: &str,
-    source: &str,
+    program: &norn_ir::v2::core::CoreProgram,
     related: &std::collections::BTreeSet<String>,
 ) -> bool {
-    use norn_expr::SELF_VARIABLE;
-    let (Ok(paths), Ok(elements)) = (
-        norn_expr::expression_read_paths_with_closures(source, SELF_VARIABLE),
-        norn_expr::expression_element_paths(source, SELF_VARIABLE),
-    ) else {
+    let (mut paths, elements) = crate::law_core::program_self_paths(program);
+    for (collection, member) in elements {
+        paths.push(vec![collection, member]);
+    }
+    paths
+        .into_iter()
+        .any(|path| path_reaches(env, start, &path, related))
+}
+
+fn path_reaches(
+    env: &norn_expr::ZenTypeEnv,
+    start: &str,
+    path: &[String],
+    related: &std::collections::BTreeSet<String>,
+) -> bool {
+    if path.is_empty() {
         return true;
-    };
-    let element_walks = elements.into_iter().flat_map(|(collection, reads)| {
-        reads.into_iter().map(move |read| {
-            if read.is_empty() {
-                Vec::new()
-            } else {
-                collection.iter().chain(&read).cloned().collect()
-            }
-        })
-    });
-    paths.into_iter().chain(element_walks).any(|path| {
-        if path.is_empty() {
+    }
+    let mut current = vec![start.to_owned()];
+    for segment in path {
+        let mut next = Vec::new();
+        for record in &current {
+            let Some(field) = env.record(record).and_then(|r| r.fields.get(segment)) else {
+                return true;
+            };
+            field.ty.records(&mut next);
+        }
+        if next.iter().any(|name| {
+            name.strip_prefix("$intersection:").map_or_else(
+                || related.contains(name),
+                |members| members.split('&').all(|member| related.contains(member)),
+            )
+        }) {
             return true;
         }
-        let mut current = vec![start.to_owned()];
-        for segment in &path {
-            let mut next = Vec::new();
-            for record in &current {
-                let Some(field) = env.record(record).and_then(|r| r.fields.get(segment)) else {
-                    return true;
-                };
-                field.ty.records(&mut next);
-            }
-            if next.iter().any(|name| {
-                name.strip_prefix("$intersection:").map_or_else(
-                    || related.contains(name),
-                    |members| members.split('&').all(|member| related.contains(member)),
-                )
-            }) {
-                return true;
-            }
-            current = next;
-        }
-        false
-    })
+        current = next;
+    }
+    false
 }
 
 pub(super) fn admission_subject(

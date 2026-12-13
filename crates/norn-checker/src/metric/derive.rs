@@ -238,7 +238,7 @@ fn conservation_laws(
             let LawResponse::Predicate { expression } = &law.response else {
                 return None;
             };
-            let (input, outputs) = conservation_terms(expression.as_str())?;
+            let (input, outputs) = crate::law_core::conservation_terms_core(expression)?;
             let bytes = norn_canonical::canonical_json_of(artifact).ok()?;
             let digest = norn_canonical::HashProfile::Norn1.hash_canonical_bytes(&bytes);
             Some((
@@ -738,6 +738,7 @@ fn candidate(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn conservation_terms(expression: &str) -> Option<(PropertyId, Vec<PropertyId>)> {
     if expression.len() > 16_384 {
         return None;
@@ -759,6 +760,7 @@ pub(crate) fn conservation_terms(expression: &str) -> Option<(PropertyId, Vec<Pr
     Some((input.clone(), right))
 }
 
+#[cfg(test)]
 fn unwrap(mut text: &str) -> Option<&str> {
     text = text.trim();
     let mut wrappers = 0u8;
@@ -790,6 +792,7 @@ fn unwrap(mut text: &str) -> Option<&str> {
     Some(text)
 }
 
+#[cfg(test)]
 fn sum_terms(text: &str, depth: u8) -> Option<Vec<PropertyId>> {
     if depth > 64 {
         return None;
@@ -835,7 +838,7 @@ mod ontology_derived_measures {
     use norn_ir::{
         ArtifactDependency, ArtifactKind, EntityRootV2, ObjectTypeName, Property,
         PropertyConstraints, RuntimeObject, RuntimeValue, TimezonePolicy, UtcTimestamp,
-        WholeNumber, ZenExpression,
+        WholeNumber,
     };
 
     fn payload<T: serde::Serialize>(kind: &ArtifactKind, value: &T) -> ArtifactPayload {
@@ -917,31 +920,18 @@ mod ontology_derived_measures {
         entity.namespace = "demo".to_owned();
         entity.name = "Conversion".to_owned();
         entity.payload = payload(&ArtifactKind::Entity, &root);
-        let mut laws: Vec<ArtifactEnvelope> =
-            serde_json::from_str(include_str!("../../../../fixtures/law-ir/laws.json"))
-                .expect("law fixture");
-        let mut artifact = laws.remove(0);
-        let mut law: LawIR = serde_json::from_value(
-            serde_json::to_value(artifact.payload.to_json_value()).expect("payload JSON"),
-        )
-        .expect("typed law");
-        law.id = "demo.mass_conservation".to_owned();
-        law.subject = "demo.Conversion".to_owned();
-        law.modality = LawModality::Always {};
-        law.scope.root = LawRoot::Entity("demo.Conversion".to_owned());
-        law.scope.object_types = vec![law.subject.clone()];
-        law.response = LawResponse::Predicate {
-            expression: ZenExpression("self.input == self.recovered + self.loss".to_owned()),
-        };
-        artifact.artifact_id = "demo.mass_conservation.law".to_owned();
-        artifact.scope = entity.scope.clone();
-        artifact.dependencies = vec![ArtifactDependency {
-            artifact_id: entity.artifact_id.clone(),
-            kind: ArtifactKind::Entity,
-            version: Some(entity.version.clone()),
-            required: true,
-        }];
-        artifact.payload = payload(&ArtifactKind::Law, &law);
+        #[rustfmt::skip]
+        let artifact: ArtifactEnvelope = serde_json::from_value(serde_json::json!({
+            "irVersion":"0.1","artifactId":"demo.mass_conservation.law","kind":"law","namespace":"demo","name":"mass_conservation","version":entity.version,"lifecycle":"draft","scope":entity.scope,
+            "dependencies":[{"artifactId":entity.artifact_id,"kind":"entity","version":entity.version,"required":true}],"provenance":{"source":"authoring_sdk"},
+            "payload":{"lawVersion":"0.1","id":"demo.mass_conservation","owner":"demo","severity":"error","rationale":"mass conservation","provenance":{"source":"authoring_sdk"},"scope":{"root":{"kind":"entity","id":"demo.Conversion"},"objectTypes":["demo.Conversion"]},"subject":"demo.Conversion","modality":{"kind":"always"},"response":{"kind":"predicate","expression":{"params":[],"body":{"lets":[
+                {"id":0,"ty":{"kind":"quantity","amount":{"scale":2,"lo":"-999999999999.99","hi":"999999999999.99"},"unit":{"code":"g","system":"ucum"}},"op":{"kind":"read","path":{"alias":"self","property":"input"}}},
+                {"id":1,"ty":{"kind":"quantity","amount":{"scale":2,"lo":"-999999999999.99","hi":"999999999999.99"},"unit":{"code":"g","system":"ucum"}},"op":{"kind":"read","path":{"alias":"self","property":"recovered"}}},
+                {"id":2,"ty":{"kind":"quantity","amount":{"scale":2,"lo":"-999999999999.99","hi":"999999999999.99"},"unit":{"code":"g","system":"ucum"}},"op":{"kind":"read","path":{"alias":"self","property":"loss"}}},
+                {"id":3,"ty":{"kind":"quantity","amount":{"scale":2,"lo":"-1999999999999.98","hi":"1999999999999.98"},"unit":{"code":"g","system":"ucum"}},"op":{"kind":"bin","fun":"add","lhs":1,"rhs":2}},
+                {"id":4,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":3}}
+            ],"result":4}}}}
+        })).expect("law artifact");
         vec![entity, artifact]
     }
 

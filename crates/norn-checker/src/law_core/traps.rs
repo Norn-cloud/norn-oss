@@ -27,8 +27,8 @@ struct LawValueIndex<'a> {
 }
 
 impl LawValueIndex<'_> {
-    fn is_row_dep(&self, id: &ValueId) -> bool {
-        self.row_deps.contains(id)
+    fn is_row_dep(&self, id: ValueId) -> bool {
+        self.row_deps.contains(&id)
     }
 }
 
@@ -140,10 +140,10 @@ fn op_row_dependent<'a>(
                 for arm in spec.arms.iter() {
                     if let Some(guard) = &arm.guard {
                         visit_row_deps(guard, program, index);
-                        dep |= index.is_row_dep(&guard.result);
+                        dep |= index.is_row_dep(guard.result);
                     }
                     visit_row_deps(&arm.body, program, index);
-                    dep |= index.is_row_dep(&arm.body.result);
+                    dep |= index.is_row_dep(arm.body.result);
                 }
             }
             dep

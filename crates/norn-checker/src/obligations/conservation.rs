@@ -165,7 +165,7 @@ impl BoundAction {
         Self {
             action_id: action.action_id.clone(),
             digest: action_digest(action),
-            preconditions: action.preconditions.clone(),
+            preconditions: Vec::new(),
         }
     }
 

@@ -11,6 +11,7 @@
 //!    constants, conditional/match branches, `DaysBetween`, or checked
 //!    arithmetic over proven bounds — never from unproven row/setting/param
 //!    reads),
+//!
 //! and the shifted nanosecond interval stays strictly within
 //! `0001-01-01T00:00:00Z..=9999-12-31T23:59:59.999999999Z`.
 
@@ -301,15 +302,6 @@ fn bounded_seconds(
         Op::Const {
             value: Literal::Int(val),
         } => (*val, *val),
-        Op::Const {
-            value:
-                Literal::Bool(_)
-                | Literal::Decimal(_)
-                | Literal::Text(_)
-                | Literal::Enum(_)
-                | Literal::Date(_)
-                | Literal::None,
-        } => return None,
         Op::If {
             then, otherwise, ..
         } => {
@@ -354,7 +346,16 @@ fn bounded_seconds(
         Op::Unwrap { value } | Op::Declassify { value, .. } | Op::Endorse { value, .. } => {
             bounded_seconds(*value, program, index, next)?
         }
-        Op::Param { .. }
+        Op::Const {
+            value:
+                Literal::Bool(_)
+                | Literal::Decimal(_)
+                | Literal::Text(_)
+                | Literal::Enum(_)
+                | Literal::Date(_)
+                | Literal::None,
+        }
+        | Op::Param { .. }
         | Op::Read { .. }
         | Op::Exists { .. }
         | Op::Div { .. }
