@@ -43,7 +43,7 @@
 //! [`code`]: DecisionRefusal::code
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 use norn_checker::entity_instance::InstanceError;
 use norn_checker::entity_model::{EntityContext, EntityModel};
@@ -51,7 +51,7 @@ use norn_checker::property_codec::{self, PropertyCodecError};
 use norn_checker::{
     EffectiveKind, EffectiveLink, EffectiveObjectType, EffectiveProperty, effective_object_types,
 };
-use norn_expr::{Expression, TurnFuel, Value as ExprValue};
+use norn_expr::TurnFuel;
 use norn_ir::{
     ConstraintClass, DataQualityOutcome, DataQualityRuleRef, DecisionOutput, FactChange,
     InterfaceDef, Invariant, InvariantId, InvariantOwner, Lifecycle, ObjectTypeDef,
@@ -85,7 +85,6 @@ pub(crate) use lifecycle_admission::{
 /// Stable platform rule for an exact retained property-domain declaration.
 pub const PROPERTY_DOMAIN_RULE_ID: &str = "norn.values.property_validity";
 
-mod expression_work;
 mod object_index;
 
 use object_index::ObjectTypeIndex;
@@ -115,20 +114,16 @@ pub struct TypeCatalog<'a> {
 
 /// Work a catalog derives from its object, interface, extension and
 /// property-type definitions alone, done once instead of once per checked
-/// row or per commit (ADMIT-CACHE-1): the effective model, legacy action
-/// expression caches and (ADMIT-CACHE-2) the law plan of each law set bound
-/// over them. `decision_commit` and `governing_laws` execute on admitted
-/// typed Core directly.
+/// row or per commit (ADMIT-CACHE-1): the effective model, admitted typed Core
+/// action caches, and (ADMIT-CACHE-2) the law plan of each law set bound
+/// over them.
 /// Builder methods that change those definitions start a new one;
 /// [`TypeCatalog::with_definition_work`] shares one across catalogs built
 /// over the same definitions (a cell model keeps one per definitions
-/// version). Its keys are names and expression sources, never addresses.
+/// version). Its keys are names and canonical program digests, never addresses.
 #[derive(Debug, Default)]
 pub struct DefinitionWork {
     effective_model: OnceLock<Result<EffectiveModel, norn_checker::EffectiveViewRefused>>,
-    expressions: Mutex<BTreeMap<String, Result<Arc<Expression>, String>>>,
-    base_environment: OnceLock<Result<Arc<norn_expr::ZenTypeEnv>, String>>,
-    environments: Mutex<BTreeMap<ObjectTypeName, Result<Arc<norn_expr::ZenTypeEnv>, String>>>,
     actions: crate::action_commit::work::ActionWork,
     /// ADMIT-CACHE-2: the plan of each law set bound over these definitions.
     laws: crate::governing_laws::LawWork,
@@ -391,31 +386,6 @@ impl<'a> TypeCatalog<'a> {
             values.insert(name.to_owned(), value);
         }
         Ok(values)
-    }
-
-    fn derive_base_expression_environment(&self) -> Result<norn_expr::ZenTypeEnv, String> {
-        norn_ir::counters::bump(norn_ir::counters::Counter::ExpressionEnvironmentBuilds);
-        let objects: Vec<_> = self.types.values().cloned().collect();
-        let interfaces: Vec<_> = self.interfaces.values().map(|d| (*d).clone()).collect();
-        let extensions: Vec<_> = self.extensions.iter().map(|d| (*d).clone()).collect();
-        let definitions = norn_expr::EntityDefinitions {
-            property_types: self.property_types,
-            object_types: &objects,
-            interfaces: &interfaces,
-            extensions: &extensions,
-        };
-        norn_expr::ZenTypeEnv::from_artifact_set_for_checking(
-            &definitions,
-            &BTreeSet::new(),
-            norn_expr::EnvOptions::default(),
-        )
-        .map_err(|errors| {
-            errors
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join("; ")
-        })
     }
 
     /// Materialize declared defaults without filling other absent properties
@@ -2973,31 +2943,6 @@ pub(crate) fn fact_key(change: &FactChange) -> FactKey {
         object_type: object_type.clone(),
         key: key.clone(),
     }
-}
-
-/// An object value as a typed `norn-expr` value. Numbers convert exactly or
-/// not at all.
-pub(crate) fn expr_value(value: &JsonValue) -> Result<ExprValue, String> {
-    Ok(match value {
-        JsonValue::Null => ExprValue::Null,
-        JsonValue::Bool(flag) => ExprValue::Bool(*flag),
-        JsonValue::Number(number) => ExprValue::Number(
-            number
-                .to_string()
-                .parse()
-                .map_err(|error: norn_expr::ExprError| error.to_string())?,
-        ),
-        JsonValue::String(text) => ExprValue::String(text.clone()),
-        JsonValue::Array(items) => {
-            ExprValue::Array(items.iter().map(expr_value).collect::<Result<_, _>>()?)
-        }
-        JsonValue::Object(entries) => ExprValue::Object(
-            entries
-                .iter()
-                .map(|(name, item)| expr_value(item).map(|item| (name.clone(), item)))
-                .collect::<Result<_, _>>()?,
-        ),
-    })
 }
 
 /// Each command record as one `perform` effect with turn-derived identity.

@@ -119,7 +119,7 @@ fn format_instant_nanos(nanos: i128) -> Option<String> {
     }
 }
 
-fn format_duration_nanos(nanos: i128) -> String {
+pub(super) fn format_duration_nanos(nanos: i128) -> String {
     let neg = nanos < 0;
     let abs = nanos.unsigned_abs();
     let secs = abs.div_euclid(1_000_000_000);

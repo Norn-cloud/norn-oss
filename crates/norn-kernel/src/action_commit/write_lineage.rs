@@ -52,9 +52,13 @@ impl DeriveTypes for KernelTypes<'_, '_> {
 
 type Pair = (String, String);
 
-fn slice_pairs(expression: &str) -> Option<BTreeSet<Pair>> {
-    norn_expr::expression_read_paths_with_closures(expression, "slice")
-        .ok()?
+fn slice_pairs(expression: &norn_ir::v2::core::CoreProgram) -> Option<BTreeSet<Pair>> {
+    let reads = super::work::core_root_reads(expression, "slice").ok()?;
+    if reads.whole_root {
+        return None;
+    }
+    reads
+        .paths
         .into_iter()
         .map(|path| {
             let [entry, property] = path.as_slice() else {
@@ -65,12 +69,18 @@ fn slice_pairs(expression: &str) -> Option<BTreeSet<Pair>> {
         .collect()
 }
 
-fn input_fields(expression: &str) -> Option<BTreeSet<String>> {
-    norn_expr::expression_read_paths_with_closures(expression, "input")
-        .ok()?
+fn input_fields(expression: &norn_ir::v2::core::CoreProgram) -> Option<BTreeSet<String>> {
+    let reads = super::work::core_root_reads(expression, "input").ok()?;
+    if reads.whole_root {
+        return None;
+    }
+    let mut fields: BTreeSet<String> = reads
+        .paths
         .into_iter()
         .map(|path| path.first().cloned())
-        .collect()
+        .collect::<Option<_>>()?;
+    fields.extend(super::work::core_flat_self_roots(expression).ok()?);
+    Some(fields)
 }
 
 /// The slice operands each total-derived field carries, through earlier
@@ -81,8 +91,8 @@ fn total_sources(
 ) -> Option<BTreeMap<String, BTreeSet<Pair>>> {
     let mut sources: BTreeMap<String, BTreeSet<Pair>> = BTreeMap::new();
     for step in total.iter().filter_map(|index| action.derive.get(*index)) {
-        let mut pairs = slice_pairs(step.expression.as_str())?;
-        for field in input_fields(step.expression.as_str())? {
+        let mut pairs = slice_pairs(&step.expression)?;
+        for field in input_fields(&step.expression)? {
             if let Some(upstream) = sources.get(&field) {
                 pairs.extend(upstream.iter().cloned());
             }
@@ -136,7 +146,7 @@ pub(super) fn split<E, C, I>(
         };
         if needs_field(&used_fields, &step.field) {
             split_derives.insert(index);
-            used_fields.extend(input_fields(step.expression.as_str())?);
+            used_fields.extend(input_fields(&step.expression)?);
         }
     }
     if split_derives.is_empty() {

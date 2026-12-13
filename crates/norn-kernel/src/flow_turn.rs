@@ -180,7 +180,7 @@ fn turn(
     refusal: fn(String) -> FlowTurnError,
 ) -> Result<DecisionOutput, FlowTurnError> {
     let binding = DecisionBinding {
-        profile_id: norn_expr::check::CHECKER_PROFILE.to_owned(),
+        profile_id: norn_expr::CHECKER_PROFILE.to_owned(),
         environment_hash: environment_hash.to_owned(),
     };
     let decision = AdmittedDecision::admit(rule, &BTreeMap::new(), binding)

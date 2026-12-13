@@ -1,20 +1,21 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_expr::{TurnFuel, Value as ExprValue};
-use norn_ir::{
-    ActionRoot, AggregateFunction, ObjectTypeName, ResourceLimitProfile, SliceDeclaration,
-};
+use norn_core::Value as CoreValue;
+use norn_expr::TurnFuel;
+use norn_ir::{ActionRoot, AggregateFunction, ObjectTypeName, SliceDeclaration};
 
 use crate::cell_host::{CellHost, FactKey, JsonObject};
 use crate::decision_commit::TypeCatalog;
 
 use super::host_failure;
-use super::input::action_expression_context;
 use super::slice::LoadedActionSlice;
 use super::types::{
     ActionAuthorizer, ActionPreconditionOutcome, ActionPreconditionOutcomeRef, ActionRefusal,
 };
-use super::work::Environment;
+use super::work::{
+    CoreEvalError, CoreRoots, CoreScope, build_action_self_root, core_program_identity,
+    core_root_reads, evaluate_core_program,
+};
 
 const UNKNOWN_LINEAGE: &str = "norn.unknown-lineage";
 
@@ -199,18 +200,17 @@ pub(super) fn enforce_action_reveal_clearance<H: CellHost + ?Sized>(
     let derivations = all
         .difference(&free)
         .filter_map(|index| ctx.action.derive.get(*index))
-        .map(|step| step.expression.as_str());
-    for expr in ctx
-        .action
-        .preconditions
-        .iter()
-        .map(norn_ir::ZenExpression::as_str)
-        .chain(derivations)
-    {
+        .map(|step| &step.expression);
+    for program in ctx.action.preconditions.iter().chain(derivations) {
         if !ctx.action.slice.is_empty() {
-            match norn_expr::expression_read_paths_with_closures(expr, "slice") {
-                Ok(paths) => {
-                    for path in paths {
+            match core_root_reads(program, "slice") {
+                Ok(reads) => {
+                    if reads.whole_root {
+                        for entry in &ctx.action.slice {
+                            collect_entry_markings(ctx, entry, None, &mut markings)?;
+                        }
+                    }
+                    for path in reads.paths {
                         if let Some(head) = path.first() {
                             if let Some(&entry) = slice_by_name.get(head.as_str()) {
                                 let prop = if entry.is_list() {
@@ -227,15 +227,20 @@ pub(super) fn enforce_action_reveal_clearance<H: CellHost + ?Sized>(
                         }
                     }
                 }
-                Err(_) => {
+                Err(()) => {
                     markings.insert(UNKNOWN_LINEAGE.to_owned());
                 }
             }
         }
         if !ctx.action.aggregates.is_empty() {
-            match norn_expr::expression_read_paths_with_closures(expr, "aggregates") {
-                Ok(paths) => {
-                    for path in paths {
+            match core_root_reads(program, "aggregates") {
+                Ok(reads) => {
+                    if reads.whole_root {
+                        for aggregate in &ctx.action.aggregates {
+                            collect_aggregate_markings(ctx, aggregate, &mut markings)?;
+                        }
+                    }
+                    for path in reads.paths {
                         if let Some(head) = path.first() {
                             if let Some(&aggregate) = agg_by_name.get(head.as_str()) {
                                 collect_aggregate_markings(ctx, aggregate, &mut markings)?;
@@ -247,7 +252,7 @@ pub(super) fn enforce_action_reveal_clearance<H: CellHost + ?Sized>(
                         }
                     }
                 }
-                Err(_) => {
+                Err(()) => {
                     markings.insert(UNKNOWN_LINEAGE.to_owned());
                 }
             }
@@ -278,75 +283,59 @@ pub(super) fn check_action_preconditions<H: CellHost + ?Sized>(
     }
     let input = ctx.input;
     let slice = ctx.slice;
-    let aggregates = (!action.aggregates.is_empty()).then_some(&slice.aggregates);
-    let first_precondition = || {
-        action
-            .preconditions
-            .first()
-            .map_or_else(String::new, |expression| expression.as_str().to_owned())
+    let has_slice = !action.slice.is_empty();
+    let has_aggregates = !action.aggregates.is_empty();
+    let self_root = build_action_self_root(
+        input,
+        has_slice.then_some(&slice.values),
+        has_aggregates.then_some(&slice.aggregates),
+        None,
+        None,
+    );
+    let mut aliases = BTreeMap::from([("input", input)]);
+    if has_slice {
+        aliases.insert("slice", &slice.values);
+    }
+    if has_aggregates {
+        aliases.insert("aggregates", &slice.aggregates);
+    }
+    let roots = CoreRoots {
+        self_root: &self_root,
+        aliases,
     };
-    let context =
-        action_expression_context(input, &slice.values, aggregates).map_err(|reason| {
-            ActionRefusal::PreconditionEvaluationError {
-                precondition: first_precondition(),
-                reason,
-            }
-        })?;
-    let catalog_env = catalog
-        .action_catalog_environment(action)
-        .map_err(|reason| ActionRefusal::PreconditionEvaluationError {
-            precondition: first_precondition(),
-            reason,
-        })?;
-    let env = catalog
-        .action_environment(action, Environment::Precondition, catalog_env.as_deref())
-        .map_err(|reason| ActionRefusal::PreconditionEvaluationError {
-            precondition: first_precondition(),
-            reason,
-        })?;
-    let base_limits = ResourceLimitProfile::norn_limits_v1();
-    let limits = if action.slice.is_empty() && action.aggregates.is_empty() {
-        norn_expr::action_input_expression_limits(&base_limits)
-    } else {
-        base_limits.clone()
+    let scope = CoreScope::Precondition {
+        has_slice,
+        has_aggregates,
     };
-    let root_bounds = norn_expr::action_expression_root_bounds(&env, &base_limits);
     let mut outcomes = Vec::with_capacity(action.preconditions.len());
     for (index, precondition) in action.preconditions.iter().enumerate() {
-        let source = precondition.as_str();
+        let id = core_program_identity(precondition);
         let eval_error = |reason: String| ActionRefusal::PreconditionEvaluationError {
-            precondition: source.to_owned(),
+            precondition: id.clone(),
             reason,
         };
-        let expression = catalog.compiled_expression(source).map_err(&eval_error)?;
-        let attempt = remaining_fuel.spend(|budget| {
-            expression.evaluate_admitted_metered_with_bounds(
-                &context,
-                budget,
-                &env,
-                &norn_expr::Type::Bool,
-                &limits,
-                &root_bounds,
-            )
-        });
-        let evaluated = attempt.result.map_err(|error| {
-            if matches!(error, norn_expr::ExprError::BudgetExhausted { .. }) {
-                ActionRefusal::ExpressionBudgetExceeded {
-                    limit: remaining_fuel.limit(),
-                }
-            } else {
-                eval_error(error.to_string())
-            }
+        let evaluated = evaluate_core_program(
+            Some(catalog),
+            precondition,
+            scope,
+            &roots,
+            true,
+            remaining_fuel,
+        )
+        .map_err(|error| match error {
+            CoreEvalError::BudgetExceeded => ActionRefusal::ExpressionBudgetExceeded {
+                limit: remaining_fuel.limit(),
+            },
+            CoreEvalError::Failed(reason) => eval_error(reason),
         })?;
-        if let (Some(observer), ExprValue::Bool(satisfied)) = (catalog.observer, evaluated.value())
-        {
+        if let (Some(observer), CoreValue::Bool(satisfied)) = (catalog.observer, &evaluated) {
             observer.precondition(index, *satisfied);
         }
-        match evaluated.value() {
-            ExprValue::Bool(true) => {
+        match evaluated {
+            CoreValue::Bool(true) => {
                 let encoded =
                     norn_ir::canonical::canonical_json_of(&ActionPreconditionOutcomeRef {
-                        expression: source,
+                        expression: &id,
                         satisfied: true,
                     })
                     .map_err(|error| eval_error(error.to_string()))?;
@@ -363,21 +352,27 @@ pub(super) fn check_action_preconditions<H: CellHost + ?Sized>(
                 }
                 *receipt_evidence_bytes = next_bytes;
                 outcomes.push(ActionPreconditionOutcome {
-                    expression: source.to_owned(),
+                    expression: id,
                     satisfied: true,
                 });
             }
-            ExprValue::Bool(false) => {
+            CoreValue::Bool(false) => {
                 return Err(ActionRefusal::PreconditionFailed {
-                    precondition: source.to_owned(),
+                    precondition: id,
                     reason: None,
                 });
             }
-            ExprValue::Null
-            | ExprValue::Number(_)
-            | ExprValue::String(_)
-            | ExprValue::Array(_)
-            | ExprValue::Object(_) => {
+            CoreValue::Int(_)
+            | CoreValue::Dec(_)
+            | CoreValue::Text(_)
+            | CoreValue::Date(_)
+            | CoreValue::Instant(_)
+            | CoreValue::Duration(_)
+            | CoreValue::None
+            | CoreValue::Some(_)
+            | CoreValue::List(_)
+            | CoreValue::Record(_)
+            | CoreValue::Json(_) => {
                 return Err(eval_error(
                     "the expression did not evaluate to a boolean".to_owned(),
                 ));
