@@ -378,7 +378,7 @@ fn calls_commit_replay_or_refuse_opaquely_by_scope_actor_action_and_pin(tc: hege
         let kh = keyed_receipt_handle(&[7; 32], &raw_h);
         let want = if actor == Some(AUD) { raw_h } else { kh };
         assert_eq!(cm.receipt.receipt_hash, want);
-        let loss = RuntimeValue::from_json_text(&fine.saturating_sub(kept).to_string()).unwrap();
+        let loss = RuntimeValue::from_json_text(fine.saturating_sub(kept).to_string()).unwrap();
         assert_eq!(ro_obj(&h, MELT, "melt-1").values["loss_fine_g"], loss);
         let after = dump(&h);
         let rep = call(&h, &q, actor, MA, &body).unwrap();

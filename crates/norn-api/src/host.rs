@@ -1168,7 +1168,13 @@ mod page_tests {
         let rows = tc.draw(gs::vecs(keys).max_size(149));
         let (independent, shared) = (tc.draw(gs::booleans()), tc.draw(gs::booleans()));
         let count = tc.draw(crate::ints::<usize>(1, 1200));
-        let prefix = |d: u8| (!shared).then(|| format!("{d}:")).unwrap_or_default();
+        let prefix = |d: u8| {
+            if shared {
+                String::new()
+            } else {
+                format!("{d}:")
+            }
+        };
         let entries = rows
             .iter()
             .map(|&(d, k)| entry(&format!("{}{k}", prefix(d)), &d.to_string()));

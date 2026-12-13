@@ -1024,7 +1024,7 @@ mod tests {
         let encoded = URL_SAFE_NO_PAD.encode(json!({ "title": title }).to_string());
         let call = held_call(&parked(json!(encoded))).unwrap().call;
         let read = call.input.get("title");
-        assert_eq!(read, Some(&RuntimeValue::String(title.clone())));
+        assert_eq!(read, Some(&RuntimeValue::String(title)));
         assert_eq!(held_call(&parked(Value::Null)), None);
         let number = tc.draw(gs::integers::<i64>());
         assert_eq!(held_call(&parked(json!(number))), None);

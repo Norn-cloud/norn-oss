@@ -1342,7 +1342,7 @@ mod tests {
             &secrets,
         );
         if share && placed.first() != placed.last() {
-            let refused = got.err().expect("a secret in two scopes was accepted");
+            let refused = got.expect_err("a secret in two scopes was accepted");
             assert!(refused.contains("NORN_SECRET_ERP_A"), "{refused}");
             return;
         }

@@ -815,7 +815,7 @@ mod tests {
         let path = names.join("/");
         assert_eq!(relative_path(&path).is_ok(), safe, "{path:?}");
         let mut files = serde_json::Map::new();
-        files.insert(path.clone(), "0".into());
+        files.insert(path, "0".into());
         let listing = json!({"format": FORMAT, "cacheKey": "k", "files": files}).to_string();
         assert_eq!(manifest_files(&listing).is_ok(), safe, "{listing}");
         assert_eq!(segment(names[0]).is_ok(), parts[0].0);
