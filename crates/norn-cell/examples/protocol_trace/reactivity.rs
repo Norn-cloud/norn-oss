@@ -41,7 +41,7 @@ fn record_result(
     Ok(())
 }
 
-fn write(cell: &mut super::Cell, key: u8, bucket: u8) -> Run<()> {
+fn write(cell: &mut super::Cell, journal: &mut Vec<u8>, key: u8, bucket: u8) -> Run<()> {
     let key_text = format!("k{key}");
     let expected = cell.owner().read().version(MAIN_WORLD, ITEM, &key_text)?;
     let values = BTreeMap::from([
@@ -57,10 +57,14 @@ fn write(cell: &mut super::Cell, key: u8, bucket: u8) -> Run<()> {
         events: vec![json!({"key":key,"bucket":bucket})],
         ..CellCommit::empty()
     })?;
+    let records = super::rows(cell)?;
+    assert_eq!(records.last(), Some(&json!({"key":key,"bucket":bucket})));
+    journal.push(key);
+    assert_eq!(records.len(), journal.len());
     Ok(())
 }
 
-/// One registration for a single bucket. A key enters and then leaves
+/// Two registrations for a single bucket. A key enters and then leaves
 /// the slice. An unrelated commit between these must leave its cursor intact.
 pub(super) fn capture(seed: u8) -> Run<Vec<Value>> {
     let object: ObjectTypeDef = serde_json::from_value(json!({"name":ITEM,"properties":[
@@ -106,28 +110,16 @@ pub(super) fn capture(seed: u8) -> Run<Vec<Value>> {
         (other, other, 1),
         (watched, other, 0),
     ] {
-        write(&mut cell, row, bucket)?;
-        let records = super::rows(&cell)?;
-        assert_eq!(records.last(), Some(&json!({"key":row,"bucket":bucket})));
-        journal.push(row);
-        assert_eq!(records.len(), journal.len());
-        let changes = [Change {
-            object_type: ITEM.to_owned(),
-            key: format!("k{row}"),
-            after: Some(BTreeMap::from([
-                ("bucket".to_owned(), RuntimeValue::from(i64::from(bucket))),
-                ("value".to_owned(), RuntimeValue::from(i64::from(row))),
-            ])),
-        }];
-        let plan = registry.plan(registry.invalidated(&model, &changes));
-        assert_eq!(plan.stale, Vec::<norn_cell::reactive::QueryKey>::new());
-        if !plan.evaluate.is_empty() {
-            assert_eq!(plan.evaluate, vec![key.clone()]);
-            record_result(&mut registry, &key, &cell, watched)?;
-        }
-        let cached = registry.last(&key).ok_or("missing cached slice")?;
-        assert_eq!(cached.items.len(), count);
-        *sub.get_mut("dirty").ok_or("missing cursor")? = json!(cached.commit_seq);
+        write(&mut cell, &mut journal, row, bucket)?;
+        let cursor = refresh(
+            &model,
+            &mut registry,
+            &cell,
+            &key,
+            watched,
+            (row, bucket, count),
+        )?;
+        *sub.get_mut("dirty").ok_or("missing cursor")? = json!(cursor);
         emit(
             "writer",
             "commit",
@@ -151,5 +143,77 @@ pub(super) fn capture(seed: u8) -> Run<Vec<Value>> {
         &journal,
         &sub,
     );
+    assert!(registry.last(&key).is_none());
+    write(&mut cell, &mut journal, watched, watched)?;
+    emit(
+        "writer",
+        "commit",
+        &json!([watched]),
+        "Committed",
+        &journal,
+        &sub,
+    );
+    let cursor = reconnect(&model, &mut registry, &cell, watched, id, &key)?;
+    assert_eq!(cursor, u64::try_from(journal.len())?);
+    sub = json!({"epoch":2,"active":true,"footprint":[watched],"since":journal.len(),
+        "seen":-1,"dirty":cursor,"inflight":null,"frame":null});
+    emit(
+        "subscriber",
+        "subscribe",
+        &json!([0, [watched]]),
+        "Subscribed",
+        &journal,
+        &sub,
+    );
     Ok(history)
+}
+
+fn refresh(
+    model: &Model,
+    registry: &mut Registry,
+    cell: &super::Cell,
+    key: &norn_cell::reactive::QueryKey,
+    watched: u8,
+    (row, bucket, count): (u8, u8, usize),
+) -> Run<u64> {
+    let changes = [Change {
+        object_type: ITEM.to_owned(),
+        key: format!("k{row}"),
+        after: Some(BTreeMap::from([
+            ("bucket".to_owned(), RuntimeValue::from(i64::from(bucket))),
+            ("value".to_owned(), RuntimeValue::from(i64::from(row))),
+        ])),
+    }];
+    let plan = registry.plan(registry.invalidated(model, &changes));
+    assert_eq!(plan.stale, Vec::<norn_cell::reactive::QueryKey>::new());
+    if !plan.evaluate.is_empty() {
+        assert_eq!(plan.evaluate, vec![key.clone()]);
+        record_result(registry, key, cell, watched)?;
+    }
+    let cached = registry.last(key).ok_or("missing cached slice")?;
+    assert_eq!(cached.items.len(), count);
+    Ok(cached.commit_seq)
+}
+
+/// A delayed cancellation for the old registration cannot remove the new one.
+fn reconnect(
+    model: &Model,
+    registry: &mut Registry,
+    cell: &super::Cell,
+    watched: u8,
+    previous: norn_cell::reactive::SubscriptionId,
+    key: &norn_cell::reactive::QueryKey,
+) -> Run<u64> {
+    let (next, again) = registry
+        .subscribe(model, query(watched))?
+        .map_err(|e| format!("resubscription failed: {e:?}"))?;
+    assert_ne!(previous, next);
+    assert_eq!(&again, key);
+    registry.unsubscribe(previous);
+    assert_eq!(registry.subscribers(key), vec![next]);
+    assert!(registry.last(key).is_none());
+    record_result(registry, key, cell, watched)?;
+    let snapshot = registry.last(key).ok_or("missing resubscribed slice")?;
+    assert_eq!(snapshot.items.len(), 1);
+    Ok(snapshot.commit_seq)
 }

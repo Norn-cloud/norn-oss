@@ -51,7 +51,15 @@ function check(protocol, seed, rows) {
   if (protocol === "commit_reactivity") {
     const name = protocol + "." + seed;
     assert.deepEqual(events.map((e) => e.action),
-      ["init", "subscribe", "commit", "commit", "commit", "unsubscribe"]);
+      ["init", "subscribe", "commit", "commit", "commit", "unsubscribe", "commit", "subscribe"]);
+    const detached = events[5].after.subs[0];
+    assert.equal(detached.active, false);
+    assert.deepEqual(events[6].after.subs[0], detached);
+    const resumed = events[7].after.subs[0];
+    assert.deepEqual([resumed.active, resumed.epoch, resumed.since, resumed.dirty], [true, 2, 4, 4]);
+    const stale = structuredClone(events);
+    stale.at(-1).after.subs[0].dirty = detached.dirty;
+    archive(name + ".stale-cursor.ndjson", compare(protocol, stale, "no_lost_invalidations"));
     assert.deepEqual(events[1].args, [0, [seed - 1]]);
     archive(name + ".ndjson", compare(protocol, events));
     const adverse = structuredClone(events.slice(0, 5));
