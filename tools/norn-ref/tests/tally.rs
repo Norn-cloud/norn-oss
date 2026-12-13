@@ -441,9 +441,14 @@ fn fuel_is_precharged_from_max_len_and_operand_weights() {
             int()
         };
         let used = bindings + cost;
+        let program = fx.body(vec![bind(3, &out, op)]);
         fx.fuel = used;
-        assert_eq!(fx.run(op.clone(), &out), Ok((want.clone(), used)), "{op}");
+        assert_eq!(fx.eval(&program), Ok((want, used)), "{program}");
         fx.fuel = used - 1;
-        assert_eq!(fx.run(op, &out), Err("out-of-fuel".to_owned()), "{op}");
+        assert_eq!(
+            fx.eval(&program),
+            Err("out-of-fuel".to_owned()),
+            "{program}"
+        );
     }
 }
