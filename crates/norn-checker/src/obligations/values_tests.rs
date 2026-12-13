@@ -359,34 +359,154 @@ fn a_sum_past_the_exact_range_at_the_working_scale_is_unknown() {
     assert!(guard.grade == Grade::Unknown && codes(guard).is_empty());
 }
 
-#[test]
-fn an_integer_read_needs_an_integer_property_not_a_wide_decimal() {
-    let range = json!({"kind":"int","lo":i64::MIN.to_string(),"hi":i64::MAX.to_string()});
-    let (int, z): (CoreType, _) = (serde_json::from_value(range).expect("int"), Literal::Int(0));
-    let integer: PropertyType = serde_json::from_value(json!({"kind":"integer"})).expect("integer");
-    let wide = dec(0, &ENGINE_FLOOR.to_string(), &ENGINE_LIMIT.to_string());
-    for (kind, read, zero, fits) in [
-        (&integer, int.clone(), Op::Const { value: z.clone() }, true),
-        (scaled(0), wide, lit("0"), true),
-        (scaled(0), int, Op::Const { value: z }, false),
-    ] {
-        let fields = table([("n", kind, None)].into_iter());
-        let either = core(vec![
-            (read.clone(), rd("n")),
-            (read, zero),
-            (CoreType::Bool, bin(BinOp::Ge, vid(0), vid(1))),
-            (CoreType::Bool, bin(BinOp::Lt, vid(0), vid(1))),
-            (CoreType::Bool, bin(BinOp::Or, vid(2), vid(3))),
-        ]);
-        let mut work = u64::MAX;
-        for normal in [
-            typed_guard_normal(&either, &fields),
-            normalize(&either, "self", &fields),
+type Atom = (BinOp, i128, bool);
+type Shape = (Atom, BinOp, Atom, bool);
+
+fn integral() -> &'static PropertyType {
+    let desc = json!({"kind":"integer"});
+    Box::leak(Box::new(serde_json::from_value(desc).expect("integer")))
+}
+
+fn bounded(int: bool, value: i128) -> i128 {
+    let (lo, hi) = (i128::from(i64::MIN), i128::from(i64::MAX));
+    if int { value.clamp(lo, hi) } else { value }
+}
+
+fn compares(fun: BinOp, lhs: i128, rhs: i128) -> bool {
+    match fun {
+        BinOp::Eq => lhs == rhs,
+        BinOp::Ne => lhs != rhs,
+        BinOp::Lt => lhs < rhs,
+        BinOp::Le => lhs <= rhs,
+        BinOp::Gt => lhs > rhs,
+        BinOp::Ge => lhs >= rhs,
+        other => panic!("not a comparison: {other:?}"),
+    }
+}
+
+fn expected(int: bool, (left, joint, right, negate): &Shape, n: i128) -> bool {
+    let atom = |&(fun, bound, read_left): &Atom| {
+        let bound = bounded(int, bound);
+        if read_left {
+            compares(fun, n, bound)
+        } else {
+            compares(fun, bound, n)
+        }
+    };
+    let body = if matches!(joint, BinOp::And) {
+        atom(left) && atom(right)
+    } else {
+        atom(left) || atom(right)
+    };
+    body != *negate
+}
+
+fn int_or_wide(int: bool, (left, joint, right, negate): &Shape) -> CoreProgram {
+    let ty: CoreType = if int {
+        let range = json!({"kind":"int","lo":i64::MIN.to_string(),"hi":i64::MAX.to_string()});
+        serde_json::from_value(range).expect("int")
+    } else {
+        dec(0, &ENGINE_FLOOR.to_string(), &ENGINE_LIMIT.to_string())
+    };
+    let mut ops = vec![(ty.clone(), rd("n"))];
+    let mut atom = |&(fun, bound, read_left): &Atom| {
+        let bound = bounded(int, bound);
+        let konst = if int {
+            let value = Literal::Int(i64::try_from(bound).expect("clamped"));
+            Op::Const { value }
+        } else {
+            lit(&bound.to_string())
+        };
+        let at = vid(u32::try_from(ops.len()).expect("id"));
+        ops.push((ty.clone(), konst));
+        let (lhs, rhs) = if read_left {
+            (vid(0), at)
+        } else {
+            (at, vid(0))
+        };
+        let id = vid(u32::try_from(ops.len()).expect("id"));
+        ops.push((CoreType::Bool, bin(fun, lhs, rhs)));
+        id
+    };
+    let (lhs, rhs) = (atom(left), atom(right));
+    let body = vid(u32::try_from(ops.len()).expect("id"));
+    ops.push((CoreType::Bool, bin(*joint, lhs, rhs)));
+    if *negate {
+        ops.push((CoreType::Bool, un(UnOp::Not, body)));
+    }
+    core(ops)
+}
+
+fn near_i64() -> impl Strategy<Value = i128> {
+    let (lo, hi) = (i128::from(i64::MIN), i128::from(i64::MAX));
+    let mid = 1_099_511_627_776_i128;
+    let anchors = prop::sample::select(vec![lo, -mid, -1, 0, mid, hi]);
+    let edge = (anchors, -3_i128..=3).prop_map(|(anchor, step)| anchor.saturating_add(step));
+    let wide = -100_000_000_000_000_000_000_i128..=100_000_000_000_000_000_000;
+    prop_oneof![3 => edge, 1 => wide]
+}
+
+fn int_shapes() -> impl Strategy<Value = Shape> {
+    use BinOp::{And, Eq, Ge, Gt, Le, Lt, Ne, Or};
+    let cmps = prop::sample::select(vec![Eq, Ne, Lt, Le, Gt, Ge]);
+    let atom = (cmps, near_i64(), any::<bool>());
+    let joints = prop::sample::select(vec![And, Or]);
+    (atom.clone(), joints, atom, any::<bool>())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(128))]
+
+    #[test]
+    fn an_integer_read_needs_an_integer_property_and_a_wide_decimal_fits_both(
+        shape in int_shapes(),
+        points in prop::collection::vec(near_i64(), 1..12),
+    ) {
+        for (kind, int, fits) in [
+            (integral(), true, true),
+            (integral(), false, true),
+            (scaled(0), false, true),
+            (scaled(0), true, false),
         ] {
-            let decided = normal.map(|n| decide(&n.node, &fields, &BTreeSet::from([0]), &mut work));
-            match decided {
-                Ok(decided) => assert!(fits && matches!(decided, Ok(Decision::Always))),
-                Err(reason) => assert!(!fits && reason.contains("numeric contract"), "{reason}"),
+            let fields = table([("n", kind, None)].into_iter());
+            let program = int_or_wide(int, &shape);
+            for normal in [
+                typed_guard_normal(&program, &fields),
+                normalize(&program, "self", &fields),
+            ] {
+                let normal = match normal {
+                    Ok(normal) => normal,
+                    Err(reason) => {
+                        prop_assert!(!fits && reason.contains("numeric contract"), "{}", reason);
+                        continue;
+                    }
+                };
+                prop_assert!(fits, "int read accepted on a decimal property: {:?}", program);
+                let truth = |n: i128| expr::truth(&normal.node, &[n]);
+                for n in points.iter().map(|n| bounded(int, *n)) {
+                    prop_assert_eq!(truth(n), Ok(expected(int, &shape, n)), "n={}", n);
+                }
+                let mut work = u64::MAX;
+                match decide(&normal.node, &fields, &BTreeSet::from([0]), &mut work) {
+                    Ok(Decision::Always) => {
+                        for n in points.iter().map(|n| bounded(int, *n)) {
+                            prop_assert!(expected(int, &shape, n), "always, but n={}", n);
+                        }
+                    }
+                    Ok(Decision::Never) => {
+                        for n in points.iter().map(|n| bounded(int, *n)) {
+                            prop_assert!(!expected(int, &shape, n), "never, but n={}", n);
+                        }
+                    }
+                    Ok(Decision::Contingent(yes, no)) => {
+                        prop_assert!(expected(int, &shape, yes[0]), "yes={:?}", yes);
+                        prop_assert!(!expected(int, &shape, no[0]), "no={:?}", no);
+                    }
+                    Err(reason) => {
+                        let undecided = format!("{shape:?} undecided: {reason}");
+                        return Err(TestCaseError::fail(undecided));
+                    }
+                }
             }
         }
     }
