@@ -108,7 +108,7 @@ pub fn bind_norms(artifacts: &[ArtifactEnvelope]) -> Result<(), String> {
 mod tests {
     use serde_json::{Value, json};
 
-    const NORM: &str = r#"{"law":{"lawVersion":"0.1","id":"erpnext.SalesOrder.paid","owner":"erpnext","severity":"error","rationale":"Ship paid orders","provenance":{"source":"authoring_sdk"},"scope":{"root":{"kind":"app","id":"erpnext"},"objectTypes":["erpnext.SalesOrder"]},"subject":"erpnext.SalesOrder","modality":{"kind":"always"},"response":{"kind":"predicate","expression":"self.paid == true"}},"modality":"obligation","authorityId":"board","authorityVersion":"1","source":{"artifactId":"erpnext.SalesOrder.entity","pointer":"/payload/extensions/norn.normative~11.0.0/0"}}"#;
+    const NORM: &str = r#"{"law":{"lawVersion":"0.1","id":"erpnext.SalesOrder.paid","owner":"erpnext","severity":"error","rationale":"Ship paid orders","provenance":{"source":"authoring_sdk"},"scope":{"root":{"kind":"app","id":"erpnext"},"objectTypes":["erpnext.SalesOrder"]},"subject":"erpnext.SalesOrder","modality":{"kind":"always"},"response":{"kind":"predicate","expression":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"read","path":{"alias":"self","property":"paid"}}},{"id":1,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":true}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":1}}],"result":2}}}},"modality":"obligation","authorityId":"board","authorityVersion":"1","source":{"artifactId":"erpnext.SalesOrder.entity","pointer":"/payload/extensions/norn.normative~11.0.0/0"}}"#;
 
     #[test]
     fn the_kernel_binds_only_norms_grounded_in_installed_types() {

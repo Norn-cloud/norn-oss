@@ -526,10 +526,22 @@ pub(super) fn footprint(
             | Op::Bin { .. }
             | Op::Div { .. }
             | Op::DateAddMonths { .. }
+            | Op::IntervalsOverlap { .. }
             | Op::Unwrap { .. }
             | Op::Record { .. }
             | Op::List { .. }
             | Op::Field { .. }
+            | Op::StartsWith { .. }
+            | Op::Take { .. }
+            | Op::Tokens { .. }
+            | Op::DaysBetween { .. }
+            | Op::SecondsBetween { .. }
+            | Op::AddDays { .. }
+            | Op::AddSeconds { .. }
+            | Op::ResolveLocalTimestamp { .. }
+            | Op::ListConcat { .. }
+            | Op::ScaledBinary { .. }
+            | Op::Tally { .. }
             | Op::ReadSetting { .. } => {}
         }
     }

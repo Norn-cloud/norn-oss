@@ -1,4 +1,5 @@
-//! Compile and bind expressions once per immutable set of definitions.
+//! Legacy expression caches for unmigrated `action_commit` callers.
+//! `decision_commit` and `governing_laws` execute on admitted typed Core.
 
 use std::sync::PoisonError;
 
