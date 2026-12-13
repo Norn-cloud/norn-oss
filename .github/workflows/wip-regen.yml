@@ -293,7 +293,10 @@ jobs:
       - name: core task group with norn-gate
         id: core
         continue-on-error: true
-        run: bash scripts/ci/moon-group.sh core --summary detailed
+        run: |
+          set -euo pipefail
+          base=$(git merge-base HEAD origin/main 2>/dev/null || git rev-parse HEAD^)
+          NORN_CI_BASE="$base" bash scripts/ci/moon-group.sh core --summary detailed
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
