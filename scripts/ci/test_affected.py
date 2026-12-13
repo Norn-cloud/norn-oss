@@ -694,6 +694,51 @@ class WorkflowTests(unittest.TestCase):
                 self.assertIn("1/2 tasks cached", report)
                 self.assertRegex(report, rf"\| `{target}` \| \d+ \| cached \|")
 
+    def test_staging_writer_and_promoted_main_skip_preserve_coverage_and_caches(self):
+        workflow = yaml.safe_load((affected.REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+        triggers = workflow[True]
+        self.assertEqual(triggers["push"]["branches"], ["main", "staging"])
+        self.assertEqual(workflow["concurrency"]["cancel-in-progress"], "${{ github.event_name == 'pull_request' }}")
+        plan_outputs = self.jobs["plan"]["outputs"]
+        for output_name in ("base_sha", "is_writer", "promoted_run_id"):
+            self.assertIn(output_name, plan_outputs)
+        plan_run = next(step["run"] for step in self.jobs["plan"]["steps"] if step.get("id") == "plan")
+        self.assertNotIn("--jq --arg", plan_run)
+        self.assertIn("jq -r --arg sha", plan_run)
+        for job_name in ("core", "test", "verus"):
+            self.assertEqual(self.jobs[job_name]["needs"], ["plan"])
+            self.assertEqual(self.jobs[job_name]["env"]["NORN_CI_BASE"], "${{ needs.plan.outputs.base_sha }}")
+        for job_name in ("core", "test"):
+            self.assertNotIn("refs/heads/main", yaml.safe_dump(self.jobs[job_name]))
+        self.assertIn("needs.plan.outputs.is_writer == 'true'", self.jobs["test"]["environment"])
+        self.assertIn("needs.plan.outputs.promoted_run_id == ''", self.jobs["core"]["if"])
+        self.assertIn("needs.plan.outputs.promoted_run_id == ''", self.jobs["verus"]["if"])
+        download = self.jobs["cache"]["steps"][0]
+        self.assertEqual(download["with"]["run-id"], "${{ needs.plan.outputs.promoted_run_id || github.run_id }}")
+        self.assertIn("needs.plan.outputs.promoted_run_id != ''", self.jobs["cache"]["if"])
+        name_gate = yaml.safe_load((affected.REPO / ".github/workflows/name-gate.yml").read_text(encoding="utf-8"))
+        ng_triggers = name_gate[True]
+        self.assertEqual(ng_triggers["push"]["branches"], ["staging"])
+        self.assertIn("merge_group", ng_triggers)
+        self.assertIn("github.ref == 'refs/heads/staging'", name_gate["jobs"]["pull-request"]["if"])
+        self.assertEqual(name_gate["jobs"]["discussion"]["if"], "${{ github.event_name == 'issues' }}")
+
+    def test_features_key_derives_stable_cache_key(self):
+        for mode, crates, expected in (
+            ("full", "", "canonical=true,datafusion=true"),
+            ("full", "none", "canonical=false,datafusion=false"),
+            ("pr", "norn-ir", "canonical=false,datafusion=false"),
+            ("pr", "norn-olap-datafusion", "canonical=false,datafusion=true"),
+        ):
+            env = {
+                "PATH": os.environ["PATH"],
+                "NORN_CI_FEATURES_MODE": mode,
+                "NORN_CI_CRATES": crates,
+            }
+            out = subprocess.check_output(["bash", "scripts/ci/features.sh", "--key"],
+                                          cwd=affected.REPO, env=env, text=True).strip()
+            self.assertEqual(out, expected)
+
     def test_rust_setup_keeps_cleanup_hosted_and_propagates_failures(self):
         script = next(step["run"] for step in self.jobs["test"]["steps"] if step.get("name", "").startswith("Install Rust while"))
         with tempfile.TemporaryDirectory() as tmp:
@@ -730,7 +775,7 @@ class WorkflowTests(unittest.TestCase):
             ".git/norn-guard-cache/v4/" + name for name in ("source", "route-source", "gate-length-v1", "ir", "other")})
         save = next(step for step in steps if step.get("with", {}).get("key") == "${{ steps.guard-facts.outputs.cache-primary-key }}")
         self.assertEqual(save["with"]["path"], restore["with"]["path"])
-        for condition in ("github.event_name == 'push'", "github.ref == 'refs/heads/main'", "steps.gate.outcome == 'success'"):
+        for condition in ("needs.plan.outputs.is_writer == 'true'", "steps.gate.outcome == 'success'"):
             self.assertIn(condition, save["if"])
 
     def test_docs_only_fast_path_skips_heavy_core_steps(self):
@@ -760,13 +805,13 @@ class WorkflowTests(unittest.TestCase):
         restore = next(step for step in steps if step.get("id") == "docs-gate")
         config = restore["with"]
         self.assertNotIn("restore-keys", config)
-        self.assertEqual(config["lookup-only"], "${{ github.event_name == 'push' }}")
+        self.assertEqual(config["lookup-only"], "${{ needs.plan.outputs.is_writer == 'true' }}")
         self.assertEqual(config["path"], "crates/norn-skeleton-guard/target/release/norn-gate")
         for value in ("env.RUSTUP_TOOLCHAIN", "crates/norn-skeleton-guard/**", "!crates/norn-skeleton-guard/target/**"):
             self.assertIn(value, config["key"])
         save = next(step for step in steps if step.get("with", {}).get("key") == "${{ steps.docs-gate.outputs.cache-primary-key }}")
         self.assertEqual(save["with"]["path"], config["path"])
-        for condition in ("github.event_name == 'push'", "github.ref == 'refs/heads/main'", "steps.gate.outcome == 'success'"):
+        for condition in ("needs.plan.outputs.is_writer == 'true'", "steps.gate.outcome == 'success'"):
             self.assertIn(condition, save["if"])
         docs = next(step for step in steps if step.get("name") == "Run docs-only checks")
         self.assertEqual(docs["env"]["DOCS_GATE_HIT"], "${{ steps.docs-gate.outputs.cache-hit }}")
@@ -1724,8 +1769,9 @@ exit "${FAIL:-0}"
         root_moon = yaml.safe_load((affected.REPO / "moon.yml").read_text(encoding="utf-8"))
         inputs = root_moon["tasks"]["features"]["inputs"]
         self.assertIn("$NORN_CI_FEATURES_MODE", inputs)
-        self.assertIn("$NORN_CI_BASE", inputs)
-        self.assertIn("$GITHUB_EVENT_NAME", inputs)
+        self.assertIn("$NORN_FEATURES_KEY", inputs)
+        self.assertNotIn("$NORN_CI_BASE", inputs)
+        self.assertNotIn("$GITHUB_EVENT_NAME", inputs)
 
     def test_docs_and_full_features_run_in_nightly_not_pr_checks(self):
         scripts_tasks = yaml.safe_load((affected.REPO / "scripts/moon.yml").read_text(encoding="utf-8"))["tasks"]

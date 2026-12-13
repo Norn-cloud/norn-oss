@@ -3,24 +3,29 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   push:
-    branches: [main]
+    branches: [main, staging]
   merge_group:
   workflow_dispatch:
 permissions: {}
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && 'main-push' || format('run-{0}', github.run_id) }}
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && format('{0}-push', github.ref_name) || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   plan:
     name: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions: { contents: read }
+    permissions:
+      contents: read # Check out this commit with its history to resolve the comparison base.
+      actions: read # Verify whether this exact commit already passed CI and name-gate on staging.
     outputs:
       groups: ${{ steps.plan.outputs.groups }}
       selection: ${{ steps.plan.outputs.selection }}
       started: ${{ steps.clock.outputs.started }}
       docs_only: ${{ steps.plan.outputs.docs_only }}
+      base_sha: ${{ steps.plan.outputs.base_sha }}
+      is_writer: ${{ steps.plan.outputs.is_writer }}
+      promoted_run_id: ${{ steps.plan.outputs.promoted_run_id }}
     env:
       NORN_CI_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || format('{0}^', github.sha) }}
       NORN_CI_SCOPE: ${{ github.event_name == 'pull_request' && 'affected' || 'full' }}
@@ -39,11 +44,69 @@ jobs:
       - name: Plan the task groups
         id: plan
         env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
           NORN_CI_FEATURES_MODE: pr
           NORN_PR_TESTS_REQUIRED: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}
         run: |
           set -euo pipefail
           python3 -I scripts/ci/moon_crates.py --check-locks
+          head_sha=$(git rev-parse --verify HEAD^{commit})
+          base_sha=""
+          if [[ $EVENT_NAME == push && $REF_NAME == refs/heads/staging ]]; then
+            # Always diff staging against the last green main commit, never event.before.
+            main_sha=$(git rev-parse --verify refs/remotes/origin/main^{commit})
+            if ! git merge-base --is-ancestor "$main_sha" "$head_sha"; then
+              echo "::error::staging ($head_sha) does not contain origin/main ($main_sha); rebase or merge main first"
+              exit 1
+            fi
+            if [[ $main_sha == "$head_sha" ]]; then
+              base_sha=$(git rev-parse --verify HEAD^^{commit} 2>/dev/null || printf '%s' "$main_sha")
+            else
+              base_sha=$main_sha
+            fi
+          else
+            if [[ -n ${NORN_CI_BASE:-} && $NORN_CI_BASE != 0000000000000000000000000000000000000000 ]]; then
+              base_sha=$(git rev-parse --verify "${NORN_CI_BASE}^{commit}" 2>/dev/null || true)
+            fi
+            if [[ -z $base_sha ]]; then
+              base_sha=$(git rev-parse --verify HEAD^^{commit})
+            fi
+          fi
+          export NORN_CI_BASE="$base_sha"
+          echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"
+
+          promoted_run_id=""
+          if [[ $EVENT_NAME == push && $REF_NAME == refs/heads/main ]]; then
+            staging_ci_json=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=staging&event=push&head_sha=$head_sha&status=completed&per_page=10" || true)
+            staging_ng_json=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/name-gate.yml/runs?branch=staging&event=push&head_sha=$head_sha&status=completed&per_page=10" || true)
+            if [[ -n $staging_ci_json && -n $staging_ng_json ]]; then
+              staging_ci=$(jq -r --arg sha "$head_sha" '[.workflow_runs[]? | select(.conclusion == "success" and .head_sha == $sha and .head_branch == "staging")] | sort_by(.run_number) | last | .id // empty' <<< "$staging_ci_json")
+              staging_ng=$(jq -r --arg sha "$head_sha" '[.workflow_runs[]? | select(.conclusion == "success" and .head_sha == $sha and .head_branch == "staging")] | sort_by(.run_number) | last | .id // empty' <<< "$staging_ng_json")
+              if [[ $staging_ci =~ ^[0-9]+$ && $staging_ng =~ ^[0-9]+$ ]]; then
+                promoted_run_id=$staging_ci
+              fi
+            else
+              echo "::notice::Could not query staging promotion runs; running full main CI"
+            fi
+          fi
+          echo "promoted_run_id=$promoted_run_id" >> "$GITHUB_OUTPUT"
+
+          if [[ -n $promoted_run_id ]]; then
+            echo "is_writer=false" >> "$GITHUB_OUTPUT"
+            echo "groups=[]" >> "$GITHUB_OUTPUT"
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            echo "Promoted exact commit \`$head_sha\` from passing staging CI run #$promoted_run_id; skipping duplicate validation." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          is_writer=false
+          if [[ $EVENT_NAME == push && ( $REF_NAME == refs/heads/main || $REF_NAME == refs/heads/staging ) ]]; then
+            is_writer=true
+          fi
+          echo "is_writer=$is_writer" >> "$GITHUB_OUTPUT"
+
           groups=$(python3 -I scripts/ci/affected.py groups --split-checks --output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY")
           docs_only=$(python3 -I scripts/ci/affected.py docs-only)
           echo "groups=$groups" >> "$GITHUB_OUTPUT"
@@ -52,6 +115,7 @@ jobs:
   core:
     name: ${{ matrix.part == 'all' && 'core' || format('core ({0})', matrix.part) }}
     needs: [plan]
+    if: ${{ needs.plan.result == 'success' && needs.plan.outputs.promoted_run_id == '' }}
     # Heavy TypeScript analysis and rustfmt can occupy all four cores
     # before the guard build starts. Keep small PRs and cache writers whole.
     strategy:
@@ -72,9 +136,9 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_TERM_COLOR: never
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C linker-features=-lld -C link-arg=-fuse-ld=mold"
-      NORN_CI_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || format('{0}^', github.sha) }}
+      NORN_CI_BASE: ${{ needs.plan.outputs.base_sha }}
       NORN_CI_SCOPE: ${{ github.event_name == 'pull_request' && 'affected' || 'full' }}
-      MOON_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'read-write' || 'read' }}
+      MOON_CACHE: ${{ needs.plan.outputs.is_writer == 'true' && 'read-write' || 'read' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -200,14 +264,14 @@ jobs:
       # toolchain, so use a separate exact key and never restore a target tree.
       - name: Locate the tested gate for docs-only checks
         id: docs-gate
-        if: needs.plan.outputs.docs_only == 'true' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        if: needs.plan.outputs.docs_only == 'true' || needs.plan.outputs.is_writer == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          lookup-only: ${{ github.event_name == 'push' }}
+          lookup-only: ${{ needs.plan.outputs.is_writer == 'true' }}
           path: crates/norn-skeleton-guard/target/release/norn-gate
           key: docs-gate-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('crates/norn-skeleton-guard/**', '!crates/norn-skeleton-guard/target/**', '.cargo/**', 'scripts/ci/guard-suite.sh') }}
       - name: Cache the tested gate for docs-only checks
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.gate.outcome == 'success' && steps.docs-gate.outputs.cache-hit != 'true'
+        if: needs.plan.outputs.is_writer == 'true' && steps.gate.outcome == 'success' && steps.docs-gate.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: crates/norn-skeleton-guard/target/release/norn-gate
@@ -234,13 +298,13 @@ jobs:
           fi
           "$norn_guard" check --root "$PWD" --base "$base_sha" --no-cargo
       - name: Save Rust scan summaries from main
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.gate.outcome == 'success' && steps.guard-facts.outputs.cache-primary-key != '' && steps.guard-facts.outputs.cache-hit != 'true'
+        if: needs.plan.outputs.is_writer == 'true' && steps.gate.outcome == 'success' && steps.guard-facts.outputs.cache-primary-key != '' && steps.guard-facts.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: *guard-facts
           key: ${{ steps.guard-facts.outputs.cache-primary-key }}
       - name: Publish the skeleton guard build from main
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.guard-cache.outputs.cache-hit != 'true' }}
+        if: ${{ needs.plan.outputs.is_writer == 'true' && steps.guard-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -248,7 +312,7 @@ jobs:
             ~/.cargo/registry/cache
           key: ${{ steps.guard-cache.outputs.cache-primary-key }}
       - name: Pack the Moon task cache for the cache job
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        if: ${{ needs.plan.outputs.is_writer == 'true' }}
         run: |
           set -euo pipefail
           moon clean --lifetime "1 day" || true
@@ -256,7 +320,7 @@ jobs:
           printf '%s\n' "$NORN_CI_TOOLCHAIN" > "$RUNNER_TEMP/moon-cache/toolchain"
           tar -cf "$RUNNER_TEMP/moon-cache/cache.tar" .moon/cache/hashes .moon/cache/outputs
       - name: Hand the Moon task cache to the cache job
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        if: ${{ needs.plan.outputs.is_writer == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: moon-cache-core
@@ -268,8 +332,8 @@ jobs:
     name: test (${{ matrix.task }})
     needs: [plan]
     if: ${{ needs.plan.result == 'success' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.plan.outputs.groups != '[]' }}
-    environment: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-cache-writer' || '' }}
-    runs-on: ${{ vars.NORN_MAIN_RUNNER != '' && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.actor) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.triggering_actor) && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && vars.NORN_MAIN_RUNNER || vars.NORN_PR_RUNNER != '' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.actor) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.triggering_actor) && vars.NORN_PR_RUNNER || 'ubuntu-24.04' }}
+    environment: ${{ needs.plan.outputs.is_writer == 'true' && 'ci-cache-writer' || '' }}
+    runs-on: ${{ vars.NORN_MAIN_RUNNER != '' && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.actor) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.triggering_actor) && (github.event_name == 'merge_group' || needs.plan.outputs.is_writer == 'true') && vars.NORN_MAIN_RUNNER || vars.NORN_PR_RUNNER != '' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.actor) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.triggering_actor) && vars.NORN_PR_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 90
     permissions:
       contents: read # Check out this commit with its history.
@@ -297,13 +361,13 @@ jobs:
       NORN_PARITY_PROFILE: dev
       CARGO_TERM_COLOR: never
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C linker-features=-lld -C link-arg=-fuse-ld=mold"
-      NORN_CI_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || format('{0}^', github.sha) }}
+      NORN_CI_BASE: ${{ needs.plan.outputs.base_sha }}
       NORN_CI_SCOPE: ${{ github.event_name == 'pull_request' && 'affected' || 'full' }}
       NORN_CI_FEATURES_MODE: pr
       NORN_CI_TASK: ${{ matrix.task }}
       # Keep the lint key outside the checks- prefix used for runtime restores.
       NORN_CACHE_GROUP: ${{ matrix.task == 'checks-lint' && 'lint' || matrix.task == 'checks-cell' && 'cell' || matrix.task == 'checks-runtime' && 'checks' || (matrix.task == 'native-tests' || matrix.task == 'native-aux') && 'native-2' || matrix.task }}
-      MOON_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'read-write' || 'read' }}
+      MOON_CACHE: ${{ needs.plan.outputs.is_writer == 'true' && 'read-write' || 'read' }}
     steps:
       - name: Start the matrix worker clock
         id: worker
@@ -350,8 +414,8 @@ jobs:
         if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
         env:
           OIDC_VAULT_API: ${{ vars.NORN_OIDC_VAULT_API }}
-          OIDC_IDENTITY_ID: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.NORN_CACHE_WRITER_IDENTITY_ID || vars.NORN_CACHE_READER_IDENTITY_ID }}
-          OIDC_PROJECT_ID: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.NORN_CACHE_WRITER_PROJECT_ID || vars.NORN_CACHE_READER_PROJECT_ID }}
+          OIDC_IDENTITY_ID: ${{ needs.plan.outputs.is_writer == 'true' && vars.NORN_CACHE_WRITER_IDENTITY_ID || vars.NORN_CACHE_READER_IDENTITY_ID }}
+          OIDC_PROJECT_ID: ${{ needs.plan.outputs.is_writer == 'true' && vars.NORN_CACHE_WRITER_PROJECT_ID || vars.NORN_CACHE_READER_PROJECT_ID }}
         run: bash scripts/ci/oidc-secrets.sh --optional prod /sccache NORN_SCCACHE_BUCKET NORN_SCCACHE_ENDPOINT NORN_SCCACHE_KEY_ID NORN_SCCACHE_SECRET
       - name: Restore Moon task cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -382,8 +446,8 @@ jobs:
           NORN_MBX_ENDPOINT: ${{ steps.cache-creds.outputs.norn_sccache_endpoint }}
           AWS_ACCESS_KEY_ID: ${{ steps.cache-creds.outputs.norn_sccache_key_id }}
           AWS_SECRET_ACCESS_KEY: ${{ steps.cache-creds.outputs.norn_sccache_secret }}
-          NORN_MBX_MODE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'read-write' || 'read-only' }}
-          MBX_REMOTE_TRUST_WRITES: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'true' || 'false' }}
+          NORN_MBX_MODE: ${{ needs.plan.outputs.is_writer == 'true' && 'read-write' || 'read-only' }}
+          MBX_REMOTE_TRUST_WRITES: ${{ needs.plan.outputs.is_writer == 'true' && 'true' || 'false' }}
         run: |
           # Cargo's default false and explicit off produce different rustc
           # keys, including for dependencies. Match the base writer until
@@ -573,7 +637,7 @@ jobs:
       - name: Pack the Moon task cache for the cache job
         env:
           TASK_RESULT: ${{ steps.tasks.outcome }}
-        if: ${{ steps.tasks.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        if: ${{ steps.tasks.outcome == 'success' && needs.plan.outputs.is_writer == 'true' }}
         run: |
           set -euo pipefail
           moon clean --lifetime "1 day" || true
@@ -594,7 +658,7 @@ jobs:
           fi
           tar -cf "$RUNNER_TEMP/moon-cache/cache.tar" .moon/cache/hashes "${outputs[@]}"
       - name: Hand the Moon task cache to the cache job
-        if: ${{ steps.tasks.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        if: ${{ steps.tasks.outcome == 'success' && needs.plan.outputs.is_writer == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: moon-cache-${{ matrix.task }}
@@ -616,13 +680,15 @@ jobs:
 
   verus:
     name: verus
+    needs: [plan]
+    if: ${{ needs.plan.result == 'success' && needs.plan.outputs.promoted_run_id == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read # Check out this commit with its history to find the Verus modules it changes.
     env:
       RUSTUP_TOOLCHAIN: 1.100.0-x86_64-unknown-linux-gnu
-      NORN_CI_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || format('{0}^', github.sha) }}
+      NORN_CI_BASE: ${{ needs.plan.outputs.base_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -681,11 +747,15 @@ jobs:
   cache:
     name: cache (${{ matrix.task }})
     needs: [plan, core, test, verus]
-    if: ${{ needs.plan.result == 'success' && needs.core.result == 'success' && needs.test.result == 'success' && needs.verus.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    if: >-
+      ${{
+        (needs.plan.result == 'success' && needs.core.result == 'success' && needs.test.result == 'success' && needs.verus.result == 'success' && needs.plan.outputs.is_writer == 'true') ||
+        (needs.plan.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.plan.outputs.promoted_run_id != '')
+      }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
-      actions: read # Download the task cache artifacts of this run.
+      actions: read # Download the task cache artifacts of this run or the promoted staging run.
     concurrency:
       group: moon-cache-${{ matrix.task }}
       cancel-in-progress: false
@@ -699,6 +769,8 @@ jobs:
           pattern: moon-cache-${{ matrix.task }}
           path: ${{ runner.temp }}/moon-cache
           merge-multiple: true
+          run-id: ${{ needs.plan.outputs.promoted_run_id || github.run_id }}
+          github-token: ${{ github.token }}
       - name: Unpack the task cache
         id: unpack
         run: |
@@ -772,8 +844,10 @@ jobs:
       - name: Every job passed
         env:
           EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
           DRAFT: ${{ github.event.pull_request.draft || false }}
           TEST_GROUPS: ${{ needs.plan.outputs.groups }}
+          PROMOTED_RUN_ID: ${{ needs.plan.outputs.promoted_run_id }}
           PLAN: ${{ needs.plan.result }}
           CORE: ${{ needs.core.result }}
           TEST: ${{ needs.test.result }}
@@ -782,6 +856,13 @@ jobs:
           set -euo pipefail
           [ "$EVENT" != pull_request ] || [ "$DRAFT" = false ] || { echo "::error::mark this draft pull request ready for review to run the test matrix"; exit 1; }
           [ "$PLAN" = success ] || { echo "::error::plan ended $PLAN"; exit 1; }
+          if [ "$EVENT" = push ] && [ "$REF_NAME" = refs/heads/main ] && [ -n "$PROMOTED_RUN_ID" ]; then
+            [ "$CORE" = skipped ] || [ "$CORE" = success ] || { echo "::error::core ended $CORE"; exit 1; }
+            [ "$TEST" = skipped ] || [ "$TEST" = success ] || { echo "::error::test ended $TEST"; exit 1; }
+            [ "$VERUS" = skipped ] || [ "$VERUS" = success ] || { echo "::error::verus ended $VERUS"; exit 1; }
+            echo "Promoted exact commit from passing staging CI run #$PROMOTED_RUN_ID"
+            exit 0
+          fi
           [ "$CORE" = success ] || { echo "::error::core ended $CORE"; exit 1; }
           [ "$TEST" = success ] || { [ "$EVENT" = pull_request ] && [ "$TEST_GROUPS" = '[]' ] && [ "$TEST" = skipped ]; } || { echo "::error::test ended $TEST"; exit 1; }
           [ "$VERUS" = success ] || { echo "::error::verus ended $VERUS"; exit 1; }
