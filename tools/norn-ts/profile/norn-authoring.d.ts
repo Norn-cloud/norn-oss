@@ -251,6 +251,8 @@ declare module "@norn/authoring" {
       | { readonly kind: "bin"; readonly fun: "add" | "sub" | "mul" | "min" | "max" | "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "and" | "or"; readonly lhs: number; readonly rhs: number }
       | { readonly kind: "div"; readonly num: number; readonly den: number; readonly rounding: "refuse" | "toward_zero" | "half_even" | "half_away_from_zero" | "floor"; readonly scale: number }
       | { readonly kind: "if"; readonly cond: number; readonly then: CoreWireBlock; readonly otherwise: CoreWireBlock }
+      | { readonly kind: "record"; readonly fields: Readonly<Record<string, number>> }
+      | { readonly kind: "list"; readonly items: ReadonlyArray<number> }
       | { readonly kind: "field"; readonly record: number; readonly field: string }
     interface CoreWireLet { readonly id: number; readonly ty: CoreWireType; readonly op: CoreWireOp }
     interface CoreWireBlock { readonly lets: ReadonlyArray<CoreWireLet>; readonly result: number }
