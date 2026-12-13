@@ -1,5 +1,3 @@
-//! Durable-state quotient of commit-admission.qnt. Check transient verdicts on
-//! every edge before deduplication. Only the storage seams are simulated.
 #[path = "../src/commit_versions.rs"]
 mod cas;
 #[path = "../src/replay_decision.rs"]

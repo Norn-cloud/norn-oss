@@ -1,5 +1,3 @@
-// Same requests and durable fields as commit-admission.qnt. Two owners and
-// four keys are structural. Step properties read the pre-state directly.
 // No liveness or fairness assumption. Run with spock prove, not a depth cap.
 type Owner = 0..2;
 type Key = 0..4;

@@ -1,0 +1,218 @@
+type Part = 0..4;
+type Slot = 0..2;
+type Kind = | Init | Reserve | Post | PostSlice | VoidSlice | LazyExpire | ScheduledExpire | Ordinary | Snapshot
+type Status = | Missing | Open | Posted | Void | Expired
+type Verdict = | Ready | Saved | Clock | Terminal | Duplicate | Invalid | TooLate | NotExpired | Stale | Funding | Commit
+struct Reservation { status: Status, partition: Int, out: Int, back: Int, dest: Int }
+struct Balance { posted: Int, held: Int, version: Int }
+struct Book { gross: Balance, net: Balance, dst: Balance }
+struct Books { a: Book, b: Book, c: Book, d: Book }
+fn at(m: Books, p: Int) -> Book {
+    if p == 0 { m.a } else if p == 1 { m.b } else if p == 2 { m.c } else { m.d }
+}
+fn replace(m: Books, p: Int, b: Book) -> Books {
+    Books { a: if p == 0 { b } else { m.a }, b: if p == 1 { b } else { m.b },
+        c: if p == 2 { b } else { m.c }, d: if p == 3 { b } else { m.d } }
+}
+struct Ledger { books: Books, gross: Reservation, net: Reservation, floor: Int, commits: Int }
+struct State { data: Ledger, snapshot: Books, turn: Int, kind: Kind, outcome: Verdict }
+
+fn source(b: Book, slot: Int) -> Balance { if slot == 0 { b.gross } else { b.net } }
+fn hold(slot: Int, out: Int, back: Int) -> Int { if slot == 0 { out } else { out - back } }
+fn due(r: Reservation, p: Int, slot: Int) -> Int {
+    if r.status == Open && r.partition == p { hold(slot, r.out, r.back) } else { 0 }
+}
+fn valid(r: Reservation) -> Bool {
+    r.out == r.back + r.dest && r.back >= 0 && r.dest >= 0 && (r.status == Open || r.out == 0)
+}
+fn bumped(a: Balance, b: Balance) -> Bool {
+    b.version == a.version + (if a.posted != b.posted || a.held != b.held { 1 } else { 0 })
+}
+impl State {
+    action init() -> State {
+        let empty = Reservation { status: Missing, partition: 0, out: 0, back: 0, dest: 0 };
+        let funded = Balance { posted: 2, held: 0, version: 1 };
+        let book = Book { gross: funded, net: funded, dst: Balance { posted: 0, held: 0, version: 0 } };
+        let books = Books { a: book, b: book, c: book, d: book };
+        State { data: Ledger { books, gross: empty, net: empty, floor: 0, commits: 0 },
+            snapshot: books, turn: 0, kind: Init, outcome: Ready }
+    }
+    action submit(self, kind: Kind, slot: Slot, p: Part, out: Int, back: Int, dest: Int,
+                  now: Int, sv: Int, dv: Int) -> State {
+        let d = self.data;
+        let book = at(d.books, p);
+        let src = source(book, slot);
+        let dst = book.dst;
+        let old = if slot == 0 { d.gross } else { d.net };
+        let reserve = kind == Reserve;
+        let expire = kind == LazyExpire || kind == ScheduledExpire;
+        let release = kind == PostSlice || kind == VoidSlice || expire;
+        let post = kind == Post || kind == PostSlice;
+        let prior = if release { hold(slot, old.out, old.back) } else { 0 };
+        let x = if release { old.out - out } else { out };
+        let y = if release { old.back - back } else { back };
+        let z = if release { old.dest - dest } else { dest };
+        let change = if post { back - out } else { 0 };
+        let credit = if post { dest } else { 0 };
+        let delta = if reserve || release { hold(slot, x, y) - prior } else { 0 };
+        let need = if post || reserve { hold(slot, out, back) } else { 0 };
+        let changed = change != 0 || delta != 0;
+        let invalid = out < 0 || back < 0 || dest < 0 || out != back + dest
+            || (release && (p != old.partition || x < 0 || y < 0 || z < 0)) || (!expire && out == 0);
+        let outcome = if kind == Snapshot { Saved }
+            else if now < d.floor { Clock }
+            else if release && old.status != Open { Terminal }
+            else if reserve && old.status != Missing { Duplicate }
+            else if (post || reserve || release) && invalid { Invalid }
+            else if (reserve || (release && !expire)) && now >= 3 { TooLate }
+            else if expire && now < 3 { NotExpired }
+            else if ((changed || need > 0) && sv != src.version) || (credit != 0 && dv != dst.version) { Stale }
+            else if ((post || reserve) && src.posted - src.held + prior < need)
+                || src.posted + change < src.held + delta { Funding }
+            else { Commit };
+        let status = if x != 0 || y != 0 || z != 0 { Open } else if expire { Expired }
+            else if kind == VoidSlice { Void } else { Posted };
+        let r = Reservation { status, partition: p, out: x, back: y, dest: z };
+        let a = Balance { posted: src.posted + change, held: src.held + delta,
+            version: src.version + (if changed { 1 } else { 0 }) };
+        let b = Balance { ..dst, posted: dst.posted + credit,
+            version: dst.version + (if credit != 0 { 1 } else { 0 }) };
+        let updated = Book { gross: if slot == 0 { a } else { book.gross },
+            net: if slot == 1 { a } else { book.net }, dst: b };
+        let data = if outcome != Commit { d } else { Ledger {
+            books: replace(d.books, p, updated), floor: now, commits: d.commits + 1,
+            gross: if slot == 0 && (reserve || release) { r } else { d.gross },
+            net: if slot == 1 && (reserve || release) { r } else { d.net },
+        } };
+        State { data, turn: self.turn + 1, snapshot: if kind == Snapshot { d.books } else { self.snapshot }, kind, outcome }
+    }
+    action request(self, k: Kind, s: Slot, p: Part, x: Int, y: Int, t: Int, snap: Bool) -> State {
+        let book = at(if snap { self.snapshot } else { self.data.books }, p);
+        self.submit(k, s, p, x, y, x - y, t, source(book, s).version, book.dst.version)
+    }
+    action next(self) -> State {
+        any k: Kind { any s: Slot { any p: Part { any x: 0..3 { any y: 0..3 { any t: 0..5 { any snap: Bool {
+            let r = if s == 0 { self.data.gross } else { self.data.net };
+            let expire = k == LazyExpire || k == ScheduledExpire;
+            require k != Init && y <= x;
+            require (expire || k == PostSlice || k == VoidSlice) ==> p == r.partition;
+            require expire ==> (x == r.out && y == r.back);
+            require x > 0 || expire || k == Ordinary || k == Snapshot;
+            self.request(k, s, p, x, y, t, snap)
+        } } } } } } }
+    }
+    action resolution(self) -> State {
+        if self.turn == 0 { self.request(Reserve, 0, 0, 2, 0, 0, false) }
+        else if self.turn == 1 { self.request(PostSlice, 0, 0, 1, 0, 0, false) }
+        else {
+            require self.turn < 4;
+            any k in {PostSlice, VoidSlice} { self.request(k, 0, 0, 1, 0, 0, false) }
+        }
+    }
+    fn resolved(self) -> Bool {
+        self.outcome == (if self.turn == 0 { Ready } else if self.turn == 4 { Terminal } else { Commit })
+    }
+    action scenario(self) -> State {
+        let i = self.turn;
+        if i == 0 { self.request(Snapshot, 0, 0, 0, 0, 0, false) }
+        else if i == 1 { self.request(Reserve, 0, 0, 2, 0, 0, true) }
+        else if i == 2 { self.request(Reserve, 1, 1, 2, 1, 0, true) }
+        else if i == 3 { self.request(Post, 0, 2, 1, 0, 0, true) }
+        else if i == 4 { self.request(Post, 0, 0, 1, 0, 0, true) }
+        else if i == 5 { self.request(PostSlice, 0, 0, 1, 0, 0, false) }
+        else if i == 6 { self.request(VoidSlice, 0, 0, 1, 0, 0, false) }
+        else if i == 7 { self.request(Post, 0, 0, 2, 0, 0, false) }
+        else if i == 8 { self.request(PostSlice, 1, 1, 1, 1, 0, false) }
+        else if i == 9 { self.request(Ordinary, 0, 0, 0, 0, 1, false) }
+        else if i == 10 { self.request(Reserve, 0, 0, 1, 0, 1, false) }
+        else if i == 11 { self.request(Ordinary, 0, 0, 0, 0, 0, false) }
+        else if i == 12 { self.request(PostSlice, 1, 1, 1, 0, 3, false) }
+        else if i == 13 { any k in {LazyExpire, ScheduledExpire} { self.request(k, 1, 1, 1, 0, 3, false) } }
+        else { require i == 14; self.request(Snapshot, 0, 0, 0, 0, 3, false) }
+    }
+    fn expected(self) -> Bool {
+        self.outcome == [Ready, Saved, Commit, Commit, Commit, Stale, Commit, Commit,
+            Funding, Commit, Commit, Duplicate, Clock, TooLate, Commit, Saved][self.turn]
+    }
+    action expire(self) -> State {
+        require self.data.gross.status == Open && self.data.floor >= 3;
+        self.request(ScheduledExpire, 0, 0, 2, 0, 3, false)
+    }
+    action progress(self) -> State {
+        if self.turn == 0 { self.request(Reserve, 0, 0, 2, 0, 0, false) }
+        else if self.turn == 1 { self.request(Ordinary, 0, 0, 0, 0, 3, false) }
+        else { any { self.expire(), self } }
+    }
+    fn expiry_progress() -> Temporal {
+        leads_to(fn(s: State) { s.data.floor >= 3 && s.data.gross.status == Open },
+            fn(s: State) { s.data.gross.status != Open })
+    }
+    fn conserved_at(self, p: Int) -> Bool {
+        let b = at(self.data.books, p); b.gross.posted + b.net.posted + b.dst.posted == 4
+    }
+    fn conserved(self) -> Bool {
+        self.conserved_at(0) &&
+        self.conserved_at(1) &&
+        self.conserved_at(2) &&
+        self.conserved_at(3)
+    }
+    fn funded_at(self, p: Int) -> Bool {
+        let b = at(self.data.books, p);
+            b.gross.posted >= b.gross.held && b.net.posted >= b.net.held && b.dst.posted >= 0
+            && b.gross.held >= 0 && b.net.held >= 0 && b.dst.held == 0
+    }
+    fn funded(self) -> Bool {
+        self.funded_at(0) &&
+        self.funded_at(1) &&
+        self.funded_at(2) &&
+        self.funded_at(3)
+    }
+    fn remainders_at(self, p: Int) -> Bool {
+        let b = at(self.data.books, p);
+            b.gross.held == due(self.data.gross, p, 0) && b.net.held == due(self.data.net, p, 1)
+    }
+    fn remainders(self) -> Bool {
+        self.remainders_at(0) &&
+        self.remainders_at(1) &&
+        self.remainders_at(2) &&
+        self.remainders_at(3)
+    }
+    fn partial(self) -> Bool { valid(self.data.gross) && valid(self.data.net) }
+    fn transparent(self, n: State) -> Bool { n.outcome != Commit ==> n.data == self.data }
+    fn monotonic(self, n: State) -> Bool { n.data.floor >= self.data.floor }
+    fn expiry(self, n: State) -> Bool { (n.outcome == Commit && n.kind == PostSlice) ==> n.data.floor < 3 }
+    fn versions_at(self, n: State, p: Int) -> Bool {
+        let a = at(self.data.books, p); let b = at(n.data.books, p);
+            bumped(a.gross, b.gross) && bumped(a.net, b.net) && bumped(a.dst, b.dst)
+    }
+    fn versions(self, n: State) -> Bool {
+        self.versions_at(n, 0) &&
+        self.versions_at(n, 1) &&
+        self.versions_at(n, 2) &&
+        self.versions_at(n, 3)
+    }
+}
+model quantity {
+    init = State::init;
+    next = State::next;
+    invariants = [State::conserved, State::funded, State::remainders, State::partial];
+    inductive = [State::conserved, State::funded, State::remainders, State::partial];
+    step_properties = [State::transparent, State::monotonic, State::expiry, State::versions];
+    deadlock = false;
+}
+model resolution {
+    ..quantity;
+    next = State::resolution;
+    invariants = [State::conserved, State::funded, State::remainders, State::partial, State::resolved];
+}
+model scenario {
+    ..quantity;
+    next = State::scenario;
+    invariants = [State::conserved, State::funded, State::remainders, State::partial, State::expected];
+}
+model progress {
+    ..quantity;
+    next = State::progress;
+    properties = [State::expiry_progress];
+    fairness = [weakly_fair(fn(s: State) { s.expire() })];
+}

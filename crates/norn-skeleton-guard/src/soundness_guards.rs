@@ -440,8 +440,7 @@ fn check_admission_contract(
         "crates/norn-kernel/src/commit/pre.rs",
         "crates/norn-kernel/src/action_commit/mod.rs",
         TEST,
-        "verification/kernel-v2/models/commit-admission.qnt",
-        "verification/kernel-v2/models/CommitAdmissionProofs.lean",
+        "verification/kernel-v2/models/commit-admission.spock",
     ] {
         let source = read(&root.join(path))?;
         let digest = format!("{:x}", Sha256::digest(source.as_bytes()));
@@ -486,7 +485,7 @@ fn check_admission_contract(
     }
     let suites = read(&root.join("crates/norn-kernel/tests/suites.rs"))?;
     if contract.get("theorem").and_then(serde_json::Value::as_str)
-        != Some("commit_admission.admission_holds")
+        != Some("admission")
         || !contains_tokens(
             &suites,
             r#"#[cfg(not(target_arch = "wasm32"))]
@@ -651,6 +650,8 @@ fn check_model_replay_contract(
         &[
             "verification/kernel-v2/admission.mjs",
             "verification/kernel-v2/models/commit-admission.spock",
+            "verification/kernel-v2/models/quantity-ledger.spock",
+            "verification/kernel-v2/quantity.mjs",
             "verification/kernel-v2/projection.mjs",
             "verification/kernel-v2/models/projection-trust.spock",
             "verification/kernel-v2/traces/index.json",
