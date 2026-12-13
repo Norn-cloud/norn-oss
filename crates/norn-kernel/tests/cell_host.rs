@@ -226,10 +226,10 @@ fn scalar_put_still_checks_required_inherited_owned_links() {
             &CommitModel::new(&catalog),
             &view,
         );
-        if law_link_key(4).source != law_key(index) {
-            assert!(matches!(result, Err(CommitError::LinkRequired { .. })));
-        } else {
+        if law_link_key(4).source == law_key(index) {
             assert!(result.is_ok());
+        } else {
+            assert!(matches!(result, Err(CommitError::LinkRequired { .. })));
         }
     });
     let plain = law_object_types();

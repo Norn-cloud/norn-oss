@@ -666,10 +666,10 @@ fn claim_convergence_endpoint_validation_and_forgery() {
             let (commit, authority) = claim_commit(&catalog, &cell, &claim, JsonObject::new());
             let edge = commit.links[0].key.clone();
             let error = cell.commit_observed(commit, authority).unwrap_err();
-            if ty != TARGET {
-                assert!(matches!(error, CommitError::LinkTarget { .. }));
-            } else {
+            if ty == TARGET {
                 assert!(matches!(error, CommitError::DanglingLink { .. }));
+            } else {
+                assert!(matches!(error, CommitError::LinkTarget { .. }));
             }
             assert!(!cell.load(&claim_key(&claim)).unwrap().exists() && !linked(&cell, &edge));
             assert_eq!(cell.ledger().len(), 1);
