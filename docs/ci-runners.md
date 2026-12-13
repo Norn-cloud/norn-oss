@@ -15,8 +15,8 @@ for self-hosted jobs and baked VMs, and `local` elsewhere. Override with
 Each pool uses one size. Native jobs reuse the exact tested main gate or
 rebuild it. Lint restores lint archives. Cell restores cell/demo archives
 or full main checks. Up to six PR jobs can run. Split cell for demo/CLI
-or cell/checker oracle contention only when `authoring:dev-host` is not
-selected, so `wasm:cell` is never compiled twice on broad PRs.
+or cell/checker oracle contention only without `authoring:dev-host` so
+`wasm:cell` is never compiled twice.
 
 ### Who reaches a pool
 
