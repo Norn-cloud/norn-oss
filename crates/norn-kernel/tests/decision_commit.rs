@@ -414,7 +414,7 @@ fn decision_fixtures_subtypes_extensions_fold_and_immutability() {
             .effective_link_values(&bt, "any", &JsonObject::new())
             .is_err()
     );
-    let commitment = j(include_str!("fixtures/decision_commitment.json"));
+    let commitment: Value = j(include_str!("fixtures/decision_commitment.json"));
     let iface: InterfaceDef = jv(commitment["interface"].clone());
     let itype: ObjectTypeDef = jv(commitment["implementation"].clone());
     const IMPL: &str = "sales.SupplyCommitment";
