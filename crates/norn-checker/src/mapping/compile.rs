@@ -31,6 +31,9 @@
 //! time.
 
 mod link;
+mod source_value;
+
+use self::source_value::conform_runtime;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -608,8 +611,19 @@ fn compile_entitlement_map(
             );
         }
     }
+    let mut fields = BTreeMap::new();
+    for (alias, members) in &alias_types {
+        for (field, ty) in members {
+            if fields
+                .insert(format!("{alias}_{field}"), ty.clone())
+                .is_some()
+            {
+                return Err(unresolvable());
+            }
+        }
+    }
     let compile = |expression: &norn_ir::v2::core::CoreProgram, output| {
-        entitlement_core::admit(expression, output, None).map_err(|failure| {
+        entitlement_core::admit(expression, output, Some(&fields)).map_err(|failure| {
             Box::new(error(
                 codes::INVALID_EXPRESSION,
                 format!("entitlement program does not compile: {failure}"),
@@ -2661,7 +2675,7 @@ fn row_text(
 fn entitlement_context(
     map: &CompiledEntitlementMap,
     row: &BTreeMap<String, &SourceDocument>,
-) -> Result<BTreeMap<String, Value>, String> {
+) -> Result<norn_ir::RuntimeObject, String> {
     let mut input = BTreeMap::new();
     for (alias, fields) in &map.alias_types {
         let document = row
@@ -2671,7 +2685,7 @@ fn entitlement_context(
             return Err(format!("joined alias {alias:?} is not a record object"));
         };
         for (field, ty) in fields {
-            let value = conform(values.get(field), ty, Derivation::V2)
+            let value = conform_runtime(values.get(field), ty, Derivation::V2)
                 .map_err(|reason| format!("field {alias}.{field} {reason}"))?;
             input.insert(format!("{alias}_{field}"), value);
         }
@@ -3170,124 +3184,8 @@ pub(super) fn conform(
     ty: &Type,
     derivation: Derivation,
 ) -> Result<Value, String> {
-    use norn_canonical::JsonValue as Json;
-    match (raw, ty) {
-        (None | Some(Json::Null), Type::Optional(_)) => Ok(Value::Null),
-        (Some(Json::String(empty)), Type::Optional(inner))
-            if empty.is_empty() && matches!(**inner, Type::Enum { .. } | Type::Date) =>
-        {
-            Ok(Value::Null)
-        }
-        (raw, Type::Optional(inner)) => conform(raw, inner, derivation),
-        (None | Some(Json::Null), _) => Err(format!("is required (expected {})", expected(ty))),
-        (Some(Json::String(text)), Type::Enum { values }) => {
-            if values.contains(text) {
-                Ok(Value::String(text.clone()))
-            } else {
-                Err(format!("value {text:?} is not one of {values:?}"))
-            }
-        }
-        (Some(Json::String(text)), Type::Text { .. } | Type::Duration) => {
-            Ok(Value::String(text.clone()))
-        }
-        (Some(Json::String(text)), Type::Date) => {
-            norn_expr::temporal::validate_date(text).map_err(|failure| failure.to_string())?;
-            Ok(Value::String(text.clone()))
-        }
-        (Some(Json::String(text)), Type::Timestamp { .. }) => {
-            norn_expr::temporal::canonical_timestamp(text)
-                .map(Value::String)
-                .map_err(|failure| failure.to_string())
-        }
-        (Some(Json::Number(number)), Type::Integer) if number.parse::<i64>().is_ok() => {
-            number_value(number)
-        }
-        (Some(Json::Number(number)), Type::Number | Type::Decimal { .. }) => number_value(number),
-        (Some(Json::String(text)), Type::Number | Type::Decimal { .. })
-            if derivation == Derivation::V2 =>
-        {
-            norn_ir::Decimal::parse_wire(text).map_err(|failure| failure.to_string())?;
-            number_value(text)
-        }
-        (Some(Json::String(text)), Type::Number | Type::Decimal { .. })
-            if derivation == Derivation::V1DecimalText
-                && norn_ir::Decimal::is_wire_decimal(text) =>
-        {
-            number_value(text)
-        }
-        (Some(Json::Bool(flag)), Type::Bool) => Ok(Value::Bool(*flag)),
-        (Some(value), Type::Json) | (Some(value @ Json::Array(_)), Type::List(_)) => {
-            any_value(value)
-        }
-        (Some(value), ty) => Err(format!("value {} is not {}", shown(value), expected(ty))),
-    }
-}
-
-/// A source value as its JSON text, cut at 80 characters.
-fn shown(value: &norn_canonical::JsonValue) -> String {
-    use norn_canonical::JsonValue as Json;
-    let text = match value {
-        Json::Null => "null".to_owned(),
-        Json::Bool(flag) => flag.to_string(),
-        Json::Number(number) => number.clone(),
-        Json::String(text) => serde_json::to_string(text).unwrap_or_default(),
-        Json::Array(items) => format!("[{} items]", items.len()),
-        Json::Object(members) => format!("{{{} members}}", members.len()),
-    };
-    if text.chars().count() > 80 {
-        format!("{}…", text.chars().take(80).collect::<String>())
-    } else {
-        text
-    }
-}
-
-/// The type a source field must have, in words.
-fn expected(ty: &Type) -> String {
-    match ty {
-        Type::Bool => "a boolean (true or false)".to_owned(),
-        Type::Text { .. } => "text (a JSON string)".to_owned(),
-        Type::Integer => "an integer (a JSON number without a fraction)".to_owned(),
-        Type::Decimal { scale, .. } => format!(
-            "a decimal with up to {scale} fraction digits (a JSON number, or exact decimal text such as \"12.50\")"
-        ),
-        Type::DecimalBinding { .. } | Type::Number => "a number (a JSON number)".to_owned(),
-        Type::Timestamp { .. } => {
-            "a timestamp (RFC 3339 text with an offset, such as \"2026-11-19T10:00:00Z\")"
-                .to_owned()
-        }
-        Type::Date => "a date (text such as \"2026-11-19\")".to_owned(),
-        Type::Duration => "a duration (text)".to_owned(),
-        Type::Enum { values } => format!("one of {}", values.join(", ")),
-        Type::Json => "JSON".to_owned(),
-        Type::Record(name) => format!("a {name} record"),
-        Type::List(item) => format!("a list of {}", expected(item)),
-        Type::Optional(inner) => format!("{} or null", expected(inner)),
-        other => format!("{other:?}"),
-    }
-}
-
-fn number_value(number: &str) -> Result<Value, String> {
-    number
-        .parse::<norn_expr::Number>()
-        .map(Value::Number)
-        .map_err(|failure| failure.to_string())
-}
-
-fn any_value(value: &norn_canonical::JsonValue) -> Result<Value, String> {
-    use norn_canonical::JsonValue as Json;
-    Ok(match value {
-        Json::Null => Value::Null,
-        Json::Bool(flag) => Value::Bool(*flag),
-        Json::Number(number) => number_value(number)?,
-        Json::String(text) => Value::String(text.clone()),
-        Json::Array(items) => Value::Array(items.iter().map(any_value).collect::<Result<_, _>>()?),
-        Json::Object(members) => Value::Object(
-            members
-                .iter()
-                .map(|(key, member)| any_value(member).map(|member| (key.clone(), member)))
-                .collect::<Result<_, _>>()?,
-        ),
-    })
+    let value = conform_runtime(raw, ty, derivation)?;
+    Value::try_from(&value).map_err(|error| error.to_string())
 }
 
 /// Encode an evaluated property value for the action input, exactly
@@ -3478,51 +3376,34 @@ mod nested_budget_tests {
             serde_json::from_str(r#"{"type":"number","nornType":{"kind":"decimal","scale":18}}"#)
                 .expect("schema json");
         let action = norn_expr::schema::Schema::parse_action(&wire, "amount").expect("schema");
-        for text in [
-            "0",
-            "-0",
-            "5",
-            "-5",
-            "+5",
-            "05",
-            "-05",
-            "00",
-            "0.5",
-            ".5",
-            "5.",
-            "-0.0",
-            "1e3",
-            "1E3",
-            "1.5e-2",
-            " 5",
-            "5 ",
-            "\t5",
-            "1,234",
-            "1_000",
-            "",
-            "-",
-            "1234.5000",
-            "0.000000000000000001",
-            "9999999999.5",
-            "79228162514264337593543950336",
-            "-79228162514264337593543950336",
-            "NaN",
-            "Infinity",
-            "0x10",
+        for group in [
+            ["0", "-0", "5", "-5", "+5"],
+            ["05", "-05", "00", "0.5", ".5"],
+            ["5.", "-0.0", "1e3", "1E3", "1.5e-2"],
+            [" 5", "5 ", "\t5", "1,234", "1_000"],
+            ["", "-", "1234.5000", "0.000000000000000001", "9999999999.5"],
+            [
+                "79228162514264337593543950336",
+                "-79228162514264337593543950336",
+                "NaN",
+                "Infinity",
+                "0x10",
+            ],
         ] {
-            let mapped = conform(
-                Some(&norn_canonical::JsonValue::String(text.to_owned())),
-                &Type::Number,
-                Derivation::V2,
-            );
-            let wired = action
-                .decode_action_input(norn_ir::RuntimeValue::String(text.to_owned()), "amount");
-            match (&mapped, &wired) {
-                (Ok(Value::Number(mapped)), Ok(norn_ir::RuntimeValue::Number(wired))) => {
-                    assert_eq!(mapped.as_str(), wired.canonical(), "{text:?}");
+            for text in group {
+                let raw = norn_canonical::JsonValue::String(text.to_owned());
+                let mapped = conform(Some(&raw), &Type::Number, Derivation::V2);
+                let decoded = super::conform_runtime(Some(&raw), &Type::Number, Derivation::V2);
+                let wired = action
+                    .decode_action_input(norn_ir::RuntimeValue::String(text.to_owned()), "amount");
+                assert_eq!(decoded.as_ref().ok(), wired.as_ref().ok(), "{text:?}");
+                match (&mapped, &wired) {
+                    (Ok(Value::Number(mapped)), Ok(norn_ir::RuntimeValue::Number(wired))) => {
+                        assert_eq!(mapped.as_str(), wired.canonical(), "{text:?}");
+                    }
+                    (Err(_), Err(_)) => {}
+                    _ => panic!("{text:?}: mapping {mapped:?}, action {wired:?}"),
                 }
-                (Err(_), Err(_)) => {}
-                _ => panic!("{text:?}: mapping {mapped:?}, action {wired:?}"),
             }
         }
     }

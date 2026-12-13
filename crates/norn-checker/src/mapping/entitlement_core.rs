@@ -1,8 +1,9 @@
 //! Total predicates and scope values over one validated, joined permission row.
 use std::collections::BTreeMap;
 
-use norn_core::{Abs, AdmittedCore, Date, EvalExit, ValidatedInputs, Value, eval};
-use norn_expr::{Type, Value as Field};
+use norn_core::{Abs, AdmittedCore, EvalExit, ValidatedInputs, Value, eval};
+use norn_expr::Type;
+use norn_ir::RuntimeObject;
 use norn_ir::v2::{core::CoreProgram, ty::CoreType};
 
 #[derive(Clone, Copy)]
@@ -57,35 +58,18 @@ pub(super) fn admit(
     }
 }
 
-fn evaluate(core: &AdmittedCore, row: &BTreeMap<String, Field>) -> Result<Value, String> {
+fn evaluate(core: &AdmittedCore, row: &RuntimeObject) -> Result<Value, String> {
     let mut reads = BTreeMap::new();
     for (path, ty) in core.read_types() {
         let field = path.property.as_str();
         let raw = row
             .get(field)
             .ok_or_else(|| format!("missing joined field {field}"))?;
-        let inner = if let CoreType::Option { inner } = ty {
-            inner.as_ref()
-        } else {
-            ty
-        };
-        let value = match raw {
-            Field::Null if matches!(ty, CoreType::Option { .. }) => continue,
-            Field::Bool(b) => Value::Bool(*b),
-            Field::Number(n) => Value::Int(
-                n.as_str()
-                    .parse()
-                    .map_err(|e| format!("invalid integer {field}: {e}"))?,
-            ),
-            Field::String(s) if matches!(inner, CoreType::Date) => {
-                Value::Date(Date::parse(s).ok_or_else(|| format!("invalid date {field}"))?)
-            }
-            Field::String(s) => Value::Text(s.clone()),
-            Field::Null | Field::Array(_) | Field::Object(_) => {
-                return Err(format!("invalid entitlement value for {field}"));
-            }
-        };
-        reads.insert(path.clone(), value);
+        let value = norn_core::persisted::core(ty, raw)
+            .ok_or_else(|| format!("invalid entitlement value for {field}"))?;
+        if let Some(value) = value.into_snapshot_read() {
+            reads.insert(path.clone(), value);
+        }
     }
     let inputs = ValidatedInputs::new(core, Vec::new(), reads).map_err(|e| e.to_string())?;
     match eval(core, &inputs).map_err(|e| e.to_string())?.exit {
@@ -95,17 +79,14 @@ fn evaluate(core: &AdmittedCore, row: &BTreeMap<String, Field>) -> Result<Value,
     }
 }
 
-pub(super) fn predicate(
-    core: &AdmittedCore,
-    row: &BTreeMap<String, Field>,
-) -> Result<bool, String> {
+pub(super) fn predicate(core: &AdmittedCore, row: &RuntimeObject) -> Result<bool, String> {
     let Value::Bool(granted) = evaluate(core, row)? else {
         return Err("expected entitlement predicate".to_owned());
     };
     Ok(granted)
 }
 
-pub(super) fn scope(core: &AdmittedCore, row: &BTreeMap<String, Field>) -> Result<String, String> {
+pub(super) fn scope(core: &AdmittedCore, row: &RuntimeObject) -> Result<String, String> {
     let Value::Text(value) = evaluate(core, row)? else {
         return Err("expected entitlement scope".to_owned());
     };
@@ -115,6 +96,7 @@ pub(super) fn scope(core: &AdmittedCore, row: &BTreeMap<String, Field>) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    use norn_ir::RuntimeValue as Field;
     use serde_json::json;
 
     #[test]
@@ -145,6 +127,15 @@ mod tests {
         assert!(admit(&guard, Output::Scope, Some(&fields)).is_err());
         assert!(admit(&unit, Output::Predicate, Some(&fields)).is_err());
         assert!(predicate(&decision, &BTreeMap::new()).is_err());
+        for wrong in [
+            Field::Null,
+            Field::String("true".into()),
+            Field::Number(1_i64.into()),
+        ] {
+            assert!(
+                predicate(&decision, &BTreeMap::from([("role_allowed".into(), wrong)])).is_err()
+            );
+        }
         let long = BTreeMap::from([("role_unit".to_owned(), Field::String("north".into()))]);
         assert!(scope(&attr, &long).is_err());
         let legacy = json!({"action":"sales.read","when":"true"});
