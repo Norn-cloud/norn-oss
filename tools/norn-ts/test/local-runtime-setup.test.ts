@@ -305,15 +305,17 @@ test("setupLocalRuntime preflight-inspects ALL archives BEFORE extracting ANY ar
   }))
 
 test("checkerPackageDir strictly preserves override -> bundled -> local cache precedence with all three installed", () =>
-  withScratch((root) => {
+  withScratch(async (root) => {
     const overrideDir = join(root, "override-checker")
     const bundledDir = join(root, "bundled-checker")
     const cacheDir = join(root, "cache")
     const cachedWasmDir = join(cacheDir, "runtime", "generations", "gen-1", "checker-wasm")
     for (const dir of [overrideDir, bundledDir, cachedWasmDir]) {
       mkdirSync(dir, { recursive: true })
-      writeFileSync(join(dir, "norn_checker_wasm.js"), "export function initSync() {}\n")
+      const version = dir === cachedWasmDir ? "" : `export function version() { return '{"abi":"norn-checker-abi/${dir === bundledDir ? 3 : 1}"}' }`
+      writeFileSync(join(dir, "norn_checker_wasm.js"), `export function initSync() {}\n${version}\n`)
       writeFileSync(join(dir, "norn_checker_wasm_bg.wasm"), new Uint8Array([0x00, 0x61, 0x73, 0x6d]))
+      await expect(loadChecker(dir)).rejects.toThrow("expected norn-checker-abi/2")
     }
     writeFileSync(join(cacheDir, "runtime", "current"), "gen-1\n")
     expect(checkerPackageDir({ [CHECKER_PKG_ENV]: overrideDir, NORN_CACHE_DIR: cacheDir }, bundledDir)).toBe(overrideDir)

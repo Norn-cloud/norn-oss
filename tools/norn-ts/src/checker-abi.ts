@@ -198,6 +198,10 @@ export async function loadChecker(dir: string | undefined = checkerPackageDir())
   // oxlint-disable-next-line no-unsanitized/method -- Local file URL verified with existsSync above.
   const abi = (await import(pathToFileURL(js).href)) as WasmModule
   abi.initSync({ module: readFileSync(wasm) })
+  const version: unknown = typeof abi.version === "function" ? JSON.parse(abi.version()) : undefined
+  if (typeof version !== "object" || version === null || !("abi" in version) || version.abi !== "norn-checker-abi/2") {
+    throw new Error("Incompatible checker package, expected norn-checker-abi/2")
+  }
   const explain = abi.explainArtifactSet?.bind(abi)
   const evaluateLaw = abi.evaluateLaw?.bind(abi)
   const rippleEffects = abi.rippleEffects?.bind(abi)
@@ -215,7 +219,7 @@ export async function loadChecker(dir: string | undefined = checkerPackageDir())
       rippleEffects: (before: ReadonlyArray<unknown>, after: ReadonlyArray<unknown>, changedIds: ReadonlyArray<string>) =>
         JSON.parse(rippleEffects(JSON.stringify(before), JSON.stringify(after), JSON.stringify(changedIds))) as RippleReport,
     } : {}),
-    version: () => JSON.parse(abi.version()) as Record<string, string>,
+    version: () => ({ ...version }) as Record<string, string>,
   }
 }
 
