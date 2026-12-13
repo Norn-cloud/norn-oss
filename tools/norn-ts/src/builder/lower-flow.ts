@@ -1,4 +1,3 @@
-import { Data } from "effect"
 import { type Json, toJson } from "../canonical.ts"
 import { FLOW_SOURCE_MAP_DRAFT_FORMAT, flowSourceMapGraph, type FlowSourceMapDraft, type FlowSourceMapGraph } from "../flow-source-map.ts"
 import { Diagnostics, type BuildDiagnostic, type SourceLocation } from "./diagnostics.ts"
@@ -123,7 +122,7 @@ interface SourceMapLinks {
 
 const snake = (tag: string) => tag.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase()
 const pascal = (id: string) => id.split("_").map((s) => s.charAt(0).toUpperCase() + s.slice(1)).join("")
-class LoweringBound extends Data.TaggedError("LoweringBound") {}
+class LoweringBound extends Error { readonly _tag = "LoweringBound" as const }
 
 /** Lower a flow definition to its Run type and decision. */
 export function lowerFlow(def: FlowDef, options: BuildOptions): BuildResult {
