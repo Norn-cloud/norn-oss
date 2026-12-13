@@ -25,10 +25,10 @@ fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Resu
     let (drawer, open) = (json!({"objectType": "treasury.CashDrawer", "select": ["expected_balance"]}), json!({"objectType": "treasury.CashShift", "where": {"status": "counting"}, "select": ["status"]}));
     for (who, cleared) in [(principal("sam", &["supervisor"], true), true), (principal("cal", &["cashier"], false), false)] {
         let visible = |amount: &str| if cleared {json!({"expected_balance": amount})} else {json!({})};
-        let (before,after) = (visible("1000.00"),visible("990.00"));
+        assert_eq!(Snapshot::capture(&cell, who.clone(), &keys(), BTreeSet::new(), 10)?.rows.iter().any(|row| row.values.as_ref().is_some_and(|v| v.contains_key("expected_balance"))),cleared);
         let parent = load(who)?;
         let fork = parent.fork_json(Some(json!({"rows": [{"objectType": "treasury.CashDrawer", "key": "d1", "values": {"expected_balance": "990.00"}}]}).to_string().as_str()))?;
-        assert_eq!((read(&fork, &drawer)?.pointer("/rows/0/values"), read(&fork, &open)?.pointer("/rows/0/key"), read(&parent, &drawer)?.pointer("/rows/0/values")), (Some(&after), Some(&json!("s1")), Some(&before)), "a fork reads its overlay, never unmasks it, never writes through");
+        assert_eq!((read(&fork, &drawer)?.pointer("/rows/0/values"), read(&fork, &open)?.pointer("/rows/0/key"), read(&parent, &drawer)?.pointer("/rows/0/values")), (Some(&visible("990.00")), Some(&json!("s1")), Some(&visible("1000.00"))), "a fork reads its overlay, never unmasks it, never writes through");
     }
     let (mut local,mut head) = (load(supervisor.clone())?,3);
     let check_oracle=|scope:&str,base,version,head:&mut i32| if scope != SCOPE {Some("delta.scope_mismatch")} else if base != *head {Some("delta.out_of_order")} else if version <= *head {Some("delta.not_advancing")} else {*head = version; None};
@@ -68,14 +68,11 @@ fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Resu
     assert_eq!(assert_differential(&mut cases, &cell, &supervisor, &msg("merge_shifts", "t1"))?.preflight.refusal.map(|r|r.code), Some("claims.already_consumed".to_owned()));
     let closed = assert_differential(&mut cases, &cell, &supervisor, &msg("begin_count", "t1"))?.preflight.refusal.ok_or("not open")?;
     assert_eq!((closed.code.as_str(), closed.reason.as_ref().map(|r| r.law.as_str()), closed.explanation.as_str()), ("treasury.shift_not_open", Some("treasury.begin_count.refuse.shift_not_open"), "shift.status must be open."));
-    let seen = |who: Principal| Snapshot::capture(&cell, who, &keys(), BTreeSet::new(), 10).map(|s| s.rows.iter().any(|row| row.values.as_ref().is_some_and(|v| v.contains_key("expected_balance"))));
-    assert_eq!((seen(cal.clone())?, seen(supervisor.clone())?), (false, true));
     let reconcile = |turn: &str| msg("reconcile_count", turn);
-    let stale = local(&mut cases, &cell, &supervisor, &reconcile("t1"), Some(issue(&supervisor, &reconcile("t1"), 10)?), 10)?;
     let fresh = local(&mut cases, &cell, &revoked, &reconcile("t1"), Some(issue(&supervisor, &reconcile("t1"), 10)?), 10)?;
     let server = decide(&Ctx { defs: &defs, host: &cell, principal: &revoked, consumed: &BTreeSet::new(), now_ms: 19, authz: &policies }, &reconcile("t1"));
-    assert_eq!((stale.can_run, fresh.can_run, server.preflight.refusal.map(|r| r.code), server.commit.is_none()), (true, false, Some("authz.denied".to_owned()), true));
     let admitted = assert_differential(&mut cases, &cell, &supervisor, &reconcile("t1"))?;
+    assert_eq!((admitted.preflight.can_run, fresh.can_run, server.preflight.refusal.map(|r| r.code), server.commit.is_none()), (true, false, Some("authz.denied".to_owned()), true));
     let (preview, commit) = (admitted.preflight.optimistic_preview.ok_or("preview")?, admitted.commit.ok_or("commit")?);
     let exact = commit.writes.iter().find_map(|w| match &w.mutation { norn_kernel::FactMutation::Put { values } => values.get("variance").cloned(), norn_kernel::FactMutation::Delete => None });
     assert_eq!((preview.output.get("count").and_then(|count| count.get("variance")), exact.map(|v| matches!(v, RuntimeValue::Number(_)))), (Some(&RuntimeValue::String("-10.00".into())), Some(true)), "a decimal crosses the wire as canonical text and commits as an exact number");
@@ -86,15 +83,17 @@ fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Resu
     let replayed = assert_differential(&mut cases, &cell, &supervisor, &reconcile("t1"))?;
     assert_eq!((replayed.preflight.refusal.map(|r| r.code), replayed.replayed.map(|r| r.derived_values.len())), (Some("commit.v2.replayed".to_owned()), Some(preview.changes.len())));
     assert_eq!(assert_differential(&mut cases, &cell, &supervisor, &reconcile("t2"))?.preflight.refusal.map(|r|r.code), Some("claims.already_consumed".to_owned()));
-    let mut bad = issue(&supervisor, &reconcile("t3"), 10)?;
-    bad.signature = bad.signature.chars().rev().collect();
     let agent = Principal { kind: "agent".into(), ..supervisor.clone() };
-    for (who, token, now_ms, code) in [(&supervisor, Some(issue(&supervisor, &reconcile("t3"), 0)?), 10, "authz.token_expired"), (&supervisor, Some(issue(&supervisor, &reconcile("t3"), 10)?), 25, "authz.token_expired"),
-        (&supervisor, Some(issue(&supervisor, &msg("begin_count", "t3"), 10)?), 10, "authz.token_mismatch"), (&agent, Some(issue(&supervisor, &reconcile("t3"), 10)?), 10, "authz.token_mismatch"),
-        (&supervisor, Some(bad), 10, "authz.token_invalid"), (&supervisor, None, 10, "authz.token_missing")] {
-        let refused = local(&mut cases, &cell, who, &reconcile("t3"), token, now_ms)?;
-        assert_eq!((refused.can_run, refused.refusal.map(|r| (r.code, r.explanation, r.retryable))), (false, Some((code.to_owned(), REFRESH.to_owned(), true))), "{code} at {now_ms}");
-    }
+    for who in [&supervisor,&agent] { for action in ["reconcile_count","begin_count"] { for issued in [0_u64,10] {
+        let grant = issue(&supervisor,&msg(action,"t3"),issued)?;
+        let bad = CapabilityToken { signature: grant.signature.chars().rev().collect(), ..grant.clone() };
+        for token in [None, Some(bad), Some(grant.clone())] { for elapsed in 9..=15 {
+            let code = if token.is_none() {"authz.token_missing"} else if token.as_ref()!=Some(&grant) {"authz.token_invalid"}
+                else if who.kind!=supervisor.kind || action!="reconcile_count" {"authz.token_mismatch"} else if elapsed>=10 {"authz.token_expired"} else {continue};
+            let refused = local(&mut cases, &cell, who, &reconcile("t3"), token.clone(), issued.saturating_add(elapsed))?;
+            assert_eq!((refused.can_run, refused.refusal.map(|r| (r.code, r.explanation, r.retryable))), (false, Some((code.to_owned(), REFRESH.to_owned(), true))));
+        }}
+    }}}
     let drawer = |markings: Value| -> Result<_, Box<dyn std::error::Error>> {
         let rows = json!([{"objectType": "treasury.CashDrawer", "key": "d9", "version": 1, "values": {"currency": "EGP", "expected_balance": "5.00"}, "markings": markings}]);
         let host = serde_json::from_value::<Snapshot>(json!({"principal": cal, "rows": rows, "nowMs": 10}))?.host();
@@ -110,12 +109,13 @@ fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Resu
 #[rustfmt::skip]
 fn conformance_corpus_answers_match_the_manifest() -> Result<(), Box<dyn std::error::Error>> {
     const MANIFEST: &str = include_str!("../../../fixtures/v2_conformance/manifest.json");
-    let answer = norn_cell_wasm::conformance_json(MANIFEST)?;
-    let (got, manifest) = (serde_json::from_str::<Value>(&answer)?, serde_json::from_str::<Value>(MANIFEST)?);
-    let check_oracle=|doc:&Value,section:&str,key:&str|doc.get(section).and_then(Value::as_array).map(|items|items.iter().map(|item|item.get(key).cloned()).collect::<Vec<_>>());
+    let (answer,manifest) = (norn_cell_wasm::conformance_json(MANIFEST)?,serde_json::from_str::<Value>(MANIFEST)?);
+    let got=serde_json::from_str::<Value>(&answer)?;
+    let check_oracle=|doc:&Value,section:&str,key:&str| -> Option<Vec<Value>> {doc.get(section).and_then(Value::as_array)?.iter().map(|item|item.get(key).cloned()).collect::<Option<Vec<_>>>()};
     for section in ["parity","builtins","unsupported"] {
         let (key,want)=if section=="unsupported" {("construct","construct")} else {("value","want")};
-        assert_eq!(check_oracle(&got,section,key).ok_or(section)?,check_oracle(&manifest,section,want).ok_or(section)?,"{section}");
+        let actual=check_oracle(&got,section,key).ok_or(section)?;
+        assert_eq!(actual,check_oracle(&manifest,section,want).ok_or(section)?,"{section}");
     }
     if let Some(dir) = std::env::var_os("NORN_CELL_WASM_PARITY_OUT").map(std::path::PathBuf::from) { std::fs::create_dir_all(&dir)?; std::fs::write(dir.join("conformance.json"), answer)?; }
     Ok(())
