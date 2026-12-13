@@ -30,7 +30,7 @@ pub use rules::{
     rules_with_base_and_pin_findings, rules_with_pin_findings, verdict, verdict_with,
 };
 pub use typed::RuleExpression;
-pub(super) use typed::core_comparisons;
+pub(super) use typed::{core_comparisons, operand};
 
 /// The largest decimal coefficient the evaluator holds: `2^96 - 1`.
 pub const ENGINE_LIMIT: i128 = 79_228_162_514_264_337_593_543_950_335;

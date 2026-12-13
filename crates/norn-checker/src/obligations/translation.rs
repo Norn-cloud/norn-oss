@@ -7,13 +7,16 @@
 //! Anything else stays a visible Unknown reason.
 use super::agreement::{self, Comparison};
 use super::{ApprovedContract, Challenge, ChallengeError, DefinitionSource, finite, transition};
+use crate::entity_model::{core_type_covers, property_core_domain};
 use crate::entity_scopes::{ScopedView, ScopedViews};
+use crate::lifecycle_guard::{Predicate, admit_snapshot, predicate};
 use crate::{EffectiveKind, EffectiveObjectType, EffectiveProperty};
 use norn_ir::v2::core::CoreProgram;
+use norn_ir::v2::ty::CoreType;
 use norn_ir::verification::translation::TranslationStatus;
 use norn_ir::{
     ArtifactEnvelope, ArtifactKind, ConstraintClass, EntityRootV2, LawIR, LawModality, LawResponse,
-    PropertyConstraints, PropertyType, TextFormat, UnitRef, ZenExpression,
+    PropertyType, TextFormat, UnitRef,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -137,10 +140,6 @@ fn demand(ok: bool, reason: &str) -> Lowered<()> {
     if ok { Ok(()) } else { Err(reason.into()) }
 }
 
-fn number(source: &str, symbols: &BTreeSet<String>) -> Lowered<String> {
-    Ok(agreement::smt_number(&transition::affine(source, symbols)?))
-}
-
 struct TextIdentity {
     symbol: String,
     domain: TextDomain,
@@ -149,52 +148,97 @@ struct TextIdentity {
 /// The field environment of one side of the translation.
 #[derive(Default)]
 struct Side {
-    numbers: BTreeMap<String, String>,
+    fields: BTreeMap<String, CoreType>,
+    numbers: BTreeMap<String, transition::Affine>,
     identities: BTreeMap<String, TextIdentity>,
 }
 
-impl Side {
-    fn scaled(&self, source: &str, scale: u32) -> Lowered<String> {
-        demand(!source.contains("input."), "translation reads only self")?;
-        finite::expression(source, &self.numbers, scale)
-    }
-    fn identity(&self, source: &str) -> Option<&TextIdentity> {
-        let field = source.trim().strip_prefix("self.")?;
-        self.identities.get(field)
-    }
-    /// An identity is a whole-field read; everything else must be arithmetic.
-    fn value(&self, source: &str, scale: u32, symbols: &BTreeSet<String>) -> Lowered<String> {
-        match self.identity(source) {
-            Some(identity) => Ok(identity.symbol.clone()),
-            None => number(&self.scaled(source, scale)?, symbols),
+fn result_type(program: &CoreProgram) -> Lowered<&CoreType> {
+    program
+        .body
+        .lets
+        .iter()
+        .find(|binding| binding.id == program.body.result)
+        .map(|binding| &binding.ty)
+        .ok_or_else(|| "missing translation result".into())
+}
+
+fn exact(program: &CoreProgram) -> Lowered<()> {
+    for binding in &program.body.lets {
+        if let CoreType::Decimal(amount) = &binding.ty {
+            demand(
+                amount.rounding.is_none(),
+                "rounded decimals are unsupported",
+            )?;
+        }
+        if let CoreType::Quantity(quantity) = &binding.ty {
+            demand(
+                quantity.amount.rounding.is_none(),
+                "rounded quantities are unsupported",
+            )?;
         }
     }
-    fn invariant(
-        &self,
-        program: &CoreProgram,
-        scale: u32,
-        symbols: &BTreeSet<String>,
-    ) -> Lowered<Vec<String>> {
-        let comparisons = agreement::core_comparisons(program, scale, |name| {
-            let field = self
-                .numbers
+    Ok(())
+}
+
+impl Side {
+    fn project(&self, program: &CoreProgram) -> Lowered<Predicate> {
+        let admitted = admit_snapshot(program)?;
+        exact(program)?;
+        for (path, ty) in admitted.read_types() {
+            demand(
+                self.fields
+                    .get(path.property.as_str())
+                    .is_some_and(|domain| core_type_covers(ty, domain)),
+                "translation read does not cover its property domain",
+            )?;
+        }
+        predicate(program).ok_or_else(|| "unsupported translation operation".into())
+    }
+
+    fn identity(&self, root: &Predicate) -> Option<&TextIdentity> {
+        let Predicate::Read(path) = root else {
+            return None;
+        };
+        self.identities.get(path.property.as_str())
+    }
+
+    fn number(&self, root: &Predicate, scale: u32) -> Lowered<transition::Affine> {
+        agreement::operand(root, scale, &|name| {
+            self.numbers
                 .get(name)
-                .ok_or("invariant needs a decimal field")?;
-            transition::affine(field, symbols)
+                .cloned()
+                .ok_or_else(|| "expected decimal read".into())
+        })
+    }
+
+    fn value(&self, program: &CoreProgram, scale: u32) -> Lowered<String> {
+        let root = self.project(program)?;
+        match self.identity(&root) {
+            Some(identity) => Ok(identity.symbol.clone()),
+            None => Ok(agreement::smt_number(&self.number(&root, scale)?)),
+        }
+    }
+    fn invariant(&self, program: &CoreProgram, scale: u32) -> Lowered<Vec<String>> {
+        exact(program)?;
+        let comparisons = agreement::core_comparisons(program, scale, |name| {
+            self.numbers
+                .get(name)
+                .cloned()
+                .ok_or_else(|| "invariant needs a decimal field".into())
         })?;
         Ok(comparisons.iter().map(Comparison::smt).collect())
     }
 
-    /// A conjunction of comparisons; any other Boolean shape stays Unknown. The model is
-    /// the one `obligations::agreement` checks against the evaluator.
-    fn predicate(
-        &self,
-        source: &str,
-        scale: u32,
-        symbols: &BTreeSet<String>,
-    ) -> Lowered<Vec<String>> {
-        let comparisons = agreement::comparisons(&self.scaled(source, scale)?, symbols)?;
-        Ok(comparisons.iter().map(Comparison::smt).collect())
+    fn register(&mut self, property: &EffectiveProperty, source: bool) -> Lowered<PropertyDomain> {
+        let EffectiveKind::Base(kind) = &property.kind else {
+            return Err("unresolved property type".into());
+        };
+        let constraints: Vec<_> = property.constraints.iter().collect();
+        let domain = property_core_domain(kind, &constraints, false)
+            .ok_or("unsupported translation property")?;
+        self.fields.insert(property.id.0.clone(), domain);
+        property_domain(property, source)
     }
 }
 
@@ -203,15 +247,23 @@ enum PropertyDomain {
     Text(TextDomain),
 }
 
-fn property_domain(property: &EffectiveProperty) -> Lowered<PropertyDomain> {
+fn property_domain(property: &EffectiveProperty, source: bool) -> Lowered<PropertyDomain> {
     demand(
         !property.is_computed()
             && !property.nullable
-            && property
-                .constraints
-                .iter()
-                .all(PropertyConstraints::is_empty),
-        "computed, nullable or constrained property is unsupported",
+            && property.constraints.iter().all(|c| {
+                c.is_empty()
+                    || (source
+                        && matches!(
+                            &property.kind,
+                            EffectiveKind::Base(PropertyType::Decimal { .. })
+                        )
+                        && !c.nullable
+                        && c.min_length.is_none()
+                        && c.max_length.is_none()
+                        && c.pattern.is_none())
+            }),
+        "only stored non-null properties and source decimal bounds are supported",
     )?;
     let EffectiveKind::Base(kind) = &property.kind else {
         return Err("unresolved property type".into());
@@ -285,9 +337,8 @@ fn invariants(
 fn translated(
     before: &Side,
     target: &EffectiveObjectType,
-    assignments: &BTreeMap<String, ZenExpression>,
+    assignments: &BTreeMap<String, CoreProgram>,
     common: Option<&(u32, Option<UnitRef>)>,
-    symbols: &BTreeSet<String>,
 ) -> Lowered<Side> {
     let scale = common.ok_or("source has no decimal property")?.0;
     let mut after = Side::default();
@@ -296,19 +347,28 @@ fn translated(
             .get(property.id.as_str())
             .ok_or("translation is not total over the target")?;
         let id = property.id.0.clone();
-        match property_domain(property)? {
+        let root = before.project(expression)?;
+        let domain = after.register(property, false)?;
+        let result = result_type(expression)?;
+        demand(
+            after
+                .fields
+                .get(&id)
+                .is_some_and(|ty| core_type_covers(ty, result)),
+            "translation result is outside its target property domain",
+        )?;
+        match domain {
             PropertyDomain::Decimal(contract) => {
                 demand(
                     common == Some(&contract),
                     "mixed scales or units are unsupported",
                 )?;
-                let value = before.scaled(expression.as_str(), scale)?;
-                number(&value, symbols)?;
-                after.numbers.insert(id, format!("({value})"));
+                let value = before.number(&root, scale)?;
+                after.numbers.insert(id, value);
             }
             PropertyDomain::Text(domain) => {
                 let identity = before
-                    .identity(expression.as_str())
+                    .identity(&root)
                     .ok_or("text target needs a whole text field")?;
                 demand(
                     text_format_subset(identity.domain, domain),
@@ -325,6 +385,71 @@ fn translated(
         }
     }
     Ok(after)
+}
+
+struct Inputs {
+    before: Side,
+    common: Option<(u32, Option<UnitRef>)>,
+    lines: Vec<String>,
+    fields: BTreeMap<String, String>,
+    symbols: BTreeSet<String>,
+}
+
+fn inputs(source: &EffectiveObjectType) -> Lowered<Inputs> {
+    let mut common = None;
+    let mut before = Side::default();
+    let mut lines = vec![
+        "(set-logic QF_UFLIA)".to_owned(),
+        "(declare-sort Id 0)".to_owned(),
+    ];
+    let mut symbols = BTreeSet::new();
+    let mut fields = BTreeMap::new();
+    for (index, property) in source.properties.iter().enumerate() {
+        let symbol = format!("s{index}");
+        let id = property.id.0.clone();
+        match before.register(property, true)? {
+            PropertyDomain::Decimal(contract) => {
+                demand(
+                    common.get_or_insert_with(|| contract.clone()) == &contract,
+                    "mixed scales or units are unsupported",
+                )?;
+                lines.push(format!("(declare-const {symbol} Int)"));
+                for constraint in &property.constraints {
+                    for (operator, bound) in [(">=", &constraint.min), ("<=", &constraint.max)] {
+                        if let Some(value) = bound {
+                            let bound = agreement::smt_integer(i128::from(finite::scaled(
+                                value.as_str(),
+                                contract.0,
+                            )?));
+                            lines.push(format!("(assert ({operator} {symbol} {bound}))"));
+                        }
+                    }
+                }
+                symbols.insert(symbol.clone());
+                fields.insert(id.clone(), symbol.clone());
+                before.numbers.insert(
+                    id,
+                    transition::Affine {
+                        constant: 0,
+                        coefficients: BTreeMap::from([(symbol, 1)]),
+                    },
+                );
+            }
+            PropertyDomain::Text(domain) => {
+                lines.push(format!("(declare-const {symbol} Id)"));
+                before
+                    .identities
+                    .insert(id, TextIdentity { symbol, domain });
+            }
+        }
+    }
+    Ok(Inputs {
+        before,
+        common,
+        lines,
+        fields,
+        symbols,
+    })
 }
 
 fn lower(view: &ScopedView<'_>, id: &str) -> Lowered<Queries> {
@@ -369,56 +494,50 @@ fn lower(view: &ScopedView<'_>, id: &str) -> Lowered<Queries> {
         assignments.len() == target.properties.len(),
         "translation is not total over the target",
     )?;
-    let mut common = None;
-    let mut before = Side::default();
-    let mut lines = vec![
-        "(set-logic QF_UFLIA)".to_owned(),
-        "(declare-sort Id 0)".to_owned(),
-    ];
-    let mut symbols = BTreeSet::new();
-    for (index, property) in source.properties.iter().enumerate() {
-        let symbol = format!("s{index}");
-        let id = property.id.0.clone();
-        match property_domain(property)? {
-            PropertyDomain::Decimal(contract) => {
-                demand(
-                    common.get_or_insert_with(|| contract.clone()) == &contract,
-                    "mixed scales or units are unsupported",
-                )?;
-                lines.push(format!("(declare-const {symbol} Int)"));
-                symbols.insert(symbol.clone());
-                before.numbers.insert(id, symbol);
-            }
-            PropertyDomain::Text(domain) => {
-                lines.push(format!("(declare-const {symbol} Id)"));
-                before
-                    .identities
-                    .insert(id, TextIdentity { symbol, domain });
-            }
-        }
-    }
+    let Inputs {
+        before,
+        common,
+        mut lines,
+        fields,
+        symbols,
+    } = inputs(source)?;
     let (scale, _unit) = common.clone().ok_or("source has no decimal property")?;
-    let after = translated(&before, target, assignments, common.as_ref(), &symbols)?;
+    let after = translated(&before, target, assignments, common.as_ref())?;
     for invariant in invariants(pool, source)? {
-        for premise in before.invariant(&invariant, scale, &symbols)? {
+        for premise in before.invariant(&invariant, scale)? {
             lines.push(format!("(assert {premise})"));
         }
     }
     if let Some(condition) = &law.condition {
-        for premise in before.predicate(condition.as_str(), scale, &symbols)? {
+        let condition = condition.as_str();
+        demand(!condition.contains("input."), "translation reads only self")?;
+        let scaled = finite::expression(condition, &fields, scale)?;
+        for premise in agreement::comparisons(&scaled, &symbols)?
+            .iter()
+            .map(Comparison::smt)
+        {
             lines.push(format!("(assert {premise})"));
         }
     }
     let mut conclusions = Vec::new();
     for invariant in invariants(pool, target)? {
-        conclusions.extend(after.invariant(&invariant, scale, &symbols)?);
+        conclusions.extend(after.invariant(&invariant, scale)?);
     }
-    let expected = before.value(observation.source.as_str(), scale, &symbols)?;
-    let observed = after.value(observation.target.as_str(), scale, &symbols)?;
-    demand(
-        expected.starts_with('(') == observed.starts_with('('),
-        "observation compares a number with an identity",
-    )?;
+    let expected = before.value(&observation.source, scale)?;
+    let observed = after.value(&observation.target, scale)?;
+    let left = result_type(&observation.source)?;
+    let right = result_type(&observation.target)?;
+    let comparable = if let (CoreType::Quantity(a), CoreType::Quantity(b)) = (left, right) {
+        a.unit == b.unit && a.amount.scale == b.amount.scale
+    } else if let (CoreType::Decimal(a), CoreType::Decimal(b)) = (left, right) {
+        a.scale == b.scale
+    } else {
+        matches!(
+            (left, right),
+            (CoreType::Text { .. }, CoreType::Text { .. }) | (CoreType::Int(_), CoreType::Int(_))
+        )
+    };
+    demand(comparable, "observation types, scales or units differ")?;
     conclusions.push(format!("(= {observed} {expected})"));
     let non_vacuity = lines.join("\n");
     Ok(Queries {

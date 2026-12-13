@@ -91,9 +91,21 @@ impl<'a> PathCatalog<'a> {
             LawResponse::Predicate { expression } => {
                 self.expression_reads(&source, expression, subjects)
             }
-            LawResponse::TranslationPreserves { assignments, .. } => assignments
-                .values()
-                .all(|expression| self.expression_reads(&source, expression, subjects)),
+            LawResponse::TranslationPreserves {
+                target_type,
+                assignments,
+                observation,
+            } => {
+                assignments
+                    .values()
+                    .chain([&observation.source])
+                    .all(|program| self.snapshot_reads(&source, program, subjects))
+                    && self.snapshot_reads(
+                        &ObjectTypeName(target_type.clone()),
+                        &observation.target,
+                        subjects,
+                    )
+            }
             LawResponse::Invariant {
                 object_type,
                 invariant_id,
@@ -148,11 +160,29 @@ impl<'a> PathCatalog<'a> {
         program: &norn_ir::v2::core::CoreProgram,
         subjects: &mut BTreeSet<ObjectTypeName>,
     ) -> bool {
-        crate::lifecycle_guard::admit(program).is_ok_and(|core| {
-            core.read_types()
-                .keys()
-                .all(|path| self.follow(source, std::slice::from_ref(&path.property.0), subjects))
-        })
+        crate::lifecycle_guard::admit(program)
+            .is_ok_and(|core| self.follow_reads(source, &core, subjects))
+    }
+
+    fn snapshot_reads(
+        &self,
+        source: &ObjectTypeName,
+        program: &norn_ir::v2::core::CoreProgram,
+        subjects: &mut BTreeSet<ObjectTypeName>,
+    ) -> bool {
+        crate::lifecycle_guard::admit_snapshot(program)
+            .is_ok_and(|core| self.follow_reads(source, &core, subjects))
+    }
+
+    fn follow_reads(
+        &self,
+        source: &ObjectTypeName,
+        core: &norn_core::AdmittedCore,
+        subjects: &mut BTreeSet<ObjectTypeName>,
+    ) -> bool {
+        core.read_types()
+            .keys()
+            .all(|path| self.follow(source, std::slice::from_ref(&path.property.0), subjects))
     }
 
     fn expression_reads(

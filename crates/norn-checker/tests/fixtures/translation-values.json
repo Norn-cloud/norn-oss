@@ -1,0 +1,300 @@
+{
+  "programs": {
+    "id": {
+      "params": [],
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "ty": {
+              "kind": "text",
+              "maxBytes": 65536
+            },
+            "op": {
+              "kind": "read",
+              "path": {
+                "alias": "self",
+                "property": "id"
+              }
+            }
+          }
+        ],
+        "result": 0
+      }
+    },
+    "ref": {
+      "params": [],
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "ty": {
+              "kind": "text",
+              "maxBytes": 65536
+            },
+            "op": {
+              "kind": "read",
+              "path": {
+                "alias": "self",
+                "property": "ref"
+              }
+            }
+          }
+        ],
+        "result": 0
+      }
+    },
+    "payer": {
+      "params": [],
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "ty": {
+              "kind": "text",
+              "maxBytes": 65536
+            },
+            "op": {
+              "kind": "read",
+              "path": {
+                "alias": "self",
+                "property": "payer"
+              }
+            }
+          }
+        ],
+        "result": 0
+      }
+    },
+    "net": {
+      "params": [],
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "ty": {
+              "kind": "decimal",
+              "scale": 2,
+              "lo": "-100",
+              "hi": "100"
+            },
+            "op": {
+              "kind": "read",
+              "path": {
+                "alias": "self",
+                "property": "net"
+              }
+            }
+          }
+        ],
+        "result": 0
+      }
+    },
+    "gross": {
+      "params": [],
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "ty": {
+              "kind": "decimal",
+              "scale": 2,
+              "lo": "-792281625142643375935439503.35",
+              "hi": "792281625142643375935439503.35"
+            },
+            "op": {
+              "kind": "read",
+              "path": {
+                "alias": "self",
+                "property": "gross"
+              }
+            }
+          }
+        ],
+        "result": 0
+      }
+    },
+    "sum": {
+      "params": [],
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "ty": {
+              "kind": "decimal",
+              "scale": 2,
+              "lo": "-100",
+              "hi": "100"
+            },
+            "op": {
+              "kind": "read",
+              "path": {
+                "alias": "self",
+                "property": "net"
+              }
+            }
+          },
+          {
+            "id": 1,
+            "ty": {
+              "kind": "decimal",
+              "scale": 2,
+              "lo": "-100",
+              "hi": "100"
+            },
+            "op": {
+              "kind": "read",
+              "path": {
+                "alias": "self",
+                "property": "tax"
+              }
+            }
+          },
+          {
+            "id": 2,
+            "ty": {
+              "kind": "decimal",
+              "scale": 2,
+              "lo": "-792281625142643375935439503.35",
+              "hi": "792281625142643375935439503.35"
+            },
+            "op": {
+              "kind": "bin",
+              "fun": "add",
+              "lhs": 0,
+              "rhs": 1
+            }
+          }
+        ],
+        "result": 2
+      }
+    },
+    "double": {
+      "params": [],
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "ty": {
+              "kind": "decimal",
+              "scale": 2,
+              "lo": "-100",
+              "hi": "100"
+            },
+            "op": {
+              "kind": "read",
+              "path": {
+                "alias": "self",
+                "property": "net"
+              }
+            }
+          },
+          {
+            "id": 1,
+            "ty": {
+              "kind": "int",
+              "lo": 2,
+              "hi": 2
+            },
+            "op": {
+              "kind": "const",
+              "value": {
+                "kind": "int",
+                "value": 2
+              }
+            }
+          },
+          {
+            "id": 2,
+            "ty": {
+              "kind": "decimal",
+              "scale": 2,
+              "lo": "-792281625142643375935439503.35",
+              "hi": "792281625142643375935439503.35"
+            },
+            "op": {
+              "kind": "bin",
+              "fun": "mul",
+              "lhs": 0,
+              "rhs": 1
+            }
+          }
+        ],
+        "result": 2
+      }
+    },
+    "literal": {
+      "params": [],
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "ty": {
+              "kind": "text",
+              "maxBytes": 65536
+            },
+            "op": {
+              "kind": "const",
+              "value": {
+                "kind": "text",
+                "value": "plain"
+              }
+            }
+          }
+        ],
+        "result": 0
+      }
+    }
+  },
+  "source": [
+    {
+      "id": "id",
+      "type": {
+        "kind": "text"
+      }
+    },
+    {
+      "id": "payer",
+      "type": {
+        "kind": "text"
+      }
+    },
+    {
+      "id": "net",
+      "type": {
+        "kind": "decimal",
+        "scale": 2
+      },
+      "constraints": {
+        "min": "-100",
+        "max": "100"
+      }
+    },
+    {
+      "id": "tax",
+      "type": {
+        "kind": "decimal",
+        "scale": 2
+      },
+      "constraints": {
+        "min": "-100",
+        "max": "100"
+      }
+    }
+  ],
+  "target": [
+    {
+      "id": "ref",
+      "type": {
+        "kind": "text"
+      }
+    },
+    {
+      "id": "gross",
+      "type": {
+        "kind": "decimal",
+        "scale": 2
+      }
+    }
+  ]
+}

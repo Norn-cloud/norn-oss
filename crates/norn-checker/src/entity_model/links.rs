@@ -32,8 +32,8 @@
 mod arrival;
 mod snapshot;
 
-use snapshot::property_core_domain;
 pub(super) use snapshot::{check_computed, check_snapshot};
+pub(crate) use snapshot::{core_type_covers, property_core_domain};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;

@@ -6,7 +6,7 @@ use crate::{
 };
 use norn_datalog::graph::Budget;
 use norn_expr::env::{FieldSource, RecordKind, RecordType};
-use norn_expr::{Expression, Type, ZenTypeEnv};
+use norn_expr::{Type, ZenTypeEnv};
 use norn_ir::{
     ArtifactEnvelope, ArtifactKind, ArtifactPayload, LawIR, LawModality, LawResponse, LawRoot,
     LawTiming, PropertyTypeName,
@@ -1286,7 +1286,7 @@ impl LawContext<'_> {
         law: &LawIR,
         artifact: &ArtifactEnvelope,
         target_type: &str,
-        assignments: &std::collections::BTreeMap<String, norn_ir::ZenExpression>,
+        assignments: &std::collections::BTreeMap<String, norn_ir::v2::core::CoreProgram>,
         observation: &norn_ir::verification::translation::TranslationObservation,
         out: &mut Vec<Diagnostic>,
     ) {
@@ -1318,16 +1318,20 @@ impl LawContext<'_> {
                 "translation target must be a concrete object type, assigned exactly its properties",
             ));
         }
-        for source in assignments
-            .values()
-            .chain([&observation.source, &observation.target])
+        for (field, program) in assignments
+            .iter()
+            .map(|(name, p)| (format!("assignments/{name}"), p))
+            .chain([
+                ("observation/source".to_owned(), &observation.source),
+                ("observation/target".to_owned(), &observation.target),
+            ])
         {
-            if let Err(error) = Expression::compile(source.as_str()) {
+            if let Err(error) = crate::lifecycle_guard::admit_snapshot(program) {
                 out.push(finding(
                     codes::PREDICATE_TYPE,
                     artifact,
-                    "/payload/response",
-                    error.to_string(),
+                    &format!("/payload/response/{field}"),
+                    error,
                 ));
             }
         }

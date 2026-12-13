@@ -24,25 +24,18 @@ fn entity(name: &str, properties: &Value, field: &str) -> Value {
             "invariants":[{"id":"floor","classification":"integrity","rule":rule,"message":"refused"}]}}})
 }
 
-fn text(id: &str) -> Value {
-    json!({"id":id,"type":{"kind":"text"}})
+fn cases() -> Value {
+    serde_json::from_str(include_str!("../../tests/fixtures/translation-values.json"))
+        .expect("translation cases")
 }
 
-fn decimal(id: &str) -> Value {
-    json!({"id":id,"type":{"kind":"decimal","scale":2}})
+fn snapshot(field: &str) -> Value {
+    cases()["programs"][field].clone()
 }
 
 fn fixture() -> Vec<Value> {
-    let source = entity(
-        "test.Source",
-        &json!([text("id"), text("payer"), decimal("net"), decimal("tax")]),
-        "tax",
-    );
-    let target = entity(
-        "test.Target",
-        &json!([text("ref"), decimal("gross")]),
-        "gross",
-    );
+    let source = entity("test.Source", &cases()["source"], "tax");
+    let target = entity("test.Target", &cases()["target"], "gross");
     let pin = |id: &str| json!({"artifactId":id,"kind":"entity","required":true,"version":"0.1.0"});
     let law = json!({"irVersion":"0.1","artifactId":"test.Payable.law","kind":"law",
         "namespace":"test","name":"law","version":"0.1.0","lifecycle":"draft",
@@ -54,8 +47,8 @@ fn fixture() -> Vec<Value> {
             "scope":{"root":{"kind":"app","id":"test"},"objectTypes":["test.Source"]},
             "subject":"test.Source","condition":"self.net >= 0","modality":{"kind":"always"},
             "response":{"kind":"translation_preserves","targetType":"test.Target",
-                "assignments":{"ref":"self.id","gross":"self.net + self.tax"},
-                "observation":{"id":"payable","source":"self.net + self.tax","target":"self.gross"}}}});
+                "assignments":{"ref":snapshot("id"),"gross":snapshot("sum")},
+                "observation":{"id":"payable","source":snapshot("sum"),"target":snapshot("gross")}}}});
     vec![source, target, law]
 }
 
@@ -66,7 +59,7 @@ fn batch(artifacts: &[Value]) -> Batch {
     let authority = ApprovedContract::approve(
         &source,
         &registry,
-        json!({"expr":"norn-zen/6"}),
+        json!({"expr":"core"}),
         json!({"store":"empty"}),
         json!({"level":"smt"}),
     )
@@ -82,7 +75,7 @@ fn lowered(artifacts: &[Value]) -> Result<Queries, String> {
 }
 
 fn assign(artifacts: &mut [Value], property: &str, expression: &str) {
-    artifacts[2]["payload"]["response"]["assignments"][property] = json!(expression);
+    artifacts[2]["payload"]["response"]["assignments"][property] = snapshot(expression);
 }
 
 #[test]
@@ -94,6 +87,8 @@ fn generated_translation_smt_states_the_central_obligation() {
         "(set-logic QF_UFLIA)",
         "(declare-const s0 Id)",
         "(declare-const s1 Int)",
+        "(assert (>= s1 (- 10000)))",
+        "(assert (<= s3 10000))",
         "(assert (>= (+ 0 0 (* 1 s3)) (+ 0 0 )))",
         &format!("(assert (>= {net} (+ 0 0 )))"),
     ] {
@@ -110,9 +105,9 @@ fn generated_translation_smt_states_the_central_obligation() {
 fn generated_translation_smt_changes_with_the_translation() {
     let original = lowered(&fixture()).expect("original");
     let mut mutant = fixture();
-    assign(&mut mutant, "gross", "self.net");
+    assign(&mut mutant, "gross", "net");
     assert_ne!(original, lowered(&mutant).expect("mutant"));
-    assign(&mut mutant, "gross", "self.net + self.tax");
+    assign(&mut mutant, "gross", "sum");
     assert_eq!(lowered(&mutant).expect("restored"), original);
 }
 
@@ -120,18 +115,18 @@ fn generated_translation_smt_changes_with_the_translation() {
 fn generated_translation_smt_checks_supported_fragment() {
     let plain = lowered(&fixture()).expect("plain text copy");
     for case in [
-        (None, None, "gross", "self.net * 2", false),
-        (None, None, "gross", "self.id", false),
-        (None, None, "ref", "self.net", false),
-        (None, Some("uuid"), "ref", "self.id", false),
-        (Some("uuid"), Some("uuid"), "ref", "self.id", true),
-        (Some("uuid"), None, "ref", "self.id", true),
-        (Some("email"), None, "ref", "self.id", false),
-        (Some("uri"), None, "ref", "self.id", false),
-        (Some("uri"), None, "ref", "self.payer", false),
-        (None, Some("email"), "ref", "self.id", false),
-        (None, Some("uri"), "ref", "self.id", false),
-        (None, Some("uuid"), "ref", r#""plain""#, false),
+        (None, None, "gross", "double", false),
+        (None, None, "gross", "id", false),
+        (None, None, "ref", "net", false),
+        (None, Some("uuid"), "ref", "id", false),
+        (Some("uuid"), Some("uuid"), "ref", "id", true),
+        (Some("uuid"), None, "ref", "id", true),
+        (Some("email"), None, "ref", "id", false),
+        (Some("uri"), None, "ref", "id", false),
+        (Some("uri"), None, "ref", "payer", false),
+        (None, Some("email"), "ref", "id", false),
+        (None, Some("uri"), "ref", "id", false),
+        (None, Some("uuid"), "ref", "literal", false),
     ] {
         let (source, target, property, expression, allowed) = case;
         let mut artifacts = fixture();
@@ -155,8 +150,10 @@ fn generated_translation_smt_checks_supported_fragment() {
     let mut boolean = fixture();
     boolean[2]["payload"]["condition"] = json!("self.net >= 0 or self.tax >= 1");
     let mut mixed = fixture();
-    mixed[2]["payload"]["response"]["observation"]["source"] = json!("self.id");
-    for artifacts in [scale, kind, boolean, mixed] {
+    mixed[2]["payload"]["response"]["observation"]["source"] = snapshot("id");
+    let mut unbounded = fixture();
+    unbounded[0]["payload"]["objectType"]["properties"][2]["constraints"] = json!({});
+    for artifacts in [scale, kind, boolean, mixed, unbounded] {
         assert!(lowered(&artifacts).is_err(), "{:?}", artifacts[2]);
     }
 }
@@ -192,18 +189,24 @@ fn translation_admission_requires_a_total_map_to_a_declared_target() {
         )
     };
     assert_eq!(check(&fixture()), vec![]);
+    for (field, key) in [
+        ("assignments", "gross"),
+        ("observation", "source"),
+        ("observation", "target"),
+    ] {
+        let mut law = fixture()[2]["payload"].take();
+        law["response"][field][key] = json!("self.net");
+        assert!(serde_json::from_value::<norn_ir::LawIR>(law).is_err());
+    }
     let mut partial = fixture();
-    partial[2]["payload"]["response"]["assignments"]
-        .as_object_mut()
-        .expect("assignments")
-        .remove("ref");
+    partial[2]["payload"]["response"]["assignments"] = json!({"gross":snapshot("sum")});
     let mut unknown = fixture();
     unknown[2]["payload"]["response"]["targetType"] = json!("test.Absent");
     let mut interface = fixture();
     let mut shape = interface[1].clone();
     shape["artifactId"] = json!("test.Shape.entity");
     shape["payload"] = json!({"entityVersion":"2.0","interface":{"name":"test.Shape",
-        "properties":[text("ref"),decimal("gross")]}});
+        "properties":cases()["target"]}});
     interface.push(shape);
     assert_eq!(
         check(&interface),
@@ -307,7 +310,7 @@ fn generated_translation_smt_solves_with_z3() {
         |artifacts: &[Value]| matches!(status(artifacts), TranslationStatus::Refuted { .. });
     assert!(proved(&fixture()));
     let mut dropped = fixture();
-    assign(&mut dropped, "gross", "self.net");
+    assign(&mut dropped, "gross", "net");
     assert!(refuted(&dropped), "the observation changes");
     let mut unadmitted = fixture();
     unadmitted[2]["payload"]
@@ -317,9 +320,9 @@ fn generated_translation_smt_solves_with_z3() {
     assert!(refuted(&unadmitted), "target validity needs admission");
     let mut identity = fixture();
     identity[2]["payload"]["response"]["observation"] =
-        json!({"id":"party","source":"self.id","target":"self.ref"});
+        json!({"id":"party","source":snapshot("id"),"target":snapshot("ref")});
     assert!(proved(&identity));
-    assign(&mut identity, "ref", "self.payer");
+    assign(&mut identity, "ref", "payer");
     assert!(refuted(&identity), "identities are not interchangeable");
     let mut vacuous = fixture();
     vacuous[2]["payload"]["condition"] = json!("self.net >= 1 and self.net < 1");

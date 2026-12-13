@@ -62,7 +62,7 @@ impl RuleExpression {
     }
 }
 
-fn operand(
+pub(crate) fn operand(
     node: &P,
     scale: u32,
     field: &impl Fn(&str) -> Result<Affine, String>,

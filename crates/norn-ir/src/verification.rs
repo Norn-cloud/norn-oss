@@ -287,10 +287,10 @@ pub enum LawResponse {
     TranslationPreserves {
         /// Exact target object type, the target contract.
         target_type: String,
-        /// Total executable map from target property id to ZEN over the source.
-        assignments: std::collections::BTreeMap<String, ZenExpression>,
+        /// Total executable map from target property id to Core over the source snapshot.
+        assignments: std::collections::BTreeMap<String, crate::v2::core::CoreProgram>,
         /// The named observation this law protects.
-        observation: translation::TranslationObservation,
+        observation: Box<translation::TranslationObservation>,
     },
 }
 

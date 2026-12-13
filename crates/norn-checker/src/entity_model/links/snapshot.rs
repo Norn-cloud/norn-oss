@@ -142,7 +142,7 @@ pub(in crate::entity_model) fn check_computed(
     }
 }
 
-pub(super) fn property_core_domain(
+pub(crate) fn property_core_domain(
     ty: &PropertyType,
     constraints: &[&PropertyConstraints],
     presence_only: bool,
@@ -237,7 +237,7 @@ pub(super) fn property_core_domain(
     Some(domain)
 }
 
-fn core_type_covers(actual: &CoreType, declared: &CoreType) -> bool {
+pub(crate) fn core_type_covers(actual: &CoreType, declared: &CoreType) -> bool {
     use CoreType as C;
     match (actual, declared) {
         (C::Option { inner: a }, C::Option { inner: d }) => core_type_covers(a, d),

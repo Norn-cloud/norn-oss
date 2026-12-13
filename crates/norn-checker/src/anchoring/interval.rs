@@ -133,10 +133,8 @@ pub(super) fn check_law_artifact(
     }
     match &law.response {
         LawResponse::Predicate { expression } => exprs.push(expression.as_str()),
-        LawResponse::TranslationPreserves { assignments, .. } => {
-            exprs.extend(assignments.values().map(norn_ir::ZenExpression::as_str));
-        }
-        LawResponse::Invariant { .. }
+        LawResponse::TranslationPreserves { .. }
+        | LawResponse::Invariant { .. }
         | LawResponse::Action { .. }
         | LawResponse::Transition { .. } => {}
     }
