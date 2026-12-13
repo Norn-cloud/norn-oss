@@ -73,6 +73,7 @@ mod inheritance;
 pub mod interfaces;
 pub mod jdm_profile;
 pub mod labels;
+pub(crate) mod law_core;
 mod law_settings;
 pub mod layout;
 /// Typed Core admission and facts for lifecycle transition guards.
@@ -329,4 +330,22 @@ pub mod execution_profile;
 #[must_use]
 pub fn is_canonical_timestamp(text: &str) -> bool {
     norn_expr::temporal::canonical_timestamp(text).is_ok()
+}
+
+#[cfg(test)]
+pub(crate) fn hegel(cases: u64, test: impl FnMut(norn_testkit::hegel::TestCase)) {
+    use norn_testkit::hegel::{Hegel, Settings};
+    let settings = Settings::new().test_cases(cases).derandomize(true);
+    let settings = settings.database(None);
+    Hegel::new(test).settings(settings).run();
+}
+
+#[cfg(test)]
+pub(crate) fn ints<T: norn_testkit::hegel::generators::Integer>(
+    lo: T,
+    hi: T,
+) -> norn_testkit::hegel::generators::IntegerGenerator<T> {
+    norn_testkit::hegel::generators::integers()
+        .min_value(lo)
+        .max_value(hi)
 }

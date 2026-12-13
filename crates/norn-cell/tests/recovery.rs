@@ -14,6 +14,7 @@
 //! hash chain that verifies.
 
 use super::common;
+use crate::hegel_support::{TestCase, With, assert_hegel, cases, draw};
 
 use norn_cell::test_door::TestCommit as _;
 use std::collections::BTreeMap;
@@ -129,70 +130,62 @@ fn reopen_after(sql: &str, first: u64, second: u64, inline: bool) -> Result<Host
     HostStore::open(&path, model(), StoreOptions::default())
 }
 
-#[test]
-fn out_of_band_ledger_and_receipt_edits_are_refused_on_reopen() {
-    norn_testkit::check_property(
-        &norn_testkit::Settings::new(file!()).cases(8),
-        &(1u64..10, 1u64..10, 3u32..100_000, 0u64..20),
-        |(first, second, forged, event)| {
-            let tamper = |sql: &str| reopen_after(sql, first, second, false);
-            let delete = "DELETE FROM _norn_receipt WHERE commit_seq = 2";
-            assert!(
-                matches!(tamper(delete),Err(CellError::LedgerCorrupt{seq:2,reason}) if reason.contains("receipt row is missing"))
-            );
-            assert!(
-                matches!(reopen_after(delete,first,second,true),Err(CellError::LedgerCorrupt{seq,reason}) if seq==first+1 && reason=="ledger events without a receipt")
-            );
-            let target = 1 + event % (first + second);
-            let wrong = if target <= first { 2 } else { 1 };
-            let replace = format!(
-                r#"UPDATE _norn_ledger SET event = '{{"type":"forged"}}' WHERE seq = {target}"#
-            );
-            let inline = reopen_after(&replace, first, second, true);
-            assert!(
-                matches!(&inline, Err(CellError::LedgerCorrupt { seq, reason }) if *seq == target && reason == "entry hash does not verify"),
-                "{inline:?}"
-            );
-            let stored = tamper(&replace);
-            let expected = if target <= first {
-                (target, "entry hash does not verify")
-            } else {
-                (2, "export journal record does not verify")
-            };
-            assert!(
-                matches!(&stored, Err(CellError::LedgerCorrupt { seq, reason }) if (*seq, reason.as_str()) == expected),
-                "{stored:?}"
-            );
-            for sql in [
-                format!("UPDATE _norn_ledger SET commit_seq = {wrong} WHERE seq = {target}"),
-                format!(
-                    "UPDATE _norn_receipt SET idempotency_key = NULL WHERE commit_seq = {wrong}"
-                ),
-                format!("UPDATE _norn_receipt SET commit_seq = {forged} WHERE commit_seq = 2"),
-            ] {
-                assert!(
-                    matches!(tamper(&sql), Err(CellError::LedgerCorrupt { .. })),
-                    "{sql}"
-                );
-            }
-            assert!(matches!(
-                tamper(
-                    r#"INSERT INTO _norn_ledger (seq,commit_seq,world,event,prev_hash,hash) VALUES (0,1,'main','{"type":"orphan"}','unused','unused')"#
-                ),
-                Err(CellError::LedgerCorrupt { seq: 0, .. })
-            ));
-            for number in [1, u64::from(forged), 9_007_199_254_740_993] {
-                assert!(tamper(&format!("INSERT INTO _norn_receipt SELECT -{number},world,NULL,request_hash,receipt,receipt_hash FROM _norn_receipt WHERE commit_seq = 1")).is_err());
-            }
-            Ok(())
-        },
+#[hegel::test(cases(8))]
+fn out_of_band_ledger_and_receipt_edits_are_refused_on_reopen(tc: TestCase) {
+    let (first, second, forged, event) = draw(&tc, (1u64..10, 1u64..10, 3u32..100_000, 0u64..20));
+    let tamper = |sql: &str| reopen_after(sql, first, second, false);
+    let delete = "DELETE FROM _norn_receipt WHERE commit_seq = 2";
+    assert!(
+        matches!(tamper(delete),Err(CellError::LedgerCorrupt{seq:2,reason}) if reason.contains("receipt row is missing"))
     );
+    assert!(
+        matches!(reopen_after(delete,first,second,true),Err(CellError::LedgerCorrupt{seq,reason}) if seq==first+1 && reason=="ledger events without a receipt")
+    );
+    let target = 1 + event % (first + second);
+    let wrong = if target <= first { 2 } else { 1 };
+    let replace =
+        format!(r#"UPDATE _norn_ledger SET event = '{{"type":"forged"}}' WHERE seq = {target}"#);
+    let inline = reopen_after(&replace, first, second, true);
+    assert!(
+        matches!(&inline, Err(CellError::LedgerCorrupt { seq, reason }) if *seq == target && reason == "entry hash does not verify"),
+        "{inline:?}"
+    );
+    let stored = tamper(&replace);
+    let expected = if target <= first {
+        (target, "entry hash does not verify")
+    } else {
+        (2, "export journal record does not verify")
+    };
+    assert!(
+        matches!(&stored, Err(CellError::LedgerCorrupt { seq, reason }) if (*seq, reason.as_str()) == expected),
+        "{stored:?}"
+    );
+    for sql in [
+        format!("UPDATE _norn_ledger SET commit_seq = {wrong} WHERE seq = {target}"),
+        format!("UPDATE _norn_receipt SET idempotency_key = NULL WHERE commit_seq = {wrong}"),
+        format!("UPDATE _norn_receipt SET commit_seq = {forged} WHERE commit_seq = 2"),
+    ] {
+        assert!(
+            matches!(tamper(&sql), Err(CellError::LedgerCorrupt { .. })),
+            "{sql}"
+        );
+    }
+    assert!(matches!(
+        tamper(
+            r#"INSERT INTO _norn_ledger (seq,commit_seq,world,event,prev_hash,hash) VALUES (0,1,'main','{"type":"orphan"}','unused','unused')"#
+        ),
+        Err(CellError::LedgerCorrupt { seq: 0, .. })
+    ));
+    for number in [1, u64::from(forged), 9_007_199_254_740_993] {
+        assert!(tamper(&format!("INSERT INTO _norn_receipt SELECT -{number},world,NULL,request_hash,receipt,receipt_hash FROM _norn_receipt WHERE commit_seq = 1")).is_err());
+    }
 }
 
 #[test]
 #[rustfmt::skip]
 fn the_ledger_verifies_incrementally_from_a_checkpoint() {
-    norn_testkit::check_property(&norn_testkit::Settings::new(file!()).cases(6), &(1u64..10, 1u64..10, 1u64..10), |(prefix,middle,last)| {
+    assert_hegel(6, |tc| {
+        let (prefix,middle,last) = draw(&tc, (1u64..10, 1u64..10, 1u64..10));
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("cell.sqlite");
         let mut store = HostStore::open(&path, model(), StoreOptions::default()).expect("opens");
@@ -220,7 +213,6 @@ fn the_ledger_verifies_incrementally_from_a_checkpoint() {
         assert!(matches!(store.read().verify_ledger_from(&checkpoint), Err(CellError::LedgerCorrupt { seq, .. }) if seq == prefix + middle));
         raw.execute("UPDATE _norn_ledger SET hash = 'forged' WHERE seq = ?1", [i64::try_from(full.seq).expect("tail")]).expect("tamper anchor");
         assert!(matches!(store.verified_head(), Err(CellError::LedgerCorrupt { .. })));
-        Ok(())
     });
 }
 
@@ -244,7 +236,8 @@ fn seeded(dir: &Path, options: StoreOptions, widths: [u64; 2]) -> HostStore {
 #[test]
 #[rustfmt::skip]
 fn a_crash_at_any_commit_point_recovers_to_a_committed_state() {
-    norn_testkit::check_property(&norn_testkit::Settings::new(file!()).cases(3), &(proptest::array::uniform2(0u64..9), 200u64..251), |(widths,size)| {
+    assert_hegel(3, |tc| {
+        let (widths,size) = draw(&tc, (With(|tc: &TestCase| [draw(tc, 0u64..9), draw(tc, 0u64..9)]), 200u64..251));
         for journal_mode in [JournalMode::Delete, JournalMode::Wal] {
             let options = StoreOptions { journal_mode, cache_pages: Some(10), checkpoint_key: None };
             let reference_dir = tempfile::tempdir().expect("tempdir");
@@ -275,7 +268,6 @@ fn a_crash_at_any_commit_point_recovers_to_a_committed_state() {
                 assert_eq!(recovered.read().verify_ledger().expect("after retry"), post_head);
             }
         }
-        Ok(())
     });
 }
 
@@ -333,7 +325,8 @@ mod sigkill {
     fn sigkill_recovers_the_acknowledged_prefix() {
         use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
         if std::env::args_os().next().as_deref() == Some(std::ffi::OsStr::new(CHILD)) {return writer();}
-        norn_testkit::check_property(&norn_testkit::Settings::new(file!()).cases(3), &(1u64..6), |width| {
+        assert_hegel(3, |tc| {
+            let width = draw(&tc, 1u64..6);
             let dir = tempfile::tempdir().expect("directory");
             let path = dir.path().join("crash.sqlite");
             drop(open(&path));
@@ -367,7 +360,6 @@ mod sigkill {
             let conserved = |name: &str| !name.starts_with("_norn_open_checkpoint") && !name.starts_with("_norn_merkle_") && name != "_norn_link_claim_checkpoint";
             let (head, state) = (|s: &HostStore| format!("{:?}", s.read().verify_ledger().expect("chain")), |s: &HostStore| format!("{:?}", s.read().dump_filtered(conserved).expect("conserved state")));
             for (view, after, expected) in [("ledger head", head(&recovered), head(&reference)), ("conserved state", state(&recovered), state(&reference))] { assert_eq!(after, expected, "{view}"); }
-            Ok(())
         });
     }
 }

@@ -673,10 +673,11 @@ mod tests {
             seed: 0,
         };
         assert_eq!(profile["seed"], bounds.seed);
-        for (label, text) in [
+        let recordings = [
             ("original", sources.with_loss.get()),
             ("mutant", sources.without_loss.get()),
-        ] {
+        ];
+        norn_testkit::finite::check_oracle(recordings, |(label, text)| -> Result<(), String> {
             let source = DefinitionSource::parse(&compact(text), &base).expect("actual source");
             let batch = authority
                 .quint(&source, &registry, &bounds)
@@ -854,6 +855,8 @@ mod tests {
                 bytes.as_bytes() == rendered_bytes.as_slice(),
                 "{label}: regenerate with the proof binder after a fully passing backend run"
             );
-        }
+            Ok(())
+        })
+        .expect("recorded guarantees match the bound results");
     }
 }

@@ -840,6 +840,7 @@ pub(crate) fn verify_source_fence_in_tx<E: SqlEngine>(
 )]
 mod tests {
     use super::*;
+    use crate::hegel_support::{TestCase, cases, draw};
     use crate::mapping_bundle::MappingInput;
     use norn_checker::mapping::Derivation;
     use norn_ir::provenance::UtcTimestamp;
@@ -1042,293 +1043,309 @@ mod tests {
         .expect("insert evidence");
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-        #[test]
-            fn replay_rejects_tampered_members_and_retroactive_attribution(event in "ev-[a-z]{3,24}") {
-            let artifacts = pack_artifacts();
-            let store = open_installed_store(&artifacts);
-            let q_obs = derive_holding_obs(
-                &store,
-                "2026-01-01",
-                event.as_str(),
-                "2026-01-01T00:00:00Z",
-                serde_json::json!("200.50"),
-                Derivation::V1,
-                None,
-            );
-            let r_obs = derive_holding_obs(
-                &store,
-                "2026-01-01",
-                event.as_str(),
-                "2026-01-01T00:00:00Z",
-                serde_json::json!("200.50"),
-                Derivation::CURRENT,
-                Some(q_obs.id.0.clone()),
-            );
-            let mut tampered_q = q_obs.clone();
-            if let RuntimeValue::Object(ref mut input_obj) = tampered_q.input
-                && let Some(RuntimeValue::Object(raw_obj)) = input_obj.get_mut("raw")
-            {
-                raw_obj.insert("source_version".into(), RuntimeValue::from("tampered"));
-            }
-            let r_val = norn_ir::runtime::encode(&r_obs).expect("r val");
-            let forged_member = crate::PendingObservation {
-                position: 1,
+    #[hegel::test(cases(5))]
+    fn replay_rejects_tampered_members_and_retroactive_attribution(tc: TestCase) {
+        let event = draw(&tc, "ev-[a-z]{3,24}");
+        let artifacts = pack_artifacts();
+        let store = open_installed_store(&artifacts);
+        let q_obs = derive_holding_obs(
+            &store,
+            "2026-01-01",
+            event.as_str(),
+            "2026-01-01T00:00:00Z",
+            serde_json::json!("200.50"),
+            Derivation::V1,
+            None,
+        );
+        let r_obs = derive_holding_obs(
+            &store,
+            "2026-01-01",
+            event.as_str(),
+            "2026-01-01T00:00:00Z",
+            serde_json::json!("200.50"),
+            Derivation::CURRENT,
+            Some(q_obs.id.0.clone()),
+        );
+        let mut tampered_q = q_obs.clone();
+        if let RuntimeValue::Object(ref mut input_obj) = tampered_q.input
+            && let Some(RuntimeValue::Object(raw_obj)) = input_obj.get_mut("raw")
+        {
+            raw_obj.insert("source_version".into(), RuntimeValue::from("tampered"));
+        }
+        let r_val = norn_ir::runtime::encode(&r_obs).expect("r val");
+        let forged_member = crate::PendingObservation {
+            position: 1,
+            observation_id: q_obs.id.0.clone(),
+            observed: norn_ir::runtime::encode(&tampered_q).expect("tampered val"),
+        };
+        assert!(!crate::export_journal::members_valid(
+            &store.read(),
+            &r_obs.id.0,
+            &r_val,
+            &[forged_member]
+        ));
+        let q_json = serde_json::to_string(&q_obs).expect("q json");
+        insert_inbox_row(&store.conn, 1, &q_obs.id.0, &q_json, None);
+        insert_evidence_row(&store.conn, &q_obs.id.0, "conn.a", 1);
+        let pre_existing = BTreeSet::from([q_obs.id.0.as_str()]);
+        let q_member = crate::PendingObservation {
+            position: 1,
+            observation_id: q_obs.id.0.clone(),
+            observed: norn_ir::runtime::encode(&q_obs).expect("q val"),
+        };
+        let retroactive = [
+            crate::export::SourceEvidenceEntry {
                 observation_id: q_obs.id.0.clone(),
-                observed: norn_ir::runtime::encode(&tampered_q).expect("tampered val"),
-            };
-            assert!(!crate::export_journal::members_valid(
-                &store.read(),
+                connection_id: "conn.a".into(),
+                captured_commit_seq: 1,
+            },
+            crate::export::SourceEvidenceEntry {
+                observation_id: q_obs.id.0.clone(),
+                connection_id: "conn.x".into(),
+                captured_commit_seq: 2,
+            },
+        ];
+        assert!(
+            !crate::export_journal::restore_source_evidence(
+                &store.conn,
+                5,
                 &r_obs.id.0,
-                &r_val,
-                &[forged_member]
-            ));
-            let q_json = serde_json::to_string(&q_obs).expect("q json");
-            insert_inbox_row(&store.conn, 1, &q_obs.id.0, &q_json, None);
-            insert_evidence_row(&store.conn, &q_obs.id.0, "conn.a", 1);
-            let pre_existing = BTreeSet::from([q_obs.id.0.as_str()]);
-            let q_member = crate::PendingObservation {
-                position: 1,
+                &[q_member],
+                &retroactive,
+                &pre_existing,
+            )
+            .expect("retroactive check")
+        );
+        let forged_legacy = [
+            crate::export::SourceEvidenceEntry {
                 observation_id: q_obs.id.0.clone(),
-                observed: norn_ir::runtime::encode(&q_obs).expect("q val"),
-            };
-            let retroactive = [
-                crate::export::SourceEvidenceEntry {
-                    observation_id: q_obs.id.0.clone(),
-                    connection_id: "conn.a".into(),
-                    captured_commit_seq: 1,
-                },
-                crate::export::SourceEvidenceEntry {
-                    observation_id: q_obs.id.0.clone(),
-                    connection_id: "conn.x".into(),
-                    captured_commit_seq: 2,
-                },
-            ];
-            assert!(
-                !crate::export_journal::restore_source_evidence(
-                    &store.conn,
-                    5,
-                    &r_obs.id.0,
-                    &[q_member],
-                    &retroactive,
-                    &pre_existing,
-                )
-                .expect("retroactive check")
-            );
-            let forged_legacy = [
-                crate::export::SourceEvidenceEntry {
-                    observation_id: q_obs.id.0.clone(),
-                    connection_id: String::new(),
-                    captured_commit_seq: -1,
-                },
-                crate::export::SourceEvidenceEntry {
-                    observation_id: q_obs.id.0,
-                    connection_id: "conn.b".into(),
-                    captured_commit_seq: 2,
-                },
-            ];
-            assert!(
-                crate::export_journal::restore_late_source_evidence(
-                    &store.read(),
-                    3,
-                    &[],
-                    &forged_legacy
-                )
-                .is_err()
-            );
-        }
+                connection_id: String::new(),
+                captured_commit_seq: -1,
+            },
+            crate::export::SourceEvidenceEntry {
+                observation_id: q_obs.id.0,
+                connection_id: "conn.b".into(),
+                captured_commit_seq: 2,
+            },
+        ];
+        assert!(
+            crate::export_journal::restore_late_source_evidence(
+                &store.read(),
+                3,
+                &[],
+                &forged_legacy
+            )
+            .is_err()
+        );
+    }
 
-        #[test]
-            fn inbox_lookup_queries_use_indexes(frontier in 0i64..10_000) {
-            let artifacts = pack_artifacts();
-            let store = open_installed_store(&artifacts);
-            let assert_uses = |label: &str,
-                               sql: &str,
-                               args: &[crate::engine::SqlValue],
-                               index: &str,
-                               min_hits: usize| {
-                let plan: Vec<String> = store
-                    .conn
-                    .query(&format!("EXPLAIN QUERY PLAN {sql}"), args)
-                    .expect("explain query plan")
-                    .into_iter()
-                    .map(|row| crate::engine::SqlRow(row).get::<String>(3).expect("detail"))
-                    .collect();
-                let needle = format!("USING INDEX {index}");
-                let hits = plan.iter().filter(|line| line.contains(&needle)).count();
-                assert!(
-                    hits >= min_hits,
-                    "expected >= {min_hits} {index} hits for {label}, got {plan:?}"
-                );
-            };
-            let range_sql = format!(
-                "SELECT position, observation_id, observed FROM {INBOX} \
-                             WHERE observation_id COLLATE NOCASE >= ?1 AND observation_id COLLATE NOCASE < ?2 \
-                             ORDER BY position"
+    #[hegel::test(cases(5))]
+    fn inbox_lookup_queries_use_indexes(tc: TestCase) {
+        let frontier = draw(&tc, 0i64..10_000);
+        let artifacts = pack_artifacts();
+        let store = open_installed_store(&artifacts);
+        let assert_uses = |label: &str,
+                           sql: &str,
+                           args: &[crate::engine::SqlValue],
+                           index: &str,
+                           min_hits: usize| {
+            let plan: Vec<String> = store
+                .conn
+                .query(&format!("EXPLAIN QUERY PLAN {sql}"), args)
+                .expect("explain query plan")
+                .into_iter()
+                .map(|row| crate::engine::SqlRow(row).get::<String>(3).expect("detail"))
+                .collect();
+            let needle = format!("USING INDEX {index}");
+            let hits = plan.iter().filter(|line| line.contains(&needle)).count();
+            assert!(
+                hits >= min_hits,
+                "expected >= {min_hits} {index} hits for {label}, got {plan:?}"
             );
-            assert_uses(
-                "conflicts",
-                &range_sql,
-                params!["mapping-conflict:", "mapping-conflict;"],
-                "_norn_inbox/id_nocase",
-                1,
-            );
-            assert_uses(
-                "identity evidence",
-                &range_sql,
-                params!["mapping-identity:", "mapping-identity;"],
-                "_norn_inbox/id_nocase",
-                1,
-            );
-            assert_uses(
-                "disputes",
-                &format!(
-                    "SELECT \"position\", \"observation_id\", \"observed\" FROM \"{INBOX}\" \
-                                 WHERE \"consumed_commit_seq\" IS NULL \
-                                   AND \"observation_id\" COLLATE NOCASE >= ?1 AND \"observation_id\" COLLATE NOCASE < ?2 \
-                                 UNION ALL \
-                                 SELECT \"position\", \"observation_id\", \"observed\" FROM \"{INBOX}\" \
-                                 WHERE \"consumed_commit_seq\" IS NULL \
-                                   AND \"observation_id\" COLLATE NOCASE >= ?3 AND \"observation_id\" COLLATE NOCASE < ?4"
-                ),
-                params![
-                    "mapping-conflict:",
-                    "mapping-conflict;",
-                    "mapping-identity:",
-                    "mapping-identity;"
-                ],
-                "_norn_inbox/id_nocase",
-                2,
-            );
-            assert_uses(
-                "live pending",
-                &format!(
-                    "SELECT \"position\", \"observation_id\", \"observed\" FROM \"{INBOX}\" \
-                                 WHERE \"consumed_commit_seq\" IS NULL \
-                                   AND \"observation_id\" LIKE 'mapping-bundle:%' \
-                                   AND json_extract(\"observed\", '$.input.input.mapping') = ?1"
-                ),
-                params![MAPPING_ID],
-                "_norn_inbox/bundle_mapping_consumed",
-                1,
-            );
-            assert_uses(
-                "pinned pending",
-                &format!(
-                    "SELECT \"position\", \"observation_id\", \"observed\" FROM \"{INBOX}\" \
-                                 WHERE \"consumed_commit_seq\" IS NULL \
-                                   AND \"observation_id\" LIKE 'mapping-bundle:%' \
-                                   AND json_extract(\"observed\", '$.input.input.mapping') = ?1 \
-                                 UNION ALL \
-                                 SELECT \"position\", \"observation_id\", \"observed\" FROM \"{INBOX}\" \
-                                 WHERE \"consumed_commit_seq\" > ?2 \
-                                   AND \"observation_id\" LIKE 'mapping-bundle:%' \
-                                   AND json_extract(\"observed\", '$.input.input.mapping') = ?1"
-                ),
-                params![MAPPING_ID, frontier],
-                "_norn_inbox/bundle_mapping_consumed",
-                2,
-            );
-        }
+        };
+        let range_sql = format!(
+            "SELECT position, observation_id, observed FROM {INBOX} \
+                         WHERE observation_id COLLATE NOCASE >= ?1 AND observation_id COLLATE NOCASE < ?2 \
+                         ORDER BY position"
+        );
+        assert_uses(
+            "conflicts",
+            &range_sql,
+            params!["mapping-conflict:", "mapping-conflict;"],
+            "_norn_inbox/id_nocase",
+            1,
+        );
+        assert_uses(
+            "identity evidence",
+            &range_sql,
+            params!["mapping-identity:", "mapping-identity;"],
+            "_norn_inbox/id_nocase",
+            1,
+        );
+        assert_uses(
+            "disputes",
+            &format!(
+                "SELECT \"position\", \"observation_id\", \"observed\" FROM \"{INBOX}\" \
+                             WHERE \"consumed_commit_seq\" IS NULL \
+                               AND \"observation_id\" COLLATE NOCASE >= ?1 AND \"observation_id\" COLLATE NOCASE < ?2 \
+                             UNION ALL \
+                             SELECT \"position\", \"observation_id\", \"observed\" FROM \"{INBOX}\" \
+                             WHERE \"consumed_commit_seq\" IS NULL \
+                               AND \"observation_id\" COLLATE NOCASE >= ?3 AND \"observation_id\" COLLATE NOCASE < ?4"
+            ),
+            params![
+                "mapping-conflict:",
+                "mapping-conflict;",
+                "mapping-identity:",
+                "mapping-identity;"
+            ],
+            "_norn_inbox/id_nocase",
+            2,
+        );
+        assert_uses(
+            "live pending",
+            &format!(
+                "SELECT \"position\", \"observation_id\", \"observed\" FROM \"{INBOX}\" \
+                             WHERE \"consumed_commit_seq\" IS NULL \
+                               AND \"observation_id\" LIKE 'mapping-bundle:%' \
+                               AND json_extract(\"observed\", '$.input.input.mapping') = ?1"
+            ),
+            params![MAPPING_ID],
+            "_norn_inbox/bundle_mapping_consumed",
+            1,
+        );
+        assert_uses(
+            "pinned pending",
+            &format!(
+                "SELECT \"position\", \"observation_id\", \"observed\" FROM \"{INBOX}\" \
+                             WHERE \"consumed_commit_seq\" IS NULL \
+                               AND \"observation_id\" LIKE 'mapping-bundle:%' \
+                               AND json_extract(\"observed\", '$.input.input.mapping') = ?1 \
+                             UNION ALL \
+                             SELECT \"position\", \"observation_id\", \"observed\" FROM \"{INBOX}\" \
+                             WHERE \"consumed_commit_seq\" > ?2 \
+                               AND \"observation_id\" LIKE 'mapping-bundle:%' \
+                               AND json_extract(\"observed\", '$.input.input.mapping') = ?1"
+            ),
+            params![MAPPING_ID, frontier],
+            "_norn_inbox/bundle_mapping_consumed",
+            2,
+        );
+    }
 
-        #[test]
-            fn source_dispute_index_caches_multi_conflict_events_and_matches_pins(event in "ev-[a-z]{3,24}") {
-            let artifacts = pack_artifacts();
-            let store = open_installed_store(&artifacts);
-            let base_obs = derive_holding_obs(
+    #[hegel::test(cases(5))]
+    fn source_dispute_index_caches_multi_conflict_events_and_matches_pins(tc: TestCase) {
+        let event = draw(&tc, "ev-[a-z]{3,24}");
+        let artifacts = pack_artifacts();
+        let store = open_installed_store(&artifacts);
+        let base_obs = derive_holding_obs(
+            &store,
+            "2026-01-01",
+            event.as_str(),
+            "2026-01-01T00:00:00Z",
+            serde_json::json!(200),
+            Derivation::CURRENT,
+            None,
+        );
+        let base_bundle: MappingBundle =
+            norn_ir::runtime::decode(&base_obs.input).expect("decode base");
+        let subject = base_bundle.records.first().expect("mapped record");
+        let subject_type = subject.object_type.as_str().to_owned();
+        let subject_key = subject.key.clone();
+        let root = store
+            .read()
+            .retained_mapping_root(base_bundle.definitions_version, &subject_type)
+            .expect("retained root");
+        let (base_id, base_inserted) =
+            capture(&store, &base_obs, &base_bundle).expect("capture base");
+        assert!(base_inserted && base_id.starts_with("mapping-bundle:"));
+        for (ver, qty) in [("2026-01-02", 250), ("2026-01-03", 300)] {
+            let obs = derive_holding_obs(
                 &store,
-                "2026-01-01",
+                ver,
                 event.as_str(),
                 "2026-01-01T00:00:00Z",
-                serde_json::json!(200),
+                serde_json::json!(qty),
                 Derivation::CURRENT,
                 None,
             );
-            let base_bundle: MappingBundle =
-                norn_ir::runtime::decode(&base_obs.input).expect("decode base");
-            let subject = base_bundle.records.first().expect("mapped record");
-            let subject_type = subject.object_type.as_str().to_owned();
-            let subject_key = subject.key.clone();
-            let root = store
-                .read()
-                .retained_mapping_root(base_bundle.definitions_version, &subject_type)
-                .expect("retained root");
-            let (base_id, base_inserted) =
-                capture(&store, &base_obs, &base_bundle).expect("capture base");
-            assert!(base_inserted && base_id.starts_with("mapping-bundle:"));
-            for (ver, qty) in [("2026-01-02", 250), ("2026-01-03", 300)] {
-                let obs = derive_holding_obs(
-                    &store,
-                    ver,
-                    event.as_str(),
-                    "2026-01-01T00:00:00Z",
-                    serde_json::json!(qty),
-                    Derivation::CURRENT,
-                    None,
-                );
-                let bundle: MappingBundle =
-                    norn_ir::runtime::decode(&obs.input).expect("decode conflict");
-                let (cid, inserted) = capture(&store, &obs, &bundle).expect("capture conflict");
-                assert!(inserted && cid.starts_with("mapping-conflict:"));
-            }
-            let reader = store.read();
-            assert!(
-                reader
-                    .indexed_source_dispute(crate::MAIN_WORLD, &subject_type, &subject_key)
-                    .expect("disputed")
-            );
-            assert!(
-                !reader
-                    .indexed_source_dispute(crate::MAIN_WORLD, &subject_type, "unrelated/key")
-                    .expect("unrelated")
-            );
-            let keys = reader.source_finding_keys(&root).expect("finding keys");
-            assert_eq!(keys, BTreeSet::from([subject_key.clone()]));
-            let findings = reader
-                .source_conflict_findings(&subject_type, &subject_key)
-                .expect("conflict findings");
-            assert_eq!(findings.len(), 2);
-            let single_pins = reader
-                .question_source_pins(&BTreeSet::from([subject_key.clone()]))
-                .expect("single pin");
-            let wide_pins = reader
-                .question_source_pins(&BTreeSet::from([
-                    subject_key.clone(),
-                    "unrelated/a".into(),
-                    "unrelated/b".into(),
-                ]))
-                .expect("wide pins");
-            assert_eq!(single_pins.len(), 1);
-            assert_eq!(single_pins, wide_pins);
-            let scoped_open = reader
-                .scoped_open_source_dispute_findings(
-                    "org_demo/dev",
-                    &[(subject_type.clone(), subject_key), (subject_type, "unrelated/key".into())],
-                    &|_row| Ok(crate::compute::transform::RowAccess::Read),
-                )
-                .expect("scoped open count");
-            assert_eq!(scoped_open, 2);
+            let bundle: MappingBundle =
+                norn_ir::runtime::decode(&obs.input).expect("decode conflict");
+            let (cid, inserted) = capture(&store, &obs, &bundle).expect("capture conflict");
+            assert!(inserted && cid.starts_with("mapping-conflict:"));
         }
+        let reader = store.read();
+        assert!(
+            reader
+                .indexed_source_dispute(crate::MAIN_WORLD, &subject_type, &subject_key)
+                .expect("disputed")
+        );
+        assert!(
+            !reader
+                .indexed_source_dispute(crate::MAIN_WORLD, &subject_type, "unrelated/key")
+                .expect("unrelated")
+        );
+        let keys = reader.source_finding_keys(&root).expect("finding keys");
+        assert_eq!(keys, BTreeSet::from([subject_key.clone()]));
+        let findings = reader
+            .source_conflict_findings(&subject_type, &subject_key)
+            .expect("conflict findings");
+        assert_eq!(findings.len(), 2);
+        let single_pins = reader
+            .question_source_pins(&BTreeSet::from([subject_key.clone()]))
+            .expect("single pin");
+        let wide_pins = reader
+            .question_source_pins(&BTreeSet::from([
+                subject_key.clone(),
+                "unrelated/a".into(),
+                "unrelated/b".into(),
+            ]))
+            .expect("wide pins");
+        assert_eq!(single_pins.len(), 1);
+        assert_eq!(single_pins, wide_pins);
+        let scoped_open = reader
+            .scoped_open_source_dispute_findings(
+                "org_demo/dev",
+                &[
+                    (subject_type.clone(), subject_key),
+                    (subject_type, "unrelated/key".into()),
+                ],
+                &|_row| Ok(crate::compute::transform::RowAccess::Read),
+            )
+            .expect("scoped open count");
+        assert_eq!(scoped_open, 2);
+    }
 
-        #[test]
-            fn mixed_case_dispute_ids_are_not_silently_skipped_by_indexed_range_queries(suffix in "[a-z]{1,15}") {
-            let artifacts = pack_artifacts();
-            let store = open_installed_store(&artifacts);
-            insert_inbox_row(&store.conn, 1, &format!("Mapping-Conflict:{suffix}"), "{}", None);
-            let conflict_err = store.read().source_conflict_findings("test.Holding", "k1");
-            assert!(
-                conflict_err.is_err(),
-                "mixed-case Mapping-Conflict:* row must be selected and refused, not silently skipped"
-            );
+    #[hegel::test(cases(5))]
+    fn mixed_case_dispute_ids_are_not_silently_skipped_by_indexed_range_queries(tc: TestCase) {
+        let suffix = draw(&tc, "[a-z]{1,15}");
+        let artifacts = pack_artifacts();
+        let store = open_installed_store(&artifacts);
+        insert_inbox_row(
+            &store.conn,
+            1,
+            &format!("Mapping-Conflict:{suffix}"),
+            "{}",
+            None,
+        );
+        let conflict_err = store.read().source_conflict_findings("test.Holding", "k1");
+        assert!(
+            conflict_err.is_err(),
+            "mixed-case Mapping-Conflict:* row must be selected and refused, not silently skipped"
+        );
 
-            let store_id = open_installed_store(&artifacts);
-            insert_inbox_row(&store_id.conn, 1, &format!("Mapping-Identity:{suffix}"), "{}", None);
-            let identity_err = store_id.read().identity_findings("test.Holding", "k1");
-            assert!(
-                identity_err.is_err(),
-                "mixed-case Mapping-Identity:* row must be selected and refused, not silently skipped"
-            );
-        }
+        let store_id = open_installed_store(&artifacts);
+        insert_inbox_row(
+            &store_id.conn,
+            1,
+            &format!("Mapping-Identity:{suffix}"),
+            "{}",
+            None,
+        );
+        let identity_err = store_id.read().identity_findings("test.Holding", "k1");
+        assert!(
+            identity_err.is_err(),
+            "mixed-case Mapping-Identity:* row must be selected and refused, not silently skipped"
+        );
     }
 }

@@ -67,24 +67,42 @@ mod tests {
         reason = "arithmetic conformance assertions"
     )]
     use super::*;
-    use proptest::prelude::*;
+    use norn_testkit::hegel::generators as gs;
 
-    proptest! {
-        #[test]
-        fn exact_sum_is_commutative(a in -MAX_VALUE..=MAX_VALUE, b in -MAX_VALUE..=MAX_VALUE) {
-            prop_assert_eq!(add(add(ExactSum::ZERO, a).expect("bounded"), b), add(add(ExactSum::ZERO, b).expect("bounded"), a));
-        }
-        #[test]
-        fn ratio_is_within_half_a_quantum(n in any::<i64>(), d in any::<i64>()) {
+    #[test]
+    fn exact_sum_is_commutative() {
+        crate::hegel(256, |tc| {
+            let bounded = || crate::ints(MAX_VALUE.saturating_neg(), MAX_VALUE);
+            let (a, b) = (tc.draw(bounded()), tc.draw(bounded()));
+            let sum = |x, y| add(add(ExactSum::ZERO, x).expect("bounded"), y);
+            assert_eq!(sum(a, b), sum(b, a));
+        });
+    }
+
+    #[test]
+    fn ratio_is_within_half_a_quantum() {
+        crate::hegel(256, |tc| {
+            let (n, d) = (
+                tc.draw(gs::integers::<i64>()),
+                tc.draw(gs::integers::<i64>()),
+            );
             let actual = ratio(i128::from(n), i128::from(d));
-            if d == 0 { prop_assert!(actual.is_none()); }
-            else {
-                let q = actual.expect("i64 operands fit the wider ratio intermediates");
-                let error = q.checked_mul(i128::from(d)).expect("product")
-                    .checked_sub(i128::from(n).checked_mul(FACTOR).expect("scaled numerator")).expect("difference");
-                prop_assert!(error.unsigned_abs().checked_mul(2).expect("double error") <= i128::from(d).unsigned_abs());
-                prop_assert_eq!(ratio(i128::from(n).checked_neg().expect("negated i64"), i128::from(d)), q.checked_neg());
+            if d == 0 {
+                assert!(actual.is_none());
+                return;
             }
-        }
+            let q = actual.expect("i64 operands fit the wider ratio intermediates");
+            let (n, d) = (i128::from(n), i128::from(d));
+            let scaled = n.checked_mul(FACTOR).expect("scaled numerator");
+            let error = q
+                .checked_mul(d)
+                .and_then(|p| p.checked_sub(scaled))
+                .expect("difference");
+            assert!(error.unsigned_abs().checked_mul(2).expect("double error") <= d.unsigned_abs());
+            assert_eq!(
+                ratio(n.checked_neg().expect("negated i64"), d),
+                q.checked_neg()
+            );
+        });
     }
 }

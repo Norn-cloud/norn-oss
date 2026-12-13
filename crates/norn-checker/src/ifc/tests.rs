@@ -1,11 +1,9 @@
-use std::collections::BTreeSet;
-
-use norn_ir::ArtifactEnvelope;
-use serde_json::{Value, json};
-
 use super::{DECLASSIFICATION_SLOT, check};
 use crate::entity_scopes::ScopedViews;
-
+use norn_ir::ArtifactEnvelope;
+use norn_testkit::hegel::generators as gs;
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
 const DOSSIER: &str = include_str!(
     "../../../../fixtures/packs/compartmented-ifc/artifacts/intel.Dossier.entity.json"
 );
@@ -18,7 +16,6 @@ const MARKINGS: &str = include_str!(
 const ACTION: &str = include_str!(
     "../../../../fixtures/packs/compartmented-ifc/artifacts/intel.dispatch.create_alpha_influenced.action.json"
 );
-
 fn findings(raw: Value, base: impl IntoIterator<Item = Value>) -> Vec<String> {
     let candidate = [serde_json::from_value::<ArtifactEnvelope>(raw).expect("candidate")];
     let base: Vec<ArtifactEnvelope> = base
@@ -31,24 +28,20 @@ fn findings(raw: Value, base: impl IntoIterator<Item = Value>) -> Vec<String> {
         .map(|finding| finding.span.expect("location").pointer)
         .collect()
 }
-
 fn run_with(raw: Value, policies: &[Value]) -> Vec<String> {
     let base =
         [DOSSIER, DISPATCH, MARKINGS].map(|json| serde_json::from_str(json).expect("fixture"));
     findings(raw, base.into_iter().chain(policies.iter().cloned()))
 }
-
 fn run(raw: Value) -> Vec<String> {
     run_with(raw, &[])
 }
-
 fn object<'a>(value: &'a mut Value, pointer: &str) -> &'a mut serde_json::Map<String, Value> {
     value
         .pointer_mut(pointer)
         .and_then(Value::as_object_mut)
         .expect("object")
 }
-
 enum ClearedSinkVariant {
     UpsertOnly,
     DeriveLeak,
@@ -56,7 +49,6 @@ enum ClearedSinkVariant {
     UpdateLink,
     QuantityEffect,
 }
-
 fn build_cleared_action(
     call_policy_id: &str,
     alpha_expr: &str,
@@ -112,15 +104,12 @@ fn build_cleared_action(
     }
     action
 }
-
-proptest::proptest! {
-
-    #[test]
-    fn caller_clearance_cannot_waive_data_flows(
-        role in "[a-z]{1,12}",
-        grant in proptest::bool::ANY,
-        access in proptest::bool::ANY,
-    ) {
+#[test]
+fn caller_clearance_cannot_waive_data_flows() {
+    crate::hegel(256, |tc| {
+        let role = tc.draw(gs::from_regex("[a-z]{1,12}"));
+        let grant = tc.draw(gs::booleans());
+        let access = tc.draw(gs::booleans());
         let policy = |id: &str, rules: Value| {
             json!({
                 "artifactId": id, "version": "1.0.0", "irVersion": "0.1", "scope": {},
@@ -174,13 +163,14 @@ proptest::proptest! {
                 can_clear && grant && access
             );
         }
-    }
-    #[test]
-    fn explicit_declassification_requires_audit_scope_and_never_waives_pc(
-        audited in proptest::bool::ANY,
-        residual in proptest::bool::ANY,
-        reason in "[a-z]{1,18}",
-    ) {
+    });
+}
+#[test]
+fn explicit_declassification_requires_audit_scope_and_never_waives_pc() {
+    crate::hegel(256, |tc| {
+        let audited = tc.draw(gs::booleans());
+        let residual = tc.draw(gs::booleans());
+        let reason = tc.draw(gs::from_regex("[a-z]{1,18}"));
         let mut action: Value = serde_json::from_str(ACTION).expect("fixture");
         let payload = object(&mut action, "/payload");
         payload.insert("preconditions".into(), json!(["slice.dossier.code != ''"]));
@@ -239,5 +229,5 @@ proptest::proptest! {
             }),
         );
         assert_eq!(run(implicit_pc), ["/payload/commands/0"]);
-    }
+    });
 }

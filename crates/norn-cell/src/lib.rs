@@ -129,6 +129,9 @@ extern crate self as norn_cell;
 #[cfg(test)]
 mod agent_capability_tests;
 #[cfg(test)]
+#[path = "../tests/support/hegel.rs"]
+mod hegel_support;
+#[cfg(test)]
 #[allow(
     dead_code,
     unreachable_pub,

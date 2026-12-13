@@ -4,37 +4,19 @@
     missing_docs,
     reason = "integration-test crate"
 )]
-
-//! The checker receipt binds the ZEN Expression type
-//! environment reference and the expression checker profile into
-//! the receipt beside the resource-limit profile, the artifact-set identity,
-//! the checker version, and the findings digest.
-
-use std::collections::BTreeSet;
-
-use norn_checker::{
-    CheckReceipt, CheckedArtifactSet, EntityArtifactSetContext, TenantLayer,
-    check_artifact_set_with_receipt,
-};
-use norn_ir::{ArtifactEnvelope, PropertyTypeName, ResourceLimitProfile};
+use norn_checker::{CheckReceipt, EntityArtifactSetContext, check_artifact_set_with_receipt};
+use norn_ir::{ArtifactEnvelope, ResourceLimitProfile};
+use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
-
+use std::collections::BTreeSet;
 const CATALOG: &str =
     include_str!("../../../fixtures/ir/entity-v2/artifact-set/commerce.property-types.entity.json");
-
 const INTERFACE: &str =
     include_str!("../../../fixtures/ir/entity-v2/artifact-set/party.interface.entity.json");
-
 const SUPPLIER: &str =
     include_str!("../../../fixtures/ir/entity-v2/artifact-set/purchasing-supplier.entity.json");
-
 const SKU: &str =
     include_str!("../../../fixtures/ir/entity-v2/artifact-set/retail-sku.entity.json");
-
-fn json_of(source: &str) -> Value {
-    serde_json::from_str(source).expect("fixture should parse")
-}
-
 fn envelopes(values: &[Value]) -> Vec<ArtifactEnvelope> {
     values
         .iter()
@@ -42,66 +24,31 @@ fn envelopes(values: &[Value]) -> Vec<ArtifactEnvelope> {
         .map(|value| serde_json::from_value(value).expect("envelope should decode leniently"))
         .collect()
 }
-
 fn registry_layer() -> Vec<Value> {
     [CATALOG, INTERFACE, SUPPLIER, SKU]
-        .into_iter()
-        .map(json_of)
-        .collect()
+        .map(|source| serde_json::from_str::<Value>(source).expect("fixture should parse"))
+        .into()
 }
-
-fn check_with(
-    artifacts: &[Value],
-    base: &[Value],
-    registry: &BTreeSet<PropertyTypeName>,
-    tenant: Option<TenantLayer<'_>>,
-    limits: &ResourceLimitProfile,
-) -> CheckedArtifactSet {
-    let base = envelopes(base);
-    let context = EntityArtifactSetContext {
-        registry,
-        base: &base,
-        tenant,
-    };
-    check_artifact_set_with_receipt(
-        &fixture_sources(&envelopes(artifacts), context.base),
-        &context,
-        limits,
-    )
-    .expect("receipt should be issued")
-}
-
-fn check(artifacts: &[Value]) -> CheckedArtifactSet {
-    check_with(
-        artifacts,
-        &[],
-        &BTreeSet::new(),
-        None,
-        &ResourceLimitProfile::norn_limits_v1(),
-    )
-}
-
 fn receipt(artifacts: &[Value]) -> CheckReceipt {
-    let checked = check(artifacts);
-    assert_eq!(
-        checked.diagnostics,
-        [],
-        "fixture set should be clean: {:?}",
-        checked.diagnostics
-    );
+    let context = EntityArtifactSetContext {
+        registry: &BTreeSet::new(),
+        base: &[],
+        tenant: None,
+    };
+    let sources = fixture_sources(&envelopes(artifacts), &[]);
+    let limits = ResourceLimitProfile::norn_limits_v1();
+    let checked = check_artifact_set_with_receipt(&sources, &context, &limits).expect("receipt");
+    assert_eq!(checked.diagnostics, [], "fixture set should be clean");
     checked.receipt
 }
-
 fn compact(receipt: &CheckReceipt) -> String {
     String::from_utf8(receipt.canonical_json().expect("canonical receipt"))
         .expect("canonical receipt is UTF-8")
 }
-
 fn compact_value(value: &Value) -> String {
     String::from_utf8(norn_canonical::canonical_json_of(value).expect("canonical JSON"))
         .expect("canonical JSON is UTF-8")
 }
-
 fn fixture_sources(
     artifacts: &[norn_ir::ArtifactEnvelope],
     base: &[norn_ir::ArtifactEnvelope],
@@ -114,7 +61,6 @@ fn fixture_sources(
     )
     .expect("receipt fixture")
 }
-
 fn verify_admission_receipt(
     stored: &str,
     hash: &str,
@@ -134,16 +80,13 @@ fn verify_admission_receipt(
         limits,
     )
 }
-
-proptest::proptest! {
-
-    #[test]
-    fn stored_receipts_refuse_tampering_unknown_profiles_and_definition_drift(
-        historical in 3u16..=5,
-        profile in 100u16..1000,
-        description in "[a-z]{1,32}",
-        turn in 0usize..4,
-    ) {
+#[test]
+fn stored_receipts_refuse_tampering_unknown_profiles_and_definition_drift() {
+    crate::checker_fixture::hegel(256, |tc| {
+        let historical = tc.draw(crate::checker_fixture::ints::<u16>(3u16, 5));
+        let profile = tc.draw(crate::checker_fixture::ints::<u16>(100u16, 999));
+        let description = tc.draw(gs::from_regex("[a-z]{1,32}"));
+        let turn = tc.draw(gs::integers::<usize>().max_value(3));
         let artifacts = registry_layer();
         let stored_envelopes = envelopes(&artifacts);
         let limits = ResourceLimitProfile::norn_limits_v1();
@@ -153,7 +96,6 @@ proptest::proptest! {
         assert_eq!(compact(&current), compact(&receipt(&reversed)));
         let stored = compact(&current);
         let sha256 = current.content_sha256().expect("receipt hash");
-
         let mut tampered: Value = serde_json::from_str(&stored).expect("receipt JSON");
         tampered["checker"]["version"] = json!("0.1.0");
         tampered["exprProfile"] = json!(format!("norn-zen/{historical}"));
@@ -162,7 +104,6 @@ proptest::proptest! {
             verify_admission_receipt(&tampered, &sha256, &stored_envelopes, &[], &limits),
             Err(norn_checker::ReceiptError::ReceiptHashMismatch { .. })
         ));
-
         let mut unknown = current;
         unknown.expr_profile = format!("norn-zen/{profile}");
         let unknown_body = compact(&unknown);
@@ -177,7 +118,6 @@ proptest::proptest! {
             ),
             Err(norn_checker::ReceiptError::UnsupportedReceiptVersion { .. })
         ));
-
         let mut changed = artifacts;
         changed[3]["payload"]["objectType"]["description"] = json!(description);
         let changed = envelopes(&changed);
@@ -185,5 +125,5 @@ proptest::proptest! {
             verify_admission_receipt(&stored, &sha256, &changed, &[], &limits),
             Err(norn_checker::ReceiptError::InvalidStoredReceipt { .. })
         ));
-    }
+    });
 }

@@ -13,9 +13,11 @@
 //! Returns how many objects were evaluated.
 
 use norn_ir::RuntimeValue;
-use norn_ir::v2::core::ReadPath;
+use norn_ir::v2::core::{ReadPath, RulePayloadV3};
 use norn_kernel::FactKey;
-use norn_kernel::action_commit::v2_row_laws::{RowSettings, evaluate_row_law, reads_settings};
+use norn_kernel::action_commit::v2_row_laws::{
+    RowRead, RowSettings, evaluate_row_law, reads_settings,
+};
 use norn_kernel::governing_laws::LinkTargets as _;
 
 use norn_checker::EffectiveCatalog;
@@ -29,6 +31,64 @@ use crate::error::{CellError, DefinitionLawFinding};
 use crate::link_laws::CurrentLinks;
 use crate::model::Model;
 use crate::read::HostReader;
+
+fn linked_value<E: SqlEngine>(
+    reader: &HostReader<'_, E>,
+    world: &str,
+    subject: &FactKey,
+    values: &std::collections::BTreeMap<String, RuntimeValue>,
+    path: &ReadPath,
+) -> Result<Option<RuntimeValue>, String> {
+    let mut at = (subject.clone(), values.clone());
+    for hop in &path.hops {
+        let mut links = CurrentLinks {
+            reader,
+            world,
+            subject: at.0.clone(),
+        };
+        match links.target(hop.as_str()).map_err(|e| e.to_string())? {
+            Some(target) => at = (target.key, target.values),
+            None => return Ok(None),
+        }
+    }
+    Ok(at.1.get(path.property.as_str()).cloned())
+}
+
+fn push_law_findings(
+    (name, id): (&str, &str),
+    laws: &[RulePayloadV3],
+    read: &mut RowRead<'_>,
+    settings: &RowSettings<'_>,
+    findings: &mut Vec<DefinitionLawFinding>,
+) {
+    for law in laws {
+        let (message, unchecked) = match evaluate_row_law(law, read, settings) {
+            Some(Ok(true)) => continue,
+            None => (
+                format!(
+                    "{name} {id} was not evaluated under {}: it names no trigger alias",
+                    law.rule_id
+                ),
+                true,
+            ),
+            Some(Ok(false)) => (format!("{name} {id} breaks {}", law.rule_id), false),
+            Some(Err(reason)) => (
+                format!(
+                    "{name} {id} was not evaluated under {}: {reason}",
+                    law.rule_id
+                ),
+                true,
+            ),
+        };
+        findings.push(DefinitionLawFinding {
+            object_type: name.to_owned(),
+            id: id.to_owned(),
+            law: Some(law.rule_id.clone()),
+            message,
+            unchecked,
+        });
+    }
+}
 
 pub(crate) fn validate_candidate_v2_laws<E: SqlEngine>(
     engine: &E,
@@ -121,48 +181,9 @@ pub(crate) fn validate_candidate_v2_laws<E: SqlEngine>(
                     )?;
                 }
                 let subject = FactKey::new(&name, &id);
-                let mut read = |path: &ReadPath| -> Result<Option<RuntimeValue>, String> {
-                    let mut at = (subject.clone(), object.values.clone());
-                    for hop in &path.hops {
-                        let mut links = CurrentLinks {
-                            reader: &reader,
-                            world: &world,
-                            subject: at.0.clone(),
-                        };
-                        match links.target(hop.as_str()).map_err(|e| e.to_string())? {
-                            Some(target) => at = (target.key, target.values),
-                            None => return Ok(None),
-                        }
-                    }
-                    Ok(at.1.get(path.property.as_str()).cloned())
-                };
-                for law in laws {
-                    let (message, unchecked) = match evaluate_row_law(law, &mut read, &settings) {
-                        Some(Ok(true)) => continue,
-                        None => (
-                            format!(
-                                "{name} {id} was not evaluated under {}: it names no trigger alias",
-                                law.rule_id
-                            ),
-                            true,
-                        ),
-                        Some(Ok(false)) => (format!("{name} {id} breaks {}", law.rule_id), false),
-                        Some(Err(reason)) => (
-                            format!(
-                                "{name} {id} was not evaluated under {}: {reason}",
-                                law.rule_id
-                            ),
-                            true,
-                        ),
-                    };
-                    findings.push(DefinitionLawFinding {
-                        object_type: name.clone(),
-                        id: id.clone(),
-                        law: Some(law.rule_id.clone()),
-                        message,
-                        unchecked,
-                    });
-                }
+                let mut read =
+                    |path: &ReadPath| linked_value(&reader, &world, &subject, &object.values, path);
+                push_law_findings((&name, &id), laws, &mut read, &settings, &mut findings);
             }
         }
     }

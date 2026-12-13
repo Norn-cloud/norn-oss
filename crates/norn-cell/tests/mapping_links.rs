@@ -8,6 +8,7 @@
     reason = "synthetic mapped-link correspondence"
 )]
 
+use crate::hegel_support::{Gen, TestCase, VecOf, assert_hegel, cases, draw, gs};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
@@ -444,16 +445,12 @@ fn mapping_page_restore_preserves_generated_events() {
         .enable_all()
         .build()
         .expect("runtime");
-    norn_testkit::check_property(
-        &norn_testkit::Settings::new(file!()).cases(4),
-        &("[1-9][0-9]{0,5}"),
-        |event| {
-            runtime.block_on(obs_page_commits_export_and_restore_with_their_members(
-                &event,
-            ));
-            Ok(())
-        },
-    );
+    assert_hegel(4, |tc| {
+        let event = draw(&tc, "[1-9][0-9]{0,5}");
+        runtime.block_on(obs_page_commits_export_and_restore_with_their_members(
+            &event,
+        ));
+    });
 }
 
 async fn obs_page_commits_export_and_restore_with_their_members(event: &str) {
@@ -508,68 +505,90 @@ async fn obs_page_commits_export_and_restore_with_their_members(event: &str) {
     );
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn obs_page_members_trace_under_the_default_budget(selected in 1u32..=500) {
-        let dir = tempfile::tempdir().expect("dir");
-        let mut cell = setup(&dir.path().join("traced.sqlite"));
-        let rows = snapshot_rows();
-        let order = dataset_row(&rows, "Sales Order Item").clone();
-        for r in rows.iter().filter(|r| r["dataset"] != "Sales Order Item") {
-            let (raw, inp) = raw_of(r, "1");
-            for (id, _) in cell.inject_mapping_page(&[raw], &inp).expect("c").pages {
-                cell.process_mapping_page(&id).expect("p");
-            }
-        }
-        let (mut lines, mut inp) = (Vec::new(), None);
-        for n in 1..=500 {
-            let mut l = order.clone();
-            l["record"]["name"] = json!(format!("SYN-ERPNEXT-order-{n:05}"));
-            l["record"]["custom_norn_ref"] = json!(format!("demo/order/{n:05}/line/1"));
-            let (raw, pi) = raw_of(&l, "1");
-            lines.push(raw);
-            inp = Some(pi);
-        }
-        for (id, _) in cell.inject_mapping_page(&lines, &inp.expect("i")).expect("c").pages {
+#[hegel::test(cases(5))]
+fn obs_page_members_trace_under_the_default_budget(tc: TestCase) {
+    let selected = draw(&tc, 1u32..=500);
+    let dir = tempfile::tempdir().expect("dir");
+    let mut cell = setup(&dir.path().join("traced.sqlite"));
+    let rows = snapshot_rows();
+    let order = dataset_row(&rows, "Sales Order Item").clone();
+    for r in rows.iter().filter(|r| r["dataset"] != "Sales Order Item") {
+        let (raw, inp) = raw_of(r, "1");
+        for (id, _) in cell.inject_mapping_page(&[raw], &inp).expect("c").pages {
             cell.process_mapping_page(&id).expect("p");
         }
-        let rd = cell.owner().read();
-        let obj = rd
-            .object(MAIN_WORLD, "canon.OrderLine", &format!("demo/order/{selected:05}/line/1"))
-            .expect("r")
-            .expect("l");
-        let mut bud = DecodeBudget::new(&ReactiveLimits::from_profile(
-            &ResourceLimitProfile::norn_limits_v1(),
-        ));
-        let traced = rd
-            .instance_source_provenance(
-                MAIN_WORLD,
-                &FactRef::new("canon.OrderLine", &obj.id, obj.version),
-                &mut bud,
-                |_| Ok(true),
-            )
-            .expect("t")
-            .expect("s");
-        assert!(format!("{traced:?}").contains(&format!("SYN-ERPNEXT-order-{selected:05}")));
     }
+    let (mut lines, mut inp) = (Vec::new(), None);
+    for n in 1..=500 {
+        let mut l = order.clone();
+        l["record"]["name"] = json!(format!("SYN-ERPNEXT-order-{n:05}"));
+        l["record"]["custom_norn_ref"] = json!(format!("demo/order/{n:05}/line/1"));
+        let (raw, pi) = raw_of(&l, "1");
+        lines.push(raw);
+        inp = Some(pi);
+    }
+    for (id, _) in cell
+        .inject_mapping_page(&lines, &inp.expect("i"))
+        .expect("c")
+        .pages
+    {
+        cell.process_mapping_page(&id).expect("p");
+    }
+    let rd = cell.owner().read();
+    let obj = rd
+        .object(
+            MAIN_WORLD,
+            "canon.OrderLine",
+            &format!("demo/order/{selected:05}/line/1"),
+        )
+        .expect("r")
+        .expect("l");
+    let mut bud = DecodeBudget::new(&ReactiveLimits::from_profile(
+        &ResourceLimitProfile::norn_limits_v1(),
+    ));
+    let traced = rd
+        .instance_source_provenance(
+            MAIN_WORLD,
+            &FactRef::new("canon.OrderLine", &obj.id, obj.version),
+            &mut bud,
+            |_| Ok(true),
+        )
+        .expect("t")
+        .expect("s");
+    assert!(format!("{traced:?}").contains(&format!("SYN-ERPNEXT-order-{selected:05}")));
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(12))]
-    #[test]
-    fn obs_link_pending_order_and_redelivery_independence(priorities in proptest::collection::vec(0u8..=255, 7), repeat in 1usize..4) {
-        let dir = tempfile::tempdir().expect("dir");
-        let mut cell = setup(&dir.path().join("gen.sqlite"));
-        let rows = snapshot_rows();
-        let mut order: Vec<_> = (0..7).collect();
-        order.sort_by_key(|i| (priorities[*i], *i));
-        for i in order { for _ in 0..repeat { capture(&mut cell, "erpnext", &rows[i], "snapshot"); } }
-        proptest::prop_assert_eq!(count_snapshot(&cell), (10, 0));
-        let exp: BTreeSet<_> = claims(&cell).into_iter().filter_map(|c| c.target.map(|t| (c.source_type.0, c.source_key, c.role.0, t.object_type.0, t.key))).collect();
-        proptest::prop_assert_eq!(graph(&cell), exp);
-        proptest::prop_assert_eq!(claims(&cell).len(), 12);
+#[hegel::test(cases(12))]
+fn obs_link_pending_order_and_redelivery_independence(tc: TestCase) {
+    let priorities = draw(&tc, VecOf(0u8..=255, 7usize..=7));
+    let repeat = draw(&tc, 1usize..4);
+    let dir = tempfile::tempdir().expect("dir");
+    let mut cell = setup(&dir.path().join("gen.sqlite"));
+    let rows = snapshot_rows();
+    let mut order: Vec<_> = (0..7).collect();
+    order.sort_by_key(|i| (priorities[*i], *i));
+    for i in order {
+        for _ in 0..repeat {
+            capture(&mut cell, "erpnext", &rows[i], "snapshot");
+        }
     }
+    assert_eq!(count_snapshot(&cell), (10, 0));
+    let exp: BTreeSet<_> = claims(&cell)
+        .into_iter()
+        .filter_map(|c| {
+            c.target.map(|t| {
+                (
+                    c.source_type.0,
+                    c.source_key,
+                    c.role.0,
+                    t.object_type.0,
+                    t.key,
+                )
+            })
+        })
+        .collect();
+    assert_eq!(graph(&cell), exp);
+    assert_eq!(claims(&cell).len(), 12);
 }
 
 fn check_link_plans(many: bool, steps: &[Step]) -> Vec<&'static str> {
@@ -603,40 +622,44 @@ fn check_link_plans(many: bool, steps: &[Step]) -> Vec<&'static str> {
     outcomes
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    fn obs_link_dispute_does_not_end_plan_checks(event in 1u8..200) {
-        for (many, row) in [(false, 6), (true, 4)] {
-            let steps = [(row, 1, event), (row, 2, event), (0, 0, event.saturating_add(1))];
-            assert_eq!(check_link_plans(many, &steps), ["compared", "quarantined", "compared"]);
-        }
+#[hegel::test(cases(5))]
+fn obs_link_dispute_does_not_end_plan_checks(tc: TestCase) {
+    let event = draw(&tc, 1u8..200);
+    for (many, row) in [(false, 6), (true, 4)] {
+        let steps = [
+            (row, 1, event),
+            (row, 2, event),
+            (0, 0, event.saturating_add(1)),
+        ];
+        assert_eq!(
+            check_link_plans(many, &steps),
+            ["compared", "quarantined", "compared"]
+        );
     }
 }
 
-proptest::proptest! {
-    #![proptest_config({
-        let cases = std::env::var("PROPTEST_CASES").ok().and_then(|c| c.parse().ok()).unwrap_or(24);
-        assert!(cases > 0, "mapped link checks require at least one case");
-        proptest::test_runner::Config::with_cases(cases)
-    })]
-    #[test]
-    fn obs_link_narrowed_plans_equal_wide_plans(
-        many in proptest::bool::ANY,
-        steps in proptest::collection::vec((0u8..7, 0u8..4, 1u8..6), 1..18),
-    ) {
-        assert_eq!(check_link_plans(many, &steps).len(), steps.len());
-    }
+#[hegel::test(cases(256))]
+fn obs_link_narrowed_plans_equal_wide_plans(tc: TestCase) {
+    let many = draw(&tc, Gen(gs::booleans()));
+    let steps = draw(&tc, VecOf((0u8..7, 0u8..4, 1u8..6), 1..18));
+    assert_eq!(check_link_plans(many, &steps).len(), steps.len());
+}
 
-    #[test]
-    fn obs_page_equiv_pages_equal_one_by_one(
-        many in proptest::bool::ANY,
-        batches in proptest::collection::vec(proptest::collection::vec((0u8..7, 0u8..4, 1u8..6), 1..9), 1..4),
-    ) {
-        let dir = tempfile::tempdir().expect("dir");
-        let (mut single, mut paged) = equiv_cells(dir.path(), many);
-        deliver(&mut single, &mut paged, many, &batches);
-        let same = same_end_state(&single, &paged);
-        proptest::prop_assert!(same.is_ok(), "{}", same.err().unwrap_or_default());
-    }
+#[hegel::test(cases(256))]
+fn obs_page_equiv_pages_equal_one_by_one(tc: TestCase) {
+    let many = draw(&tc, Gen(gs::booleans()));
+    let batches = if tc.draw(gs::weighted_booleans(0.1)) {
+        vec![
+            vec![(5, 2, 1), (5, 0, 4)],
+            vec![(0, 0, 1), (2, 0, 1), (5, 1, 4)],
+            vec![(4, 0, 1), (5, 0, 1)],
+        ]
+    } else {
+        draw(&tc, VecOf(VecOf((0u8..7, 0u8..4, 1u8..6), 1..9), 1..4))
+    };
+    let dir = tempfile::tempdir().expect("dir");
+    let (mut single, mut paged) = equiv_cells(dir.path(), many);
+    deliver(&mut single, &mut paged, many, &batches);
+    let same = same_end_state(&single, &paged);
+    assert!(same.is_ok(), "{}", same.err().unwrap_or_default());
 }

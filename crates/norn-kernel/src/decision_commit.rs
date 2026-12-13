@@ -27,9 +27,10 @@
 //!   the declared transition, verifies the object's current state is one of
 //!   its `from` states (`norn_ir::Lifecycle::fire`, the per-call semantics
 //!   `norn-checker` uses for `fire_transition`, with the same codes: a repeat
-//!   firing from the target state is refused too), and evaluates every guard with `norn-expr` against the
-//!   object's typed state (`self`) immediately before the change. A guard that
-//!   is false, errors, or is not boolean refuses the turn (fail closed).
+//!   firing from the target state is refused too), and evaluates every guard as
+//!   an admitted typed Core program against the object's typed state (`self`)
+//!   immediately before the change. A guard that is false, errors, or is not
+//!   boolean refuses the turn (fail closed).
 //!
 //! Every object the decision read and did not write becomes a
 //! compare-and-swap read expectation, and every written object a write
@@ -114,9 +115,10 @@ pub struct TypeCatalog<'a> {
 
 /// Work a catalog derives from its object, interface, extension and
 /// property-type definitions alone, done once instead of once per checked
-/// row or per commit (ADMIT-CACHE-1): the effective model,
-/// compiled expressions, expression environments and
-/// (ADMIT-CACHE-2) the law plan of each law set bound over them.
+/// row or per commit (ADMIT-CACHE-1): the effective model, legacy action
+/// expression caches and (ADMIT-CACHE-2) the law plan of each law set bound
+/// over them. `decision_commit` and `governing_laws` execute on admitted
+/// typed Core directly.
 /// Builder methods that change those definitions start a new one;
 /// [`TypeCatalog::with_definition_work`] shares one across catalogs built
 /// over the same definitions (a cell model keeps one per definitions
@@ -791,7 +793,7 @@ impl<'a> TypeCatalog<'a> {
                 let Some(interface) = self.interfaces.get(interface_name.as_str()).copied() else {
                     return Err(ObjectTypeName(interface_name.as_str().to_owned()));
                 };
-                let lineage = norn_expr::env::interface_lineage(interface, |name| {
+                let lineage = object_index::interface_lineage(interface, |name| {
                     self.interfaces.get(name.as_str()).copied()
                 })
                 .map_err(|name| ObjectTypeName(name.0))?;
@@ -859,7 +861,7 @@ impl<'a> TypeCatalog<'a> {
             .get(name)
             .copied()
             .ok_or_else(|| ObjectTypeName(name.to_owned()))?;
-        let lineage = norn_expr::env::interface_lineage(interface, |parent| {
+        let lineage = object_index::interface_lineage(interface, |parent| {
             self.interfaces.get(parent.as_str()).copied()
         })
         .map_err(|missing| ObjectTypeName(missing.0))?;
@@ -1100,7 +1102,7 @@ impl<'a> TypeCatalog<'a> {
                 let Some(interface) = self.interfaces.get(interface_name.as_str()).copied() else {
                     return Some(interface_name.clone());
                 };
-                if let Err(missing) = norn_expr::env::interface_lineage(interface, |name| {
+                if let Err(missing) = object_index::interface_lineage(interface, |name| {
                     self.interfaces.get(name.as_str()).copied()
                 }) {
                     return Some(missing);

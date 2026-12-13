@@ -1,8 +1,0 @@
-
-export const SeedLocalAccount = Norn.action({
-  id: "localtest.account.seed", title: "Synthetic account for the CRM relation", version: "0.1.0",
-  scopeRequired: ["orgId", "environmentId"], idempotent: true, ledgered: true,
-  input: Schema.Struct({ account_id: Schema.String }), output: Schema.Struct({ account_id: Schema.String }),
-  writes: [{ type: Account, change: "created" }],
-  effect: { kind: "upsert_input_object", type: Account, objectIdField: "account_id", writeMode: { kind: "create_only" } },
-})

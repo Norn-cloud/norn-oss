@@ -331,14 +331,14 @@ fn ifc_world(suffix: &str, hidden: bool) -> VoprResult<Host> {
     let w2 = put_fact(IFC_OBJECT, "zz-visible", 0, json!({"name": "end"}))?;
     ok(cell.commit(writes_b([w1, w2])))?;
     if hidden {
-        let call = json!({
+        let call_fact = json!({
             "actionId": "ifc.record", "actor": "caller", "turn": suffix, "transition": "create",
             "from": "", "to": "created", "object": {"objectType": IFC_OBJECT, "key": "visible"}
         });
         cell.advance_to(LogicalTime::from_millis(3));
         let hv = json!({"name": "hidden"});
         let w3 = put_fact("ifc.SecretRecord", "00-withheld", 0, hv)?;
-        let w4 = put_fact(norn_kernel::ACTION_CALL_TYPE, IFC_CALL, 0, call)?;
+        let w4 = put_fact(norn_kernel::ACTION_CALL_TYPE, IFC_CALL, 0, call_fact)?;
         ok(cell.commit(writes_b([w3, w4])))?;
         cell.advance_to(LogicalTime::from_millis(4));
         let upd = json!({"name": "visible", "secret": "updated classified value"});
@@ -727,7 +727,7 @@ impl Run<'_> {
         ok(cell.commit(ab(rows)))?;
         let mut racer = open_action_cell(&path, self.sync_full, model.clone())?;
         let target = FactKey::new(ACCOUNT, "target");
-        let call = action_call(&action, "idem-0", "actor-a")?;
+        let request = action_call(&action, "idem-0", "actor-a")?;
         let (before, seq) = (ok(cell.load(&target))?, head(&cell)?.commits);
         let racer_cell = RefCell::new(&mut racer);
         let interleave = || {
@@ -736,19 +736,19 @@ impl Run<'_> {
             }
         };
         let auth = RaceAuth("locked", Cell::new(Some(&interleave)));
-        let raced = commit_action(&mut cell, &catalog, &call, &auth);
-        refuse_action(raced, "action.precondition_stale_read")?;
+        let race_result = commit_action(&mut cell, &catalog, &request, &auth);
+        refuse_action(race_result, "action.precondition_stale_read")?;
         eq("target intact", &ok(cell.load(&target))?, &before)?;
         eq("racer", &head(&cell)?.commits, &seq.saturating_add(1))?;
         bump(&mut self.c.conflicts);
         self.check_budgets(&mut cell, &catalog, &action)?;
         let allow = RaceAuth::default();
-        let record = act_rec(commit_action(&mut cell, &catalog, &call, &allow), false)?;
+        let record = act_rec(commit_action(&mut cell, &catalog, &request, &allow), false)?;
         bump(&mut self.c.commits);
         let snap_d = dump(&cell)?;
         cell = open_action_cell(&path, self.sync_full, model)?;
         bump(&mut self.c.reopens);
-        let mut replay = act_rec(commit_action(&mut cell, &catalog, &call, &allow), true)?;
+        let mut replay = act_rec(commit_action(&mut cell, &catalog, &request, &allow), true)?;
         if self.sab == Sabotage::DropCommitReplayCheck {
             "bad".clone_into(&mut replay.actor);
         }

@@ -5,6 +5,7 @@
 //! agrees with `norn_kernel::prepare_action_input_for_call` across randomized
 //! derivations and decimal wire schemas.
 
+use crate::hegel_support::{Gen, TestCase, VecOf, cases, draw, gs};
 use std::collections::BTreeSet;
 
 use norn_ir::{
@@ -13,7 +14,6 @@ use norn_ir::{
 };
 use norn_kernel::{ActionRefusal, actor_derived_fields, prepare_action_input_for_call};
 use norn_projections::mcp::{action_tool, action_tool_with_server_filled};
-use proptest::prelude::*;
 use serde_json::{Value, json};
 
 #[derive(Debug, Clone, Copy)]
@@ -164,27 +164,27 @@ impl DecimalShape {
     }
 }
 
-fn expr_kind_strategy() -> impl Strategy<Value = ExprKind> {
-    prop_oneof![
-        Just(ExprKind::TrimInput),
-        Just(ExprKind::DefaultInput),
-        Just(ExprKind::RootDefaultInput),
-        Just(ExprKind::DollarNonRootInput),
-        Just(ExprKind::ClosureConstant),
-        Just(ExprKind::ActorSubject),
-        Just(ExprKind::RootActorSubject),
-        Just(ExprKind::InputOrActor),
-        Just(ExprKind::Constant),
-        Just(ExprKind::Malformed),
-    ]
+fn expr_kind_strategy() -> Gen<gs::SampledFromGenerator<'static, ExprKind>> {
+    Gen(gs::sampled_from(vec![
+        ExprKind::TrimInput,
+        ExprKind::DefaultInput,
+        ExprKind::RootDefaultInput,
+        ExprKind::DollarNonRootInput,
+        ExprKind::ClosureConstant,
+        ExprKind::ActorSubject,
+        ExprKind::RootActorSubject,
+        ExprKind::InputOrActor,
+        ExprKind::Constant,
+        ExprKind::Malformed,
+    ]))
 }
 
-fn decimal_shape_strategy() -> impl Strategy<Value = DecimalShape> {
-    prop_oneof![
-        Just(DecimalShape::Scalar),
-        Just(DecimalShape::NullableArray),
-        Just(DecimalShape::NullableArrayNullFirst),
-    ]
+fn decimal_shape_strategy() -> Gen<gs::SampledFromGenerator<'static, DecimalShape>> {
+    Gen(gs::sampled_from(vec![
+        DecimalShape::Scalar,
+        DecimalShape::NullableArray,
+        DecimalShape::NullableArrayNullFirst,
+    ]))
 }
 
 fn schema_has_raw_decimal_number(value: &JsonValue) -> bool {
@@ -301,7 +301,7 @@ fn check_decimal_wire_parity(
     action: &ActionRoot,
     base_valid: &RuntimeObject,
     decimal_shape: DecimalShape,
-) -> Result<(), TestCaseError> {
+) {
     let mut with_string = base_valid.clone();
     with_string.insert(
         "amount".to_owned(),
@@ -314,14 +314,16 @@ fn check_decimal_wire_parity(
         "0.1.0",
         "user:alice",
     );
-    prop_assert!(
+    assert!(
         prepared_str.is_ok(),
         "kernel rejected MCP wire decimal string: {prepared_str:?}"
     );
 
     let mut with_raw_number = base_valid.clone();
-    let Ok(raw_decimal) = Decimal::parse_wire("12.34") else {
-        return Err(TestCaseError::fail("constant decimal literal must parse"));
+    let parsed = Decimal::parse_wire("12.34");
+    assert!(parsed.is_ok(), "constant decimal literal must parse");
+    let Ok(raw_decimal) = parsed else {
+        return;
     };
     with_raw_number.insert("amount".to_owned(), RuntimeValue::Number(raw_decimal));
     let prepared_num = prepare_action_input_for_call::<()>(
@@ -331,7 +333,7 @@ fn check_decimal_wire_parity(
         "0.1.0",
         "user:alice",
     );
-    prop_assert!(
+    assert!(
         matches!(prepared_num, Err(ActionRefusal::InvalidInput { .. })),
         "kernel accepted raw JSON number for decimal input"
     );
@@ -346,17 +348,16 @@ fn check_decimal_wire_parity(
         "user:alice",
     );
     if decimal_shape.allows_null() {
-        prop_assert!(
+        assert!(
             prepared_null.is_ok(),
             "kernel rejected null for nullable decimal schema: {prepared_null:?}"
         );
     } else {
-        prop_assert!(
+        assert!(
             matches!(prepared_null, Err(ActionRefusal::InvalidInput { .. })),
             "kernel accepted null for non-nullable scalar decimal schema"
         );
     }
-    Ok(())
 }
 
 fn check_preparation_parity(
@@ -364,7 +365,7 @@ fn check_preparation_parity(
     steps: &[(usize, ExprKind, bool)],
     projected_required: &BTreeSet<String>,
     decimal_shape: DecimalShape,
-) -> Result<(), TestCaseError> {
+) {
     let has_root_expr = steps.iter().any(|(_, kind, _)| {
         matches!(
             kind,
@@ -372,7 +373,7 @@ fn check_preparation_parity(
         )
     });
     if has_root_expr {
-        return Ok(());
+        return;
     }
     let runtime_fails = steps.iter().any(|(_, kind, _)| kind.is_malformed())
         || has_runtime_null_trim(steps, projected_required);
@@ -384,159 +385,150 @@ fn check_preparation_parity(
         prepare_action_input_for_call::<()>(action, &valid, "test.action", "0.1.0", "user:alice");
     if runtime_fails {
         let refused = matches!(prepared, Err(ActionRefusal::DerivationFailed { .. }));
-        prop_assert!(
+        assert!(
             refused,
             "kernel accepted malformed or null-trim derivation step: {prepared:?}"
         );
     } else {
-        prop_assert!(
+        assert!(
             prepared.is_ok(),
             "supplying MCP required keys failed kernel preparation: {prepared:?}"
         );
-        check_decimal_wire_parity(action, &valid, decimal_shape)?;
+        check_decimal_wire_parity(action, &valid, decimal_shape);
     }
-    Ok(())
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(96))]
+#[hegel::test(cases(96))]
+fn mcp_projection_and_kernel_input_preparation_agree(tc: TestCase) {
+    let required_mask = draw(&tc, Gen(gs::arrays::<_, _, 4>(gs::booleans())));
+    let steps = draw(
+        &tc,
+        VecOf((0usize..4, expr_kind_strategy(), Gen(gs::booleans())), 0..6),
+    );
+    let decimal_shape = draw(&tc, decimal_shape_strategy());
+    let action = build_action(required_mask, &steps, decimal_shape);
+    let actor_fields = actor_derived_fields(&action);
+    let Ok(tool) = action_tool_with_server_filled(&action, &actor_fields) else {
+        panic!("object action schema must project");
+    };
+    let (projected_props, projected_required) = schema_keys(&tool.input_schema);
 
-    #[test]
-    fn mcp_projection_and_kernel_input_preparation_agree(
-        required_mask in any::<[bool; 4]>(),
-        steps in prop::collection::vec((0usize..4, expr_kind_strategy(), any::<bool>()), 0..6),
-        decimal_shape in decimal_shape_strategy(),
-    ) {
-        let action = build_action(required_mask, &steps, decimal_shape);
-        let actor_fields = actor_derived_fields(&action);
-        let Ok(tool) = action_tool_with_server_filled(&action, &actor_fields) else {
-            return Err(TestCaseError::fail("object action schema must project"));
+    assert!(!schema_has_raw_decimal_number(&JsonValue::Object(
+        tool.input_schema.clone()
+    )));
+
+    let has_malformed = steps.iter().any(|(_, kind, _)| kind.is_malformed());
+    if !has_malformed {
+        let Ok(standalone) = action_tool(&action) else {
+            panic!("standalone projection must succeed");
         };
-        let (projected_props, projected_required) = schema_keys(&tool.input_schema);
-
-        prop_assert!(!schema_has_raw_decimal_number(&JsonValue::Object(
-            tool.input_schema.clone()
-        )));
-
-        let has_malformed = steps.iter().any(|(_, kind, _)| kind.is_malformed());
-        if !has_malformed {
-            let Ok(standalone) = action_tool(&action) else {
-                return Err(TestCaseError::fail("standalone projection must succeed"));
-            };
-            prop_assert_eq!(&standalone.input_schema, &tool.input_schema);
-        }
-
-        for field in &actor_fields {
-            prop_assert!(!projected_props.contains(field));
-            prop_assert!(!projected_required.contains(field));
-            let mut spoofed = RuntimeObject::new();
-            spoofed.insert(field.clone(), RuntimeValue::String("spoof".to_owned()));
-            let result = prepare_action_input_for_call::<()>(
-                &action,
-                &spoofed,
-                "test.action",
-                "0.1.0",
-                "user:alice",
-            );
-            let actor_refused = matches!(
-                result,
-                Err(ActionRefusal::InvalidInput { field: ref refused })
-                    if actor_fields.contains(refused)
-            );
-            prop_assert!(
-                actor_refused,
-                "kernel accepted spoofed actor-derived field `{field}`: {result:?}"
-            );
-        }
-
-        let required_non_actor: BTreeSet<String> = action
-            .derive
-            .iter()
-            .filter(|step| step.input_required && !actor_fields.contains(&step.field))
-            .map(|step| step.field.clone())
-            .collect();
-        for field in &required_non_actor {
-            prop_assert!(projected_required.contains(field));
-            let mut missing = RuntimeObject::new();
-            for req in &projected_required {
-                if req != field {
-                    missing.insert(req.clone(), RuntimeValue::String(" ok ".to_owned()));
-                }
-            }
-            let result = prepare_action_input_for_call::<()>(
-                &action,
-                &missing,
-                "test.action",
-                "0.1.0",
-                "user:alice",
-            );
-            let missing_refused = matches!(result, Err(ActionRefusal::InvalidInput { .. }));
-            prop_assert!(
-                missing_refused,
-                "kernel accepted missing required field `{field}`: {result:?}"
-            );
-        }
-
-        let has_contradiction = action
-            .derive
-            .iter()
-            .any(|step| step.input_required && actor_fields.contains(&step.field));
-        if !has_contradiction {
-            check_preparation_parity(&action, &steps, &projected_required, decimal_shape)?;
-        }
+        assert_eq!(&standalone.input_schema, &tool.input_schema);
     }
 
-    #[test]
-    fn mcp_type_admitted_derivations_always_succeed_in_kernel(
-        required_mask in any::<[bool; 4]>(),
-        field_is_actor in any::<[bool; 4]>(),
-        field_input_required in any::<[bool; 4]>(),
-        raw_steps in prop::collection::vec((0usize..4, any::<bool>()), 0..6),
-        decimal_shape in decimal_shape_strategy(),
-    ) {
-        let steps = build_type_admitted_steps(
-            required_mask,
-            field_is_actor,
-            field_input_required,
-            &raw_steps,
-        );
-        let (action, envelope) = build_action_envelope(required_mask, &steps, decimal_shape);
-        let derive_findings: Vec<_> = norn_checker::check_artifact_json(&envelope)
-            .into_iter()
-            .filter(|diag| {
-                diag.span
-                    .as_ref()
-                    .is_some_and(|span| span.pointer.starts_with("/payload/derive"))
-            })
-            .collect();
-        prop_assert!(
-            derive_findings.is_empty(),
-            "type-admitted generator produced checker derivation findings: {derive_findings:?}"
-        );
-        let actor_fields = actor_derived_fields(&action);
-        let Ok(tool) = action_tool_with_server_filled(&action, &actor_fields) else {
-            return Err(TestCaseError::fail("object action schema must project"));
-        };
-        let Ok(standalone) = action_tool(&action) else {
-            return Err(TestCaseError::fail("standalone projection must succeed"));
-        };
-        prop_assert_eq!(&standalone.input_schema, &tool.input_schema);
-        let (_projected_props, projected_required) = schema_keys(&tool.input_schema);
-        let mut valid = RuntimeObject::new();
-        for req in &projected_required {
-            valid.insert(req.clone(), RuntimeValue::String(" ok ".to_owned()));
-        }
-        let prepared = prepare_action_input_for_call::<()>(
+    for field in &actor_fields {
+        assert!(!projected_props.contains(field));
+        assert!(!projected_required.contains(field));
+        let mut spoofed = RuntimeObject::new();
+        spoofed.insert(field.clone(), RuntimeValue::String("spoof".to_owned()));
+        let result = prepare_action_input_for_call::<()>(
             &action,
-            &valid,
+            &spoofed,
             "test.action",
             "0.1.0",
             "user:alice",
         );
-        prop_assert!(
-            prepared.is_ok(),
-            "type-admitted MCP required keys failed kernel preparation: {prepared:?}"
+        let actor_refused = matches!(
+            result,
+            Err(ActionRefusal::InvalidInput { field: ref refused })
+                if actor_fields.contains(refused)
         );
-        check_decimal_wire_parity(&action, &valid, decimal_shape)?;
+        assert!(
+            actor_refused,
+            "kernel accepted spoofed actor-derived field `{field}`: {result:?}"
+        );
     }
+
+    let required_non_actor: BTreeSet<String> = action
+        .derive
+        .iter()
+        .filter(|step| step.input_required && !actor_fields.contains(&step.field))
+        .map(|step| step.field.clone())
+        .collect();
+    for field in &required_non_actor {
+        assert!(projected_required.contains(field));
+        let mut missing = RuntimeObject::new();
+        for req in &projected_required {
+            if req != field {
+                missing.insert(req.clone(), RuntimeValue::String(" ok ".to_owned()));
+            }
+        }
+        let result = prepare_action_input_for_call::<()>(
+            &action,
+            &missing,
+            "test.action",
+            "0.1.0",
+            "user:alice",
+        );
+        let missing_refused = matches!(result, Err(ActionRefusal::InvalidInput { .. }));
+        assert!(
+            missing_refused,
+            "kernel accepted missing required field `{field}`: {result:?}"
+        );
+    }
+
+    let has_contradiction = action
+        .derive
+        .iter()
+        .any(|step| step.input_required && actor_fields.contains(&step.field));
+    if !has_contradiction {
+        check_preparation_parity(&action, &steps, &projected_required, decimal_shape);
+    }
+}
+
+#[hegel::test(cases(96))]
+fn mcp_type_admitted_derivations_always_succeed_in_kernel(tc: TestCase) {
+    let required_mask = draw(&tc, Gen(gs::arrays::<_, _, 4>(gs::booleans())));
+    let field_is_actor = draw(&tc, Gen(gs::arrays::<_, _, 4>(gs::booleans())));
+    let field_input_required = draw(&tc, Gen(gs::arrays::<_, _, 4>(gs::booleans())));
+    let raw_steps = draw(&tc, VecOf((0usize..4, Gen(gs::booleans())), 0..6));
+    let decimal_shape = draw(&tc, decimal_shape_strategy());
+    let steps = build_type_admitted_steps(
+        required_mask,
+        field_is_actor,
+        field_input_required,
+        &raw_steps,
+    );
+    let (action, envelope) = build_action_envelope(required_mask, &steps, decimal_shape);
+    let derive_findings: Vec<_> = norn_checker::check_artifact_json(&envelope)
+        .into_iter()
+        .filter(|diag| {
+            diag.span
+                .as_ref()
+                .is_some_and(|span| span.pointer.starts_with("/payload/derive"))
+        })
+        .collect();
+    assert!(
+        derive_findings.is_empty(),
+        "type-admitted generator produced checker derivation findings: {derive_findings:?}"
+    );
+    let actor_fields = actor_derived_fields(&action);
+    let Ok(tool) = action_tool_with_server_filled(&action, &actor_fields) else {
+        panic!("object action schema must project");
+    };
+    let Ok(standalone) = action_tool(&action) else {
+        panic!("standalone projection must succeed");
+    };
+    assert_eq!(&standalone.input_schema, &tool.input_schema);
+    let (_projected_props, projected_required) = schema_keys(&tool.input_schema);
+    let mut valid = RuntimeObject::new();
+    for req in &projected_required {
+        valid.insert(req.clone(), RuntimeValue::String(" ok ".to_owned()));
+    }
+    let prepared =
+        prepare_action_input_for_call::<()>(&action, &valid, "test.action", "0.1.0", "user:alice");
+    assert!(
+        prepared.is_ok(),
+        "type-admitted MCP required keys failed kernel preparation: {prepared:?}"
+    );
+    check_decimal_wire_parity(&action, &valid, decimal_shape);
 }

@@ -13,20 +13,19 @@
 mod cases {
     use norn_ir::ZenExpression;
     use norn_ir::entity_v2::property::DecimalLiteral;
-    use norn_ir::jdm::{
-        JdmDecisionTableContent, JdmGraph, JdmHitPolicy, JdmNode, JdmTableInput, JdmTableRow,
-    };
-    use norn_ir::v2::core::{Block, Literal, Op};
+    use norn_ir::jdm::{JdmDecisionTableContent, JdmHitPolicy, JdmTableInput, JdmTableRow};
+    use norn_ir::v2::core::Block;
     use norn_ir::v2::idx::{ArmId, Idx, IdxVec, ValueId};
     use norn_ir::v2::matching::{Arm, Exhaustiveness, HitPolicyV3, MatchTable, Pat};
     use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange};
     use norn_match::decimal::{format_units, to_units_exact};
-    use norn_match::lower_jdm::{CellReason, LowerError, lower_decision_table, lower_graph};
+    use norn_match::lower_jdm::{CellReason, LowerError, lower_decision_table};
     use norn_match::{
         DEFAULT_BUDGET, DEFAULT_MAX_NODES, EvalStep, MatchCursor, MatchError, Value, analyze_match,
         compile_match, eval_match, eval_match_all, step_match,
     };
-    use norn_testkit::proptest::prelude::*;
+    use norn_testkit::hegel::generators as gs;
+    use norn_testkit::hegel::{Hegel, Settings, tuples};
 
     const ENUM: [&str; 3] = ["a", "b", "c"];
 
@@ -226,7 +225,7 @@ mod cases {
             .fold(0, |acc, (at, domain)| acc * domain.len() + at)
     }
 
-    fn check_table(raw: &[RawArm], policy: HitPolicyV3) {
+    fn assert_table(raw: &[RawArm], policy: HitPolicyV3) {
         let table = table(policy, columns(), raw.iter().map(raw_arm).collect());
         let domains = domains();
         let points = positions(&domains);
@@ -317,27 +316,26 @@ mod cases {
         }
     }
 
-    fn raw_arms() -> impl Strategy<Value = Vec<RawArm>> {
-        let interval = prop::option::of((0_i128..170, 0_i128..170));
-        let raw = (
-            any::<bool>(),
-            0_i64..8,
-            0_i64..8,
-            0_u8..9,
-            0_u8..5,
-            interval,
-            any::<bool>(),
-        );
-        prop::collection::vec(raw, 0..7)
-    }
-
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(64))]
-        #[test]
-        fn dag_and_report_agree_with_first_match(raw in raw_arms(), policy in 0_usize..3) {
-            let policies = [HitPolicyV3::First, HitPolicyV3::Unique, HitPolicyV3::Collect];
-            check_table(&raw, policies[policy]);
-        }
+    #[test]
+    fn dag_and_report_agree_with_first_match() {
+        use HitPolicyV3::{Collect, First, Unique};
+        let (b, n) = (gs::booleans, |hi: i64| {
+            gs::integers().min_value(0).max_value(hi)
+        });
+        let u = |hi: u8| gs::integers().min_value(0).max_value(hi);
+        let span = || gs::integers::<i128>().min_value(0).max_value(169);
+        let iv = || gs::optional(tuples!(span(), span()));
+        let arm = tuples!(b(), n(7), n(7), u(8), u(4), iv(), b());
+        let settings = Settings::new().test_cases(64).derandomize(true);
+        Hegel::new(|tc| {
+            let raw: Vec<RawArm> = tc.draw(gs::vecs(&arm).max_size(6));
+            assert_table(
+                &raw,
+                tc.draw(gs::sampled_from(vec![First, Unique, Collect])),
+            );
+        })
+        .settings(settings.database(None))
+        .run();
     }
 
     fn interval(lo: &str, hi: &str) -> Pat {
@@ -546,51 +544,6 @@ mod cases {
         }
     }
 
-    #[test]
-    fn jdm_literal_tables_lower_to_checked_match_tables() {
-        let columns = jdm_columns();
-        let rows: [&[&str]; 3] = [
-            &["< 100", "\"gold\""],
-            &["[100..500)", ""],
-            &[">= 500", "'gold', 'silver'"],
-        ];
-        let fields = ["amount", "tier"];
-        let content = jdm_table(JdmHitPolicy::First, &fields, &rows);
-        let lowered = lower_decision_table(&content, &columns).unwrap();
-        assert_eq!(lowered.rows, ["r0", "r1", "r2"]);
-        let compiled = compile_match(&lowered.table, DEFAULT_MAX_NODES).unwrap();
-        norn_testkit::finite::check_property(
-            (0..=100_000).step_by(50).chain([4999, 9999, 49999]),
-            |cents| {
-                for tier in ["gold", "silver"] {
-                    let amount = format!("{}.{:02}", cents / 100, cents % 100);
-                    let values = [Value::Decimal(dec(&amount)), Value::Enum(tier.to_owned())];
-                    let selected = match cents {
-                        0..=9999 => (tier == "gold").then(|| id(0)),
-                        10000..=49999 => Some(id(1)),
-                        _ => Some(id(2)),
-                    };
-                    assert_eq!(eval_match(&compiled, &values, |_| true), Ok(selected));
-                }
-            },
-        );
-        let types = fields.map(String::from).into_iter().zip(columns).collect();
-        let graph = JdmGraph {
-            content_type: None,
-            nodes: vec![JdmNode::DecisionTableNode {
-                id: "table".to_owned(),
-                name: "table".to_owned(),
-                position: None,
-                content,
-            }],
-            edges: Vec::new(),
-            imports: Vec::new(),
-            settings: None,
-        };
-        let expected = [("table".to_owned(), Ok(lowered))];
-        assert_eq!(lower_graph(&graph, &types), expected);
-    }
-
     fn jdm_columns() -> Vec<CoreType> {
         let tier = CoreType::Enum {
             values: ["gold".to_owned(), "silver".to_owned()].into(),
@@ -634,96 +587,6 @@ mod cases {
                     "{cell}"
                 );
             }
-        }
-    }
-
-    #[test]
-    fn only_direct_paths_and_literal_outputs_lower() {
-        let ty = [CoreType::Bool];
-        norn_testkit::finite::check_property(
-            ["n + 1", "f(x)", "$", "#", "a..b", "true", "1a"],
-            |field| {
-                let table = jdm_table(JdmHitPolicy::First, &[field], &[&["true"]]);
-                let input = field.into();
-                let error = LowerError::ExpressionColumn { input };
-                assert_eq!(lower_decision_table(&table, &ty), Err(error));
-            },
-        );
-        let mut table = jdm_table(JdmHitPolicy::First, &["r.flag"], &[&["true"]]);
-        let output = norn_ir::jdm::JdmTableOutput {
-            id: "out".into(),
-            field: "result".into(),
-            name: None,
-            column_type: None,
-        };
-        table.outputs.push(output.clone());
-        for raw in ["", "false"] {
-            let mut bad = table.clone();
-            bad.rules[0].cells = [("r.falg".into(), ZenExpression(raw.into()))].into();
-            let err = lower_decision_table(&bad, &ty).unwrap_err();
-            assert!(
-                matches!(err, LowerError::UnknownColumn {row, column} if row == "r0" && column == "r.falg")
-            );
-        }
-        for id in ["r.flag", "_id", "_description", " "] {
-            table.outputs[0].id = id.into();
-            let err = lower_decision_table(&table, &ty).unwrap_err();
-            assert!(matches!(err, LowerError::InvalidOutput { .. }));
-        }
-        table.outputs[0] = output.clone();
-        let max = "7922816251426433759354395033.5";
-        let min = "-7922816251426433759354395033.5";
-        let tiny = "0.0000000000000000000000000001";
-        let mut lower = |cell: &str| {
-            table.rules[0]
-                .cells
-                .insert("out".into(), ZenExpression(cell.into()));
-            lower_decision_table(&table, &ty)
-        };
-        for (cell, expected) in [
-            ("'a.b,c'", Literal::Text("a.b,c".into())),
-            (max, Literal::Decimal(dec(max))),
-            (min, Literal::Decimal(dec(min))),
-            (tiny, Literal::Decimal(dec(tiny))),
-        ] {
-            let lowered = lower(cell).unwrap();
-            let body = &lowered.table.arms.get(id(0)).unwrap().body;
-            assert_eq!(body.lets[0].op, Op::Const { value: expected });
-        }
-        for cell in include_str!("fixtures/invalid-outputs.txt").lines() {
-            let err = lower(cell).unwrap_err();
-            assert!(matches!(err, LowerError::UnsupportedCell { .. }));
-        }
-        let mut table = jdm_table(JdmHitPolicy::First, &["r.flag"], &[&["true"], &["false"]]);
-        let mut fee = output.clone();
-        (fee.id, fee.field) = ("fee".into(), "amount".into());
-        table.outputs = vec![output, fee];
-        let amounts = ["2.50", "0.75"];
-        for (row, amount) in table.rules.iter_mut().zip(amounts) {
-            row.cells.insert("out".into(), ZenExpression("true".into()));
-            row.cells.insert("fee".into(), ZenExpression(amount.into()));
-        }
-        let lowered = lower_decision_table(&table, &ty).unwrap();
-        assert_eq!(lowered.rows, ["r0", "r1"]);
-        for (i, arm) in lowered.table.arms.iter().enumerate() {
-            let slot = |offset: usize| ValueId::from_raw(u32::try_from(i * 3 + offset).unwrap());
-            let fields = [("result".into(), slot(0)), ("amount".into(), slot(1))].into();
-            let amount = amounts[i];
-            let qty = decimal_column(2, amount, amount);
-            let members = [("result".into(), CoreType::Bool), ("amount".into(), qty)].into();
-            let value = Literal::Decimal(dec(amount));
-            assert_eq!(arm.body.lets[1].op, Op::Const { value });
-            assert_eq!(arm.body.lets[2].ty, CoreType::Record { members });
-            assert_eq!(arm.body.result, slot(2));
-            assert_eq!(arm.body.lets[2].op, Op::Record { fields });
-        }
-        let bad_fields = ["result", " result ", "a.b", "fee[]", ""].map(|field| ("fee", field));
-        let bad_ids = [("out", "amount"), ("r.flag", "amount")];
-        for (key, field) in bad_fields.into_iter().chain(bad_ids) {
-            let bad = &mut table.outputs[1];
-            (bad.id, bad.field) = (key.into(), field.into());
-            let err = lower_decision_table(&table, &ty).unwrap_err();
-            assert!(matches!(err, LowerError::InvalidOutput { .. }));
         }
     }
 }

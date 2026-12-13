@@ -472,16 +472,22 @@ impl<'p> Analyzer<'p> {
             Op::Un { .. }
             | Op::Bin { .. }
             | Op::Div { .. }
-            | Op::DateAddMonths { .. }
-            | Op::IntervalsOverlap { .. }
             | Op::StartsWith { .. }
             | Op::Take { .. }
+            | Op::ScaledBinary { .. } => Self::scalar_op(binding, env, kinds),
+            Op::DateAddMonths { .. }
+            | Op::IntervalsOverlap { .. }
             | Op::DaysBetween { .. }
             | Op::SecondsBetween { .. }
             | Op::AddDays { .. }
             | Op::AddSeconds { .. }
-            | Op::ResolveLocalTimestamp { .. }
-            | Op::ScaledBinary { .. } => self.scalar_op(binding, env, kinds),
+            | Op::ResolveLocalTimestamp { .. } => self.temporal_op(binding, env, kinds),
+            Op::Record { .. }
+            | Op::List { .. }
+            | Op::ListConcat { .. }
+            | Op::Tokens { .. }
+            | Op::Tally { .. }
+            | Op::Field { .. } => Self::aggregate_op(binding, env, kinds),
             Op::If {
                 cond,
                 then,
@@ -506,6 +512,171 @@ impl<'p> Analyzer<'p> {
                 }
                 plain((**inner).clone())
             }
+            Op::Declassify { value, .. } | Op::Endorse { value, .. } => plain(get(*value)?.clone()),
+            Op::ReadSetting { key, as_of } => {
+                let date = (*as_of).map(get).transpose()?;
+                plain(self.setting(binding, key, date, kinds)?)
+            }
+        }
+    }
+
+    fn scalar_op(binding: &Let, env: &Env, kinds: &mut Traps) -> Result<Inferred, CheckError> {
+        let at = Some(binding.id);
+        let typed = |detail: String| err(at, ErrorCode::Type, detail);
+        let get = |id: ValueId| lookup(env, at, id);
+        let plain = |abs: Abs| Ok((abs, 0, 0));
+        let weighted = |(abs, extra)| Ok((abs, extra, 0));
+        match &binding.op {
+            Op::Un { fun, arg } => weighted(ops::unary(*fun, get(*arg)?, kinds).map_err(typed)?),
+            Op::Bin { fun, lhs, rhs } => {
+                weighted(ops::binary(*fun, get(*lhs)?, get(*rhs)?, kinds).map_err(typed)?)
+            }
+            Op::Div {
+                num,
+                den,
+                rounding,
+                scale,
+            } => plain(
+                ops::divide(
+                    (get(*num)?, get(*den)?),
+                    (*scale, *rounding),
+                    &binding.ty,
+                    kinds,
+                )
+                .map_err(typed)?,
+            ),
+            Op::StartsWith { text, prefix } => {
+                weighted(ops::starts_with((get(*text)?, get(*prefix)?)).map_err(typed)?)
+            }
+            Op::Take { text, count } => weighted(ops::take(get(*text)?, *count).map_err(typed)?),
+            Op::ScaledBinary {
+                fun,
+                lhs,
+                rhs,
+                scale,
+                rounding,
+            } => plain(
+                ops_ext::scaled_binary(*fun, (get(*lhs)?, get(*rhs)?), (*scale, *rounding), kinds)
+                    .map_err(typed)?,
+            ),
+            Op::Const { .. }
+            | Op::Param { .. }
+            | Op::Read { .. }
+            | Op::Exists { .. }
+            | Op::DateAddMonths { .. }
+            | Op::IntervalsOverlap { .. }
+            | Op::DaysBetween { .. }
+            | Op::SecondsBetween { .. }
+            | Op::AddDays { .. }
+            | Op::AddSeconds { .. }
+            | Op::ResolveLocalTimestamp { .. }
+            | Op::If { .. }
+            | Op::Match { .. }
+            | Op::Fold { .. }
+            | Op::Unwrap { .. }
+            | Op::Record { .. }
+            | Op::List { .. }
+            | Op::ListConcat { .. }
+            | Op::Tokens { .. }
+            | Op::Tally { .. }
+            | Op::Field { .. }
+            | Op::Declassify { .. }
+            | Op::Endorse { .. }
+            | Op::ReadSetting { .. } => Err(typed("unexpected non-scalar op".into())),
+        }
+    }
+
+    fn temporal_op(
+        &self,
+        binding: &Let,
+        env: &Env,
+        kinds: &mut Traps,
+    ) -> Result<Inferred, CheckError> {
+        let at = Some(binding.id);
+        let typed = |detail: String| err(at, ErrorCode::Type, detail);
+        let get = |id: ValueId| lookup(env, at, id);
+        let plain = |abs: Abs| Ok((abs, 0, 0));
+        let weighted = |(abs, extra)| Ok((abs, extra, 0));
+        match &binding.op {
+            Op::DateAddMonths { date, months, mode } => {
+                plain(ops::add_months((get(*date)?, get(*months)?), *mode, kinds).map_err(typed)?)
+            }
+            Op::IntervalsOverlap {
+                a_start,
+                a_end,
+                b_start,
+                b_end,
+            } => plain(
+                ops::intervals_overlap(
+                    (get(*a_start)?, get(*a_end)?, get(*b_start)?, get(*b_end)?),
+                    kinds,
+                )
+                .map_err(typed)?,
+            ),
+            Op::DaysBetween { from, to } => {
+                plain(ops::days_between((get(*from)?, get(*to)?)).map_err(typed)?)
+            }
+            Op::SecondsBetween { from, to } => {
+                plain(ops::seconds_between((get(*from)?, get(*to)?), kinds).map_err(typed)?)
+            }
+            Op::AddDays { date, days } => {
+                plain(ops::add_days((get(*date)?, get(*days)?), kinds).map_err(typed)?)
+            }
+            Op::AddSeconds { instant, seconds } => {
+                plain(ops::add_seconds((get(*instant)?, get(*seconds)?), kinds).map_err(typed)?)
+            }
+            Op::ResolveLocalTimestamp {
+                local,
+                zone,
+                policy,
+            } => {
+                let policy_const = self.defs.get(policy).copied().and_then(|op| {
+                    if let Op::Const { value } = op {
+                        Some(value)
+                    } else {
+                        None
+                    }
+                });
+                weighted(
+                    ops::resolve_local_timestamp(
+                        (get(*local)?, get(*zone)?, get(*policy)?),
+                        policy_const,
+                        kinds,
+                    )
+                    .map_err(typed)?,
+                )
+            }
+            Op::Const { .. }
+            | Op::Param { .. }
+            | Op::Read { .. }
+            | Op::Exists { .. }
+            | Op::Un { .. }
+            | Op::Bin { .. }
+            | Op::Div { .. }
+            | Op::StartsWith { .. }
+            | Op::Take { .. }
+            | Op::ScaledBinary { .. }
+            | Op::If { .. }
+            | Op::Match { .. }
+            | Op::Fold { .. }
+            | Op::Unwrap { .. }
+            | Op::Record { .. }
+            | Op::List { .. }
+            | Op::ListConcat { .. }
+            | Op::Tokens { .. }
+            | Op::Tally { .. }
+            | Op::Field { .. }
+            | Op::Declassify { .. }
+            | Op::Endorse { .. }
+            | Op::ReadSetting { .. } => Err(typed("unexpected non-temporal op".into())),
+        }
+    }
+
+    fn aggregate_op(binding: &Let, env: &Env, kinds: &mut Traps) -> Result<Inferred, CheckError> {
+        let at = Some(binding.id);
+        let typed = |detail: String| err(at, ErrorCode::Type, detail);
+        let get = |id: ValueId| lookup(env, at, id);
+        match &binding.op {
             Op::Record { fields } => Self::record(binding, fields, env, kinds),
             Op::List { items } => Self::list(binding, items, env, kinds),
             Op::ListConcat { lhs, rhs } => {
@@ -557,125 +728,32 @@ impl<'p> Analyzer<'p> {
                 };
                 let member =
                     member.ok_or_else(|| typed(format!("{record:?} has no member {field}")))?;
-                plain(member.clone())
+                Ok((member.clone(), 0, 0))
             }
-            Op::Declassify { value, .. } | Op::Endorse { value, .. } => plain(get(*value)?.clone()),
-            Op::ReadSetting { key, as_of } => {
-                let date = (*as_of).map(get).transpose()?;
-                plain(self.setting(binding, key, date, kinds)?)
-            }
-        }
-    }
-
-    fn scalar_op(
-        &self,
-        binding: &Let,
-        env: &Env,
-        kinds: &mut Traps,
-    ) -> Result<Inferred, CheckError> {
-        let at = Some(binding.id);
-        let typed = |detail: String| err(at, ErrorCode::Type, detail);
-        let get = |id: ValueId| lookup(env, at, id);
-        let plain = |abs: Abs| Ok((abs, 0, 0));
-        let weighted = |(abs, extra)| Ok((abs, extra, 0));
-        match &binding.op {
-            Op::Un { fun, arg } => weighted(ops::unary(*fun, get(*arg)?, kinds).map_err(typed)?),
-            Op::Bin { fun, lhs, rhs } => {
-                weighted(ops::binary(*fun, get(*lhs)?, get(*rhs)?, kinds).map_err(typed)?)
-            }
-            Op::Div {
-                num,
-                den,
-                rounding,
-                scale,
-            } => plain(
-                ops::divide(
-                    (get(*num)?, get(*den)?),
-                    (*scale, *rounding),
-                    &binding.ty,
-                    kinds,
-                )
-                .map_err(typed)?,
-            ),
-            Op::DateAddMonths { date, months, mode } => {
-                plain(ops::add_months((get(*date)?, get(*months)?), *mode, kinds).map_err(typed)?)
-            }
-            Op::IntervalsOverlap {
-                a_start,
-                a_end,
-                b_start,
-                b_end,
-            } => plain(
-                ops::intervals_overlap(
-                    (get(*a_start)?, get(*a_end)?, get(*b_start)?, get(*b_end)?),
-                    kinds,
-                )
-                .map_err(typed)?,
-            ),
-            Op::StartsWith { text, prefix } => {
-                weighted(ops::starts_with((get(*text)?, get(*prefix)?)).map_err(typed)?)
-            }
-            Op::Take { text, count } => weighted(ops::take(get(*text)?, *count).map_err(typed)?),
-            Op::DaysBetween { from, to } => {
-                plain(ops::days_between((get(*from)?, get(*to)?)).map_err(typed)?)
-            }
-            Op::SecondsBetween { from, to } => {
-                plain(ops::seconds_between((get(*from)?, get(*to)?), kinds).map_err(typed)?)
-            }
-            Op::AddDays { date, days } => {
-                plain(ops::add_days((get(*date)?, get(*days)?), kinds).map_err(typed)?)
-            }
-            Op::AddSeconds { instant, seconds } => {
-                plain(ops::add_seconds((get(*instant)?, get(*seconds)?), kinds).map_err(typed)?)
-            }
-            Op::ResolveLocalTimestamp {
-                local,
-                zone,
-                policy,
-            } => {
-                let policy_const = self.defs.get(policy).copied().and_then(|op| {
-                    if let Op::Const { value } = op {
-                        Some(value)
-                    } else {
-                        None
-                    }
-                });
-                weighted(
-                    ops::resolve_local_timestamp(
-                        (get(*local)?, get(*zone)?, get(*policy)?),
-                        policy_const,
-                        kinds,
-                    )
-                    .map_err(typed)?,
-                )
-            }
-            Op::ScaledBinary {
-                fun,
-                lhs,
-                rhs,
-                scale,
-                rounding,
-            } => plain(
-                ops_ext::scaled_binary(*fun, (get(*lhs)?, get(*rhs)?), (*scale, *rounding), kinds)
-                    .map_err(typed)?,
-            ),
             Op::Const { .. }
             | Op::Param { .. }
             | Op::Read { .. }
             | Op::Exists { .. }
+            | Op::Un { .. }
+            | Op::Bin { .. }
+            | Op::Div { .. }
+            | Op::DateAddMonths { .. }
+            | Op::IntervalsOverlap { .. }
+            | Op::StartsWith { .. }
+            | Op::Take { .. }
+            | Op::DaysBetween { .. }
+            | Op::SecondsBetween { .. }
+            | Op::AddDays { .. }
+            | Op::AddSeconds { .. }
+            | Op::ResolveLocalTimestamp { .. }
+            | Op::ScaledBinary { .. }
             | Op::If { .. }
             | Op::Match { .. }
             | Op::Fold { .. }
             | Op::Unwrap { .. }
-            | Op::Record { .. }
-            | Op::List { .. }
-            | Op::ListConcat { .. }
-            | Op::Tokens { .. }
-            | Op::Tally { .. }
-            | Op::Field { .. }
             | Op::Declassify { .. }
             | Op::Endorse { .. }
-            | Op::ReadSetting { .. } => Err(typed("unexpected non-scalar op".into())),
+            | Op::ReadSetting { .. } => Err(typed("unexpected non-aggregate op".into())),
         }
     }
 

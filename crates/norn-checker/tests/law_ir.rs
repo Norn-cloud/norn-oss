@@ -5,7 +5,6 @@
     missing_docs,
     reason = "law contract assertions"
 )]
-
 use crate::{
     checker_fixture::{assert_code, check_set},
     ir_fixture as ir,
@@ -19,54 +18,42 @@ use norn_ir::{
     ArtifactEnvelope, ArtifactKind, ArtifactPayload, CompositionPackRoot, LawIR, LawRoot,
     PackInstance, PackInstanceRef,
 };
+use norn_testkit::hegel::generators as gs;
 use norn_testkit::hegel::{Hegel, generators};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-
 const ORDER: &str = "commerce.SalesOrder.entity";
-
 const CONTRACT: &str = "core.Order.interface";
-
 const RECORDS: &str = include_str!("../../../fixtures/law-ir/entities.json");
-
 const LAWS: &str = include_str!("../../../fixtures/law-ir/laws.json");
-
 const RETAINED_BUDGET: Budget = Budget {
     max_nodes: 128,
     max_edges: 1024,
     max_steps: 4096,
 };
-
 fn decode<T: serde::de::DeserializeOwned>(value: Value) -> T {
     serde_json::from_value(value).expect("fixture decodes")
 }
-
 fn laws() -> Vec<Value> {
     serde_json::from_str(LAWS).expect("law fixtures")
 }
-
 fn entities() -> Vec<ArtifactEnvelope> {
     serde_json::from_str(RECORDS).expect("entity fixtures")
 }
-
 fn root<T: serde::de::DeserializeOwned>(artifact: &ArtifactEnvelope) -> T {
     decode(json!(artifact.payload.to_json_value()))
 }
-
 fn payload(kind: &ArtifactKind, root: &impl serde::Serialize) -> ArtifactPayload {
     ArtifactPayload::from_kind_json(kind, decode(json!(root))).expect("payload")
 }
-
 fn find<'a>(base: &'a mut [ArtifactEnvelope], id: &str) -> &'a mut ArtifactEnvelope {
     base.iter_mut()
         .find(|artifact| artifact.artifact_id == id)
         .expect("fixture artifact")
 }
-
 fn diagnostics(values: Vec<Value>, base: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
     check_set(&values.into_iter().map(decode).collect::<Vec<_>>(), base)
 }
-
 fn project(
     law: &ArtifactEnvelope,
     base: &[ArtifactEnvelope],
@@ -82,14 +69,12 @@ fn project(
         budget,
     )
 }
-
 fn projected(
     law: &ArtifactEnvelope,
     base: &[ArtifactEnvelope],
 ) -> Vec<norn_ir::verification::EffectiveLawInstance> {
     project(law, base, RETAINED_BUDGET).expect("complete projection")
 }
-
 fn pack_ref(id: &str, pack: &ArtifactEnvelope) -> PackInstanceRef {
     PackInstanceRef {
         instance_id: id.into(),
@@ -100,7 +85,6 @@ fn pack_ref(id: &str, pack: &ArtifactEnvelope) -> PackInstanceRef {
         },
     }
 }
-
 fn membership_case() -> (ArtifactEnvelope, Vec<ArtifactEnvelope>) {
     let mut base: Vec<ArtifactEnvelope> = [
         include_str!("fixtures/mapping/model/core.order.interface.json"),
@@ -121,7 +105,9 @@ fn membership_case() -> (ArtifactEnvelope, Vec<ArtifactEnvelope>) {
     definition.condition = None;
     definition.modality = norn_ir::LawModality::Always {};
     definition.response = norn_ir::LawResponse::Predicate {
-        expression: norn_ir::ZenExpression("self.total_amount >= 0".into()),
+        expression: decode(
+            json!({"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"read","path":{"alias":"self","property":"total_amount"}}},{"id":1,"ty":{"kind":"decimal","scale":2,"lo":"0.00","hi":"0.00"},"op":{"kind":"const","value":{"kind":"decimal","value":"0.00"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":0,"rhs":1}}],"result":2}}),
+        ),
     };
     law.dependencies = vec![decode(ir::dependency(CONTRACT, "entity", "0.1.0"))];
     law.payload = payload(&ArtifactKind::Law, &definition);
@@ -167,27 +153,23 @@ fn membership_case() -> (ArtifactEnvelope, Vec<ArtifactEnvelope>) {
     assert_eq!(check_set(&base, &[]), [], "retained fixture admission");
     (law, base)
 }
-
 fn membership(
     law: &ArtifactEnvelope,
     base: &[ArtifactEnvelope],
 ) -> Result<RetainedLawMembership, Vec<Diagnostic>> {
     retained_law_membership(law, base, RETAINED_BUDGET)
 }
-
 fn update_instances(owner: &mut ArtifactEnvelope, edit: impl FnOnce(&mut Vec<PackInstance>)) {
     let mut definition: CompositionPackRoot = root(owner);
     edit(definition.instances.as_mut().expect("pack instances"));
     owner.payload = payload(&ArtifactKind::BusinessPack, &definition);
 }
-
 fn instance_ref(node: &PackInstance) -> PackInstanceRef {
     PackInstanceRef {
         instance_id: node.instance_id.clone(),
         pack: node.pack.clone(),
     }
 }
-
 #[test]
 fn law_contained_every_ordering_preserves_effective_instances() {
     let (law, base) = membership_case();
@@ -200,15 +182,12 @@ fn law_contained_every_ordering_preserves_effective_instances() {
     })
     .run();
 }
-
-proptest::proptest! {
-
-    #[test]
-    fn law_types_and_absent_bindings_fail_closed(
-        bound in proptest::bool::ANY,
-        unknown in proptest::bool::ANY,
-        suffix in "[a-z]{1,14}",
-    ) {
+#[test]
+fn law_types_and_absent_bindings_fail_closed() {
+    crate::checker_fixture::hegel(256, |tc| {
+        let bound = tc.draw(gs::booleans());
+        let unknown = tc.draw(gs::booleans());
+        let suffix = tc.draw(gs::from_regex("[a-z]{1,14}"));
         let mut definitions = laws();
         if !bound {
             definitions[0]["dependencies"] = json!([]);
@@ -222,14 +201,15 @@ proptest::proptest! {
         assert_eq!(has(codes::UNKNOWN_BINDING), !bound);
         assert_eq!(has(codes::PREDICATE_TYPE), unknown);
         assert_eq!(findings.iter().any(Diagnostic::is_error), unknown || !bound);
-    }
-    #[test]
-    fn retained_law_membership_requires_complete_pins(
-        missing in proptest::bool::ANY,
-        stale in proptest::bool::ANY,
-        cycle in proptest::bool::ANY,
-        budget in proptest::bool::ANY,
-    ) {
+    });
+}
+#[test]
+fn retained_law_membership_requires_complete_pins() {
+    crate::checker_fixture::hegel(256, |tc| {
+        let missing = tc.draw(gs::booleans());
+        let stale = tc.draw(gs::booleans());
+        let cycle = tc.draw(gs::booleans());
+        let budget = tc.draw(gs::booleans());
         let (law, mut base) = membership_case();
         update_instances(find(&mut base, "toy.instances"), |nodes| {
             if stale {
@@ -255,5 +235,5 @@ proptest::proptest! {
         if let Err(errors) = actual {
             assert_code(&errors, codes::UNRESOLVED_SCOPE);
         }
-    }
+    });
 }

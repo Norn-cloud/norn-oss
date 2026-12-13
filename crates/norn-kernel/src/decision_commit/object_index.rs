@@ -1,8 +1,42 @@
 use std::collections::BTreeMap;
 
-use norn_ir::{ObjectTypeDef, ObjectTypeName};
+use norn_ir::{InterfaceDef, InterfaceName, ObjectTypeDef, ObjectTypeName};
 
 use super::TypeCatalog;
+
+/// The complete contract lineage, parents first and this interface last.
+/// Shared ancestors in a diamond occur once, in declared parent order.
+///
+/// # Errors
+/// Returns the first missing or cyclic interface name; callers must not use a
+/// partial lineage.
+pub(super) fn interface_lineage<'a>(
+    definition: &'a InterfaceDef,
+    lookup: impl Fn(&InterfaceName) -> Option<&'a InterfaceDef>,
+) -> Result<Vec<&'a InterfaceDef>, InterfaceName> {
+    let mut pending = vec![(definition, false)];
+    let mut visited = BTreeMap::new();
+    let mut lineage = Vec::new();
+    while let Some((current, exiting)) = pending.pop() {
+        if exiting {
+            visited.insert(&current.name, true);
+            lineage.push(current);
+        } else {
+            match visited.get(&current.name) {
+                Some(true) => {}
+                Some(false) => return Err(current.name.clone()),
+                None => {
+                    visited.insert(&current.name, false);
+                    pending.push((current, true));
+                    for parent in current.extends.iter().rev() {
+                        pending.push((lookup(parent).ok_or_else(|| parent.clone())?, false));
+                    }
+                }
+            }
+        }
+    }
+    Ok(lineage)
+}
 
 /// A cell retains its index with the model. Other callers can let the catalog index it.
 #[derive(Debug, Clone)]
@@ -54,7 +88,7 @@ impl TypeCatalog<'_> {
             !def.consumption.is_unrestricted()
                 || def.implements.iter().filter_map(lookup).any(|interface| {
                     !interface.consumption.is_unrestricted()
-                        || norn_expr::env::interface_lineage(interface, lookup)
+                        || interface_lineage(interface, lookup)
                             .ok()
                             .into_iter()
                             .flatten()

@@ -5,39 +5,11 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 description = "Core checker and schema command line"
+autotests = false
 
 [[bin]]
 name = "norn"
 path = "src/main.rs"
-
-[dependencies]
-norn-ir = { path = "../norn-ir" }
-norn-expr = { path = "../norn-expr" }
-norn-formats = { path = "../norn-formats" }
-norn-api = { path = "../norn-api", features = ["datafusion", "scenario-harness"] }
-norn-authoring = { path = "../norn-authoring" }
-norn-checker-wasm = { path = "../norn-checker-wasm" }
-norn-intake-gateway = { path = "../norn-intake-gateway" }
-norn-workers = { path = "../norn-workers" }
-base64 = { version = "0.23.1", default-features = false, features = ["std"] }
-clap = { version = "4.6.7", features = ["derive"] }
-serde = { version = "1.0.228", features = ["derive"] }
-serde_json = { version = "1.0.150", features = ["raw_value"] }
-similar = "3.2.1"
-ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
-subtle = "2.6.1"
-
-# Safe no-follow, directory-relative opens (openat, O_NOFOLLOW | O_NONBLOCK)
-# for reading pack files.
-[target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1.4", features = ["fs"] }
-# `norn serve`: block SIGINT/SIGTERM/SIGHUP and take them on one thread (sigwait).
-nix = { version = "0.31.3", default-features = false, features = ["signal"] }
-
-[dev-dependencies]
-insta = "1"
-proptest = "1.11.0"
-tempfile = "3.27.0"
 
 [lints]
 workspace = true

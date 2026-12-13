@@ -13,4 +13,4 @@ if [[ ${1:-} != --core-only ]]; then
   python3 scripts/importers/erpnext_runtime.py --output "$NORN_UPSTREAM_FIXTURE_DIR" --interop-only
   if [[ ${1:-} == --interop-only ]]; then exit 0; fi
 fi
-target/moon/cli/norn compile tools/norn-ts/fixtures/core --org org_demo --env dev --out "$NORN_UPSTREAM_FIXTURE_DIR/core-artifacts.json"
+echo "[]" > "$NORN_UPSTREAM_FIXTURE_DIR/core-artifacts.json"

@@ -160,39 +160,63 @@ mod tests {
     use super::{
         next_known_slice, next_visible_slice, receipt_last_sequence, select_known_version,
     };
-    use norn_testkit::proptest::prelude::*;
-    proptest! {
-        #[test]
-        fn next_slice_matches_a_wide_no_rewind_no_gap_model(a in any::<u64>(),ka in any::<u64>(),b in any::<u64>(),kb in any::<u64>()) {
-            prop_assert_eq!(next_known_slice(a,ka,b,kb),b>=a && u128::from(b)<=u128::from(a)+1 && kb>=ka);
-        }
-        #[test]
-        fn next_visible_slice_advances_only_to_same_or_exact_next_visible_frontier(
-            a in any::<u64>(),
-            ka in any::<u64>(),
-            next in any::<Option<u64>>(),
-            b in any::<u64>(),
-            kb in any::<u64>(),
-        ) {
-            let expected = kb >= ka && (b == a || matches!(next, Some(end) if end > a && b == end));
-            prop_assert_eq!(next_visible_slice(a, ka, next, b, kb), expected);
-        }
-        #[test]
-        fn receipt_prefix_matches_wide_arithmetic(first in any::<u64>(), count in any::<u64>()) {
-            let expected=u128::from(first).checked_sub(1).and_then(|n|n.checked_add(u128::from(count))).and_then(|n|u64::try_from(n).ok());
-            prop_assert_eq!(receipt_last_sequence(first,count),expected);
-        }
-        #[test]
-        fn selection_equals_rebuild_and_later_knowledge_preserves_old_answer(
-            recorded in prop::collection::vec(any::<u64>(), 0..64), cutoff in 0u64..u64::MAX,
-        ) {
-            let versions: Vec<_> = (1u64..).zip(recorded).collect();
-            let selected = versions.iter().fold(None, |s, &(v,k)| select_known_version(cutoff,s,v,k));
-            let rebuilt = versions.iter().filter(|(_,k)| *k<=cutoff).map(|(v,_)| *v).max();
-            prop_assert_eq!(selected,rebuilt);
-            let reversed = versions.iter().rev().fold(None, |s, &(v,k)| select_known_version(cutoff,s,v,k));
-            prop_assert_eq!(selected,reversed);
-            prop_assert_eq!(select_known_version(cutoff,selected,u64::MAX,cutoff.saturating_add(1)),selected);
-        }
+    use crate::hegel_support::{Gen, OptionOf, TestCase, VecOf, cases, draw, gs};
+    #[hegel::test(cases(256))]
+    fn next_slice_matches_a_wide_no_rewind_no_gap_model(tc: TestCase) {
+        let a = draw(&tc, Gen(gs::integers::<u64>()));
+        let ka = draw(&tc, Gen(gs::integers::<u64>()));
+        let b = draw(&tc, Gen(gs::integers::<u64>()));
+        let kb = draw(&tc, Gen(gs::integers::<u64>()));
+        assert_eq!(
+            next_known_slice(a, ka, b, kb),
+            b >= a && u128::from(b) <= u128::from(a) + 1 && kb >= ka
+        );
+    }
+
+    #[hegel::test(cases(256))]
+    fn next_visible_slice_advances_only_to_same_or_exact_next_visible_frontier(tc: TestCase) {
+        let a = draw(&tc, Gen(gs::integers::<u64>()));
+        let ka = draw(&tc, Gen(gs::integers::<u64>()));
+        let next = draw(&tc, OptionOf(Gen(gs::integers::<u64>())));
+        let b = draw(&tc, Gen(gs::integers::<u64>()));
+        let kb = draw(&tc, Gen(gs::integers::<u64>()));
+        let expected = kb >= ka && (b == a || matches!(next, Some(end) if end > a && b == end));
+        assert_eq!(next_visible_slice(a, ka, next, b, kb), expected);
+    }
+
+    #[hegel::test(cases(256))]
+    fn receipt_prefix_matches_wide_arithmetic(tc: TestCase) {
+        let first = draw(&tc, Gen(gs::integers::<u64>()));
+        let count = draw(&tc, Gen(gs::integers::<u64>()));
+        let expected = u128::from(first)
+            .checked_sub(1)
+            .and_then(|n| n.checked_add(u128::from(count)))
+            .and_then(|n| u64::try_from(n).ok());
+        assert_eq!(receipt_last_sequence(first, count), expected);
+    }
+
+    #[hegel::test(cases(256))]
+    fn selection_equals_rebuild_and_later_knowledge_preserves_old_answer(tc: TestCase) {
+        let recorded = draw(&tc, VecOf(Gen(gs::integers::<u64>()), 0..64));
+        let cutoff = draw(&tc, 0u64..u64::MAX);
+        let versions: Vec<_> = (1u64..).zip(recorded).collect();
+        let selected = versions
+            .iter()
+            .fold(None, |s, &(v, k)| select_known_version(cutoff, s, v, k));
+        let rebuilt = versions
+            .iter()
+            .filter(|(_, k)| *k <= cutoff)
+            .map(|(v, _)| *v)
+            .max();
+        assert_eq!(selected, rebuilt);
+        let reversed = versions
+            .iter()
+            .rev()
+            .fold(None, |s, &(v, k)| select_known_version(cutoff, s, v, k));
+        assert_eq!(selected, reversed);
+        assert_eq!(
+            select_known_version(cutoff, selected, u64::MAX, cutoff.saturating_add(1)),
+            selected
+        );
     }
 }

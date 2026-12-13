@@ -1,10 +1,8 @@
-//! DIAG-CORE-1, DIAG-REPAIR-1 and DIAG-UNKNOWN-1.
 use norn_checker::consistency::diagnosis::{ChaseOracle, Declaration, Oracle, Verdict, diagnose};
 use norn_checker::consistency::{
     Atom, ChaseBudget, Dependency, Egd, Fact, RuleOrigin, Term, Theory, Value,
 };
 use std::collections::BTreeSet;
-
 fn declaration(index: usize) -> Declaration {
     let origin = RuleOrigin {
         artifact_id: Some("fixture".into()),
@@ -35,7 +33,6 @@ fn declaration(index: usize) -> Declaration {
     }
     declaration
 }
-
 struct Finite(Vec<BTreeSet<usize>>);
 impl Oracle for Finite {
     type Unknown = ();
@@ -47,7 +44,6 @@ impl Oracle for Finite {
         }
     }
 }
-
 fn exhaustive(
     oracle: &mut impl Oracle,
     count: usize,
@@ -81,7 +77,6 @@ fn exhaustive(
     }
     (cores, repairs)
 }
-
 #[test]
 fn chase_matches_exhaustive_diagnosis() {
     let declarations: Vec<_> = (0..6).map(declaration).collect();
@@ -95,16 +90,20 @@ fn chase_matches_exhaustive_diagnosis() {
         declarations: &declarations,
         budget: ChaseBudget::default(),
     };
-    let editable = BTreeSet::from([0, 2, 4]);
-    let result = diagnose(&mut oracle, 6, &editable, 10_000).unwrap();
-    assert_eq!(
-        (result.cores, result.corrections),
-        exhaustive(&mut oracle, 6, &editable)
-    );
+    crate::checker_fixture::hegel(64, |tc| {
+        let editable = tc.draw(
+            norn_testkit::hegel::generators::btree_sets(
+                norn_testkit::hegel::generators::integers::<usize>().max_value(5),
+            )
+            .max_size(6),
+        );
+        let result = diagnose(&mut oracle, 6, &editable, 10_000).unwrap();
+        assert_eq!(
+            (result.cores, result.corrections),
+            exhaustive(&mut oracle, 6, &editable)
+        );
+    });
 }
-
-/// Every oracle over four declarations is an antichain of non-empty minimal
-/// cores (Dedekind M(4) = 168, less the antichain holding the empty set).
 #[test]
 fn every_conflict_antichain_matches_exhaustive() {
     let members =
@@ -128,7 +127,7 @@ fn every_conflict_antichain_matches_exhaustive() {
         })
         .collect();
     assert_eq!(antichains.len(), 167);
-    for cores in &antichains {
+    norn_testkit::finite::check_property(&antichains, |cores| {
         for editable_mask in 0_u8..16 {
             let mut oracle = Finite(cores.iter().map(|mask| members(*mask)).collect());
             let editable = members(editable_mask);
@@ -139,5 +138,5 @@ fn every_conflict_antichain_matches_exhaustive() {
                 "cores {cores:?} editable {editable:?}"
             );
         }
-    }
+    });
 }

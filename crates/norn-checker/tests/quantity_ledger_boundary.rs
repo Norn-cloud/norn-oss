@@ -14,7 +14,7 @@
     clippy::needless_pass_by_value,
     clippy::large_futures
 )]
-
+use super::quantity_ledger::two_leg_pack;
 use norn_checker::quantity_ledger::{
     classify_quantity_replay, diagnostic_codes, prepare_quantity_posting, seal_ledger_pack,
     verify_conservation_certificate, verify_quantity_commit_observation,
@@ -25,12 +25,8 @@ use norn_ir::quantity_ledger::{
     QuantityIdempotencyRecord, QuantityOutboxRecord, QuantityPostingCommitment,
     QuantityPostingIntent, QuantityReplayDecision,
 };
-
-use super::quantity_ledger::two_leg_pack;
-
 const STABLE_RESULT_SHA256: &str =
     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-
 fn pack() -> LedgerPackIr {
     two_leg_pack(
         "pack.boundary",
@@ -40,7 +36,6 @@ fn pack() -> LedgerPackIr {
         ("destination", "1"),
     )
 }
-
 fn intent(pack_sha256: &str) -> QuantityPostingIntent {
     QuantityPostingIntent {
         contract_version: QUANTITY_POSTING_CONTRACT_VERSION.to_string(),
@@ -59,23 +54,19 @@ fn intent(pack_sha256: &str) -> QuantityPostingIntent {
         }],
     }
 }
-
 fn sealed() -> norn_checker::quantity_ledger::LedgerPackSeal {
     seal_ledger_pack(&pack()).expect("valid pack must seal")
 }
-
 fn commitment() -> QuantityPostingCommitment {
     let seal = sealed();
     prepare_quantity_posting(&seal, &intent(seal.pack_sha256())).expect("valid intent must prepare")
 }
-
 fn assert_code(errors: &[norn_ir::Diagnostic], expected: &str) {
     assert!(
         errors.iter().any(|error| error.code == expected),
         "{expected}: {errors:?}"
     );
 }
-
 fn complete_observation(
     commitment: &QuantityPostingCommitment,
 ) -> QuantityAuthorityCommitObservation {
@@ -103,7 +94,6 @@ fn complete_observation(
         }),
     }
 }
-
 #[test]
 fn authority_observation_accepts_only_all_absent_or_complete_matching_state() {
     let commitment = commitment();
@@ -115,7 +105,6 @@ fn authority_observation_accepts_only_all_absent_or_complete_matching_state() {
         .unwrap(),
         QuantityCommitStatus::NotCommitted
     );
-
     let complete = complete_observation(&commitment);
     assert_eq!(
         verify_quantity_commit_observation(&commitment, &complete).unwrap(),
@@ -123,11 +112,10 @@ fn authority_observation_accepts_only_all_absent_or_complete_matching_state() {
             stable_result_sha256: STABLE_RESULT_SHA256.to_string()
         }
     );
-
     let wire = serde_json::to_value(&complete).unwrap();
     let fields = wire.as_object().unwrap();
     assert_eq!(fields.len(), 11);
-    for presence in 1..(1 << fields.len()) - 1 {
+    norn_testkit::finite::check_property(1..(1 << fields.len()) - 1, |presence| {
         let partial = fields
             .iter()
             .enumerate()
@@ -140,18 +128,13 @@ fn authority_observation_accepts_only_all_absent_or_complete_matching_state() {
                 .expect_err("nonempty partial durable state"),
             diagnostic_codes::PARTIAL_COMMIT_EVIDENCE,
         );
-    }
+    });
 }
-
 #[test]
 fn idempotency_replay_returns_stable_result_and_changed_input_conflicts() {
     use norn_testkit::hegel::{Hegel, generators};
     Hegel::new(|tc| {
-        let amount = tc.draw(
-            generators::integers::<u32>()
-                .min_value(1)
-                .max_value(999_999),
-        );
+        let amount = tc.draw(crate::checker_fixture::ints::<u32>(1, 999_999));
         let suffix = format!("other{}", tc.draw(generators::integers::<u32>()));
         let stale = tc.draw(generators::booleans());
         let seal = sealed();

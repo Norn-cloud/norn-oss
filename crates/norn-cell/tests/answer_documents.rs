@@ -7,6 +7,7 @@
 )]
 
 use super::query_support::*;
+use crate::hegel_support::{assert_hegel, draw};
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{CommitBatch, KnowledgeCutoff};
 use norn_kernel::LogicalTime;
@@ -45,8 +46,8 @@ fn scrap_yield_answers_are_the_evaluators_exact_documents() {
     let live = store
         .evaluate_question(&plan, context.clone(), |_| Ok(true))
         .expect("K1 answer");
-    let (mut host, quarantine_plan, quarantine_context) = quality_fixture();
-    capture_quality(&mut host, 80_000, "bad-source");
+    let (host, quarantine_plan, quarantine_context) = quality_fixture();
+    let host = capture_quality(host, 80_000, "bad-source");
     let excluded = host
         .owner()
         .evaluate_question(&quarantine_plan, quarantine_context.clone(), |_| Ok(true))
@@ -92,23 +93,34 @@ fn scrap_yield_answers_are_the_evaluators_exact_documents() {
         .evaluate_question(&plan, corrected, |_| Ok(true))
         .expect("K2 answer");
     let as_of = store
-        .evaluate_question_known_at(&plan, context.clone(), k1.clone(), |_| Ok(true))
+        .evaluate_question_known_at(&plan, context.clone(), k1, |_| Ok(true))
         .expect("K1 as-of answer");
-    norn_testkit::check_property(
-        &norn_testkit::Settings::new(file!()).cases(8),
-        &(CLOCK..now),
-        |at| {
-            let cutoff = KnowledgeCutoff {
-                recorded_at: LogicalTime::from_millis(at),
-                frontier: k1.frontier,
-            };
-            let recalled = store
-                .evaluate_question_known_at(&plan, context.clone(), cutoff, |_| Ok(true))
-                .expect("between revisions");
-            assert_eq!(live.rows, recalled.result.rows);
-            Ok(())
-        },
-    );
+    assert_hegel(8, |tc| {
+        let at = draw(&tc, CLOCK.saturating_add(1)..now);
+        let cutoff = KnowledgeCutoff {
+            recorded_at: LogicalTime::from_millis(at),
+            frontier: k1.frontier,
+        };
+        assert!(matches!(
+            store.evaluate_question_known_at(&plan, context.clone(), cutoff, |_| Ok(true)),
+            Err(norn_cell::CellError::ComputeRefused(
+                "core.compute.stale_input"
+            ))
+        ));
+        let mut matching = context.clone();
+        matching.now_ms = at;
+        for watermark in matching
+            .watermarks
+            .values_mut()
+            .flat_map(|source| source.values_mut())
+        {
+            watermark.heartbeat_ms = Some(at);
+        }
+        let recalled = store
+            .evaluate_question_known_at(&plan, matching, cutoff, |_| Ok(true))
+            .expect("between revisions");
+        assert_eq!(live.rows, recalled.result.rows);
+    });
     let drift = [
         retained("scrap-yield.question.json", plan.question()),
         retained("scrap-yield.metrics.json", plan.definitions()),

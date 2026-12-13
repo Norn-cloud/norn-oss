@@ -14,33 +14,27 @@
     clippy::needless_pass_by_value,
     clippy::large_futures
 )]
-
 use norn_checker::validate_ontology_registry;
 use norn_ir::JsonValue;
-
+use norn_testkit::hegel::generators as gs;
 const COMPANY_PACK: &str =
     include_str!("../../../verification/ontology/packs/company-commerce-v0/pack.json");
 const QUANTITY_PACK: &str =
     include_str!("../../../verification/ontology/packs/quantity-units-v0/pack.json");
-
 fn envelope_payload(source: &str) -> JsonValue {
     let envelope: serde_json::Value = serde_json::from_str(source).expect("pack JSON must decode");
     serde_json::from_value(envelope["payload"].clone()).expect("payload must decode")
 }
-
 fn packs() -> Vec<JsonValue> {
     vec![
         envelope_payload(COMPANY_PACK),
         envelope_payload(QUANTITY_PACK),
     ]
 }
-
-proptest::proptest! {
-
-    #[test]
-    fn registry_pack_ids_are_unique(
-        indices in proptest::collection::vec(0usize..2,0..6),
-    ) {
+#[test]
+fn registry_pack_ids_are_unique() {
+    crate::checker_fixture::hegel(256, |tc| {
+        let indices = tc.draw(gs::vecs(gs::integers::<usize>().max_value(1)).max_size(5));
         let available = packs();
         let selected: Vec<_> = indices.iter().map(|&i| available[i].clone()).collect();
         let unique = indices.iter().collect::<std::collections::BTreeSet<_>>();
@@ -51,5 +45,5 @@ proptest::proptest! {
         if selected.len() == 2 && unique.len() == 2 {
             assert!(accepted);
         }
-    }
+    });
 }

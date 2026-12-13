@@ -720,7 +720,7 @@ fn order_conflicts(
 #[cfg(test)]
 mod admission_tests {
     use super::*;
-    use proptest::prelude::*;
+    use norn_testkit::hegel::{TestCase, generators as gs};
 
     const LAYERS: [ConstitutionLayer; 3] = [
         ConstitutionLayer::Legal,
@@ -733,8 +733,6 @@ mod admission_tests {
         DeonticModality::Prohibition,
     ];
 
-    /// A small grounding: per norm (grade, layer, applicable bits, excepted
-    /// bits), the declared edges, the protected set and the context count.
     type Grounding = (
         Vec<GroundedNorm>,
         Vec<ConstitutionLayer>,
@@ -743,45 +741,43 @@ mod admission_tests {
         usize,
     );
 
-    fn grounding() -> impl Strategy<Value = Grounding> {
-        (1_usize..=5, 1_usize..=3).prop_flat_map(|(n, contexts)| {
-            (
-                proptest::collection::vec((0_usize..3, 0_usize..3, 0_u8..8, 0_u8..8), n),
-                proptest::collection::btree_set((0..n, 0..n), 0..=n.saturating_mul(2)),
-                proptest::collection::btree_set(0..n, 0..=n),
-                Just(contexts),
-            )
-                .prop_map(|(rows, edges, protected, contexts)| {
-                    let mut norms = Vec::new();
-                    let mut layers = Vec::new();
-                    for (index, (grade, layer, applicable, excepted)) in
-                        rows.into_iter().enumerate()
-                    {
-                        let bits = |mask: u8| -> BTreeSet<usize> {
-                            (0..contexts).filter(|c| mask >> c & 1 == 1).collect()
-                        };
-                        let applicable = bits(applicable);
-                        let excepted = bits(excepted).intersection(&applicable).copied().collect();
-                        norms.push(GroundedNorm {
-                            id: format!("rule.{index}"),
-                            modality: GRADES[grade],
-                            authority: ("board".into(), "1".into()),
-                            authority_level: None,
-                            enacted: 0,
-                            applicable,
-                            excepted,
-                        });
-                        layers.push(LAYERS[layer]);
-                    }
-                    (
-                        norms,
-                        layers,
-                        edges.into_iter().collect(),
-                        protected,
-                        contexts,
-                    )
-                })
-        })
+    fn grounding(tc: &TestCase) -> Grounding {
+        let n = tc.draw(crate::ints::<usize>(1, 5));
+        let contexts = tc.draw(crate::ints::<usize>(1, 3));
+        let index = || gs::integers::<usize>().max_value(n.saturating_sub(1));
+        let mut norms = Vec::new();
+        let mut layers = Vec::new();
+        for position in 0..n {
+            let [grade, layer] = [(); 2].map(|()| tc.draw(crate::ints(0_usize, 2)));
+            let [applicable, excepted] = [(); 2].map(|()| tc.draw(crate::ints(0_u8, 7)));
+            let bits = |mask: u8| {
+                (0..contexts)
+                    .filter(|c| mask >> c & 1 == 1)
+                    .collect::<BTreeSet<_>>()
+            };
+            let applicable = bits(applicable);
+            let excepted = bits(excepted).intersection(&applicable).copied().collect();
+            norms.push(GroundedNorm {
+                id: format!("rule.{position}"),
+                modality: GRADES[grade],
+                authority: ("board".into(), "1".into()),
+                authority_level: None,
+                enacted: 0,
+                applicable,
+                excepted,
+            });
+            layers.push(LAYERS[layer]);
+        }
+        let edge = norn_testkit::hegel::tuples!(index(), index());
+        let edges = tc.draw(gs::btree_sets(edge).max_size(n.saturating_mul(2)));
+        let protected = tc.draw(gs::btree_sets(index()).max_size(n));
+        (
+            norms,
+            layers,
+            edges.into_iter().collect(),
+            protected,
+            contexts,
+        )
     }
 
     fn origins(norms: &[GroundedNorm]) -> Vec<crate::consistency::RuleOrigin> {
@@ -793,7 +789,6 @@ mod admission_tests {
             .collect()
     }
 
-    /// The former decision: the explainer oracle's whole-set query.
     fn oracle_admits(
         (norms, layers, edges, protected, contexts): &Grounding,
         candidate: bool,
@@ -824,7 +819,6 @@ mod admission_tests {
         ));
     }
 
-    /// The gate's pinned mutant witnesses, as the core and the oracle see them.
     fn witness(w: &witnesses::Witness) -> (Grounding, Vec<decision::Norm>, Vec<Vec<bool>>) {
         const RANKS: [ConstitutionLayer; 5] = [
             ConstitutionLayer::Religious,
@@ -870,20 +864,18 @@ mod admission_tests {
         )
     }
 
-    /// Every pinned witness carries the oracle's verdict, and the unmutated
-    /// core agrees with it; the gate requires each mutant to disagree.
     #[test]
     fn witnesses_match_the_oracle() {
         fn set<T: Ord + Clone>(items: &[T]) -> BTreeSet<T> {
             items.iter().cloned().collect()
         }
-        for w in witnesses::WITNESSES {
+        norn_testkit::finite::check_property(witnesses::WITNESSES, |w| {
             let (g, core, reach) = witness(w);
             let admitted = decision::admits(&core, w.edges, &reach, w.contexts);
             let Some(r) = &w.resolution else {
                 assert_eq!(oracle_admits(&g, false), w.expected, "{}", w.mutant);
                 assert_eq!(admitted, w.expected, "{}", w.mutant);
-                continue;
+                return;
             };
             assert!(admitted, "{}", w.mutant);
             let (norms, layers, edges, protected, contexts) = &g;
@@ -918,43 +910,43 @@ mod admission_tests {
                 "{}",
                 w.mutant
             );
-        }
+        });
     }
 
-    proptest! {
-        /// U3 is behaviour-preserving: the proved core admits exactly what the
-        /// whole-set oracle query admitted, on both admission paths, and an
-        /// admitted order resolves with every context certified.
-        #[test]
-        fn core_decides_exactly_as_the_whole_set_query(g in grounding()) {
+    #[test]
+    fn core_decides_exactly_as_the_whole_set_query() {
+        crate::hegel(256, |tc| {
+            let g = grounding(&tc);
             let (norms, layers, edges, protected, contexts) = &g;
             let (core, reach) = decision_inputs(norms, layers, edges, protected, *contexts);
             let admitted = decision::admits(&core, edges, &reach, *contexts);
-            prop_assert_eq!(admitted, oracle_admits(&g, false));
+            assert_eq!(admitted, oracle_admits(&g, false));
             let audit = crate::deontic::installed_protection(protected, edges);
             let (candidate, _) = decision_inputs(norms, layers, edges, &audit, *contexts);
-            prop_assert_eq!(decision::admits(&candidate, edges, &reach, *contexts), oracle_admits(&g, true));
-            let checked = check_norm_precedence(norms, &origins(norms), layers, edges, protected, *contexts, 4096);
+            let admits = decision::admits(&candidate, edges, &reach, *contexts);
+            assert_eq!(admits, oracle_admits(&g, true));
+            let origins = origins(norms);
+            let checked =
+                check_norm_precedence(norms, &origins, layers, edges, protected, *contexts, 4096);
             if admitted {
-                prop_assert!(checked.is_ok());
+                assert!(checked.is_ok());
             } else {
-                prop_assert!(matches!(checked, Err(NormRefusal::Conflict(_))));
+                assert!(matches!(checked, Err(NormRefusal::Conflict(_))));
             }
-        }
+        });
+    }
 
-        /// The closure certificate is exact: with any one entry of the true
-        /// closure flipped, nothing is admitted.
-        #[test]
-        fn any_wrong_closure_entry_refuses(
-            g in grounding(),
-            high in any::<proptest::sample::Index>(),
-            low in any::<proptest::sample::Index>(),
-        ) {
+    #[test]
+    fn any_wrong_closure_entry_refuses() {
+        crate::hegel(256, |tc| {
+            let g = grounding(&tc);
             let (norms, layers, edges, protected, contexts) = &g;
+            let last = norms.len().saturating_sub(1);
+            let [high, low] = [(); 2].map(|()| tc.draw(crate::ints(0, last)));
             let (core, mut reach) = decision_inputs(norms, layers, edges, protected, *contexts);
-            let entry = &mut reach[high.index(norms.len())][low.index(norms.len())];
+            let entry = &mut reach[high][low];
             *entry = !*entry;
-            prop_assert!(!decision::admits(&core, edges, &reach, *contexts));
-        }
+            assert!(!decision::admits(&core, edges, &reach, *contexts));
+        });
     }
 }

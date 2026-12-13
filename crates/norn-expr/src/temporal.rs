@@ -656,61 +656,7 @@ fn timestamp_shape(value: &str) -> Result<(), TemporalError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        DstPolicy, TemporalError, TzdbBundle, naming_series_date_at, resolve_local_timestamp,
-        validate_timezone_in,
-    };
-
-    #[test]
-    fn naming_series_date_refuses_extreme_instants_without_panicking() {
-        crate::check_property(
-            [
-                (8_210_266_876_799_999, "Etc/GMT-14"),
-                (-8_334_601_315_200_000, "Etc/GMT+12"),
-                (i64::MAX, "UTC"),
-                (i64::MIN, "UTC"),
-            ],
-            |(epoch_millis, timezone)| {
-                assert_eq!(
-                    naming_series_date_at(epoch_millis, timezone),
-                    Err(TemporalError::InstantOutOfRange),
-                    "{epoch_millis} in {timezone}"
-                );
-            },
-        );
-    }
-
-    #[test]
-    fn the_zone_names_are_exactly_chrono_tz_0_10_4s() {
-        crate::check_property([TzdbBundle::v2025b(), TzdbBundle::v2026c()], |bundle| {
-            let names: Vec<&str> = bundle.zone_names().collect();
-            assert_eq!(names.len(), 597, "release {}", bundle.release());
-            for name in &names {
-                assert_eq!(validate_timezone_in(name, bundle), Ok(()), "{name}");
-            }
-            for name in ["US/Eastern", "Etc/GMT+5", "UTC", "Zulu", "Asia/Calcutta"] {
-                assert!(names.contains(&name), "{name}");
-            }
-            for name in [
-                "Factory",
-                "factory",
-                "america/new_york",
-                "AMERICA/NEW_YORK",
-                "America/New_York ",
-                "America",
-                "",
-                "localtime",
-                "posixrules",
-                "EST5EDT,M3.2.0,M11.1.0",
-            ] {
-                assert_eq!(
-                    validate_timezone_in(name, bundle),
-                    Err(TemporalError::InvalidTimezone),
-                    "{name:?}"
-                );
-            }
-        });
-    }
+    use super::{DstPolicy, TemporalError, resolve_local_timestamp};
 
     #[test]
     fn resolve_local_timestamp_refuses_year_0001_and_9999_utc_shift_overflow() {

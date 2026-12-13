@@ -744,6 +744,7 @@ fn check_members(members: &[MemberRow], bucket: &BucketTotals) -> Result<(), Cel
 #[cfg(test)]
 mod exact_sum_tests {
     use super::*;
+    use crate::hegel_support::{Gen, TestCase, VecOf, assert_hegel, cases, draw, gs};
 
     #[allow(clippy::expect_used, reason = "bounded witness size")]
     fn bucket(members: Vec<MemberRow>, magnitude: i128) -> BucketTotals {
@@ -758,28 +759,62 @@ mod exact_sum_tests {
         }
     }
 
-    proptest::proptest! {
-            #![proptest_config(proptest::test_runner::Config::with_cases(24))]
-            #[test]
-            fn bucket_capacity_depends_on_available_operands(present in proptest::collection::vec(proptest::bool::ANY,1..32), nulls in 0u64..34, arity in 0usize..5) {
-                let members=present.iter().enumerate().map(|(i,has)|MemberRow{
-                    id:format!("m{i:02}"),version:1,amounts:vec![has.then_some(0)]
-                }).collect();
-                let mut reported=bucket(members,0);
-                let missing=u64::try_from(present.iter().filter(|v|!**v).count()).unwrap_or_default();
-                reported.nulls=vec![nulls];
-                assert_eq!(assemble_row(&reported,RuntimeValue::Null,1,true).is_ok(),nulls<=missing);
-                reported.members=None;
-                reported.magnitude=vec!["2".into()];
-                assert_eq!(assemble_row(&reported,RuntimeValue::Null,1,false).is_ok(),reported.count.saturating_sub(nulls)>=2);
-                let one=bucket(vec![MemberRow{id:"member".into(),version:1,amounts:vec![Some(0);arity]}],0);
-                let result=assemble_row(&one,RuntimeValue::Null,1,true);
-                if arity==1 {assert!(result.is_ok());} else {assert!(matches!(result,Err(CellError::Engine(reason)) if reason=="member operand arity"));}
-            }
-        #[test]
-        #[allow(clippy::expect_used, reason = "bounded arithmetic witnesses")]
-        fn magnitude_bound_agrees_for_alternating_and_sorted_pairs(distance in 0usize..30) {
-            for pairs in [500usize.saturating_sub(distance),500,501,501usize.saturating_add(distance)] {
+    #[hegel::test(cases(24))]
+    fn bucket_capacity_depends_on_available_operands(tc: TestCase) {
+        let present = draw(&tc, VecOf(Gen(gs::booleans()), 1..32));
+        let nulls = draw(&tc, 0u64..34);
+        let arity = draw(&tc, 0usize..5);
+        let members = present
+            .iter()
+            .enumerate()
+            .map(|(i, has)| MemberRow {
+                id: format!("m{i:02}"),
+                version: 1,
+                amounts: vec![has.then_some(0)],
+            })
+            .collect();
+        let mut reported = bucket(members, 0);
+        let missing = u64::try_from(present.iter().filter(|v| !**v).count()).unwrap_or_default();
+        reported.nulls = vec![nulls];
+        assert_eq!(
+            assemble_row(&reported, RuntimeValue::Null, 1, true).is_ok(),
+            nulls <= missing
+        );
+        reported.members = None;
+        reported.magnitude = vec!["2".into()];
+        assert_eq!(
+            assemble_row(&reported, RuntimeValue::Null, 1, false).is_ok(),
+            reported.count.saturating_sub(nulls) >= 2
+        );
+        let one = bucket(
+            vec![MemberRow {
+                id: "member".into(),
+                version: 1,
+                amounts: vec![Some(0); arity],
+            }],
+            0,
+        );
+        let result = assemble_row(&one, RuntimeValue::Null, 1, true);
+        if arity == 1 {
+            assert!(result.is_ok());
+        } else {
+            assert!(
+                matches!(result,Err(CellError::Engine(reason)) if reason=="member operand arity")
+            );
+        }
+    }
+
+    #[test]
+    #[allow(clippy::expect_used, reason = "bounded arithmetic witnesses")]
+    fn magnitude_bound_agrees_for_alternating_and_sorted_pairs() {
+        assert_hegel(24, |tc| {
+            let distance = draw(&tc, 0usize..30);
+            for pairs in [
+                500usize.saturating_sub(distance),
+                500,
+                501,
+                501usize.saturating_add(distance),
+            ] {
                 let mut terms: Vec<_> = (0..pairs)
                     .flat_map(|_| [math::MAX_VALUE, -math::MAX_VALUE])
                     .collect();
@@ -826,6 +861,6 @@ mod exact_sum_tests {
                     }
                 }
             }
-        }
+        });
     }
 }

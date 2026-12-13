@@ -17,14 +17,11 @@
     clippy::needless_pass_by_value,
     clippy::large_futures
 )]
-
 use norn_checker::quantity_ledger::lower_ledger_amount_expression;
 use norn_ir::quantity_ledger::{
     LEDGER_AMOUNT_EXPRESSION_VERSION, LedgerAmountExpressionIr, LedgerAmountExpressionNode,
     LedgerParameterIr, LinearAmountIr,
 };
-use proptest::prelude::*;
-
 fn parameter(parameter_id: &str, scale: u8) -> LedgerParameterIr {
     LedgerParameterIr {
         parameter_id: parameter_id.to_string(),
@@ -33,20 +30,17 @@ fn parameter(parameter_id: &str, scale: u8) -> LedgerParameterIr {
         max_unscaled: "1000000".to_string(),
     }
 }
-
 fn literal(unscaled: &impl ToString, scale: u8) -> LedgerAmountExpressionNode {
     LedgerAmountExpressionNode::Literal {
         unscaled: unscaled.to_string(),
         scale,
     }
 }
-
 fn parameter_node(parameter_id: &str) -> LedgerAmountExpressionNode {
     LedgerAmountExpressionNode::Parameter {
         parameter_id: parameter_id.to_string(),
     }
 }
-
 fn source(result_scale: u8, expression: LedgerAmountExpressionNode) -> LedgerAmountExpressionIr {
     LedgerAmountExpressionIr {
         expression_version: LEDGER_AMOUNT_EXPRESSION_VERSION.to_string(),
@@ -54,7 +48,6 @@ fn source(result_scale: u8, expression: LedgerAmountExpressionNode) -> LedgerAmo
         expression,
     }
 }
-
 fn evaluate_scale_zero(amount: &LinearAmountIr, x: i128, y: i128) -> i128 {
     let mut result = amount
         .constant_unscaled
@@ -74,18 +67,14 @@ fn evaluate_scale_zero(amount: &LinearAmountIr, x: i128, y: i128) -> i128 {
     }
     result
 }
-
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(96))]
-
-    #[test]
-    fn small_affine_programs_lower_to_the_same_exact_value(
-        coefficient_x in -100_i16..=100,
-        coefficient_y in -100_i16..=100,
-        constant in -100_i16..=100,
-        x in -100_i16..=100,
-        y in -100_i16..=100,
-    ) {
+#[test]
+fn small_affine_programs_lower_to_the_same_exact_value() {
+    crate::checker_fixture::hegel(96, |tc| {
+        let coefficient_x = tc.draw(crate::checker_fixture::ints::<i16>(-100_i16, 100));
+        let coefficient_y = tc.draw(crate::checker_fixture::ints::<i16>(-100_i16, 100));
+        let constant = tc.draw(crate::checker_fixture::ints::<i16>(-100_i16, 100));
+        let x = tc.draw(crate::checker_fixture::ints::<i16>(-100_i16, 100));
+        let y = tc.draw(crate::checker_fixture::ints::<i16>(-100_i16, 100));
         let expression = LedgerAmountExpressionNode::Add {
             left: Box::new(LedgerAmountExpressionNode::Add {
                 left: Box::new(LedgerAmountExpressionNode::Multiply {
@@ -102,12 +91,20 @@ proptest! {
         let lowered = lower_ledger_amount_expression(
             &source(0, expression),
             &[parameter("y", 0), parameter("x", 0)],
-        ).map_err(|failure| TestCaseError::fail(format!("unexpected lowering failure: {failure:?}")))?;
-
+        )
+        .expect("property fixture");
         let expected = i128::from(coefficient_x) * i128::from(x)
             + i128::from(coefficient_y) * i128::from(y)
             + i128::from(constant);
-        prop_assert_eq!(evaluate_scale_zero(&lowered, i128::from(x), i128::from(y)), expected);
-        prop_assert!(lowered.terms.windows(2).all(|pair| pair[0].parameter_id < pair[1].parameter_id));
-    }
+        assert_eq!(
+            evaluate_scale_zero(&lowered, i128::from(x), i128::from(y)),
+            expected
+        );
+        assert!(
+            lowered
+                .terms
+                .windows(2)
+                .all(|pair| pair[0].parameter_id < pair[1].parameter_id)
+        );
+    });
 }

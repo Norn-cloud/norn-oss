@@ -1,12 +1,6 @@
 //! Seeded well-typed program generator, Core IR builders, and the typed vectors of
 //! `core-vectors.json` (`@name` programs, `$key` case bindings, shorthand ops).
-
-use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Debug;
-use std::str::FromStr;
-use std::sync::OnceLock;
-
-use norn_core::{CoreEnv, Dec, Value};
+use norn_core::{CoreEnv, Dec as CoreDec, Value};
 use norn_ir::v2::core::{
     BinOp, Block, CoreProgram, DateOverflowMode, Let, Literal, Op, Param, ReadPath, ReadSource,
     UnOp,
@@ -16,10 +10,12 @@ use norn_ir::v2::matching::{Arm, HitPolicyV3, MatchTable, Pat};
 use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange};
 use norn_ir::{DecimalLiteral, LinkId, PropertyId, Rounding};
 use serde_json::{Value as Json, from_value, json};
-
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Debug;
+use std::str::FromStr;
+use std::sync::OnceLock;
 #[derive(Default)]
 pub struct Src(u64);
-
 impl Src {
     pub fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -38,7 +34,6 @@ impl Src {
         self.pick(2) == 0
     }
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Bool,
@@ -48,11 +43,9 @@ pub enum Kind {
     List,
     Date,
 }
-
 use BinOp::{Add, And, Eq, Ge, Gt, Le, Lt, Max, Min, Mul, Ne, Or, Sub};
 use Kind::{Bool, Date, Dec, Int, List, OptInt};
 use Rounding::{Floor, HalfAwayFromZero, HalfEven, Refuse, TowardZero};
-
 const KINDS: [Kind; 6] = [Bool, Int, Dec, OptInt, List, Date];
 const ARITH: [BinOp; 5] = [Add, Sub, Mul, Min, Max];
 const CMPS: [BinOp; 6] = [Eq, Ne, Lt, Le, Gt, Ge];
@@ -65,7 +58,6 @@ const OPT_ROUNDINGS: [Option<Rounding>; 5] = [
     Some(HalfAwayFromZero),
 ];
 const WIDE_DEC: &str = "792281625142643375935439503.35";
-
 pub fn list_of(elem: CoreType, max_len: u32) -> CoreType {
     CoreType::List {
         elem: Box::new(elem),
@@ -143,7 +135,6 @@ fn leaf(item: Let) -> Block {
         lets: vec![item],
     }
 }
-
 #[derive(Default)]
 pub struct Gen {
     pub src: Src,
@@ -153,9 +144,7 @@ pub struct Gen {
     pub reads: BTreeMap<ReadPath, CoreType>,
     pub exists: BTreeSet<ReadPath>,
 }
-
 type Scope = Vec<(ValueId, Kind)>;
-
 impl Gen {
     pub fn new(seed: u64) -> Self {
         Self {
@@ -322,7 +311,8 @@ impl Gen {
         let cond = self.make(CoreType::Bool, bin(cmp, den, zero.id));
         let then = leaf(self.make(ty.clone(), div));
         let other = leaf(self.make(ty.clone(), zero_op()));
-        vec![zero, cond, self.make(ty, ite(cond.id, then, other))]
+        let guarded = self.make(ty, ite(cond.id, then, other));
+        vec![zero, cond, guarded]
     }
     fn matching(&mut self, scope: &Scope, depth: u8, x: ValueId, ty: CoreType) -> Option<Vec<Let>> {
         let mut arms = IdxVec::new();
@@ -356,7 +346,8 @@ impl Gen {
             scrutinees: vec![x],
         };
         if collect {
-            let list = self.make(list_of(wide, self.src.choose(&[1, 5])), op);
+            let max_len = self.src.choose(&[1, 5]);
+            let list = self.make(list_of(wide, max_len), op);
             let len = self.make(ty, un(UnOp::Len, list.id));
             return Some(vec![list, len]);
         }
@@ -416,7 +407,8 @@ impl Gen {
     }
     fn dec_binding(&mut self, scope: &Scope, choice: usize) -> Option<Vec<Let>> {
         let (ty, lhs) = (self.dec_ty(), self.var(scope, Dec)?);
-        let rhs = self.var(scope, self.src.choose(&[Dec, Int]))?;
+        let rhs_kind = self.src.choose(&[Dec, Int]);
+        let rhs = self.var(scope, rhs_kind)?;
         let op = match choice {
             0..=2 => bin(self.src.choose(&ARITH), lhs, rhs),
             3 | 4 => {
@@ -447,7 +439,6 @@ impl Gen {
         self.one(CoreType::Date, op)
     }
 }
-
 fn pick_i128(src: &mut Src, lo: i128, hi: i128, with_zero: bool) -> i128 {
     match src.pick(if with_zero { 4 } else { 3 }) {
         0 => lo,
@@ -456,7 +447,6 @@ fn pick_i128(src: &mut Src, lo: i128, hi: i128, with_zero: bool) -> i128 {
         _ => lo + (u128::from(src.next()) % (hi - lo + 1) as u128) as i128,
     }
 }
-
 /// A value of `ty`, biased to its bounds.
 pub fn value_of(src: &mut Src, ty: &CoreType) -> Value {
     match ty {
@@ -466,9 +456,9 @@ pub fn value_of(src: &mut Src, ty: &CoreType) -> Value {
             Value::Int(i64::try_from(picked).unwrap())
         }
         CoreType::Decimal(d) => {
-            let lo = Dec::parse(d.lo.as_str()).unwrap().mantissa();
-            let hi = Dec::parse(d.hi.as_str()).unwrap().mantissa();
-            Value::Dec(Dec::new(pick_i128(src, lo, hi, false), d.scale).unwrap())
+            let lo = CoreDec::parse(d.lo.as_str()).unwrap().mantissa();
+            let hi = CoreDec::parse(d.hi.as_str()).unwrap().mantissa();
+            Value::Dec(CoreDec::new(pick_i128(src, lo, hi, false), d.scale).unwrap())
         }
         CoreType::Option { inner } if src.flip() => Value::None,
         CoreType::Option { inner } => Value::Some(Box::new(value_of(src, inner))),
@@ -483,7 +473,6 @@ pub fn value_of(src: &mut Src, ty: &CoreType) -> Value {
         other => panic!("no generator for {other:?}"),
     }
 }
-
 const CORE_VECTORS: &str = include_str!("../../../fixtures/v2_conformance/core-vectors.json");
 pub fn root() -> &'static Json {
     static ROOT: OnceLock<Json> = OnceLock::new();
@@ -504,10 +493,10 @@ where
     digits.parse().unwrap()
 }
 /// A decimal string, or a `[mantissa, scale]` pair.
-pub fn dec_of(raw: &Json) -> Dec {
+pub fn dec_of(raw: &Json) -> CoreDec {
     raw.as_str().map_or_else(
-        || Dec::new(number(&raw[0]), number(&raw[1])).unwrap(),
-        |digits| Dec::parse(digits).unwrap(),
+        || CoreDec::new(number(&raw[0]), number(&raw[1])).unwrap(),
+        |digits| CoreDec::parse(digits).unwrap(),
     )
 }
 fn expand(raw: &Json, bind: &Json) -> Json {

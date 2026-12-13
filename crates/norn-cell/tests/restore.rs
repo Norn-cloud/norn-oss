@@ -10,6 +10,7 @@
 
 use super::builders::{add_link, put_row};
 use super::common::export_all;
+use crate::hegel_support::{TestCase, assert_hegel, cases, draw};
 use norn_cell::test_door::TestCommit as _;
 use std::collections::BTreeMap;
 
@@ -162,15 +163,24 @@ async fn refuse_semantic_change(original: Model, changed: Model, transition: boo
     );
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(4))]
-    #[test]
-    fn identical_ddl_cannot_authorize_changed_defaults_or_transitions(value in "[a-z]{1,20}") {
-        let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
-        let source = semantic_model(&value, "approved");
-        runtime.block_on(refuse_semantic_change(source.clone(), semantic_model("B", "approved"), false));
-        runtime.block_on(refuse_semantic_change(source, semantic_model(&value, "declined"), true));
-    }
+#[hegel::test(cases(4))]
+fn identical_ddl_cannot_authorize_changed_defaults_or_transitions(tc: TestCase) {
+    let value = draw(&tc, "[a-z]{1,20}");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let source = semantic_model(&value, "approved");
+    runtime.block_on(refuse_semantic_change(
+        source.clone(),
+        semantic_model("B", "approved"),
+        false,
+    ));
+    runtime.block_on(refuse_semantic_change(
+        source,
+        semantic_model(&value, "declined"),
+        true,
+    ));
 }
 
 #[test]
@@ -179,35 +189,33 @@ fn restore_checks_semantics_content_addresses_and_staging_cleanup() {
         .enable_all()
         .build()
         .expect("runtime");
-    norn_testkit::check_property(
-        &norn_testkit::Settings::new(file!()).cases(4),
-        &(61u64..91),
-        |number| {
-            runtime
-                .block_on(exports_without_model_hash_and_unsupported_versions_are_refused(number));
-            runtime.block_on(
-                wipe_restore_preserves_all_tables_receipts_links_and_export_continuation(number),
-            );
-            runtime.block_on(tampered_object_missing_object_broken_previous_receipt_and_sequence_are_typed_refusals(number));
-            runtime.block_on(
-                wrong_model_scope_bindings_existing_target_and_self_consistent_false_receipt_refuse(
-                    number,
-                ),
-            );
-            runtime.block_on(
-                missing_intermediate_commit_reordered_head_and_changed_manifest_are_refused(number),
-            );
-            runtime.block_on(
-                self_consistent_export_with_wrong_timer_preimage_fails_replay_and_cleans_staging(
-                    number,
-                ),
-            );
-            runtime.block_on(
-                spooled_restore_reproduces_many_commits_and_rejects_mid_chain_tamper(number),
-            );
-            Ok(())
-        },
-    );
+    assert_hegel(4, |tc| {
+        let number = draw(&tc, 61u64..91);
+        runtime.block_on(exports_without_model_hash_and_unsupported_versions_are_refused(number));
+        runtime.block_on(
+            wipe_restore_preserves_all_tables_receipts_links_and_export_continuation(number),
+        );
+        runtime.block_on(
+            tampered_object_missing_object_broken_previous_receipt_and_sequence_are_typed_refusals(
+                number,
+            ),
+        );
+        runtime.block_on(
+            wrong_model_scope_bindings_existing_target_and_self_consistent_false_receipt_refuse(
+                number,
+            ),
+        );
+        runtime.block_on(
+            missing_intermediate_commit_reordered_head_and_changed_manifest_are_refused(number),
+        );
+        runtime.block_on(
+            self_consistent_export_with_wrong_timer_preimage_fails_replay_and_cleans_staging(
+                number,
+            ),
+        );
+        runtime
+            .block_on(spooled_restore_reproduces_many_commits_and_rejects_mid_chain_tamper(number));
+    });
 }
 
 async fn exports_without_model_hash_and_unsupported_versions_are_refused(number: u64) {
@@ -323,6 +331,51 @@ fn initial_batch() -> CommitBatch {
     }
 }
 
+fn consume_every_input(store: &mut HostStore, exact: &Value) {
+    store
+        .commit(&CommitBatch {
+            effects: vec![EffectRow::Enqueue {
+                command: command(1),
+            }],
+            events: vec![],
+            ..batch(2)
+        })
+        .expect("replace generation");
+    store
+        .record_performed("command", 1, exact)
+        .expect("outcome");
+    store
+        .commit(&CommitBatch {
+            consumes: Some(Consumption::Result {
+                command_id: "command".to_owned(),
+                generation: 1,
+            }),
+            ..batch(3)
+        })
+        .expect("consume result");
+    store.inject("first", exact).expect("inject first");
+    store.inject("second", exact).expect("inject second");
+    for (seq, id) in [(4, "second"), (5, "first")] {
+        store
+            .commit(&CommitBatch {
+                consumes: Some(Consumption::Observation {
+                    observation_id: id.to_owned(),
+                }),
+                ..batch(seq)
+            })
+            .expect("consume observation");
+    }
+    store
+        .commit(&CommitBatch {
+            consumes: Some(Consumption::Timer {
+                timer_id: "consume".to_owned(),
+                incarnation: 1,
+            }),
+            ..batch(6)
+        })
+        .expect("consume timer");
+}
+
 async fn wipe_restore_preserves_all_tables_receipts_links_and_export_continuation(number: u64) {
     for journal_mode in [JournalMode::Delete, JournalMode::Wal] {
         let dir = tempfile::tempdir().expect("directory");
@@ -336,52 +389,11 @@ async fn wipe_restore_preserves_all_tables_receipts_links_and_export_continuatio
         store.bind("scope", "org_demo/dev").expect("binding");
         let first = initial_batch();
         store.commit(&first).expect("first");
-        let exact = Value::from_json_text(&format!(
+        let exact = Value::from_json_text(format!(
             r#"{{"amount":9007199254740993.{number}123456789}}"#
         ))
         .expect("exact");
-        store
-            .commit(&CommitBatch {
-                effects: vec![EffectRow::Enqueue {
-                    command: command(1),
-                }],
-                events: vec![],
-                ..batch(2)
-            })
-            .expect("replace generation");
-        store
-            .record_performed("command", 1, &exact)
-            .expect("outcome");
-        store
-            .commit(&CommitBatch {
-                consumes: Some(Consumption::Result {
-                    command_id: "command".to_owned(),
-                    generation: 1,
-                }),
-                ..batch(3)
-            })
-            .expect("consume result");
-        store.inject("first", &exact).expect("inject first");
-        store.inject("second", &exact).expect("inject second");
-        for (seq, id) in [(4, "second"), (5, "first")] {
-            store
-                .commit(&CommitBatch {
-                    consumes: Some(Consumption::Observation {
-                        observation_id: id.to_owned(),
-                    }),
-                    ..batch(seq)
-                })
-                .expect("consume observation");
-        }
-        store
-            .commit(&CommitBatch {
-                consumes: Some(Consumption::Timer {
-                    timer_id: "consume".to_owned(),
-                    incarnation: 1,
-                }),
-                ..batch(6)
-            })
-            .expect("consume timer");
+        consume_every_input(&mut store, &exact);
         let expected = store.read().dump().expect("all tables");
         let head = store.read().verify_ledger().expect("head");
         let mut exporter = Exporter::local(&dir.path().join("export")).expect("exporter");

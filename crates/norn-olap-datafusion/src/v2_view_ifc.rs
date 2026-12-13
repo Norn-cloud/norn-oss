@@ -216,6 +216,7 @@ impl ProgramIfc<'_> {
                     Ok(source)
                 }
             }
+            _ => Err(ViewError::Withheld(PropertyId("op".to_owned()))),
         }
     }
 

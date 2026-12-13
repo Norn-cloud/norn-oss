@@ -1982,16 +1982,21 @@ impl<'s> Owners<'s> {
 #[cfg(test)]
 mod declared_rounding_tests {
     use super::*;
-    proptest::proptest! {
-        #[test]
-        fn val_round_materialization_is_idempotent_and_bounds_use_stored_value(coefficient in proptest::prop_oneof![2 => -10000_i32..10000, 1 => 990_i32..1020, 1 => -1020_i32..-990]) {
+    #[test]
+    fn val_round_materialization_is_idempotent_and_bounds_use_stored_value() {
+        crate::hegel(256, |tc| {
+            let (wide, ints) = (|| crate::ints(-10_000_i32, 9999), crate::ints::<i32>);
+            let near = norn_testkit::hegel::one_of![ints(990, 1019), ints(-1020, -991)];
+            let coefficient = tc.draw(norn_testkit::hegel::one_of![wide(), wide(), near]);
             let property: norn_ir::Property = serde_json::from_str(r#"{"id":"amount","type":{"kind":"decimal","scale":2,"rounding":"half_away_from_zero"},"constraints":{"max":"1.005"}}"#).expect("property");
-            let effective = EffectiveProperty::from_declared_property(&property,&[]);
-            let number = format!("{}{}.{:03}", if coefficient < 0 {"-"} else {""}, coefficient.abs()/1000, coefficient.abs()%1000);
+            let effective = EffectiveProperty::from_declared_property(&property, &[]);
+            let (sign, abs) = (if coefficient < 0 { "-" } else { "" }, coefficient.abs());
+            let number = format!("{sign}{}.{:03}", abs / 1000, abs % 1000);
             let original = RuntimeValue::from_json_text(&number).expect("number");
             let stored = effective.canonical_runtime_value(&original);
-            proptest::prop_assert_eq!(&effective.canonical_runtime_value(&stored), &stored);
-            proptest::prop_assert_eq!(effective.check_runtime_value(&original), effective.check_runtime_value(&stored));
-        }
+            assert_eq!(&effective.canonical_runtime_value(&stored), &stored);
+            let check = |value| effective.check_runtime_value(value);
+            assert_eq!(check(&original), check(&stored));
+        });
     }
 }

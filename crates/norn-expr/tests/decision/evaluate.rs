@@ -18,7 +18,6 @@ use norn_ir::{
 use norn_testkit::hegel::{Hegel, Settings, TestCase, generators as gs};
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
-
 type Built<T> = Result<T, Box<dyn std::error::Error>>;
 type Subs = BTreeMap<String, RuleRoot>;
 #[cfg(not(target_arch = "wasm32"))]
@@ -161,7 +160,6 @@ fn admit_gen(fix: &str, root: &str) -> AD {
     rs.retain(|_, r| r.contract == Some(RuleContractV2::SubDecision));
     admit(&rt, &rs).unwrap()
 }
-
 #[test]
 fn core_admission_refusal_replay_sub_decisions_and_defaults() -> Built<()> {
     let (em, no, b, ev) = (
@@ -177,7 +175,6 @@ fn core_admission_refusal_replay_sub_decisions_and_defaults() -> Built<()> {
         ad(&cmd_r("demo.rule.numbers", &n_sl, nc)),
         Expression::compile(nc)?,
     );
-
     crate::check_oracle(-12_i64..=12, |a| -> Built<()> {
         for denominator in [1_i64, 2, 4, 8] {
             let slice = vo([("a", a.into()), ("b", denominator.into())]);
@@ -185,7 +182,6 @@ fn core_admission_refusal_replay_sub_decisions_and_defaults() -> Built<()> {
                 standalone.evaluate(&vo([("slice", slice.clone())]), b)?,
                 ru(&nd, slice, 0)?,
             );
-
             assert_eq!(result.value(), &Value::Array(member(&o, "commands")));
         }
         let literal = format!("{a}.25");
@@ -213,7 +209,6 @@ fn core_admission_refusal_replay_sub_decisions_and_defaults() -> Built<()> {
                         reason: "effective property refused".into()
                     })
         );
-
         Ok(())
     })?;
     let overflow = vo([("a", num("79228162514264337593543950335")), ("b", num("2"))]);
@@ -249,7 +244,6 @@ fn core_admission_refusal_replay_sub_decisions_and_defaults() -> Built<()> {
     #[cfg(not(target_arch = "wasm32"))]
     hegel(|tc| chk_cap(di(&tc, 0, 30), [di(&tc, 1, 20), di(&tc, 1, 20)]));
     let c0j = json!({"demand": 4, "residual": 0, "allocated": []});
-
     crate::check_property(-10..=0, |capacity| {
         let items = json!([{"id":"a","capacity":2},{"id":"b","capacity":capacity}]);
         assert!(fold_res(&cd, &c0j, &items).is_err());
@@ -260,7 +254,6 @@ fn core_admission_refusal_replay_sub_decisions_and_defaults() -> Built<()> {
         json!({"total": 0}),
     );
     let mut rules = fs(&it, &st, "total=accumulator.total + item.n");
-
     crate::check_oracle(2..=10, |count| -> Built<()> {
         let mut items: Vec<_> = (0..count)
             .map(|i| json!({"id":i.to_string(),"n":i}))
@@ -313,9 +306,8 @@ fn core_admission_refusal_replay_sub_decisions_and_defaults() -> Built<()> {
                 &eval_r(Value::from(i64::from(rt)), Value::from(i64::from(gr))).unwrap(),
                 "value"
             ) == &rv(&(rt * gr).to_string())
-        )
+        );
     };
-
     crate::check_property(["g", "mg", "kg"], |unit| {
         for code in ["EUR", "USD", "EGP"] {
             assert_eq!(
@@ -328,7 +320,6 @@ fn core_admission_refusal_replay_sub_decisions_and_defaults() -> Built<()> {
     check_rounding_and_fold_hegel(b, chk_q);
     Ok(())
 }
-
 #[cfg(not(target_arch = "wasm32"))]
 fn check_rounding_and_fold_hegel(b: Eb, chk_q: impl Fn(i32, i32)) {
     let s2 = |r: Option<R>| -> PropertyType {

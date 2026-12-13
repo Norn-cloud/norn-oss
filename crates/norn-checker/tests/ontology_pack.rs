@@ -14,17 +14,15 @@
     clippy::needless_pass_by_value,
     clippy::large_futures
 )]
-
 use norn_checker::ArtifactValidation;
 use norn_ir::ArtifactEnvelope;
+use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
-
 const PACK_FIXTURE: &str =
     include_str!("../../../verification/ontology/packs/company-commerce-v0/pack.json");
 fn fixture_json() -> Value {
     serde_json::from_str(PACK_FIXTURE).expect("ontology fixture is valid JSON")
 }
-
 #[expect(
     clippy::unwrap_in_result,
     reason = "This test fixture must panic on failed prerequisites rather than simulate a recoverable domain refusal"
@@ -34,7 +32,6 @@ fn validate_fixture(value: Value) -> Result<(), Vec<norn_ir::Diagnostic>> {
         .expect("test mutation must remain valid envelope JSON")
         .validate()
 }
-
 fn source_index(candidate: &Value, source_id: &str) -> usize {
     candidate["payload"]["sources"]
         .as_array()
@@ -43,7 +40,6 @@ fn source_index(candidate: &Value, source_id: &str) -> usize {
         .position(|source| source["sourceId"] == source_id)
         .expect("source must exist")
 }
-
 fn assert_pack_diagnostic(candidate: Value, path: &str, message: &str) {
     let diagnostics = validate_fixture(candidate).expect_err("invalid fixture must be rejected");
     assert!(
@@ -53,15 +49,12 @@ fn assert_pack_diagnostic(candidate: Value, path: &str, message: &str) {
         "expected '{message}' at {path}: {diagnostics:#?}"
     );
 }
-
-proptest::proptest! {
-
-    #[test]
-    fn ontology_pack_rejects_floating_external_releases(
-        major in 1u16..1000,
-        digest in "[0-9a-f]{64}",
-        pinned in proptest::bool::ANY,
-    ) {
+#[test]
+fn ontology_pack_rejects_floating_external_releases() {
+    crate::checker_fixture::hegel(256, |tc| {
+        let major = tc.draw(crate::checker_fixture::ints::<u16>(1u16, 999));
+        let digest = tc.draw(gs::from_regex("[0-9a-f]{64}"));
+        let pinned = tc.draw(gs::booleans());
         let mut candidate = fixture_json();
         let index = source_index(&candidate, "source.norn-synthetic-taxonomy");
         let release = if pinned {
@@ -79,14 +72,15 @@ proptest::proptest! {
                 "immutable",
             );
         }
-    }
-    #[test]
-    fn mappings_require_content_and_cannot_grant_authority(
-        digest in "[0-9a-f]{64}",
-        has_files in proptest::bool::ANY,
-        has_digest in proptest::bool::ANY,
-        role in "[a-z]{1,16}",
-    ) {
+    });
+}
+#[test]
+fn mappings_require_content_and_cannot_grant_authority() {
+    crate::checker_fixture::hegel(256, |tc| {
+        let digest = tc.draw(gs::from_regex("[0-9a-f]{64}"));
+        let has_files = tc.draw(gs::booleans());
+        let has_digest = tc.draw(gs::booleans());
+        let role = tc.draw(gs::from_regex("[a-z]{1,16}"));
         let mut doc = fixture_json();
         let index = source_index(&doc, "source.schema-org");
         let source = &mut doc["payload"]["sources"][index];
@@ -102,5 +96,5 @@ proptest::proptest! {
         );
         doc["payload"]["terms"][0]["roles"] = json!([role]);
         assert_pack_diagnostic(doc, "payload.terms[0].roles", "unknown field");
-    }
+    });
 }

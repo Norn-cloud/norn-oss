@@ -7,8 +7,7 @@
 //! [`codes::MISMATCH`]. Examples are evidence about one valuation only; they prove nothing about
 //! others and grant nothing.
 
-use norn_expr::{EvaluationBudget, Expression, Value};
-use norn_ir::{LawIR, LawModality, LawResponse, RuntimeValue};
+use norn_ir::{LawIR, LawModality, LawResponse, RuntimeObject, RuntimeValue};
 
 /// Stable `law.example.*` codes.
 pub mod codes {
@@ -50,17 +49,9 @@ impl Verdict {
     }
 }
 
-fn boolean(source: &str, context: &Value) -> Result<bool, String> {
-    let expression = Expression::compile(source).map_err(|error| error.to_string())?;
-    let evaluated = expression
-        .evaluate(context, EvaluationBudget::default())
-        .map_err(|error| error.to_string())?;
-    match evaluated.value() {
-        Value::Bool(value) => Ok(*value),
-        Value::Null | Value::Number(_) | Value::String(_) | Value::Array(_) | Value::Object(_) => {
-            Err(format!("{source:?} is not Boolean"))
-        }
-    }
+fn boolean(program: &norn_ir::v2::core::CoreProgram, row: &RuntimeObject) -> Result<bool, String> {
+    let mut work = crate::law_core::LAW_CORE_BUDGET;
+    crate::law_core::evaluate_runtime_predicate(program, row, &mut work)
 }
 
 /// The checker's verdict of `law` on the subject value `subject` (bound as `self`).
@@ -94,17 +85,18 @@ pub fn evaluate_runtime(law: &LawIR, subject: &RuntimeValue) -> Result<Verdict, 
     };
     crate::law_exceptions::check_tree(&law.id, &law.exceptions)
         .map_err(|refusal| refusal.code().to_owned())?;
-    let value = Value::try_from(subject).map_err(|error| error.to_string())?;
-    let context = Value::object([("self", value)]);
+    let RuntimeValue::Object(row) = subject else {
+        return Err("subject value must be an object".into());
+    };
     if let Some(condition) = &law.condition
-        && !boolean(condition.as_str(), &context)?
+        && !boolean(condition, row)?
     {
         return Ok(Verdict::NotApplicable);
     }
     let matched = law
         .exceptions
         .iter()
-        .map(|exception| boolean(exception.condition.as_str(), &context))
+        .map(|exception| boolean(&exception.condition, row))
         .collect::<Result<Vec<_>, _>>()?;
     let (lifted, applied) = crate::law_exceptions::fold(&law.id, &law.exceptions, &matched);
     if lifted {
@@ -112,7 +104,7 @@ pub fn evaluate_runtime(law: &LawIR, subject: &RuntimeValue) -> Result<Verdict, 
             applied: applied.into_iter().map(str::to_owned).collect(),
         });
     }
-    Ok(if boolean(expression.as_str(), &context)? == expected {
+    Ok(if boolean(expression, row)? == expected {
         Verdict::Holds
     } else {
         Verdict::Violated

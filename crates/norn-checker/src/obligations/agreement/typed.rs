@@ -296,18 +296,20 @@ fn core_matches(expected: Modelled, scale: u32, actual: &norn_core::Value) -> bo
         }
         (Modelled::Number(want), norn_core::Value::Dec(got)) => {
             let got_scale = u32::from(got.scale());
-            if got_scale == scale {
-                got.mantissa() == want
-            } else if got_scale < scale {
-                10_i128
-                    .checked_pow(scale.saturating_sub(got_scale))
-                    .and_then(|factor| got.mantissa().checked_mul(factor))
-                    == Some(want)
-            } else {
-                10_i128
-                    .checked_pow(got_scale.saturating_sub(scale))
-                    .and_then(|factor| want.checked_mul(factor))
-                    == Some(got.mantissa())
+            match got_scale.cmp(&scale) {
+                std::cmp::Ordering::Equal => got.mantissa() == want,
+                std::cmp::Ordering::Less => {
+                    10_i128
+                        .checked_pow(scale.saturating_sub(got_scale))
+                        .and_then(|factor| got.mantissa().checked_mul(factor))
+                        == Some(want)
+                }
+                std::cmp::Ordering::Greater => {
+                    10_i128
+                        .checked_pow(got_scale.saturating_sub(scale))
+                        .and_then(|factor| want.checked_mul(factor))
+                        == Some(got.mantissa())
+                }
             }
         }
         (
@@ -399,9 +401,7 @@ fn prepare_core_inputs(
     }
     match norn_core::ValidatedInputs::new(core, Vec::new(), reads) {
         Ok(inputs) => PreparedInputs::Ready(Box::new(inputs)),
-        Err(error) if matches!(error, norn_core::ContractError::ReadValue(_)) => {
-            PreparedInputs::Outside
-        }
+        Err(norn_core::ContractError::ReadValue(_)) => PreparedInputs::Outside,
         Err(error) => PreparedInputs::Mismatch(format!("refused: {error}")),
     }
 }

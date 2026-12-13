@@ -9,6 +9,7 @@
 //! deleted shift keeps its high-water version, so a produce fenced at absent
 //! cannot resurrect the claim.
 
+use crate::hegel_support::{assert_hegel, draw};
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell::classification::ClassificationLabel;
@@ -133,8 +134,9 @@ fn conflicted<T>(result: Result<T, CommitError<CellError>>, expected: u64, curre
 
 #[test]
 #[rustfmt::skip]
-fn blind_cashier_reconciles_without_spill_and_consumes_the_shift_once() -> Result<(), Box<dyn std::error::Error>> {
-    norn_testkit::check_property(&norn_testkit::Settings::new(file!()).cases(6), &("turn-[a-z]{1,12}"), |turn| {
+fn blind_cashier_reconciles_without_spill_and_consumes_the_shift_once() {
+    assert_hegel(6, |tc| {
+        let turn = draw(&tc, "turn-[a-z]{1,12}");
         let run = || -> Result<(), Box<dyn std::error::Error>> {
             let mut cell = cell()?;
             let catalog = LabelCatalog::new([&from_value(marking())?]);
@@ -219,7 +221,6 @@ fn blind_cashier_reconciles_without_spill_and_consumes_the_shift_once() -> Resul
             assert!(conflicted(cell.commit_v2(commit(&record("turn-5", &produce), Some(FactVersion(0))), &blind, None, None, None), 0, 3));
             Ok(())
         };
-        run().map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
+        run().unwrap_or_else(|error| panic!("{error}"));
     });
-    Ok(())
 }

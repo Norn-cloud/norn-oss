@@ -93,10 +93,22 @@ pub(crate) fn block_reads_settings(block: &Block, program: &CoreProgram) -> bool
         | Op::Un { .. }
         | Op::Bin { .. }
         | Op::Div { .. }
+        | Op::ScaledBinary { .. }
         | Op::DateAddMonths { .. }
+        | Op::IntervalsOverlap { .. }
+        | Op::StartsWith { .. }
+        | Op::Take { .. }
+        | Op::Tokens { .. }
+        | Op::DaysBetween { .. }
+        | Op::SecondsBetween { .. }
+        | Op::AddDays { .. }
+        | Op::AddSeconds { .. }
+        | Op::ResolveLocalTimestamp { .. }
         | Op::Unwrap { .. }
         | Op::Record { .. }
         | Op::List { .. }
+        | Op::ListConcat { .. }
+        | Op::Tally { .. }
         | Op::Field { .. } => false,
     })
 }
@@ -216,11 +228,23 @@ fn footprint(
             | Op::Un { .. }
             | Op::Bin { .. }
             | Op::Div { .. }
+            | Op::ScaledBinary { .. }
             | Op::DateAddMonths { .. }
+            | Op::IntervalsOverlap { .. }
+            | Op::StartsWith { .. }
+            | Op::Take { .. }
+            | Op::Tokens { .. }
+            | Op::DaysBetween { .. }
+            | Op::SecondsBetween { .. }
+            | Op::AddDays { .. }
+            | Op::AddSeconds { .. }
+            | Op::ResolveLocalTimestamp { .. }
             | Op::ReadSetting { .. }
             | Op::Unwrap { .. }
             | Op::Record { .. }
             | Op::List { .. }
+            | Op::ListConcat { .. }
+            | Op::Tally { .. }
             | Op::Field { .. } => {}
         }
     }

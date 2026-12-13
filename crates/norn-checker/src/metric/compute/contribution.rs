@@ -592,6 +592,7 @@ pub fn instant_key(text: &str, date: bool) -> Option<(i64, u32)> {
 mod tests {
     use super::period_start;
     use norn_ir::metric::TimeGrain;
+    use norn_testkit::hegel::generators as gs;
 
     #[test]
     fn utc_period_start_matches_naming_series_date_at_across_bounds_and_leap_years() {
@@ -625,8 +626,14 @@ mod tests {
             253_402_300_800,
             i64::MAX,
         ];
-        for seconds in samples {
-            for grain in grains {
+        crate::hegel(1024, |tc| {
+            let seconds = tc.draw(norn_testkit::hegel::one_of![
+                gs::sampled_from(samples.to_vec()),
+                crate::ints::<i64>(-62_167_219_201, 253_402_300_800),
+                gs::integers::<i64>(),
+            ]);
+            let grain = tc.draw(gs::sampled_from(grains.to_vec()));
+            {
                 let reference = |secs: i64| -> Result<String, &'static str> {
                     let day_of = |s: i64| {
                         norn_expr::temporal::naming_series_date_at(
@@ -675,6 +682,6 @@ mod tests {
                     "seconds={seconds} grain={grain:?}"
                 );
             }
-        }
+        });
     }
 }

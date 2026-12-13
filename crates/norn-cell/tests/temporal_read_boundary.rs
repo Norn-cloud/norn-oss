@@ -8,6 +8,7 @@
 )]
 //! Legacy temporal spellings are canonical at every object-value read boundary.
 
+use crate::hegel_support::{assert_hegel, draw};
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 
@@ -74,14 +75,14 @@ fn budget() -> DecodeBudget {
     })
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
-    #[test]
-    #[allow(
-        clippy::too_many_lines,
-        reason = "end-to-end legacy read boundary check"
-    )]
-    fn legacy_rows_are_canonical_at_every_object_read_boundary(limit in 2usize..200) {
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "end-to-end legacy read boundary check"
+)]
+fn legacy_rows_are_canonical_at_every_object_read_boundary() {
+    assert_hegel(5, |tc| {
+        let limit = draw(&tc, 2usize..200);
         let (object_types, property_types) = definitions();
         let model = Model::from_definitions(&object_types, &property_types).expect("model");
         let dir = tempfile::tempdir().expect("tempdir");
@@ -133,8 +134,11 @@ proptest::proptest! {
         };
         let (record_table, wide_table) =
             (find_table("temporal.Record"), find_table("temporal.Wide"));
-        let tail =
-            wide_table.columns.iter().find(|c| c.property.as_str() == "tail_at").expect("tail");
+        let tail = wide_table
+            .columns
+            .iter()
+            .find(|c| c.property.as_str() == "tail_at")
+            .expect("tail");
         assert!(tail.column.is_none(), "tail_at must exercise JSON overflow");
 
         let raw = Connection::open(&path).expect("raw SQLite");
@@ -168,7 +172,11 @@ proptest::proptest! {
         );
         raw.execute(
             &wide_sql,
-            rusqlite::params![r#"{"tail_at":"2024-02-29T12:00:00+02:00"}"#, MAIN_WORLD, "wide"],
+            rusqlite::params![
+                r#"{"tail_at":"2024-02-29T12:00:00+02:00"}"#,
+                MAIN_WORLD,
+                "wide"
+            ],
         )
         .expect("writes legacy overflow spelling");
         let link_table = model
@@ -188,23 +196,33 @@ proptest::proptest! {
             quote_identifier(&link_table.table),
             quote_identifier(link_col),
         );
-        raw.execute(&link_sql, rusqlite::params![offset_ts, MAIN_WORLD, "legacy", "legacy"])
-            .expect("writes legacy inherited link spelling");
+        raw.execute(
+            &link_sql,
+            rusqlite::params![offset_ts, MAIN_WORLD, "legacy", "legacy"],
+        )
+        .expect("writes legacy inherited link spelling");
         drop(raw);
 
         let store = HostStore::open(&path, model, StoreOptions::default()).expect("reopens");
         let expected = RuntimeValue::String("2024-02-29T10:00:00Z".into());
         let reader = store.read();
-        let record =
-            reader.object(MAIN_WORLD, "temporal.Record", "legacy").expect("ok").expect("row");
+        let record = reader
+            .object(MAIN_WORLD, "temporal.Record", "legacy")
+            .expect("ok")
+            .expect("row");
         assert_eq!(record.object_type, "temporal.Child");
         assert_eq!(record.values.get("a"), Some(&expected));
         assert_eq!(record.values.get("b"), Some(&expected));
         let invalid = RuntimeValue::String("not-a-timestamp".into());
         assert_eq!(record.values.get("invalid_at"), Some(&invalid));
         assert_eq!(record.values.get("optional_at"), Some(&RuntimeValue::Null));
-        assert_eq!(record.values.get("note"), Some(&RuntimeValue::String(offset_ts.into())));
-        let listed = reader.list(MAIN_WORLD, "temporal.Record", limit).expect("lists");
+        assert_eq!(
+            record.values.get("note"),
+            Some(&RuntimeValue::String(offset_ts.into()))
+        );
+        let listed = reader
+            .list(MAIN_WORLD, "temporal.Record", limit)
+            .expect("lists");
         assert_eq!(listed[0].values.get("b"), Some(&expected));
         let BudgetedRead::Found(budgeted) = reader
             .object_with_budget(MAIN_WORLD, "temporal.Record", "legacy", &mut budget())
@@ -227,16 +245,26 @@ proptest::proptest! {
             panic!("selected property should fit the budget")
         };
         assert_eq!(selected.values.get("b"), Some(&expected));
-        let wide = reader.object(MAIN_WORLD, "temporal.Wide", "wide").expect("ok").expect("wide");
+        let wide = reader
+            .object(MAIN_WORLD, "temporal.Wide", "wide")
+            .expect("ok")
+            .expect("wide");
         assert_eq!(wide.values.get("tail_at"), Some(&expected));
-        let links =
-            reader.links(MAIN_WORLD, "temporal.Child", "temporal", "legacy").expect("links");
-        assert_eq!((links.len(), links[0].values.get("occurred_at")), (1, Some(&expected)));
+        let links = reader
+            .links(MAIN_WORLD, "temporal.Child", "temporal", "legacy")
+            .expect("links");
+        assert_eq!(
+            (links.len(), links[0].values.get("occurred_at")),
+            (1, Some(&expected))
+        );
 
         let mut slice = FactSlice::new();
         slice.insert(
             FactKey::new("temporal.Child", "legacy"),
-            FactState { version: FactVersion(record.version), values: Some(record.values) },
+            FactState {
+                version: FactVersion(record.version),
+                values: Some(record.values),
+            },
         );
         let catalog = TypeCatalog::new(object_types.iter()).with_property_types(&property_types);
         let output: DecisionOutput = serde_json::from_str(ACCEPT_OUTPUT_JSON).expect("decision");
@@ -249,5 +277,5 @@ proptest::proptest! {
         let refusal = prepare_decision::<Infallible>(&catalog, &slice, &turn, &output)
             .expect_err("equal instants must fail inequality guard");
         assert_eq!(refusal.code(), "decision.guard_false");
-    }
+    });
 }

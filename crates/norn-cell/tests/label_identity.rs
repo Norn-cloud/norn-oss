@@ -18,6 +18,7 @@
     missing_docs,
     reason = "property test over the retained three-systems set"
 )]
+use crate::hegel_support::{TestCase, cases, draw, gs};
 use norn_cell::CatalogSnapshot;
 use norn_cell::{HostStore, InstalledDefinitionInput, Model};
 use norn_checker::{
@@ -29,7 +30,6 @@ use norn_ir::{
     ArtifactEnvelope, ArtifactKind, EntityRoot, LabelCatalogRoot, LabelEntry, LabelReview,
     LabelTarget, LocaleText, ResourceLimitProfile, RuntimeValue,
 };
-use proptest::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
@@ -180,74 +180,64 @@ fn envelope(id: &str, root: &LabelCatalogRoot) -> ArtifactEnvelope {
     .expect("labels envelope")
 }
 
-fn text() -> impl Strategy<Value = String> {
-    "[A-Za-z\u{0621}-\u{064A}0-9][A-Za-z\u{0621}-\u{064A}\u{0660}-\u{0669}0-9 \u{060C}-]{0,23}"
+fn text(tc: &TestCase) -> String {
+    draw(
+        tc,
+        "[A-Za-z\u{0621}-\u{064A}0-9][A-Za-z\u{0621}-\u{064A}\u{0660}-\u{0669}0-9 \u{060C}-]{0,23}",
+    )
 }
 
-fn locales() -> impl Strategy<Value = BTreeSet<&'static str>> {
-    prop::collection::btree_set(prop::sample::select(vec!["en", "ar", "ar-EG", "fr"]), 1..4)
+fn locales(tc: &TestCase) -> BTreeSet<&'static str> {
+    tc.draw(
+        gs::btree_sets(gs::sampled_from(vec!["en", "ar", "ar-EG", "fr"]))
+            .min_size(1)
+            .max_size(3),
+    )
 }
 
-fn entry(target: LabelTarget) -> impl Strategy<Value = LabelEntry> {
-    (locales(), any::<bool>(), any::<bool>())
-        .prop_flat_map(move |(tags, describe, proposed)| {
-            let tags: Vec<String> = tags.into_iter().map(String::from).collect();
-            let n = tags.len();
-            (
-                Just(target.clone()),
-                Just(tags),
-                prop::collection::vec(text(), n),
-                prop::collection::vec(text(), n),
-                Just(describe),
-                Just(proposed),
-            )
-        })
-        .prop_map(
-            |(target, tags, labels, descriptions, describe, proposed)| LabelEntry {
-                target,
-                label: LocaleText(tags.iter().cloned().zip(labels).collect()),
-                description: describe
-                    .then(|| LocaleText(tags.iter().cloned().zip(descriptions).collect())),
-                aliases: BTreeMap::new(),
-                plural: BTreeMap::new(),
-                review: tags
-                    .iter()
-                    .filter(|tag| proposed && tag.starts_with("ar"))
-                    .map(|tag| (tag.clone(), LabelReview::NeedsReview))
-                    .collect(),
-            },
-        )
+fn entry(tc: &TestCase, target: LabelTarget) -> LabelEntry {
+    let tags: Vec<String> = locales(tc).into_iter().map(String::from).collect();
+    let describe = tc.draw(gs::booleans());
+    let proposed = tc.draw(gs::booleans());
+    let labels: Vec<String> = tags.iter().map(|_| text(tc)).collect();
+    let descriptions: Vec<String> = tags.iter().map(|_| text(tc)).collect();
+    LabelEntry {
+        label: LocaleText(tags.iter().cloned().zip(labels).collect()),
+        description: describe.then(|| LocaleText(tags.iter().cloned().zip(descriptions).collect())),
+        aliases: BTreeMap::new(),
+        plural: BTreeMap::new(),
+        review: tags
+            .iter()
+            .filter(|tag| proposed && tag.starts_with("ar"))
+            .map(|tag| (tag.clone(), LabelReview::NeedsReview))
+            .collect(),
+        target,
+    }
 }
 
-/// An upstream catalog and a downstream overlay; they may label the same
-/// targets in the same locales (the overlay wins), each labels a target once.
-fn layers() -> impl Strategy<Value = (LabelCatalogRoot, LabelCatalogRoot)> {
+fn layers(tc: &TestCase) -> (LabelCatalogRoot, LabelCatalogRoot) {
     let catalog = || {
-        prop::sample::subsequence(targets().to_vec(), 0..=targets().len().min(24))
-            .prop_flat_map(|chosen| chosen.into_iter().map(entry).collect::<Vec<_>>())
-            .prop_map(|entries| LabelCatalogRoot {
-                labels_version: norn_ir::IrVersion01::V0_1,
-                entries,
-                required_locales: Vec::new(),
-                glossary: Vec::new(),
-                extensions: None,
-            })
+        let chosen = tc.draw(gs::subsequences(targets()).max_size(targets().len().min(24)));
+        LabelCatalogRoot {
+            labels_version: norn_ir::IrVersion01::V0_1,
+            entries: chosen.into_iter().map(|target| entry(tc, target)).collect(),
+            required_locales: Vec::new(),
+            glossary: Vec::new(),
+            extensions: None,
+        }
     };
     (catalog(), catalog())
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig { cases: 24, ..ProptestConfig::default() })]
-
-    /// LABEL-LOCALE-1: a set carrying label catalogs is admitted and installs
-    /// with the same recorded model hash, DDL hash and governing laws.
-    #[test]
-    fn installing_labels_records_the_same_model((upstream, overlay) in layers()) {
-        let mut labelled = definitions().to_vec();
-        labelled.push(envelope("core.labels", &upstream));
-        labelled.push(envelope("tenant.labels", &overlay));
-        let (errors, recorded) = admit_and_install(&labelled);
-        prop_assert!(errors.is_empty(), "{:#?}", errors);
-        prop_assert_eq!(&recorded, baseline());
-    }
+/// LABEL-LOCALE-1: a set carrying label catalogs is admitted and installs
+/// with the same recorded model hash, DDL hash and governing laws.
+#[hegel::test(cases(24))]
+fn installing_labels_records_the_same_model(tc: TestCase) {
+    let (upstream, overlay) = layers(&tc);
+    let mut labelled = definitions().to_vec();
+    labelled.push(envelope("core.labels", &upstream));
+    labelled.push(envelope("tenant.labels", &overlay));
+    let (errors, recorded) = admit_and_install(&labelled);
+    assert!(errors.is_empty(), "{errors:#?}");
+    assert_eq!(&recorded, baseline());
 }

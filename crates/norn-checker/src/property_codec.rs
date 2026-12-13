@@ -188,23 +188,30 @@ fn is_decimal(text: &str) -> bool {
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used, reason = "codec round-trip fixtures")]
 mod tests {
     use super::encode;
     use norn_ir::{PropertyKind, RuntimeValue};
-    use proptest::prelude::*;
+    use norn_testkit::hegel::generators as gs;
 
-    proptest! {
-        #[test]
-        fn val_exact_decimal_codec_is_idempotent(whole in any::<i64>(), fraction in 0_u32..1_000_000) {
+    #[test]
+    fn val_exact_decimal_codec_is_idempotent() {
+        crate::hegel(256, |tc| {
+            let whole = tc.draw(gs::integers::<i64>());
+            let fraction = tc.draw(gs::integers::<u32>().max_value(999_999));
             let text = format!("{whole}.{fraction:06}");
-            let value = RuntimeValue::from_json_text(&text).map_err(|error| TestCaseError::fail(error.to_string()))?;
-            let stored = encode(PropertyKind::Decimal, &value).map_err(|error| TestCaseError::fail(format!("{error:?}")))?;
-            let back = super::decode(PropertyKind::Decimal, &stored).map_err(|error| TestCaseError::fail(format!("{error:?}")))?;
-            prop_assert_eq!(&back, &value);
-            let from_text = encode(PropertyKind::Decimal, &RuntimeValue::from(text)).map_err(|error| TestCaseError::fail(format!("{error:?}")))?;
-            prop_assert_eq!(from_text, stored);
-            let wire = serde_json::to_string(&back).map_err(|error| TestCaseError::fail(error.to_string()))?;
-            prop_assert_eq!(RuntimeValue::from_json_text(wire).map_err(|error| TestCaseError::fail(error.to_string()))?, value);
-        }
+            let value = RuntimeValue::from_json_text(&text).expect("decimal text");
+            let stored = encode(PropertyKind::Decimal, &value).expect("encodes");
+            let back = super::decode(PropertyKind::Decimal, &stored).expect("decodes");
+            assert_eq!(&back, &value);
+            let from_text =
+                encode(PropertyKind::Decimal, &RuntimeValue::from(text)).expect("text encodes");
+            assert_eq!(from_text, stored);
+            let wire = serde_json::to_string(&back).expect("wire");
+            assert_eq!(
+                RuntimeValue::from_json_text(wire).expect("wire decodes"),
+                value
+            );
+        });
     }
 }

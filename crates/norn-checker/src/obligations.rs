@@ -41,8 +41,6 @@ pub mod specialisation;
 pub mod transition;
 /// Translation-preservation goals lowered to SMT-LIB, without solver execution.
 pub mod translation;
-#[cfg(test)]
-mod translation_tests;
 pub mod values;
 mod writers;
 

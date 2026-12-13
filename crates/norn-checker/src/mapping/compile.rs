@@ -3256,46 +3256,37 @@ mod nested_budget_tests {
 
     use super::*;
 
-    /// VAL-EXACT-1 / MAP-DECIMAL-TEXT-1: a mapped decimal field and an action
-    /// wire decimal accept exactly the same text, as the same value: sign,
-    /// leading zeros, exponent, whitespace and precision (the 96-bit decimal
-    /// range). A declared scale bounds both sites after decoding; inputs stay
-    /// within the action site's scale (18) so only the decoders are compared.
     #[test]
     fn mapping_and_action_wire_decimals_correspond() {
         let wire: norn_ir::JsonValue =
             serde_json::from_str(r#"{"type":"number","nornType":{"kind":"decimal","scale":18}}"#)
                 .expect("schema json");
         let action = norn_expr::schema::Schema::parse_action(&wire, "amount").expect("schema");
-        for group in [
-            ["0", "-0", "5", "-5", "+5"],
-            ["05", "-05", "00", "0.5", ".5"],
-            ["5.", "-0.0", "1e3", "1E3", "1.5e-2"],
-            [" 5", "5 ", "\t5", "1,234", "1_000"],
-            ["", "-", "1234.5000", "0.000000000000000001", "9999999999.5"],
-            [
-                "79228162514264337593543950336",
-                "-79228162514264337593543950336",
-                "NaN",
-                "Infinity",
-                "0x10",
-            ],
-        ] {
-            for text in group {
-                let raw = norn_canonical::JsonValue::String(text.to_owned());
-                let mapped = conform(Some(&raw), &Type::Number, Derivation::V2);
-                let decoded = super::conform_runtime(Some(&raw), &Type::Number, Derivation::V2);
-                let wired = action
-                    .decode_action_input(norn_ir::RuntimeValue::String(text.to_owned()), "amount");
-                assert_eq!(decoded.as_ref().ok(), wired.as_ref().ok(), "{text:?}");
-                match (&mapped, &wired) {
-                    (Ok(Value::Number(mapped)), Ok(norn_ir::RuntimeValue::Number(wired))) => {
-                        assert_eq!(mapped.as_str(), wired.canonical(), "{text:?}");
-                    }
-                    (Err(_), Err(_)) => {}
-                    _ => panic!("{text:?}: mapping {mapped:?}, action {wired:?}"),
+        let samples = "0|-0|5|-5|+5|05|-05|00|0.5|.5|5.|-0.0|1e3|1E3|1.5e-2| 5|5 |\t5|1,234|1_000||-|\
+            1234.5000|0.000000000000000001|9999999999.5|79228162514264337593543950336|\
+            -79228162514264337593543950336|NaN|Infinity|0x10";
+        let samples: Vec<String> = samples.split('|').map(str::to_owned).collect();
+        crate::hegel(512, |tc| {
+            use norn_testkit::hegel::generators::{from_regex, sampled_from};
+            let text = tc.draw(norn_testkit::hegel::one_of![
+                sampled_from(samples.clone()),
+                from_regex("[-+]?[0-9]{0,10}(\\.[0-9]{0,18})?"),
+                from_regex("[-+]?[0-9]{1,3}[eE]-?[0-7]"),
+                from_regex("[-+ \t.eE_,xNaInfity]{0,6}[0-9]{0,4}"),
+            ]);
+            let raw = norn_canonical::JsonValue::String(text.clone());
+            let mapped = conform(Some(&raw), &Type::Number, Derivation::V2);
+            let decoded = super::conform_runtime(Some(&raw), &Type::Number, Derivation::V2);
+            let wired =
+                action.decode_action_input(norn_ir::RuntimeValue::String(text.clone()), "amount");
+            assert_eq!(decoded.as_ref().ok(), wired.as_ref().ok(), "{text:?}");
+            match (&mapped, &wired) {
+                (Ok(Value::Number(mapped)), Ok(norn_ir::RuntimeValue::Number(wired))) => {
+                    assert_eq!(mapped.as_str(), wired.canonical(), "{text:?}");
                 }
+                (Err(_), Err(_)) => {}
+                _ => panic!("{text:?}: mapping {mapped:?}, action {wired:?}"),
             }
-        }
+        });
     }
 }

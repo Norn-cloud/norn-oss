@@ -1,7 +1,9 @@
 use super::*;
+use crate::hegel_support::{TestCase, assert_hegel, cases, draw};
 
-#[test]
-fn readmission_is_atomic_preserves_the_definition_set_and_ledgers_receipt_evidence() {
+#[hegel::test(cases(5))]
+fn readmission_is_atomic_preserves_the_definition_set_and_ledgers_receipt_evidence(tc: TestCase) {
+    let at = draw(&tc, 2u64..100_000);
     let original = model(false);
     let mut store = HostStore::open_in_memory(original.clone()).expect("store opens");
     let (old_receipt, old_hash) = admission_receipt("0.1.0", "norn-zen/4");
@@ -21,7 +23,7 @@ fn readmission_is_atomic_preserves_the_definition_set_and_ledgers_receipt_eviden
         expr_profile: "norn-zen/6".to_owned(),
         layout_migration: false,
     };
-    let mut input = install_input("readmit", 2, &original);
+    let mut input = install_input("readmit", at, &original);
     input.receipt_sha256 = new_hash.clone();
     input.admission_receipt = Some(new_receipt.clone());
     input.readmission = Some(readmission.clone());
@@ -46,9 +48,9 @@ fn readmission_is_atomic_preserves_the_definition_set_and_ledgers_receipt_eviden
         assert_eq!(store.defs(None).as_ref(), Some(&first));
         diagnostics.push(error.to_string());
     }
-    insta::assert_snapshot!(diagnostics.join("\n"), @r"
+    insta::allow_duplicates! { insta::assert_snapshot!(diagnostics.join("\n"), @r"
         definition admission receipt refused: stored receipt digest bd7cf3e41ad3c8de68e5eb6edf462e2ad0da614a8e6a5de3774d7453e860dce6 does not match recorded digest f369fcd16815a3719c7f93677fbb05e9cd52a962ba12a1492128ce69742683d8
-        definition admission receipt refused: readmission must preserve the active definition set and model and name its prior and current checker profiles");
+        definition admission receipt refused: readmission must preserve the active definition set and model and name its prior and current checker profiles"); }
 
     let upgraded = store
         .install_definitions(original, input, Some(first.version), SCOPE)
@@ -108,18 +110,12 @@ fn retry_binds_the_original_quantity_across_definition_changes() {
         .enable_all()
         .build()
         .expect("runtime");
-    norn_testkit::check_property(
-        &norn_testkit::Settings::new(file!()).cases(4),
-        &(10i128..80),
-        |funding| {
-            runtime.block_on(
-                quantity_retry_binds_first_definition_and_submitted_values_before_new_defaults(
-                    funding,
-                ),
-            );
-            Ok(())
-        },
-    );
+    assert_hegel(4, |tc| {
+        let funding = draw(&tc, 10i128..80);
+        runtime.block_on(
+            quantity_retry_binds_first_definition_and_submitted_values_before_new_defaults(funding),
+        );
+    });
 }
 
 async fn quantity_retry_binds_first_definition_and_submitted_values_before_new_defaults(
