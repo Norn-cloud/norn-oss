@@ -440,5 +440,57 @@
     "set": {
       "/pins/scopeRef": "other-tenant"
     }
+  },
+  "request under self approval": {
+    "assertion": "request",
+    "trigger": "doc-1",
+    "verdict": "counterexample",
+    "reason": "key_mismatch",
+    "set": {
+      "/evidence/0/observations/0/keys/reviewer": "writer",
+      "/evidence/0/observations/1/keys/reviewer": "writer",
+      "/evidence/0/observations/2/keys/reviewer": "writer"
+    }
+  },
+  "publication without window under revoked permission": {
+    "assertion": "publication",
+    "trigger": "doc-3",
+    "verdict": "counterexample",
+    "reason": "key_mismatch",
+    "set": {
+      "/evidence/4/window": null,
+      "/evidence/0/observations/3/keys/role": "revoked"
+    }
+  },
+  "publication without windows under coordinated revoked role": {
+    "assertion": "publication",
+    "trigger": "doc-3",
+    "verdict": "counterexample",
+    "reason": "key_mismatch",
+    "set": {
+      "/evidence/3/window": null,
+      "/evidence/4/window": null,
+      "/evidence/0/observations/2/keys/role": "revoked",
+      "/evidence/0/observations/3/keys/role": "revoked"
+    }
+  },
+  "publication without window and no permission": {
+    "assertion": "publication",
+    "trigger": "doc-3",
+    "verdict": "counterexample",
+    "reason": "unlinked_effect",
+    "remove": 3,
+    "set": {
+      "/evidence/4/window": null
+    }
+  },
+  "publication without window stays incomplete when permission passes": {
+    "assertion": "publication",
+    "trigger": "doc-3",
+    "verdict": "missing_evidence",
+    "reason": "incomplete_window",
+    "set": {
+      "/evidence/4/window": null
+    }
   }
 }

@@ -266,6 +266,30 @@ try {
       Object.assign(r.findings[0], { verdict: "proven_absence", reason: "complete_window" });
       r.findings[0].evidence.push({ ref: "other-window", origin: r.origin, grade: "structural" });
     },
+    absentOnSatisfied: r => Object.assign(r.findings[0], { verdict: "satisfied", reason: "matched", capability: "absent" }),
+    completeUnresolvedBinding: r => Object.assign(r.findings[0], {
+      triggerRef: undefined, verdict: "missing_evidence", reason: "unresolved_binding",
+    }),
+    presentOnUnknownCapability: r => Object.assign(r.findings[0], {
+      triggerRef: undefined, verdict: "missing_evidence", reason: "unknown_capability",
+    }),
+    triggeredUnknownApplicability: r => Object.assign(r.findings[0], {
+      verdict: "missing_evidence", reason: "unknown_applicability",
+    }),
+    orphanCapabilityGap: r => {
+      r.findings.push({
+        ...r.findings[0], requirementId: "gap-only", assertionId: "gap", triggerRef: undefined,
+        analysis: "capability_gap", capability: "absent", verdict: "proven_absence",
+        reason: "unsupported_transition", evidence: [{ ref: "closed", origin: r.origin, grade: "structural" }],
+      });
+    },
+    gapWithPresentCapability: r => {
+      r.findings.unshift({
+        ...r.findings[0], triggerRef: undefined, analysis: "capability_gap", capability: "absent",
+        verdict: "proven_absence", reason: "unsupported_transition",
+        evidence: [{ ref: "closed", origin: r.origin, grade: "structural" }],
+      });
+    },
   })) {
     const invalid = structuredClone(reference);
     corrupt(invalid);
@@ -275,6 +299,16 @@ try {
   multiple.findings.push({ ...multiple.findings[0], triggerRef: "another" });
   const distinct = exercise("web", "allowed", { projection: multiple });
   assert.equal(JSON.parse(abi.compareClient(JSON.stringify(multiple), JSON.stringify(distinct))).verdict, "match");
+  const gapReport = structuredClone(reference);
+  gapReport.findings[0].capability = "unknown";
+  gapReport.findings[0].reason = "unlinked_effect";
+  gapReport.findings.unshift({
+    ...gapReport.findings[0], triggerRef: undefined, analysis: "capability_gap", capability: "absent",
+    verdict: "proven_absence", reason: "unsupported_transition",
+    evidence: [{ ref: "closed", origin: gapReport.origin, grade: "structural" }],
+  });
+  const gapOutcome = exercise("web", "allowed", { projection: gapReport });
+  assert.equal(JSON.parse(abi.compareClient(JSON.stringify(gapReport), JSON.stringify(gapOutcome))).verdict, "match");
   const emptyRef = structuredClone(probe);
   emptyRef.evidence[0].observations[0].versionRefs.push(" ");
   assert.throws(() => abi.compareCompleteness(JSON.stringify(emptyRef)), /empty observation version reference/);

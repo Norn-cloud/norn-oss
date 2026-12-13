@@ -294,5 +294,113 @@
     "set": {
       "/pins/scopeRef": "other-tenant"
     }
+  },
+  "deployment-slo retry moved beyond deadline": {
+    "assertion": "deployment-slo",
+    "trigger": "ops-2",
+    "verdict": "missing_evidence",
+    "reason": "unlinked_effect",
+    "replay": 3,
+    "set": {
+      "/evidence/0/observations/6/instanceRef": "late-slo",
+      "/evidence/0/observations/6/commitSeq": 11
+    }
+  },
+  "deployment-slo retry conflicting keys": {
+    "assertion": "deployment-slo",
+    "trigger": "ops-2",
+    "verdict": "missing_evidence",
+    "reason": "unlinked_effect",
+    "replay": 3,
+    "set": {
+      "/evidence/0/observations/6/instanceRef": "a-disputed-slo",
+      "/evidence/0/observations/6/keys/service": "billing"
+    }
+  },
+  "deployment-slo retry conflicting grade": {
+    "assertion": "deployment-slo",
+    "trigger": "ops-2",
+    "verdict": "missing_evidence",
+    "reason": "unlinked_effect",
+    "replay": 3,
+    "set": {
+      "/evidence/0/observations/6/instanceRef": "retry-slo",
+      "/evidence/0/observations/6/grade": "runtime-enforced"
+    }
+  },
+  "deployment-slo retry redirected to another trigger": {
+    "assertion": "deployment-slo",
+    "trigger": "ops-2",
+    "verdict": "missing_evidence",
+    "reason": "unlinked_effect",
+    "replay": 3,
+    "set": {
+      "/evidence/0/observations/6/instanceRef": "redirected-slo",
+      "/evidence/0/observations/6/triggerRef": "ops-1"
+    }
+  },
+  "deployment-slo distinct version at same commit": {
+    "assertion": "deployment-slo",
+    "trigger": "ops-2",
+    "verdict": "satisfied",
+    "reason": "matched",
+    "replay": 3,
+    "set": {
+      "/evidence/0/observations/6/instanceRef": "second-slo",
+      "/evidence/0/observations/6/versionRefs": [
+        "slo-point-2"
+      ]
+    }
+  },
+  "promotion without window under denied budget": {
+    "assertion": "deploy-promote",
+    "trigger": "ops-2",
+    "verdict": "counterexample",
+    "reason": "key_mismatch",
+    "set": {
+      "/evidence/2/window": null,
+      "/evidence/0/observations/5/keys/budget": "deny"
+    }
+  },
+  "promotion without windows under coordinated budget denial": {
+    "assertion": "deploy-promote",
+    "trigger": "ops-2",
+    "verdict": "counterexample",
+    "reason": "key_mismatch",
+    "set": {
+      "/evidence/2/window": null,
+      "/evidence/5/window": null,
+      "/evidence/0/observations/1/keys/budget": "deny",
+      "/evidence/0/observations/5/keys/budget": "deny"
+    }
+  },
+  "promotion without window before budget": {
+    "assertion": "deploy-promote",
+    "trigger": "ops-2",
+    "verdict": "counterexample",
+    "reason": "unlinked_effect",
+    "set": {
+      "/evidence/2/window": null,
+      "/evidence/0/observations/5/commitSeq": 7
+    }
+  },
+  "promotion without window and no budget": {
+    "assertion": "deploy-promote",
+    "trigger": "ops-2",
+    "verdict": "counterexample",
+    "reason": "unlinked_effect",
+    "remove": 5,
+    "set": {
+      "/evidence/2/window": null
+    }
+  },
+  "promotion without window stays incomplete when budget passes": {
+    "assertion": "deploy-promote",
+    "trigger": "ops-2",
+    "verdict": "missing_evidence",
+    "reason": "incomplete_window",
+    "set": {
+      "/evidence/2/window": null
+    }
   }
 }

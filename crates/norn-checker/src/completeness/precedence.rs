@@ -44,15 +44,13 @@ fn position<'a>(
         .then_some(first)
 }
 
-pub(super) fn apply(
-    assertions: &Assertions<'_>,
-    gates: &[DecisionGate],
-    events: &Observations<'_>,
-    findings: &mut [Finding],
-) -> Result<(), &'static str> {
-    if gates.is_empty() {
-        return Ok(());
-    }
+type CheckedGates<'a> =
+    BTreeMap<(&'a String, &'a String), (&'a DecisionGate, &'a Assertion, &'a Assertion)>;
+
+fn validate_gates<'a>(
+    assertions: &Assertions<'a>,
+    gates: &'a [DecisionGate],
+) -> Result<CheckedGates<'a>, &'static str> {
     let mut checked = BTreeMap::new();
     for gate in gates {
         let id = (&gate.requirement_id, &gate.effect_assertion);
@@ -64,6 +62,65 @@ pub(super) fn apply(
             return Err("invalid decision gate");
         }
     }
+    Ok(checked)
+}
+
+fn witnessed_effect(f: &Finding) -> bool {
+    f.analysis == Analysis::TransactionEffect
+        && f.trigger_ref.is_some()
+        && (f.verdict == Verdict::Satisfied
+            || (f.verdict == Verdict::MissingEvidence && f.reason == Reason::IncompleteWindow))
+}
+
+fn outcome(
+    gate: &DecisionGate,
+    decision: &Finding,
+    effect_complete: bool,
+    decision_pos: Option<&Observation>,
+    effect_pos: Option<&Observation>,
+) -> Option<(Verdict, Reason)> {
+    let decision_seen = decision.verdict == Verdict::Satisfied
+        || (decision.verdict == Verdict::MissingEvidence
+            && decision.reason == Reason::IncompleteWindow);
+    if decision_seen
+        && decision_pos.is_some_and(|d| {
+            !gate
+                .required_keys
+                .iter()
+                .all(|(k, v)| d.keys.get(k) == Some(v))
+        })
+    {
+        return Some((Verdict::Counterexample, Reason::KeyMismatch));
+    }
+    let pair = decision_pos.zip(effect_pos);
+    if decision_seen && pair.is_some_and(|(d, e)| !follows(d, e)) {
+        return Some((Verdict::Counterexample, Reason::UnlinkedEffect));
+    }
+    match decision.verdict {
+        Verdict::ProvenAbsence => Some((Verdict::Counterexample, Reason::UnlinkedEffect)),
+        Verdict::Counterexample => Some((Verdict::Counterexample, decision.reason)),
+        Verdict::Satisfied if effect_complete && pair.is_some() => {
+            Some((Verdict::Satisfied, Reason::Matched))
+        }
+        Verdict::Satisfied
+        | Verdict::MissingEvidence
+        | Verdict::NotTriggered
+        | Verdict::Excluded => {
+            effect_complete.then_some((Verdict::MissingEvidence, Reason::UnlinkedEffect))
+        }
+    }
+}
+
+pub(super) fn apply(
+    assertions: &Assertions<'_>,
+    gates: &[DecisionGate],
+    events: &Observations<'_>,
+    findings: &mut [Finding],
+) -> Result<(), &'static str> {
+    if gates.is_empty() {
+        return Ok(());
+    }
+    let checked = validate_gates(assertions, gates)?;
     let mut decisions = BTreeMap::new();
     let mut effects = Vec::new();
     for f in findings {
@@ -75,7 +132,7 @@ pub(super) fn apply(
                     decision,
                 );
             }
-        } else if f.verdict == Verdict::Satisfied && f.analysis == Analysis::TransactionEffect {
+        } else if witnessed_effect(f) {
             effects.push(f);
         }
     }
@@ -87,27 +144,15 @@ pub(super) fn apply(
         let decision = decisions
             .get(&(&gate.requirement_id, &gate.decision_assertion, trigger))
             .ok_or("missing decision finding")?;
-        f.evidence.extend(decision.evidence.iter().cloned());
-        let positions = position(events, trigger, before).zip(position(events, trigger, after));
-        let (verdict, reason) = match (decision.verdict, positions) {
-            (Verdict::Satisfied, Some((d, _)))
-                if !gate
-                    .required_keys
-                    .iter()
-                    .all(|(k, v)| d.keys.get(k) == Some(v)) =>
-            {
-                (Verdict::Counterexample, Reason::KeyMismatch)
-            }
-            (Verdict::Satisfied, Some((d, e))) if follows(d, e) => {
-                (Verdict::Satisfied, Reason::Matched)
-            }
-            (Verdict::Satisfied, Some(_)) | (Verdict::ProvenAbsence, _) => {
-                (Verdict::Counterexample, Reason::UnlinkedEffect)
-            }
-            (Verdict::Counterexample, _) => (Verdict::Counterexample, decision.reason),
-            (Verdict::MissingEvidence | Verdict::NotTriggered | Verdict::Excluded, _)
-            | (Verdict::Satisfied, None) => (Verdict::MissingEvidence, Reason::UnlinkedEffect),
+        let effect_complete = f.verdict == Verdict::Satisfied;
+        let decision_pos = position(events, trigger, before);
+        let effect_pos = position(events, trigger, after);
+        let Some((verdict, reason)) =
+            outcome(gate, decision, effect_complete, decision_pos, effect_pos)
+        else {
+            continue;
         };
+        f.evidence.extend(decision.evidence.iter().cloned());
         f.verdict = verdict;
         f.reason = reason;
         if verdict != Verdict::Satisfied {

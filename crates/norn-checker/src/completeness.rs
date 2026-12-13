@@ -190,6 +190,14 @@ pub fn compare_client(reference: &Report, exercise: &ClientExercise) -> ClientPa
     }
 }
 
+fn valid_finding_id(f: &Finding) -> bool {
+    !f.requirement_id.trim().is_empty()
+        && !f.assertion_id.trim().is_empty()
+        && f.trigger_ref
+            .as_deref()
+            .is_none_or(|id| !id.trim().is_empty())
+}
+
 /// Single-client callers supply their own reference. Equality alone would
 /// accept two copies of a malformed report.
 fn valid_reference(report: &Report) -> bool {
@@ -199,20 +207,19 @@ fn valid_reference(report: &Report) -> bool {
     let mut applicable = BTreeSet::new();
     let mut instances = BTreeSet::new();
     let mut shapes = BTreeMap::new();
+    let mut gaps = BTreeMap::new();
     for f in &report.findings {
-        if f.requirement_id.trim().is_empty()
-            || f.assertion_id.trim().is_empty()
-            || f.trigger_ref
-                .as_ref()
-                .is_some_and(|id| id.trim().is_empty())
-            || !supported_conclusion(f, report)
-        {
+        if !valid_finding_id(f) || !supported_conclusion(f, report) {
             return false;
         }
         let id = (&f.requirement_id, &f.assertion_id);
         let gap = f.reason == Reason::UnsupportedTransition;
         if !instances.insert((id, gap, &f.trigger_ref)) {
             return false;
+        }
+        if gap {
+            gaps.insert(id, &f.implementation_ids);
+            continue;
         }
         let shape = (
             f.trigger_ref.is_some(),
@@ -222,14 +229,46 @@ fn valid_reference(report: &Report) -> bool {
             &f.implementation_ids,
             &f.missing_bindings,
         );
-        if !gap && shapes.insert(id, shape).is_some_and(|prior| prior != shape) {
+        if shapes.insert(id, shape).is_some_and(|prior| prior != shape) {
             return false;
         }
         if f.verdict != Verdict::Excluded && f.reason != Reason::UnknownApplicability {
             applicable.insert(id);
         }
     }
-    u64::try_from(applicable.len()) == Ok(report.applicable_assertions)
+    gaps.into_iter().all(|(id, ids)| {
+        applicable.contains(&id)
+            && shapes.get(&id).is_some_and(|s| {
+                s.2 == Capability::Unknown && s.3 == BindingStatus::Complete && s.4 == ids
+            })
+    }) && u64::try_from(applicable.len()) == Ok(report.applicable_assertions)
+}
+
+fn consistent_binding(f: &Finding) -> bool {
+    let (ids, missing) = (!f.implementation_ids.is_empty(), f.missing_bindings.is_empty());
+    matches!(
+        (f.binding_status, ids, missing),
+        (BindingStatus::Unresolved, false, _)
+            | (BindingStatus::Complete, true, true)
+            | (BindingStatus::Partial, true, false)
+    ) && (f.capability != Capability::Present || f.binding_status == BindingStatus::Complete)
+        && (f.capability != Capability::Absent
+            || (f.verdict == Verdict::ProvenAbsence && f.reason == Reason::UnsupportedTransition))
+}
+
+fn missing_evidence_reason(f: &Finding) -> bool {
+    let complete = f.binding_status == BindingStatus::Complete;
+    let triggered = f.trigger_ref.is_some();
+    matches!(
+        (f.reason, triggered, complete, f.capability, f.analysis),
+        (Reason::UnknownApplicability, false, _, _, _)
+            | (Reason::UnresolvedBinding, false, false, _, _)
+            | (Reason::UnknownCapability, false, true, Capability::Unknown, _)
+            | (Reason::UnknownCapability, true, true, _, Analysis::CapabilityGap)
+            | (Reason::IncompleteWindow, true, true, _, _)
+            | (Reason::IncompleteWindow, false, true, Capability::Present, _)
+            | (Reason::UnlinkedEffect, true, _, _, _)
+    )
 }
 
 /// Single-report checks enforce the comparator's structural invariants.
@@ -247,24 +286,16 @@ fn supported_conclusion(f: &Finding, report: &Report) -> bool {
         structural |= c.grade == Grade::Structural;
         window |= c.grade == Grade::Structural && c.reference == report.window_ref;
     }
+    if !consistent_binding(f) {
+        return false;
+    }
     if f.verdict == Verdict::MissingEvidence {
-        return matches!(
-            f.reason,
-            Reason::IncompleteWindow
-                | Reason::UnlinkedEffect
-                | Reason::UnknownApplicability
-                | Reason::UnresolvedBinding
-                | Reason::UnknownCapability
-        );
+        return missing_evidence_reason(f);
     }
     if f.verdict == Verdict::Excluded {
         return f.reason == Reason::OutOfScope && f.trigger_ref.is_none();
     }
-    if f.binding_status != BindingStatus::Complete
-        || !f.missing_bindings.is_empty()
-        || f.implementation_ids.is_empty()
-        || f.evidence.is_empty()
-    {
+    if f.binding_status != BindingStatus::Complete || f.evidence.is_empty() {
         return false;
     }
     match f.verdict {
@@ -610,16 +641,16 @@ fn reviewed(probe: &Probe) -> Result<Assertions<'_>, &'static str> {
     Ok(assertions)
 }
 
-type DecisionReceipt<'a> = (&'a str, &'a str, &'a BTreeSet<String>);
+type Receipt<'a> = (Kind, &'a str, &'a str, &'a BTreeSet<String>);
 
-fn receipt(e: &Observation) -> DecisionReceipt<'_> {
-    (&e.action, &e.commit_ref, &e.version_refs)
+fn receipt(e: &Observation) -> Receipt<'_> {
+    (e.kind, &e.action, &e.commit_ref, &e.version_refs)
 }
 
 #[derive(Default)]
 struct Observations<'a> {
     /// A receipt must have a single resolved parent across all deliveries, even late retries.
-    decision_parents: BTreeMap<DecisionReceipt<'a>, Option<&'a str>>,
+    receipt_parents: BTreeMap<Receipt<'a>, Option<&'a str>>,
     /// Different versions can share a commit, but never move its original position.
     commit_positions: BTreeMap<&'a str, Option<u64>>,
     by_action: BTreeMap<&'a str, Vec<&'a Observation>>,
@@ -663,6 +694,7 @@ impl Observations<'_> {
                     && t.action == a.trigger
                     && follows(t, e)
                     && t.grade != Grade::Unknown
+                    && !self.conflicting_position(t)
                     && linked(a, t)
             })
     }
@@ -709,7 +741,7 @@ fn observations<'a>(
     let canonical = |id| aliases.get(&id).copied().unwrap_or(id);
     let parent = |e: &'a Observation| e.trigger_ref.as_deref().map(canonical);
     for (&id, &e) in &index.instances {
-        if matches!(e.kind, Kind::Decision | Kind::Original) {
+        if matches!(e.kind, Kind::Decision | Kind::Original | Kind::Point) {
             let position = index
                 .commit_positions
                 .entry(&e.commit_ref)
@@ -718,9 +750,9 @@ fn observations<'a>(
                 *position = None;
             }
         }
-        if e.kind == Kind::Decision {
+        if matches!(e.kind, Kind::Decision | Kind::Point) {
             let request = parent(e);
-            let owner = index.decision_parents.entry(receipt(e)).or_insert(request);
+            let owner = index.receipt_parents.entry(receipt(e)).or_insert(request);
             if *owner != request {
                 *owner = None;
             }
@@ -827,18 +859,25 @@ fn linked(a: &Assertion, e: &Observation) -> bool {
             .all(|k| e.keys.get(k).is_some_and(|v| !v.trim().is_empty()))
 }
 
+type WitnessKey<'a> = (&'a str, Option<&'a BTreeSet<String>>);
+
 /// Resolve every retry for the same trigger before treating any one copy
 /// as a witness, including as a counterexample. Positions are checked globally.
-fn decision_witnesses<'a>(
+fn receipt_witnesses<'a>(
     effects: &[&'a Observation],
     action: &str,
-) -> BTreeMap<&'a str, Option<&'a Observation>> {
+    expected: Kind,
+) -> BTreeMap<WitnessKey<'a>, Option<&'a Observation>> {
     let mut witnesses = BTreeMap::new();
     for &e in effects {
-        if e.kind != Kind::Decision || e.action != action {
+        if !matches!(expected, Kind::Decision | Kind::Point)
+            || e.kind != expected
+            || e.action != action
+        {
             continue;
         }
-        let witness = witnesses.entry(e.commit_ref.as_str()).or_insert(Some(e));
+        let key = (e.commit_ref.as_str(), (expected == Kind::Point).then_some(&e.version_refs));
+        let witness = witnesses.entry(key).or_insert(Some(e));
         if witness.is_some_and(|prior| {
             prior.version_refs != e.version_refs || prior.keys != e.keys || prior.grade != e.grade
         }) {
@@ -846,6 +885,19 @@ fn decision_witnesses<'a>(
         }
     }
     witnesses
+}
+
+fn disputed_receipt<'a>(
+    events: &Observations<'a>,
+    witnesses: &BTreeMap<WitnessKey<'a>, Option<&'a Observation>>,
+    e: &'a Observation,
+) -> bool {
+    let key = (e.commit_ref.as_str(), (e.kind == Kind::Point).then_some(&e.version_refs));
+    (matches!(e.kind, Kind::Decision | Kind::Point)
+        && (witnesses.get(&key) == Some(&None)
+            || events.receipt_parents.get(&receipt(e)) == Some(&None)))
+        || (matches!(e.kind, Kind::Decision | Kind::Original | Kind::Point)
+            && events.conflicting_position(e))
 }
 
 /// Original effects are distinct by commit and exact version set, so a replay
@@ -876,21 +928,12 @@ fn evaluate(
         .effects
         .get(t.instance_ref.as_str())
         .map_or_default(Vec::as_slice);
-    let witnesses = if expected == Kind::Decision {
-        decision_witnesses(effects, &a.effect)
-    } else {
-        BTreeMap::new()
-    };
+    let witnesses = receipt_witnesses(effects, &a.effect, expected);
     for &e in effects.iter().filter(|e| e.action == a.effect) {
         if !relevant(a, e, expected) {
             continue;
         }
-        let disputed_decision = e.kind == Kind::Decision
-            && (witnesses.get(e.commit_ref.as_str()) == Some(&None)
-                || events.decision_parents.get(&receipt(e)) == Some(&None));
-        if disputed_decision
-            || (matches!(e.kind, Kind::Decision | Kind::Original) && events.conflicting_position(e))
-        {
+        if disputed_receipt(events, &witnesses, e) {
             conflicting_receipt = true;
             continue;
         }
@@ -921,7 +964,7 @@ fn evaluate(
                 return result(f, Verdict::Counterexample, Reason::KeyMismatch);
             }
         }
-        let versions = (e.kind == Kind::Original).then_some(&e.version_refs);
+        let versions = matches!(e.kind, Kind::Original | Kind::Point).then_some(&e.version_refs);
         commits.insert((&e.commit_ref, versions));
     }
     if commits.len() > 1 && a.cardinality == Cardinality::ExactlyOne {

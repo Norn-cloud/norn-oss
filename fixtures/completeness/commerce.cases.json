@@ -278,5 +278,150 @@
         ]
       }
     }
+  },
+  "confirmed line reservation": {
+    "assertion": "reserve",
+    "trigger": "instance-1",
+    "verdict": "satisfied",
+    "reason": "matched"
+  },
+  "draft confirmation": {
+    "assertion": "reserve",
+    "trigger": null,
+    "verdict": "not_triggered",
+    "reason": "no_trigger",
+    "set": {
+      "/evidence/0/observations/0/action": "confirm-draft"
+    }
+  },
+  "mismatched reservation unit": {
+    "assertion": "reserve",
+    "trigger": "instance-1",
+    "verdict": "counterexample",
+    "reason": "key_mismatch",
+    "set": {
+      "/evidence/0/observations/1/keys/unit": "box"
+    }
+  },
+  "duplicate reservation commit": {
+    "assertion": "reserve",
+    "trigger": "instance-1",
+    "verdict": "counterexample",
+    "reason": "duplicate_commit",
+    "replay": 1,
+    "set": {
+      "/evidence/0/observations/10/instanceRef": "duplicate-reserve",
+      "/evidence/0/observations/10/commitRef": "commit-2b",
+      "/evidence/0/observations/10/commitSeq": 5
+    }
+  },
+  "linked release": {
+    "assertion": "release",
+    "trigger": "instance-3",
+    "verdict": "satisfied",
+    "reason": "matched"
+  },
+  "missing release": {
+    "assertion": "release",
+    "trigger": "instance-3",
+    "verdict": "proven_absence",
+    "reason": "complete_window",
+    "remove": 3
+  },
+  "partial window without release": {
+    "assertion": "release",
+    "trigger": "instance-3",
+    "verdict": "missing_evidence",
+    "reason": "unlinked_effect",
+    "remove": 3,
+    "set": {
+      "/evidence/2/window": null
+    }
+  },
+  "outstanding reservation past deadline": {
+    "assertion": "release",
+    "trigger": "instance-3",
+    "verdict": "counterexample",
+    "reason": "outstanding_past_deadline",
+    "set": {
+      "/evidence/0/observations/3/kind": "outstanding",
+      "/evidence/0/observations/3/commitSeq": 11
+    }
+  },
+  "foreign scope": {
+    "assertion": "reserve",
+    "trigger": null,
+    "verdict": "missing_evidence",
+    "reason": "incomplete_window",
+    "set": {
+      "/pins/scopeRef": "other-tenant"
+    }
+  },
+  "balance retry same receipt": {
+    "assertion": "measure",
+    "trigger": "instance-7",
+    "verdict": "satisfied",
+    "reason": "matched",
+    "replay": 7,
+    "set": {
+      "/evidence/0/observations/10/instanceRef": "retry-balance"
+    }
+  },
+  "balance retry moved beyond deadline": {
+    "assertion": "measure",
+    "trigger": "instance-7",
+    "verdict": "missing_evidence",
+    "reason": "unlinked_effect",
+    "replay": 7,
+    "set": {
+      "/evidence/0/observations/10/instanceRef": "late-balance",
+      "/evidence/0/observations/10/commitSeq": 11
+    }
+  },
+  "balance retry conflicting keys": {
+    "assertion": "measure",
+    "trigger": "instance-7",
+    "verdict": "missing_evidence",
+    "reason": "unlinked_effect",
+    "replay": 7,
+    "set": {
+      "/evidence/0/observations/10/instanceRef": "a-disputed-balance",
+      "/evidence/0/observations/10/keys/amount": "999"
+    }
+  },
+  "balance retry conflicting grade": {
+    "assertion": "measure",
+    "trigger": "instance-7",
+    "verdict": "missing_evidence",
+    "reason": "unlinked_effect",
+    "replay": 7,
+    "set": {
+      "/evidence/0/observations/10/instanceRef": "retry-balance",
+      "/evidence/0/observations/10/grade": "runtime-enforced"
+    }
+  },
+  "balance retry redirected to another trigger": {
+    "assertion": "measure",
+    "trigger": "instance-7",
+    "verdict": "missing_evidence",
+    "reason": "unlinked_effect",
+    "replay": 7,
+    "set": {
+      "/evidence/0/observations/10/instanceRef": "redirected-balance",
+      "/evidence/0/observations/10/triggerRef": "instance-1"
+    }
+  },
+  "balance distinct version at same commit": {
+    "assertion": "measure",
+    "trigger": "instance-7",
+    "verdict": "counterexample",
+    "reason": "duplicate_commit",
+    "replay": 7,
+    "set": {
+      "/evidence/0/observations/10/instanceRef": "second-balance",
+      "/evidence/0/observations/10/versionRefs": [
+        "version-8b"
+      ]
+    }
   }
 }
