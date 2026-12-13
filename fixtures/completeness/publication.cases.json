@@ -1,4 +1,57 @@
 {
+  "permission disputed role on one receipt": {
+    "assertion": "permission",
+    "trigger": "doc-3",
+    "verdict": "missing_evidence",
+    "reason": "unlinked_effect",
+    "replay": 3,
+    "set": {
+      "/evidence/0/observations/5/instanceRef": "a-first",
+      "/evidence/0/observations/5/keys/role": "revoked"
+    }
+  },
+  "publication disputed role on one receipt": {
+    "assertion": "publication",
+    "trigger": "doc-3",
+    "verdict": "missing_evidence",
+    "reason": "unlinked_effect",
+    "replay": 3,
+    "set": {
+      "/evidence/0/observations/5/instanceRef": "a-first",
+      "/evidence/0/observations/5/keys/role": "revoked"
+    }
+  },
+  "permission disputed disposition on one receipt": {
+    "assertion": "permission",
+    "trigger": "doc-3",
+    "verdict": "missing_evidence",
+    "reason": "unlinked_effect",
+    "replay": 3,
+    "set": {
+      "/evidence/0/observations/5/instanceRef": "z-last",
+      "/evidence/0/observations/5/keys/disposition": "deny"
+    }
+  },
+  "publication disputed disposition on one receipt": {
+    "assertion": "publication",
+    "trigger": "doc-3",
+    "verdict": "missing_evidence",
+    "reason": "unlinked_effect",
+    "replay": 3,
+    "set": {
+      "/evidence/0/observations/5/instanceRef": "z-last",
+      "/evidence/0/observations/5/keys/disposition": "deny"
+    }
+  },
+  "publication independently revoked permission": {
+    "assertion": "publication",
+    "trigger": "doc-3",
+    "verdict": "counterexample",
+    "reason": "key_mismatch",
+    "set": {
+      "/evidence/0/observations/3/keys/role": "revoked"
+    }
+  },
   "publication unaffected by a distinct late decision": {
     "assertion": "publication",
     "trigger": "doc-3",

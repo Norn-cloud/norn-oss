@@ -728,6 +728,27 @@ fn linked(a: &Assertion, e: &Observation) -> bool {
             .all(|k| e.keys.get(k).is_some_and(|v| !v.trim().is_empty()))
 }
 
+/// Resolve every retry for the same trigger before treating any one copy
+/// as a witness, including as a counterexample. Positions are checked globally.
+fn decision_witnesses<'a>(
+    effects: &[&'a Observation],
+    action: &str,
+) -> BTreeMap<&'a str, Option<&'a Observation>> {
+    let mut witnesses = BTreeMap::new();
+    for &e in effects {
+        if e.kind != Kind::Decision || e.action != action {
+            continue;
+        }
+        let witness = witnesses.entry(e.commit_ref.as_str()).or_insert(Some(e));
+        if witness.is_some_and(|prior| {
+            prior.version_refs != e.version_refs || prior.keys != e.keys || prior.grade != e.grade
+        }) {
+            *witness = None;
+        }
+    }
+    witnesses
+}
+
 /// Original effects are distinct by commit and exact version set, so a replay
 /// with a new transport identity still counts once.
 fn evaluate(
@@ -750,31 +771,28 @@ fn evaluate(
         return result(f, Verdict::MissingEvidence, Reason::UnknownCapability);
     };
     let mut commits = BTreeSet::new();
-    let mut decisions = BTreeMap::new();
     let mut conflicting_receipt = false;
     let mut uncertain = false;
     let effects = events
         .effects
         .get(t.instance_ref.as_str())
-        .into_iter()
-        .flatten()
-        .copied();
-    for e in effects.filter(|e| e.action == a.effect) {
-        if expected == Kind::Decision && e.kind == Kind::Decision {
-            conflicting_receipt |= e.commit_seq <= a.deadline_commit
-                && events.decision_parents.get(&receipt(e)) == Some(&None);
-            let identity = (e.commit_seq, &e.version_refs, &e.keys, e.grade);
-            if let Some(prior) = decisions.insert(&e.commit_ref, identity)
-                && prior != identity
-                && prior.0.min(e.commit_seq) <= a.deadline_commit
-            {
-                conflicting_receipt = true;
-            }
-        }
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let witnesses = if expected == Kind::Decision {
+        decision_witnesses(effects, &a.effect)
+    } else {
+        BTreeMap::new()
+    };
+    for &e in effects.iter().filter(|e| e.action == a.effect) {
         if !relevant(a, e, expected) {
             continue;
         }
-        if matches!(e.kind, Kind::Decision | Kind::Original) && events.conflicting_position(e) {
+        let disputed_decision = e.kind == Kind::Decision
+            && (witnesses.get(e.commit_ref.as_str()) == Some(&None)
+                || events.decision_parents.get(&receipt(e)) == Some(&None));
+        if disputed_decision
+            || (matches!(e.kind, Kind::Decision | Kind::Original) && events.conflicting_position(e))
+        {
             conflicting_receipt = true;
             continue;
         }
