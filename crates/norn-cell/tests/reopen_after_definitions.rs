@@ -205,7 +205,7 @@ fn assert_proven_migrated_rows(store: &HostStore, values: &[(&str, Value)]) {
     }
 }
 
-fn definitions_with_law(def: &J, law_id: &str, expr: &str) -> (Model, String) {
+fn definitions_with_law(def: &J, law_id: &str, expected_code: &str) -> (Model, String) {
     let typed: ObjectTypeDef = serde_json::from_value(def.clone()).expect("typed");
     let mut law = j(
         r#"{"irVersion":"0.1","kind":"law","namespace":"install","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":"install.Item.entity","kind":"entity","version":"0.1.0","required":true}],"provenance":{"source":"authoring_sdk"},"payload":{"lawVersion":"0.1","owner":"install.controls","severity":"error","rationale":"Observation integrity law","provenance":{"source":"authoring_sdk"},"subject":"install.Item","scope":{"root":{"kind":"entity","id":"install.Item"},"objectTypes":["install.Item"]},"modality":{"kind":"always"},"response":{"kind":"predicate"}}}"#,
@@ -213,7 +213,7 @@ fn definitions_with_law(def: &J, law_id: &str, expr: &str) -> (Model, String) {
     law["artifactId"] = json!(format!("install.{law_id}.law"));
     law["name"] = json!(law_id);
     law["payload"]["id"] = json!(law_id);
-    law["payload"]["response"]["expression"] = json!(expr);
+    law["payload"]["response"]["expression"] = json!({"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"text","maxBytes":65_536},"op":{"kind":"read","path":{"alias":"self","property":"code"}}},{"id":1,"ty":{"kind":"text","maxBytes":expected_code.len()},"op":{"kind":"const","value":{"kind":"text","value":expected_code}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":1}}],"result":2}});
     let arts: Vec<norn_ir::ArtifactEnvelope> =
         serde_json::from_value(json!([entity(def), law])).expect("artifacts");
     let model = Model::from_definitions(&[typed], &[])
@@ -301,7 +301,7 @@ proptest::proptest! {
         for (label, v2_def, v3_def, tamper_sql) in cases {
             let dir = tempfile::tempdir().expect("dir");
             let path = dir.path().join("cell.sqlite");
-            let law = "self.code == \"ok\"";
+        let law = "ok";
             let (first, first_set) = definitions_with_law(&item(&[]), "code_ok", law);
             let (second, second_set) = definitions_with_law(&v2_def, "code_ok", law);
             let store = seeded(&path, &first, &first_set, 10);
@@ -634,7 +634,7 @@ type ItemCell = norn_cell::SqliteCell<
 >;
 
 fn quarantine_mix(path: &Path) -> ItemCell {
-    let (model, set) = definitions_with_law(&item(&[]), "code_ok", "self.code == \"ok\"");
+    let (model, set) = definitions_with_law(&item(&[]), "code_ok", "ok");
     let store = seeded(path, &model, &set, 10);
     let mut cell = norn_cell::SqliteCell::new(store, SCOPE, |_| BTreeMap::new()).expect("cell");
     let (large, larger) = ("x".repeat(4096), "y".repeat(8192));

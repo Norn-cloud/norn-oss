@@ -19,7 +19,9 @@
 
 use std::collections::BTreeMap;
 
-use norn_checker::transform::{RowArithmetic, RowComparison, RowExpr};
+use norn_ir::v2::core::{BinOp, Block, CoreProgram, Literal, Op, UnOp};
+use norn_ir::v2::idx::ValueId;
+use norn_ir::v2::ty::{CoreType, DecimalTy};
 use norn_ir::{
     DataQualityRuleRef, DataQualitySeverity, LawModality, LawResponse, LawSeverity, ObjectTypeName,
     RuntimeValue,
@@ -38,6 +40,28 @@ fn refused(detail: impl Into<String>) -> CellError {
     CellError::DatasetRefused {
         code: "bulk.unsupported_law",
         detail: detail.into(),
+    }
+}
+
+pub(crate) fn false_core_program() -> CoreProgram {
+    use norn_ir::v2::{
+        core::{Let, Literal},
+        idx::{Idx as _, IdxVec},
+    };
+    let id = ValueId::from_raw(0);
+    CoreProgram {
+        params: IdxVec::new(),
+        tables: IdxVec::new(),
+        body: Block {
+            lets: vec![Let {
+                id,
+                ty: CoreType::Bool,
+                op: Op::Const {
+                    value: Literal::Bool(false),
+                },
+            }],
+            result: id,
+        },
     }
 }
 
@@ -60,14 +84,241 @@ fn catalog(model: &Model) -> TypeCatalog<'_> {
         .with_settings(model.setting_artifacts())
 }
 
-/// Lower one admitted ZEN source over `self` and count its row-tree nodes
-/// (MANIFEST-LAWS-1 S2) in a single parse.
-fn lower_and_count(source: &str, table: &TableSchema) -> (Option<RowPredicate>, u64) {
-    let Some(tree) = norn_kernel::governing_laws::law_row_tree(source) else {
-        return (None, 0);
+fn widest_decimal(dec: &DecimalTy) -> bool {
+    const MAX_MANTISSA: &str = "79228162514264337593543950335";
+    let Some(split) = MAX_MANTISSA.len().checked_sub(usize::from(dec.scale)) else {
+        return false;
     };
-    let nodes = tree_nodes(&tree);
-    let predicate = lower(&tree).filter(|lowered| lowered.kind(table).is_some());
+    let Some((whole, frac)) = MAX_MANTISSA.split_at_checked(split) else {
+        return false;
+    };
+    let hi = if frac.is_empty() {
+        whole.to_owned()
+    } else {
+        format!("{whole}.{frac}")
+    };
+    dec.lo.0 == format!("-{hi}") && dec.hi.0 == hi
+}
+
+fn is_widest_decimal_ty(ty: &CoreType) -> bool {
+    match ty {
+        CoreType::Decimal(dec) => widest_decimal(dec),
+        CoreType::Quantity(qty) => widest_decimal(&qty.amount),
+        CoreType::Bool
+        | CoreType::Int(_)
+        | CoreType::Currency
+        | CoreType::Text { .. }
+        | CoreType::Enum { .. }
+        | CoreType::Instant
+        | CoreType::Date
+        | CoreType::Duration
+        | CoreType::Option { .. }
+        | CoreType::List { .. }
+        | CoreType::Record { .. }
+        | CoreType::JsonExt => false,
+    }
+}
+
+fn core_type_aligned(ty: &CoreType, kind: ColumnKind) -> bool {
+    match (ty, kind) {
+        (CoreType::Option { inner }, kind) => core_type_aligned(inner, kind),
+        (CoreType::Bool, ColumnKind::Boolean) => true,
+        (CoreType::Int(range), ColumnKind::Integer) => range.lo == i64::MIN && range.hi == i64::MAX,
+        (CoreType::Decimal(dec), ColumnKind::Decimal { scale }) => {
+            u32::from(dec.scale) == scale && widest_decimal(dec)
+        }
+        (CoreType::Quantity(qty), ColumnKind::Decimal { scale }) => {
+            u32::from(qty.amount.scale) == scale && widest_decimal(&qty.amount)
+        }
+        (CoreType::Text { max_bytes }, ColumnKind::Text) => {
+            u64::from(*max_bytes) >= norn_ir::ValueLimits::DEFAULT.default_string_max_bytes
+        }
+        (
+            CoreType::Bool
+            | CoreType::Int(_)
+            | CoreType::Decimal(_)
+            | CoreType::Quantity(_)
+            | CoreType::Currency
+            | CoreType::Text { .. }
+            | CoreType::Enum { .. }
+            | CoreType::Instant
+            | CoreType::Date
+            | CoreType::Duration
+            | CoreType::List { .. }
+            | CoreType::Record { .. }
+            | CoreType::JsonExt,
+            ColumnKind::Boolean
+            | ColumnKind::Integer
+            | ColumnKind::Decimal { .. }
+            | ColumnKind::Text
+            | ColumnKind::Timestamp
+            | ColumnKind::Date
+            | ColumnKind::Opaque,
+        ) => false,
+    }
+}
+
+fn core_block_nodes(block: &Block) -> u64 {
+    block.lets.iter().fold(0_u64, |acc, binding| {
+        let nested = match &binding.op {
+            Op::If {
+                then, otherwise, ..
+            } => core_block_nodes(then).saturating_add(core_block_nodes(otherwise)),
+            Op::Fold { step, .. } => core_block_nodes(step),
+            Op::Const { .. }
+            | Op::Param { .. }
+            | Op::Read { .. }
+            | Op::Exists { .. }
+            | Op::Un { .. }
+            | Op::Bin { .. }
+            | Op::Div { .. }
+            | Op::ScaledBinary { .. }
+            | Op::DateAddMonths { .. }
+            | Op::IntervalsOverlap { .. }
+            | Op::StartsWith { .. }
+            | Op::Take { .. }
+            | Op::DaysBetween { .. }
+            | Op::AddDays { .. }
+            | Op::AddSeconds { .. }
+            | Op::ResolveLocalTimestamp { .. }
+            | Op::Match { .. }
+            | Op::Unwrap { .. }
+            | Op::Record { .. }
+            | Op::List { .. }
+            | Op::ListConcat { .. }
+            | Op::Field { .. }
+            | Op::Declassify { .. }
+            | Op::Endorse { .. }
+            | Op::ReadSetting { .. } => 0,
+        };
+        acc.saturating_add(1).saturating_add(nested)
+    })
+}
+
+fn core_program_nodes(program: &CoreProgram) -> u64 {
+    let tables = program.tables.iter().fold(0_u64, |acc, table| {
+        table.arms.iter().fold(acc, |acc, arm| {
+            let guard = arm.guard.as_ref().map_or(0, core_block_nodes);
+            acc.saturating_add(guard)
+                .saturating_add(core_block_nodes(&arm.body))
+        })
+    });
+    core_block_nodes(&program.body).saturating_add(tables)
+}
+
+fn lower_core_block(
+    block: &Block,
+    outer: &BTreeMap<ValueId, RowPredicate>,
+    columns: &BTreeMap<&str, ColumnKind>,
+) -> Option<RowPredicate> {
+    use RowPredicate as P;
+    let mut env = outer.clone();
+    for binding in &block.lets {
+        let node = match &binding.op {
+            Op::Const { value } => match value {
+                Literal::Bool(flag) => P::Bool(*flag),
+                Literal::Int(n) => P::Number(n.to_string()),
+                Literal::Decimal(dec) => {
+                    P::Number(norn_ir::Decimal::parse(&dec.0).ok()?.canonical())
+                }
+                Literal::Text(text) | Literal::Enum(text) => P::Text(text.clone()),
+                Literal::None => P::Null,
+                Literal::Date(_) => return None,
+            },
+            Op::Read { path } if path.alias == "self" && path.hops.is_empty() => {
+                let kind = *columns.get(path.property.as_str())?;
+                if !core_type_aligned(&binding.ty, kind) {
+                    return None;
+                }
+                P::Column(path.property.as_str().to_owned())
+            }
+            Op::Un { fun, arg } => {
+                let inner = env.get(arg)?.clone();
+                match fun {
+                    UnOp::Not => P::Not(Box::new(inner)),
+                    UnOp::Neg if is_widest_decimal_ty(&binding.ty) => P::Negate(Box::new(inner)),
+                    UnOp::IsSome => P::NotEqual(Box::new(inner), Box::new(P::Null)),
+                    UnOp::Neg | UnOp::Abs | UnOp::Len | UnOp::Trim => return None,
+                }
+            }
+            Op::Unwrap { value } => {
+                let inner = env.get(value)?.clone();
+                if matches!(inner, P::Null) {
+                    return None;
+                }
+                inner
+            }
+            Op::Bin { fun, lhs, rhs } => {
+                let a = Box::new(env.get(lhs)?.clone());
+                let b = Box::new(env.get(rhs)?.clone());
+                match fun {
+                    BinOp::Add if is_widest_decimal_ty(&binding.ty) => P::Add(a, b),
+                    BinOp::Sub if is_widest_decimal_ty(&binding.ty) => P::Subtract(a, b),
+                    BinOp::Mul if is_widest_decimal_ty(&binding.ty) => P::Multiply(a, b),
+                    BinOp::Eq => P::Equal(a, b),
+                    BinOp::Ne => P::NotEqual(a, b),
+                    BinOp::Lt => P::Less(a, b),
+                    BinOp::Le => P::LessOrEqual(a, b),
+                    BinOp::Gt => P::Greater(a, b),
+                    BinOp::Ge => P::GreaterOrEqual(a, b),
+                    BinOp::And => P::And(a, b),
+                    BinOp::Or => P::Or(a, b),
+                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Min | BinOp::Max => return None,
+                }
+            }
+            Op::If {
+                cond,
+                then,
+                otherwise,
+            } => P::Conditional(
+                Box::new(env.get(cond)?.clone()),
+                Box::new(lower_core_block(then, &env, columns)?),
+                Box::new(lower_core_block(otherwise, &env, columns)?),
+            ),
+            Op::Read { .. }
+            | Op::Param { .. }
+            | Op::Exists { .. }
+            | Op::Div { .. }
+            | Op::ScaledBinary { .. }
+            | Op::DateAddMonths { .. }
+            | Op::IntervalsOverlap { .. }
+            | Op::StartsWith { .. }
+            | Op::Take { .. }
+            | Op::DaysBetween { .. }
+            | Op::AddDays { .. }
+            | Op::AddSeconds { .. }
+            | Op::ResolveLocalTimestamp { .. }
+            | Op::Match { .. }
+            | Op::Fold { .. }
+            | Op::Record { .. }
+            | Op::List { .. }
+            | Op::ListConcat { .. }
+            | Op::Field { .. }
+            | Op::Declassify { .. }
+            | Op::Endorse { .. }
+            | Op::ReadSetting { .. } => return None,
+        };
+        env.insert(binding.id, node);
+    }
+    env.get(&block.result).cloned()
+}
+
+/// Lower one admitted Core law program over `self` and count its bindings
+/// (MANIFEST-LAWS-1 S2).
+fn lower_core_program(program: &CoreProgram, table: &TableSchema) -> (Option<RowPredicate>, u64) {
+    let nodes = core_program_nodes(program);
+    if !program.params.is_empty() || !program.tables.is_empty() {
+        return (None, nodes);
+    }
+    let columns: BTreeMap<&str, ColumnKind> = table
+        .columns
+        .iter()
+        .map(|col| (col.id.as_str(), col.kind))
+        .collect();
+    let predicate = lower_core_block(&program.body, &BTreeMap::new(), &columns).filter(|lowered| {
+        lowered.kind(table) == Some(crate::analytics::PredicateKind::Bool)
+            && lowered.reads().len() == program.read_paths().len()
+    });
     (predicate, nodes)
 }
 
@@ -130,79 +381,6 @@ fn lower_fact(fact: norn_checker::lifecycle_guard::Predicate) -> Option<RowPredi
     })
 }
 
-fn tree_nodes(tree: &RowExpr) -> u64 {
-    let children = match tree {
-        RowExpr::Null
-        | RowExpr::Bool(_)
-        | RowExpr::Number(_)
-        | RowExpr::Text(_)
-        | RowExpr::Column(_) => 0,
-        RowExpr::Not(inner) | RowExpr::Negate(inner) => tree_nodes(inner),
-        RowExpr::Arithmetic(_, a, b)
-        | RowExpr::Compare(_, a, b)
-        | RowExpr::And(a, b)
-        | RowExpr::Or(a, b)
-        | RowExpr::Coalesce(a, b) => tree_nodes(a).saturating_add(tree_nodes(b)),
-        RowExpr::Conditional(c, a, b) => tree_nodes(c)
-            .saturating_add(tree_nodes(a))
-            .saturating_add(tree_nodes(b)),
-    };
-    children.saturating_add(1)
-}
-
-fn lower(tree: &RowExpr) -> Option<RowPredicate> {
-    use RowPredicate as P;
-    let pair = |a: &RowExpr, b: &RowExpr| Some((Box::new(lower(a)?), Box::new(lower(b)?)));
-    Some(match tree {
-        RowExpr::Null => P::Null,
-        RowExpr::Bool(flag) => P::Bool(*flag),
-        RowExpr::Number(number) => P::Number(number.canonical()),
-        RowExpr::Text(text) => P::Text(text.clone()),
-        RowExpr::Column(name) => P::Column(name.clone()),
-        RowExpr::Not(inner) => P::Not(Box::new(lower(inner)?)),
-        RowExpr::Negate(inner) => P::Negate(Box::new(lower(inner)?)),
-        RowExpr::Arithmetic(op, a, b) => {
-            let (a, b) = pair(a, b)?;
-            match op {
-                RowArithmetic::Add => P::Add(a, b),
-                RowArithmetic::Subtract => P::Subtract(a, b),
-                RowArithmetic::Multiply => P::Multiply(a, b),
-            }
-        }
-        RowExpr::Compare(op, a, b) => {
-            let (a, b) = pair(a, b)?;
-            match op {
-                RowComparison::Equal => P::Equal(a, b),
-                RowComparison::NotEqual => P::NotEqual(a, b),
-                RowComparison::Less => P::Less(a, b),
-                RowComparison::LessOrEqual => P::LessOrEqual(a, b),
-                RowComparison::Greater => P::Greater(a, b),
-                RowComparison::GreaterOrEqual => P::GreaterOrEqual(a, b),
-            }
-        }
-        RowExpr::And(a, b) => {
-            let (a, b) = pair(a, b)?;
-            P::And(a, b)
-        }
-        RowExpr::Or(a, b) => {
-            let (a, b) = pair(a, b)?;
-            P::Or(a, b)
-        }
-        RowExpr::Coalesce(a, b) => {
-            if matches!(a.as_ref(), RowExpr::Null) {
-                lower(b)?
-            } else {
-                lower(a)?
-            }
-        }
-        RowExpr::Conditional(c, a, b) => P::Conditional(
-            Box::new(lower(c)?),
-            Box::new(lower(a)?),
-            Box::new(lower(b)?),
-        ),
-    })
-}
-
 const fn severity_of(law: LawSeverity) -> DataQualitySeverity {
     match law {
         LawSeverity::Error => DataQualitySeverity::Error,
@@ -224,12 +402,12 @@ fn lower_law_response(
         LawResponse::Predicate { expression } => {
             let (condition, cond_nodes) = match &law.condition {
                 Some(condition) => {
-                    let (lowered, nodes) = lower_and_count(condition.as_str(), table);
+                    let (lowered, nodes) = lower_core_program(condition, table);
                     (lowered.map(Some), nodes)
                 }
                 None => (Some(None), 0),
             };
-            let (expr_pred, expr_nodes) = lower_and_count(expression.as_str(), table);
+            let (expr_pred, expr_nodes) = lower_core_program(expression, table);
             let mut nodes = expr_nodes.saturating_add(cond_nodes);
             if law.exceptions.is_empty() {
                 match condition {
@@ -238,7 +416,7 @@ fn lower_law_response(
                 }
             } else {
                 for exception in &law.exceptions {
-                    let (_, ex_nodes) = lower_and_count(exception.condition.as_str(), table);
+                    let (_, ex_nodes) = lower_core_program(&exception.condition, table);
                     nodes = nodes.saturating_add(ex_nodes);
                 }
                 let extra = u64::try_from(law.exceptions.len())
@@ -325,6 +503,13 @@ impl<E: SqlEngine> HostStore<E> {
         for artifact in laws {
             let (law, rule_ref) = norn_kernel::governing_laws::law_rule(&catalog, &name, artifact)
                 .map_err(|error| refused(error.to_string()))?;
+            let expect = match &law.modality {
+                LawModality::Always {} => RuleExpectation::Always,
+                LawModality::Never {} => RuleExpectation::Never,
+                LawModality::Eventually {} | LawModality::Until { .. } => {
+                    return Err(refused(format!("{}: unsupported law semantics", law.id)));
+                }
+            };
             let (condition, predicate, fuel) = lower_law_response(&law, &invariants, table)?;
             let severity = severity_of(law.severity);
             checks.push(RuleCheck {
@@ -333,7 +518,7 @@ impl<E: SqlEngine> HostStore<E> {
                 disposition: RuleDisposition::from_holds(quarantines(&rule_ref, severity)?),
                 condition,
                 predicate,
-                expect: RuleExpectation::from_bool(matches!(law.modality, LawModality::Always {})),
+                expect,
                 fuel,
             });
         }

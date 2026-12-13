@@ -773,14 +773,7 @@ fn accounts(base_feed: bool, billing: bool) -> Vec<ArtifactEnvelope> {
         )
     };
     if base_feed {
-        artifacts.push(law(
-            "crm.account_named",
-            "crm",
-            ACCOUNT,
-            "self.display_name != \"INVALID\"",
-            "Account display names must be valid.",
-            json!([]),
-        ));
+        artifacts.push(law("crm.account_named", "crm", ACCOUNT, serde_json::from_str(r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"read","path":{"alias":"self","property":"display_name"}}},{"id":1,"ty":{"kind":"text","maxBytes":7},"op":{"kind":"const","value":{"kind":"text","value":"INVALID"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ne","lhs":0,"rhs":1}}],"result":2}}"#).expect("law"), "Account display names must be valid.", json!([])));
         artifacts.extend(account_feed("crm", "Account", ACCOUNT));
     }
     if billing {
@@ -788,7 +781,7 @@ fn accounts(base_feed: bool, billing: bool) -> Vec<ArtifactEnvelope> {
             "entityVersion":"2.0","objectType":{"name":ENTERPRISE,"extends":ACCOUNT,"properties":[
                 {"id":"credit_limit","type":{"kind":"decimal","scale":2,"additivity":{"kind":"semi_additive"}}}]}
         }), json!([])));
-        artifacts.push(law("billing.credit_non_negative", "billing", ENTERPRISE, "self.credit_limit >= 0",
+        artifacts.push(law("billing.credit_non_negative", "billing", ENTERPRISE, serde_json::from_str(r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"read","path":{"alias":"self","property":"credit_limit"}}},{"id":1,"ty":{"kind":"decimal","scale":2,"lo":"0.00","hi":"0.00"},"op":{"kind":"const","value":{"kind":"decimal","value":"0.00"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":0,"rhs":1}}],"result":2}}"#).expect("law"),
             "Enterprise account credit limits must be non-negative.",
             json!([{"artifactId":"billing.EnterpriseAccount.entity","kind":"entity","required":true,"version":"0.1.0"}])));
         artifacts.extend(account_feed("billing", "EnterpriseAccount", ENTERPRISE));

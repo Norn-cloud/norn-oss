@@ -253,7 +253,7 @@ mod tests {
                 "demo.Inspection.within_receipt.law",
                 "law",
                 "demo",
-                r#"{"lawVersion":"0.1","id":"demo.Inspection.within_receipt","owner":"demo","subject":"demo.Inspection","scope":{"root":{"kind":"entity","id":"demo.Inspection"},"objectTypes":["demo.Inspection"]},"severity":"error","modality":{"kind":"always"},"condition":"self.receipt != null","response":{"kind":"predicate","expression":"self.inspected_qty <= self.receipt.received_qty"},"rationale":"Inspected quantity must not exceed linked receipt quantity.","provenance":{"source":"authoring_sdk"}}"#,
+                r#"{"lawVersion":"0.1","id":"demo.Inspection.within_receipt","owner":"demo","subject":"demo.Inspection","scope":{"root":{"kind":"entity","id":"demo.Inspection"},"objectTypes":["demo.Inspection"]},"severity":"error","modality":{"kind":"always"},"condition":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"exists","path":{"alias":"self","property":"receipt"}}}],"result":0}},"response":{"kind":"predicate","expression":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"read","path":{"alias":"self","property":"inspected_qty"}}},{"id":1,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"read","path":{"alias":"self","hops":["receipt"],"property":"received_qty"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"le","lhs":0,"rhs":1}}],"result":2}}},"rationale":"Inspected quantity must not exceed linked receipt quantity.","provenance":{"source":"authoring_sdk"}}"#,
                 r#"[{"artifactId":"demo.Inspection.entity","kind":"entity","required":true,"version":"0.1.0"}]"#,
             ),
             source,
@@ -470,7 +470,7 @@ mod tests {
                 "demo.Invoice.non_negative.law",
                 "law",
                 "demo",
-                r#"{"lawVersion":"0.1","id":"demo.Invoice.non_negative","owner":"demo","subject":"demo.Invoice","scope":{"root":{"kind":"entity","id":"demo.Invoice"},"objectTypes":["demo.Invoice"]},"severity":"error","modality":{"kind":"always"},"response":{"kind":"predicate","expression":"self.amount >= 0"},"rationale":"Invoice amounts must be non-negative.","provenance":{"source":"authoring_sdk"}}"#,
+                r#"{"lawVersion":"0.1","id":"demo.Invoice.non_negative","owner":"demo","subject":"demo.Invoice","scope":{"root":{"kind":"entity","id":"demo.Invoice"},"objectTypes":["demo.Invoice"]},"severity":"error","modality":{"kind":"always"},"response":{"kind":"predicate","expression":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"read","path":{"alias":"self","property":"amount"}}},{"id":1,"ty":{"kind":"decimal","scale":2,"lo":"0.00","hi":"0.00"},"op":{"kind":"const","value":{"kind":"decimal","value":"0.00"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":0,"rhs":1}}],"result":2}}},"rationale":"Invoice amounts must be non-negative.","provenance":{"source":"authoring_sdk"}}"#,
                 r#"[{"artifactId":"demo.Invoice.entity","kind":"entity","required":true,"version":"0.1.0"}]"#,
             ),
             source,
@@ -526,7 +526,7 @@ mod tests {
             "demo.Inspection.non_negative.law",
             "law",
             "demo",
-            r#"{"lawVersion":"0.1","id":"demo.Inspection.non_negative","owner":"demo","subject":"demo.Inspection","scope":{"root":{"kind":"entity","id":"demo.Inspection"},"objectTypes":["demo.Inspection"]},"severity":"error","modality":{"kind":"always"},"response":{"kind":"predicate","expression":"self.inspected_qty >= 0"},"rationale":"Inspected quantity must be non-negative.","provenance":{"source":"authoring_sdk"}}"#,
+            r#"{"lawVersion":"0.1","id":"demo.Inspection.non_negative","owner":"demo","subject":"demo.Inspection","scope":{"root":{"kind":"entity","id":"demo.Inspection"},"objectTypes":["demo.Inspection"]},"severity":"error","modality":{"kind":"always"},"response":{"kind":"predicate","expression":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"read","path":{"alias":"self","property":"inspected_qty"}}},{"id":1,"ty":{"kind":"decimal","scale":2,"lo":"0.00","hi":"0.00"},"op":{"kind":"const","value":{"kind":"decimal","value":"0.00"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":0,"rhs":1}}],"result":2}}},"rationale":"Inspected quantity must be non-negative.","provenance":{"source":"authoring_sdk"}}"#,
             r#"[{"artifactId":"demo.Inspection.entity","kind":"entity","required":true,"version":"0.1.0"}]"#,
         ));
         artifacts

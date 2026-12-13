@@ -187,8 +187,8 @@ fn assert_native_oracle(
         let mut law = decls[1].clone();
         law["artifactId"] = json!("bounded_joint");
         law["payload"]["id"] = json!("bounded_joint");
-        law["payload"]["condition"] = json!("true");
-        law["payload"]["response"]["expression"] = json!("self.loss_fine_g == 1");
+        law["payload"]["condition"] = json!({"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":true}}}],"result":0}});
+        law["payload"]["response"]["expression"] = json!({"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"quantity","amount":{"scale":3,"lo":"-79228162514264337593543950.335","hi":"79228162514264337593543950.335"},"unit":{"system":"ucum","code":"g"}},"op":{"kind":"read","path":{"alias":"self","property":"loss_fine_g"}}},{"id":1,"ty":{"kind":"quantity","amount":{"scale":3,"lo":"1.000","hi":"1.000"},"unit":{"system":"ucum","code":"g"}},"op":{"kind":"const","value":{"kind":"decimal","value":"1.000"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":1}}],"result":2}});
         decls.as_array_mut().expect("source").push(law);
     }
     for art in decls.as_array_mut().expect("artifacts") {

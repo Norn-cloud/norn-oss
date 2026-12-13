@@ -78,6 +78,9 @@ mod helpers {
         let h = HashProfile::Norn1.hash_json(serde_json::to_string(&pay).expect("j")).expect("h");
         Observed { id: ObservationId("delivery".into()), provenance: Provenance { source: "synthetic-erpnext".into(), source_id: name.into(), mapping_version: "pipeline/1".into(), observed_at: LogicalTime::from_millis(T0) }, input: runtime_object! {"contract"=>"norn.raw_observation/v1","source"=>"synthetic-erpnext","source_id"=>name,"event_id"=>"1","source_version"=>"1","pipeline_version"=>"pipeline/1","kind"=>"upsert","extracted_at"=>T0,"payload"=>pay,"payload_digest"=>h} }
     }
+    pub fn purity_expr(hi: &str) -> serde_json::Value {
+        from_str(&format!(r#"{{"params":[],"body":{{"lets":[{{"id":0,"ty":{{"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"}},"op":{{"kind":"read","path":{{"alias":"self","property":"purity"}}}}}},{{"id":1,"ty":{{"kind":"decimal","scale":6,"lo":"0.000000","hi":"0.000000"}},"op":{{"kind":"const","value":{{"kind":"decimal","value":"0.000000"}}}}}},{{"id":2,"ty":{{"kind":"bool"}},"op":{{"kind":"bin","fun":"ge","lhs":0,"rhs":1}}}},{{"id":3,"ty":{{"kind":"decimal","scale":6,"lo":"{hi}","hi":"{hi}"}},"op":{{"kind":"const","value":{{"kind":"decimal","value":"{hi}"}}}}}},{{"id":4,"ty":{{"kind":"bool"}},"op":{{"kind":"bin","fun":"le","lhs":0,"rhs":3}}}},{{"id":5,"ty":{{"kind":"bool"}},"op":{{"kind":"bin","fun":"and","lhs":2,"rhs":4}}}}],"result":5}}}}"#)).expect("law")
+    }
     pub fn purity_host(path: &Path, warn: bool) -> QCell {
         static SEEDS: [OnceLock<SeededStore>; 2] = [const { OnceLock::new() }; 2];
         let sev = if warn { "warning" } else { "error" };
@@ -85,7 +88,7 @@ mod helpers {
             let obj: serde_json::Value = from_str(r#"{"name":"quality.Measurement","properties":[{"id":"purity","type":{"kind":"decimal","scale":6}}]}"#).expect("o");
             let arts: Vec<ArtifactEnvelope> = from_value(json!([
                 {"irVersion":"0.1","artifactId":"quality.Measurement.entity","kind":"entity","namespace":"quality","name":"Measurement","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":obj}},
-                {"irVersion":"0.1","artifactId":"quality.purity.law","kind":"law","namespace":"quality","name":"purity","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":"quality.Measurement.entity","kind":"entity","version":"0.1.0","required":true}],"provenance":{"source":"authoring_sdk"},"payload":{"lawVersion":"0.1","id":"purity_in_range","owner":"quality.controls","severity":sev,"rationale":"Purity must be within zero and one","provenance":{"source":"authoring_sdk"},"subject":MEAS,"scope":{"root":{"kind":"entity","id":MEAS},"objectTypes":[MEAS]},"modality":{"kind":"always"},"response":{"kind":"predicate","expression":"self.purity >= 0 and self.purity <= 1"}}}
+                {"irVersion":"0.1","artifactId":"quality.purity.law","kind":"law","namespace":"quality","name":"purity","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":"quality.Measurement.entity","kind":"entity","version":"0.1.0","required":true}],"provenance":{"source":"authoring_sdk"},"payload":{"lawVersion":"0.1","id":"purity_in_range","owner":"quality.controls","severity":sev,"rationale":"Purity must be within zero and one","provenance":{"source":"authoring_sdk"},"subject":MEAS,"scope":{"root":{"kind":"entity","id":MEAS},"objectTypes":[MEAS]},"modality":{"kind":"always"},"response":{"kind":"predicate","expression":purity_expr("1.000000")}}}
             ])).expect("a");
             assert_eq!(norn_checker::check_artifact_set(&arts, &norn_checker::EntityArtifactSetContext { registry: &std::collections::BTreeSet::new(), base: &[], tenant: None }), []);
             let m = Model::from_definitions(&[from_value(obj).expect("o")], &[]).expect("m").with_governing_laws(&arts).expect("l");
@@ -160,7 +163,7 @@ proptest::proptest! {
             let mut snap = c.owner().model().definitions_snapshot();
             let mut law = serde_json::to_value(&arts[1]).expect("l");
             law["version"] = json!("0.2.0");
-            law["payload"]["response"]["expression"] = json!("self.purity >= 0 and self.purity <= 0.5");
+        law["payload"]["response"]["expression"] = purity_expr("0.500000");
             arts[1] = from_value(law).expect("l");
             snap.law_artifacts = vec![arts[1].clone()];
             let (m, old) = (Model::from_snapshot(&snap).expect("m"), c.owner().model().clone());
