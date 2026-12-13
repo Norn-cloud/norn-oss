@@ -1282,10 +1282,11 @@ fn wave2_hub_ifc_precondition_clearance_and_action_governed_slices() -> TestResu
     }
     Ok(())
 }
+#[cfg(kernel_trace)]
+#[path = "../../../../verification/kernel-v2/drivers/visibility.rs"]
+mod visibility_trace;
 const REVEAL_LINK_EXTRA: &str = include_str!("../../tests/fixtures/reveal_link_extra.json");
-#[test]
-fn reveal_survives_integer_literal_policy_and_cleared_update_link_gates_reads() -> TestResult {
-    use crate::object_links as ol;
+fn reveal_documents() -> TestResult<Vec<Value>> {
     let mut docs = lineage_documents("public", false)?;
     docs.pop();
     if let Some(ent) = docs.first_mut() {
@@ -1300,6 +1301,12 @@ fn reveal_survives_integer_literal_policy_and_cleared_update_link_gates_reads() 
     docs.extend(serde_json::from_str::<Vec<serde_json::Value>>(
         REVEAL_LINK_EXTRA,
     )?);
+    Ok(docs)
+}
+#[test]
+fn reveal_survives_integer_literal_policy_and_cleared_update_link_gates_reads() -> TestResult {
+    use crate::object_links as ol;
+    let docs = reveal_documents()?;
     let (cell, sq) = (open_cell(&docs)?, scope_query());
     let clr = actor("lead", &["cleared", "admin", "member"]);
     let unc = actor("staff", &["admin", "member"]);

@@ -182,7 +182,7 @@ jobs:
     name: nightly (spock-protocols)
     if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
@@ -226,6 +226,15 @@ jobs:
           node verification/kernel-v2/quantity.mjs "$dir/spock"
           node verification/kernel-v2/admission.mjs "$dir/spock"
           node verification/kernel-v2/projection.mjs "$dir/spock"
+      - name: Replay kernel and host observations against Spock
+        env:
+          RUSTUP_TOOLCHAIN: 1.100.0
+          CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+          RUSTFLAGS: --cfg kernel_trace
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          node verification/kernel-v2/conformance.mjs "$RUNNER_TEMP/spock/spock"
 
   verus-proofs:
     name: nightly (verus-proofs)

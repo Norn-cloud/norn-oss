@@ -41,6 +41,9 @@ const CHANGED: &str = "action.approved_intent_changed";
 const ORDER: &str = "commerce.SalesOrder";
 const NAMED: &str = "commerce.NamedOrder";
 const CHILD: &str = "commerce.OwnedSeriesLine";
+#[cfg(kernel_trace)]
+#[path = "../../../verification/kernel-v2/drivers/approval.rs"]
+mod approval_trace;
 const T25: u64 = 1_767_225_600_000;
 const T26: u64 = 1_767_243_600_000;
 type Cat<'a> = TypeCatalog<'a>;

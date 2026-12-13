@@ -624,8 +624,35 @@ fn retained_source_lineage_refuses_classification_edits() {
     }
 }
 
+#[cfg(kernel_trace)]
+#[path = "../../../verification/kernel-v2/drivers/migration.rs"]
+mod migration_trace;
 const REVEAL_POLICY: &str = r#"{"irVersion":"0.1","artifactId":"marking.reveal.policy","kind":"policy","namespace":"marking","name":"Reveal","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"accessVersion":"0.1","policyId":"marking.reveal","rules":[]}}"#;
 const REVEAL_RULE: &str = r#"{"ruleId":"","actions":["norn.reveal"],"resourceType":"norn.Marking","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":[]}},{"marking":{"anyOf":["pii.contact"]}}]}"#;
+
+fn reveal_input(cm: &Model, roles: &[&str], extra: Option<&str>, at: u64) -> DefIn {
+    let mut inp = install_input("reveal", at, cm);
+    let mut arts = j(&inp.canonical_set);
+    let mk = |aid: &str, pid: &str, rs: &[&str]| {
+        let mut pol = j(REVEAL_POLICY);
+        (pol["artifactId"], pol["payload"]["policyId"]) = (json!(aid), json!(pid));
+        let rules = rs.iter().map(|r| {
+            let mut rule = j(REVEAL_RULE);
+            rule["ruleId"] = json!(format!("reveal_{r}"));
+            rule["allOf"][0]["role"]["anyOf"] = json!([r]);
+            rule
+        });
+        pol["payload"]["rules"] = Json::Array(rules.collect());
+        pol
+    };
+    let list = arts.as_array_mut().expect("arr");
+    list.push(mk("marking.reveal.policy", "marking.reveal", roles));
+    if let Some(ex) = extra {
+        list.push(mk("marking.app.reveal.policy", "marking.app.reveal", &[ex]));
+    }
+    inp.canonical_set = canonical_set(&arts);
+    inp
+}
 
 #[test]
 fn marking_masks_and_reveal_policies_can_only_narrow() {
@@ -665,29 +692,8 @@ fn marking_masks_and_reveal_policies_can_only_narrow() {
         }
         assert_eq!(email(&s, "alice", Some(1)), [CONTACT]);
     }
-    let with_rev = |roles: &[&str], extra: Option<&str>, at: u64| {
-        let mut inp = install_input("reveal", at, &cm);
-        let mut arts = j(&inp.canonical_set);
-        let mk = |aid: &str, pid: &str, rs: &[&str]| {
-            let mut pol = j(REVEAL_POLICY);
-            (pol["artifactId"], pol["payload"]["policyId"]) = (json!(aid), json!(pid));
-            let rules = rs.iter().map(|r| {
-                let mut rule = j(REVEAL_RULE);
-                rule["ruleId"] = json!(format!("reveal_{r}"));
-                rule["allOf"][0]["role"]["anyOf"] = json!([r]);
-                rule
-            });
-            pol["payload"]["rules"] = Json::Array(rules.collect());
-            pol
-        };
-        let list = arts.as_array_mut().expect("arr");
-        list.push(mk("marking.reveal.policy", "marking.reveal", roles));
-        if let Some(ex) = extra {
-            list.push(mk("marking.app.reveal.policy", "marking.app.reveal", &[ex]));
-        }
-        inp.canonical_set = canonical_set(&arts);
-        inp
-    };
+    let with_rev =
+        |roles: &[&str], extra: Option<&str>, at: u64| reveal_input(&cm, roles, extra, at);
     for (seed, roles, extra, ok) in [
         (false, &["auditor", "member"][..], None, false),
         (false, &[][..], None, true),

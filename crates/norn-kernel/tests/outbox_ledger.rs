@@ -16,6 +16,9 @@ fn op_key(name: &str) -> OperationKey {
 const fn digest(byte: u8) -> OutboxDigest {
     OutboxDigest::from_bytes([byte; 32])
 }
+#[cfg(kernel_trace)]
+#[path = "../../../verification/kernel-v2/drivers/outbox.rs"]
+mod outbox_trace;
 const APPLIED: Applied = Ok(ApplyStatus::Applied);
 const FENCED: Applied = Err(Refusal::Fenced { fenced_at: 1 });
 type Applied = Result<ApplyStatus, Refusal>;

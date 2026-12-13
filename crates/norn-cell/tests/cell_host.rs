@@ -260,6 +260,12 @@ mod harness {
         match out { Ok(ActionOutcome::Committed { .. }) => "committed", Err(ActionRefusal::TargetNotFound) => "concealed", Err(ActionRefusal::Decision(DecisionRefusal::ClassifiedLinkMutation)) => "classified", o => panic!("{o:?}") }
     }
 }
+#[cfg(kernel_trace)]
+#[path = "../../../verification/kernel-v2/drivers/overlay.rs"]
+mod overlay_trace;
+#[cfg(kernel_trace)]
+#[path = "../../../verification/kernel-v2/drivers/timers.rs"]
+mod timers_trace;
 use harness::*;
 
 fn assert_laws<H: SimulatedCell>(cases: u32, labels: &[&str], faults: &[&str]) {

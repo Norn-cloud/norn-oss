@@ -26,16 +26,16 @@ impl State {
     action hide(self) -> State { Self { ..self, visible: false } }
     action reveal(self) -> State { require self.high > 0; Self { ..self, cleared: true } }
     action populate(self) -> State {
-        require self.turns == 0;
+        require !self.populated;
         Self { ..self, populated: true, marked: true }
     }
     action add(self) -> State {
         require self.turns < 3 && self.policy == Absent;
-        Self { ..self, policy: Narrow, turns: self.turns + 1 }
+        Self { ..self, policy: if self.populated { Absent } else { Narrow }, turns: self.turns + 1 }
     }
     action widen(self) -> State {
         require self.turns < 3 && self.policy == Narrow;
-        Self { ..self, policy: Wide, widened: true, turns: self.turns + 1 }
+        Self { ..self, policy: if self.populated { Narrow } else { Wide }, widened: !self.populated, turns: self.turns + 1 }
     }
     action tighten(self) -> State {
         require self.turns < 3 && self.policy != Absent;
