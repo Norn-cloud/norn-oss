@@ -14,12 +14,11 @@ use norn_checker::{
     DIAGNOSTICS_FORMAT, Diagnostic, EntityArtifactSetContext, TenantLayer, declared_lifecycles,
     decode_artifact_json, diagnostics_to_json, entity_scopes::ScopedView,
 };
-use norn_expr::{Expression, Type, ZenTypeEnv};
 use norn_ir::canonical::CanonicalJsonError;
 use norn_ir::function::Digest;
 use norn_ir::{
-    ArtifactEnvelope, DiagnosticSeverity, ExtensionNamespace, FlowSourceMap, ObjectTypeName,
-    PropertyTypeName, ResourceLimitProfile,
+    ArtifactEnvelope, DiagnosticSeverity, ExtensionNamespace, FlowSourceMap, PropertyTypeName,
+    ResourceLimitProfile,
 };
 use norn_ui_checker::check_artifact_set;
 use serde::Deserialize;
@@ -30,16 +29,13 @@ pub use admission::check_artifact_set_json;
 
 /// The ABI version [`version_json`] reports. A change to a function's
 /// arguments or to an output document's fields is a new version.
-pub const ABI_VERSION: &str = "norn-checker-abi/1";
+pub const ABI_VERSION: &str = "norn-checker-abi/2";
 
 /// Format tag of the [`check_artifact_set_json`] document.
 pub const CHECK_FORMAT: &str = "norn-checker-abi/check@1";
 
 /// Format tag of the [`canonical_runtime_value_json`] document.
 pub const RUNTIME_VALUE_FORMAT: &str = "norn-checker-abi/runtime-value@1";
-
-/// Format tag of the [`check_expression_json`] document.
-pub const EXPRESSION_FORMAT: &str = "norn-checker-abi/expression@1";
 
 /// Format tag of the [`function_contract_json`] document.
 pub const FUNCTION_FORMAT: &str = "norn-checker-abi/function@1";
@@ -50,9 +46,6 @@ pub const AGENT_FORMAT: &str = "norn-checker-abi/agent@1";
 /// Format tag of the [`restate_question_json`] and [`restate_dashboard_json`]
 /// documents.
 pub const RESTATEMENT_FORMAT: &str = "norn-checker-abi/restatement@1";
-
-/// How deeply `list<…>` and `?` may nest in an expected type.
-const MAX_TYPE_DEPTH: u32 = 16;
 
 /// Invalid input to an ABI function.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -223,173 +216,6 @@ pub fn lifecycle_diagrams_json(artifacts_json: &str) -> Result<String, AbiError>
         })
         .collect();
     Ok(Value::Array(diagrams).to_string())
-}
-
-/// One expression finding as JSON; `span` is `null` for a finding about the
-/// environment rather than the source.
-fn expression_finding(code: &str, message: &str, span: Option<(u32, u32)>) -> Value {
-    json!({
-        "code": code,
-        "message": message,
-        "span": span.map(|(start, end)| json!({ "start": start, "end": end })),
-    })
-}
-
-/// Type-check the ZEN Expression `expr` under `norn-expr/4`
-/// (`norn_expr::check_expression`) in the type environment of the `EntityIR`
-/// v2 artifact set `env_artifacts_json`, against `expected_type`, with
-/// `self` bound to the object type `self_type` when given.
-///
-/// `expected_type` is `bool`, `text`, `integer`, `number`, `date`,
-/// `duration`, `json`, an object type name (a record, e.g. `retail.Sku`),
-/// `list<T>`, or `T?` (nullable).
-///
-/// Returns `{"format", "profile", "ok", "inferred", "diagnostics",
-/// "environment"}`: `inferred` is the proved result type when `ok`;
-/// `diagnostics` are `{"code", "message", "span": {"start", "end"} | null}`
-/// with `expr.*` codes; `environment` is the `norn-checker/diagnostics@1`
-/// document of checking the environment set itself. A set with error
-/// findings has no environment, so the expression is not checked.
-///
-/// # Errors
-///
-/// [`AbiError`] when `env_artifacts_json` is not a JSON array or
-/// `expected_type` is outside the grammar above.
-pub fn check_expression_json(
-    expr: &str,
-    env_artifacts_json: &str,
-    expected_type: &str,
-    self_type: Option<&str>,
-) -> Result<String, AbiError> {
-    let expected = parse_type(expected_type, 0)?;
-    let artifacts = parse_array("envArtifacts", env_artifacts_json)?;
-    let (environment, outcome) = match decode_envelopes(&artifacts) {
-        Err(findings) => (findings, None),
-        Ok(envelopes) => {
-            let registry = BTreeSet::new();
-            let findings = check_artifact_set(
-                &envelopes,
-                &EntityArtifactSetContext {
-                    registry: &registry,
-                    base: &[],
-                    tenant: None,
-                },
-            );
-            let outcome = (!has_errors(&findings))
-                .then(|| check_in_set(expr, &envelopes, &expected, self_type));
-            (findings, outcome)
-        }
-    };
-    let (ok, inferred, diagnostics) = match outcome {
-        None => (false, None, Vec::new()),
-        Some(Ok(inferred)) => (true, Some(inferred), Vec::new()),
-        Some(Err(diagnostics)) => (false, None, diagnostics),
-    };
-    Ok(json!({
-        "format": EXPRESSION_FORMAT,
-        "profile": EXPR_PROFILE,
-        "ok": ok,
-        "inferred": inferred,
-        "diagnostics": diagnostics,
-        "environment": diagnostics_to_json(&environment),
-    })
-    .to_string())
-}
-
-/// Check `expr` in the environment of a clean set.
-fn check_in_set(
-    expr: &str,
-    envelopes: &[ArtifactEnvelope],
-    expected: &Type,
-    self_type: Option<&str>,
-) -> Result<String, Vec<Value>> {
-    let env = environment(envelopes, self_type)?;
-    let expression = Expression::compile(expr).map_err(|error| {
-        vec![expression_finding(
-            norn_expr::check::codes::SYNTAX,
-            &error.to_string(),
-            Some((0, 0)),
-        )]
-    })?;
-    norn_expr::check_expression(&expression, &env, expected)
-        .map(|inferred| inferred.to_string())
-        .map_err(|diagnostics| {
-            diagnostics
-                .iter()
-                .map(|diagnostic| {
-                    expression_finding(diagnostic.code, &diagnostic.message, Some(diagnostic.span))
-                })
-                .collect()
-        })
-}
-
-/// The set's type environment under `norn.limits/1`, with `self` bound.
-fn environment(
-    envelopes: &[ArtifactEnvelope],
-    self_type: Option<&str>,
-) -> Result<ZenTypeEnv, Vec<Value>> {
-    let view = ScopedView::declaring(self_type.unwrap_or_default(), envelopes, &BTreeSet::new());
-    let limits = ResourceLimitProfile::norn_limits_v1();
-    let env = view.receipt_env(&limits).map_err(|errors| {
-        let underivable = norn_checker::receipt::codes::ENVIRONMENT_UNDERIVABLE;
-        errors
-            .iter()
-            .map(|error| expression_finding(underivable, &error.to_string(), None))
-            .collect::<Vec<_>>()
-    })?;
-    match self_type {
-        None => Ok(env),
-        Some(name) => env
-            .bind_self(&ObjectTypeName(name.to_owned()))
-            .map_err(|error| {
-                vec![expression_finding(
-                    norn_expr::check::codes::UNKNOWN_VARIABLE,
-                    &format!("`self` cannot be bound to {name:?}: {error}"),
-                    None,
-                )]
-            }),
-    }
-}
-
-/// Parse the expected-type grammar of [`check_expression_json`].
-fn parse_type(text: &str, depth: u32) -> Result<Type, AbiError> {
-    if depth > MAX_TYPE_DEPTH {
-        return Err(invalid(
-            "expectedType",
-            format!("nests deeper than {MAX_TYPE_DEPTH}"),
-        ));
-    }
-    let text = text.trim();
-    let next = depth.saturating_add(1);
-    if let Some(inner) = text.strip_suffix('?') {
-        return Ok(parse_type(inner, next)?.optional());
-    }
-    if let Some(inner) = text
-        .strip_prefix("list<")
-        .and_then(|rest| rest.strip_suffix('>'))
-    {
-        return Ok(parse_type(inner, next)?.list());
-    }
-    Ok(match text {
-        "bool" => Type::Bool,
-        "text" => Type::text(),
-        "integer" => Type::Integer,
-        "number" => Type::Number,
-        "date" => Type::Date,
-        "duration" => Type::Duration,
-        "json" => Type::Json,
-        name if name.contains('.') && !name.contains(char::is_whitespace) => {
-            Type::Record(name.to_owned())
-        }
-        other => {
-            return Err(invalid(
-                "expectedType",
-                format!(
-                    "{other:?} is not bool, text, integer, number, date, duration, json, an object type name, list<T>, or T?"
-                ),
-            ));
-        }
-    })
 }
 
 /// LAW-EXAMPLE-1: the checker's verdict of one law (`LawIR` JSON) on one subject value

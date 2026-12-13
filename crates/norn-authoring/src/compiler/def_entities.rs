@@ -614,7 +614,7 @@ impl DefinitionCompiler<'_> {
         if let Some(inv_node) = members.get("invariants") {
             let mut invs = Vec::new();
             for item in self.list(checker, inv_node)? {
-                invs.push(self.compile_invariant(checker, expansion, item)?);
+                invs.push(self.compile_invariant(checker, expansion, item, &base.name)?);
             }
             if !invs.is_empty() {
                 iface.insert("invariants".to_owned(), Value::Array(invs));

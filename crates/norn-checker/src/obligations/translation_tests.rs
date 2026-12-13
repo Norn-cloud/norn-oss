@@ -10,13 +10,18 @@ use super::translation::*;
 use super::*;
 use norn_ir::verification::translation::TranslationStatus;
 
-fn entity(name: &str, properties: &Value, invariant: &str) -> Value {
+fn entity(name: &str, properties: &Value, field: &str) -> Value {
+    let mut rule: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/law-ir/decimal-floor.json"
+    ))
+    .expect("floor");
+    rule["program"]["body"]["lets"][0]["op"]["path"]["property"] = json!(field);
     json!({"irVersion":"0.1","artifactId":format!("{name}.entity"),"kind":"entity",
         "namespace":"test","name":"entity","version":"0.1.0","lifecycle":"draft",
         "scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],
         "provenance":{"source":"authoring_sdk"},
         "payload":{"entityVersion":"2.0","objectType":{"name":name,"properties":properties,
-            "invariants":[{"id":"floor","expression":invariant,"message":"refused"}]}}})
+            "invariants":[{"id":"floor","classification":"integrity","rule":rule,"message":"refused"}]}}})
 }
 
 fn text(id: &str) -> Value {
@@ -31,12 +36,12 @@ fn fixture() -> Vec<Value> {
     let source = entity(
         "test.Source",
         &json!([text("id"), text("payer"), decimal("net"), decimal("tax")]),
-        "self.tax >= 0",
+        "tax",
     );
     let target = entity(
         "test.Target",
         &json!([text("ref"), decimal("gross")]),
-        "self.gross >= 0",
+        "gross",
     );
     let pin = |id: &str| json!({"artifactId":id,"kind":"entity","required":true,"version":"0.1.0"});
     let law = json!({"irVersion":"0.1","artifactId":"test.Payable.law","kind":"law",
@@ -195,7 +200,7 @@ fn translation_admission_requires_a_total_map_to_a_declared_target() {
     let mut unknown = fixture();
     unknown[2]["payload"]["response"]["targetType"] = json!("test.Absent");
     let mut interface = fixture();
-    let mut shape = entity("test.Shape", &json!([]), "true");
+    let mut shape = interface[1].clone();
     shape["artifactId"] = json!("test.Shape.entity");
     shape["payload"] = json!({"entityVersion":"2.0","interface":{"name":"test.Shape",
         "properties":[text("ref"),decimal("gross")]}});

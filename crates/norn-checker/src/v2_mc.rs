@@ -172,6 +172,10 @@ impl Domain {
                 && let Some(name) = at(object, "/name").as_str()
             {
                 kinds.insert(ObjectTypeName(name.to_owned()), kind(id, object, payload));
+            } else if let Some((name, object)) =
+                crate::v2_ext::law_flow::entity_object_shape(payload)
+            {
+                kinds.insert(ObjectTypeName(name), kind(id, &object, payload));
             }
             if let Some(action) = ext.get("action")
                 && let Some(name) = at(action, "/contract/actionId").as_str()
@@ -179,7 +183,7 @@ impl Domain {
                 actions.insert(name.to_owned(), (id, action));
             }
             rules.extend(
-                laws(ext)
+                laws(payload)
                     .into_iter()
                     .map(|(pointer, rule)| (id, pointer, rule)),
             );

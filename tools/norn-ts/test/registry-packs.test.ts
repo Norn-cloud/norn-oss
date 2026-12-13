@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, test } from "bun:test"
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { join, relative } from "node:path"
+import { parseArtifactJson } from "../src/canonical.ts"
 import { compileDefinitionFiles } from "../src/native-compiler.ts"
 import { runExamples, type CompiledExample } from "../src/examples.ts"
 import { TOOL_ROOT } from "../src/profile.ts"
@@ -48,7 +49,7 @@ describe("compile registry and fixture packs", () => {
       }
       const committed = readdirSync(out).filter(f => !f.endsWith(".profile.json")).sort()
       expect(committed).toEqual(artifacts.map(a => `${a.artifactId}.json`).sort())
-      for (const artifact of artifacts) expect(JSON.parse(readFileSync(join(out, `${artifact.artifactId}.json`), "utf8"))).toEqual(artifact)
+      for (const artifact of artifacts) expect(parseArtifactJson(readFileSync(join(out, `${artifact.artifactId}.json`), "utf8"))).toEqual(artifact)
     }
     for (const dir of projectPacks) expect(JSON.parse(readFileSync(join(dir, "compiled/artifacts.json"), "utf8")).length).toBeGreaterThan(0)
   })

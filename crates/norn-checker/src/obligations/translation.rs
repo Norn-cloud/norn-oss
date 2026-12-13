@@ -9,6 +9,7 @@ use super::agreement::{self, Comparison};
 use super::{ApprovedContract, Challenge, ChallengeError, DefinitionSource, finite, transition};
 use crate::entity_scopes::{ScopedView, ScopedViews};
 use crate::{EffectiveKind, EffectiveObjectType, EffectiveProperty};
+use norn_ir::v2::core::CoreProgram;
 use norn_ir::verification::translation::TranslationStatus;
 use norn_ir::{
     ArtifactEnvelope, ArtifactKind, ConstraintClass, EntityRootV2, LawIR, LawModality, LawResponse,
@@ -168,6 +169,22 @@ impl Side {
             None => number(&self.scaled(source, scale)?, symbols),
         }
     }
+    fn invariant(
+        &self,
+        program: &CoreProgram,
+        scale: u32,
+        symbols: &BTreeSet<String>,
+    ) -> Lowered<Vec<String>> {
+        let comparisons = agreement::core_comparisons(program, scale, |name| {
+            let field = self
+                .numbers
+                .get(name)
+                .ok_or("invariant needs a decimal field")?;
+            transition::affine(field, symbols)
+        })?;
+        Ok(comparisons.iter().map(Comparison::smt).collect())
+    }
+
     /// A conjunction of comparisons; any other Boolean shape stays Unknown. The model is
     /// the one `obligations::agreement` checks against the evaluator.
     fn predicate(
@@ -233,7 +250,7 @@ fn property_domain(property: &EffectiveProperty) -> Lowered<PropertyDomain> {
 fn invariants(
     pool: &[&ArtifactEnvelope],
     object: &EffectiveObjectType,
-) -> Lowered<Vec<ZenExpression>> {
+) -> Lowered<Vec<CoreProgram>> {
     if !object.invariants.is_declared() {
         return Ok(Vec::new());
     }
@@ -256,7 +273,7 @@ fn invariants(
                 def.invariants
                     .into_iter()
                     .filter(|i| i.classification == ConstraintClass::Integrity)
-                    .map(|i| i.expression),
+                    .map(|i| i.rule.program),
             );
         }
     }
@@ -382,14 +399,19 @@ fn lower(view: &ScopedView<'_>, id: &str) -> Lowered<Queries> {
     }
     let (scale, _unit) = common.clone().ok_or("source has no decimal property")?;
     let after = translated(&before, target, assignments, common.as_ref(), &symbols)?;
-    for invariant in invariants(pool, source)?.iter().chain(&law.condition) {
-        for premise in before.predicate(invariant.as_str(), scale, &symbols)? {
+    for invariant in invariants(pool, source)? {
+        for premise in before.invariant(&invariant, scale, &symbols)? {
+            lines.push(format!("(assert {premise})"));
+        }
+    }
+    if let Some(condition) = &law.condition {
+        for premise in before.predicate(condition.as_str(), scale, &symbols)? {
             lines.push(format!("(assert {premise})"));
         }
     }
     let mut conclusions = Vec::new();
     for invariant in invariants(pool, target)? {
-        conclusions.extend(after.predicate(invariant.as_str(), scale, &symbols)?);
+        conclusions.extend(after.invariant(&invariant, scale, &symbols)?);
     }
     let expected = before.value(observation.source.as_str(), scale, &symbols)?;
     let observed = after.value(observation.target.as_str(), scale, &symbols)?;

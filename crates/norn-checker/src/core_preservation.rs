@@ -106,6 +106,8 @@ pub(crate) struct GoverningCoreRule {
     pub(crate) id: String,
     pub(crate) condition: Option<String>,
     pub(crate) expression: String,
+    /// Typed invariant program; laws retain their authored expression path.
+    pub(crate) core: Option<norn_ir::v2::core::CoreProgram>,
     /// `true` for `always` laws and integrity invariants; `false` for `never`.
     pub(crate) expected: bool,
     compiled_condition: OnceCell<Option<Expression>>,
@@ -394,6 +396,7 @@ pub(crate) fn governing_core_rules(
                 id: law.id.clone(),
                 condition: law.condition.as_ref().map(|c| c.as_str().to_owned()),
                 expression: expression.as_str().to_owned(),
+                core: None,
                 expected,
                 compiled_condition: OnceCell::new(),
                 compiled_response: OnceCell::new(),
@@ -416,7 +419,9 @@ fn push_core_invariant(
         rules.push(GoverningCoreRule {
             id: rule_id,
             condition: None,
-            expression: invariant.expression.as_str().to_owned(),
+            expression: crate::lifecycle_guard::fingerprint(&invariant.rule.program)
+                .unwrap_or_else(|_| "invalid-core-invariant".to_owned()),
+            core: Some(invariant.rule.program.clone()),
             expected: true,
             compiled_condition: OnceCell::new(),
             compiled_response: OnceCell::new(),

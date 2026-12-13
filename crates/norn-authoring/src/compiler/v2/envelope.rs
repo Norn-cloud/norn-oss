@@ -22,6 +22,7 @@ use norn_ir::v2::ty::CoreType;
 use serde_json::{Map, Value, json};
 
 use super::envelope_ext as ext;
+use super::invariant::classify_invariant;
 use super::model::{
     AccessDecl, ActionDecl, DomainDecl, InheritedSingleton, LedgerDecl, LexiconDecl, LifecycleDecl,
     NoOverlapDecl, ObjectDecl, RefusalDecl, SettingDecl,
@@ -305,6 +306,15 @@ impl<'a> Module<'a> {
         if !links.is_empty() {
             object_type.insert("links".to_owned(), Value::Array(links));
         }
+        let invariants = object
+            .invariants
+            .iter()
+            .filter(|rule| !BTreeSet::contains(&object.inherited.invariants, &rule.rule_id))
+            .map(classify_invariant)
+            .collect::<Vec<_>>();
+        if !invariants.is_empty() {
+            object_type.insert("invariants".to_owned(), json!(invariants));
+        }
         let owned = ext::owned_collections(object);
         if !owned.is_empty() {
             object_type.insert("ownedCollections".to_owned(), Value::Array(owned));
@@ -360,6 +370,9 @@ impl<'a> Module<'a> {
             .filter(|ledger| ledger.object_type == object.name)
             .collect();
         let mut obj_json = json!(object);
+        if let Some(object_json) = obj_json.as_object_mut() {
+            object_json.remove("invariants");
+        }
         if let Some(tz) = self.timezone(namespace_of(&object.name.0)) {
             set(&mut obj_json, "timezone", json!(tz));
         }

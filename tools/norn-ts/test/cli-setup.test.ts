@@ -44,7 +44,7 @@ test("check explains missing or incomplete WASM setup without an uncaught stack"
       expect(run.stderr.trimEnd().split("\n")).toHaveLength(2)
       expect(run.stderr).toContain("norn setup")
       expect(run.stderr).toContain("unset NORN_CHECKER_WASM_PKG")
-      expect(run.stderr).toContain("norn-checker-abi/1")
+      expect(run.stderr).toContain("norn-checker-abi/2")
       expect(run.stderr).toContain('bash crates/norn-checker-wasm/scripts/build-pkg.sh "$PWD/target/norn-checker-wasm/pkg"')
       expect(run.stderr).toContain('export NORN_CHECKER_WASM_PKG="$PWD/target/norn-checker-wasm/pkg"')
       expect(run.stderr).not.toContain("at ")

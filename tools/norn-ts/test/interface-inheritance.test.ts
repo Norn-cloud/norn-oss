@@ -164,7 +164,7 @@ export const Plain = Norn.interfaceType({
       terminal: ["fulfilled", "cancelled"],
       immutable: ["fulfilled"],
       transitions: [
-        { id: "activate", from: ["proposed"], to: "active", guards: ["self.code != ''"] },
+        { id: "activate", from: ["proposed"], to: "active", guards: [expect.objectContaining({ params: [], body: expect.any(Object) })] },
         { id: "cancel", from: ["proposed", "active"], to: "cancelled" },
         { id: "fulfill", from: ["active"], to: "fulfilled", mode: "fact" },
       ],

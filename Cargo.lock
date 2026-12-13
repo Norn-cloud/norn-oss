@@ -4576,7 +4576,7 @@ name = "norn-checker-wasm"
 version = "0.1.0"
 dependencies = [
  "norn-checker",
- "norn-expr",
+ "norn-core",
  "norn-ir",
  "norn-projections",
  "norn-ui-checker",

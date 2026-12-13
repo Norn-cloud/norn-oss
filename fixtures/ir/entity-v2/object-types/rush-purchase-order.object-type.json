@@ -8,11 +8,21 @@
       "type": {
         "kind": "enum",
         "values": [
-          { "value": "draft" },
-          { "value": "submitted" },
-          { "value": "approved" },
-          { "value": "received" },
-          { "value": "cancelled" }
+          {
+            "value": "draft"
+          },
+          {
+            "value": "submitted"
+          },
+          {
+            "value": "approved"
+          },
+          {
+            "value": "received"
+          },
+          {
+            "value": "cancelled"
+          }
         ]
       }
     }
@@ -20,13 +30,92 @@
   "lifecycles": [
     {
       "property": "status",
-      "initial": ["draft"],
-      "terminal": ["received", "cancelled"],
+      "initial": [
+        "draft"
+      ],
+      "terminal": [
+        "received",
+        "cancelled"
+      ],
       "transitions": [
-        { "id": "submit", "from": ["draft"], "to": "submitted", "guards": ["self.po_number != \"\""] },
-        { "id": "approve", "from": ["submitted"], "to": "approved" },
-        { "id": "receive", "from": ["approved"], "to": "received" },
-        { "id": "cancel", "from": ["draft"], "to": "cancelled" }
+        {
+          "id": "submit",
+          "from": [
+            "draft"
+          ],
+          "to": "submitted",
+          "guards": [
+            {
+              "params": [],
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    },
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "property": "po_number"
+                      }
+                    }
+                  },
+                  {
+                    "id": 1,
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 0
+                    },
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "text",
+                        "value": ""
+                      }
+                    }
+                  },
+                  {
+                    "id": 2,
+                    "ty": {
+                      "kind": "bool"
+                    },
+                    "op": {
+                      "kind": "bin",
+                      "fun": "ne",
+                      "lhs": 0,
+                      "rhs": 1
+                    }
+                  }
+                ],
+                "result": 2
+              }
+            }
+          ]
+        },
+        {
+          "id": "approve",
+          "from": [
+            "submitted"
+          ],
+          "to": "approved"
+        },
+        {
+          "id": "receive",
+          "from": [
+            "approved"
+          ],
+          "to": "received"
+        },
+        {
+          "id": "cancel",
+          "from": [
+            "draft"
+          ],
+          "to": "cancelled"
+        }
       ]
     }
   ]

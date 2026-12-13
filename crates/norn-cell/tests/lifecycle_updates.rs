@@ -59,7 +59,7 @@ fn definitions(extra: &[serde_json::Value]) -> Vec<serde_json::Value> {
                 "immutable": ["submitted", "published"],
                 "transitions": [
                     { "id": "submit", "from": ["draft"], "to": "submitted",
-                      "guards": ["self.pages > 0"] },
+                      "guards":[{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":i64::MIN,"hi":i64::MAX},"op":{"kind":"read","path":{"alias":"self","property":"pages"}}},{"id":1,"ty":{"kind":"int","lo":i64::MIN,"hi":i64::MAX},"op":{"kind":"const","value":{"kind":"int","value":0}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}}],"result":2}}] },
                     { "id": "publish", "from": ["submitted"], "to": "published" },
                     { "id": "reopen", "from": ["submitted"], "to": "draft" }
                 ]

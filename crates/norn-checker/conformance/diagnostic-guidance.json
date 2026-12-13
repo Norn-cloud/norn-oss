@@ -433,7 +433,7 @@
   },
   {
     "code": "cli.setup.checker_unavailable",
-    "fix": "Run `norn setup` (or `scripts/dev/fetch-local-runtime.sh`) to fetch prebuilt `norn-checker-abi/1` runtime artifacts and `unset NORN_CHECKER_WASM_PKG` to clear any invalid override before retrying, or build from source from the repository root with `bash crates/norn-checker-wasm/scripts/build-pkg.sh \"$PWD/target/norn-checker-wasm/pkg\"` and `export NORN_CHECKER_WASM_PKG=\"$PWD/target/norn-checker-wasm/pkg\"`."
+    "fix": "Run `norn setup` (or `scripts/dev/fetch-local-runtime.sh`) to fetch prebuilt `norn-checker-abi/2` runtime artifacts and `unset NORN_CHECKER_WASM_PKG` to clear any invalid override before retrying, or build from source from the repository root with `bash crates/norn-checker-wasm/scripts/build-pkg.sh \"$PWD/target/norn-checker-wasm/pkg\"` and `export NORN_CHECKER_WASM_PKG=\"$PWD/target/norn-checker-wasm/pkg\"`."
   },
   {
     "code": "cli.setup.host_unavailable",
@@ -2161,7 +2161,7 @@
   },
   {
     "code": "object_type.validation.empty_computed",
-    "fix": "Provide a non-blank ZEN Expression for the computed property, or declare the property as stored."
+    "fix": "Supply a Core program with a result binding or declare a stored property."
   },
   {
     "code": "object_type.validation.empty_identity_rule",
@@ -2237,7 +2237,7 @@
   },
   {
     "code": "object_type.validation.invalid_computed",
-    "fix": "Rewrite the computed property's expression using valid ZEN Expression syntax."
+    "fix": "Use a total Core program over direct self fields and ensure its result fits the property type."
   },
   {
     "code": "object_type.validation.invalid_extension_namespace",
@@ -2493,7 +2493,7 @@
   },
   {
     "code": "property_type.validation.bound_out_of_range",
-    "fix": "Specify the bound within the representable ZEN Expression decimal range."
+    "fix": "Choose a bound whose mantissa fits 96 bits at the declared scale."
   },
   {
     "code": "property_type.validation.constraint_not_applicable",

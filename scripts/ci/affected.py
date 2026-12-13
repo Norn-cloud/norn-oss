@@ -240,7 +240,7 @@ class Plan:
                 if CHECKS_LINT.intersection(targets):
                     groups.append("checks-lint")
             elif "wasm:target" in targets and {
-                "wasm:demo", "wasm:compare-checker", "wasm:compare-engine", "wasm:compare-cell",
+                "wasm:demo", "wasm:compare-checker", "wasm:compare-cell",
                 "authoring:suite", "authoring:dev-host",
             }.intersection(targets):
                 groups.remove("checks")
@@ -454,7 +454,7 @@ def compiler_sessions(directory: Path) -> list[str]:
     rows = []
     incremental = []
     for path in sorted(directory.glob("*.json")):
-        match = re.fullmatch(r"(lint|checker|cell|demo|native|shard-[12]|rivet-(?:clippy|doc|test)|datafusion-(?:check|test)|wasm-(?:target|checker|engine|cell|cell-conformance))\.\d+\.json", path.name)
+        match = re.fullmatch(r"(lint|checker|cell|demo|native|shard-[12]|rivet-(?:clippy|doc|test)|datafusion-(?:check|test)|wasm-(?:target|checker|cell|cell-conformance))\.\d+\.json", path.name)
         if not match or path.is_symlink() or not path.is_file():
             continue
         try:

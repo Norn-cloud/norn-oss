@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use norn_ir::v2::core::CoreProgram;
 use norn_ir::{
     ArtifactEnvelope, EntityRoot, Lifecycle, LifecycleEnding, LifecycleEvent, LifecycleIgnore,
     LifecycleOutcome, ObjectTypeName, PropertyId, PropertyType, Transition, TransitionId,
@@ -150,7 +151,7 @@ pub struct Edge<'a> {
     pub(crate) from: BTreeSet<&'a str>,
     pub(crate) to: &'a str,
     /// Every guard that applies (their conjunction), inherited ones first.
-    pub(crate) guards: Vec<&'a str>,
+    pub(crate) guards: Vec<&'a CoreProgram>,
     pub(crate) guard_refusal: GuardRefusal<'a>,
     /// A timer or external event that fires it (LIFE-SOUND-3).
     pub(crate) trigger: Option<&'a TransitionTrigger>,
@@ -208,11 +209,7 @@ impl<'a> Machine<'a> {
                     trigger: transition.trigger.as_ref(),
                     mode: transition.mode,
                     compensated_by: transition.compensated_by.as_ref(),
-                    guards: transition
-                        .guards
-                        .iter()
-                        .map(norn_ir::ZenExpression::as_str)
-                        .collect(),
+                    guards: transition.guards.iter().collect(),
                 })
                 .collect(),
             states: Vec::new(),

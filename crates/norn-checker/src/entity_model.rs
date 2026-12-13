@@ -46,7 +46,6 @@
 //! Spans are JSON pointers into the document
 //! `{ "interfaces": [...], "objectTypes": [...], "extensions": [...] }`.
 
-use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -386,7 +385,6 @@ impl<'a, 'r> Checker<'a, 'r> {
             context: *context,
             local_only,
             expression_env: None,
-            property_only_env: OnceCell::new(),
             property_types: TypeIndex::new(context.catalog),
             roots,
             types: BTreeMap::new(),
@@ -497,26 +495,19 @@ impl<'a, 'r> Checker<'a, 'r> {
                 (resolved.property.id.as_str().to_owned(), markings)
             })
             .collect();
-        let computed_reads: BTreeMap<String, norn_expr::ExpressionReads> = table
+        let computed_reads: BTreeMap<String, BTreeSet<String>> = table
             .values()
             .filter_map(|resolved| {
-                resolved.property.computed.as_ref().map(|expression| {
-                    let reads = norn_expr::expression_reads(expression.as_str(), "self")
-                        .unwrap_or_else(|_| norn_expr::ExpressionReads {
-                            whole_root: true,
-                            ..Default::default()
-                        });
-                    (resolved.property.id.as_str().to_owned(), reads)
-                })
+                let program = resolved.property.computed.as_ref()?;
+                let inputs = program
+                    .read_paths()
+                    .into_iter()
+                    .map(|path| path.property.0)
+                    .collect();
+                Some((resolved.property.id.as_str().to_owned(), inputs))
             })
             .collect();
-        let mut property_dependencies = BTreeMap::<String, (BTreeSet<String>, bool)>::new();
-        for (property, reads) in &computed_reads {
-            property_dependencies.insert(
-                property.clone(),
-                (reads.fields.iter().cloned().collect(), reads.whole_root),
-            );
-        }
+        let mut property_dependencies = computed_reads.clone();
         for key in &keys {
             let Some(series) = &key.naming_series else {
                 continue;
@@ -527,7 +518,6 @@ impl<'a, 'r> Checker<'a, 'r> {
             property_dependencies
                 .entry(generated.as_str().to_owned())
                 .or_default()
-                .0
                 .extend(
                     series
                         .scope_fields
@@ -538,11 +528,8 @@ impl<'a, 'r> Checker<'a, 'r> {
         loop {
             let snapshot = property_markings.clone();
             let mut changed = false;
-            for (property, (inputs, reads_all)) in &property_dependencies {
+            for (property, inputs) in &property_dependencies {
                 let mut inherited = BTreeSet::new();
-                if *reads_all {
-                    inherited.extend(snapshot.values().flatten().cloned());
-                }
                 for field in inputs {
                     if let Some(markings) = snapshot.get(field) {
                         inherited.extend(markings.iter().cloned());
@@ -592,18 +579,11 @@ impl<'a, 'r> Checker<'a, 'r> {
                         |owner| self.owner_properties(owner),
                     );
                     if let Some(reads) = computed_reads.get(resolved.property.id.as_str()) {
-                        property.set_computed_inputs(if reads.whole_root {
-                            crate::entity_instance::ComputedInputs::AllObjectProperties
-                        } else {
+                        property.set_computed_inputs(
                             crate::entity_instance::ComputedInputs::Named(
-                                reads
-                                    .fields
-                                    .iter()
-                                    .cloned()
-                                    .map(norn_ir::PropertyId)
-                                    .collect(),
-                            )
-                        });
+                                reads.iter().cloned().map(norn_ir::PropertyId).collect(),
+                            ),
+                        );
                     }
                     property
                 })
@@ -673,10 +653,6 @@ struct Checker<'a, 'r> {
     /// property-type catalog or base layer is available.
     local_only: bool,
     expression_env: Option<Result<ZenTypeEnv, Vec<norn_expr::EnvError>>>,
-    /// The link-free invariant environment, derived once per check on the
-    /// first invariant that needs it; every invariant binds its own `self`
-    /// on a copy.
-    property_only_env: OnceCell<Result<ZenTypeEnv, Vec<norn_expr::EnvError>>>,
     property_types: TypeIndex<'a>,
     roots: &'r Roots,
     types: BTreeMap<&'a ObjectTypeName, Entry<'a, ObjectTypeDef>>,
@@ -704,25 +680,7 @@ struct Checker<'a, 'r> {
     out: Vec<Diagnostic>,
 }
 
-/// Whether this layer or its base has invariants that need static checking.
-fn has_invariants(model: &EntityModel<'_>, context: &EntityContext<'_>) -> bool {
-    context
-        .base
-        .interfaces
-        .iter()
-        .chain(model.interfaces)
-        .any(|interface| !interface.invariants.is_empty())
-        || context
-            .base
-            .object_types
-            .iter()
-            .chain(model.object_types)
-            .any(|object_type| !object_type.invariants.is_empty())
-}
-
-/// Derive the shared ZEN type environment for invariant expressions. Keep
-/// errors so invariant checking can fail closed instead of silently skipping
-/// static typing when an unrelated definition prevents derivation.
+/// Resolve the contributors to a shared inverse only when two links collide.
 fn expression_env(
     model: &EntityModel<'_>,
     context: &EntityContext<'_>,
@@ -777,8 +735,6 @@ impl<'a> Checker<'a, '_> {
     fn prepare(&mut self) -> Result<(), EffectiveViewRefused> {
         self.register();
         self.classify_cycles()?;
-        self.expression_env = has_invariants(&self.model, &self.context)
-            .then(|| expression_env(&self.model, &self.context));
         self.register_inverses();
         Ok(())
     }
@@ -1605,6 +1561,7 @@ impl<'a> Checker<'a, '_> {
         table: &Table<'a>,
         conflicted: &BTreeSet<&'a PropertyId>,
     ) {
+        let domains = std::cell::OnceCell::new();
         for (position, property) in def.properties.iter().enumerate() {
             if let Some(member) = table.get(&property.id)
                 && std::ptr::eq(member.property, property)
@@ -1612,6 +1569,12 @@ impl<'a> Checker<'a, '_> {
                 let position = position.to_string();
                 let at = [base, &["properties", position.as_str()]].concat();
                 check_property_default(&at, member, &mut self.out);
+                if property.computed.is_some() {
+                    let fields = domains.get_or_init(|| {
+                        self.invariant_property_types(links::InvariantSubject::Object(&def.name))
+                    });
+                    links::check_computed(member, &at, fields, &mut self.out);
+                }
                 if !member.inherited.is_empty()
                     && !conflicted.contains(&property.id)
                     && member
@@ -2133,6 +2096,7 @@ impl<'a> Checker<'a, '_> {
 
         let (catalog, registry) = (self.context.catalog, self.context.registry);
         let mut ids = BTreeSet::new();
+        let domains = std::cell::OnceCell::new();
         for (position, property) in extension.properties.iter().enumerate() {
             let position = position.to_string();
             let at = [base.as_slice(), &["properties", position.as_str()]].concat();
@@ -2161,6 +2125,14 @@ impl<'a> Checker<'a, '_> {
                 Origin::Extension { index, local: true },
             );
             check_property_default(&at, &member, &mut self.out);
+            if property.computed.is_some() {
+                let fields = domains.get_or_init(|| {
+                    self.invariant_property_types(links::InvariantSubject::Object(
+                        &extension.target,
+                    ))
+                });
+                links::check_computed(&member, &at, fields, &mut self.out);
+            }
         }
         self.check_extension_links(&base, index, extension, valid_namespace);
         if let Some(target) = target {

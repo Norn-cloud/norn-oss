@@ -40,7 +40,7 @@ fn entity_artifacts() -> TestResult<Vec<ArtifactEnvelope>> {
                 ir::primitive_property("agent_id", "text"),
                 {"id": "starts_at", "type": {"kind": "timestamp", "timezone": "utc"}},
                 {"id": "ends_at", "type": {"kind": "timestamp", "timezone": "utc"}},
-                {"id": "derived_label", "type": {"kind": "text"}, "computed": "self.agent_id"}
+                {"id": "derived_label", "type": {"kind": "text"}, "computed": crate::ir_fixture::computed_program("text-read-agent-id")}
             ],
             "links": [ir::link("for_agent", "schedule.Agent", "one", "many")]
         })),
@@ -334,7 +334,7 @@ fn validates_link_values_properties_against_declared_non_computed_link_propertie
             edit(&mut artifacts[2], |commitment| {
                 commitment["payload"]["objectType"]["links"][0]["properties"] = json!([
                     ir::primitive_property("role", "text"),
-                    {"id": "tag", "type": {"kind": "text"}, "computed": "self.role"}
+                    {"id": "tag", "type": {"kind": "text"}, "computed": crate::ir_fixture::computed_program("text-read-role")}
                 ]);
                 Ok(())
             })?;

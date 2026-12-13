@@ -1,11 +1,18 @@
 use super::*;
 use proptest::prelude::*;
 
-fn entity(guards: &[&str]) -> Value {
-    bounded_entity(guards, &json!({}))
+fn guards(name: &str) -> Vec<Value> {
+    let mut cases: BTreeMap<String, Vec<Value>> =
+        serde_json::from_str(include_str!("../../tests/fixtures/value-guards.json"))
+            .expect("guard cases");
+    cases.remove(name).expect("named case")
 }
 
-fn bounded_entity(guards: &[&str], amount: &Value) -> Value {
+fn entity(guards: &[Value]) -> Value {
+    bounded_entity(guards, &json!({}), &json!({}))
+}
+
+fn bounded_entity(guards: &[Value], amount: &Value, paid: &Value) -> Value {
     json!({"irVersion":"0.1","artifactId":"test.Order.entity","kind":"entity",
         "namespace":"test","name":"entity","version":"0.1.0","lifecycle":"draft",
         "scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],
@@ -14,7 +21,7 @@ fn bounded_entity(guards: &[&str], amount: &Value) -> Value {
             "identity":[{"name":"primary","properties":["id"]}],
             "properties":[{"id":"id","type":{"kind":"text"}},
                 {"id":"amount","type":{"kind":"decimal","scale":2},"constraints":amount},
-                {"id":"paid","type":{"kind":"decimal","scale":2}},
+                {"id":"paid","type":{"kind":"decimal","scale":2},"constraints":paid},
                 {"id":"status","default":"open","type":{"kind":"enum","values":[
                     {"value":"open"},{"value":"closed"}]}}],
             "lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],
@@ -38,10 +45,7 @@ fn law(id: &str, condition: Option<&str>, response: &str) -> Value {
 }
 
 fn pool(artifacts: &[Value]) -> Vec<ArtifactEnvelope> {
-    artifacts
-        .iter()
-        .map(|artifact| serde_json::from_value(artifact.clone()).expect("envelope"))
-        .collect()
+    serde_json::from_value(Value::Array(artifacts.to_vec())).expect("envelopes")
 }
 
 fn run(artifacts: &[Value]) -> Vec<ValueCheck> {
@@ -61,12 +65,7 @@ fn codes(check: &ValueCheck) -> Vec<&'static str> {
 
 #[test]
 fn guards_are_decided_never_always_or_contingent() {
-    let checks = run(&[entity(&[
-        "self.amount > 5 and self.amount < 3",
-        "self.amount > 5 or self.amount <= 5",
-        "self.amount - self.paid >= 0.01",
-        "self.status == 'open'",
-    ])]);
+    let checks = run(&[entity(&guards("decisions"))]);
     let never = find(&checks, "status.close guard 0");
     assert_eq!(
         (never.grade, never.fragment),
@@ -81,11 +80,10 @@ fn guards_are_decided_never_always_or_contingent() {
     let text = find(&checks, "status.close guard 3");
     assert_eq!(text.grade, Grade::Unknown);
     assert!(text.reason.starts_with("outside the linear fragment"));
-    let checks = run(&[entity(&["self.amount > 1 and self.amount < 1.01"])]);
+    let checks = run(&[entity(&guards("cent"))]);
     assert_eq!(codes(find(&checks, "status.close guard 0")), [NEVER_TRUE]);
-    let checks = run(&[entity(&[
-        "self.amount + self.paid == 0.01 and self.amount - self.paid == 0",
-    ])]);
+    let limit = json!({"min":"-1000","max":"1000"});
+    let checks = run(&[bounded_entity(&guards("half"), &limit, &limit)]);
     let half = find(&checks, "status.close guard 0");
     assert_eq!(half.grade, Grade::Unknown, "{}", half.reason);
     assert_eq!(codes(half), Vec::<&str>::new());
@@ -121,15 +119,10 @@ fn seeded_conflicting_and_unsatisfiable_laws_are_found() {
 }
 
 fn scaled(scale: u64) -> &'static PropertyType {
-    Box::leak(Box::new(PropertyType::Decimal {
-        scale: norn_ir::WholeNumber(scale),
-        additivity: norn_ir::PropertyAdditivity::default(),
-        rounding: None,
-        unit: None,
-        currency_source: None,
-        per_unit: None,
-        unit_source: Vec::new(),
-    }))
+    let descriptor = json!({"kind":"decimal","scale":scale});
+    Box::leak(Box::new(
+        serde_json::from_value(descriptor).expect("decimal"),
+    ))
 }
 
 fn fields() -> Table<'static> {
@@ -224,7 +217,7 @@ proptest! {
 
 #[test]
 fn storage_bounds_decide_what_unbounded_values_leave_contingent() {
-    let guards = ["self.amount > 10", "self.amount >= 0", "self.amount > 5"];
+    let guards = guards("bounds");
     let free = run(&[entity(&guards)]);
     for index in 0..2 {
         assert_eq!(
@@ -232,7 +225,11 @@ fn storage_bounds_decide_what_unbounded_values_leave_contingent() {
             Vec::<&str>::new()
         );
     }
-    let bounded = run(&[bounded_entity(&guards, &json!({"min": "0", "max": "10"}))]);
+    let bounded = run(&[bounded_entity(
+        &guards,
+        &json!({"min": "0", "max": "10"}),
+        &json!({}),
+    )]);
     assert_eq!(codes(find(&bounded, "status.close guard 0")), [NEVER_TRUE]);
     assert_eq!(codes(find(&bounded, "status.close guard 1")), [ALWAYS_TRUE]);
     let contingent = find(&bounded, "status.close guard 2");
@@ -295,16 +292,14 @@ fn value_work_is_one_shared_budget_and_exhaustion_is_unknown() {
 #[test]
 fn a_proof_whose_intermediates_can_leave_the_native_range_is_unknown() {
     let checks = run(&[bounded_entity(
-        &[
-            "self.amount + self.paid < self.amount + self.paid",
-            "self.amount - self.amount > 0",
-        ],
-        &json!({"min": "0", "max": "10"}),
+        &guards("range"),
+        &json!({"min":"0","max":"10"}),
+        &json!({}),
     )]);
     let unbounded = find(&checks, "status.close guard 0");
     assert_eq!(unbounded.grade, Grade::Unknown);
     assert!(
-        unbounded.reason.contains("native decimal range"),
+        unbounded.reason.contains("must be total"),
         "{}",
         unbounded.reason
     );
@@ -356,7 +351,7 @@ fn a_sum_past_the_exact_range_at_the_working_scale_is_unknown() {
                     {"value":"open"},{"value":"closed"}]}}],
             "lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],
                 "transitions":[{"id":"close","from":["open"],"to":"closed",
-                    "guards":["self.x + 0.000000000000000001 > self.x"]}]}]}}});
+                    "guards":guards("tiny")}]}]}}});
     let checks = run(&[entity]);
     let guard = find(&checks, "status.close guard 0");
     assert_eq!(guard.grade, Grade::Unknown);

@@ -5,7 +5,7 @@
 //! [`KeySpec`]s. Each key is an ordered list of property ids and may declare an
 //! [`IdentityRule`] with per-component [`Normalization`] and an optional
 //! entity-resolution policy. A property may have a literal [`DefaultValue`] or
-//! be `computed` from a ZEN Expression, which makes it read-only.
+//! be `computed` from a typed Core program, which makes it read-only.
 //!
 //! Rules that shape the wire:
 //!
@@ -47,7 +47,8 @@ use super::property::{PROPERTY_TYPE_NAME_PATTERN, PropertyConstraints, PropertyT
 use super::status::ResourceStatus;
 use crate::members::{WholeNumber, present_non_null};
 use crate::posting::AccountingLegDeclaration;
-use crate::{JsonValue, MarkingId, ZenExpression};
+use crate::v2::core::CoreProgram;
+use crate::{JsonValue, MarkingId};
 
 /// Grammar of an [`ObjectTypeName`] (published as the schema `pattern`;
 /// `norn-checker` enforces it).
@@ -367,17 +368,15 @@ pub struct Property {
     /// by the checker and cannot be removed by narrowing. Omitted when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub markings: Vec<MarkingId>,
-    /// A ZEN Expression over the object's other properties. A computed
-    /// property is derived and read-only: no action writes it, and it has no
-    /// default. It reads the object through `self` (`self.quantity`); the
-    /// checker parses it and types it.
+    /// A total Core program over direct properties of the current snapshot.
+    /// Its result must fit the declared type. Actions cannot write it.
     #[serde(
         default,
         deserialize_with = "present_non_null",
         skip_serializing_if = "Option::is_none"
     )]
-    #[schemars(with = "ZenExpression")]
-    pub computed: Option<ZenExpression>,
+    #[schemars(with = "CoreProgram")]
+    pub computed: Option<CoreProgram>,
     /// Optional sibling property name carrying the ISO 4217 currency code for
     /// this monetary amount property.
     #[serde(

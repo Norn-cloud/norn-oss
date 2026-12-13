@@ -121,7 +121,7 @@ fn text(value: &Value) -> Result<&str, String> {
 fn demand(ok: bool, reason: &str) -> Result<(), String> {
     if ok { Ok(()) } else { Err(reason.into()) }
 }
-fn scaled(text: &str, scale: u32) -> Result<i64, String> {
+pub(super) fn scaled(text: &str, scale: u32) -> Result<i64, String> {
     demand(
         scale <= 6 && text.len() <= 64,
         "decimal exceeds exact bounded profile",

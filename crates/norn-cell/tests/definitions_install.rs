@@ -131,15 +131,8 @@ fn integer_property(id: &str, default: Option<i64>) -> Json {
 fn text_property(id: &str) -> Json {
     json!({"id": id, "type": {"kind": "text"}})
 }
-fn invariant(id: &str, expression: &str, message: &str) -> Json {
-    json!([{"id": id, "expression": expression, "message": message}])
-}
 fn non_negative_total() -> Json {
-    invariant(
-        "non_negative_total",
-        "self.total >= 0",
-        "total must be non-negative",
-    )
+    j(ADDED_INV)["invariants"].take()
 }
 
 fn total_invariant_model(include_total: bool, default_total: Option<i64>, with_inv: bool) -> Model {
@@ -651,8 +644,8 @@ fn live_owned_collections_allow_only_bound_widening() {
     }
 }
 
-const ADDED_INV: &str = r#"{"name":"defs.Added","extends":"defs.Item","invariants":[{"id":"non_negative_total","expression":"self.total >= 0","message":"nonnegative"}]}"#;
-const QUAL_INV: &str = r#"{"name":"defs.Item","properties":[{"id":"name","type":{"kind":"text"}}],"invariants":[{"id":"name_invariant","classification":"quality","expression":"false","message":"q"}]}"#;
+const ADDED_INV: &str = r#"{"name":"defs.Added","extends":"defs.Item","invariants":[{"id":"non_negative_total","classification":"integrity","rule":{"ruleId":"non_negative_total","ruleVersion":"3","params":{},"output":{"kind":"bool"},"program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"read","path":{"alias":"self","property":"total"}}},{"id":1,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"const","value":{"kind":"int","value":0}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":0,"rhs":1}}],"result":2}}},"message":"total must be non-negative"}]}"#;
+const QUAL_INV: &str = r#"{"name":"defs.Item","properties":[{"id":"name","type":{"kind":"text"}}],"invariants":[{"id":"name_invariant","classification":"quality","rule":{"ruleId":"name_invariant","ruleVersion":"3","params":{},"output":{"kind":"bool"},"program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":false}}}],"result":0}}},"message":"q"}]}"#;
 
 #[test]
 fn invariant_scans_skip_unaffected_types_and_enforce_budgets() {
@@ -688,16 +681,17 @@ fn invariant_scans_skip_unaffected_types_and_enforce_budgets() {
     );
     assert!(s.obj(MAIN_WORLD, ITEM, "row-0").is_some());
 
-    for (rows, len, expr) in [
-        (35, 1, "false"),
-        (4_096, 1, "true"),
-        (4_097, 1, "true"),
-        (128, 10_000, "len(self.name) >= 0"),
+    let rules = j(include_str!("../../../fixtures/law-ir/name-scan.json"));
+    for (rows, len, case) in [
+        (35, 1, "reject"),
+        (4_096, 1, "accept"),
+        (4_097, 1, "accept"),
+        (128, 10_000, "length"),
     ] {
         let mut s = seeded(&model(false), "u");
         seed_batch(&mut s, 2, MAIN_WORLD, named(rows, &"n".repeat(len)), vec![]);
         let mut def = item_type(vec![text_property("name")]);
-        def["invariants"] = invariant("name_invariant", expr, "m");
+        def["invariants"] = json!([{"id":"name_invariant","classification":"integrity","rule":rules[case],"message":"m"}]);
         match (
             rows,
             check_and_install(&mut s, &model_from_json(vec![def]), 1, 3),
@@ -1128,7 +1122,12 @@ fn live_upgrade_preserves_rows_and_refuses_tightening_and_stale_callers() {
     let v1 = total_invariant_model(true, None, false);
     let version = |minimum| {
         let mut row = item_type(vec![text_property("name"), integer_property("total", None), null_text("note")]);
-        row["invariants"] = invariant("minimum", &format!("self.total >= {minimum}"), "minimum total");
+        let mut inv=non_negative_total();
+        inv[0]["id"]=json!("minimum");
+        inv[0]["rule"]["ruleId"]=json!("minimum");
+        inv[0]["rule"]["program"]["body"]["lets"][1]["op"]["value"]["value"]=json!(minimum);
+        inv[0]["message"]=json!("minimum total");
+        row["invariants"]=inv;
         model_from_json(vec![row])
     };
     let mut store = seeded(&v1, "v1");

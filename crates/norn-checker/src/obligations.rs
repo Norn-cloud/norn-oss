@@ -966,23 +966,20 @@ impl Challenge {
 )]
 mod exact_identity_tests {
     use super::*;
+    use crate::lifecycle_guard::evaluate_runtime_row;
 
     fn documents() -> Vec<Value> {
-        let mut values: Vec<Value> =
-            serde_json::from_str(include_str!("../../../fixtures/law-ir/entities.json"))
-                .expect("entities");
-        values.extend(
-            serde_json::from_str::<Vec<Value>>(include_str!("../../../fixtures/law-ir/laws.json"))
-                .expect("laws"),
-        );
-        values
+        [
+            include_str!("../../../fixtures/law-ir/entities.json"),
+            include_str!("../../../fixtures/law-ir/laws.json"),
+        ]
+        .into_iter()
+        .flat_map(|doc| serde_json::from_str::<Vec<Value>>(doc).expect("fixture"))
+        .collect()
     }
 
     fn typed(values: Vec<Value>) -> Vec<ArtifactEnvelope> {
-        values
-            .into_iter()
-            .map(|v| serde_json::from_value(v).expect("artifact"))
-            .collect()
+        serde_json::from_value(Value::Array(values)).expect("artifacts")
     }
 
     #[test]
@@ -993,35 +990,28 @@ mod exact_identity_tests {
             norn_canonical::canonical_json_of(&json!(composed)).expect("Norn1"),
             norn_canonical::canonical_json_of(&json!(decomposed)).expect("Norn1")
         );
-        for (expression, expected) in [(composed, true), (decomposed, false)] {
-            assert_eq!(
-                norn_expr::Expression::compile(expression)
-                    .expect("compile")
-                    .evaluate(
-                        &norn_expr::Value::Null,
-                        norn_expr::EvaluationBudget::new(1_000)
-                    )
-                    .expect("evaluate")
-                    .value(),
-                &norn_expr::Value::Bool(expected)
-            );
-        }
-        let make = |expression: &str| {
+        let make = |expression: &str, literal: &str, expected: bool| {
             let mut values = documents();
             values[3]["payload"]["response"]["expression"] = json!(expression);
-            values[1]["payload"]["objectType"]["invariants"][0]["expression"] = json!(expression);
-            typed(values)
+            let mut rule: Value = serde_json::from_str(include_str!(
+                "../../../fixtures/law-ir/utf8-length-rule.json"
+            ))
+            .expect("rule");
+            rule["program"]["body"]["lets"][0]["op"]["value"]["value"] = json!(literal);
+            let program = serde_json::from_value(rule["program"].clone()).expect("program");
+            let digest = crate::lifecycle_guard::fingerprint(&program).expect("guard digest");
+            let mut budget = 1_000;
+            let empty = norn_ir::RuntimeObject::new();
+            assert_eq!(
+                evaluate_runtime_row(&program, &empty, &mut budget),
+                Ok(expected)
+            );
+            values[1]["payload"]["objectType"]["invariants"][0]["rule"] = rule;
+            (typed(values), digest)
         };
-        let left = make(composed);
-        let right = make(decomposed);
-        assert_eq!(
-            crate::ArtifactRef::of(&left[3]).expect("ordinary"),
-            crate::ArtifactRef::of(&right[3]).expect("ordinary")
-        );
-        assert_eq!(
-            crate::ArtifactRef::of(&left[1]).expect("ordinary"),
-            crate::ArtifactRef::of(&right[1]).expect("ordinary")
-        );
+        let (left, first) = make(composed, "é", true);
+        let (right, second) = make(decomposed, "e\u{301}", false);
+        assert_ne!(first, second);
         assert_ne!(
             law_refs(&left, &[]).expect("laws"),
             law_refs(&right, &[]).expect("laws")
@@ -1046,14 +1036,14 @@ mod exact_identity_tests {
         };
         let left_closure = closure(&left);
         let right_closure = closure(&right);
-        assert_ne!(
-            left_closure[&left[3].artifact_id],
-            right_closure[&right[3].artifact_id]
-        );
-        assert_ne!(
-            left_closure[&left[1].artifact_id],
-            right_closure[&right[1].artifact_id]
-        );
+        for idx in [1, 3] {
+            let (a, b) = (&left[idx], &right[idx]);
+            assert_eq!(
+                crate::ArtifactRef::of(a).expect("ordinary"),
+                crate::ArtifactRef::of(b).expect("ordinary")
+            );
+            assert_ne!(left_closure[&a.artifact_id], right_closure[&b.artifact_id]);
+        }
         let challenge = |artifacts: &[ArtifactEnvelope]| {
             let source =
                 DefinitionSource::parse(&serde_json::to_string(artifacts).expect("source"), "[]")

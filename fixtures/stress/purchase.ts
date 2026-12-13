@@ -19,7 +19,11 @@ export const Purchase = Norn.type({
     immutable: ["received", "cancelled"], transitions: [
       { id: "approve", from: ["draft"], to: "approved" },
       { id: "receive", from: ["approved"], to: "received",
-        guards: [Norn.expression(Order, x => x.received === x.ordered)] },
+        guards: [{ params: [], body: { lets: [
+          {id: 0, ty: {kind: "quantity", amount: {scale: 0, lo: "-79228162514264337593543950335", hi: "79228162514264337593543950335"}, unit: {system: "ucum", code: "1"}}, op: {kind: "read", path: {alias: "self", property: "received"}}},
+          {id: 1, ty: {kind: "quantity", amount: {scale: 0, lo: "-79228162514264337593543950335", hi: "79228162514264337593543950335"}, unit: {system: "ucum", code: "1"}}, op: {kind: "read", path: {alias: "self", property: "ordered"}}},
+          {id: 2, ty: {kind: "bool"}, op: {kind: "bin", fun: "eq", lhs: 0, rhs: 1}},
+        ], result: 2 } }] },
       { id: "cancel", from: ["draft", "approved"], to: "cancelled" },
     ] }],
 })

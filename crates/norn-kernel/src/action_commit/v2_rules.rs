@@ -21,8 +21,8 @@ use norn_ir::v2::idx::{Idx, ValueId};
 use norn_ir::v2::label::{IfcSummary, ImplicitRead, LabelExpr, LabelSet};
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{
-    ArtifactEnvelope, ArtifactKind, JsonValue, MarkingId, MarkingIr, ObjectTypeName, PropertyId,
-    RuntimeValue, SettingValue, SliceDeclaration, SliceKey,
+    ArtifactEnvelope, ArtifactKind, ConstraintClass, Invariant, JsonValue, MarkingId, MarkingIr,
+    ObjectTypeName, PropertyId, RuntimeValue, SettingValue, SliceDeclaration, SliceKey,
 };
 use serde::Deserialize;
 
@@ -134,6 +134,8 @@ struct ObjectWire {
     links: Vec<LinkWire>,
     #[serde(default)]
     lifecycles: Vec<V2Lifecycle>,
+    #[serde(default)]
+    invariants: Vec<Invariant>,
 }
 
 #[derive(Deserialize)]
@@ -167,10 +169,22 @@ struct LedgerWire {
     law: Option<RulePayloadV3>,
 }
 
+fn reject_extension_invariants<'de, D: serde::Deserializer<'de>>(_: D) -> Result<(), D::Error> {
+    Err(serde::de::Error::custom(
+        "declare classified invariants on objectType",
+    ))
+}
+
 #[derive(Deserialize)]
 struct ObjectExt {
-    #[serde(default)]
-    invariants: Vec<RulePayloadV3>,
+    /// Reject the superseded unclassified extension form; invariants now live
+    /// on EntityIR object/interface declarations as classified wrappers.
+    #[serde(
+        default,
+        rename = "invariants",
+        deserialize_with = "reject_extension_invariants"
+    )]
+    _unclassified: (),
     #[serde(default)]
     markings: Vec<MarkingId>,
     #[serde(default)]
@@ -260,7 +274,6 @@ impl V2Policy {
                         .extend(ext.no_overlap);
                 }
                 if let Some(declared) = ext.object {
-                    laws.extend(declared.invariants);
                     if let Some(tz) = declared.timezone {
                         policy.timezones.insert(object.name.clone(), tz);
                     }
@@ -276,6 +289,29 @@ impl V2Policy {
                             .or_default()
                             .extend(property.markings);
                     }
+                }
+            }
+            for invariant in object.invariants {
+                if invariant.rule.rule_id != invariant.id.as_str()
+                    || !invariant.binds_owner(object.name.as_str())
+                {
+                    return Err(format!(
+                        "{}: invariant {} has an invalid snapshot binding",
+                        artifact.artifact_id,
+                        invariant.id.as_str()
+                    ));
+                }
+                if invariant.classification == ConstraintClass::Integrity {
+                    let mut rule = invariant.rule;
+                    rule.rule_id = Invariant::law_id(object.name.as_str(), invariant.id.as_str());
+                    if rule.slice.is_empty() {
+                        rule.slice.push(Invariant::snapshot(object.name.clone()));
+                    }
+                    policy
+                        .laws
+                        .entry(object.name.clone())
+                        .or_default()
+                        .push(rule);
                 }
             }
         }

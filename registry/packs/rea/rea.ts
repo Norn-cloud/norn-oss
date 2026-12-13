@@ -1,15 +1,163 @@
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 
-const QuantityAndMeasure = Schema.Struct({
-  quantity: Norn.decimal(6),
-  unit: Schema.NullOr(Schema.String),
-  currency: Schema.NullOr(Schema.String),
-})
+const REA_NONNEGATIVE_QUANTITY_PROGRAM = {
+  "params": [],
+  "body": {
+    "lets": [
+      {"id":0,"ty":{"kind":"decimal","scale":6,"lo":"-999999999999999.999999","hi":"999999999999999.999999"},"op":{"kind":"read","path":{"alias":"self","property":"quantity"}}},
+      {"id":1,"ty":{"kind":"decimal","scale":6,"lo":"-999999999999999.999999","hi":"999999999999999.999999"},"op":{"kind":"const","value":{"kind":"decimal","value":"0"}}},
+      {"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":0,"rhs":1}}
+    ],
+    "result": 2
+  }
+} as const
 
-const MoneyAmount = Schema.Struct({
-  amount: Norn.decimal(6),
-})
+const REA_POSITIVE_QUANTITY_PROGRAM = {
+  "params": [],
+  "body": {
+    "lets": [
+      {"id":0,"ty":{"kind":"decimal","scale":6,"lo":"-999999999999999.999999","hi":"999999999999999.999999"},"op":{"kind":"read","path":{"alias":"self","property":"quantity"}}},
+      {"id":1,"ty":{"kind":"decimal","scale":6,"lo":"-999999999999999.999999","hi":"999999999999999.999999"},"op":{"kind":"const","value":{"kind":"decimal","value":"0"}}},
+      {"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}}
+    ],
+    "result": 2
+  }
+} as const
+
+const REA_SINGLE_MEASURE_PROGRAM = {
+  "params": [],
+  "body": {
+    "lets": [
+      {"id":0,"ty":{"kind":"option","inner":{"kind":"text","maxBytes":256}},"op":{"kind":"read","path":{"alias":"self","property":"unit"}}},
+      {"id":1,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":0}},
+      {"id":2,"ty":{"kind":"option","inner":{"kind":"text","maxBytes":560}},"op":{"kind":"read","path":{"alias":"self","property":"currency"}}},
+      {"id":3,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":2}},
+      {"id":4,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"not","arg":1}},
+      {"id":5,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"not","arg":3}},
+      {"id":6,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"and","lhs":1,"rhs":5}},
+      {"id":7,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"and","lhs":4,"rhs":3}},
+      {"id":8,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"or","lhs":6,"rhs":7}}
+    ],
+    "result": 8
+  }
+} as const
+
+const REA_NONZERO_AMOUNT_PROGRAM = {
+  "params": [],
+  "body": {
+    "lets": [
+      {"id":0,"ty":{"kind":"decimal","scale":6,"lo":"-999999999999999.999999","hi":"999999999999999.999999"},"op":{"kind":"read","path":{"alias":"self","property":"amount"}}},
+      {"id":1,"ty":{"kind":"decimal","scale":6,"lo":"-999999999999999.999999","hi":"999999999999999.999999"},"op":{"kind":"const","value":{"kind":"decimal","value":"0"}}},
+      {"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ne","lhs":0,"rhs":1}}
+    ],
+    "result": 2
+  }
+} as const
+
+const REA_POSITIVE_AMOUNT_PROGRAM = {
+  "params": [],
+  "body": {
+    "lets": [
+      {"id":0,"ty":{"kind":"decimal","scale":6,"lo":"-999999999999999.999999","hi":"999999999999999.999999"},"op":{"kind":"read","path":{"alias":"self","property":"amount"}}},
+      {"id":1,"ty":{"kind":"decimal","scale":6,"lo":"-999999999999999.999999","hi":"999999999999999.999999"},"op":{"kind":"const","value":{"kind":"decimal","value":"0"}}},
+      {"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}}
+    ],
+    "result": 2
+  }
+} as const
+
+const CORE_RESOURCE_NON_NEGATIVE_QUANTITY_RULE = {
+  ruleId: "non_negative_quantity",
+  ruleVersion: "3",
+  params: {},
+  output: { kind: "bool" },
+  slice: [{ name: "self", objectType: "core.Resource", key: "triggerObject" }],
+  program: REA_NONNEGATIVE_QUANTITY_PROGRAM,
+} as const
+
+const CORE_RESOURCE_SINGLE_MEASURE_RULE = {
+  ruleId: "single_measure",
+  ruleVersion: "3",
+  params: {},
+  output: { kind: "bool" },
+  slice: [{ name: "self", objectType: "core.Resource", key: "triggerObject" }],
+  program: REA_SINGLE_MEASURE_PROGRAM,
+} as const
+
+const CORE_COMMITMENT_POSITIVE_QUANTITY_RULE = {
+  ruleId: "positive_quantity",
+  ruleVersion: "3",
+  params: {},
+  output: { kind: "bool" },
+  slice: [{ name: "self", objectType: "core.Commitment", key: "triggerObject" }],
+  program: REA_POSITIVE_QUANTITY_PROGRAM,
+} as const
+
+const CORE_COMMITMENT_SINGLE_MEASURE_RULE = {
+  ruleId: "single_measure",
+  ruleVersion: "3",
+  params: {},
+  output: { kind: "bool" },
+  slice: [{ name: "self", objectType: "core.Commitment", key: "triggerObject" }],
+  program: REA_SINGLE_MEASURE_PROGRAM,
+} as const
+
+const CORE_HOLD_POSITIVE_QUANTITY_RULE = {
+  ruleId: "positive_quantity",
+  ruleVersion: "3",
+  params: {},
+  output: { kind: "bool" },
+  slice: [{ name: "self", objectType: "core.Hold", key: "triggerObject" }],
+  program: REA_POSITIVE_QUANTITY_PROGRAM,
+} as const
+
+const CORE_HOLD_SINGLE_MEASURE_RULE = {
+  ruleId: "single_measure",
+  ruleVersion: "3",
+  params: {},
+  output: { kind: "bool" },
+  slice: [{ name: "self", objectType: "core.Hold", key: "triggerObject" }],
+  program: REA_SINGLE_MEASURE_PROGRAM,
+} as const
+
+const CORE_ECONOMICEVENT_POSITIVE_QUANTITY_RULE = {
+  ruleId: "positive_quantity",
+  ruleVersion: "3",
+  params: {},
+  output: { kind: "bool" },
+  slice: [{ name: "self", objectType: "core.EconomicEvent", key: "triggerObject" }],
+  program: REA_POSITIVE_QUANTITY_PROGRAM,
+} as const
+
+const CORE_ECONOMICEVENT_SINGLE_MEASURE_RULE = {
+  ruleId: "single_measure",
+  ruleVersion: "3",
+  params: {},
+  output: { kind: "bool" },
+  slice: [{ name: "self", objectType: "core.EconomicEvent", key: "triggerObject" }],
+  program: REA_SINGLE_MEASURE_PROGRAM,
+} as const
+
+const CORE_LEDGEREFFECT_NON_ZERO_AMOUNT_RULE = {
+  ruleId: "non_zero_amount",
+  ruleVersion: "3",
+  params: {},
+  output: { kind: "bool" },
+  slice: [{ name: "self", objectType: "core.LedgerEffect", key: "triggerObject" }],
+  program: REA_NONZERO_AMOUNT_PROGRAM,
+} as const
+
+const CORE_CLAIM_POSITIVE_AMOUNT_RULE = {
+  ruleId: "positive_amount",
+  ruleVersion: "3",
+  params: {},
+  output: { kind: "bool" },
+  slice: [{ name: "self", objectType: "core.Claim", key: "triggerObject" }],
+  program: REA_POSITIVE_AMOUNT_PROGRAM,
+} as const
+
+
 
 export const Agent = Norn.interfaceType({
   name: "core.Agent",
@@ -71,15 +219,14 @@ export const Resource = Norn.interfaceType({
     {
       id: "non_negative_quantity",
       message: "A resource quantity must be non-negative.",
-      expression: Norn.expression(QuantityAndMeasure, (self) => self.quantity >= 0),
+      classification: "integrity",
+      rule: CORE_RESOURCE_NON_NEGATIVE_QUANTITY_RULE,
     },
     {
       id: "single_measure",
       message: "A resource must carry either a unit or a currency, never both or neither.",
-      expression: Norn.expression(
-        QuantityAndMeasure,
-        (self) => (self.unit !== null && self.currency === null) || (self.unit === null && self.currency !== null),
-      ),
+      classification: "integrity",
+      rule: CORE_RESOURCE_SINGLE_MEASURE_RULE,
     },
   ],
 })
@@ -110,15 +257,14 @@ export const Commitment = Norn.interfaceType({
     {
       id: "positive_quantity",
       message: "A commitment quantity must be strictly positive.",
-      expression: Norn.expression(QuantityAndMeasure, (self) => self.quantity > 0),
+      classification: "integrity",
+      rule: CORE_COMMITMENT_POSITIVE_QUANTITY_RULE,
     },
     {
       id: "single_measure",
       message: "A commitment must carry either a unit or a currency, never both or neither.",
-      expression: Norn.expression(
-        QuantityAndMeasure,
-        (self) => (self.unit !== null && self.currency === null) || (self.unit === null && self.currency !== null),
-      ),
+      classification: "integrity",
+      rule: CORE_COMMITMENT_SINGLE_MEASURE_RULE,
     },
   ],
   lifecycles: [
@@ -168,15 +314,14 @@ export const Hold = Norn.interfaceType({
     {
       id: "positive_quantity",
       message: "A hold quantity must be strictly positive.",
-      expression: Norn.expression(QuantityAndMeasure, (self) => self.quantity > 0),
+      classification: "integrity",
+      rule: CORE_HOLD_POSITIVE_QUANTITY_RULE,
     },
     {
       id: "single_measure",
       message: "A hold must carry either a unit or a currency, never both or neither.",
-      expression: Norn.expression(
-        QuantityAndMeasure,
-        (self) => (self.unit !== null && self.currency === null) || (self.unit === null && self.currency !== null),
-      ),
+      classification: "integrity",
+      rule: CORE_HOLD_SINGLE_MEASURE_RULE,
     },
   ],
   lifecycles: [
@@ -227,15 +372,14 @@ export const EconomicEvent = Norn.interfaceType({
     {
       id: "positive_quantity",
       message: "An economic event quantity must be strictly positive.",
-      expression: Norn.expression(QuantityAndMeasure, (self) => self.quantity > 0),
+      classification: "integrity",
+      rule: CORE_ECONOMICEVENT_POSITIVE_QUANTITY_RULE,
     },
     {
       id: "single_measure",
       message: "An economic event must carry either a unit or a currency, never both or neither.",
-      expression: Norn.expression(
-        QuantityAndMeasure,
-        (self) => (self.unit !== null && self.currency === null) || (self.unit === null && self.currency !== null),
-      ),
+      classification: "integrity",
+      rule: CORE_ECONOMICEVENT_SINGLE_MEASURE_RULE,
     },
   ],
 })
@@ -261,7 +405,8 @@ export const LedgerEffect = Norn.interfaceType({
     {
       id: "non_zero_amount",
       message: "A ledger effect amount must be non-zero.",
-      expression: Norn.expression(MoneyAmount, (self) => self.amount !== 0),
+      classification: "integrity",
+      rule: CORE_LEDGEREFFECT_NON_ZERO_AMOUNT_RULE,
     },
   ],
 })
@@ -291,7 +436,8 @@ export const Claim = Norn.interfaceType({
     {
       id: "positive_amount",
       message: "A claim amount must be strictly positive.",
-      expression: Norn.expression(MoneyAmount, (self) => self.amount > 0),
+      classification: "integrity",
+      rule: CORE_CLAIM_POSITIVE_AMOUNT_RULE,
     },
   ],
 })

@@ -1,7 +1,7 @@
 //! The rules agreement and grades cover: laws, norms, decisions, guards and
 //! preconditions, each with the expressions it evaluates and the typed fields they read.
 
-use super::{Field, Mismatch, Model, Report, Solver, check, check_with, model};
+use super::{Field, Mismatch, Model, Report, RuleExpression, Solver, check, check_with};
 use crate::Diagnostic;
 use crate::core_preservation::profile::{Protection, verified_protection};
 use crate::law_honesty::{LawEnforcementStatus, classify_law};
@@ -108,8 +108,8 @@ pub struct Rule {
     pub protection: RuleProtection,
     /// Whether every commit evaluates it.
     pub enforcement: RuleEnforcement,
-    /// The ZEN sources it evaluates.
-    pub expressions: Vec<String>,
+    /// Exact sources and programs it evaluates.
+    pub expressions: Vec<RuleExpression>,
     /// The numeric fields those sources read, or why they have no contract.
     pub fields: Result<BTreeMap<String, Field>, String>,
 }
@@ -156,16 +156,23 @@ fn list(value: Option<&Value>) -> &[Value] {
 }
 
 /// Declared invariant sources, keyed by `(object type, invariant id)`.
-fn invariants(payloads: &[(&ArtifactEnvelope, Value)]) -> BTreeMap<(String, String), String> {
+fn invariants(
+    payloads: &[(&ArtifactEnvelope, Value)],
+) -> BTreeMap<(String, String), RuleExpression> {
     let mut found = BTreeMap::new();
     for (_, payload) in payloads {
         let object = payload.get("objectType");
         let name = text(object.and_then(|object| object.get("name")));
         for invariant in list(object.and_then(|object| object.get("invariants"))) {
-            found.insert(
-                (name.to_owned(), text(invariant.get("id")).to_owned()),
-                text(invariant.get("expression")).to_owned(),
-            );
+            if let Some(program) = invariant
+                .pointer("/rule/program")
+                .and_then(|raw| serde_json::from_value(raw.clone()).ok())
+            {
+                found.insert(
+                    (name.to_owned(), text(invariant.get("id")).to_owned()),
+                    RuleExpression::Program(Box::new(program)),
+                );
+            }
         }
     }
     found
@@ -174,25 +181,25 @@ fn invariants(payloads: &[(&ArtifactEnvelope, Value)]) -> BTreeMap<(String, Stri
 struct Pool<'a> {
     catalog: EffectiveCatalog,
     protection: Protection,
-    invariants: BTreeMap<(String, String), String>,
+    invariants: BTreeMap<(String, String), RuleExpression>,
     rules: Vec<Rule>,
     artifact: &'a str,
 }
 
 impl Pool<'_> {
     fn law(&mut self, kind: RuleKind, law: &LawIR) {
-        let mut expressions: Vec<String> = law
+        let mut expressions: Vec<RuleExpression> = law
             .condition
             .iter()
-            .map(|condition| condition.as_str().to_owned())
+            .map(|condition| RuleExpression::Source(condition.as_str().to_owned()))
             .collect();
         if let LawModality::Until { predicate } = &law.modality {
-            expressions.push(predicate.as_str().to_owned());
+            expressions.push(RuleExpression::Source(predicate.as_str().to_owned()));
         }
         let mut fields = typed(&self.catalog, &law.subject);
         match &law.response {
             LawResponse::Predicate { expression } => {
-                expressions.push(expression.as_str().to_owned());
+                expressions.push(RuleExpression::Source(expression.as_str().to_owned()));
             }
             LawResponse::Invariant {
                 object_type,
@@ -244,14 +251,19 @@ impl Pool<'_> {
         for lifecycle in list(object.and_then(|object| object.get("lifecycles"))) {
             let property = text(lifecycle.get("property"));
             for transition in list(lifecycle.get("transitions")) {
-                let guards: Vec<String> = list(transition.get("guards"))
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect();
+                let guards = list(transition.get("guards"));
                 if guards.is_empty() {
                     continue;
                 }
+                let mut expressions = Vec::new();
+                let fields = typed(&self.catalog, name).and_then(|fields| {
+                    for guard in guards {
+                        let program = serde_json::from_value(guard.clone())
+                            .map_err(|error| error.to_string())?;
+                        expressions.push(RuleExpression::Program(Box::new(program)));
+                    }
+                    Ok(fields)
+                });
                 self.rules.push(Rule {
                     kind: RuleKind::Guard,
                     artifact_id: self.artifact.to_owned(),
@@ -260,8 +272,8 @@ impl Pool<'_> {
                         self.protection.member(self.artifact),
                     ),
                     enforcement: RuleEnforcement::Enforced,
-                    expressions: guards,
-                    fields: typed(&self.catalog, name),
+                    expressions,
+                    fields,
                 });
             }
         }
@@ -297,7 +309,10 @@ impl Pool<'_> {
                 member: "preconditions".into(),
                 protection: RuleProtection::from_protected(self.protection.member(self.artifact)),
                 enforcement: RuleEnforcement::Enforced,
-                expressions: preconditions,
+                expressions: preconditions
+                    .into_iter()
+                    .map(RuleExpression::Source)
+                    .collect(),
                 fields: Ok(input_schema_fields(payload.get("inputSchema"))),
             });
         }
@@ -454,7 +469,7 @@ fn judge(rule: &Rule, mut run: impl FnMut(&Model) -> Report) -> Verdict {
     let mut missing = None;
     let mut solver = true;
     for expression in &rule.expressions {
-        match model(expression, fields) {
+        match expression.model(fields) {
             Ok(model) => {
                 let report = run(&model);
                 solver = solver && report.solver;

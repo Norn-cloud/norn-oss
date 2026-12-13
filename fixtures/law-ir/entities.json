@@ -105,12 +105,20 @@
             "id": "amount",
             "type": {
               "kind": "integer"
+            },
+            "constraints": {
+              "min": "-9007199254740991",
+              "max": "9007199254740991"
             }
           },
           {
             "id": "approved_amount",
             "type": {
               "kind": "integer"
+            },
+            "constraints": {
+              "min": "-9007199254740991",
+              "max": "9007199254740991"
             }
           }
         ],
@@ -140,8 +148,124 @@
         "invariants": [
           {
             "id": "amount_frozen",
-            "expression": "self.status != 'approved' or self.amount == self.approved_amount",
-            "message": "Approved PO amount must match its frozen approved snapshot."
+            "message": "Approved PO amount must match its frozen approved snapshot.",
+            "classification": "integrity",
+            "rule": {
+              "ruleId": "amount_frozen",
+              "ruleVersion": "3",
+              "params": {},
+              "output": {
+                "kind": "bool"
+              },
+              "program": {
+                "params": [],
+                "body": {
+                  "lets": [
+                    {
+                      "id": 0,
+                      "ty": {
+                        "kind": "enum",
+                        "values": [
+                          "approved",
+                          "draft"
+                        ]
+                      },
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "status"
+                        }
+                      }
+                    },
+                    {
+                      "id": 1,
+                      "ty": {
+                        "kind": "enum",
+                        "values": [
+                          "approved",
+                          "draft"
+                        ]
+                      },
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "enum",
+                          "value": "approved"
+                        }
+                      }
+                    },
+                    {
+                      "id": 2,
+                      "ty": {
+                        "kind": "bool"
+                      },
+                      "op": {
+                        "kind": "bin",
+                        "fun": "ne",
+                        "lhs": 0,
+                        "rhs": 1
+                      }
+                    },
+                    {
+                      "id": 3,
+                      "ty": {
+                        "kind": "int",
+                        "lo": -9007199254740991,
+                        "hi": 9007199254740991
+                      },
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "amount"
+                        }
+                      }
+                    },
+                    {
+                      "id": 4,
+                      "ty": {
+                        "kind": "int",
+                        "lo": -9007199254740991,
+                        "hi": 9007199254740991
+                      },
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "approved_amount"
+                        }
+                      }
+                    },
+                    {
+                      "id": 5,
+                      "ty": {
+                        "kind": "bool"
+                      },
+                      "op": {
+                        "kind": "bin",
+                        "fun": "eq",
+                        "lhs": 3,
+                        "rhs": 4
+                      }
+                    },
+                    {
+                      "id": 6,
+                      "ty": {
+                        "kind": "bool"
+                      },
+                      "op": {
+                        "kind": "bin",
+                        "fun": "or",
+                        "lhs": 2,
+                        "rhs": 5
+                      }
+                    }
+                  ],
+                  "result": 6
+                }
+              }
+            }
           }
         ]
       }

@@ -493,7 +493,7 @@ mod tests {
         let (approve, refuse, pass, fail) = ("require_approval", "refuse", Some("minor"), Some("major"));
         for (source, policy, band, expected) in [(&fresh, approve, pass, None), (&fresh, approve, fail, Some(Violated)), (&partial, approve, fail, Some(Violated)), (&partial, approve, pass, Some(NeedsApproval(IncompleteScope))), (&partial, refuse, pass, Some(EvidenceMissing(IncompleteScope))), (&missing, approve, pass, Some(NeedsApproval(IncompleteScope))), (&fresh, refuse, None, Some(EvidenceMissing(IncompleteScope))), (&old, refuse, pass, Some(EvidenceMissing(StaleWatermark)))] {
             let ext = &mut entity["payload"]["extensions"]["norn.v2/1.0.0"];
-            ext["object"]["invariants"][0]["onUnknown"] = json!(policy); ext["laws"][0]["onUnknown"] = json!(policy);
+            ext["laws"][0]["onUnknown"] = json!(policy); entity["payload"]["objectType"]["invariants"][0]["rule"]["onUnknown"] = json!(policy);
             let mut mapping = json!({"kind":"field","resourceId":"inventory_csv","sourcePath":"$.sku","targetObjectKind":"treasury.CashCount","targetField":"band"});
             mapping.as_object_mut().expect("mapping").extend(source.as_object().expect("coverage").clone()); connector["payload"]["mappings"] = json!([mapping]);
             let artifacts = [entity.clone(), connector.clone()].map(|doc| serde_json::from_value(doc).expect("envelope"));

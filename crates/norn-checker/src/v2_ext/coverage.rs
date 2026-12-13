@@ -7,7 +7,7 @@ use norn_ir::v2::closure::Watermark;
 use norn_ir::{ArtifactEnvelope, ArtifactKind};
 use serde_json::Value;
 
-use super::{EXT, Site, World, array, at, decode, each_op, laws, payload_json};
+use super::{Site, World, array, at, decode, each_op, laws, payload_json};
 use crate::consistency::lcwa::{
     ClosureMode, CompletenessEnvelope, ConnectorCoverage, LcwaCheckInput, LcwaConsumer,
     LcwaConsumerKind, LcwaQueryOp, LcwaRead, MISSING_ENVELOPE, ZERO_MAX_LAG, check_lcwa,
@@ -100,7 +100,7 @@ pub(super) fn check(
         }
     }
     for (artifact, payload) in declared {
-        for (pointer, raw) in laws(at(payload, EXT)) {
+        for (pointer, raw) in laws(payload) {
             let Ok(rule) = decode(&raw) else { continue };
             let aliases: BTreeMap<_, _> = rule
                 .slice

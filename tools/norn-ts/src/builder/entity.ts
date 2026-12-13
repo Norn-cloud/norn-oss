@@ -1,4 +1,5 @@
 import type { DeonticRule } from "./deontic.ts"
+import type { CoreProgram, RulePayloadV3 } from "../v2/core-wire.ts"
 import type { Json } from "../canonical.ts"
 import { type BuildDiagnostic, Diagnostics, type SourceLocation, located } from "./diagnostics.ts"
 import { type EnvelopeOptions, type DependencyPin, envelope, pinnedDependencies } from "./envelope.ts"
@@ -108,8 +109,8 @@ export interface TransitionDecl {
   readonly description?: string
   readonly from: ReadonlyArray<string>
   readonly to: string
-  /** ZEN Expression guards (conjoined). */
-  readonly guards?: ReadonlyArray<string>
+  /** Typed, self-only CorePrograms whose conjunction admits the transition. */
+  readonly guards?: ReadonlyArray<CoreProgram>
   readonly guardRefusalCode?: string
   readonly trigger?: TransitionTrigger
   readonly mode?: "fact" | "request"
@@ -161,12 +162,13 @@ export interface LinkDecl {
 /** A link requirement on an interface: the widest target and cardinality an implementation may have. */
 export type InterfaceLinkDecl = Pick<LinkDecl, "id" | "description" | "target" | "cardinality">
 
-/** A boolean ZEN Expression required of every object type implementing an interface. */
+/** A typed Boolean rule required of every object type implementing an interface. */
 export interface InvariantDecl {
-  readonly classification?: "integrity" | "quality"
+  readonly classification: "integrity" | "quality"
   readonly id: string
   readonly description?: string
-  readonly expression: string
+  /** Typed RuleIR v3 payload; ruleId must equal id and its sole slice must be self. */
+  readonly rule: RulePayloadV3
   readonly message: string
 }
 
@@ -459,10 +461,7 @@ export function lowerEntity(def: EntityDef, options: EnvelopeOptions): EntityBui
             // Project the closed InterfaceLink members: an object-type LinkDecl
             // passed here must not leak `inverse` or `acyclic`.
             links: omitEmpty(def.links.map(({ id, description, target, cardinality }) => ({ id, description, target, cardinality: cardinalityJson(cardinality) }))),
-            invariants: omitEmpty(def.invariants.map(({ classification, ...invariant }) => ({
-              ...invariant,
-              ...(classification === undefined || classification === "integrity" ? {} : { classification }),
-            }))),
+            invariants: omitEmpty(def.invariants),
             lifecycles: omitEmpty((def.lifecycles ?? []).map(lifecycleJson)),
           },
         }

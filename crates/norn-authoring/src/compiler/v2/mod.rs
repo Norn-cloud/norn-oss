@@ -41,6 +41,7 @@ mod envelope_ext;
 mod expr;
 mod graph;
 mod guard;
+mod invariant;
 mod lambda;
 mod model;
 mod pattern;

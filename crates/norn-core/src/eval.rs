@@ -339,7 +339,7 @@ impl<'a> Machine<'a> {
             }
             Op::Un { fun, arg } => ops::unary_value(*fun, self.get(*arg)?).map_err(lift),
             Op::Bin { fun, lhs, rhs } => {
-                ops::binary_value(*fun, self.get(*lhs)?, self.get(*rhs)?).map_err(lift)
+                ops::binary_value(*fun, self.get(*lhs)?, self.get(*rhs)?, &binding.ty).map_err(lift)
             }
             Op::Div {
                 num,

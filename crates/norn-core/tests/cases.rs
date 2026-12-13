@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_core::lower_core::lower_core;
 use norn_core::{
     AdmittedCore, ContractError, CoreEnv, Date, Dec, ErrorCode, EvalExit, MAX_MANTISSA,
     SettingVersion, Settings, Totality, ValidatedInputs, Value, add_months, admit_core, eval,
@@ -16,6 +17,7 @@ use norn_ir::v2::core::{
 };
 use norn_ir::v2::idx::{Idx, IdxVec, ParamId, TableId};
 use norn_ir::v2::matching::{Arm, HitPolicyV3, MatchTable, Pat};
+use norn_ir::v2::row::{RowArithmetic, RowExpr};
 use norn_ir::v2::ty::{CoreType, IntRange};
 
 use crate::programs::{bind, dec, int, opt, path, v};
@@ -46,14 +48,26 @@ pub(crate) fn env(budget: u64) -> CoreEnv {
     }
 }
 
+#[test]
+fn nullable_row_reads_wrap_present_values_once() {
+    let key = path("row", &[], "active");
+    let ty = opt(CoreType::Bool);
+    let read = Op::Read { path: key.clone() };
+    let p = program(&[], vec![bind(0, ty.clone(), read)], 0);
+    let core = admit_core(p, &env(100)).unwrap();
+    for raw in ["null", "true", "false"] {
+        let field = norn_ir::RuntimeValue::from_json_text(raw).unwrap();
+        let value = norn_core::persisted::core(&ty, &field).unwrap();
+        let entry = value.clone().into_snapshot_read().map(|v| (key.clone(), v));
+        let reads = entry.into_iter().collect();
+        let inputs = ValidatedInputs::new(&core, vec![], reads).unwrap();
+        assert_eq!(eval(&core, &inputs).unwrap().exit, EvalExit::Value(value));
+    }
+}
+
 fn param(id: u32, index: u32, ty: CoreType) -> Let {
-    bind(
-        id,
-        ty,
-        Op::Param {
-            param: ParamId::from_raw(index),
-        },
-    )
+    let param = ParamId::from_raw(index);
+    bind(id, ty, Op::Param { param })
 }
 
 fn konst(id: u32, ty: CoreType, value: Literal) -> Let {
@@ -125,28 +139,19 @@ fn settings_read_the_one_version_active_on_their_date() {
     for (core, versions, want) in cases { assert_eq!(exit(core, versions), want); }
 }
 
+fn pair(lhs: CoreType, rhs: CoreType, out: CoreType, op: Op, budget: u64) -> AdmittedCore {
+    let inputs = [lhs.clone(), rhs.clone()];
+    let body = vec![param(0, 0, lhs), param(1, 1, rhs), bind(2, out, op)];
+    admit_core(program(&inputs, body, 2), &env(budget)).unwrap()
+}
+
 fn binary(lhs: CoreType, rhs: CoreType, out: CoreType, fun: BinOp) -> AdmittedCore {
-    admit_core(
-        program(
-            &[lhs.clone(), rhs.clone()],
-            vec![
-                param(0, 0, lhs),
-                param(1, 1, rhs),
-                bind(
-                    2,
-                    out,
-                    Op::Bin {
-                        fun,
-                        lhs: v(0),
-                        rhs: v(1),
-                    },
-                ),
-            ],
-            2,
-        ),
-        &env(1000),
-    )
-    .unwrap()
+    let op = Op::Bin {
+        fun,
+        lhs: v(0),
+        rhs: v(1),
+    };
+    pair(lhs, rhs, out, op, 1000)
 }
 
 #[test]
@@ -221,28 +226,13 @@ fn division(
     rounding: Rounding,
     scale: u8,
 ) -> AdmittedCore {
-    admit_core(
-        program(
-            &[num.clone(), den.clone()],
-            vec![
-                param(0, 0, num),
-                param(1, 1, den),
-                bind(
-                    2,
-                    out,
-                    Op::Div {
-                        num: v(0),
-                        den: v(1),
-                        rounding,
-                        scale,
-                    },
-                ),
-            ],
-            2,
-        ),
-        &env(1000),
-    )
-    .unwrap()
+    let op = Op::Div {
+        num: v(0),
+        den: v(1),
+        rounding,
+        scale,
+    };
+    pair(num, den, out, op, 1000)
 }
 
 #[test]
@@ -414,6 +404,52 @@ fn is_some_guards_narrow_options() {
     }
 }
 
+#[test]
+fn text_add_checks_utf8_bounds_and_charges_for_output() {
+    let text = |max_bytes| CoreType::Text { max_bytes };
+    let literal = |s: &str| Box::new(RowExpr::Text(s.to_owned()));
+    let expr = RowExpr::Arithmetic(RowArithmetic::Add, literal("norn"), literal("core"));
+    let lowered = lower_core(&expr, "row", &BTreeMap::new()).unwrap();
+    assert_eq!(lowered.output, text(8));
+    let core = admit_core(lowered.program, &env(100)).unwrap();
+    let joined = |s: &str| EvalExit::Value(Value::Text(s.to_owned()));
+    assert_eq!(core.totality(), Totality::Total);
+    assert_eq!(run(&core, vec![]), joined("norncore"));
+
+    let concat = |lhs, rhs, out| {
+        let op = Op::Bin {
+            fun: BinOp::Add,
+            lhs: v(0),
+            rhs: v(1),
+        };
+        pair(text(lhs), text(rhs), text(out), op, 100_000)
+    };
+    let wide = concat(600_000, 600_000, 2_000_000);
+    assert!(wide.report().cost_bound > concat(64, 64, 128).report().cost_bound);
+    let trap = EvalExit::Trap(TrapSite {
+        at: v(2),
+        kind: TrapKind::TextTooLong,
+    });
+    for (core, lhs, rhs, expected) in [
+        (concat(4, 2, 6), "🙂".into(), "é".into(), joined("🙂é")),
+        (concat(4, 1, 4), "🙂".into(), "a".into(), trap.clone()),
+        (wide, "a".repeat(600_000), "b".repeat(600_000), trap),
+    ] {
+        let args = vec![Value::Text(lhs), Value::Text(rhs)];
+        let inputs = ValidatedInputs::new(&core, args, BTreeMap::new()).unwrap();
+        let report = eval(&core, &inputs).unwrap();
+        if matches!(expected, EvalExit::Trap(_)) {
+            assert!(
+                matches!(core.totality(), Totality::Fallible {ref kinds, over_budget: false} if kinds.contains(&TrapKind::TextTooLong))
+            );
+        } else {
+            assert_eq!(core.totality(), Totality::Total);
+        }
+        assert_eq!(report.exit, expected);
+        assert!(report.fuel_used <= core.report().cost_bound);
+    }
+}
+
 #[rustfmt::skip]
 #[test]
 fn fold_fuel_is_bounded_by_list_length_and_budget() {
@@ -564,47 +600,26 @@ fn footprints_fail_closed_on_undeclared_aliases_and_track_hops() {
     let owner = path("row", &["owner", "account"], "credit");
     let ghost = path("ghost", &["a"], "x");
     let flag = path("row", &[], "flag");
-    let core = admit_core(
-        program(
-            &[],
-            vec![
-                bind(0, CoreType::Bool, Op::Exists { path: flag.clone() }),
-                bind(
-                    1,
-                    int(0, 9),
-                    Op::If {
-                        cond: v(0),
-                        then: Block {
-                            lets: vec![
-                                bind(
-                                    2,
-                                    opt(int(0, 9)),
-                                    Op::Read {
-                                        path: owner.clone(),
-                                    },
-                                ),
-                                bind(3, int(0, 9), Op::Unwrap { value: v(2) }),
-                            ],
-                            result: v(3),
-                        },
-                        otherwise: Block {
-                            lets: vec![bind(
-                                4,
-                                int(0, 9),
-                                Op::Read {
-                                    path: ghost.clone(),
-                                },
-                            )],
-                            result: v(4),
-                        },
-                    },
-                ),
-            ],
-            1,
-        ),
-        &env(1000),
-    )
-    .unwrap();
+    let read = |path| Op::Read { path };
+    let then = Block {
+        lets: vec![
+            bind(2, opt(int(0, 9)), read(owner.clone())),
+            bind(3, int(0, 9), Op::Unwrap { value: v(2) }),
+        ],
+        result: v(3),
+    };
+    let otherwise = Block {
+        lets: vec![bind(4, int(0, 9), read(ghost.clone()))],
+        result: v(4),
+    };
+    let branch = Op::If {
+        cond: v(0),
+        then,
+        otherwise,
+    };
+    let exists = Op::Exists { path: flag.clone() };
+    let body = vec![bind(0, CoreType::Bool, exists), bind(1, int(0, 9), branch)];
+    let core = admit_core(program(&[], body, 1), &env(1000)).unwrap();
     let footprints = core.footprints();
     assert_eq!(footprints.prefetch, footprints.output);
     let output = &footprints.output;

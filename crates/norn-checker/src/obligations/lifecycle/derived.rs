@@ -180,7 +180,21 @@ struct Derived {
 fn derive_domains(context: &Context<'_>, work: &mut Work) -> Result<Derived, String> {
     let (object, property) = (context.object, context.property);
     let sources = deciding_sources(object, context.laws)?;
-    let source_bytes = sources.iter().map(String::len).sum::<usize>();
+    let guard_programs = object
+        .lifecycles
+        .iter()
+        .flat_map(|machine| &machine.lifecycle.transitions)
+        .flat_map(|transition| &transition.guards);
+    let guard_bytes = guard_programs
+        .map(|guard| {
+            norn_canonical::serialize_json_verbatim(guard).map_or(usize::MAX, |bytes| bytes.len())
+        })
+        .sum::<usize>();
+    let source_bytes = sources
+        .iter()
+        .map(String::len)
+        .sum::<usize>()
+        .saturating_add(guard_bytes);
     work.charge(
         object
             .properties
@@ -189,6 +203,18 @@ fn derive_domains(context: &Context<'_>, work: &mut Work) -> Result<Derived, Str
         "domain expansion",
     )?;
     let mut read: BTreeSet<String> = BTreeSet::new();
+    for transition in object
+        .lifecycles
+        .iter()
+        .flat_map(|machine| &machine.lifecycle.transitions)
+    {
+        for path in transition.guard_reads() {
+            if path.alias != "self" || !path.hops.is_empty() {
+                return Err("lifecycle guard contains a non-local state read".into());
+            }
+            read.insert(path.property.as_str().to_owned());
+        }
+    }
     for source in &sources {
         read.extend(reads(source).ok_or("a guard or law does not parse")?);
     }
@@ -319,16 +345,6 @@ fn deciding_sources(
     laws: &[(&ArtifactEnvelope, norn_ir::LawIR)],
 ) -> Result<Vec<String>, String> {
     let mut sources = Vec::new();
-    for machine in &object.lifecycles {
-        for transition in &machine.lifecycle.transitions {
-            sources.extend(
-                transition
-                    .guards
-                    .iter()
-                    .map(|guard| guard.as_str().to_owned()),
-            );
-        }
-    }
     let is_a = |name: &str| {
         object.lineage.iter().any(|ty| ty.as_str() == name)
             || object.interfaces.iter().any(|ty| ty.as_str() == name)

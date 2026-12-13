@@ -422,16 +422,14 @@ fn collect_target_law_properties(
     };
     for invariant in catalog.invariants(&target.object_type).ok()? {
         let mut expr_props = BTreeSet::new();
-        let mut touches_created_link = false;
-        collect_expression_target_properties(
-            invariant.invariant.expression.as_str(),
-            effective,
-            &created_link_ids,
-            false,
-            &mut expr_props,
-            &mut touches_created_link,
-        )?;
-        record_if_relevant(expr_props, touches_created_link);
+        for path in invariant.invariant.rule.program.read_paths() {
+            if path.alias != "self" || !path.hops.is_empty() {
+                return None;
+            }
+            effective.property(path.property.as_str())?;
+            expr_props.insert(path.property.0);
+        }
+        record_if_relevant(expr_props, false);
     }
     for artifact in catalog.governing_laws(&target.object_type).ok()? {
         let law = crate::governing_laws::decode(catalog, artifact).ok()?;
@@ -510,18 +508,15 @@ fn collect_effect_target_properties<'a>(
                 .iter()
                 .find(|step| step.id == *transition)?;
             for guard in &step.guards {
-                if norn_expr::expression_reads(guard.as_str(), "self")
-                    .ok()?
-                    .whole_root
-                {
+                if norn_checker::lifecycle_guard::admit(guard).is_err() {
                     return None;
                 }
-                for path in norn_expr::expression_read_paths(guard.as_str(), "self").ok()? {
-                    let [property] = path.as_slice() else {
+                for path in guard.read_paths() {
+                    if path.alias != "self" || !path.hops.is_empty() {
                         return None;
-                    };
-                    effective.property(property)?;
-                    properties.insert(property.clone());
+                    }
+                    effective.property(path.property.as_str())?;
+                    properties.insert(path.property.0);
                 }
             }
             Some(TargetModification::Transition(modified))

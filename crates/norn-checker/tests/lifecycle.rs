@@ -35,7 +35,13 @@ fn read(path: &str) -> String {
 
 fn purchase_order() -> ObjectTypeDef {
     serde_json::from_str(&read("object-types/purchase-order.object-type.json"))
-        .expect("purchase order decodes")
+        .expect("purchase order JSON")
+}
+
+fn typed_guard(name: &str) -> serde_json::Value {
+    serde_json::from_str::<serde_json::Value>(include_str!("fixtures/lifecycle-typed-guards.json"))
+        .expect("typed lifecycle guard fixtures")["guards"][name]
+        .clone()
 }
 
 /// Check `object_types` as a layer over the base `base`, for `tenant`.
@@ -136,14 +142,14 @@ fn submit_guards(guards: &serde_json::Value) -> Vec<(String, String)> {
 #[test]
 fn a_subtype_lifecycle_guard_conjoins_and_is_never_dropped() {
     assert_eq!(
-        submit_guards(&serde_json::json!([
-            "self.po_number != \"\"",
-            "len(self.po_number) == 10"
+        submit_guards(&json!([
+            typed_guard("po-number-nonempty"),
+            typed_guard("len-po-number-eq-10")
         ])),
         Vec::new()
     );
     assert_eq!(
-        submit_guards(&serde_json::json!(["self.po_number != \"\""])),
+        submit_guards(&serde_json::json!([typed_guard("po-number-nonempty")])),
         Vec::new()
     );
     let drops = vec![(
@@ -151,7 +157,7 @@ fn a_subtype_lifecycle_guard_conjoins_and_is_never_dropped() {
         "/objectTypes/0/lifecycles/0/transitions/0/id".to_owned(),
     )];
     assert_eq!(submit_guards(&serde_json::json!([])), drops);
-    assert_eq!(submit_guards(&serde_json::json!(["true"])), drops);
+    assert_eq!(submit_guards(&json!([typed_guard("always-true")])), drops);
 }
 
 fn run_with_interfaces(
@@ -173,6 +179,7 @@ fn run_with_interfaces(
 }
 
 fn commitment_lifecycle(guards: &[&str], cancel_from: &[&str]) -> serde_json::Value {
+    let guards: Vec<_> = guards.iter().map(|guard| typed_guard(guard)).collect();
     ir::lifecycle(
         "status",
         &["proposed"],
@@ -186,7 +193,7 @@ fn commitment_lifecycle(guards: &[&str], cancel_from: &[&str]) -> serde_json::Va
 }
 
 fn commitment_interface() -> InterfaceDef {
-    let mut lifecycle = commitment_lifecycle(&["self.code != \"\""], &["proposed", "active"]);
+    let mut lifecycle = commitment_lifecycle(&["code-nonempty"], &["proposed", "active"]);
     lifecycle["immutable"] = json!(["fulfilled"]);
     lifecycle["endings"] = json!([
         { "state": "fulfilled", "outcome": "completed" },
@@ -195,27 +202,15 @@ fn commitment_interface() -> InterfaceDef {
     lifecycle["pathProperties"] = json!([{ "target": "fulfilled", "via": "active" }]);
     serde_json::from_value(json!({
         "name": "core.Commitment",
-        "properties": [
-            ir::primitive_property("code", "text"),
-            ir::property("status", ir::enum_type(&["proposed", "active", "fulfilled", "cancelled"]))
-        ],
+        "properties": [ir::primitive_property("code", "text"), ir::property("status", ir::enum_type(&["proposed", "active", "fulfilled", "cancelled"]))],
         "lifecycles": [lifecycle]
-    }))
-    .expect("commitment interface decodes")
+    })).expect("commitment interface decodes")
 }
 
 fn commitment_implementer(name: &str, extra: &serde_json::Value) -> ObjectTypeDef {
     let mut obj = serde_json::json!({
-        "name": name,
-        "implements": ["core.Commitment"],
-        "properties": [
-            ir::primitive_property("code", "text"),
-            {
-                "id": "status",
-                "type": ir::enum_type(&["proposed", "active", "fulfilled", "cancelled"]),
-                "default": "proposed"
-            }
-        ],
+        "name": name, "implements": ["core.Commitment"],
+        "properties": [ir::primitive_property("code", "text"), { "id": "status", "type": ir::enum_type(&["proposed", "active", "fulfilled", "cancelled"]), "default": "proposed" }],
         "identity": [ir::object_type("primary", json!(["code"]))]
     });
     if let Some(map) = extra.as_object() {
@@ -230,14 +225,16 @@ fn commitment_implementer(name: &str, extra: &serde_json::Value) -> ObjectTypeDe
 fn interface_lifecycle_diamond_meets_cleanly_and_conflicts_fail_closed() {
     let base = commitment_interface();
     let [left, right]: [InterfaceDef; 2] = [
-        ("test.LeftCommitment", "len(self.code) > 1"),
-        ("test.RightCommitment", "len(self.code) < 50"),
-    ].map(|(name, guard)| {
+        ("test.LeftCommitment", "len-code-gt-1"),
+        ("test.RightCommitment", "len-code-lt-50"),
+    ]
+    .map(|(name, guard)| {
         serde_json::from_value(json!({
             "name": name,
             "extends": ["core.Commitment"],
-            "lifecycles": [commitment_lifecycle(&["self.code != \"\"", guard], &["proposed", "active"])]
-        })).expect("diamond parent decodes")
+            "lifecycles": [commitment_lifecycle(&["code-nonempty", guard], &["proposed", "active"])]
+        }))
+        .expect("diamond parent decodes")
     });
     let join_obj = commitment_implementer(
         "test.DiamondCommitment",

@@ -50,8 +50,8 @@ use super::lifecycle_meet::{
     interface_effective_lifecycles, merge_inherited_lifecycles,
 };
 use super::object::{MEMBER_ID_PATTERN, ObjectTypeDef, PropertyId};
-use crate::ZenExpression;
 use crate::members::present_non_null;
+use crate::v2::core::{CoreProgram, ReadPath};
 
 /// Id of a [`Transition`], unique within its lifecycle. Same grammar as a
 /// property id ([`MEMBER_ID_PATTERN`]).
@@ -380,17 +380,15 @@ pub struct Transition {
     pub from: Vec<String>,
     /// The target state.
     pub to: String,
-    /// Boolean ZEN Expressions over the object's properties, evaluated on
-    /// the state before the change; the transition may be taken only when
-    /// every one holds (their conjunction). A subtype that redeclares the
-    /// transition restates every inherited guard verbatim and may append its
-    /// own, so the declaration it carries is the full effective guard set;
-    /// dropping or replacing an inherited guard is a checker error. A guard
-    /// reads the object through `self`; the checker parses it
-    /// and types it; enforcement at commit is the
-    /// kernel's. Omitted when empty.
+    /// Typed Boolean Core programs over the object's pre-transition state;
+    /// every program must return true for the transition to be taken. A
+    /// program reads the object through the `self` snapshot alias. A subtype
+    /// that redeclares a transition restates every inherited guard program
+    /// structurally and may append its own, so this is the full effective
+    /// guard set; dropping or replacing an inherited guard is a checker
+    /// error. Omitted when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub guards: Vec<ZenExpression>,
+    pub guards: Vec<CoreProgram>,
     /// GUARD-DIAGNOSTIC-1: registered T6 error code for guard refusals.
     /// Omission inherits a parent's diagnostic; guard evidence is retained.
     #[serde(
@@ -429,6 +427,22 @@ pub struct Transition {
     )]
     #[schemars(with = "String")]
     pub compensated_by: Option<TransitionId>,
+}
+
+impl Transition {
+    /// The typed state paths named by this transition's guards.
+    ///
+    /// This deliberately reports paths rather than rendering or reparsing a
+    /// source expression. Consumers can use it for admission, IFC labels and
+    /// change-impact analysis while preserving the original typed programs.
+    #[must_use]
+    pub fn guard_reads(&self) -> BTreeSet<ReadPath> {
+        let mut out = BTreeSet::new();
+        for program in &self.guards {
+            out.extend(program.read_paths());
+        }
+        out
+    }
 }
 
 impl Transition {

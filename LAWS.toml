@@ -96,7 +96,7 @@ max_escapes = 0
 [[law]]
 id = "evaluation-agreement"
 statement = "The checker and runtime interpreter agree on the result of a lowered expression, including when evaluation refuses."
-production_symbol = "norn_checker_wasm::evaluate::evaluate_expression_json"
+production_symbol = "norn_checker_wasm::evaluate_core_program_json"
 enforced_by = [
   { path = "crates/norn-checker/tests/transform_sql.rs", symbol = "a_declared_link_join_grouped_by_week_lowers_admits_and_evaluates" },
   { path = "crates/norn-checker-wasm/tests/parity.rs", symbol = "writes_native_outputs_for_the_wasm_parity_run" },

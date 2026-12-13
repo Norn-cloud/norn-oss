@@ -71,7 +71,7 @@ impl From<TransitionMode> for TransitionModeKey {
 pub struct TransitionSignature {
     /// Transition identifier (or action/event label).
     pub label: String,
-    /// Conjoined guard expressions (verbatim canonical text).
+    /// Conjoined typed guard identities (Norn1 program fingerprints).
     pub guards: Vec<String>,
     /// Optional timer or event trigger.
     pub trigger: Option<TransitionTriggerKey>,
@@ -210,7 +210,13 @@ impl DeterministicLts {
                 guards: transition
                     .guards
                     .iter()
-                    .map(|g| g.as_str().to_owned())
+                    .map(|guard| {
+                        crate::lifecycle_guard::fingerprint(guard).unwrap_or_else(|_| {
+                            norn_canonical::canonical_json_of(guard)
+                                .map(|bytes| norn_canonical::hex::encode(bytes))
+                                .unwrap_or_else(|_| "invalid-core-guard".to_owned())
+                        })
+                    })
                     .collect(),
                 trigger: transition.trigger.as_ref().map(TransitionTriggerKey::from),
                 mode: transition.mode.map(TransitionModeKey::from),

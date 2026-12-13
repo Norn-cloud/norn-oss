@@ -261,6 +261,16 @@ pub(crate) fn binary(
     b: &Abs,
     traps: &mut Traps,
 ) -> Result<(Abs, u64), String> {
+    if fun == BinOp::Add
+        && let (Abs::Text { max_bytes: left }, Abs::Text { max_bytes: right }) = (a, b)
+    {
+        return Ok((
+            Abs::Text {
+                max_bytes: left.saturating_add(*right),
+            },
+            0,
+        ));
+    }
     if let Some(op) = arith_of(fun) {
         return Ok((arith(op, a, b, traps)?, 0));
     }
@@ -304,7 +314,31 @@ fn arith_value(op: Arith, a: &Value, b: &Value) -> Result<Value, Fault> {
     }
 }
 
-pub(crate) fn binary_value(fun: BinOp, a: &Value, b: &Value) -> Result<Value, Fault> {
+pub(crate) fn binary_value(
+    fun: BinOp,
+    a: &Value,
+    b: &Value,
+    output: &norn_ir::v2::ty::CoreType,
+) -> Result<Value, Fault> {
+    if fun == BinOp::Add
+        && let (Value::Text(left), Value::Text(right)) = (a, b)
+    {
+        let norn_ir::v2::ty::CoreType::Text { max_bytes } = output else {
+            return Err(Fault::Shape);
+        };
+        let limit = norn_ir::ValueLimits::DEFAULT.effective_string_byte_bound(Some(*max_bytes));
+        let length = left
+            .len()
+            .checked_add(right.len())
+            .ok_or(Fault::Trap(TrapKind::TextTooLong))?;
+        if !u64::try_from(length).is_ok_and(|length| length <= limit) {
+            return Err(Fault::Trap(TrapKind::TextTooLong));
+        }
+        let mut joined = String::with_capacity(length);
+        joined.push_str(left);
+        joined.push_str(right);
+        return Ok(Value::Text(joined));
+    }
     if let Some(op) = arith_of(fun) {
         return arith_value(op, a, b);
     }

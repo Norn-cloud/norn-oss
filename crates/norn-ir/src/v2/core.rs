@@ -186,6 +186,79 @@ pub struct CoreProgram {
     pub body: Block,
 }
 
+impl CoreProgram {
+    /// Whether a single snapshot supplies every input, including in dormant
+    /// branches. Presence, settings and policy transforms require other hosts.
+    #[must_use]
+    pub fn is_snapshot_program(&self) -> bool {
+        fn allowed(block: &Block) -> bool {
+            block.lets.iter().all(|binding| match &binding.op {
+                Op::Read { path } => path.alias == "self" && path.hops.is_empty(),
+                Op::Exists { .. }
+                | Op::ReadSetting { .. }
+                | Op::Param { .. }
+                | Op::Declassify { .. }
+                | Op::Endorse { .. } => false,
+                Op::If {
+                    then, otherwise, ..
+                } => allowed(then) && allowed(otherwise),
+                Op::Fold { step, .. } => allowed(step),
+                Op::Const { .. }
+                | Op::Un { .. }
+                | Op::Bin { .. }
+                | Op::Div { .. }
+                | Op::DateAddMonths { .. }
+                | Op::Match { .. }
+                | Op::Unwrap { .. }
+                | Op::Field { .. } => true,
+            })
+        }
+        self.params.is_empty()
+            && allowed(&self.body)
+            && self.tables.iter().all(|table| {
+                table
+                    .arms
+                    .iter()
+                    .all(|arm| arm.guard.as_ref().is_none_or(allowed) && allowed(&arm.body))
+            })
+    }
+
+    /// Every read or presence-check path named by this program, including
+    /// nested conditional, fold and match blocks.
+    #[must_use]
+    pub fn read_paths(&self) -> BTreeSet<ReadPath> {
+        fn visit(current: &Block, out: &mut BTreeSet<ReadPath>) {
+            for binding in &current.lets {
+                match &binding.op {
+                    Op::Read { path } | Op::Exists { path } => {
+                        out.insert(path.clone());
+                    }
+                    Op::If {
+                        then, otherwise, ..
+                    } => {
+                        visit(then, out);
+                        visit(otherwise, out);
+                    }
+                    Op::Fold { step, .. } => visit(step, out),
+                    _ => {}
+                }
+            }
+        }
+
+        let mut out = BTreeSet::new();
+        visit(&self.body, &mut out);
+        for table in &self.tables {
+            for arm in &table.arms {
+                if let Some(guard) = &arm.guard {
+                    visit(guard, &mut out);
+                }
+                visit(&arm.body, &mut out);
+            }
+        }
+        out
+    }
+}
+
 /// A named, typed program input.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -242,6 +315,8 @@ pub enum UnOp {
 }
 
 /// A binary operator; arithmetic is checked and traps instead of wrapping.
+/// `Add` also concatenates two text operands, with the result checked against
+/// its declared UTF-8 byte limit and charged in proportion to its bound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum BinOp {

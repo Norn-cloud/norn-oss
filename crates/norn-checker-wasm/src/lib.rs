@@ -2,11 +2,10 @@
 //! TypeScript extractor, jdm-editor, the playground, and SDKs call instead of
 //! linking checker internals.
 //!
-//! Every function takes JSON text and returns JSON text, so no `serde`,
-//! `norn-ir`, or `zen-*` type crosses the boundary. The functions here are
+//! Every function takes JSON text and returns JSON text, so Rust types stay behind the boundary. The functions here are
 //! plain Rust; on `wasm32` the `wasm` module exports each one to
 //! JavaScript under its camel-case name (`checkArtifactSet`,
-//! `lifecycleDiagrams`, `checkExpression`, `checkAgent`, `version`, and so
+//! `lifecycleDiagrams`, `checkCoreProgram`, `evaluateCoreProgram`, `checkAgent`, `version`, and so
 //! on). A native C ABI over the
 //! same functions is follow-up work (see the crate README).
 //!
@@ -16,16 +15,9 @@
 //! is compact `serde_json` text (sorted keys). The CI job `checker-wasm`
 //! asserts the equality on the fixture cases in `tests/parity/cases.json`.
 //!
-//! Invalid *input* (text that is not JSON, a wrong shape, an unknown expected
-//! type) is an [`AbiError`] (a thrown `Error` in JavaScript). Invalid
+//! Invalid *input* (text that is not JSON, a wrong shape, or a program refused
+//! by Core admission) is an [`AbiError`] (a thrown `Error` in JavaScript). Invalid
 //! *artifacts* are findings in the output, never an error.
-
-//!
-//! Without its default `checker` feature the crate is the ZEN engine alone: only
-//! [`evaluate_expression_json`] (`evaluateExpression`), the same function the full package
-//! exports, over `norn-expr` (one evaluator). Page machines load that build
-//! (`crates/norn-checker-wasm/scripts/build-pkg.sh` with `NORN_WASM_ENGINE=1`); `tests/parity/engine-parity.mjs` holds the
-//! two builds to the same answers.
 
 #[cfg(feature = "checker")]
 mod analysis;
@@ -63,8 +55,13 @@ mod ui;
 #[cfg(feature = "checker")]
 pub use ui::renderer_capabilities_json;
 
-mod evaluate;
-pub use evaluate::{EVALUATION_FORMAT, evaluate_expression_json};
+#[cfg(feature = "checker")]
+mod core_program;
+#[cfg(feature = "checker")]
+pub use core_program::{
+    CORE_EVALUATION_FORMAT, CORE_PROGRAM_FORMAT, check_core_program_json,
+    evaluate_core_program_json,
+};
 
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;

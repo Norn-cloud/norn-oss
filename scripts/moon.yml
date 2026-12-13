@@ -177,7 +177,6 @@ tasks:
       - "authoring:dev-host"
       - "wasm:demo"
       - "wasm:compare-checker"
-      - "wasm:compare-engine"
       - "wasm:compare-cell"
       - "~:clients"
       - "rust:clippy"

@@ -13,6 +13,8 @@ mod endorsements;
 pub use endorsements::{ActionEndorsement, action_endorsements};
 mod flow_text;
 pub mod law_flow;
+mod obligations;
+pub(crate) use obligations::laws;
 mod view;
 
 use flow_text::{blame, describe, release};
@@ -90,7 +92,7 @@ pub struct V2Law {
 pub fn v2_laws(artifacts: &[ArtifactEnvelope]) -> Vec<V2Law> {
     let mut out = Vec::new();
     for (artifact, payload) in extensions(artifacts) {
-        for (_, rule) in laws(at(&payload, EXT)) {
+        for (_, rule) in laws(&payload) {
             let law_id = at(&rule, "/ruleId").as_str().unwrap_or_default().to_owned();
             let refusal = match decode(&rule) {
                 Ok(payload) => ProgramFacts::admit_rule(&payload, &env(&payload.slice))
@@ -130,6 +132,13 @@ pub fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<D
             artifact: &artifact.artifact_id,
             out: &mut out,
         };
+        if ext.pointer("/object/invariants").is_some() {
+            site.push(
+                codes::CORE_ADMIT,
+                &format!("{SLOT}/object/invariants"),
+                "declare classified invariants on objectType".to_owned(),
+            );
+        }
         for (suffix, msg) in law_flow::bad_timezones(ext) {
             site.push(codes::CORE_ADMIT, &format!("{SLOT}{suffix}"), msg);
         }
@@ -139,7 +148,7 @@ pub fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<D
         for (index, view) in array(at(ext, "/views")).iter().enumerate() {
             world.view(&mut site, index, view, at(ext, "/object/name").as_str());
         }
-        for (pointer, rule) in laws(ext) {
+        for (pointer, rule) in laws(payload) {
             if let Some((payload, facts)) = site.admit(&pointer, &rule, &env_of(&rule)) {
                 site.matches(&pointer, &payload.rule_id, &facts);
             }
@@ -231,10 +240,14 @@ impl World {
                 && let Some(name) = at(object, "/name").as_str()
             {
                 objects.insert(name.to_owned(), object.clone());
-                let rules = laws(ext).into_iter().map(|(_, rule)| rule).collect();
+                let rules: Vec<_> = laws(&payload).into_iter().map(|(_, rule)| rule).collect();
                 governed.insert(name.to_owned(), rules);
             } else if let Some((name, object)) = law_flow::entity_object_shape(&payload) {
-                objects.entry(name).or_insert(object);
+                let rules: Vec<_> = laws(&payload).into_iter().map(|(_, rule)| rule).collect();
+                objects.entry(name.clone()).or_insert(object);
+                if !rules.is_empty() {
+                    governed.entry(name).or_insert(rules);
+                }
             }
             if let Some(id) = at(&payload, "/policyId").as_str()
                 && let Ok(mut rules) = decode_policy_reveal_rules(artifact)
@@ -866,26 +879,6 @@ fn programs(action: &Value) -> Vec<Program<'_>> {
     out
 }
 
-/// Every v2 invariant, law and ledger law of one extension, with its pointer.
-pub(crate) fn laws(ext: &Value) -> Vec<(String, Value)> {
-    let mut out = Vec::new();
-    for (index, rule) in array(at(ext, "/object/invariants")).iter().enumerate() {
-        out.push((format!("{SLOT}/object/invariants/{index}"), rule.clone()));
-    }
-    for (index, rule) in array(at(ext, "/laws")).iter().enumerate() {
-        out.push((format!("{SLOT}/laws/{index}"), rule.clone()));
-    }
-    for (index, ledger) in array(at(ext, "/ledgers")).iter().enumerate() {
-        if at(ledger, "/law").is_object() {
-            out.push((
-                format!("{SLOT}/ledgers/{index}/law"),
-                at(ledger, "/law").clone(),
-            ));
-        }
-    }
-    out
-}
-
 pub(crate) fn decode(rule: &Value) -> Result<RulePayloadV3, String> {
     RulePayloadV3::decode(rule.clone()).map_err(|error| format!("v2 rule does not decode: {error}"))
 }
@@ -910,7 +903,11 @@ fn extensions(artifacts: &[ArtifactEnvelope]) -> Vec<(&ArtifactEnvelope, Value)>
     artifacts
         .iter()
         .map(|artifact| (artifact, payload_json(artifact)))
-        .filter(|(_, payload)| payload.pointer(EXT).is_some())
+        .filter(|(artifact, payload)| {
+            payload.pointer(EXT).is_some()
+                || (artifact.kind() == norn_ir::ArtifactKind::Entity
+                    && !array(at(payload, "/objectType/invariants")).is_empty())
+        })
         .collect()
 }
 

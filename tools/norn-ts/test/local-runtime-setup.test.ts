@@ -100,7 +100,7 @@ function startReleaseServer(platform: string, overrides: {
       "norn_checker_wasm.js":
         'export function initSync() {}\n'
         + 'export function checkArtifactSet() { return JSON.stringify({ format: "norn-check/1", admitted: true, diagnostics: { diagnostics: [] }, receipt: null, receiptSha256: null }) }\n'
-        + `export function version() { return JSON.stringify({ abi: "norn-checker-abi/1", fixture: ${JSON.stringify(fixtureTag)} }) }\n`,
+        + `export function version() { return JSON.stringify({ abi: "norn-checker-abi/2", fixture: ${JSON.stringify(fixtureTag)} }) }\n`,
       "norn_checker_wasm_bg.wasm": new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]),
       "package.json": '{"name":"@norn/checker-wasm","version":"0.1.0"}\n',
       LICENSE: "Apache-2.0\n",
@@ -185,7 +185,7 @@ test("norn setup downloads, verifies SHA-256, publishes atomic generation, and c
       expect(checkerPackageDir({ XDG_CACHE_HOME: xdgCache }, join(root, "no-bundled"))).toBe(expectedWasmDir)
       expect(checkerPackageDir({ XDG_CACHE_HOME: xdgCache, [CHECKER_PKG_ENV]: "/custom/override" }, join(root, "no-bundled"))).toBe("/custom/override")
       const checker = await loadChecker(checkerPackageDir({ XDG_CACHE_HOME: xdgCache }, join(root, "no-bundled")))
-      expect(checker?.version()).toEqual({ abi: "norn-checker-abi/1", fixture: "cached-runtime" })
+      expect(checker?.version()).toEqual({ abi: "norn-checker-abi/2", fixture: "cached-runtime" })
       expect(await hostBinary({ ...hostLookup({ XDG_CACHE_HOME: xdgCache }), build: undefined, packageDir: () => undefined })).toBe(expectedDevHost)
     } finally {
       release.close()
@@ -339,7 +339,7 @@ test("atomic generation replacement preserves active generation on failure and p
       const first = await setupLocalRuntime({ baseUrl: releaseV1.baseUrl, cacheDir, platform, version: "drop-1" })
       const gen1 = readActiveGenerationId(cacheDir)
       expect(gen1).toBe(first.generationId)
-      expect((await loadChecker(checkerPackageDir({ NORN_CACHE_DIR: cacheDir }, join(root, "no-bundled"))))?.version()).toEqual({ abi: "norn-checker-abi/1", fixture: "v1" })
+      expect((await loadChecker(checkerPackageDir({ NORN_CACHE_DIR: cacheDir }, join(root, "no-bundled"))))?.version()).toEqual({ abi: "norn-checker-abi/2", fixture: "v1" })
       await expect(setupLocalRuntime({ baseUrl: releaseV2BadArchive.baseUrl, cacheDir, platform, version: "drop-2-bad" })).rejects.toThrow("refusing symlink")
       expect(readActiveGenerationId(cacheDir)).toBe(gen1)
       expect(existsSync(first.devHostBin)).toBe(true)
@@ -351,7 +351,7 @@ test("atomic generation replacement preserves active generation on failure and p
       }
       expect(readActiveGenerationId(cacheDir)).toBe(gen1)
       expect(readdirSync(generationsDir)).toEqual([gen1!])
-      expect((await loadChecker(checkerPackageDir({ NORN_CACHE_DIR: cacheDir }, join(root, "no-bundled"))))?.version()).toEqual({ abi: "norn-checker-abi/1", fixture: "v1" })
+      expect((await loadChecker(checkerPackageDir({ NORN_CACHE_DIR: cacheDir }, join(root, "no-bundled"))))?.version()).toEqual({ abi: "norn-checker-abi/2", fixture: "v1" })
       expect(await hostBinary({ ...hostLookup({ NORN_CACHE_DIR: cacheDir }), build: undefined, packageDir: () => undefined })).toBe(first.devHostBin)
       mkdirSync(join(generationsDir, ".staging.interrupted-999"), { recursive: true })
       writeFileSync(join(runtimeDir, ".current.999.tmp"), "interrupted-999\n")
@@ -365,7 +365,7 @@ test("atomic generation replacement preserves active generation on failure and p
       expect(readActiveGenerationId(cacheDir)).toBe(second.generationId)
       expect(existsSync(join(generationsDir, gen1!))).toBe(true)
       expect(existsSync(staleGen)).toBe(false)
-      expect((await loadChecker(checkerPackageDir({ NORN_CACHE_DIR: cacheDir }, join(root, "no-bundled"))))?.version()).toEqual({ abi: "norn-checker-abi/1", fixture: "v2" })
+      expect((await loadChecker(checkerPackageDir({ NORN_CACHE_DIR: cacheDir }, join(root, "no-bundled"))))?.version()).toEqual({ abi: "norn-checker-abi/2", fixture: "v2" })
     } finally {
       if (existsSync(runtimeDir)) chmodSync(runtimeDir, 0o755)
       releaseV1.close()

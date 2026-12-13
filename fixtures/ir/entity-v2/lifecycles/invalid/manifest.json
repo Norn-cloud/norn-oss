@@ -108,13 +108,13 @@
     },
     {
       "file": "empty-guard.model.json",
-      "reason": "a guard is a non-blank ZEN Expression",
+      "reason": "a typed Core guard has a non-empty program body",
       "error_at": "/objectTypes/0/lifecycles/0/transitions/0/guards/0",
       "code": "lifecycle.validation.empty_guard"
     },
     {
       "file": "invalid-guard.model.json",
-      "reason": "a guard is a boolean ZEN Expression and must parse",
+      "reason": "a typed Core guard is total, parameter-free, boolean, and reads only direct properties from self",
       "error_at": "/objectTypes/0/lifecycles/0/transitions/0/guards/0",
       "code": "lifecycle.validation.invalid_guard"
     },
@@ -167,6 +167,18 @@
       "reason": "shipping is reachable without payment approval",
       "error_at": "/objectTypes/0/lifecycles/0",
       "code": "lifecycle.validation.path_property_violated"
+    },
+    {
+      "file": "presence-self.model.json",
+      "reason": "typed snapshot values cannot distinguish an absent property from an explicit null",
+      "error_at": "/objectTypes/0/lifecycles/0/transitions/0/guards/0",
+      "code": "lifecycle.validation.invalid_guard"
+    },
+    {
+      "file": "presence-other.model.json",
+      "reason": "typed snapshot values cannot distinguish an absent property from an explicit null",
+      "error_at": "/objectTypes/0/lifecycles/0/transitions/0/guards/0",
+      "code": "lifecycle.validation.invalid_guard"
     }
   ]
 }

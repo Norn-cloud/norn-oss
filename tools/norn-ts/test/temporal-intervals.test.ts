@@ -43,95 +43,20 @@ test("exposes norn-zen/6 and norn-zen/7 temporal ops in @norn/authoring with cle
   expect(byKey.resolved_before_end).toBe("resolve_local_timestamp(local_wall, tz, dst_policy) < add_seconds(timestamp(a_end), 60)")
 })
 
-test("--forbid-unsafe-zen promotes NORN-AUTHORING-UNSAFE-ZEN from warning to hard error and defaults on for registry packs", () => {
+test("legacy string invariants are rejected outside and inside registry packs", () => {
   withTempDir((dir) => {
-    const file = join(dir, "escape.ts")
-    writeFileSync(
-      file,
-      `import { Schema } from "effect"
+    const source = `import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
-
-export const Shift = Norn.interfaceType({
-  name: "demo.Shift",
-  title: "Shift",
-  version: "0.1.0",
-  properties: Schema.Struct({
-    id: Schema.String,
-    hours: Schema.Int,
-  }),
-  invariants: [{
-    id: "positive_hours",
-    message: "hours must be positive",
-    expression: Norn.unsafeZen<boolean>("self.hours > 0"),
-  }],
-})
-`,
-    )
-
-    // Outside registry/ without flag: compiles with NORN-AUTHORING-UNSAFE-ZEN warning.
-    const allowed = compilePack(dir, { scope: { orgId: "o1", environmentId: "dev" }, root: dir })
-    expect(allowed.ok).toBe(true)
-    if (allowed.ok) {
-      expect(allowed.warnings.some((w) => w.code === "NORN-AUTHORING-UNSAFE-ZEN")).toBe(true)
-    }
-
-    // With explicit forbidUnsafeZen: hard error.
-    const forbidden = compilePack(dir, { scope: { orgId: "o1", environmentId: "dev" }, root: dir, forbidUnsafeZen: true })
-    expect(forbidden.ok).toBe(false)
-    if (!forbidden.ok) {
-      expect(forbidden.failures[0]?.diagnostics.some((d) => d.code === "NORN-AUTHORING-UNSAFE-ZEN")).toBe(true)
-    }
-
-    // With registryPackagePath (registry/ and domain packs): defaults to hard error.
-    const registryPack = compileDefinitionFiles([file], { scope: {}, sourcePath: "registry/packs/demo/escape.ts", registryPackagePath: "registry/packs/demo" })[0]!
-    expect(registryPack.ok).toBe(false)
-    if (!registryPack.ok) {
-      expect(registryPack.diagnostics.some((d) => d.code === "NORN-AUTHORING-UNSAFE-ZEN")).toBe(true)
-    }
-
-    // Under a registry/ directory path in compilePack: defaults to hard error even without registry option.
-    const regSubdir = join(dir, "registry", "packs", "demo")
-    mkdirSync(regSubdir, { recursive: true })
-    const regFile = join(regSubdir, "escape.ts")
-    writeFileSync(regFile, readFileSync(file, "utf8"))
-    const regDefault = compilePack(regSubdir, { scope: { orgId: "o1", environmentId: "dev" }, root: dir })
-    expect(regDefault.ok).toBe(false)
-    if (!regDefault.ok) {
-      expect(regDefault.failures[0]?.diagnostics.some((d) => d.code === "NORN-AUTHORING-UNSAFE-ZEN")).toBe(true)
-    }
-
-    // cwd = tools/norn-ts compiling a relative path into a registry/ directory MUST still hard-error (no cwd bypass).
-    const regFromToolRoot = compilePack(regSubdir, { scope: { orgId: "o1", environmentId: "dev" }, root: TOOL_ROOT })
-    expect(regFromToolRoot.ok).toBe(false)
-    if (!regFromToolRoot.ok) {
-      expect(regFromToolRoot.failures[0]?.diagnostics.some((d) => d.code === "NORN-AUTHORING-UNSAFE-ZEN")).toBe(true)
-    }
-    const relFromToolRoot = relative(TOOL_ROOT, regSubdir)
-    const cliFromToolRoot = Bun.spawnSync({
-      cmd: [process.execPath, CLI, "compile", relFromToolRoot, "--org", "o1", "--env", "dev"],
-      cwd: TOOL_ROOT,
-    })
-    expect(cliFromToolRoot.exitCode).toBe(1)
-    expect(new TextDecoder().decode(cliFromToolRoot.stdout)).toContain("NORN-AUTHORING-UNSAFE-ZEN")
-
-    // Running from inside registry/packs/demo compiling `.` MUST also still hard-error (no cwd bypass).
-    const cliInsideRegistry = Bun.spawnSync({
-      cmd: [process.execPath, CLI, "compile", ".", "--org", "o1", "--env", "dev"],
-      cwd: regSubdir,
-    })
-    expect(cliInsideRegistry.exitCode).toBe(1)
-    expect(new TextDecoder().decode(cliInsideRegistry.stdout)).toContain("NORN-AUTHORING-UNSAFE-ZEN")
-
-    // CLI --forbid-unsafe-zen flag returns non-zero exit code with NORN-AUTHORING-UNSAFE-ZEN.
-    const cli = Bun.spawnSync({
-      cmd: [process.execPath, CLI, "compile", file, "--org", "o1", "--env", "dev", "--forbid-unsafe-zen"],
-      cwd: TOOL_ROOT,
-    })
-    expect(cli.exitCode).toBe(1)
-    const stdout = new TextDecoder().decode(cli.stdout)
-    expect(stdout).toContain("NORN-AUTHORING-UNSAFE-ZEN")
+export const Shift = Norn.interfaceType({ name: "demo.Shift", title: "Shift", version: "0.1.0", properties: Schema.Struct({ id: Schema.String, hours: Schema.Int }), invariants: [{ id: "positive_hours", message: "hours must be positive", expression: Norn.unsafeZen<boolean>("self.hours > 0") }] })`
+    const file = join(dir, "escape.ts")
+    writeFileSync(file, source)
+    expect(compilePack(dir, { scope: { orgId: "o1", environmentId: "dev" }, root: dir }).ok).toBe(false)
+    const registryDir = join(dir, "registry", "packs", "demo")
+    mkdirSync(registryDir, { recursive: true })
+    writeFileSync(join(registryDir, "escape.ts"), source)
+    expect(compilePack(registryDir, { scope: { orgId: "o1", environmentId: "dev" }, root: dir }).ok).toBe(false)
   })
-}, 60_000)
+})
 
 test("two unrelated domains (HR shifts + equipment maintenance booking) share core.TimeInterval without unsafeZen", () => {
   const dir = join(TOOL_ROOT, "fixtures/intervals")

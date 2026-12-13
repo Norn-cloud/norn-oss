@@ -124,6 +124,9 @@ pub(super) struct InheritedMembers {
     pub(super) singletons: BTreeSet<InheritedSingleton>,
     /// Number of leading `unique` entries inherited from the supertype.
     pub(super) unique_prefix: usize,
+    /// Rebound invariant rule ids that must not be re-emitted on the subtype;
+    /// the EntityIR `extends` edge inherits their parent's classified rules.
+    pub(super) invariants: BTreeSet<String>,
     /// Owned row collection ids inherited from the supertype.
     pub(super) owned_rows: BTreeSet<String>,
 }

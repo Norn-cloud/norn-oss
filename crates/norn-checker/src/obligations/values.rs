@@ -234,6 +234,7 @@ struct Normal {
     source: String,
     root: &'static str,
     negated: bool,
+    typed: Option<norn_ir::v2::core::CoreProgram>,
 }
 
 fn normalize(source: &str, root: &'static str, fields: &Table<'_>) -> Result<Normal, String> {
@@ -268,6 +269,7 @@ fn normalize(source: &str, root: &'static str, fields: &Table<'_>) -> Result<Nor
         source: source.to_owned(),
         root,
         negated: false,
+        typed: None,
     })
 }
 
@@ -541,6 +543,7 @@ fn revalidates(
     work: &mut u64,
 ) -> Result<bool, String> {
     let mut record = BTreeMap::new();
+    let mut runtime_record = BTreeMap::new();
     for (name, text) in values {
         let Ok(stored) = RuntimeValue::from_json_text(text) else {
             return Ok(false);
@@ -549,13 +552,21 @@ fn revalidates(
             .get(name)
             .and_then(|field| field.property)
             .is_none_or(|property| property.check_runtime_value(&stored).is_ok());
-        let Ok(number) = text.parse::<norn_expr::Number>() else {
-            return Ok(false);
-        };
         if !admitted {
             return Ok(false);
         }
-        record.insert(name.clone(), norn_expr::Value::Number(number));
+        if normal.typed.is_some() {
+            runtime_record.insert(name.clone(), stored);
+        } else {
+            let Ok(number) = text.parse::<norn_expr::Number>() else {
+                return Ok(false);
+            };
+            record.insert(name.clone(), norn_expr::Value::Number(number));
+        }
+    }
+    if let Some(core) = &normal.typed {
+        let answer = crate::lifecycle_guard::evaluate_runtime_row(core, &runtime_record, work)?;
+        return Ok((answer != normal.negated) == expected);
     }
     linear::spend(work, normal.source.len().saturating_add(16))?;
     let context = norn_expr::Value::object([(normal.root, norn_expr::Value::Object(record))]);
@@ -761,6 +772,7 @@ fn condition(law: &LawIR, fields: &Table<'_>) -> Result<Normal, String> {
             source: "true".to_owned(),
             root: "self",
             negated: false,
+            typed: None,
         }),
     }
 }
@@ -820,6 +832,10 @@ fn precondition_checks(values: &mut Values, artifact: &ArtifactEnvelope) -> Resu
     Ok(())
 }
 
+#[path = "values_core.rs"]
+mod values_core;
+use values_core::typed_guard_normal;
+
 fn guard_checks(
     values: &mut Values,
     name: &str,
@@ -842,7 +858,15 @@ fn guard_checks(
                     never: "the guard never holds, so the transition never fires",
                     always: "the guard always holds, so it guards nothing",
                 };
-                let normal = values.normalize(guard.as_str(), "self", &fields)?;
+                let bytes = norn_canonical::serialize_json_verbatim(guard)
+                    .map_or(usize::MAX, |bytes| bytes.len());
+                values.charge(
+                    bytes
+                        .saturating_mul(8)
+                        .saturating_add(fields.len())
+                        .saturating_add(16),
+                )?;
+                let normal = typed_guard_normal(guard, &fields);
                 check_expression(values, &meaning, normal, &fields)?;
             }
         }

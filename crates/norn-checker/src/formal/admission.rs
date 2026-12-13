@@ -165,14 +165,86 @@ impl Checks<'_> {
         combined
     }
 
-    fn declarations(&mut self, at: &str, invariants: &[Invariant], machines: &[Lifecycle]) {
-        self.required_guards(
-            invariants
+    fn typed_guard_always_false(program: &norn_ir::v2::core::CoreProgram) -> bool {
+        use crate::lifecycle_guard::Predicate as P;
+        fn false_fact(predicate: &P) -> bool {
+            match predicate {
+                P::Bool(false) => true,
+                P::And(a, b) => false_fact(a) || false_fact(b),
+                P::Or(a, b) => false_fact(a) && false_fact(b),
+                P::Not(inner) => matches!(inner.as_ref(), P::Bool(true)),
+                _ => false,
+            }
+        }
+        crate::lifecycle_guard::predicate(program).is_some_and(|p| false_fact(&p))
+    }
+
+    /// Exhaustively check typed transition guards whose complete read set is
+    /// at most eight Boolean object fields. Other domains remain unclassified
+    /// until a typed relational solver handles them.
+    fn typed_guard_overlap(
+        &self,
+        left: &[norn_ir::v2::core::CoreProgram],
+        right: &[norn_ir::v2::core::CoreProgram],
+    ) -> Option<bool> {
+        let fields: BTreeSet<String> = left
+            .iter()
+            .chain(right)
+            .flat_map(norn_ir::v2::core::CoreProgram::read_paths)
+            .map(|path| path.property.as_str().to_owned())
+            .collect();
+        if fields.len() > 8
+            || fields
                 .iter()
-                .filter(|i| i.classification.is_integrity())
-                .map(|i| i.expression.as_str()),
-            &format!("{at}/invariants"),
-        );
+                .any(|field| !self.boolean_fields.contains(field))
+        {
+            return None;
+        }
+        let fields: Vec<_> = fields.into_iter().collect();
+        for mask in 0..(1_usize << fields.len()) {
+            let mut row = serde_json::Map::new();
+            for (index, field) in fields.iter().enumerate() {
+                row.insert(
+                    field.clone(),
+                    serde_json::Value::Bool(mask & (1 << index) != 0),
+                );
+            }
+            let mut work = 100_000;
+            let matches = |guards: &[norn_ir::v2::core::CoreProgram], work: &mut u64| {
+                for guard in guards {
+                    match crate::lifecycle_guard::evaluate_json_row(guard, &row, work) {
+                        Ok(true) => {}
+                        Ok(false) => return Some(false),
+                        Err(_) => return None,
+                    }
+                }
+                Some(true)
+            };
+            let left_matches = matches(left, &mut work)?;
+            if !left_matches {
+                continue;
+            }
+            if matches(right, &mut work)? {
+                return Some(true);
+            }
+        }
+        Some(false)
+    }
+
+    fn declarations(&mut self, at: &str, invariants: &[Invariant], machines: &[Lifecycle]) {
+        for (index, invariant) in invariants
+            .iter()
+            .enumerate()
+            .filter(|(_, invariant)| invariant.classification.is_integrity())
+        {
+            if Self::typed_guard_always_false(&invariant.rule.program) {
+                self.emit(
+                    DEAD,
+                    &format!("{at}/invariants/{index}"),
+                    "typed integrity invariant has no satisfying valuation".to_owned(),
+                );
+            }
+        }
         for (i, machine) in machines.iter().enumerate() {
             let at = format!("{at}/lifecycles/{i}");
             if machine
@@ -204,27 +276,24 @@ impl Checks<'_> {
                     ),
                 );
             }
-            let mut guards = Vec::new();
             for (j, t) in machine.transitions.iter().enumerate() {
-                let guard = self.required_guards(
-                    t.guards.iter().map(ZenExpression::as_str),
-                    &format!("{at}/transitions/{j}/guards"),
-                );
-                guards.push(if guard.is_empty() {
-                    "true".into()
-                } else {
-                    guard
-                });
-            }
-            for (j, (t, guard)) in machine.transitions.iter().zip(&guards).enumerate() {
+                for (index, guard) in t.guards.iter().enumerate() {
+                    if Self::typed_guard_always_false(guard) {
+                        self.emit(
+                            DEAD,
+                            &format!("{at}/transitions/{j}/guards/{index}"),
+                            "typed guard has no satisfying valuation".to_owned(),
+                        );
+                    }
+                }
                 if t.trigger.is_none() {
                     continue;
                 }
-                for (u, other) in machine.transitions.iter().zip(&guards).take(j) {
+                for u in machine.transitions.iter().take(j) {
                     if t.trigger == u.trigger
                         && t.to != u.to
                         && t.from.iter().any(|s| u.from.contains(s))
-                        && self.overlap(guard, other, &at)
+                        && self.typed_guard_overlap(&t.guards, &u.guards) == Some(true)
                     {
                         self.emit(
                             OVERLAP,

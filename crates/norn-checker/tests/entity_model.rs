@@ -131,7 +131,7 @@ fn registered_model_diagnostics() {
         codes::INHERITANCE_CYCLE, "/objectTypes/0/extends" => one_object(json!({ "name": "test.Thing", "extends": "test.Thing" }));
         codes::OVERRIDE_TYPE_MISMATCH, "/objectTypes/0/properties/0/type" => one_object(json!({ "name": "test.Sub", "extends": "crm.Customer", "properties": [{ "id": "tier", "type": text }] }));
         codes::OVERRIDE_WIDENS_NULLABILITY, "/objectTypes/0/properties/0" => one_object(json!({ "name": "test.Sub", "extends": "crm.Customer", "properties": [{ "id": "display_name", "type": text, "constraints": { "nullable": true } }] }));
-        codes::OVERRIDE_COMPUTED, "/objectTypes/0/properties/0" => one_object(json!({ "name": "test.Sub", "extends": "crm.Customer", "properties": [{ "id": "tier", "type": ir::enum_type(&["gold"]), "computed": "'gold'" }] }));
+        codes::OVERRIDE_COMPUTED, "/objectTypes/0/properties/0" => one_object(json!({ "name": "test.Sub", "extends": "crm.Customer", "properties": [{ "id": "tier", "type": ir::enum_type(&["gold"]), "computed": ir::computed_program("enum-gold") }] }));
         codes::UNKNOWN_INTERFACE, "/objectTypes/0/implements/0" => one_object(json!({ "name": "test.Thing", "implements": ["test.Missing"] }));
         codes::INVALID_ACCOUNTING_LEG_DECLARATION, "/objectTypes/0/accountingLeg" => one_object(json!({ "name": "test.Thing", "accountingLeg": { "journalIdProperty": "leg", "legProperty": "leg" } }));
         codes::INVALID_OWNED_COLLECTION, "/objectTypes/0/ownedCollections/0/maxRows" => json!({ "objectTypes": [{ "name": "test.Parent", "links": [ir::link("lines", "test.Child", "many", "one")], "ownedCollections": [{ "id": "lines", "childType": "test.Child", "rowIdProperty": "row_id", "orderingKey": "idx", "cascadeOnParentDelete": true, "maxRows": 0 }] }, ir::object_type("test.Child", json!([{ "id": "row_id", "type": text }, ir::primitive_property("idx", "integer")]))] });
@@ -166,11 +166,19 @@ fn registered_model_diagnostics() {
         codes::MISSING_INTERFACE_LINK, "/objectTypes/0/implements/0" => one_object(json!({ "name": "test.Order", "implements": ["commerce.Order"], "properties": [order_number] }));
         codes::INTERFACE_LINK_TARGET_MISMATCH, "/objectTypes/0/implements/0" => one_object(json!({ "name": "test.Order", "implements": ["commerce.Order"], "properties": [order_number], "links": [{ "id": "customer", "target": "meta.Table", "cardinality": required_one }] }));
         codes::INTERFACE_LINK_WIDENS_CARDINALITY, "/objectTypes/0/implements/0" => one_object(json!({ "name": "test.Order", "implements": ["commerce.Order"], "properties": [order_number], "links": [{ "id": "customer", "target": "crm.Customer", "cardinality": one_of_many }] }));
-        codes::INVALID_INVARIANT_ID, "/objectTypes/0/invariants/0/id" => one_object(json!({ "name": "test.Thing", "invariants": [{ "id": "Positive", "expression": "true", "message": "m" }] }));
-        codes::DUPLICATE_INVARIANT_ID, "/objectTypes/0/invariants/0/id" => one_object(json!({ "name": "test.Sub", "extends": "commerce.SalesOrder", "invariants": [{ "id": "non_negative_total", "expression": "self.total >= 1", "message": "m" }] }));
-        codes::EMPTY_INVARIANT_EXPRESSION, "/objectTypes/0/invariants/0/expression" => one_object(json!({ "name": "test.Thing", "invariants": [{ "id": "positive", "expression": " ", "message": "m" }] }));
-        codes::INVALID_INVARIANT_EXPRESSION, "/objectTypes/0/invariants/0/expression" => one_object(json!({ "name": "test.Thing", "invariants": [{ "id": "positive", "expression": "self.total >=", "message": "m" }] }));
-        codes::EMPTY_INVARIANT_MESSAGE, "/objectTypes/0/invariants/0/message" => one_object(json!({ "name": "test.Thing", "invariants": [{ "id": "positive", "expression": "true", "message": "" }] }));
+        codes::INVALID_INVARIANT_ID, "/objectTypes/0/invariants/0/id" => one_object(json!({ "name": "test.Thing", "invariants": [ir::invariant("Positive", true, "m")] }));
+        codes::DUPLICATE_INVARIANT_ID, "/objectTypes/0/invariants/0/id" => one_object(json!({ "name": "test.Sub", "extends": "commerce.SalesOrder", "invariants": [ir::invariant("non_negative_total", true, "m")] }));
+        codes::EMPTY_INVARIANT_EXPRESSION, "/objectTypes/0/invariants/0/rule/program/body/lets" => {
+            let mut empty = ir::invariant("positive", true, "m");
+            empty["rule"]["program"]["body"]["lets"] = json!([]);
+            one_object(json!({ "name": "test.Thing", "invariants": [empty] }))
+        };
+        codes::INVALID_INVARIANT_EXPRESSION, "/objectTypes/0/invariants/0/rule/program" => {
+            let mut invalid = ir::invariant("positive", true, "m");
+            invalid["rule"]["program"]["body"]["result"] = json!(999);
+            one_object(json!({ "name": "test.Thing", "invariants": [invalid] }))
+        };
+        codes::EMPTY_INVARIANT_MESSAGE, "/objectTypes/0/invariants/0/message" => one_object(json!({ "name": "test.Thing", "invariants": [ir::invariant("positive", true, "")] }));
         interface_codes::INVALID_LINK_ID, "/interfaces/0/links/0/id" => one_interface(json!({ "name": "test.Owned", "links": [{ "id": "acme__owner", "target": "party.Party", "cardinality": one_of_many }] }));
         interface_codes::DUPLICATE_LINK_ID, "/interfaces/0/links/0/id" => one_interface(json!({ "name": "test.Owned", "properties": [{ "id": "owner", "type": text }], "links": [{ "id": "owner", "target": "party.Party", "cardinality": one_of_many }] }));
         interface_codes::UNKNOWN_LINK_TARGET, "/interfaces/0/links/0/target" => one_interface(json!({ "name": "test.Owned", "links": [{ "id": "owner", "target": "test.Missing", "cardinality": one_of_many }] }));
@@ -223,9 +231,9 @@ fn interface_graph_diagnostics() {
     };
     let mut rows = Vec::new();
     let parent = json!({"name":"test.A","properties":[{"id":"code","type":{"kind":"text"},"constraints":{"minLength":3}}],
-        "invariants":[ir::invariant("present","self.code != ''","m")]});
+        "invariants":[ir::nonempty_code("present")]});
     let child = json!({"name":"test.Child","extends":["test.A"],
-        "invariants":[ir::invariant("nonempty","self.code != ''","m")]});
+        "invariants":[ir::nonempty_code("nonempty")]});
     let decoded: InterfaceDef = serde_json::from_value(child.clone()).expect("interface");
     assert_eq!(norn_checker::check_interface_local(&decoded), []);
     macro_rules! graph_cases {

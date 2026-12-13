@@ -1,0 +1,87 @@
+{
+  "name": "core.Conversion",
+  "properties": [
+    {
+      "id": "input",
+      "type": {
+        "kind": "decimal-binding",
+        "group": "conversion"
+      }
+    },
+    {
+      "id": "output",
+      "type": {
+        "kind": "decimal-binding",
+        "group": "conversion"
+      }
+    }
+  ],
+  "invariants": [
+    {
+      "id": "conserve",
+      "classification": "integrity",
+      "rule": {
+        "ruleId": "conserve",
+        "ruleVersion": "3",
+        "params": {},
+        "output": {
+          "kind": "bool"
+        },
+        "slice": [],
+        "program": {
+          "params": [],
+          "body": {
+            "result": 2,
+            "lets": [
+              {
+                "id": 0,
+                "ty": {
+                  "kind": "decimal",
+                  "scale": 2,
+                  "lo": "-100",
+                  "hi": "100"
+                },
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "self",
+                    "property": "input"
+                  }
+                }
+              },
+              {
+                "id": 1,
+                "ty": {
+                  "kind": "decimal",
+                  "scale": 2,
+                  "lo": "-100",
+                  "hi": "100"
+                },
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "self",
+                    "property": "output"
+                  }
+                }
+              },
+              {
+                "id": 2,
+                "ty": {
+                  "kind": "bool"
+                },
+                "op": {
+                  "kind": "bin",
+                  "fun": "eq",
+                  "lhs": 0,
+                  "rhs": 1
+                }
+              }
+            ]
+          }
+        }
+      },
+      "message": "conversion balances"
+    }
+  ]
+}

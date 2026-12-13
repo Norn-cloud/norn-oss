@@ -2,7 +2,7 @@
 tags: [rust-crate]
 dependsOn:
   - norn-checker
-  - norn-expr
+  - norn-core
   - norn-ir
   - norn-projections
   - norn-ui-checker
@@ -47,22 +47,6 @@ tasks:
       mutex: wasm-cargo
       priority: high
       runFromWorkspaceRoot: true
-  engine:
-    command: "bash scripts/ci/wasm-build.sh engine"
-    inputs:
-      - "group://wasm-package-options"
-      - "/crates/norn-checker-wasm/scripts/build-pkg.sh"
-      - "group://wasm-shared"
-      - "group://crates-wasm-checker"
-      - "/scripts/ci/wasm-build.sh"
-    deps:
-      - "rust:refresh"
-      - "~:checker"
-    outputs:
-      - "/target/moon/wasm/engine/**/*"
-    options:
-      mutex: wasm-cargo
-      runFromWorkspaceRoot: true
   cell:
     command: "bash scripts/ci/wasm-build.sh cell"
     inputs:
@@ -71,7 +55,6 @@ tasks:
       - "group://wasm-shared"
       - "group://crates-wasm-cell"
       - "/scripts/ci/wasm-build.sh"
-    # Authoring uses checker and cell. Only parity needs the engine.
     deps:
       - "rust:refresh"
     outputs:
@@ -105,7 +88,6 @@ tasks:
       - "$NORN_PARITY_PROFILE"
       # Only Rust tests generate the oracle files.
       - "!/crates/norn-checker-wasm/tests/parity/**/*.mjs"
-      - "!/crates/norn-checker-wasm/tests/parity/engine-corpus.json"
     deps:
       - "rust:refresh"
     outputs:
@@ -177,7 +159,7 @@ tasks:
       runDepsInParallel: true
   parity:
     command: "noop"
-    deps: ["~:demo", "~:compare-checker", "~:compare-engine", "~:compare-cell"]
+    deps: ["~:demo", "~:compare-checker", "~:compare-cell"]
     options:
       cache: false
       runDepsInParallel: true
@@ -188,26 +170,9 @@ tasks:
       - "group://crates-checker-oracle"
       - "group://wasm-parity-inputs"
       - "group://wasm-package-options"
-      - "!/crates/norn-checker-wasm/tests/parity/engine-parity.mjs"
-      - "!/crates/norn-checker-wasm/tests/parity/engine-corpus.json"
     deps:
       - "~:checker"
       - "~:checker-oracle"
-    options:
-      runFromWorkspaceRoot: true
-  compare-engine:
-    command: "bash scripts/ci/wasm-parity.sh --compare-engine"
-    inputs:
-      - "group://wasm-shared"
-      - "group://crates-checker-oracle"
-      - "group://wasm-parity-inputs"
-      - "group://wasm-package-options"
-      - "!/crates/norn-checker-wasm/tests/**/*.rs"
-      - "!/crates/norn-checker-wasm/tests/parity/parity.mjs"
-      - "!/crates/norn-checker-wasm/tests/parity/cases.json"
-    deps:
-      - "~:checker"
-      - "~:engine"
     options:
       runFromWorkspaceRoot: true
   compare-cell:

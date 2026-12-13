@@ -327,7 +327,6 @@ fn feeds_computed(object: &EffectiveObjectType, property: &str) -> bool {
         candidate
             .computed_inputs()
             .is_some_and(|inputs| match inputs {
-                crate::entity_instance::ComputedInputs::AllObjectProperties => true,
                 crate::entity_instance::ComputedInputs::Named(names) => {
                     names.iter().any(|name| name.as_str() == property)
                 }

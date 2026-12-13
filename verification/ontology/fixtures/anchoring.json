@@ -8,7 +8,7 @@
     "acme.Base": {"implements": ["core.Resource"]},
     "acme.Workflow": {"implements": ["core.Process"]},
     "acme.Feed": {"implements": ["core.Observation"]},
-    "acme.MarginSnapshot": {"implements": ["core.Agent"], "properties": [{"id": "id", "type": {"kind": "text"}}, {"id": "status", "type": {"kind": "text"}, "computed": "self.id"}], "identity": [{"name": "id", "properties": ["id"]}]},
+    "acme.MarginSnapshot": {"implements": ["core.Agent"], "properties": [{"id": "id", "type": {"kind": "text"}}, {"id": "status", "type": {"kind": "text"}, "computed": {"params": [], "body": {"lets": [{"id": 0, "ty": {"kind": "text", "maxBytes": 65536}, "op": {"kind": "read", "path": {"alias": "self", "property": "id"}}}], "result": 0}}}], "identity": [{"name": "id", "properties": ["id"]}]},
     "acme.AuditReport": {"implements": ["core.Evidence"]},
     "acme.Post": {"implements": ["core.Agent"], "accountingLeg": {"journalIdProperty": "id", "legProperty": "id"}},
     "acme.Team": {"links": [{"id": "parent", "target": "acme.Team", "cardinality": {"to": "one", "from": "many"}}]},
@@ -19,7 +19,7 @@
     "core.Custom": {},
     "acme.LeaveRequest": {"implements": ["core.Agent"], "properties": [{"id": "id", "type": {"kind": "text"}}, {"id": "status", "type": {"kind": "enum", "values": [{"value": "pending"}, {"value": "approved"}, {"value": "other"}]}}], "identity": [{"name": "id", "properties": ["id"]}], "lifecycles": [{"property": "status", "initial": ["pending"], "terminal": ["approved", "other"], "transitions": [{"id": "approve", "from": ["pending"], "to": "approved"}, {"id": "alternate", "from": ["pending"], "to": "other"}]}]},
     "acme.X": {"implements": ["core.Agent"], "properties": [{"id": "k", "type": {"kind": "text"}}, {"id": "f", "type": {"kind": "enum", "values": [{"value": "a"}, {"value": "b"}, {"value": "other"}]}}], "identity": [{"name": "k", "properties": ["k"]}], "lifecycles": [{"property": "f", "initial": ["a"], "terminal": ["b", "other"], "transitions": [{"id": "go", "from": ["a"], "to": "b"}, {"id": "alternate", "from": ["a"], "to": "other"}]}]},
-    "acme.Y": {"implements": ["core.Agent"], "properties": [{"id": "k", "type": {"kind": "text"}}, {"id": "f", "type": {"kind": "text"}, "computed": "self.k"}], "identity": [{"name": "k", "properties": ["k"]}]}
+    "acme.Y": {"implements": ["core.Agent"], "properties": [{"id": "k", "type": {"kind": "text"}}, {"id": "f", "type": {"kind": "text"}, "computed": {"params": [], "body": {"lets": [{"id": 0, "ty": {"kind": "text", "maxBytes": 65536}, "op": {"kind": "read", "path": {"alias": "self", "property": "k"}}}], "result": 0}}}], "identity": [{"name": "k", "properties": ["k"]}]}
   },
   "artifacts": {
     "mapRaw": ["acme.m", "mapping", {"format": "norn.mapping/1", "source": {"schemaId": "s", "version": "0.1.0", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, "interfaces": ["core.Agent.interface"], "maps": [{"id": "r", "source": {"dataset": "d"}, "target": {"entity": "acme.Raw.entity", "interface": "core.Agent.interface"}, "subject": "input.id", "sourceRecord": "input.id"}]}],
@@ -84,7 +84,7 @@
   },
   "cli": {
     "decision": {"implements": ["source.Synced"], "properties": [{"id": "id", "type": {"kind": "text"}}, {"id": "f", "type": {"kind": "enum", "values": [{"value": "pending"}, {"value": "b"}, {"value": "c"}]}}], "identity": [{"name": "key", "properties": ["id"]}], "lifecycles": [{"property": "f", "initial": ["pending"], "terminal": ["b", "c"], "transitions": [{"id": "go", "from": ["pending"], "to": "b"}, {"id": "stop", "from": ["pending"], "to": "c"}]}]},
-    "projection": {"implements": ["source.Synced"], "properties": [{"id": "id", "type": {"kind": "text"}}, {"id": "g", "type": {"kind": "text"}, "computed": "self.id"}], "identity": [{"name": "key", "properties": ["id"]}], "lifecycles": []},
+    "projection": {"implements": ["source.Synced"], "properties": [{"id": "id", "type": {"kind": "text"}}, {"id": "g", "type": {"kind": "text"}, "computed": {"params": [], "body": {"lets": [{"id": 0, "ty": {"kind": "text", "maxBytes": 65536}, "op": {"kind": "read", "path": {"alias": "self", "property": "id"}}}], "result": 0}}}], "identity": [{"name": "key", "properties": ["id"]}], "lifecycles": []},
     "gate": {"widgetVersion": "0.1", "widgetId": "acme.panel", "dataDependencies": [], "viewStates": [{"stateId": "ready", "kind": "ready"}], "actionBindings": [], "permissions": [], "ux": {"uxVersion": "0.1", "pages": [], "dataBindings": [], "actionBindings": [], "fields": [], "forms": [], "actionPlacements": [], "navigationItems": [], "overrides": [], "semanticAnchors": [{"kind": "approval_gate", "objectType": "acme.X", "slot": "x", "enforcesSodInEnabledWhen": true, "exposesApprove": true, "exposesRefuseOrReturn": true}, {"kind": "lifecycle_badge", "objectType": "acme.X", "slot": "x", "lifecycleProperty": "f", "coveredStates": ["pending", "b", "c"]}]}},
     "snapshot": {"implements": ["source.Synced"], "properties": [{"id": "id", "type": {"kind": "text"}}], "identity": [{"name": "key", "properties": ["id"]}], "lifecycles": []}
   },

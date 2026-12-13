@@ -19,29 +19,10 @@ fn preserved_guards(old: &norn_ir::Lifecycle, next: &norn_ir::Lifecycle) -> bool
         if previous.trigger != replacement.trigger || previous.is_fact() != replacement.is_fact() {
             return false;
         }
-        if replacement
+        previous
             .guards
             .iter()
-            .all(|g| previous.guards.contains(g))
-        {
-            return true;
-        }
-        let conjunction = |guards: &[norn_ir::ZenExpression]| {
-            if guards.is_empty() {
-                "true".into()
-            } else {
-                guards
-                    .iter()
-                    .map(|s| format!("({})", s.as_str()))
-                    .collect::<Vec<_>>()
-                    .join(" and ")
-            }
-        };
-        let before = conjunction(&previous.guards);
-        let after = conjunction(&replacement.guards);
-        !before.contains('/')
-            && !after.contains('/')
-            && super::octagon::scaled::check_guard_entailment(&before, &after) == Ok(true)
+            .all(|guard| replacement.guards.contains(guard))
     })
 }
 

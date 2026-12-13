@@ -91,6 +91,22 @@ function cmpPathLex(a: ReadonlyArray<string>, b: ReadonlyArray<string>): number 
 type Obj = Readonly<Record<string, unknown>>
 const obj = (v: unknown): Obj | undefined => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Obj) : undefined)
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [])
+// Lifecycle guards are typed CorePrograms. Fingerprints compare structure without
+// interpreting a program; legacy expression strings are rejected at this boundary.
+const guardFingerprints = (value: unknown): string[] => {
+  if (value === undefined) return []
+  if (!Array.isArray(value)) throw new TypeError("lifecycle guards must be a list of typed CorePrograms")
+  return value.map((guard) => {
+    const program = obj(guard)
+    const body = obj(program?.body)
+    if (!program || !Array.isArray(program.params) || program.params.length !== 0
+      || !body || !Array.isArray(body.lets) || typeof body.result !== "number"
+      || (program.tables !== undefined && (!Array.isArray(program.tables) || program.tables.length !== 0))) {
+      throw new TypeError("lifecycle guards must be parameter-free typed CorePrograms")
+    }
+    return canonicalJson(program)
+  })
+}
 const same = (a: unknown, b: unknown): boolean => canonicalJson(a ?? null) === canonicalJson(b ?? null)
 
 function index(artifacts: ReadonlyArray<Json>): Map<string, Obj> {
@@ -353,12 +369,12 @@ function effectiveLifecycleViews(model: EntityModelSnapshot, typeName: string): 
       ? propertyType.values.map((value) => obj(value)?.value).filter((value): value is string => typeof value === "string")
       : []
     const stateSet = new Set(states)
-    const transitions = new Map<string, { from: string[]; to: string; guards: string[] }>()
+    const transitions = new Map<string, { from: string[]; to: string; guardFingerprints: string[] }>()
     for (const transition of Array.isArray(lifecycle.transitions) ? lifecycle.transitions.map(obj) : []) {
       if (!transition || typeof transition.id !== "string") continue
       const from = strings(transition.from).filter((state) => stateSet.has(state))
       const to = typeof transition.to === "string" ? transition.to : ""
-      if (stateSet.has(to) && from.length > 0) transitions.set(transition.id, { from, to, guards: strings(transition.guards) })
+      if (stateSet.has(to) && from.length > 0) transitions.set(transition.id, { from, to, guardFingerprints: guardFingerprints(transition.guards) })
     }
     views.set(property, {
       states,
@@ -405,7 +421,7 @@ function lifecycleNarrowings(previous: EntityModelSnapshot, candidate: EntityMod
         if (oldTransition.to !== newTransition.to) {
           add("lifecycle_transition_target_changed", afterType.artifactId, objectType, property, [transitionId], `transition ${JSON.stringify(transitionId)} changes target from ${JSON.stringify(oldTransition.to)} to ${JSON.stringify(newTransition.to)}`)
         }
-        const guardsAdded = minus(newTransition.guards, oldTransition.guards)
+        const guardsAdded = minus(newTransition.guardFingerprints, oldTransition.guardFingerprints)
         if (guardsAdded.length > 0) add("lifecycle_guard_added", afterType.artifactId, objectType, property, [transitionId], `transition ${JSON.stringify(transitionId)} adds ${guardsAdded.length} guard(s)`)
       }
     }
@@ -417,7 +433,7 @@ interface LifecycleView {
   readonly states: ReadonlyArray<string>
   readonly initial: ReadonlyArray<string>
   readonly terminal: ReadonlyArray<string>
-  readonly transitions: ReadonlyMap<string, { readonly from: ReadonlyArray<string>; readonly to: string; readonly guards: ReadonlyArray<string> }>
+  readonly transitions: ReadonlyMap<string, { readonly from: ReadonlyArray<string>; readonly to: string; readonly guardFingerprints: ReadonlyArray<string> }>
 }
 
 /** The declared lifecycles of an entity artifact's object type, by property, with the property's enum values as states. */
@@ -430,9 +446,9 @@ function lifecycles(artifact: Obj | undefined): { readonly name: string; readonl
     if (!l || typeof l.property !== "string") continue
     const prop = properties.find((p) => p?.id === l.property)
     const values = obj(prop?.type)?.values
-    const transitions = new Map<string, { from: string[]; to: string; guards: string[] }>()
+    const transitions = new Map<string, { from: string[]; to: string; guardFingerprints: string[] }>()
     for (const t of Array.isArray(l.transitions) ? l.transitions.map(obj) : []) {
-      if (t && typeof t.id === "string") transitions.set(t.id, { from: strings(t.from), to: typeof t.to === "string" ? t.to : "", guards: strings(t.guards) })
+      if (t && typeof t.id === "string") transitions.set(t.id, { from: strings(t.from), to: typeof t.to === "string" ? t.to : "", guardFingerprints: guardFingerprints(t.guards) })
     }
     byProperty.set(l.property, {
       states: Array.isArray(values) ? values.map((v) => obj(v)?.value).filter((v): v is string => typeof v === "string") : [],
@@ -479,7 +495,7 @@ export function lifecycleWarnings(id: string, before: Obj | undefined, after: Ob
       if (!tb) continue
       pair(`transition ${JSON.stringify(tid)} source states`, minus(ta.from, tb.from), minus(tb.from, ta.from), "narrowing", "lifecycle_source_state_removed", "lifecycle_source_state_added")
       if (ta.to !== tb.to) warn(property, "narrowing", "lifecycle_transition_target_changed", [tid], `transition ${JSON.stringify(tid)} now targets ${JSON.stringify(tb.to)} instead of ${JSON.stringify(ta.to)}`)
-      pair(`transition ${JSON.stringify(tid)} guards`, minus(ta.guards, tb.guards), minus(tb.guards, ta.guards), "widening", "lifecycle_guard_removed", "lifecycle_guard_added")
+      pair(`transition ${JSON.stringify(tid)} CoreProgram guards`, minus(ta.guardFingerprints, tb.guardFingerprints), minus(tb.guardFingerprints, ta.guardFingerprints), "widening", "lifecycle_guard_removed", "lifecycle_guard_added")
     }
   }
   return out

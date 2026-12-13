@@ -53,7 +53,7 @@ impl<E: SqlEngine> QuestionRuntime<E> for Floor {
 
 type StockCell = SqliteCell<FactEvent, JsonObject, JsonObject>;
 #[rustfmt::skip]
-fn stock(docs: &[Value], bins: &[(&str, i64, i64)]) -> Result<(V2Policy, StockCell), Box<dyn std::error::Error>> {
+fn stock(docs: &[Value], bins: &[(&str, i64, i64)]) -> Result<(V2Policy, norn_cell::Model, StockCell), Box<dyn std::error::Error>> {
     let artifacts: Vec<ArtifactEnvelope> = serde_json::from_value(docs.to_vec().into())?;
     let mut store = admitted_store(docs, |model| norn_api::action_admission::prepare_action_model_for(model, &artifacts));
     let mut writes = vec![];
@@ -62,7 +62,7 @@ fn stock(docs: &[Value], bins: &[(&str, i64, i64)]) -> Result<(V2Policy, StockCe
         writes.push(FactWriteRow::Put { object_type: "stock.Bin".into(), key: key.into(), values });
     }
     store.commit(&CommitBatch { world: MAIN_WORLD.to_owned(), scope: SCOPE.to_owned(), logical_time: 2, writes, ..CommitBatch::default() })?;
-    Ok((V2Policy::from_artifacts(&artifacts)?, StockCell::new(store, SCOPE, |_| JsonObject::new())?))
+    Ok((V2Policy::from_artifacts(&artifacts)?, store.model().clone(), StockCell::new(store, SCOPE, |_| JsonObject::new())?))
 }
 
 #[test]
@@ -72,10 +72,14 @@ fn link_only_commit_checks_the_pending_peer_and_coverage() -> Checked {
     let mut docs: Vec<Value> = serde_json::from_str(include_str!("../../norn-checker/tests/fixtures/v2/stock.json"))?;
     let entity = &mut docs.first_mut().ok_or("bin")?["payload"];
     entity["objectType"]["links"] = json!([{"id":"peer","target":"stock.Bin","cardinality":{"from":"many","to":"one"}}]);
+    let mut peer_law = entity["objectType"]["invariants"][0]["rule"].take();
+    entity["objectType"]["invariants"] = json!([]);
     let def = &mut entity["extensions"][ext];
     def["object"]["links"]["peer"] = json!({"target":"stock.Bin","cardinality":"optional"});
-    def["object"]["invariants"][0]["program"]["body"]["lets"][1]["op"]["path"]["hops"] = json!(["peer"]);
-    def["object"]["invariants"][0]["onUnknown"] = json!("require_approval");
+    peer_law["program"]["body"]["lets"][1]["op"]["path"]["hops"] = json!(["peer"]);
+    peer_law["onUnknown"] = json!("require_approval");
+    peer_law["ruleId"] = json!("stock.bin.reserved_within_on_hand");
+    def["laws"] = json!([peer_law]);
     def["ledgers"][0]["law"]["onUnknown"] = json!("require_approval");
     let payload = &mut docs.get_mut(1).ok_or("pick")?["payload"];
     let action = &mut payload["extensions"][ext]["action"];
@@ -91,8 +95,7 @@ fn link_only_commit_checks_the_pending_peer_and_coverage() -> Checked {
         mapping["targetObjectKind"] = json!("stock.Bin");
         mapping.as_object_mut().ok_or("mapping")?.extend(coverage.as_object().ok_or("coverage")?.clone());
         docs.push(connector);
-        let (policy, mut cell) = stock(&docs, &[("b1",10,2), ("ok",5,0), ("bad",1,0)])?;
-        let model = cell.owner().model().clone();
+        let (policy, model, mut cell) = stock(&docs, &[("b1",10,2), ("ok",5,0), ("bad",1,0)])?;
         let types = TypeCatalog::new(model.object_types());
         let authorizer = KernelAuthorizer(&Floor, &demo_scope(), Some(&policy));
         let bin = FactKey::new("stock.Bin","b1");
@@ -118,8 +121,7 @@ fn link_only_commit_checks_the_pending_peer_and_coverage() -> Checked {
 fn an_approval_binds_the_exact_v2_commit_and_commits_it_once() -> Checked {
     let documents: Vec<Value> = serde_json::from_str(include_str!("../../norn-checker/tests/fixtures/v2/stock.json"))?;
     let action: ActionRoot = serde_json::from_value(documents.get(1).ok_or("action")?["payload"].clone())?;
-    let (policy, mut cell) = stock(&documents, &[("b1",10,2)])?;
-    let model = cell.owner().model().clone();
+    let (policy, model, mut cell) = stock(&documents, &[("b1",10,2)])?;
     let types = TypeCatalog::new(model.object_types());
     let authorizer = KernelAuthorizer(&Floor, &demo_scope(), Some(&policy));
     let turn = DecisionTurn { id: "turn-k1".into(), now: LogicalTime::from_millis(1_800_000_000_000), world: World::Main, consumes: None };
@@ -149,21 +151,19 @@ fn blind_write_escaping_declared_output_refuses_ifc_before_out_of_range_oracle()
     let id_law = json!({"ruleId": "stock.bin.on_hand_id", "ruleVersion": "3", "params": {}, "output": {"kind": "bool"}, "slice": [{"key": "triggerObject", "name": "bin", "objectType": "stock.Bin"}], "program": {"params": [], "body": {"result": 1, "lets": [{"id": 0, "op": {"kind": "read", "path": {"alias": "bin", "property": "on_hand"}}, "ty": {"kind": "int", "lo": 0, "hi": 1_000_000}}, {"id": 1, "op": {"kind": "bin", "fun": "eq", "lhs": 0, "rhs": 0}, "ty": {"kind": "bool"}}]}}});
     documents[0]["payload"]["objectType"]["properties"][1]["markings"] = json!(["stock.secret"]);
     documents[0]["payload"]["extensions"][ext]["ledgers"] = json!([]);
-    documents[0]["payload"]["extensions"][ext]["object"]["invariants"] = json!([id_law]);
+    documents[0]["payload"]["objectType"]["invariants"] = json!([]);
+    documents[0]["payload"]["extensions"][ext]["laws"] = json!([id_law]);
     documents[0]["payload"]["extensions"][ext]["object"]["properties"]["on_hand"]["markings"] = json!(["stock.secret"]);
     let mut esc_payload = documents[1]["payload"].clone();
     esc_payload["extensions"][ext]["quantityEffects"] = json!([]);
-    esc_payload["extensions"][ext]["action"]["preconditions"] = json!([]);
-    esc_payload["extensions"][ext]["action"]["refusals"] = json!([]);
-    let esc_write = esc_payload["extensions"][ext]["action"]["writes"][0].clone();
-    esc_payload["extensions"][ext]["action"]["writes"] = json!([esc_write]);
+    for field in ["preconditions", "refusals"] { esc_payload["extensions"][ext]["action"][field] = json!([]); }
+    esc_payload["extensions"][ext]["action"]["writes"].as_array_mut().ok_or("writes")?.truncate(1);
     let mut safe_payload = esc_payload.clone();
-    let read0 = &esc_write["rule"]["program"]["body"]["lets"][0];
+    let read0 = &esc_payload["extensions"][ext]["action"]["writes"][0]["rule"]["program"]["body"]["lets"][0];
     safe_payload["extensions"][ext]["action"]["writes"][0]["rule"]["program"]["body"] = json!({"lets": [read0], "result": 0});
     documents[1]["payload"] = safe_payload.clone();
     documents.insert(0, markings);
-    let (policy, mut cell) = stock(&documents, &[("b1",10,2)])?;
-    let model = cell.owner().model().clone();
+    let (policy, model, mut cell) = stock(&documents, &[("b1",10,2)])?;
     let types = TypeCatalog::new(model.object_types());
     let authorizer = KernelAuthorizer(&Floor, &demo_scope(), Some(&policy));
     for (key, payload, qty, want) in [("esc-in", &esc_payload, 3, "ifc.v2.uncleared"), ("esc-oor", &esc_payload, 20, "ifc.v2.uncleared"), ("safe", &safe_payload, 3, "Committed")] {
@@ -183,7 +183,7 @@ fn v2_naming_series_allocates_monotonically_and_rolls_back_on_refusal() -> Check
     let ext = "norn.v2/1.0.0";
     let (amt_ty, num_ty) = (json!({"kind": "int", "lo": 0, "hi": 1_000_000}), json!({"kind": "text", "maxBytes": 64}));
     let inv_law = json!({"ruleId": "billing.invoice.number_nonempty", "ruleVersion": "3", "params": {}, "output": {"kind": "bool"}, "slice": [{"key": "triggerObject", "name": "inv", "objectType": "billing.Invoice"}], "program": {"params": [], "body": {"result": 3, "lets": [{"id": 0, "ty": num_ty, "op": {"kind": "read", "path": {"alias": "inv", "property": "number"}}}, {"id": 1, "ty": {"kind": "int", "lo": 0, "hi": 64}, "op": {"kind": "un", "fun": "len", "arg": 0}}, {"id": 2, "ty": {"kind": "int", "lo": 0, "hi": 0}, "op": {"kind": "const", "value": {"kind": "int", "value": 0}}}, {"id": 3, "ty": {"kind": "bool"}, "op": {"kind": "bin", "fun": "gt", "lhs": 1, "rhs": 2}}]}}});
-    let entity = json!({"artifactId": "billing.Invoice.entity", "dependencies": [], "irVersion": "0.1", "kind": "entity", "lifecycle": "draft", "name": "Invoice", "namespace": "billing", "payload": {"entityVersion": "2.0", "objectType": {"name": "billing.Invoice", "properties": [{"id": "number", "type": {"kind": "text"}}, {"id": "amount", "type": {"kind": "integer"}}], "identity": [{"name": "naming_series", "properties": ["number"], "namingSeries": {"pattern": "INV-{YYYY}-{####}", "timezone": "America/New_York", "resetPolicy": "year", "gapPolicy": "gapless_within_commit"}}]}, "extensions": {ext: {"object": {"name": "billing.Invoice", "version": "1.0.0", "timezone": "America/New_York", "properties": {"number": {"type": num_ty}, "amount": {"type": amt_ty}}, "invariants": [inv_law]}}}}, "provenance": {"source": "authoring_sdk"}, "scope": {"environmentId": "dev", "orgId": "org_demo"}, "version": "1.0.0"});
+    let entity = json!({"artifactId": "billing.Invoice.entity", "dependencies": [], "irVersion": "0.1", "kind": "entity", "lifecycle": "draft", "name": "Invoice", "namespace": "billing", "payload": {"entityVersion": "2.0", "objectType": {"name": "billing.Invoice", "properties": [{"id": "number", "type": {"kind": "text"}}, {"id": "amount", "type": {"kind": "integer"}}], "identity": [{"name": "naming_series", "properties": ["number"], "namingSeries": {"pattern": "INV-{YYYY}-{####}", "timezone": "America/New_York", "resetPolicy": "year", "gapPolicy": "gapless_within_commit"}}]}, "extensions": {ext: {"object": {"name": "billing.Invoice", "version": "1.0.0", "timezone": "America/New_York", "properties": {"number": {"type": num_ty}, "amount": {"type": amt_ty}}}, "laws": [inv_law]}}}, "provenance": {"source": "authoring_sdk"}, "scope": {"environmentId": "dev", "orgId": "org_demo"}, "version": "1.0.0"});
     let guard_rule = json!({"ruleId": "billing.create_invoice.refuse.non_positive", "ruleVersion": "3", "params": {"amount": amt_ty}, "output": {"kind": "bool"}, "slice": [], "program": {"params": [{"name": "amount", "ty": amt_ty}], "body": {"result": 2, "lets": [{"id": 0, "ty": amt_ty, "op": {"kind": "param", "param": 0}}, {"id": 1, "ty": {"kind": "int", "lo": 0, "hi": 0}, "op": {"kind": "const", "value": {"kind": "int", "value": 0}}}, {"id": 2, "ty": {"kind": "bool"}, "op": {"kind": "bin", "fun": "le", "lhs": 0, "rhs": 1}}]}}});
     let write_rule = json!({"ruleId": "billing.create_invoice.write.inv.amount", "ruleVersion": "3", "params": {"amount": amt_ty}, "output": amt_ty, "slice": [], "program": {"params": [{"name": "amount", "ty": amt_ty}], "body": {"result": 0, "lets": [{"id": 0, "ty": amt_ty, "op": {"kind": "param", "param": 0}}]}}});
     let action_payload = json!({"actionId": "billing.create_invoice", "scopeRequired": ["orgId", "environmentId"], "idempotent": true, "ledgered": true, "inputSchema": {"type": "object", "properties": {}, "additionalProperties": true}, "outputSchema": {"type": "object", "properties": {}, "additionalProperties": false}, "writes": [{"entityKind": "billing.Invoice", "change": "created"}], "extensions": {ext: {"action": {"access": "billing.policy", "contract": {"actionId": "billing.create_invoice", "actionVersion": "2", "bindings": [{"mode": "produce", "name": "inv", "objectType": "billing.Invoice"}]}, "inputSchema": {"amount": amt_ty}, "slice": [], "preconditions": [{"refusal": "billing.non_positive", "rule": guard_rule}], "refusals": ["billing.non_positive"], "scope": [], "writes": [{"binding": "inv", "objectType": "billing.Invoice", "property": "amount", "rule": write_rule}]}, "refusals": [{"category": "precondition", "code": "billing.non_positive"}]}}});

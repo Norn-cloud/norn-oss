@@ -35,7 +35,13 @@
               ],
               "to": "closed",
               "guards": [
-                " "
+                {
+                  "params": [],
+                  "body": {
+                    "lets": [],
+                    "result": 0
+                  }
+                }
               ]
             }
           ]

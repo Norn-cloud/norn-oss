@@ -596,7 +596,7 @@ fn decision_links_refuse_untrusted_properties_and_uncaptured_endpoints() {
     let types: Vec<ObjectTypeDef> = j(r#"[
         {"name":"doc.Node","properties":[{"id":"node_id","type":{"kind":"text"}}],"links":[
             {"id":"annotated","target":"doc.Node","cardinality":{"to":"many","from":"many"},"properties":[
-                {"id":"role","type":{"kind":"text"}},{"id":"computed_tag","type":{"kind":"text"},"computed":"self.role"}]},
+                {"id":"role","type":{"kind":"text"}},{"id":"computed_tag","type":{"kind":"text"},"computed":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"read","path":{"alias":"self","property":"role"}}}],"result":0}}}]},
             {"id":"bare","target":"doc.Node","cardinality":{"to":"many","from":"many"}}]},
         {"name":"hier.Base","properties":[{"id":"id","type":{"kind":"text"}}],
             "links":[{"id":"peer","target":"hier.Base","cardinality":{"to":"many","from":"many"}}]},

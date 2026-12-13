@@ -833,8 +833,8 @@ fn lineage_handles_are_keyed_and_short_keys_refuse() {
 fn quarantine_findings_use_the_readers_disclosure_policy() {
     let (_, plan, context) = base_fix();
     let mut doc = serde_json::to_value(object_type()).unwrap();
-    doc["invariants"] = json!([{"id":"recovery_bound","expression":"self.recovered <= self.input",
-        "message":"Recovered mass exceeds source input"}]);
+    doc["invariants"] =
+        serde_json::from_str(include_str!("../../../fixtures/law-ir/recovery-bound.json")).unwrap();
     let definition: ObjectTypeDef = serde_json::from_value(doc.clone()).unwrap();
     let model = Model::from_definitions(&[definition], &[]).unwrap();
     for historical in [false, true] {

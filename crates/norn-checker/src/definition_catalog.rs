@@ -143,7 +143,7 @@ struct Rows {
     >,
     properties: BTreeSet<PropertyRow>,
     links: BTreeSet<LinkRow>,
-    transitions: BTreeSet<TransitionRow>,
+    transitions: std::collections::BTreeMap<MemberRef, TransitionRow>,
     states: BTreeSet<MemberRef>,
     writes: BTreeSet<WritesRow>,
     depends_on: BTreeSet<DependsOnRow>,
@@ -326,7 +326,7 @@ impl Rows {
                 }));
             }
             for transition in &lifecycle.transitions {
-                self.transitions.insert(TransitionRow {
+                let row = TransitionRow {
                     guards: transition.guards.clone(),
                     at: at(
                         artifact,
@@ -338,7 +338,8 @@ impl Rows {
                     ),
                     from: transition.from.clone(),
                     to: transition.to.clone(),
-                });
+                };
+                self.transitions.insert(row.at.clone(), row);
             }
         }
     }
@@ -394,11 +395,7 @@ impl Rows {
             .iter()
             .map(|row| (ConceptFacet::Props, &row.at))
             .chain(self.links.iter().map(|row| (ConceptFacet::Links, &row.at)))
-            .chain(
-                self.transitions
-                    .iter()
-                    .map(|row| (ConceptFacet::States, &row.at)),
-            )
+            .chain(self.transitions.keys().map(|at| (ConceptFacet::States, at)))
             .chain(self.states.iter().map(|row| (ConceptFacet::States, row)));
         for (facet, member) in members {
             let (Member::Property { type_name, .. }
@@ -430,7 +427,7 @@ impl Rows {
             facets: self.facets.into_iter().collect(),
             properties: self.properties.into_iter().collect(),
             links: self.links.into_iter().collect(),
-            transitions: self.transitions.into_iter().collect(),
+            transitions: self.transitions.into_values().collect(),
             states: self.states.into_iter().collect(),
             writes: self.writes.into_iter().collect(),
             depends_on: self.depends_on.into_iter().collect(),
@@ -607,9 +604,7 @@ impl Rows {
             let found = match &wanted {
                 Member::Property { .. } => self.properties.iter().map(|row| &row.at).find(admitted),
                 Member::Link { .. } => self.links.iter().map(|row| &row.at).find(admitted),
-                Member::Transition { .. } => {
-                    self.transitions.iter().map(|row| &row.at).find(admitted)
-                }
+                Member::Transition { .. } => self.transitions.keys().find(admitted),
                 Member::Artifact {}
                 | Member::Type { .. }
                 | Member::State { .. }
@@ -625,7 +620,7 @@ impl Rows {
             Member::Type { .. } => self.types.iter().any(|row| &row.at == member),
             Member::Property { .. } => self.properties.iter().any(|row| &row.at == member),
             Member::Link { .. } => self.links.iter().any(|row| &row.at == member),
-            Member::Transition { .. } => self.transitions.iter().any(|row| &row.at == member),
+            Member::Transition { .. } => self.transitions.contains_key(member),
             Member::Artifact {}
             | Member::State { .. }
             | Member::ObjectMap { .. }

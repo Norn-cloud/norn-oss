@@ -3,6 +3,11 @@
 
 use std::collections::{BTreeSet, HashSet};
 
+use norn_ir::{
+    SliceKey,
+    v2::core::{CoreProgram, RulePayloadV3},
+    v2::ty::CoreType,
+};
 use serde_json::{Map, Value};
 use tsrs_ast::{Kind, Node};
 use tsrs_checker::Checker;
@@ -493,14 +498,24 @@ impl DefinitionCompiler<'_> {
     fn append_transition_guards_and_mode(
         &mut self,
         checker: &mut Checker,
-        expansion: &mut ExpansionBudget,
+        _expansion: &mut ExpansionBudget,
         fields: &Members,
         obj: &mut Map<String, Value>,
     ) -> Result<(), CompileError> {
         if let Some(guards_node) = fields.get("guards") {
             let mut gs = Vec::new();
-            for g in self.list(checker, guards_node)? {
-                gs.push(Value::String(self.zen(checker, expansion, g, "self")?));
+            for guard_node in self.list(checker, guards_node)? {
+                let value = self.core_wire_json(checker, _expansion, guard_node, 0)?;
+                let guard: CoreProgram =
+                    serde_json::from_value(value.clone()).map_err(|error| {
+                        CompileError::new(
+                            "NORN-FLOW-LITERAL",
+                            format!("a transition guard is a typed CoreProgram: {error}"),
+                            guard_node,
+                        )
+                    })?;
+                validate_self_boolean_program(&guard, guard_node)?;
+                gs.push(value);
             }
             if !gs.is_empty() {
                 obj.insert("guards".to_owned(), Value::Array(gs));
@@ -645,56 +660,115 @@ impl DefinitionCompiler<'_> {
         checker: &mut Checker,
         expansion: &mut ExpansionBudget,
         input: P<Node>,
+        owner_type: &str,
     ) -> Result<Value, CompileError> {
         let m = self.closed_record(
             checker,
             input,
-            &[
-                "id",
-                "description",
-                "classification",
-                "expression",
-                "message",
-            ],
-            &["id", "expression", "message"],
+            &["id", "description", "classification", "rule", "message"],
+            &["id", "classification", "rule", "message"],
         )?;
-        let mut obj = Map::new();
-        if let Some(cls_node) = m.get("classification") {
-            let cls = self.string(checker, cls_node)?;
-            if cls != "integrity" && cls != "quality" {
-                return Err(CompileError::new(
-                    "NORN-FLOW-LITERAL",
-                    "constraint classification must be integrity or quality",
-                    cls_node,
-                ));
-            }
-            if cls == "quality" {
-                obj.insert("classification".to_owned(), Value::String(cls));
-            }
+        let id = self.string(checker, Self::member(&m, "id", input)?)?;
+        let classification_node = Self::member(&m, "classification", input)?;
+        let classification = self.string(checker, classification_node)?;
+        if classification != "integrity" && classification != "quality" {
+            return Err(CompileError::new(
+                "NORN-FLOW-LITERAL",
+                "constraint classification must be integrity or quality",
+                classification_node,
+            ));
         }
-        obj.insert(
-            "id".to_owned(),
-            Value::String(self.string(checker, Self::member(&m, "id", input)?)?),
-        );
+        let rule_node = Self::member(&m, "rule", input)?;
+        let rule_value = self.core_wire_json(checker, expansion, rule_node, 0)?;
+        let rule = RulePayloadV3::decode(rule_value.clone()).map_err(|error| {
+            CompileError::new(
+                "NORN-FLOW-LITERAL",
+                format!("an invariant rule is a typed RulePayloadV3: {error}"),
+                rule_node,
+            )
+        })?;
+        validate_invariant_rule(&rule, &id, owner_type, rule_node)?;
+
+        let mut obj = Map::new();
+        obj.insert("id".to_owned(), Value::String(id));
+        obj.insert("classification".to_owned(), Value::String(classification));
         if let Some(desc) = m.get("description") {
             obj.insert(
                 "description".to_owned(),
                 Value::String(self.string(checker, desc)?),
             );
         }
-        let expr_str = self.zen(
-            checker,
-            expansion,
-            Self::member(&m, "expression", input)?,
-            "self",
-        )?;
-        obj.insert("expression".to_owned(), Value::String(expr_str));
+        obj.insert("rule".to_owned(), rule_value);
         obj.insert(
             "message".to_owned(),
             Value::String(self.string(checker, Self::member(&m, "message", input)?)?),
         );
         Ok(Value::Object(obj))
     }
+}
+
+fn validate_invariant_rule(
+    rule: &RulePayloadV3,
+    id: &str,
+    owner_type: &str,
+    node: P<Node>,
+) -> Result<(), CompileError> {
+    if rule.rule_id != id
+        || rule.output != CoreType::Bool
+        || rule.bound.is_some()
+        || !rule.params.is_empty()
+        || rule.slice.len() != 1
+    {
+        return Err(CompileError::new(
+            "NORN-FLOW-LITERAL",
+            "an invariant rule has the same id, boolean output, no bound or parameters, and one self slice",
+            node,
+        ));
+    }
+    let self_slice = &rule.slice[0];
+    if self_slice.name != "self"
+        || self_slice.object_type.as_str() != owner_type
+        || self_slice.optional
+        || self_slice.key != SliceKey::TriggerObject
+    {
+        return Err(CompileError::new(
+            "NORN-FLOW-LITERAL",
+            "an invariant rule's sole slice is required self for its owning type, keyed by the trigger object",
+            node,
+        ));
+    }
+    validate_self_boolean_program(&rule.program, node)
+}
+
+fn validate_self_boolean_program(program: &CoreProgram, node: P<Node>) -> Result<(), CompileError> {
+    if !program.params.is_empty() {
+        return Err(CompileError::new(
+            "NORN-FLOW-LITERAL",
+            "an invariant or transition guard CoreProgram has no parameters",
+            node,
+        ));
+    }
+    let result_type = program
+        .body
+        .lets
+        .iter()
+        .find(|binding| binding.id == program.body.result)
+        .map(|binding| &binding.ty);
+    if result_type != Some(&CoreType::Bool) {
+        return Err(CompileError::new(
+            "NORN-FLOW-LITERAL",
+            "an invariant or transition guard CoreProgram returns boolean",
+            node,
+        ));
+    }
+    if !program.is_snapshot_program() {
+        return Err(CompileError::new(
+            "NORN-FLOW-LITERAL",
+            "snapshot programs read only self properties, with no link hops, presence probes, settings or policy transforms",
+            node,
+        ));
+    }
+    Ok(())
 }
 
 fn build_machine_events(declared: Vec<DeclaredEvent>, acc: &MachineAcc) -> Vec<Value> {

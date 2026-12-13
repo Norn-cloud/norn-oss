@@ -143,16 +143,6 @@
       "inlineLayoutOn": "base"
     },
     {
-      "name": "inline-layout-rule-expression-environment",
-      "call": "checkExpression",
-      "expr": "true",
-      "artifacts": [
-        "fixtures/rule-ir-v2/valid/reorder-priority.rule.json"
-      ],
-      "expectedType": "bool",
-      "inlineLayoutOn": "artifacts"
-    },
-    {
       "name": "retired-kind-envelope",
       "call": "checkArtifactSet",
       "artifactsText": "[{\"artifactId\":\"legacy.process\",\"kind\":\"process\"}]"
@@ -176,252 +166,6 @@
       "artifacts": [
         "crates/norn-checker-wasm/tests/fixtures/purchase-order.entity.json"
       ]
-    },
-    {
-      "name": "expression-ok",
-      "call": "checkExpression",
-      "expr": "self.title != '' and self.sku_code != ''",
-      "artifacts": [
-        "fixtures/ir/entity-v2/artifact-set/commerce.property-types.entity.json",
-        "fixtures/ir/entity-v2/artifact-set/party.interface.entity.json",
-        "fixtures/ir/entity-v2/artifact-set/purchasing-supplier.entity.json",
-        "fixtures/ir/entity-v2/artifact-set/retail-sku.entity.json"
-      ],
-      "expectedType": "bool",
-      "selfType": "retail.Sku"
-    },
-    {
-      "name": "expression-temporal-season-window",
-      "call": "checkExpression",
-      "expr": "date('2024-03-01') >= date('2024-02-29')",
-      "artifacts": [
-        "fixtures/ir/entity-v2/artifact-set/commerce.property-types.entity.json",
-        "fixtures/ir/entity-v2/artifact-set/party.interface.entity.json",
-        "fixtures/ir/entity-v2/artifact-set/purchasing-supplier.entity.json",
-        "fixtures/ir/entity-v2/artifact-set/retail-sku.entity.json"
-      ],
-      "expectedType": "bool",
-      "selfType": "retail.Sku"
-    },
-    {
-      "name": "expression-temporal-equivalent-offsets",
-      "call": "checkExpression",
-      "expr": "timestamp('2024-02-29T02:00:00+02:00') <= timestamp('2024-02-29T00:00:00Z')",
-      "artifacts": [
-        "fixtures/ir/entity-v2/artifact-set/commerce.property-types.entity.json",
-        "fixtures/ir/entity-v2/artifact-set/party.interface.entity.json",
-        "fixtures/ir/entity-v2/artifact-set/purchasing-supplier.entity.json",
-        "fixtures/ir/entity-v2/artifact-set/retail-sku.entity.json"
-      ],
-      "expectedType": "bool",
-      "selfType": "retail.Sku"
-    },
-    {
-      "name": "expression-temporal-arithmetic",
-      "call": "checkExpression",
-      "expr": "add_days(date('2024-02-28'), 2) == date('2024-03-01')",
-      "artifacts": [
-        "fixtures/ir/entity-v2/artifact-set/commerce.property-types.entity.json",
-        "fixtures/ir/entity-v2/artifact-set/party.interface.entity.json",
-        "fixtures/ir/entity-v2/artifact-set/purchasing-supplier.entity.json",
-        "fixtures/ir/entity-v2/artifact-set/retail-sku.entity.json"
-      ],
-      "expectedType": "bool",
-      "selfType": "retail.Sku"
-    },
-    {
-      "name": "expression-temporal-mixed-kinds",
-      "call": "checkExpression",
-      "expr": "date('2024-02-29') < timestamp('2024-02-29T00:00:00Z')",
-      "artifacts": [
-        "fixtures/ir/entity-v2/artifact-set/commerce.property-types.entity.json",
-        "fixtures/ir/entity-v2/artifact-set/party.interface.entity.json",
-        "fixtures/ir/entity-v2/artifact-set/purchasing-supplier.entity.json",
-        "fixtures/ir/entity-v2/artifact-set/retail-sku.entity.json"
-      ],
-      "expectedType": "bool",
-      "selfType": "retail.Sku"
-    },
-    {
-      "name": "expression-temporal-invalid-calendar",
-      "call": "checkExpression",
-      "expr": "date('1900-02-29') == date('1900-03-01')",
-      "artifacts": [
-        "fixtures/ir/entity-v2/artifact-set/commerce.property-types.entity.json",
-        "fixtures/ir/entity-v2/artifact-set/party.interface.entity.json",
-        "fixtures/ir/entity-v2/artifact-set/purchasing-supplier.entity.json",
-        "fixtures/ir/entity-v2/artifact-set/retail-sku.entity.json"
-      ],
-      "expectedType": "bool",
-      "selfType": "retail.Sku"
-    },
-    {
-      "name": "expression-unknown-member",
-      "call": "checkExpression",
-      "expr": "self.reorder_point > 5",
-      "artifacts": [
-        "fixtures/ir/entity-v2/artifact-set/commerce.property-types.entity.json",
-        "fixtures/ir/entity-v2/artifact-set/party.interface.entity.json",
-        "fixtures/ir/entity-v2/artifact-set/purchasing-supplier.entity.json",
-        "fixtures/ir/entity-v2/artifact-set/retail-sku.entity.json"
-      ],
-      "expectedType": "bool",
-      "selfType": "retail.Sku"
-    },
-    {
-      "name": "expression-result-mismatch",
-      "call": "checkExpression",
-      "expr": "self.title",
-      "artifacts": [
-        "fixtures/ir/entity-v2/artifact-set/commerce.property-types.entity.json",
-        "fixtures/ir/entity-v2/artifact-set/party.interface.entity.json",
-        "fixtures/ir/entity-v2/artifact-set/purchasing-supplier.entity.json",
-        "fixtures/ir/entity-v2/artifact-set/retail-sku.entity.json"
-      ],
-      "expectedType": "number",
-      "selfType": "retail.Sku"
-    },
-    {
-      "name": "expression-syntax",
-      "call": "checkExpression",
-      "expr": "self.title ==",
-      "artifacts": [
-        "fixtures/ir/entity-v2/artifact-set/commerce.property-types.entity.json",
-        "fixtures/ir/entity-v2/artifact-set/party.interface.entity.json",
-        "fixtures/ir/entity-v2/artifact-set/purchasing-supplier.entity.json",
-        "fixtures/ir/entity-v2/artifact-set/retail-sku.entity.json"
-      ],
-      "expectedType": "bool",
-      "selfType": "retail.Sku"
-    },
-    {
-      "name": "expression-no-self",
-      "call": "checkExpression",
-      "expr": "actor != null",
-      "artifacts": [],
-      "expectedType": "bool"
-    },
-    {
-      "name": "expression-bad-expected-type",
-      "call": "checkExpression",
-      "expr": "true",
-      "artifacts": [],
-      "expectedType": "float"
-    },
-    {
-      "name": "evaluation-widget-visible-when-record",
-      "call": "evaluateExpression",
-      "expr": "input.record.status == \"draft\"",
-      "inputJson": "{\"record\":{\"status\":\"draft\"}}"
-    },
-    {
-      "name": "evaluation-child-grid-row-condition",
-      "call": "evaluateExpression",
-      "expr": "input.row.item_code == \"SKU-1\" and input.row.quantity > 9007199254740992",
-      "inputJson": "{\"row\":{\"item_code\":\"SKU-1\",\"quantity\":9007199254740993}}"
-    },
-    {
-      "name": "evaluation-invalid-row-slot",
-      "call": "evaluateExpression",
-      "expr": "true",
-      "inputJson": "{\"row\":null}"
-    },
-    {
-      "name": "evaluation-widget-visible-when-context",
-      "call": "evaluateExpression",
-      "expr": "input.context.customerNumber != \"\"",
-      "inputJson": "{\"context\":{\"customerNumber\":\"C-42\"}}"
-    },
-    {
-      "name": "evaluation-widget-enabled-when-record",
-      "call": "evaluateExpression",
-      "expr": "input.record.status == \"draft\"",
-      "inputJson": "{\"record\":{\"status\":\"draft\"}}"
-    },
-    {
-      "name": "evaluation-all-widget-input-slots",
-      "call": "evaluateExpression",
-      "expr": "len(input.selection) == 1 and input.context.active",
-      "inputJson": "{\"record\":{\"status\":\"draft\"},\"draft\":{\"reason\":\"approve\"},\"selection\":[{\"qty\":1}],\"context\":{\"active\":true}}"
-    },
-    {
-      "name": "evaluation-exact-decimals",
-      "call": "evaluateExpression",
-      "expr": "input.record.amount + input.draft.adjustment",
-      "inputJson": "{\"record\":{\"amount\":9007199254740993},\"draft\":{\"adjustment\":0.3}}"
-    },
-    {
-      "name": "evaluation-exact-action-mapping",
-      "call": "evaluateExpression",
-      "expr": "{ total: input.record.amount + input.draft.adjustment, quantities: map(input.selection, #.qty), customer: input.context.customerNumber }",
-      "inputJson": "{\"record\":{\"amount\":9007199254740993},\"draft\":{\"adjustment\":0.3},\"selection\":[{\"qty\":1.5}],\"context\":{\"customerNumber\":\"C-42\"}}"
-    },
-    {
-      "name": "evaluation-omitted-slot",
-      "call": "evaluateExpression",
-      "expr": "input.record == null",
-      "inputJson": "{}"
-    },
-    {
-      "name": "evaluation-inexact-literal",
-      "call": "evaluateExpression",
-      "expr": "1e0 == 1",
-      "inputJson": "{}"
-    },
-    {
-      "name": "evaluation-compile-error",
-      "call": "evaluateExpression",
-      "expr": "input.record.status ==",
-      "inputJson": "{}"
-    },
-    {
-      "name": "evaluation-runtime-error",
-      "call": "evaluateExpression",
-      "expr": "date(input.record.when) == date(\"2024-01-01\")",
-      "inputJson": "{\"record\":{\"when\":\"not-a-date\"}}"
-    },
-    {
-      "name": "evaluation-invalid-input-slot",
-      "call": "evaluateExpression",
-      "expr": "true",
-      "inputJson": "{\"record\":null}"
-    },
-    {
-      "name": "evaluation-invalid-json",
-      "call": "evaluateExpression",
-      "expr": "true",
-      "inputJson": "{not json"
-    },
-    {
-      "name": "evaluation-input-over-limit",
-      "call": "evaluateExpression",
-      "expr": "true",
-      "inputJsonBytes": 262145
-    },
-    {
-      "name": "evaluation-invalid-selection-item",
-      "call": "evaluateExpression",
-      "expr": "true",
-      "inputJson": "{\"selection\":[1]}"
-    },
-    {
-      "name": "evaluation-selection-over-limit",
-      "call": "evaluateExpression",
-      "expr": "true",
-      "inputSelectionCount": 1001
-    },
-    {
-      "name": "evaluation-invalid-profile",
-      "call": "evaluateExpression",
-      "expr": "true",
-      "inputJson": "{}",
-      "profile": "norn-zen/4"
-    },
-    {
-      "name": "evaluation-budget-exhausted",
-      "call": "evaluateExpression",
-      "expr": "sum(flatMap(input.selection, map(input.selection, #.qty)))",
-      "inputSelectionCount": 1000
     },
     {
       "name": "version",
@@ -503,79 +247,6 @@
       "manifest": "fixtures/function/invalid/manifest.credential-locator.json"
     },
     {
-      "name": "evaluation-parity-record-key",
-      "call": "evaluateExpression",
-      "expr": "input.recordKey == \"runtime-7\" and input.record.id != input.recordKey",
-      "inputJson": "{\"record\":{\"id\":\"business-7\"},\"recordKey\":\"runtime-7\"}",
-      "expectedValue": "true",
-      "widgetInputs": {
-        "recordBindingId": "orders"
-      }
-    },
-    {
-      "name": "evaluation-parity-selection",
-      "call": "evaluateExpression",
-      "expr": "len(input.selection) == 2 and sum(map(input.selection, #.qty)) == 0.3",
-      "inputJson": "{\"selection\":[{\"qty\":0.1},{\"qty\":0.2}]}",
-      "expectedValue": "true",
-      "widgetInputs": {
-        "selectionBindingId": "orders"
-      }
-    },
-    {
-      "name": "evaluation-parity-empty-selection",
-      "call": "evaluateExpression",
-      "expr": "len(input.selection) == 0",
-      "inputJson": "{\"selection\":[]}",
-      "expectedValue": "true",
-      "widgetInputs": {
-        "selectionBindingId": "orders"
-      }
-    },
-    {
-      "name": "evaluation-parity-display-decimal",
-      "call": "evaluateExpression",
-      "expr": "input.record.amount + input.draft.adjustment",
-      "inputJson": "{\"record\":{\"amount\":9007199254740993},\"recordKey\":\"runtime-7\",\"draft\":{\"adjustment\":0.3}}",
-      "expectedValue": "9007199254740993.3",
-      "widgetInputs": {
-        "recordBindingId": "orders",
-        "draftFormId": "edit"
-      }
-    },
-    {
-      "name": "evaluation-parity-display-nested",
-      "call": "evaluateExpression",
-      "expr": "{ key: input.recordKey, total: input.record.amount + sum(map(input.selection, #.qty)) }",
-      "inputJson": "{\"record\":{\"amount\":9007199254740993},\"recordKey\":\"runtime-7\",\"selection\":[{\"qty\":0.1},{\"qty\":0.2}]}",
-      "expectedValue": "{\"key\":\"runtime-7\",\"total\":9007199254740993.3}",
-      "widgetInputs": {
-        "recordBindingId": "orders",
-        "selectionBindingId": "orders"
-      }
-    },
-    {
-      "name": "evaluation-parity-key-without-record",
-      "call": "evaluateExpression",
-      "expr": "true",
-      "inputJson": "{\"recordKey\":\"runtime-7\"}",
-      "expectedError": "expr.input.invalid"
-    },
-    {
-      "name": "evaluation-parity-numeric-key",
-      "call": "evaluateExpression",
-      "expr": "true",
-      "inputJson": "{\"record\":{},\"recordKey\":7}",
-      "expectedError": "expr.input.invalid"
-    },
-    {
-      "name": "evaluation-parity-empty-key",
-      "call": "evaluateExpression",
-      "expr": "true",
-      "inputJson": "{\"record\":{},\"recordKey\":\"\"}",
-      "expectedError": "expr.input.invalid"
-    },
-    {
       "name": "agent-clean",
       "call": "checkAgent",
       "agentJson": "{\"name\":\"sales.followup\",\"title\":\"Sales follow-up\",\"model\":\"claude-opus-5-5\",\"prompt\":\"Follow up on open quotes.\",\"tools\":[\"crm.lookup\",\"mail.send\"],\"budgets\":{\"maxRuns\":100,\"maxToolCalls\":20,\"maxCostUsd\":\"12.50\"},\"laws\":[\"privacy.no_pii\"],\"decisionPolicy\":{\"approve\":\"laws\",\"laws\":[\"finance.no_overspend\"],\"deciderRoles\":[\"sales.manager\"]}}",
@@ -609,6 +280,306 @@
       "name": "derived-checks-seeded-bugs",
       "call": "ruleGrades",
       "artifactsText": "[{\"artifactId\":\"test.Ticket.entity\",\"dependencies\":[],\"irVersion\":\"0.1\",\"kind\":\"entity\",\"lifecycle\":\"draft\",\"name\":\"entity\",\"namespace\":\"test\",\"payload\":{\"entityVersion\":\"2.0\",\"objectType\":{\"identity\":[{\"name\":\"primary\",\"properties\":[\"id\"]}],\"lifecycles\":[{\"initial\":[\"open\"],\"property\":\"status\",\"terminal\":[\"archived\"],\"transitions\":[{\"from\":[\"open\"],\"guards\":[\"self.urgent == false\"],\"id\":\"close\",\"to\":\"closed\"},{\"from\":[\"closed\"],\"guards\":[\"self.amount > 5 and self.amount < 3\"],\"id\":\"archive\",\"to\":\"archived\"}]}],\"name\":\"test.Ticket\",\"properties\":[{\"id\":\"id\",\"type\":{\"kind\":\"text\"}},{\"id\":\"urgent\",\"immutableAfterCreate\":true,\"type\":{\"kind\":\"boolean\"}},{\"constraints\":{\"max\":\"0.05\",\"min\":\"0\"},\"id\":\"amount\",\"immutableAfterCreate\":true,\"type\":{\"kind\":\"decimal\",\"scale\":2}},{\"default\":\"open\",\"id\":\"status\",\"type\":{\"kind\":\"enum\",\"values\":[{\"value\":\"open\"},{\"value\":\"closed\"},{\"value\":\"archived\"}]}}]}},\"provenance\":{\"source\":\"authoring_sdk\"},\"scope\":{\"environmentId\":\"dev\",\"orgId\":\"org_demo\"},\"version\":\"0.1.0\"}]"
+    },
+    {
+      "name": "core-program-check-valid",
+      "call": "checkCoreProgram",
+      "programJson": "{\"params\":[],\"tables\":[],\"body\":{\"lets\":[{\"id\":0,\"op\":{\"kind\":\"const\",\"value\":{\"kind\":\"bool\",\"value\":true}},\"ty\":{\"kind\":\"bool\"}}],\"result\":0}}",
+      "expectedCore": {
+        "total": true,
+        "costBound": 2,
+        "traps": []
+      }
+    },
+    {
+      "name": "core-program-check-malformed",
+      "call": "checkCoreProgram",
+      "programJson": "{not json",
+      "expectedCore": "error"
+    },
+    {
+      "name": "core-program-evaluate-param",
+      "expectedCore": {
+        "exit": "value",
+        "value": {
+          "kind": "int",
+          "value": 7
+        },
+        "executedReads": {},
+        "fuelUsed": 2
+      },
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[{\"name\":\"count\",\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":10}}],\"tables\":[],\"body\":{\"lets\":[{\"id\":0,\"op\":{\"kind\":\"param\",\"param\":0},\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":10}}],\"result\":0}}",
+      "inputsJson": "{\"params\":[7]}"
+    },
+    {
+      "name": "core-program-evaluate-read",
+      "expectedCore": {
+        "exit": "value",
+        "value": {
+          "kind": "int",
+          "value": 4
+        },
+        "executedReads": {
+          "reads": [
+            {
+              "alias": "input",
+              "property": "qty"
+            }
+          ]
+        },
+        "fuelUsed": 2
+      },
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[],\"tables\":[],\"body\":{\"lets\":[{\"id\":0,\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"input\",\"property\":\"qty\"}},\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":10}}],\"result\":0}}",
+      "inputsJson": "{\"reads\":[{\"path\":{\"alias\":\"input\",\"property\":\"qty\"},\"value\":4}]}"
+    },
+    {
+      "name": "core-program-evaluate-exists",
+      "expectedCore": {
+        "exit": "value",
+        "value": {
+          "kind": "bool",
+          "value": true
+        },
+        "executedReads": {
+          "exists": [
+            {
+              "alias": "input",
+              "property": "note"
+            }
+          ]
+        },
+        "fuelUsed": 2
+      },
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[],\"tables\":[],\"body\":{\"lets\":[{\"id\":0,\"op\":{\"kind\":\"exists\",\"path\":{\"alias\":\"input\",\"property\":\"note\"}},\"ty\":{\"kind\":\"bool\"}}],\"result\":0}}",
+      "inputsJson": "{\"reads\":[{\"path\":{\"alias\":\"input\",\"property\":\"note\"},\"value\":null}]}"
+    },
+    {
+      "name": "core-extra-param",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[{\"name\":\"count\",\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":10}}],\"tables\":[],\"body\":{\"lets\":[{\"id\":0,\"op\":{\"kind\":\"param\",\"param\":0},\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":10}}],\"result\":0}}",
+      "inputsJson": "{\"params\":[7,8]}",
+      "expectedCore": "error"
+    },
+    {
+      "name": "core-missing-param",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[{\"name\":\"count\",\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":10}}],\"tables\":[],\"body\":{\"lets\":[{\"id\":0,\"op\":{\"kind\":\"param\",\"param\":0},\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":10}}],\"result\":0}}",
+      "inputsJson": "{}",
+      "expectedCore": "error"
+    },
+    {
+      "name": "core-outside-domain",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[{\"name\":\"count\",\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":10}}],\"tables\":[],\"body\":{\"lets\":[{\"id\":0,\"op\":{\"kind\":\"param\",\"param\":0},\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":10}}],\"result\":0}}",
+      "inputsJson": "{\"params\":[11]}",
+      "expectedCore": "error"
+    },
+    {
+      "name": "core-missing-read",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[],\"tables\":[],\"body\":{\"lets\":[{\"id\":0,\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"input\",\"property\":\"qty\"}},\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":10}}],\"result\":0}}",
+      "inputsJson": "{}",
+      "expectedCore": "error"
+    },
+    {
+      "name": "core-duplicate-read",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[],\"tables\":[],\"body\":{\"lets\":[{\"id\":0,\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"input\",\"property\":\"qty\"}},\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":10}}],\"result\":0}}",
+      "inputsJson": "{\"reads\":[{\"path\":{\"alias\":\"input\",\"property\":\"qty\"},\"value\":4},{\"path\":{\"alias\":\"input\",\"property\":\"qty\"},\"value\":4}]}",
+      "expectedCore": "error"
+    },
+    {
+      "name": "core-omitted-probe",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[],\"tables\":[],\"body\":{\"lets\":[{\"id\":0,\"op\":{\"kind\":\"exists\",\"path\":{\"alias\":\"input\",\"property\":\"note\"}},\"ty\":{\"kind\":\"bool\"}}],\"result\":0}}",
+      "inputsJson": "{}",
+      "expectedCore": {
+        "exit": "value",
+        "value": {
+          "kind": "bool",
+          "value": false
+        },
+        "executedReads": {
+          "exists": [
+            {
+              "alias": "input",
+              "property": "note"
+            }
+          ]
+        },
+        "fuelUsed": 2
+      }
+    },
+    {
+      "name": "core-optional-absent",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[],\"tables\":[],\"body\":{\"lets\":[{\"id\":0,\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"input\",\"property\":\"qty\"}},\"ty\":{\"kind\":\"option\",\"inner\":{\"kind\":\"int\",\"lo\":0,\"hi\":10}}}],\"result\":0}}",
+      "inputsJson": "{}",
+      "expectedCore": {
+        "exit": "value",
+        "value": {
+          "kind": "none"
+        },
+        "executedReads": {
+          "reads": [
+            {
+              "alias": "input",
+              "property": "qty"
+            }
+          ]
+        },
+        "fuelUsed": 3
+      }
+    },
+    {
+      "name": "core-optional-present",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[],\"tables\":[],\"body\":{\"lets\":[{\"id\":0,\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"input\",\"property\":\"qty\"}},\"ty\":{\"kind\":\"option\",\"inner\":{\"kind\":\"int\",\"lo\":0,\"hi\":10}}}],\"result\":0}}",
+      "inputsJson": "{\"reads\":[{\"path\":{\"alias\":\"input\",\"property\":\"qty\"},\"value\":4}]}",
+      "expectedCore": {
+        "exit": "value",
+        "value": {
+          "kind": "some",
+          "value": {
+            "kind": "int",
+            "value": 4
+          }
+        },
+        "executedReads": {
+          "reads": [
+            {
+              "alias": "input",
+              "property": "qty"
+            }
+          ]
+        },
+        "fuelUsed": 3
+      }
+    },
+    {
+      "name": "core-optional-null-inner",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[],\"tables\":[],\"body\":{\"lets\":[{\"id\":0,\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"input\",\"property\":\"qty\"}},\"ty\":{\"kind\":\"option\",\"inner\":{\"kind\":\"int\",\"lo\":0,\"hi\":10}}}],\"result\":0}}",
+      "inputsJson": "{\"reads\":[{\"path\":{\"alias\":\"input\",\"property\":\"qty\"},\"value\":null}]}",
+      "expectedCore": "error"
+    },
+    {
+      "name": "core-instant-0",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[{\"name\":\"input\",\"ty\":{\"kind\":\"instant\"}}],\"body\":{\"lets\":[{\"id\":0,\"ty\":{\"kind\":\"instant\"},\"op\":{\"kind\":\"param\",\"param\":0}}],\"result\":0}}",
+      "inputsJson": "{\"params\":[\"1970-01-01T00:00:00.000000001Z\"]}",
+      "expectedCore": {
+        "exit": "value",
+        "value": {
+          "kind": "instant",
+          "nanoseconds": "1"
+        },
+        "executedReads": {},
+        "fuelUsed": 2
+      }
+    },
+    {
+      "name": "core-instant-1",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[{\"name\":\"input\",\"ty\":{\"kind\":\"instant\"}}],\"body\":{\"lets\":[{\"id\":0,\"ty\":{\"kind\":\"instant\"},\"op\":{\"kind\":\"param\",\"param\":0}}],\"result\":0}}",
+      "inputsJson": "{\"params\":[\"1970-01-01T01:00:00.000000001+01:00\"]}",
+      "expectedCore": {
+        "exit": "value",
+        "value": {
+          "kind": "instant",
+          "nanoseconds": "1"
+        },
+        "executedReads": {},
+        "fuelUsed": 2
+      }
+    },
+    {
+      "name": "core-invalid-leap-day",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[{\"name\":\"input\",\"ty\":{\"kind\":\"date\"}}],\"body\":{\"lets\":[{\"id\":0,\"ty\":{\"kind\":\"date\"},\"op\":{\"kind\":\"param\",\"param\":0}}],\"result\":0}}",
+      "inputsJson": "{\"params\":[\"2025-02-29\"]}",
+      "expectedCore": "error"
+    },
+    {
+      "name": "core-exact-decimal",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[{\"name\":\"input\",\"ty\":{\"kind\":\"decimal\",\"scale\":2,\"lo\":\"-792281625142643375935439503.35\",\"hi\":\"792281625142643375935439503.35\"}}],\"body\":{\"lets\":[{\"id\":0,\"ty\":{\"kind\":\"decimal\",\"scale\":2,\"lo\":\"-792281625142643375935439503.35\",\"hi\":\"792281625142643375935439503.35\"},\"op\":{\"kind\":\"param\",\"param\":0}}],\"result\":0}}",
+      "inputsJson": "{\"params\":[\"9007199254740993.01\"]}",
+      "expectedCore": {
+        "exit": "value",
+        "value": {
+          "kind": "decimal",
+          "value": "9007199254740993.01"
+        },
+        "executedReads": {},
+        "fuelUsed": 2
+      }
+    },
+    {
+      "name": "core-inexact-decimal",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[{\"name\":\"input\",\"ty\":{\"kind\":\"decimal\",\"scale\":2,\"lo\":\"-792281625142643375935439503.35\",\"hi\":\"792281625142643375935439503.35\"}}],\"body\":{\"lets\":[{\"id\":0,\"ty\":{\"kind\":\"decimal\",\"scale\":2,\"lo\":\"-792281625142643375935439503.35\",\"hi\":\"792281625142643375935439503.35\"},\"op\":{\"kind\":\"param\",\"param\":0}}],\"result\":0}}",
+      "inputsJson": "{\"params\":[\"0.001\"]}",
+      "expectedCore": "error"
+    },
+    {
+      "name": "core-untyped-source",
+      "call": "evaluateCoreProgram",
+      "programJson": "\"self.x == 0\"",
+      "inputsJson": "{}",
+      "expectedCore": "error"
+    },
+    {
+      "name": "core-mixed-wire",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[{\"name\":\"input\",\"ty\":{\"kind\":\"bool\"}}],\"body\":{\"lets\":[{\"id\":0,\"ty\":{\"kind\":\"bool\"},\"op\":{\"kind\":\"param\",\"param\":0}}],\"result\":0},\"expression\":\"true\"}",
+      "inputsJson": "{\"params\":[true]}",
+      "expectedCore": "error"
+    },
+    {
+      "name": "core-unknown-slot",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[{\"name\":\"input\",\"ty\":{\"kind\":\"bool\"}}],\"body\":{\"lets\":[{\"id\":0,\"ty\":{\"kind\":\"bool\"},\"op\":{\"kind\":\"param\",\"param\":0}}],\"result\":0}}",
+      "inputsJson": "{\"params\":[false],\"record\":{}}",
+      "expectedCore": "error"
+    },
+    {
+      "name": "core-wrong-kind",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[{\"name\":\"input\",\"ty\":{\"kind\":\"bool\"}}],\"body\":{\"lets\":[{\"id\":0,\"ty\":{\"kind\":\"bool\"},\"op\":{\"kind\":\"param\",\"param\":0}}],\"result\":0}}",
+      "inputsJson": "{\"params\":[\"false\"]}",
+      "expectedCore": "error"
+    },
+    {
+      "name": "core-invalid-result",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[],\"body\":{\"lets\":[],\"result\":4}}",
+      "inputsJson": "{}",
+      "expectedCore": "error"
+    },
+    {
+      "name": "core-omitted-presence",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[{\"name\":\"input\",\"ty\":{\"kind\":\"text\",\"maxBytes\":65536}}],\"body\":{\"lets\":[{\"id\":0,\"ty\":{\"kind\":\"text\",\"maxBytes\":65536},\"op\":{\"kind\":\"param\",\"param\":0}}],\"result\":0}}",
+      "inputsJson": "{\"params\":[null]}",
+      "expectedCore": "error"
+    },
+    {
+      "name": "core-bounded-utf8",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[],\"body\":{\"lets\":[{\"id\":0,\"ty\":{\"kind\":\"text\",\"maxBytes\":2},\"op\":{\"kind\":\"const\",\"value\":{\"kind\":\"text\",\"value\":\"\\u00e9\"}}},{\"id\":1,\"ty\":{\"kind\":\"text\",\"maxBytes\":1},\"op\":{\"kind\":\"const\",\"value\":{\"kind\":\"text\",\"value\":\"!\"}}},{\"id\":2,\"ty\":{\"kind\":\"text\",\"maxBytes\":3},\"op\":{\"kind\":\"bin\",\"fun\":\"add\",\"lhs\":0,\"rhs\":1}}],\"result\":2}}",
+      "inputsJson": "{}",
+      "expectedCore": {
+        "exit": "value",
+        "value": {
+          "kind": "text",
+          "value": "\u00e9!"
+        },
+        "executedReads": {}
+      }
     }
   ]
 }

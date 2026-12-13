@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::jdm::JdmNode;
 use norn_ir::{
-    ActionRoot, ArtifactEnvelope, LawIR, LawModality, LawResponse, ObjectTypeDef, RuleRoot,
-    RuleTrigger, SliceDeclaration,
+    ActionRoot, ArtifactEnvelope, LawIR, LawModality, LawResponse, RuleRoot, RuleTrigger,
+    SliceDeclaration,
 };
 
 use super::{AnchoringFinding, TypeIndex, codes, payload_json};
@@ -44,29 +44,6 @@ fn push_interval(
         ),
         FIX_INTERVAL,
     ));
-}
-
-pub(super) fn check_entity_interval_invariants(
-    artifact: &ArtifactEnvelope,
-    def: &ObjectTypeDef,
-    index: &TypeIndex,
-    out: &mut Vec<AnchoringFinding>,
-) {
-    let name = def.name.as_str();
-    if index.object_satisfies_any(name, TIME_INTERVAL_ANCESTORS) {
-        return;
-    }
-    for (idx, inv) in def.invariants.iter().enumerate() {
-        if uses_allen_interval_builtin(inv.expression.as_str()) {
-            push_interval(
-                out,
-                &artifact.artifact_id,
-                inv.id.as_str(),
-                name,
-                format!("/payload/objectType/invariants/{idx}"),
-            );
-        }
-    }
 }
 
 pub(super) fn check_action_interval(

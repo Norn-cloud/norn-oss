@@ -17,7 +17,7 @@ use norn_kernel::cell_host::{
     FactKey, FactMutation, FactVersion, FactWrite, JsonObject, JsonValue,
 };
 use norn_kernel::pack_mbt_support::{
-    DecisionOutput, FactChange, Lifecycle, ObjectTypeDef, Transition, ZenExpression,
+    CoreProgram, DecisionOutput, FactChange, Lifecycle, ObjectTypeDef, Transition,
 };
 use norn_kernel::{
     CellCommit, CommitError, DecisionRefusal, DecisionTurn, TypeCatalog, World, commit_decision,
@@ -302,10 +302,7 @@ pub(crate) fn bfs_paths_to_states(
     paths
 }
 
-pub(crate) fn collect_prefix_guards(
-    lifecycle: &Lifecycle,
-    prefix: &[String],
-) -> Vec<ZenExpression> {
+pub(crate) fn collect_prefix_guards(lifecycle: &Lifecycle, prefix: &[String]) -> Vec<CoreProgram> {
     let mut guards = Vec::new();
     for tr_id in prefix {
         if let Some(tr) = lifecycle

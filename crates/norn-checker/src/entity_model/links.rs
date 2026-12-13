@@ -26,29 +26,33 @@
 //! - **Invariants.** Object invariants are unique across the effective
 //!   contract, including supertype and implemented-interface invariants;
 //!   interface invariants are unique on their interface. Invariants cannot
-//!   be removed or replaced. Their expressions must parse and type-check as
-//!   bool against the object or interface `self` record.
+//!   be removed or replaced. Their typed core rules must be total Boolean
+//!   programs over direct properties of the object or interface `self` snapshot.
 
 mod arrival;
+mod snapshot;
+
+use snapshot::property_core_domain;
+pub(super) use snapshot::{check_computed, check_snapshot};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use norn_ir::identifier_limits::{MAX_LINK_NAME_BYTES, MAX_OBJECT_TYPE_NAME_BYTES};
+use norn_ir::v2::ty::CoreType;
 use norn_ir::{
     ExtensionNamespace, InterfaceDef, InterfaceLink, InterfaceName, Invariant, Link,
     LinkCardinality, Multiplicity, ObjectTypeDef, ObjectTypeExtension, ObjectTypeName, Property,
-    PropertyType, PropertyTypeDef, PropertyTypeName,
+    PropertyConstraints, PropertyType,
 };
 
 use super::Checker;
 use super::link_witness;
 use crate::entity_instance::{EffectiveLink, EffectiveProperty};
 use crate::object_types::{
-    MEMBER_ID_GRAMMAR, Origin, Resolved, check_property_default, check_property_shape,
-    check_zen_syntax, codes,
+    MEMBER_ID_GRAMMAR, Origin, Resolved, check_property_default, check_property_shape, codes,
 };
-use crate::property_types::{error, matches_grammar, span_at};
+use crate::property_types::{TypeResolution, error, matches_grammar, span_at};
 use crate::{Diagnostic, Span};
 
 /// One link declaration: the link, the type it belongs to (its declaring
@@ -696,6 +700,7 @@ impl<'a> Checker<'a, '_> {
     fn check_link_properties(&mut self, at: &[&str], link: &'a Link, origin: Origin<'a>) {
         let (catalog, registry) = (self.context.catalog, self.context.registry);
         let mut ids = BTreeSet::new();
+        let domains = std::cell::OnceCell::new();
         for (position, property) in link.properties.iter().enumerate() {
             let position = position.to_string();
             let at = [at, &["properties", position.as_str()]].concat();
@@ -730,6 +735,21 @@ impl<'a> Checker<'a, '_> {
                 ));
             }
             check_property_default(&at, &member, &mut self.out);
+            if property.computed.is_some() {
+                let domains = domains.get_or_init(|| {
+                    link.properties
+                        .iter()
+                        .map(|p| {
+                            let field = Resolved::new(p, catalog, registry, origin);
+                            let domain = field
+                                .base()
+                                .and_then(|ty| property_core_domain(ty, &field.constraints()));
+                            (p.id.as_str().to_owned(), domain.into_iter().collect())
+                        })
+                        .collect()
+                });
+                check_computed(&member, &at, domains, &mut self.out);
+            }
         }
     }
 
@@ -843,17 +863,22 @@ impl<'a> Checker<'a, '_> {
             None
         };
 
+        let mut property_owners: BTreeMap<&str, Vec<(Option<usize>, &InterfaceDef)>> =
+            BTreeMap::new();
+        for &(position, interface) in &held {
+            let mut seen = BTreeSet::new();
+            for property in &interface.properties {
+                let key = property.id.as_str();
+                if seen.insert(key) {
+                    property_owners
+                        .entry(key)
+                        .or_default()
+                        .push((position, interface));
+                }
+            }
+        }
         for (id, group) in groups {
-            let properties: Vec<(Option<usize>, &InterfaceDef)> = held
-                .iter()
-                .filter(|(_, interface)| {
-                    interface
-                        .properties
-                        .iter()
-                        .any(|property| property.id.as_str() == id)
-                })
-                .map(|(position, interface)| (*position, *interface))
-                .collect();
+            let properties = property_owners.remove(id).unwrap_or_default();
             let first = group
                 .iter()
                 .map(|(position, _, _)| *position)
@@ -1148,6 +1173,14 @@ impl<'a> Checker<'a, '_> {
         tenant: Option<&ExtensionNamespace>,
         subject: InvariantSubject<'_>,
     ) {
+        if invariants.is_empty() {
+            return;
+        }
+        let owner = match subject {
+            InvariantSubject::Object(name) => name.as_str(),
+            InvariantSubject::Interface(name) => name.as_str(),
+        };
+        let property_types = self.invariant_property_types(subject);
         let mut ids = BTreeSet::new();
         for (position, invariant) in invariants.iter().enumerate() {
             let position = position.to_string();
@@ -1170,22 +1203,31 @@ impl<'a> Checker<'a, '_> {
             } else {
                 self.check_member_namespace(&at, "id", "invariant", id, tenant);
             }
-            let expression_at = span_at(&at, &["expression"]);
-            if invariant.expression.as_str().trim().is_empty() {
+            if invariant.rule.program.body.lets.is_empty() {
                 self.out.push(error(
                     codes::EMPTY_INVARIANT_EXPRESSION,
-                    format!("the expression of invariant {id:?} is blank"),
-                    expression_at,
+                    format!("invariant {id:?} has no executable Core rule body"),
+                    span_at(&at, &["rule", "program", "body", "lets"]),
                 ));
-            } else {
-                check_zen_syntax(
-                    invariant.expression.as_str(),
+            } else if !invariant.binds_owner(owner)
+                || invariant.rule.rule_id != id
+                || invariant.rule.output != norn_ir::v2::ty::CoreType::Bool
+                || !invariant.rule.params.is_empty()
+                || !invariant.rule.program.params.is_empty()
+            {
+                self.out.push(error(
                     codes::INVALID_INVARIANT_EXPRESSION,
-                    &format!("the expression of invariant {id:?}"),
-                    expression_at,
-                    &mut self.out,
-                );
-                self.check_invariant_type(&at, invariant, subject);
+                    format!(
+                        "invariant {id:?} must carry a matching, parameter-free Boolean core rule over its own snapshot"
+                    ),
+                    span_at(&at, &["rule"]),
+                ));
+            } else if let Err(reason) = check_snapshot(&invariant.rule.program, &property_types) {
+                self.out.push(error(
+                    codes::INVALID_INVARIANT_EXPRESSION,
+                    format!("invariant {id:?} is not an admitted total direct-snapshot core rule: {reason}"),
+                    span_at(&at, &["rule", "program"]),
+                ));
             }
             if invariant.message.trim().is_empty() {
                 self.out.push(error(
@@ -1197,295 +1239,82 @@ impl<'a> Checker<'a, '_> {
         }
     }
 
-    fn check_invariant_type(
-        &mut self,
-        at: &[&str],
-        invariant: &Invariant,
+    pub(super) fn invariant_property_types(
+        &self,
         subject: InvariantSubject<'_>,
-    ) {
-        let Ok(expression) = norn_expr::Expression::compile(invariant.expression.as_str()) else {
-            return;
-        };
-        if let InvariantSubject::Object(name) = subject
-            && self.types.get(name).is_some_and(|entry| {
-                entry
-                    .def
-                    .extends
-                    .as_ref()
-                    .is_some_and(|parent| !self.types.contains_key(parent))
-            })
-        {
-            self.check_invariant_profile_constructs(at, invariant);
-            return;
-        }
-        if let InvariantSubject::Interface(name) = subject
-            && self.interfaces.get(name).is_some_and(|entry| {
-                entry
-                    .def
-                    .extends
-                    .iter()
-                    .any(|parent| !self.interfaces.contains_key(parent))
-            })
-        {
-            self.check_invariant_profile_constructs(at, invariant);
-            return;
-        }
-        if self.local_only
-            && self.context.catalog.is_empty()
-            && self.subject_has_unresolved_property_ref(subject)
-        {
-            self.check_invariant_profile_constructs(at, invariant);
-            return;
-        }
-        let (detail, cross_object_link) = self.invariant_expression_detail(&expression, subject);
-        let Some(detail) = detail else {
-            return;
-        };
-        let message = if cross_object_link {
-            format!(
-                "the expression of invariant {:?} reads a link or inverse role; {detail}",
-                invariant.id.as_str()
-            )
-        } else {
-            format!(
-                "the expression of invariant {:?} is not a boolean ZEN Expression: {detail}",
-                invariant.id.as_str()
-            )
-        };
-        self.out.push(error(
-            codes::INVALID_INVARIANT_EXPRESSION,
-            message,
-            span_at(at, &["expression"]),
-        ));
-    }
-
-    fn check_invariant_profile_constructs(&mut self, at: &[&str], invariant: &Invariant) {
-        let limits = norn_ir::ResourceLimitProfile::norn_limits_v1();
-        if let Err(diagnostics) =
-            norn_expr::validate_profile_constructs(invariant.expression.as_str(), &limits)
-        {
-            let detail = diagnostics.first().map_or_else(
-                || "expression uses a construct outside the admitted profile".to_owned(),
-                |diagnostic| diagnostic.message.clone(),
-            );
-            self.out.push(error(
-                codes::INVALID_INVARIANT_EXPRESSION,
-                format!(
-                    "the expression of invariant {:?} is not an admitted ZEN Expression: {detail}",
-                    invariant.id.as_str()
-                ),
-                span_at(at, &["expression"]),
-            ));
-        }
-    }
-
-    fn subject_has_unresolved_property_ref(&self, subject: InvariantSubject<'_>) -> bool {
-        let unresolved = |property_type: &PropertyType| {
-            let mut seen = BTreeSet::new();
-            property_type_has_unresolved_ref(
-                property_type,
-                self.context.catalog,
-                self.context.registry,
-                &mut seen,
-            )
-        };
+    ) -> BTreeMap<String, Vec<CoreType>> {
+        let mut declarations =
+            BTreeMap::<String, Vec<(&PropertyType, &PropertyConstraints)>>::new();
         match subject {
-            InvariantSubject::Object(name) => self.types.get(name).is_some_and(|entry| {
-                entry
-                    .def
-                    .properties
-                    .iter()
-                    .any(|property| unresolved(&property.property_type))
-            }),
-            InvariantSubject::Interface(name) => self.interfaces.get(name).is_some_and(|entry| {
-                entry
-                    .def
-                    .properties
-                    .iter()
-                    .any(|property| unresolved(&property.property_type))
-            }),
-        }
-    }
-
-    fn invariant_expression_detail(
-        &self,
-        expression: &norn_expr::Expression,
-        subject: InvariantSubject<'_>,
-    ) -> (Option<String>, bool) {
-        match self.expression_env.as_ref() {
-            None => (
-                Some("the ZEN type environment was not derived".to_owned()),
-                false,
-            ),
-            Some(Err(errors)) => (
-                Some(format!(
-                    "the ZEN type environment could not be derived: {}",
-                    errors.first().map_or_else(
-                        || "unknown environment error".to_owned(),
-                        ToString::to_string
-                    )
-                )),
-                false,
-            ),
-            Some(Ok(type_env)) => {
-                let bound = match subject {
-                    InvariantSubject::Object(name) => type_env.clone().bind_self(name),
-                    InvariantSubject::Interface(name) => type_env.clone().bind_interface_self(name),
-                };
-                let bound = match bound {
-                    Ok(bound) => bound,
-                    Err(error) => {
-                        return (Some(format!("`self` could not be bound: {error}")), false);
+            InvariantSubject::Interface(name) => {
+                if let Some(entry) = self.interfaces.get(name) {
+                    for owner in self.interface_lineage(entry.def) {
+                        for property in &owner.properties {
+                            declarations
+                                .entry(property.id.as_str().to_owned())
+                                .or_default()
+                                .push((&property.property_type, &property.constraints));
+                        }
                     }
-                };
-                if let Err(findings) = expression.check_typed(&bound, &norn_expr::Type::Bool) {
-                    return (
-                        Some(findings.first().map_or_else(
-                            || "expression failed type checking".to_owned(),
-                            |finding| finding.message.clone(),
-                        )),
-                        false,
-                    );
                 }
-                let type_env = match self
-                    .property_only_env
-                    .get_or_init(|| self.property_only_expression_env())
-                {
-                    Ok(type_env) => type_env.clone(),
-                    Err(errors) => {
-                        return (
-                            Some(format!(
-                                "the property-only ZEN type environment could not be derived: {}",
-                                errors.first().map_or_else(
-                                    || "unknown environment error".to_owned(),
-                                    ToString::to_string
-                                )
-                            )),
-                            false,
-                        );
+            }
+            InvariantSubject::Object(name) => {
+                let mut owners = vec![name];
+                owners.extend(self.ancestors(name));
+                for owner in &owners {
+                    if let Some(entry) = self.types.get(*owner) {
+                        for property in &entry.def.properties {
+                            declarations
+                                .entry(property.id.as_str().to_owned())
+                                .or_default()
+                                .push((&property.property_type, &property.constraints));
+                        }
+                        for (_, _, extension) in self.extensions.get(*owner).into_iter().flatten() {
+                            for property in &extension.properties {
+                                declarations
+                                    .entry(property.id.as_str().to_owned())
+                                    .or_default()
+                                    .push((&property.property_type, &property.constraints));
+                            }
+                        }
+                        for (_, interface) in
+                            self.held_with_positions(entry.def, &self.ancestors(owner))
+                        {
+                            for property in &interface.properties {
+                                declarations
+                                    .entry(property.id.as_str().to_owned())
+                                    .or_default()
+                                    .push((&property.property_type, &property.constraints));
+                            }
+                        }
                     }
-                };
-                let property_only = match subject {
-                    InvariantSubject::Object(name) => type_env.bind_self(name),
-                    InvariantSubject::Interface(name) => type_env.bind_interface_self(name),
-                };
-                let property_only = match property_only {
-                    Ok(property_only) => property_only,
-                    Err(error) => {
-                        return (
-                            Some(format!("`self` could not be bound without links: {error}")),
-                            false,
-                        );
-                    }
-                };
-                if expression
-                    .check_typed(&property_only, &norn_expr::Type::Bool)
-                    .is_err()
-                {
-                    (
-                        Some("cross-object constraints are not yet enforced".to_owned()),
-                        true,
-                    )
-                } else {
-                    (None, false)
                 }
             }
         }
-    }
-
-    /// Derive the same invariant environment with every forward link removed.
-    /// The expression AST is private to `norn-expr`, but the type environment
-    /// retains field provenance. Checking against this property-only
-    /// environment lets the existing type checker detect references to either
-    /// forward links or inverse roles without inspecting expression text.
-    fn property_only_expression_env(
-        &self,
-    ) -> Result<norn_expr::ZenTypeEnv, Vec<norn_expr::EnvError>> {
-        let interfaces = self
-            .context
-            .base
-            .interfaces
-            .iter()
-            .chain(self.model.interfaces)
-            .cloned()
-            .map(|mut definition| {
-                definition.links.clear();
-                definition
+        declarations
+            .into_iter()
+            .map(|(id, variants)| {
+                let domains = variants
+                    .into_iter()
+                    .map(|(ty, own)| {
+                        let resolved = self.property_types.resolve(ty, self.context.registry);
+                        let TypeResolution::Base(base) = resolved.resolution else {
+                            return None;
+                        };
+                        let mut constraints = vec![own];
+                        constraints.extend(resolved.chain.iter().copied());
+                        property_core_domain(base, &constraints)
+                    })
+                    .collect::<Option<Vec<_>>>()
+                    .unwrap_or_default();
+                (id, domains)
             })
-            .collect::<Vec<_>>();
-        let object_types = self
-            .context
-            .base
-            .object_types
-            .iter()
-            .chain(self.model.object_types)
-            .cloned()
-            .map(|mut definition| {
-                definition.links.clear();
-                definition
-            })
-            .collect::<Vec<_>>();
-        let extensions = self
-            .context
-            .base
-            .extensions
-            .iter()
-            .chain(self.model.extensions)
-            .cloned()
-            .map(|mut extension| {
-                extension.links.clear();
-                extension
-            })
-            .collect::<Vec<_>>();
-        let definitions = norn_expr::EntityDefinitions {
-            property_types: self.context.catalog,
-            interfaces: &interfaces,
-            object_types: &object_types,
-            extensions: &extensions,
-        };
-        norn_expr::ZenTypeEnv::from_artifact_set_for_checking(
-            &definitions,
-            self.context.registry,
-            norn_expr::EnvOptions::default(),
-        )
-    }
-}
-
-fn property_type_has_unresolved_ref(
-    property_type: &PropertyType,
-    catalog: &[PropertyTypeDef],
-    registry: &BTreeSet<PropertyTypeName>,
-    seen: &mut BTreeSet<String>,
-) -> bool {
-    match property_type {
-        PropertyType::Ref { name, .. } => {
-            if !seen.insert(name.as_str().to_owned()) {
-                return false;
-            }
-            if let Some(def) = catalog.iter().find(|def| &def.name == name) {
-                property_type_has_unresolved_ref(&def.property_type, catalog, registry, seen)
-            } else {
-                !registry.contains(name)
-            }
-        }
-        PropertyType::Record { members } => members.iter().any(|member| {
-            property_type_has_unresolved_ref(&member.property_type, catalog, registry, seen)
-        }),
-        PropertyType::Text { .. }
-        | PropertyType::Integer { .. }
-        | PropertyType::Decimal { .. }
-        | PropertyType::DecimalBinding { .. }
-        | PropertyType::Boolean { .. }
-        | PropertyType::Timestamp { .. }
-        | PropertyType::Date { .. }
-        | PropertyType::Duration { .. }
-        | PropertyType::Enum { .. }
-        | PropertyType::JsonExt { .. } => false,
+            .collect()
     }
 }
 
 #[derive(Clone, Copy)]
-enum InvariantSubject<'a> {
+pub(super) enum InvariantSubject<'a> {
     Object(&'a ObjectTypeName),
     Interface(&'a InterfaceName),
 }

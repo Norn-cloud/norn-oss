@@ -82,7 +82,7 @@ test("a machine lowers to one transition per event, with endings, triggers, mode
     terminal: ["shipped", "cancelled", "refunded"],
     immutable: ["shipped"],
     transitions: [
-      { id: "confirm", from: ["draft"], to: "confirmed", guards: ["self.total > 0"] },
+      { id: "confirm", from: ["draft"], to: "confirmed", guards: [expect.objectContaining({ params: [], body: expect.any(Object) })] },
       { id: "discard", from: ["draft"], to: "cancelled" },
       { id: "ship", from: ["confirmed"], to: "shipped", mode: "fact" },
       { id: "cancel", from: ["confirmed"], to: "refunding" },

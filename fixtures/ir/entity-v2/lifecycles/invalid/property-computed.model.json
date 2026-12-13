@@ -16,7 +16,31 @@
               }
             ]
           },
-          "computed": "\"open\""
+          "computed": {
+            "params": [],
+            "body": {
+              "lets": [
+                {
+                  "id": 0,
+                  "ty": {
+                    "kind": "enum",
+                    "values": [
+                      "closed",
+                      "open"
+                    ]
+                  },
+                  "op": {
+                    "kind": "const",
+                    "value": {
+                      "kind": "enum",
+                      "value": "open"
+                    }
+                  }
+                }
+              ],
+              "result": 0
+            }
+          }
         }
       ],
       "lifecycles": [

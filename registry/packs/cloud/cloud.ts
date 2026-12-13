@@ -1,6 +1,20 @@
 import { Norn } from "@norn/authoring"
 import { Schema } from "effect"
 
+const CLOUD_CLOSE_GUARD_PROGRAM = {
+  "params": [],
+  "body": {
+    "lets": [
+      {"id":0,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"read","path":{"alias":"self","property":"active_cells"}}},
+      {"id":1,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"const","value":{"kind":"int","value":0}}},
+      {"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":1}}
+    ],
+    "result": 2
+  }
+} as const
+
+
+
 // Norn Cloud's control plane ("Cell Zero") as a governed Norn pack (see
 // README.md). Organizations hold a cell quota; cells move through a
 // provisioning lifecycle driven only by the reconciler role; API keys are
@@ -44,7 +58,7 @@ export const Organization = Norn.type({
       { id: "resume", from: ["suspended"], to: "active" },
       {
         id: "close", from: ["active", "suspended"], to: "closed",
-        guards: [Norn.expression(OrgProps, (self) => self.active_cells === 0)],
+        guards: [CLOUD_CLOSE_GUARD_PROGRAM],
       },
     ],
   }],

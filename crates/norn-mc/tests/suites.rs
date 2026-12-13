@@ -401,16 +401,14 @@ fn frames_drive_independence() {
 #[test]
 fn lifecycles_derive_from_ir_or_fail_closed() {
     let timer = |millis: &str| json!({"kind": "timer", "millis": millis});
+    let event = json!({"trigger": {"kind": "event", "event": "bounced"}});
+    let guarded = json!({"guards":[{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":i64::MIN,"hi":i64::MAX},"op":{"kind":"read","path":{"alias":"self","property":"x"}}},{"id":1,"ty":{"kind":"int","lo":i64::MIN,"hi":i64::MAX},"op":{"kind":"const","value":{"kind":"int","value":0}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}}],"result":2}}]});
     let rows = [
         (json!({"trigger": timer("1500")}), 1000, Ok(Some(2))),
         (json!({"trigger": timer("1000")}), 1000, Ok(Some(1))),
         (json!({}), 1000, Ok(None)),
-        (
-            json!({"trigger": {"kind": "event", "event": "bounced"}}),
-            1000,
-            Err("unsupported"),
-        ),
-        (json!({"guards": ["self.x > 0"]}), 1000, Err("unsupported")),
+        (event, 1000, Err("unsupported")),
+        (guarded, 1000, Err("unsupported")),
         (json!({"trigger": timer("1000")}), 0, Err("invalid")),
         (json!({"trigger": timer("soon")}), 1000, Err("invalid")),
     ];

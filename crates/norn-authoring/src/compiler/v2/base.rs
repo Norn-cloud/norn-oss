@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_ir::v2::core::RulePayloadV3;
 use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange};
 use norn_ir::{
-    ConsumptionMode, DecimalLiteral, InterfaceName, LinkCardinality, MarkingId, ObjectTypeName,
-    PropertyId, Rounding,
+    ConsumptionMode, DecimalLiteral, InterfaceName, Invariant, LinkCardinality, MarkingId,
+    ObjectTypeName, PropertyId, Rounding,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -267,8 +267,11 @@ fn parse_v2_extension_object(v2: &Value) -> Option<BaseObjectSchema> {
         .unwrap_or_default();
     let invariants = v2
         .get("invariants")
-        .and_then(|v| serde_json::from_value::<Vec<RulePayloadV3>>(v.clone()).ok())
-        .unwrap_or_default();
+        .and_then(|v| serde_json::from_value::<Vec<Invariant>>(v.clone()).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|invariant| invariant.rule)
+        .collect();
     Some(BaseObjectSchema {
         name,
         extends,

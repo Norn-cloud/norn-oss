@@ -22,7 +22,54 @@
               ],
               "to": "submitted",
               "guards": [
-                "self.po_number != \"\""
+                {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        },
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "self",
+                            "property": "po_number"
+                          }
+                        }
+                      },
+                      {
+                        "id": 1,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 0
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      },
+                      {
+                        "id": 2,
+                        "ty": {
+                          "kind": "bool"
+                        },
+                        "op": {
+                          "kind": "bin",
+                          "fun": "ne",
+                          "lhs": 0,
+                          "rhs": 1
+                        }
+                      }
+                    ],
+                    "result": 2
+                  }
+                }
               ]
             },
             {

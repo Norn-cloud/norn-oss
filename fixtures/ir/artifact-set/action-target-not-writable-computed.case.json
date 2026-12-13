@@ -89,7 +89,29 @@
                 "type": {
                   "kind": "integer"
                 },
-                "computed": "1"
+                "computed": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "int",
+                          "lo": 1,
+                          "hi": 1
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "int",
+                            "value": 1
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                }
               }
             ]
           }

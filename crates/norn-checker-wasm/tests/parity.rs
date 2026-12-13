@@ -65,25 +65,6 @@ fn context_text(case: &Value) -> String {
     }
     format!("{{{}}}", parts.join(","))
 }
-fn eval_input(case: &Value) -> String {
-    if let Some(input) = case["inputJson"].as_str() {
-        return input.to_owned();
-    }
-    if let Some(bytes) = case["inputJsonBytes"].as_u64() {
-        let (pre, suf) = ("{\"context\":{\"padding\":\"", "\"}}");
-        let n = usize::try_from(bytes).expect("usize");
-        let pad = n
-            .checked_sub(pre.len().saturating_add(suf.len()))
-            .expect("env");
-        return format!("{pre}{}{suf}", "a".repeat(pad));
-    }
-    let Some(count) = case["inputSelectionCount"].as_u64() else {
-        return "{}".to_owned();
-    };
-    let n = usize::try_from(count).expect("usize");
-    let rows = vec![r#"{"qty":1}"#; n];
-    format!("{{\"selection\":[{}]}}", rows.join(","))
-}
 fn run(case: &Value) -> String {
     let s = |k: &str| case[k].as_str().expect(k);
     let arts = || artifacts_text(case);
@@ -94,17 +75,11 @@ fn run(case: &Value) -> String {
         "analyzeStructural" => {
             w::analyze_structural_with_context_json(&arts(), &context_text(case))
         }
-        "checkExpression" => w::check_expression_json(
-            s("expr"),
-            &arts(),
-            s("expectedType"),
-            case["selfType"].as_str(),
+        "checkCoreProgram" => w::check_core_program_json(s("programJson")),
+        "evaluateCoreProgram" => w::evaluate_core_program_json(
+            s("programJson"),
+            case["inputsJson"].as_str().unwrap_or("{}"),
         ),
-        "evaluateExpression" => Ok(w::evaluate_expression_json(
-            s("expr"),
-            &eval_input(case),
-            case["profile"].as_str(),
-        )),
         "canonicalRuntimeValue" => w::canonical_runtime_value_json(s("value")),
         "functionContract" => w::function_contract_json(
             &read(s("manifest")),
@@ -131,6 +106,19 @@ fn writes_native_outputs_for_the_wasm_parity_run() {
     let cases = cases();
     let names = cases.iter().map(|c| c["name"].as_str().expect("name"));
     assert_eq!(names.clone().collect::<BTreeSet<_>>().len(), cases.len());
+    for case in &cases {
+        if let Some(expected) = case.get("expectedCore") {
+            let actual = run(case);
+            if expected == "error" {
+                assert!(actual.starts_with("error: "), "{case}: {actual}");
+            } else {
+                let report: Value = serde_json::from_str(&actual).expect("Core report");
+                for (key, value) in expected.as_object().expect("expected report fields") {
+                    assert_eq!(&report[key.as_str()], value, "{case}");
+                }
+            }
+        }
+    }
     if let Some(dir) = std::env::var_os(OUT_ENV) {
         let dir = PathBuf::from(dir);
         std::fs::create_dir_all(&dir).expect("output dir");

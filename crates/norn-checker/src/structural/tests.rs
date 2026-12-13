@@ -98,11 +98,8 @@ mod suite {
     #[allow(clippy::expect_used, reason = "test asserts expected base match")]
     fn containment_finds_specializations_and_checks_interface_reuse() {
         let base = entity("demo.Contract", "interface", &json!([prop("code", "text")]));
-        let candidate = entity(
-            "demo.Record",
-            "objectType",
-            &json!([prop("code", "text"), prop("amount", "integer")]),
-        );
+        let fields = json!([prop("code", "text"), prop("amount", "integer")]);
+        let candidate = entity("demo.Record", "objectType", &fields);
         let report = analyze_structural_with_base(&[candidate], &[base]);
         let matched = report.base_matches.first().expect("contained interface");
         assert_eq!(
@@ -124,35 +121,38 @@ mod suite {
 
     #[test]
     fn reuse_suggestion_requires_a_compatible_named_contract() {
-        let candidate = entity(
-            "demo.Record",
-            "objectType",
-            &json!([prop("one", "text"), prop("two", "integer")]),
-        );
-        let incompatible = entity(
-            "demo.Contract",
-            "interface",
-            &json!([
-                prop("one", "text"),
-                prop("two", "integer"),
-                prop("missing", "boolean")
-            ]),
-        );
-        let parent = entity("demo.Parent", "objectType", &json!([prop("one", "text")]));
+        let one = prop("one", "text");
+        let two = prop("two", "integer");
+        let candidate = entity("demo.Record", "objectType", &json!([one, two]));
+        let contract = json!([one, two, prop("missing", "boolean")]);
+        let incompatible = entity("demo.Contract", "interface", &contract);
+        let parent = entity("demo.Parent", "objectType", &json!([one]));
         let report = analyze_structural_with_base(&[candidate], &[incompatible, parent]);
+        let hits = &report.base_matches;
         assert!(
-            report
-                .base_matches
-                .iter()
+            hits.iter()
                 .any(|m| m.base_id == "demo.Parent" && m.suggestion.contains("`extends`"))
         );
         assert!(
-            report
-                .base_matches
-                .iter()
-                .any(|m| m.base_id == "demo.Contract"
-                    && m.suggestion.starts_with("Structurally overlaps"))
+            hits.iter().any(|m| m.base_id == "demo.Contract"
+                && m.suggestion.starts_with("Structurally overlaps"))
         );
+    }
+
+    #[test]
+    fn typed_reads_retain_their_identity() -> Result<(), serde_json::Error> {
+        let guard = |property: &str| {
+            serde_json::from_value(
+                json!({"params":[],"body":{"result":0,"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"read","path":{"alias":"self","property":property}}}]}}),
+            )
+        };
+        let left = CanonicalNormalizer::program(&guard("ready")?);
+        for (field, equal) in [("ready", true), ("paid", false)] {
+            let right = CanonicalNormalizer::program(&guard(field)?);
+            let proof = RelationProver::prove_aligned(&left, &right);
+            assert_eq!(proof.relation == SemanticRelation::Equivalent, equal);
+        }
+        Ok(())
     }
 
     #[test]
@@ -237,7 +237,7 @@ mod suite {
                 "identity": [{"name": "primary", "properties": ["id"]}],
                 "links": [{"id": "account", "target": "cash.Account",
                     "cardinality": {"to": "one", "from": "many"}, "inverse": inv_role}],
-                "invariants": [{"id": "non_neg", "expression": "self.total_amount >= 0", "message": "non-negative"}],
+                "invariants": [{"id": "non_neg", "classification":"integrity","rule":{"ruleId":"non_neg","ruleVersion":"3","params":{},"output":{"kind":"bool"},"program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"read","path":{"alias":"self","property":"total_amount"}}},{"id":1,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"const","value":{"kind":"decimal","value":"0.00"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":0,"rhs":1}}],"result":2}}}, "message": "non-negative"}],
                 "lifecycles": [{
                     "property": "status", "initial": ["draft"], "terminal": ["completed"],
                     "endings": [{"state": "completed", "outcome": "completed"}],

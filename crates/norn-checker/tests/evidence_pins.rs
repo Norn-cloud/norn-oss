@@ -290,7 +290,7 @@ proptest! {
         let old_pins = pins(&old, seed);
         let record = old.record_evidence(&old_pins, if counterexample {r#"{"status":"counterexample"}"#} else {r#"{"status":"bounded-pass"}"#}).expect("result identity");
         match kind {
-            0 => pool[0]["payload"]["objectType"]["lifecycles"][0]["transitions"][0]["guards"] = json!(["self.paid == true"]),
+            0 => pool[0]["payload"]["objectType"]["lifecycles"][0]["transitions"][0]["guards"] = serde_json::from_str(include_str!("../../../fixtures/law-ir/paid-guards.json")).expect("typed guard"),
             1 => pool[0]["payload"]["objectType"]["properties"][2]["type"]["unit"]["code"] = json!("kg"),
             _ => pool.iter_mut().find(|a| a["artifactId"] == "toy.rows").expect("mapping")["payload"]["maps"][0]["id"] = json!("changed_row"),
         }

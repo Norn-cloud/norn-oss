@@ -1,0 +1,624 @@
+{
+  "format": "norn-test/computed-core-programs@1",
+  "programs": {
+    "text-read-role": {
+      "params": [],
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "ty": {
+              "kind": "text",
+              "maxBytes": 65536
+            },
+            "op": {
+              "kind": "read",
+              "path": {
+                "alias": "self",
+                "property": "role"
+              }
+            }
+          }
+        ],
+        "result": 0
+      }
+    },
+    "text-read-agent-id": {
+      "params": [],
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "ty": {
+              "kind": "text",
+              "maxBytes": 65536
+            },
+            "op": {
+              "kind": "read",
+              "path": {
+                "alias": "self",
+                "property": "agent_id"
+              }
+            }
+          }
+        ],
+        "result": 0
+      }
+    },
+    "text-read-national-id": {
+      "params": [],
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "ty": {
+              "kind": "text",
+              "maxBytes": 350000
+            },
+            "op": {
+              "kind": "read",
+              "path": {
+                "alias": "self",
+                "property": "national_id"
+              }
+            }
+          }
+        ],
+        "result": 0
+      }
+    },
+    "text-read-email": {
+      "params": [],
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "ty": {
+              "kind": "text",
+              "maxBytes": 65536
+            },
+            "op": {
+              "kind": "read",
+              "path": {
+                "alias": "self",
+                "property": "email"
+              }
+            }
+          }
+        ],
+        "result": 0
+      }
+    },
+    "text-read-email-copy": {
+      "params": [],
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "ty": {
+              "kind": "text",
+              "maxBytes": 65536
+            },
+            "op": {
+              "kind": "read",
+              "path": {
+                "alias": "self",
+                "property": "email_copy"
+              }
+            }
+          }
+        ],
+        "result": 0
+      }
+    },
+    "text-read-raw": {
+      "params": [],
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "ty": {
+              "kind": "text",
+              "maxBytes": 65536
+            },
+            "op": {
+              "kind": "read",
+              "path": {
+                "alias": "self",
+                "property": "raw"
+              }
+            }
+          }
+        ],
+        "result": 0
+      }
+    },
+    "text-read-other": {
+      "params": [],
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "ty": {
+              "kind": "text",
+              "maxBytes": 65536
+            },
+            "op": {
+              "kind": "read",
+              "path": {
+                "alias": "self",
+                "property": "other"
+              }
+            }
+          }
+        ],
+        "result": 0
+      }
+    },
+    "text-read-score-name": {
+      "params": [],
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "ty": {
+              "kind": "text",
+              "maxBytes": 65536
+            },
+            "op": {
+              "kind": "read",
+              "path": {
+                "alias": "self",
+                "property": "score_name"
+              }
+            }
+          }
+        ],
+        "result": 0
+      }
+    },
+    "text-a-plus-suffix": {
+      "params": [],
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "ty": {
+              "kind": "text",
+              "maxBytes": 8
+            },
+            "op": {
+              "kind": "read",
+              "path": {
+                "alias": "self",
+                "property": "a"
+              }
+            }
+          },
+          {
+            "id": 1,
+            "ty": {
+              "kind": "text",
+              "maxBytes": 2
+            },
+            "op": {
+              "kind": "const",
+              "value": {
+                "kind": "text",
+                "value": "-x"
+              }
+            }
+          },
+          {
+            "id": 2,
+            "ty": {
+              "kind": "text",
+              "maxBytes": 10
+            },
+            "op": {
+              "kind": "bin",
+              "fun": "add",
+              "lhs": 0,
+              "rhs": 1
+            }
+          }
+        ],
+        "result": 2
+      }
+    },
+    "int-one": {
+      "params": [],
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "ty": {
+              "kind": "int",
+              "lo": 1,
+              "hi": 1
+            },
+            "op": {
+              "kind": "const",
+              "value": {
+                "kind": "int",
+                "value": 1
+              }
+            }
+          }
+        ],
+        "result": 0
+      }
+    },
+    "int-one-plus-one": {
+      "params": [],
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "ty": {
+              "kind": "int",
+              "lo": 1,
+              "hi": 1
+            },
+            "op": {
+              "kind": "const",
+              "value": {
+                "kind": "int",
+                "value": 1
+              }
+            }
+          },
+          {
+            "id": 1,
+            "ty": {
+              "kind": "int",
+              "lo": 1,
+              "hi": 1
+            },
+            "op": {
+              "kind": "const",
+              "value": {
+                "kind": "int",
+                "value": 1
+              }
+            }
+          },
+          {
+            "id": 2,
+            "ty": {
+              "kind": "int",
+              "lo": -9223372036854775808,
+              "hi": 9223372036854775807
+            },
+            "op": {
+              "kind": "bin",
+              "fun": "add",
+              "lhs": 0,
+              "rhs": 1
+            }
+          }
+        ],
+        "result": 2
+      }
+    },
+    "enum-gold": {
+      "params": [],
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "ty": {
+              "kind": "enum",
+              "values": [
+                "gold"
+              ]
+            },
+            "op": {
+              "kind": "const",
+              "value": {
+                "kind": "enum",
+                "value": "gold"
+              }
+            }
+          }
+        ],
+        "result": 0
+      }
+    },
+    "enum-open": {
+      "params": [],
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "ty": {
+              "kind": "enum",
+              "values": [
+                "closed",
+                "open"
+              ]
+            },
+            "op": {
+              "kind": "const",
+              "value": {
+                "kind": "enum",
+                "value": "open"
+              }
+            }
+          }
+        ],
+        "result": 0
+      }
+    },
+    "bool-status-open": {
+      "params": [],
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "ty": {
+              "kind": "enum",
+              "values": [
+                "open",
+                "shipped"
+              ]
+            },
+            "op": {
+              "kind": "read",
+              "path": {
+                "alias": "self",
+                "property": "status"
+              }
+            }
+          },
+          {
+            "id": 1,
+            "ty": {
+              "kind": "enum",
+              "values": [
+                "open",
+                "shipped"
+              ]
+            },
+            "op": {
+              "kind": "const",
+              "value": {
+                "kind": "enum",
+                "value": "open"
+              }
+            }
+          },
+          {
+            "id": 2,
+            "ty": {
+              "kind": "bool"
+            },
+            "op": {
+              "kind": "bin",
+              "fun": "eq",
+              "lhs": 0,
+              "rhs": 1
+            }
+          }
+        ],
+        "result": 2
+      }
+    },
+    "empty": {
+      "params": [],
+      "body": {
+        "lets": [],
+        "result": 0
+      }
+    },
+    "invalid-result": {
+      "params": [],
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "ty": {
+              "kind": "int",
+              "lo": 1,
+              "hi": 1
+            },
+            "op": {
+              "kind": "const",
+              "value": {
+                "kind": "int",
+                "value": 1
+              }
+            }
+          }
+        ],
+        "result": 1
+      }
+    },
+    "quantity-reorder-weight": {
+      "params": [],
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "ty": {
+              "kind": "quantity",
+              "amount": {
+                "scale": 3,
+                "lo": "0.000",
+                "hi": "25000"
+              },
+              "unit": {
+                "system": "ucum",
+                "code": "kg"
+              }
+            },
+            "op": {
+              "kind": "read",
+              "path": {
+                "alias": "self",
+                "property": "net_weight"
+              }
+            }
+          },
+          {
+            "id": 1,
+            "ty": {
+              "kind": "int",
+              "lo": 1,
+              "hi": 100000
+            },
+            "op": {
+              "kind": "read",
+              "path": {
+                "alias": "self",
+                "property": "reorder_quantity"
+              }
+            }
+          },
+          {
+            "id": 2,
+            "ty": {
+              "kind": "quantity",
+              "amount": {
+                "scale": 3,
+                "lo": "-79228162514264337593543950.335",
+                "hi": "79228162514264337593543950.335"
+              },
+              "unit": {
+                "system": "ucum",
+                "code": "kg"
+              }
+            },
+            "op": {
+              "kind": "bin",
+              "fun": "mul",
+              "lhs": 0,
+              "rhs": 1
+            }
+          }
+        ],
+        "result": 2
+      }
+    },
+    "text-read-invoice-id": {
+      "params": [],
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "ty": {
+              "kind": "text",
+              "maxBytes": 65536
+            },
+            "op": {
+              "kind": "read",
+              "path": {
+                "alias": "self",
+                "property": "invoice_id"
+              }
+            }
+          }
+        ],
+        "result": 0
+      }
+    },
+    "text-order-plus-view": {
+      "params": [],
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "ty": {
+              "kind": "text",
+              "maxBytes": 20
+            },
+            "op": {
+              "kind": "read",
+              "path": {
+                "alias": "self",
+                "property": "order_number"
+              }
+            }
+          },
+          {
+            "id": 1,
+            "ty": {
+              "kind": "text",
+              "maxBytes": 5
+            },
+            "op": {
+              "kind": "const",
+              "value": {
+                "kind": "text",
+                "value": " view"
+              }
+            }
+          },
+          {
+            "id": 2,
+            "ty": {
+              "kind": "text",
+              "maxBytes": 25
+            },
+            "op": {
+              "kind": "bin",
+              "fun": "add",
+              "lhs": 0,
+              "rhs": 1
+            }
+          }
+        ],
+        "result": 2
+      }
+    },
+    "text-item-plus-view": {
+      "params": [],
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "ty": {
+              "kind": "text",
+              "maxBytes": 20
+            },
+            "op": {
+              "kind": "read",
+              "path": {
+                "alias": "self",
+                "property": "item_code"
+              }
+            }
+          },
+          {
+            "id": 1,
+            "ty": {
+              "kind": "text",
+              "maxBytes": 5
+            },
+            "op": {
+              "kind": "const",
+              "value": {
+                "kind": "text",
+                "value": " view"
+              }
+            }
+          },
+          {
+            "id": 2,
+            "ty": {
+              "kind": "text",
+              "maxBytes": 25
+            },
+            "op": {
+              "kind": "bin",
+              "fun": "add",
+              "lhs": 0,
+              "rhs": 1
+            }
+          }
+        ],
+        "result": 2
+      }
+    }
+  }
+}

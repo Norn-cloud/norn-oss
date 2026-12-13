@@ -25,8 +25,12 @@ fn entity(artifact_id: &str, slot: &str, member: Value) -> norn_ir::ArtifactEnve
     decode(&artifact)
 }
 
-fn inherited(classification: &str, interface: bool) -> Vec<norn_ir::ArtifactEnvelope> {
-    let rule = |id: &str| json!([{"id": id, "expression": "self.id != ''", "message": format!("{id} must hold"), "classification": classification}]);
+fn inherited(classification: &str, interface: bool, holds: bool) -> Vec<norn_ir::ArtifactEnvelope> {
+    let rule = |id: &str| {
+        let mut invariant = ir::invariant(id, holds, &format!("{id} must hold"));
+        invariant["classification"] = json!(classification);
+        json!([invariant])
+    };
     let (mut base, mut set) = (json!({"name": "commerce.Base"}), Vec::new());
     if interface {
         let named = json!({"name": "commerce.Named", "invariants": rule("interface-rule")});
@@ -168,19 +172,25 @@ fn adding_changing_or_removing_a_series_key_fails_closed() {
 
 #[test]
 fn inherited_invariant_class_changes_are_directional_for_parent_and_interface() {
-    for (before, after, narrowing) in [
-        ("quality", "integrity", true),
-        ("integrity", "quality", false),
+    for (before, after, holds, narrowing) in [
+        ("quality", "integrity", true, true),
+        ("integrity", "quality", true, false),
+        ("integrity", "integrity", false, true),
     ] {
         for (interface, rule) in [(false, "parent-rule"), (true, "interface-rule")] {
-            let diff =
-                diff_definition_sets(&inherited(before, interface), &inherited(after, interface));
+            let diff = diff_definition_sets(
+                &inherited(before, interface, true),
+                &inherited(after, interface, holds),
+            );
             let found = diff.narrowing.iter().any(|item| {
                 item.kind == "integrity_invariant_narrowed"
                     && item.object_type.as_deref() == Some("commerce.Child")
                     && item.ids == [rule]
             });
-            assert_eq!(found, narrowing, "{rule}: {before} -> {after}");
+            assert_eq!(
+                found, narrowing,
+                "{rule}: {before} -> {after}, holds={holds}"
+            );
         }
     }
 }
@@ -296,7 +306,7 @@ fn endorsement_widenings_are_flagged_and_tightenings_are_not() {
         let found: Vec<&str> = kinds(&diff).into_iter().filter(ours).collect();
         assert_eq!(found, expected, "{patch:?}");
     }
-    let computed = |source: &str, direct: bool| {
+    let computed = |program: Value, direct: bool| {
         let marks = direct
             .then_some("untrusted.web")
             .into_iter()
@@ -304,11 +314,14 @@ fn endorsement_widenings_are_flagged_and_tightenings_are_not() {
         let object = json!({"name":"commerce.Doc","properties":[
             {"id":"raw","type":{"kind":"text"},"markings":["untrusted.web"]},
             {"id":"other","type":{"kind":"text"}},
-            {"id":"derived","type":{"kind":"text"},"computed":source,"markings":marks}]});
+            {"id":"derived","type":{"kind":"text"},"computed":program,"markings":marks}]});
         [entity("commerce.doc.entity", "objectType", object)]
     };
-    for (source, count) in [("self.raw", 0), ("self.other", 1)] {
-        let diff = diff_definition_sets(&computed("self.raw", true), &computed(source, false));
+    for (source, count) in [("text-read-raw", 0), ("text-read-other", 1)] {
+        let diff = diff_definition_sets(
+            &computed(ir::computed_program("text-read-raw"), true),
+            &computed(ir::computed_program(source), false),
+        );
         assert_eq!(
             diff.narrowing
                 .iter()

@@ -163,6 +163,22 @@ impl AdmittedCore {
         &self.footprints
     }
 
+    /// Single-row evaluators supply typed values for direct reads. They
+    /// cannot answer presence probes: an absent optional field and an
+    /// explicit null both materialize as a typed None.
+    #[must_use]
+    pub fn has_only_direct_snapshot_reads(&self) -> bool {
+        let paths = &self.footprints.prefetch;
+        self.program().is_snapshot_program()
+            && paths.whole_aliases.is_empty()
+            && paths.link_hops.is_empty()
+            && paths.by_source.iter().all(|(source, paths)| {
+                *source == ReadSource::Snapshot
+                    && paths.exists.is_empty()
+                    && paths.reads.iter().all(|path| path.alias == "self")
+            })
+    }
+
     pub(crate) fn params(&self) -> &[Abs] {
         &self.params
     }

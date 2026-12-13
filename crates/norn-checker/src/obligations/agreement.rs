@@ -12,7 +12,8 @@
 //! edge of the evaluator's 96-bit decimal range are always added, because the model
 //! assumes unbounded decimals: there the evaluator must give the exact value or refuse.
 //!
-//! Every input runs through `norn_expr::Expression`, plain and exact (VAL-EXACT-1). Inside
+//! Core inputs run through the admitted program. Other inputs run through
+//! `norn_expr::Expression`, plain and exact (VAL-EXACT-1). Inside
 //! the engine range both must equal the model; beyond it the exact evaluator, the one the
 //! runtime uses for decimal reads, must equal the model or refuse. Any other answer is a
 //! `Mismatch`. No answer here is a proof: agreement checks the model, not the rule.
@@ -23,10 +24,13 @@ use norn_expr::{Evaluation, EvaluationBudget, ExprError, Expression, Number, Val
 use std::collections::{BTreeMap, BTreeSet};
 
 mod rules;
+mod typed;
 pub use rules::{
     Rule, RuleEnforcement, RuleKind, RuleProtection, Verdict, fields, rules,
     rules_with_base_and_pin_findings, rules_with_pin_findings, verdict, verdict_with,
 };
+pub use typed::RuleExpression;
+pub(super) use typed::core_comparisons;
 
 /// The largest decimal coefficient the evaluator holds: `2^96 - 1`.
 pub const ENGINE_LIMIT: i128 = 79_228_162_514_264_337_593_543_950_335;
@@ -267,8 +271,8 @@ pub enum Shape {
 /// The checker's symbolic model of one expression.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Model {
-    /// The ZEN source the evaluator runs.
-    pub source: String,
+    /// Exact evaluator input.
+    pub source: RuleExpression,
     /// The record the expression reads: `self` or `input`.
     pub root: String,
     /// The common scale of every value.
@@ -423,7 +427,7 @@ pub fn model(source: &str, fields: &BTreeMap<String, Field>) -> Result<Model, St
         Shape::Number(transition::affine(&scaled, &set)?)
     };
     Ok(Model {
-        source: source.to_owned(),
+        source: RuleExpression::Source(source.to_owned()),
         root,
         scale,
         symbols,
@@ -725,7 +729,7 @@ impl Model {
 pub struct Mismatch {
     /// Field values, as decimal text.
     pub input: BTreeMap<String, String>,
-    /// `plain` or `exact`.
+    /// `plain`, `exact` or `core`.
     pub evaluator: &'static str,
     /// The model's answer.
     pub model: String,
@@ -807,24 +811,35 @@ fn equal(expected: Modelled, scale: u32, result: &Result<Value, ExprError>) -> b
     }
 }
 
+enum Execution {
+    Source(Expression),
+    Core(Box<norn_core::AdmittedCore>),
+}
+
 impl Report {
-    /// Runs one input through both evaluators and records the outcome.
-    fn run(&mut self, model: &Model, compiled: &Expression, point: &Point) -> bool {
+    /// Runs one input through the selected evaluator and records the outcome.
+    fn run(&mut self, model: &Model, execution: &Execution, point: &Point) -> bool {
         let mut record = BTreeMap::new();
         let mut input = BTreeMap::new();
         for (symbol, (field, contract)) in &model.symbols {
             let value = point.get(symbol).copied().unwrap_or(0);
             let text = decimal(value, contract.scale);
-            let Ok(number) = text.parse::<Number>() else {
-                self.outside = self.outside.saturating_add(1);
-                return false;
-            };
-            record.insert(field.clone(), Value::Number(number));
+            if matches!(execution, Execution::Source(_)) {
+                let Ok(number) = text.parse::<Number>() else {
+                    self.outside = self.outside.saturating_add(1);
+                    return false;
+                };
+                record.insert(field.clone(), Value::Number(number));
+            }
             input.insert(field.clone(), text);
         }
         let Some(expected) = model.value(point) else {
             self.outside = self.outside.saturating_add(1);
             return false;
+        };
+        let compiled = match execution {
+            Execution::Core(core) => return self.run_core(core, input, expected),
+            Execution::Source(compiled) => compiled,
         };
         self.points = self.points.saturating_add(1);
         let context = Value::object([(model.root.clone(), Value::Object(record))]);
@@ -882,14 +897,22 @@ pub fn check_with<S: Solver + ?Sized>(model: &Model, solver: &mut S) -> Report {
 
 fn checked<S: Solver + ?Sized>(model: &Model, solver: Option<&mut S>) -> Report {
     let mut report = Report::default();
-    let compiled = match Expression::compile(&model.source) {
+    let prepared = match &model.source {
+        RuleExpression::Source(text) => Expression::compile(text)
+            .map(Execution::Source)
+            .map_err(|error| error.to_string()),
+        RuleExpression::Program(program) => crate::lifecycle_guard::admit(program)
+            .map(Box::new)
+            .map(Execution::Core),
+    };
+    let compiled = match prepared {
         Ok(compiled) => compiled,
         Err(error) => {
             report.mismatches.push(Mismatch {
                 input: BTreeMap::new(),
                 evaluator: "compile",
                 model: "a modelled expression".into(),
-                answer: error.to_string(),
+                answer: error,
             });
             return report;
         }

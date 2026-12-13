@@ -97,7 +97,7 @@ fn inventory_mutations_registry_weakening_literals_and_limits() {
     let reg = Reg::from([norn_ir::PropertyTypeName("iso4217.currency_code".into())]);
     assert_eq!(app_err(&ds(&rp, &[]), &reg), Some(E::NotAdmitted));
 
-    for (i, p, v) in [(3, "/payload/response/expression", json!("false")), (3, "/payload/condition", json!("false")), (1, "/payload/objectType/invariants/0/expression", json!("true"))] {
+    for (i, p, v) in [(3, "/payload/response/expression", json!("false")), (3, "/payload/condition", json!("false")), (1, "/payload/objectType/invariants/0/rule/program/body/lets/6/op/fun", json!("and"))] {
         assert_eq!(auth.challenge(&dsc(&patch(&docs, i, p, v)), &r0), Err(E::LawChanged));
     }
     let mut rem = docs.clone(); rem.remove(3);
@@ -172,14 +172,14 @@ fn transition_frames_guards_inheritance_and_vacuity() {
         assert_eq!(asmt(&ch_of(&patch(&fp, 3, p, v)), "preservation", Some(&so)), exp);
     }
     let mut cmp = patch(&fp, 3, "/payload/response/expression", json!("self.derived_paid"));
-    let dp = j(r#"{"id":"derived_paid","type":{"kind":"boolean"},"computed":"self.status == 'open'"}"#);
+    let dp = json!({"id":"derived_paid","type":{"kind":"boolean"},"computed":ir::computed_program("bool-status-open")});
     cmp[0]["payload"]["objectType"]["properties"].as_array_mut().expect("p").push(dp);
     assert_eq!(asmt(&ch_of(&cmp), "preservation", Some(&so)), "unknown");
 
     let init = dsc(&fp);
     let auth = app(&init);
     let bch = auth.challenge(&init, &r0).expect("b");
-    let mut grd = patch(&fp, 0, "/payload/objectType/lifecycles/0/transitions/0/guards", j(r#"["self.paid == true"]"#));
+    let mut grd = patch(&fp, 0, "/payload/objectType/lifecycles/0/transitions/0/guards", j(include_str!("../../../fixtures/law-ir/paid-guards.json")));
     let c1 = ch_of(&grd);
     assert_eq!(auth.challenge(&dsc(&grd), &r0), Err(E::LawChanged));
     let wrel = |c: &Challenge, w: &W| writers(c).iter().find(|r| r["identity"] == w.to_json()).expect("w")["relation"].clone();
@@ -268,9 +268,10 @@ fn unicode_verbatim_profiles_sources_and_public_challenges() {
     for (composed, decomposed, escaped) in [("é", "e\u{301}", r"e\u0301"), ("أ", "ا\u{654}", r"\u0627\u0654")] {
         for (i, ptr) in [
             (3, "/payload/response/expression"), (3, "/payload/condition"),
-            (1, "/payload/objectType/invariants/0/expression"),
+            (1, "/payload/objectType/invariants/0/rule"),
         ] {
-            let docs = patch(&pool(), i, ptr, json!(format!("len('{composed}') == 2")));
+            let value = if i == 1 { j(&include_str!("../../../fixtures/law-ir/utf8-length-rule.json").replace('é', composed)) } else { json!(format!("len('{composed}') == 2")) };
+            let docs = patch(&pool(), i, ptr, value);
             let raw = ts(&docs);
             let edited = raw.replace(composed, decomposed);
             let edited_docs: Vec<Value> = serde_json::from_str(&edited).expect("edited source");
@@ -314,15 +315,20 @@ fn unicode_verbatim_profiles_sources_and_public_challenges() {
     assert_ne!(pc.body()["closure"][SHIP], app(&pe).challenge(&pe, &r0).expect("c").body()["closure"][SHIP]);
     for v in 1..=7 { let mut b = pc.body().clone(); b["generator"] = json!(format!("norn.application-obligations/{v}")); inv(&pc, &b); }
 
-    let mk_ind = |expr: &str| {
+    let mk_ind = |literal: &str, bytes: u32| {
+        let expr = format!("len('{literal}') == {bytes}");
+        let mut rule = j(include_str!("../../../fixtures/law-ir/utf8-length-rule.json"));
+        let lets = &mut rule["program"]["body"]["lets"];
+        lets[0]["op"]["value"]["value"] = json!(literal);
+        lets[2]["op"]["value"]["value"] = json!(bytes);
         let d = patch(&patch(&pool(), 3, "/payload/modality", j(r#"{"kind":"always"}"#)), 3, "/payload/response/expression", json!(expr));
-        ch_of(&patch(&d, 0, "/payload/objectType/lifecycles/0/transitions/0/guards", json!([expr])))
+        ch_of(&patch(&d, 0, "/payload/objectType/lifecycles/0/transitions/0/guards", json!([rule["program"]])))
     };
-    let left = mk_ind("len('é') == 2");
+    let left = mk_ind("é", 2);
     let stmt = |c: &Challenge, t: &str, k: &str, v: &Value| c.body()[t].as_array().expect("t").iter().find(|r| &r[k] == v).expect("s").clone();
     let wid = tr_w("erpnext.SalesOrder", "shipped").to_json();
-    for expr in ["len('é') == 3", "len('e\u{301}') == 2"] {
-        let right = mk_ind(expr);
+    for (literal, bytes) in [("é", 3), ("e\u{301}", 2)] {
+        let right = mk_ind(literal, bytes);
         let ll = stmt(&left, "lawStatements", "artifactId", &json!(SHIP));
         assert!(ll["sha256"] == left.body()["closure"][SHIP] && ll["sha256"] != stmt(&right, "lawStatements", "artifactId", &json!(SHIP))["sha256"]);
         assert_ne!(stmt(&left, "writerStatements", "identity", &wid)["relation"]["transitionDigest"], stmt(&right, "writerStatements", "identity", &wid)["relation"]["transitionDigest"]);

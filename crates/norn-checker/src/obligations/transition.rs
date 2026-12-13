@@ -22,7 +22,7 @@ pub struct Affine {
 }
 
 impl Affine {
-    fn combine(mut self, rhs: Self, sign: i128) -> Result<Self, String> {
+    pub(super) fn combine(mut self, rhs: Self, sign: i128) -> Result<Self, String> {
         self.constant = accumulate(self.constant, rhs.constant, sign)?;
         for (symbol, value) in rhs.coefficients {
             let value = accumulate(

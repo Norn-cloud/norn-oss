@@ -263,7 +263,11 @@ fn assert_projection_write_refused(template: &Value, payload: Value) {
 
 #[test]
 fn graph_catalog_retains_semantics_and_refuses_projection_writes() {
-    let wire = law_fixtures("entities").remove(0);
+    let mut wire = law_fixtures("entities").remove(0);
+    let corpus: Value = serde_json::from_str(include_str!("fixtures/lifecycle-typed-guards.json"))
+        .expect("guard corpus");
+    wire["payload"]["objectType"]["lifecycles"][0]["transitions"][0]["guards"] =
+        json!([corpus["guards"]["always-true"]]);
     let law = law_fixtures("laws").remove(0);
     let artifacts = [envelope(wire.clone()), envelope(law)];
     assert_eq!(check_set(&artifacts, &[]), []);
@@ -291,7 +295,7 @@ fn graph_catalog_retains_semantics_and_refuses_projection_writes() {
     let source = &wire["payload"]["objectType"]["lifecycles"][0]["transitions"][0];
     assert_eq!(json!(transition.from), source["from"]);
     assert_eq!(transition.to, source["to"].as_str().expect("state"));
-    assert_eq!(transition.guards, []);
+    assert_eq!(json!(transition.guards), source["guards"]);
     assert_facets(&retained);
     for payload in [json!(law), json!(transition), json!(retained)] {
         assert_projection_write_refused(&wire, payload);

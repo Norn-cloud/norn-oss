@@ -3,7 +3,6 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 target_dir="${CARGO_TARGET_DIR:-${root}/target}"
-engine="${NORN_WASM_ENGINE:-0}"
 crate=norn-checker-wasm lib=norn_checker_wasm profile=wasm-release opt=s
 if [[ "${NORN_WASM_TARGET:-checker}" == "cell" ]]; then
   crate=norn-cell-wasm lib=norn_cell_wasm profile=wasm-cell opt=z
@@ -17,14 +16,9 @@ elif [[ "${NORN_WASM_TARGET:-checker}" == "cell-conformance" ]]; then
   description="Test-only build of the Norn browser local cell with the conformance export for the native/WASM parity run"
   stamp_name=cell-conformance-clean
   out="${1:-${target_dir}/norn-cell-wasm/conformance}"
-elif [[ "${engine}" == "1" ]]; then
-  name="norn_engine_wasm" package="@norn/checker-engine" features=(--no-default-features)
-  description="The ZEN engine alone: the checker ABI evaluateExpression, the same function as @norn/checker-wasm"
-  stamp_name="engine-clean"
-  out="${1:-${target_dir}/norn-checker-wasm/engine}"
 else
   name="norn_checker_wasm" package="@norn/checker-wasm" features=()
-  description="Norn checker ABI (norn-checker-abi/1): JSON-in/JSON-out, byte-identical to the native checker"
+  description="Norn checker ABI (norn-checker-abi/2): JSON-in/JSON-out, byte-identical to the native checker"
   stamp_name=pkg-clean
   out="${1:-${target_dir}/norn-checker-wasm/pkg}"
 fi

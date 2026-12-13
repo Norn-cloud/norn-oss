@@ -75,6 +75,8 @@ pub mod jdm_profile;
 pub mod labels;
 mod law_settings;
 pub mod layout;
+/// Typed Core admission and facts for lifecycle transition guards.
+pub mod lifecycle_guard;
 pub mod lifecycle_soundness;
 pub mod lifecycle_writes;
 pub mod lifecycles;

@@ -74,6 +74,24 @@ fn fk(ty: &str, k: &str) -> FK {
 fn turn(id: &str) -> DecisionTurn {
     main_turn(id.to_owned(), 1_000)
 }
+fn typed_invariant(
+    id: &str,
+    property: &str,
+    ty: Value,
+    op: &str,
+    literal: Value,
+    message: &str,
+    classification: Option<&str>,
+) -> Value {
+    let rhs_ty = ty.clone();
+    let class = classification.unwrap_or("integrity");
+    json!({"id":id,"classification":class,"message":message,"rule":{"ruleId":id,"ruleVersion":"3","params":{},"output":{"kind":"bool"},"program":{"params":[],"body":{"result":2,"lets":[{"id":0,"ty":ty,"op":{"kind":"read","path":{"alias":"self","property":property}}},{"id":1,"ty":rhs_ty,"op":{"kind":"const","value":literal}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":op,"lhs":0,"rhs":1}}]}}}})
+}
+fn invariant_fixtures() -> Value {
+    serde_json::from_str(include_str!("fixtures/invariant_commit.json"))
+        .expect("typed invariant test data")
+}
+
 fn cat<'a>(ts: &'a [ObjectTypeDef], ifs: &'a [InterfaceDef]) -> TypeCatalog<'a> {
     TypeCatalog::new(ts).with_interfaces(ifs)
 }
@@ -85,19 +103,10 @@ fn ev_law(
     governing_laws::evaluate(c, k, v, &mut TurnFuel::default())
 }
 fn defs() -> (Vec<ObjectTypeDef>, Vec<InterfaceDef>) {
-    (
-        j(
-            r#"[{"name":"invariant.Item","implements":["invariant.Named"],"properties":[{"id":"item_id","type":{"kind":"text"}},{"id":"amount","type":{"kind":"integer"}},{"id":"status","type":{"kind":"enum","values":[{"value":"draft"},{"value":"approved"}]},"default":"draft"}],"lifecycles":[{"property":"status","initial":["draft"],"terminal":["approved"],"transitions":[{"id":"approve","from":["draft"],"to":"approved"}]}],"invariants":[{"id":"positive_amount","expression":"self.amount > 0","message":"amount must be positive"},{"id":"not_approved","expression":"self.status != \"approved\"","message":"approval requires a separate review"}]},{"name":"invariant.SpecialItem","extends":"invariant.Item","invariants":[{"id":"below_limit","expression":"self.amount < 100","message":"amount must be below one hundred"}]}]"#,
-        ),
-        j(
-            r#"[{"name":"invariant.Named","properties":[{"id":"item_id","type":{"kind":"text"}}],"invariants":[{"id":"named_item","classification":"integrity","expression":"self.item_id != \"\"","message":"item id is required"}]}]"#,
-        ),
-    )
+    jv(invariant_fixtures()["definitions"].take())
 }
 fn q_item() -> ObjectTypeDef {
-    j(
-        r#"{"name":"invariant.Item","properties":[{"id":"item_id","type":{"kind":"text"}},{"id":"amount","type":{"kind":"integer"}}],"invariants":[{"id":"positive_amount","classification":"quality","expression":"self.amount > 0","message":"amount must be positive"}]}"#,
-    )
+    jv(invariant_fixtures()["quality_item"].take())
 }
 fn cell() -> CommandCell {
     let (ts, ifs) = defs();
@@ -260,9 +269,7 @@ fn law_cell(types: Vec<ObjectTypeDef>, laws: Vec<ArtifactEnvelope>) -> CommandCe
     new_cell().with_types(types).with_governing_laws(laws)
 }
 fn doc_types() -> Vec<ObjectTypeDef> {
-    j(
-        r#"[{"name":"linklaw.Doc","properties":[{"id":"limit","type":{"kind":"integer"}}]},{"name":"linklaw.SpecialDoc","extends":"linklaw.Doc"},{"name":"linklaw.Line","properties":[{"id":"amount","type":{"kind":"integer"}}]},{"name":"linklaw.SpecialLine","extends":"linklaw.Line","links":[{"id":"doc","target":"linklaw.Doc","cardinality":{"to":"one","from":"many"},"inverse":"lines"}]}]"#,
-    )
+    jv(invariant_fixtures()["doc_types"].clone())
 }
 fn pnew(ty: &str, k: &str, v: Value) -> FactWrite {
     put_fact(fk(ty, k), FV::ABSENT, obj(v))
@@ -357,9 +364,14 @@ fn domains_raw_temporal_defaults_and_numeric_refs() {
                 json!({"kind":"decimal","scale":2}),
             ]
         };
-        let def: ObjectTypeDef = jv(
-            json!({"name":"test.NumericDefaults","properties":[{"id":"amount","type":at,"default":amt.to_string()},{"id":"rate","type":rt,"default":rate}],"invariants":[{"id":"ea","expression":format!("self.amount == {amt}"),"message":"a"},{"id":"er","expression":format!("self.rate == {rate}"),"message":"r"}]}),
-        );
+        let def: ObjectTypeDef = jv(json!({
+            "name":"test.NumericDefaults",
+            "properties":[{"id":"amount","type":at,"default":amt.to_string()},{"id":"rate","type":rt,"default":rate}],
+            "invariants":[
+                typed_invariant("ea","amount",json!({"kind":"int","lo":i64::MIN,"hi":i64::MAX}),"eq",json!({"kind":"int","value":i64::from(amt)}),"a",None),
+                typed_invariant("er","rate",json!({"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"}),"eq",json!({"kind":"decimal","value":rate}),"r",None)
+            ]
+        }));
         let k = fk(def.name.as_str(), "row");
         let c = TypeCatalog::new([&def]).with_property_types(&pts);
         let rval = RV::Number(norn_ir::Decimal::parse(&rate).unwrap());
@@ -543,17 +555,14 @@ fn history_observed_fuel_and_property_pins() {
         check_inv_hist(&ws);
     })
     .run();
-    let pfix = |sc: u64, min: &str| -> (ObjectTypeDef, InterfaceDef, Vec<PropertyTypeDef>) {
+    let pfix = |sc: u64, min: &str| {
+        let mut f = invariant_fixtures()["quantity_fixture"].clone();
+        f["property"]["type"]["scale"] = json!(sc);
+        f["property"]["constraints"]["min"] = json!(min);
         (
-            j(
-                r#"{"name":"test.Quantity","implements":["test.Bounded"],"properties":[{"id":"amount","type":{"kind":"ref","name":"test.amount"}},{"id":"reading","type":{"kind":"record","members":[{"id":"amount","type":{"kind":"ref","name":"test.amount"}}]}}]}"#,
-            ),
-            j(
-                r#"{"name":"test.Bounded","properties":[{"id":"amount","type":{"kind":"ref","name":"test.amount"},"constraints":{"max":"10"}}]}"#,
-            ),
-            vec![jv(
-                json!({"name":"test.amount","type":{"kind":"decimal","scale":sc},"constraints":{"min":min}}),
-            )],
+            jv(f["object"].clone()),
+            jv(f["interface"].clone()),
+            vec![jv(f["property"].clone())],
         )
     };
     hegel::Hegel::new(|tc| {
@@ -598,17 +607,18 @@ fn history_observed_fuel_and_property_pins() {
     .run();
 }
 struct StoredDoc(Option<u64>);
+impl StoredDoc {
+    fn present(&self, k: &FK) -> bool {
+        self.0.is_some() && matches!(k.key.as_str(), "d" | "l")
+    }
+}
 impl CommitView for StoredDoc {
     type Error = Infallible;
     fn pending(&self, _: &Consumed) -> Result<bool, Infallible> {
         Ok(self.0.is_some())
     }
     fn version(&self, k: &FK) -> Result<FV, Infallible> {
-        Ok(if self.0.is_some() && matches!(k.key.as_str(), "d" | "l") {
-            FV(1)
-        } else {
-            FV::ABSENT
-        })
+        Ok(if self.present(k) { FV(1) } else { FV::ABSENT })
     }
     fn concrete(&self, k: &FK) -> Result<Option<OTN>, Infallible> {
         Ok(match (self.0, k.key.as_str()) {
@@ -621,7 +631,7 @@ impl CommitView for StoredDoc {
         Ok(FV(self.0.unwrap_or_default()))
     }
     fn links_of(&self, k: &FK) -> Result<Vec<LinkKey>, Infallible> {
-        Ok(if self.0.is_some() && matches!(k.key.as_str(), "d" | "l") {
+        Ok(if self.present(k) {
             vec![LinkKey::new(fk(LINE, "l"), "doc", fk(DOC, "d"))]
         } else {
             Vec::new()
@@ -668,43 +678,17 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
             );
         }
     }
-    for (fld, val, code) in [
-        (
-            "/payload/response/objectType",
-            json!("invariant.Other"),
-            "core.laws.unresolved_scope",
-        ),
-        (
-            "/payload/response/invariantId",
-            json!("missing"),
-            "core.laws.unresolved_scope",
-        ),
-        (
-            "/payload/modality",
-            json!({"kind":"never"}),
-            "core.laws.unsupported_semantics",
-        ),
-        (
-            "/payload/condition",
-            json!("false"),
-            "core.laws.unsupported_semantics",
-        ),
-        (
-            "/payload/response",
-            json!({"kind":"action","artifactId":"a"}),
-            "core.laws.unsupported_semantics",
-        ),
-        (
-            "/payload/response",
-            json!({"kind":"transition","objectType":ITEM,"property":"status","transitionId":"approve"}),
-            "core.laws.unsupported_semantics",
-        ),
-    ] {
+    for case in invariant_fixtures()["malformed_laws"].as_array().unwrap() {
+        let (fld, val, code) = (
+            case["pointer"].as_str().unwrap(),
+            &case["value"],
+            case["code"].as_str().unwrap(),
+        );
         let mut l = serde_json::to_value(inv_law())?;
         if matches!(fld, "/payload/response" | "/payload/condition") {
             l["payload"]["condition"] = json!("false");
         }
-        *l.pointer_mut(fld).unwrap() = val;
+        *l.pointer_mut(fld).unwrap() = val.clone();
         let ls: [ArtifactEnvelope; 1] = [jv(l)];
         let (k, v) = (fk(ITEM, "v"), j(r#"{"item_id":"v","amount":1}"#));
         let evaluated = ev_law(&TypeCatalog::new([&qt]).with_governing_laws(&ls), &k, &v);
@@ -798,9 +782,10 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
     assert_eq!(cls, DQC::Unverified);
     qts[0] = qt.clone();
     qts[0].implements = vec![norn_ir::InterfaceName(INTERFACE.into())];
-    let dup: InterfaceDef = j(
-        r#"{"name":"invariant.Named","invariants":[{"id":"positive_amount","classification":"quality","expression":"true","message":"d"}]}"#,
-    );
+    let dup: InterfaceDef = jv(json!({
+        "name":"invariant.Named",
+        "invariants":[invariant_fixtures()["quality_true"].clone()]
+    }));
     let dcat_dup = TypeCatalog::new(&qts)
         .with_interfaces([&dup])
         .with_governing_laws(&ilaw);
@@ -907,12 +892,10 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
         }
     })
     .run();
-    let excs = [
-        exc("vip", "amount_bounded", "self.item_id == 'vip'"),
-        exc("too_big", "vip", "self.amount > 1000"),
-        exc("board_cap", "too_big", "self.amount == 2000"),
-        exc("exact_150", "amount_bounded", "self.amount == 150"),
-    ];
+    let excs = invariant_fixtures()["exception_order"]
+        .as_array()
+        .unwrap()
+        .clone();
     let check_e = |ord: [usize; 4], it: &str, amt: i64| {
         let ls = [with_exc(&ord.map(|i| excs[i].clone()))];
         let c = TypeCatalog::new([&qt]).with_governing_laws(&ls);
@@ -995,22 +978,15 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
     };
     let cyc_c = TypeCatalog::new([&qt]).with_governing_laws(std::slice::from_ref(&cyc));
     assert_eq!(cyc_c.classify_data_quality_rule(&cpin)?, DQC::Unverified);
-    let bad_es = [
-        (vec![exc("b", "amount_bounded", "self.amount")], true),
-        (vec![exc("b", "amount_bounded", "upper(5) == '5'")], false),
-        (
-            vec![
-                exc("b", "amount_bounded", "self.item_id == 'vip'"),
-                exc("c", "b", "upper(5) == '5'"),
-            ],
-            false,
-        ),
-    ];
-    for (es, nb) in bad_es {
+    for case in invariant_fixtures()["invalid_exceptions"]
+        .as_array()
+        .unwrap()
+    {
         let cm = create_commit(rule_key.clone(), j(r#"{"item_id":"r","amount":5}"#));
-        let f = viol!(law_cell(vec![qt.clone()], vec![with_exc(&es)]).commit(cm));
+        let exceptions = case["cases"].as_array().unwrap().clone();
+        let failure = viol!(law_cell(vec![qt.clone()], vec![with_exc(&exceptions)]).commit(cm));
         assert!(matches!(
-            (nb, f.outcome),
+            (case["non_boolean"].as_bool().unwrap(), failure.outcome),
             (true, DQO::NonBoolean { .. }) | (false, DQO::EvaluationFailed { .. })
         ));
     }
@@ -1027,11 +1003,10 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
         &mut TurnFuel::new(0),
     );
     assert_eq!((n_exc, v_ev), (1, Err(LEE::BudgetExceeded)));
-    let aexcs = [
-        exc("vip", "amount_bounded", "self.item_id == 'vip'"),
-        exc("huge_cap", "vip", "self.amount > 1000"),
-        exc("board_override", "amount_bounded", "self.amount >= 400"),
-    ];
+    let aexcs = invariant_fixtures()["exception_audit"]
+        .as_array()
+        .unwrap()
+        .clone();
     for (wb, it, a, exp) in [
         (true, "vip", 500, &["board_override", "vip"][..]),
         (true, "vip", 2000, &["board_override", "huge_cap"][..]),
@@ -1127,9 +1102,7 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
             assert_eq!(got, ((!ok).then_some("core.laws.violated"), pre || ok, ok));
         }
     }
-    let ots: Vec<ObjectTypeDef> = j(
-        r#"[{"name":"linklaw.Owner","properties":[{"id":"capacity","type":{"kind":"integer"}},{"id":"minimum","type":{"kind":"integer"}}]},{"name":"linklaw.Task","properties":[{"id":"size","type":{"kind":"integer"}}],"links":[{"id":"owner","target":"linklaw.Owner","cardinality":{"to":"one","from":"many"},"inverse":"tasks"}]}]"#,
-    );
+    let ots: Vec<ObjectTypeDef> = jv(invariant_fixtures()["owner_task_types"].clone());
     let ols = vec![
         link_law("tfo", TASK, "self.size > self.owner.capacity"),
         link_law("okt", OWNER, "len(self.tasks) < self.minimum"),
@@ -1166,14 +1139,12 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
         FV::ABSENT,
     )]))?;
     assert!(!gc.load(&ghost)?.exists() && gc.load(&own)?.exists());
-    let alias_ts = |al: bool| -> Vec<ObjectTypeDef> {
-        let mut s = json!({"name":SDOC,"properties":[{"id":"limit","type":{"kind":"integer"}}]});
+    let alias_ts = |al: bool| {
+        let mut defs = invariant_fixtures()["alias_types"].clone();
         if al {
-            s["extends"] = json!(DOC);
+            defs[1]["extends"] = json!(DOC);
         }
-        jv(
-            json!([{"name":DOC}, s, {"name":LINE,"properties":[{"id":"amount","type":{"kind":"integer"}}]}, {"name":SLINE,"extends":LINE,"links":[{"id":"doc","target":SDOC,"cardinality":{"to":"one","from":"many"},"inverse":"lines"}]}]),
-        )
+        jv(defs)
     };
     let pin = FactExpectation {
         key: fk(DOC, "d"),
@@ -1249,9 +1220,7 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
         &StoredDoc(Some(u64::MAX)),
     );
     assert_eq!(ov_res, Err(CE::Overflow));
-    let fts: Vec<ObjectTypeDef> = j(
-        r#"[{"name":"linklaw.Line","properties":[{"id":"amount","type":{"kind":"integer"}}]},{"name":"linklaw.SpecialLine","extends":"linklaw.Line"},{"name":"linklaw.Doc","links":[{"id":"line","target":"linklaw.Line","cardinality":{"to":"one","from":"many"}}]}]"#,
-    );
+    let fts: Vec<ObjectTypeDef> = jv(invariant_fixtures()["line_types"].clone());
     let mut fc = law_cell(fts, vec![link_law("pl", DOC, "self.line.amount < 0")]);
     let ff = viol!(fc.commit(commit_writes_and_links(
         vec![
@@ -1325,9 +1294,7 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
 }
 #[test]
 fn multi_inverse_and_forward_many_link_laws_pin_collision_free() {
-    let types: Vec<ObjectTypeDef> = j(
-        r#"[{"name":"test.Doc","links":[{"id":"fwd","target":"test.Credit","cardinality":{"to":"many","from":"one"}}]},{"name":"test.Debit","properties":[{"id":"amount","type":{"kind":"integer"}}],"links":[{"id":"doc","target":"test.Doc","inverse":"effects","cardinality":{"to":"one","from":"many"}}]},{"name":"test.Credit","properties":[{"id":"amount","type":{"kind":"integer"}}],"links":[{"id":"doc","target":"test.Doc","inverse":"effects","cardinality":{"to":"one","from":"many"}}]}]"#,
-    );
+    let types: Vec<ObjectTypeDef> = jv(invariant_fixtures()["forward_many_types"].clone());
     let inv_bal = link_law(
         "effects_balance",
         "test.Doc",

@@ -19,6 +19,11 @@ fn measured(bounded: bool) -> Value {
     declarations
 }
 
+const GUARDS: &str = include_str!("../../../tests/fixtures/lifecycle-typed-guards.json");
+fn guard_program(name: &str) -> Value {
+    serde_json::from_str::<Value>(GUARDS).expect("guards")["guards"][name].clone()
+}
+
 fn pool(declarations: &Value) -> Vec<ArtifactEnvelope> {
     std::iter::once(units())
         .chain(declarations.as_array().expect("artifacts").iter().cloned())
@@ -70,7 +75,6 @@ fn a_sampled_domain_publishes_only_replayed_existential_findings() {
     assert_eq!(inventory["transitions"][2]["accepted"], 7);
     assert_eq!(found, checks(&measured(false)), "deterministic");
 }
-
 #[test]
 fn malformed_law_keeps_valid_identities_without_exploring() {
     let mut source = measured(false);
@@ -116,7 +120,7 @@ fn a_bounded_finite_domain_is_proved_and_a_seeded_dead_guard_is_found() {
     );
     let mut declarations = measured(true);
     let transitions = &mut declarations[0]["payload"]["objectType"]["lifecycles"][0]["transitions"];
-    transitions[1]["guards"] = json!(["self.loss_fine_g > 0 and self.loss_fine_g < 0"]);
+    transitions[1]["guards"] = json!([guard_program("loss-positive-and-less-zero")]);
     let melt = &checks(&declarations)[0];
     assert_eq!(melt.grade, Grade::Proved, "{}", melt.reason);
     let dead: Vec<&str> = melt
@@ -149,8 +153,7 @@ fn no_lawful_initial_is_published_only_after_an_exhaustive_initial_domain() {
         }
     }
 }
-
-fn ticket(guard: &str) -> Value {
+fn ticket(guard: Value) -> Value {
     let entity = json!({"irVersion":"0.1","artifactId":"test.Ticket.entity","kind":"entity",
         "namespace":"test","name":"entity","version":"0.1.0","lifecycle":"draft",
         "scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],
@@ -172,12 +175,12 @@ fn ticket(guard: &str) -> Value {
 fn transition_inventory_tracks_all_boolean_guards_independently_of_order_and_revision() {
     let mut ids = BTreeSet::new();
     for (guard, count, trapped) in [
-        ("self.urgent == true and self.urgent == false", 0, None),
-        ("self.urgent == true", 1, Some(false)),
-        ("self.urgent == false", 1, Some(true)),
-        ("self.urgent == false or self.urgent == true", 2, None),
+        ("urgent-true-and-false", 0, None),
+        ("urgent-true", 1, Some(false)),
+        ("urgent-false", 1, Some(true)),
+        ("urgent-false-or-true", 2, None),
     ] {
-        let mut declarations = ticket(guard);
+        let mut declarations = ticket(guard_program(guard));
         let check = &checks(&declarations)[0];
         assert_eq!(check.grade, Grade::Proved, "{}", check.reason);
         assert_eq!(check.fragment, Some(FINITE_EXHAUSTIVE));
@@ -218,7 +221,7 @@ fn transition_inventory_tracks_all_boolean_guards_independently_of_order_and_rev
 
 #[test]
 fn terminal_identity_survives_unknown_and_only_exhaustive_misses_are_unreachable() {
-    let mut declarations = ticket("self.urgent == true");
+    let mut declarations = ticket(guard_program("urgent-true"));
     let id = json!([
         "lifecycle_terminal_reachability",
         ["test.Ticket", "status"],
@@ -232,7 +235,7 @@ fn terminal_identity_survives_unknown_and_only_exhaustive_misses_are_unreachable
     declarations[0]["version"] = json!("0.2.0");
     let object = &mut declarations[0]["payload"]["objectType"];
     object["lifecycles"][0]["transitions"][0]["guards"] =
-        json!(["self.urgent == true and self.urgent == false"]);
+        json!([guard_program("urgent-true-and-false")]);
     for (immutable, units, expected) in [
         (true, WORK, "unreachable"),
         (false, WORK, "unknown"),
@@ -288,7 +291,7 @@ fn derived_literals_and_decimals_are_exact() {
 fn a_deciding_field_that_ordinary_writes_change_is_never_proved_dead() {
     let mut declarations = jewelry(true);
     declarations[0]["payload"]["objectType"]["lifecycles"][0]["transitions"][1]["guards"] =
-        json!(["self.loss_fine_g > 0 and self.loss_fine_g < 0"]);
+        json!([guard_program("loss-positive-and-less-zero")]);
     let melt = &checks(&declarations)[0];
     assert_eq!(melt.grade, Grade::Unknown);
     assert_eq!(melt.fragment, None);
@@ -328,7 +331,7 @@ fn one_meter_bounds_every_phase_and_exhaustion_is_unknown() {
             phases.insert(phase.to_owned());
         }
     }
-    let small = self::pool(&ticket("self.urgent == true"));
+    let small = self::pool(&ticket(guard_program("urgent-true")));
     let custom = check_lifecycles_within(&small, &registry, &mut Work::new(10_000));
     let limits = &custom[0].inventory_json()["limits"];
     assert_eq!(limits["defaultExploration"]["maxSteps"], BUDGET.max_steps);

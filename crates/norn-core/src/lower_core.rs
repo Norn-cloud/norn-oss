@@ -171,6 +171,13 @@ fn wide(scale: u8, unit: Option<&UnitRef>) -> Result<CoreType, Unsupported> {
 
 fn arith_ty(op: RowArithmetic, a: &CoreType, b: &CoreType) -> Result<CoreType, Unsupported> {
     let bad = || unsupported("operand-types", format!("{op:?} of {a:?} and {b:?}"));
+    if op == RowArithmetic::Add
+        && let (CoreType::Text { max_bytes: left }, CoreType::Text { max_bytes: right }) = (a, b)
+    {
+        return Ok(CoreType::Text {
+            max_bytes: left.saturating_add(*right),
+        });
+    }
     if matches!((a, b), (CoreType::Int(_), CoreType::Int(_))) {
         return Ok(WIDE_INT);
     }

@@ -5,14 +5,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_expr::{Expression, Value};
+use norn_expr::Value;
 use norn_ir::{
     ArtifactEnvelope, EntityRoot, LifecycleOutcome, PropertyType, Transition, TransitionTrigger,
 };
 
 use super::closure::{Decided, InForce, Outcome};
 use super::eval::{
-    EvalStop, MAX_FINITE_ENUM, WORK_BUDGET, eval_bool, evaluate_core_rule, expr_value_to_string,
+    EvalStop, MAX_FINITE_ENUM, WORK_BUDGET, evaluate_core_rule, expr_value_to_string,
     rule_single_hop_fields,
 };
 use super::{GoverningCoreRule, codes, finding};
@@ -791,7 +791,7 @@ enum GuardStatus {
 }
 
 fn evaluate_guards(
-    guards: &[norn_ir::ZenExpression],
+    guards: &[norn_ir::v2::core::CoreProgram],
     row: &BTreeMap<String, Value>,
     known_fields: &BTreeSet<&str>,
     work: &mut u64,
@@ -799,35 +799,21 @@ fn evaluate_guards(
     if guards.is_empty() {
         return Ok(GuardStatus::Enabled);
     }
-    let context = Value::object([("self", Value::Object(row.clone()))]);
     let mut unknown = false;
     for guard in guards {
-        let src = guard.as_str();
-        let Ok(self_reads) = norn_expr::expression_read_paths(src, "self") else {
-            unknown = true;
-            continue;
-        };
-        let reads_unknown_self = self_reads.iter().any(|path| {
-            path.len() != 1
-                || !path
-                    .first()
-                    .is_some_and(|head| known_fields.contains(head.as_str()))
-        });
-        let reads_external = ["input", "actor", "event", "slice", "aggregates", "clock"]
-            .iter()
-            .any(|root| {
-                norn_expr::expression_read_paths(src, root).map_or(true, |paths| !paths.is_empty())
-            });
-        if reads_unknown_self || reads_external {
+        if guard.read_paths().iter().any(|path| {
+            path.alias != "self"
+                || !path.hops.is_empty()
+                || !known_fields.contains(path.property.as_str())
+        }) {
             unknown = true;
             continue;
         }
-        let Ok(expr) = Expression::compile(src) else {
-            unknown = true;
-            continue;
-        };
-        if !eval_bool(&expr, &context, work)? {
-            return Ok(GuardStatus::Disabled);
+        match crate::lifecycle_guard::evaluate_expr_row(guard, row, work) {
+            Ok(true) => {}
+            Ok(false) => return Ok(GuardStatus::Disabled),
+            Err(error) if error.contains("budget exhausted") => return Err(EvalStop::Budget),
+            Err(_) => unknown = true,
         }
     }
     Ok(if unknown {

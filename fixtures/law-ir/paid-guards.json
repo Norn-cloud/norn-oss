@@ -1,0 +1,23 @@
+[
+  {
+    "params": [],
+    "body": {
+      "lets": [
+        {
+          "id": 0,
+          "ty": {
+            "kind": "bool"
+          },
+          "op": {
+            "kind": "read",
+            "path": {
+              "alias": "self",
+              "property": "paid"
+            }
+          }
+        }
+      ],
+      "result": 0
+    }
+  }
+]

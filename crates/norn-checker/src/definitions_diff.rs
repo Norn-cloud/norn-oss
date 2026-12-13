@@ -924,7 +924,7 @@ struct InterfaceSnapshot {
 #[derive(Debug, Clone)]
 struct InvariantSnapshot {
     classification: ConstraintClass,
-    expression: Value,
+    rule: Value,
 }
 
 #[derive(Debug, Clone)]
@@ -1179,12 +1179,12 @@ fn invariant_array(value: Option<&Value>) -> BTreeMap<String, InvariantSnapshot>
                 Some("quality") => ConstraintClass::Quality,
                 _ => ConstraintClass::Integrity,
             };
-            let expression = invariant.get("expression").cloned().unwrap_or(Value::Null);
+            let rule = invariant.get("rule").cloned().unwrap_or(Value::Null);
             (
                 id,
                 InvariantSnapshot {
                     classification,
-                    expression,
+                    rule,
                 },
             )
         })
@@ -1451,7 +1451,7 @@ fn diff_effective_invariants(
                 Some(old) if old.invariant.classification == ConstraintClass::Quality => {
                     Some("quality invariant changed to integrity")
                 }
-                Some(old) if old.invariant.expression != next.invariant.expression => {
+                Some(old) if old.invariant.rule != next.invariant.rule => {
                     Some("integrity invariant expression changed")
                 }
                 Some(_) => None,

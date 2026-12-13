@@ -224,14 +224,54 @@ declare module "@norn/authoring" {
     /** An opaque JSON entity property (EntityIR `json-ext`). Use `Schema.NullOr` to allow null. */
     function json(): Schema.Schema<unknown> & Field<unknown>
 
+    /** A parameter-free, self-only typed CoreProgram for invariant and lifecycle wire payloads. */
+    type CoreWireType =
+      | { readonly kind: "bool" }
+      | { readonly kind: "int"; readonly lo: number; readonly hi: number }
+      | { readonly kind: "decimal"; readonly scale: number; readonly lo: string; readonly hi: string; readonly rounding?: "refuse" | "toward_zero" | "half_even" | "half_away_from_zero" | "floor" }
+      | { readonly kind: "quantity"; readonly amount: { readonly kind: "decimal"; readonly scale: number; readonly lo: string; readonly hi: string; readonly rounding?: "refuse" | "toward_zero" | "half_even" | "half_away_from_zero" | "floor" }; readonly unit: UnitRef }
+      | { readonly kind: "currency" }
+      | { readonly kind: "text"; readonly maxBytes: number }
+      | { readonly kind: "enum"; readonly values: ReadonlyArray<string> }
+      | { readonly kind: "instant" | "date" | "duration" }
+      | { readonly kind: "option"; readonly inner: CoreWireType }
+      | { readonly kind: "list"; readonly elem: CoreWireType; readonly maxLen: number }
+      | { readonly kind: "record"; readonly members: Readonly<Record<string, CoreWireType>> }
+      | { readonly kind: "json-ext" }
+    type CoreWireOp =
+      | { readonly kind: "const"; readonly value: { readonly kind: string; readonly value?: unknown } }
+      | { readonly kind: "read" | "exists"; readonly path: { readonly alias: "self"; readonly hops?: readonly []; readonly property: string } }
+      | { readonly kind: "un"; readonly fun: "not" | "neg" | "abs" | "is-some" | "len"; readonly arg: number }
+      | { readonly kind: "bin"; readonly fun: "add" | "sub" | "mul" | "min" | "max" | "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "and" | "or"; readonly lhs: number; readonly rhs: number }
+      | { readonly kind: "div"; readonly num: number; readonly den: number; readonly rounding: "refuse" | "toward_zero" | "half_even" | "half_away_from_zero" | "floor"; readonly scale: number }
+      | { readonly kind: "if"; readonly cond: number; readonly then: CoreWireBlock; readonly otherwise: CoreWireBlock }
+      | { readonly kind: "field"; readonly record: number; readonly field: string }
+    interface CoreWireLet { readonly id: number; readonly ty: CoreWireType; readonly op: CoreWireOp }
+    interface CoreWireBlock { readonly lets: ReadonlyArray<CoreWireLet>; readonly result: number }
+    interface CoreProgram {
+      readonly params: readonly []
+      readonly tables?: readonly []
+      readonly body: CoreWireBlock
+    }
+    interface RulePayloadV3 {
+      readonly ruleId: string
+      readonly ruleVersion: "3"
+      readonly params: Readonly<Record<string, never>>
+      readonly output: { readonly kind: "bool" }
+      readonly slice: readonly [{ readonly name: "self"; readonly objectType: string; readonly key: "triggerObject" }]
+      readonly program: CoreProgram
+      readonly bound?: never
+      readonly onUnknown?: "refuse" | "require_approval"
+    }
+
     /** One declared transition of a lifecycle over the states `V`. */
     interface TransitionSpec<V extends string> {
       readonly id: string
       readonly description?: string
       readonly from: ReadonlyArray<V>
       readonly to: V
-      /** ZEN Expression guards, conjoined. A fact (`mode: "fact"`, `after` or `on`) takes none. */
-      readonly guards?: ReadonlyArray<Expression<boolean>>
+      /** Typed, self-only CorePrograms whose conjunction admits the transition. A fact takes none. */
+      readonly guards?: ReadonlyArray<CoreProgram>
       readonly guardRefusalCode?: string
       readonly after?: Duration
       readonly on?: string
@@ -255,7 +295,7 @@ declare module "@norn/authoring" {
     /** One event's move in a machine state: a target state, or a target with a guard, mode or compensation. */
     type MachineMove<V extends string> = V | {
       readonly to: V
-      readonly guards?: ReadonlyArray<Expression<boolean>>
+      readonly guards?: ReadonlyArray<CoreProgram>
       readonly guardRefusalCode?: string
       readonly mode?: "fact" | "request"
       readonly compensatedBy?: string
@@ -303,12 +343,12 @@ declare module "@norn/authoring" {
       readonly properties: ReadonlyArray<keyof T & string>
     }
 
-    /** A boolean ZEN integrity constraint or quality expectation on implementations. */
+    /** A typed Core rule constraint or quality expectation on implementations. */
     interface InvariantSpec {
       readonly id: string
       readonly description?: string
-      readonly classification?: "integrity" | "quality"
-      readonly expression: Expression<boolean>
+      readonly classification: "integrity" | "quality"
+      readonly rule: RulePayloadV3
       readonly message: string
     }
 

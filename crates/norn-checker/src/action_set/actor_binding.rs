@@ -1003,6 +1003,15 @@ mod tests {
         serde_json::from_value(serde_json::Value::Array(documents)).expect("mutated fixture")
     }
 
+    const COMPUTED_PROGRAMS: &str =
+        include_str!("../../../../fixtures/ir/entity-v2/test-computed-programs.json");
+
+    fn computed_program(name: &str) -> serde_json::Value {
+        serde_json::from_str::<serde_json::Value>(COMPUTED_PROGRAMS)
+            .expect("computed CoreProgram fixtures")["programs"][name]
+            .clone()
+    }
+
     fn document<'a>(documents: &'a mut [serde_json::Value], id: &str) -> &'a mut serde_json::Value {
         documents
             .iter_mut()
@@ -1024,7 +1033,7 @@ mod tests {
                 .find(|property| property["id"] == "tax_code")
                 .expect("tax_code");
             property["protected"] = serde_json::json!(true);
-            property["computed"] = serde_json::json!("self.invoice_id");
+            property["computed"] = computed_program("text-read-invoice-id");
         });
         let view = scoped(&artifacts);
         let model = view.model();

@@ -108,7 +108,7 @@ impl<'a> PathCatalog<'a> {
                             .find(|invariant| invariant.id.as_str() == invariant_id)
                     })
                     .is_some_and(|invariant| {
-                        self.expression_reads(&owner, &invariant.expression, subjects)
+                        self.core_reads(&owner, &invariant.rule.program, subjects)
                     })
             }
             LawResponse::Transition {
@@ -135,11 +135,24 @@ impl<'a> PathCatalog<'a> {
                         transition
                             .guards
                             .iter()
-                            .all(|guard| self.expression_reads(&owner, guard, subjects))
+                            .all(|guard| self.core_reads(&owner, guard, subjects))
                     })
             }
             LawResponse::Action { .. } => true,
         }
+    }
+
+    fn core_reads(
+        &self,
+        source: &ObjectTypeName,
+        program: &norn_ir::v2::core::CoreProgram,
+        subjects: &mut BTreeSet<ObjectTypeName>,
+    ) -> bool {
+        crate::lifecycle_guard::admit(program).is_ok_and(|core| {
+            core.read_types()
+                .keys()
+                .all(|path| self.follow(source, std::slice::from_ref(&path.property.0), subjects))
+        })
     }
 
     fn expression_reads(

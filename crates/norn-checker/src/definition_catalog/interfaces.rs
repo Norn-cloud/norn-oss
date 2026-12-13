@@ -187,7 +187,7 @@ impl Rows {
                 }));
             }
             for transition in &lifecycle.transitions {
-                self.transitions.insert(TransitionRow {
+                let row = TransitionRow {
                     guards: transition.guards.clone(),
                     at: at(
                         artifact,
@@ -199,7 +199,8 @@ impl Rows {
                     ),
                     from: transition.from.clone(),
                     to: transition.to.clone(),
-                });
+                };
+                self.transitions.insert(row.at.clone(), row);
             }
         }
     }

@@ -1,8 +1,8 @@
-//! PROOF-LIFECYCLE-3: complete transition-only graphs with native pointwise law filters.
+//! PROOF-LIFECYCLE-4: complete transition-only graphs with typed Core guards and invariants.
 use super::super::{ApprovedContract, Challenge, ChallengeError, DefinitionSource};
 use super::finite::{Bounds, Row, Snapshot};
 use norn_expr::{EvaluationBudget, Expression, Value};
-use norn_ir::{LawModality, LawResponse, PropertyTypeName, RuntimeValue};
+use norn_ir::{LawModality, LawResponse, PropertyTypeName, RuntimeObject, RuntimeValue};
 use std::collections::{BTreeMap, BTreeSet};
 
 const WORK: u64 = 2_000_000;
@@ -101,10 +101,19 @@ fn boolean(
     }
 }
 /// Guards share a decide budget and stop at the first false guard.
-fn enabled(guards: &[Expression], context: &Value, work: &mut u64) -> Result<bool, String> {
+fn enabled(guards: &[norn_core::AdmittedCore], row: &Row, work: &mut u64) -> Result<bool, String> {
     let mut native = EvaluationBudget::default().units();
     for guard in guards {
-        if !boolean(guard, context, work, &mut native)? {
+        let units = guard.report().cost_bound;
+        native = native
+            .checked_sub(units)
+            .ok_or("native guard budget exhausted")?;
+        *work = work
+            .checked_sub(units)
+            .ok_or("graph work budget exhausted")?;
+        let mut evaluator_work = units;
+        if !crate::lifecycle_guard::evaluate_admitted_runtime_row(guard, row, &mut evaluator_work)?
+        {
             return Ok(false);
         }
     }
@@ -131,8 +140,7 @@ struct Predicate<'a> {
 }
 struct InvariantPredicate {
     identity: String,
-    expression: Expression,
-    prepared: norn_expr::PreparedAdmission,
+    core: norn_core::AdmittedCore,
 }
 fn compile_invariants(
     inputs: &Snapshot,
@@ -144,21 +152,32 @@ fn compile_invariants(
     if inputs.invariants.is_empty() {
         return Ok(Vec::new());
     }
-    let env = inputs
-        .invariant_env
-        .as_ref()
-        .ok_or("missing invariant type environment")?;
     let mut compiled = Vec::new();
     for (owner, invariant) in &inputs.invariants {
         let identity = format!("invariant:{owner}:{}", invariant.id.as_str());
-        let expression = compile(invariant.expression.as_str(), work, &inputs.fields)
+        if invariant.rule.rule_id != invariant.id.as_str()
+            || !invariant.rule.params.is_empty()
+            || invariant.rule.output != norn_ir::v2::ty::CoreType::Bool
+        {
+            return Err(format!(
+                "{identity}: invariant rule envelope is not a parameter-free Boolean"
+            ));
+        }
+        let bytes = norn_canonical::serialize_json_verbatim(&invariant.rule.program)
+            .map_err(|error| error.to_string())?;
+        *work = work
+            .checked_sub(
+                u64::try_from(bytes.len())
+                    .unwrap_or(u64::MAX)
+                    .saturating_add(1),
+            )
+            .ok_or("graph work budget exhausted")?;
+        let core = crate::lifecycle_guard::admit(&invariant.rule.program)
             .map_err(|error| format!("{identity}: {error}"))?;
-        let prepared = expression.prepare_admitted(env, &norn_expr::Type::Bool);
-        compiled.push(InvariantPredicate {
-            identity,
-            expression,
-            prepared,
-        });
+        *work = work
+            .checked_sub(core.report().cost_bound)
+            .ok_or("graph work budget exhausted")?;
+        compiled.push(InvariantPredicate { identity, core });
     }
     Ok(compiled)
 }
@@ -214,52 +233,39 @@ fn typed_property_units(fields: &BTreeMap<String, norn_ir::PropertyType>) -> u64
         .count();
     u64::try_from(count).unwrap_or(u64::MAX)
 }
-/// Native evaluates each integrity invariant via `evaluate_prepared` under the
-/// subject's `ZenTypeEnv` (`Type::Bool`), charging 1 dispatch unit plus metered
-/// evaluation units; budget exhaustion is Unknown, while exact-arithmetic or
-/// non-Boolean evaluation errors refuse the row (`EvaluationFailed` / `NonBoolean`).
+/// Native evaluates each integrity invariant as an admitted typed Core program,
+/// charging its declared evaluator bound against both native and graph budgets.
 fn invariant_boolean(
     invariant: &InvariantPredicate,
-    env: &norn_expr::ZenTypeEnv,
-    context: &Value,
+    row: &RuntimeObject,
     work: &mut u64,
     native: &mut u64,
 ) -> Result<bool, String> {
+    let units = invariant.core.report().cost_bound;
     *native = native
-        .checked_sub(1)
+        .checked_sub(units)
         .ok_or("native invariant budget exhausted")?;
-    *work = work.checked_sub(1).ok_or("graph work budget exhausted")?;
-    let attempt = invariant.expression.evaluate_prepared(
-        &invariant.prepared,
-        context,
-        EvaluationBudget::new((*native).min(*work)),
-        env,
-        &norn_expr::Type::Bool,
-    );
-    *work = work.saturating_sub(attempt.units_used);
-    *native = native.saturating_sub(attempt.units_used);
-    match attempt.result {
-        Err(norn_expr::ExprError::BudgetExhausted { .. }) => {
-            Err("native invariant budget exhausted".into())
-        }
-        Err(_) => Ok(false),
-        Ok(evaluation) => Ok(matches!(evaluation.value(), Value::Bool(true))),
-    }
+    *work = work
+        .checked_sub(units)
+        .ok_or("graph work budget exhausted")?;
+    let mut evaluator_work = units;
+    crate::lifecycle_guard::evaluate_admitted_runtime_row(&invariant.core, row, &mut evaluator_work)
 }
 #[cfg(test)]
 fn lawful(laws: &[Predicate<'_>], context: &Value, work: &mut u64) -> Result<bool, String> {
-    violated(None, laws, context, work).map(|failing| failing.is_empty())
+    violated(None, laws, context, &RuntimeObject::new(), work).map(|failing| failing.is_empty())
 }
 /// The identities of the integrity invariants and governing laws a row violates;
 /// every integrity invariant and law is evaluated, as a native write does.
 fn violated(
-    invariants: Option<(&norn_expr::ZenTypeEnv, &[InvariantPredicate], u64)>,
+    invariants: Option<(&[InvariantPredicate], u64)>,
     laws: &[Predicate<'_>],
     context: &Value,
+    row: &RuntimeObject,
     work: &mut u64,
 ) -> Result<Vec<String>, String> {
     let mut failing = Vec::new();
-    if let Some((env, invariants, typed_units)) = invariants
+    if let Some((invariants, typed_units)) = invariants
         && !invariants.is_empty()
     {
         let mut native = EvaluationBudget::default()
@@ -267,7 +273,7 @@ fn violated(
             .checked_sub(typed_units)
             .ok_or("native invariant budget exhausted")?;
         for invariant in invariants {
-            if !invariant_boolean(invariant, env, context, work, &mut native)
+            if !invariant_boolean(invariant, row, work, &mut native)
                 .map_err(|error| format!("{}: {error}", invariant.identity))?
             {
                 failing.push(invariant.identity.clone());
@@ -307,12 +313,9 @@ pub(crate) fn build_within(
     let invariants = compile_invariants(&inputs, work)?;
     let laws = compile_laws(&inputs, work)?;
     let typed_units = typed_property_units(&inputs.fields);
-    let invariant_check = inputs
-        .invariant_env
-        .as_ref()
-        .map(|env| (env, invariants.as_slice(), typed_units));
+    let invariant_check = (!invariants.is_empty()).then_some((invariants.as_slice(), typed_units));
     let chart = &inputs.machine.lifecycle;
-    let transitions = chart
+    let transitions: Vec<_> = chart
         .transitions
         .iter()
         .map(|transition| {
@@ -320,13 +323,22 @@ pub(crate) fn build_within(
                 .guards
                 .iter()
                 .map(|guard| {
-                    compile(guard.as_str(), work, &inputs.fields)
-                        .map_err(|error| format!("transition {}: {error}", transition.id.as_str()))
+                    let core = crate::lifecycle_guard::admit(guard)?;
+                    let bytes = norn_canonical::serialize_json_verbatim(guard)
+                        .map_err(|error| error.to_string())?;
+                    let units = u64::try_from(bytes.len())
+                        .unwrap_or(u64::MAX)
+                        .saturating_add(core.report().cost_bound);
+                    *work = work
+                        .checked_sub(units)
+                        .ok_or("graph work budget exhausted")?;
+                    Ok(core)
                 })
-                .collect::<Result<Vec<_>, _>>()?;
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| format!("transition {}: {error}", transition.id.as_str()))?;
             Ok((transition, guards))
         })
-        .collect::<Result<Vec<_>, String>>()?;
+        .collect::<Result<_, String>>()?;
     let mut rows = BTreeMap::new();
     let mut contexts = Vec::new();
     for (index, row) in inputs.nodes.iter().enumerate() {
@@ -337,17 +349,17 @@ pub(crate) fn build_within(
             .map_err(|error| error.to_string())?;
         contexts.push(Value::object([("self", value)]));
     }
-    let failing = contexts
+    let failing = inputs
+        .nodes
         .iter()
-        .map(|context| violated(invariant_check, &laws, context, work))
+        .zip(&contexts)
+        .map(|(row, context)| violated(invariant_check, &laws, context, row, work))
         .collect::<Result<Vec<_>, _>>()?;
     let legal: Vec<bool> = failing.iter().map(Vec::is_empty).collect();
     let mut initial = Vec::new();
     let mut edges = Vec::new();
     let mut blocked = Vec::new();
-    for (from, ((row, context), allowed)) in
-        inputs.nodes.iter().zip(&contexts).zip(&legal).enumerate()
-    {
+    for (from, (row, allowed)) in inputs.nodes.iter().zip(&legal).enumerate() {
         let Some(RuntimeValue::String(state)) = row.get(property) else {
             return Err("missing finite lifecycle state".into());
         };
@@ -358,7 +370,7 @@ pub(crate) fn build_within(
             if !transition.from.contains(state) {
                 continue;
             }
-            if !enabled(guards, context, work)
+            if !enabled(guards, row, work)
                 .map_err(|error| format!("transition {}: {error}", transition.id.as_str()))?
             {
                 continue;
@@ -412,11 +424,11 @@ impl ApprovedContract {
         let input: serde_json::Value =
             serde_json::from_str(&batch.bounds_json).map_err(|_error| ChallengeError::Closure)?;
         let native = EvaluationBudget::default().units();
-        let profile = serde_json::json!({"profile":"norn.lifecycle.graph/2","inputProfile":input,
+        let profile = serde_json::json!({"profile":"norn.lifecycle.graph/4","inputProfile":input,
             "maxLawsAndInvariants":128,"maxEdges":EDGES,"workBudget":WORK,
-            "workSemantics":"expression source bytes plus compilation and metered evaluation units",
+            "workSemantics":"typed Core canonical bytes, admission, evaluator cost bounds and metered law execution",
             "maxGuardUnits":native,"maxIntegrityInvariantUnits":native,"maxRowLawUnits":native,
-            "evaluationSemantics":"each transition check shares the native decide budget across its guards; each row's integrity invariants share one after typed-property units, and its laws share one, with one extra unit per expression; every unit also charges workBudget; exhaustion is Unknown",
+            "evaluationSemantics":"each transition check shares the native decide budget across its admitted Core guards; each row's Core integrity invariants share one after typed-property units, and its laws share one, with one extra unit per expression; every unit also charges workBudget; exhaustion is Unknown",
             "initial":"declared initial state satisfying all integrity invariants and supported governing laws",
             "steps":"declared transition guards and all post-state integrity invariants and governing laws; frozen context"});
         let bytes = norn_canonical::canonical_json_exact_of(&profile)

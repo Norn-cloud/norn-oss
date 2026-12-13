@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use norn_checker::entity_scopes::ScopedView;
 use norn_checker::receipt::{
     ReceiptSources, admission_receipt_sha256, check_artifact_set_with_receipt,
-    recover_legacy_admission_receipt, verify_admission_receipt,
+    verify_admission_receipt,
 };
 use norn_checker::{
     ArtifactValidation, EntityArtifactSetContext, check_artifact_set, check_property_type_defs,
@@ -126,43 +126,12 @@ fn receipt_sources_for(artifacts: &[ArtifactEnvelope]) -> TestResult<ReceiptSour
     ReceiptSources::new(&values, &[]).map_err(|err| format!("receipt sources: {err:?}").into())
 }
 
-/// Exact `norn.expr.env/2` type-environment hash of `core.Conversion` from
-/// `origin/main` (without `decimalBindingOwners`, under `HashProfile::Norn1`).
-const MAIN_CONVERSION_ENV_V2_SHA256: &str =
-    "4c603de583ae4b5c0c3932fadd7492e495136fd4f84f68b30dd96c5108ad5942";
-
-/// Exact `norn-checker/receipt@2` content hash minted under `origin/main`'s
-/// `norn.expr.env/2` preimage for `core.Conversion`.
-const MAIN_CONVERSION_RECEIPT_V2_SHA256: &str =
-    "06c5fd6351f85b2e1c8e604ccffe4a4b2c2666f90a02147e3730669d178f0d88";
-
-fn with_type_env(body: &str, version: u32, sha256: &str) -> TestResult<String> {
-    let mut doc: serde_json::Value = serde_json::from_str(body)?;
-    doc.as_object_mut()
-        .ok_or("receipt must be a JSON object")?
-        .insert(
-            "typeEnv".to_owned(),
-            json!({ "id": "norn.expr.env", "version": version, "sha256": sha256 }),
-        );
-    Ok(String::from_utf8(norn_canonical::canonical_json_of(&doc)?)?)
-}
-
 #[test]
-fn retained_env_v2_decimal_binding_receipt_verifies_and_relabelling_to_v3_refuses() -> TestResult {
+fn abstract_decimal_binding_invariant_is_rejected_without_concrete_units() -> TestResult {
     let conversion = interface_envelope(
         "core.Conversion.interface",
         "Conversion",
-        &json!({
-            "name": "core.Conversion",
-            "properties": [
-                { "id": "input", "type": { "kind": "decimal-binding", "group": "conversion" } },
-                { "id": "output", "type": { "kind": "decimal-binding", "group": "conversion" } },
-                { "id": "loss", "type": { "kind": "decimal-binding", "group": "conversion" } }
-            ],
-            "invariants": [
-                ir::invariant("conserve", "self.input == self.output + self.loss", "conversion balances")
-            ]
-        }),
+        &serde_json::from_str(include_str!("fixtures/abstract-conversion.json"))?,
     )?;
     let artifacts = [conversion];
     let limits = ResourceLimitProfile::norn_limits_v1();
@@ -172,61 +141,20 @@ fn retained_env_v2_decimal_binding_receipt_verifies_and_relabelling_to_v3_refuse
         base: &[],
         tenant: None,
     };
-
     let checked =
         check_artifact_set_with_receipt(&receipt_sources_for(&artifacts)?, &context, &limits)?;
-    assert!(checked.receipt.admitted, "{:?}", checked.diagnostics);
-    let fresh_env = checked
-        .receipt
-        .type_env
-        .as_ref()
-        .ok_or("fresh receipt must carry typeEnv")?;
-    assert_eq!(fresh_env.version, 3);
-    assert_eq!(fresh_env.version, norn_expr::TYPE_ENV_VERSION);
-    assert_ne!(fresh_env.sha256, MAIN_CONVERSION_ENV_V2_SHA256);
-    let fresh_body = String::from_utf8(checked.receipt.canonical_json()?)?;
-    let fresh_hash = admission_receipt_sha256(&fresh_body)?;
-    verify_admission_receipt(&fresh_body, &fresh_hash, &artifacts, &[], &limits)?;
-
-    let derived = ScopedView::uniform(&artifacts, &BTreeSet::new())
-        .receipt_env(&limits)
-        .map_err(|err| format!("derive env: {err:?}"))?;
-    let v2_bytes = String::from_utf8(derived.canonical_json_at_version(TypeEnvVersion::V2)?)?;
-    let v3_bytes = String::from_utf8(derived.canonical_json_at_version(TypeEnvVersion::V3)?)?;
-    assert!(!v2_bytes.contains("decimalBindingOwners"));
-    assert!(v3_bytes.contains("decimalBindingOwners"));
-    let v2_ref = derived.reference_at_version(TypeEnvVersion::V2)?;
-    assert_eq!(v2_ref.version, 2);
-    assert_eq!(v2_ref.sha256, MAIN_CONVERSION_ENV_V2_SHA256);
-
-    let retained_v2_body = with_type_env(&fresh_body, 2, MAIN_CONVERSION_ENV_V2_SHA256)?;
-    assert_eq!(
-        admission_receipt_sha256(&retained_v2_body)?,
-        MAIN_CONVERSION_RECEIPT_V2_SHA256
-    );
-    verify_admission_receipt(
-        &retained_v2_body,
-        MAIN_CONVERSION_RECEIPT_V2_SHA256,
-        &artifacts,
-        &[],
-        &limits,
-    )?;
-    assert_eq!(
-        recover_legacy_admission_receipt(
-            MAIN_CONVERSION_RECEIPT_V2_SHA256,
-            &artifacts,
-            &[],
-            &limits
-        )?,
-        retained_v2_body
-    );
-
-    let relabelled_body = with_type_env(&fresh_body, 3, MAIN_CONVERSION_ENV_V2_SHA256)?;
-    let relabelled_hash = admission_receipt_sha256(&relabelled_body)?;
     assert!(
-        verify_admission_receipt(&relabelled_body, &relabelled_hash, &artifacts, &[], &limits)
-            .is_err(),
-        "relabelled /2 hash claiming /3 must refuse"
+        !checked.receipt.admitted,
+        "an abstract decimal binding cannot soundly type a Core invariant read"
+    );
+    assert!(
+        checked
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code
+                == "object_type.validation.invalid_invariant_expression"),
+        "{:?}",
+        checked.diagnostics
     );
     Ok(())
 }

@@ -1,0 +1,130 @@
+{
+  "accept": {
+    "ruleId": "name_invariant",
+    "ruleVersion": "3",
+    "params": {},
+    "output": {
+      "kind": "bool"
+    },
+    "program": {
+      "params": [],
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "ty": {
+              "kind": "bool"
+            },
+            "op": {
+              "kind": "const",
+              "value": {
+                "kind": "bool",
+                "value": true
+              }
+            }
+          }
+        ],
+        "result": 0
+      }
+    }
+  },
+  "reject": {
+    "ruleId": "name_invariant",
+    "ruleVersion": "3",
+    "params": {},
+    "output": {
+      "kind": "bool"
+    },
+    "program": {
+      "params": [],
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "ty": {
+              "kind": "bool"
+            },
+            "op": {
+              "kind": "const",
+              "value": {
+                "kind": "bool",
+                "value": false
+              }
+            }
+          }
+        ],
+        "result": 0
+      }
+    }
+  },
+  "length": {
+    "ruleId": "name_invariant",
+    "ruleVersion": "3",
+    "params": {},
+    "output": {
+      "kind": "bool"
+    },
+    "program": {
+      "params": [],
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "ty": {
+              "kind": "text",
+              "maxBytes": 4294967295
+            },
+            "op": {
+              "kind": "read",
+              "path": {
+                "alias": "self",
+                "property": "name"
+              }
+            }
+          },
+          {
+            "id": 1,
+            "ty": {
+              "kind": "int",
+              "lo": 0,
+              "hi": 4294967295
+            },
+            "op": {
+              "kind": "un",
+              "fun": "len",
+              "arg": 0
+            }
+          },
+          {
+            "id": 2,
+            "ty": {
+              "kind": "int",
+              "lo": 0,
+              "hi": 4294967295
+            },
+            "op": {
+              "kind": "const",
+              "value": {
+                "kind": "int",
+                "value": 0
+              }
+            }
+          },
+          {
+            "id": 3,
+            "ty": {
+              "kind": "bool"
+            },
+            "op": {
+              "kind": "bin",
+              "fun": "ge",
+              "lhs": 1,
+              "rhs": 2
+            }
+          }
+        ],
+        "result": 3
+      }
+    }
+  }
+}

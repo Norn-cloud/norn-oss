@@ -234,7 +234,13 @@ fn object_type_diagnostic_matrix() {
     let invalid_series_timezone = naming_series_thing(
         json!({"pattern": "PO-{company}-{YYYY}{MM}{DD}-{#####}", "timezone": "Mars/Phobos", "scopeFields": ["company"], "resetPolicy": "day", "gapPolicy": "gapless_within_commit"}),
     );
+    let derived = json!({"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"text","maxBytes":2},
+        "op":{"kind":"const","value":{"kind":"text","value":"-x"}}}],"result":0}});
     let cases = diagnostic_cases! {
+        codes::INVALID_COMPUTED, "/0/properties/0/computed" => with_property(&text, &json!({"computed":derived,"constraints":{"minLength":3}}));
+        codes::INVALID_COMPUTED, "/0/properties/0/computed" => with_property(&text, &json!({"computed":derived,"constraints":{"maxLength":1}}));
+        codes::INVALID_COMPUTED, "/0/properties/0/computed" => with_property(&text, &json!({"computed":derived,"constraints":{"pattern":"^[a-z]+$"}}));
+        codes::INVALID_COMPUTED, "/0/properties/0/computed" => with_property(&json!({"kind":"text","format":"uuid"}), &json!({"computed":derived}));
         codes::INVALID_NAME, "/0/name" => json!([{ "name": "test.thing" }]);
         codes::DUPLICATE_NAME, "/1/name" => json!([{ "name": "test.Thing" }, { "name": "test.Thing" }]);
         codes::INVALID_PROPERTY_ID, "/0/properties/0/id" => thing(&json!([{ "id": "Value", "type": text }]), &json!([]));
@@ -246,7 +252,7 @@ fn object_type_diagnostic_matrix() {
         codes::DUPLICATE_KEY_COMPONENT, "/0/identity/0/properties/1" => thing(&json!([{ "id": "a", "type": text }]), &json!([{ "name": "primary", "properties": ["a", "a"] }]));
         codes::INADMISSIBLE_KEY_KIND, "/0/identity/0/properties/0" => thing(&json!([{ "id": "a", "type": { "kind": "json-ext" } }]), &json!([{ "name": "primary", "properties": ["a"] }]));
         codes::NULLABLE_KEY_COMPONENT, "/0/identity/0/properties/0" => thing(&json!([{ "id": "a", "type": text, "constraints": { "nullable": true } }]), &json!([{ "name": "primary", "properties": ["a"] }]));
-        codes::COMPUTED_KEY_COMPONENT, "/0/identity/0/properties/0" => thing(&json!([{ "id": "a", "type": text }, { "id": "b", "type": text, "computed": "self.a + \"-x\"" }]), &json!([{ "name": "primary", "properties": ["b"] }]));
+        codes::COMPUTED_KEY_COMPONENT, "/0/identity/0/properties/0" => thing(&json!([{ "id": "a", "type": text, "constraints": { "maxLength": 8 } }, { "id": "b", "type": text, "constraints": { "maxLength": 10 }, "computed": crate::ir_fixture::computed_program("text-a-plus-suffix") }]), &json!([{ "name": "primary", "properties": ["b"] }]));
         codes::REDUNDANT_KEY, "/0/identity/1/properties" => thing(&json!([{ "id": "a", "type": text }, { "id": "b", "type": text }]), &json!([{ "name": "primary", "properties": ["a", "b"] }, { "name": "reversed", "properties": ["b", "a"] }]));
         codes::EMPTY_IDENTITY_RULE, "/0/identity/0/rule" => thing(&json!([{ "id": "a", "type": text }]), &json!([{ "name": "primary", "properties": ["a"], "rule": {} }]));
         codes::NORMALIZATION_NOT_IN_KEY, "/0/identity/0/rule/normalize/0/property" => thing(&json!([{ "id": "a", "type": text }, { "id": "b", "type": text }]), &json!([{ "name": "primary", "properties": ["a"], "rule": { "normalize": [{ "property": "b", "steps": ["trim"] }] } }]));
@@ -257,11 +263,13 @@ fn object_type_diagnostic_matrix() {
         codes::INVALID_NAMING_SERIES, "/0/identity/0/namingSeries/timezone" => invalid_series_timezone;
         codes::DEFAULT_TYPE_MISMATCH, "/0/properties/0/default" => with_property(&json!({ "kind": "decimal", "scale": 2 }), &json!({ "default": 1.5 }));
         codes::DEFAULT_OUT_OF_RANGE, "/0/properties/0/default" => with_property(&json!({ "kind": "integer" }), &json!({ "default": "9223372036854775808" }));
+        codes::DEFAULT_OUT_OF_RANGE, "/0/properties/0/default" => with_property(&json!({"kind":"decimal","scale":1}), &json!({"default":"7922816251426433759354395034"}));
+        property_codes::BOUND_OUT_OF_RANGE, "/0/properties/0/constraints/max" => with_property(&json!({"kind":"decimal","scale":1}), &json!({"constraints":{"max":"7922816251426433759354395034"}}));
         codes::DEFAULT_VIOLATES_CONSTRAINT, "/0/properties/0/default" => with_property(&json!({ "kind": "ref", "name": "inventory.reorder_quantity" }), &json!({ "default": "0" }));
         codes::DEFAULT_UNCHECKED, "/0/properties/0/default" => with_property(&json!({ "kind": "ref", "name": "commerce.price_currency" }), &json!({ "default": "EGP" }));
-        codes::COMPUTED_WITH_DEFAULT, "/0/properties/0/default" => with_property(&json!({ "kind": "integer" }), &json!({ "computed": "1 + 1", "default": "2" }));
-        codes::EMPTY_COMPUTED, "/0/properties/0/computed" => with_property(&json!({ "kind": "integer" }), &json!({ "computed": "  " }));
-        codes::INVALID_COMPUTED, "/0/properties/0/computed" => with_property(&json!({ "kind": "integer" }), &json!({ "computed": "self.quantity *" }));
+        codes::COMPUTED_WITH_DEFAULT, "/0/properties/0/default" => with_property(&json!({ "kind": "integer" }), &json!({ "computed": crate::ir_fixture::computed_program("int-one-plus-one"), "default": "2" }));
+        codes::EMPTY_COMPUTED, "/0/properties/0/computed" => with_property(&json!({ "kind": "integer" }), &json!({ "computed": crate::ir_fixture::computed_program("empty") }));
+        codes::INVALID_COMPUTED, "/0/properties/0/computed" => with_property(&json!({ "kind": "integer" }), &json!({ "computed": crate::ir_fixture::computed_program("invalid-result") }));
         property_codes::UNKNOWN_REF, "/0/properties/0/type/name" => with_property(&json!({ "kind": "ref", "name": "commerce.missing" }), &json!({}));
         property_codes::SCALE_OUT_OF_RANGE, "/0/properties/0/type/scale" => with_property(&json!({ "kind": "decimal", "scale": 29 }), &json!({}));
         property_codes::CONSTRAINT_NOT_APPLICABLE, "/0/properties/0/constraints/pattern" => with_property(&json!({ "kind": "ref", "name": "inventory.net_weight" }), &json!({ "constraints": { "pattern": "^x$" } }));

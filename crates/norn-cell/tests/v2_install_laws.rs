@@ -1,4 +1,4 @@
-//! HOST-INSTALL-LIVE-V2-1: an install adding a `norn.v2/1.0.0` invariant a
+//! HOST-INSTALL-LIVE-V2-1: an install adding a `norn.v2/1.0.0` law a
 //! live row breaks is refused, naming the row and the law, and installs
 //! nothing; once the row conforms the same install is admitted.
 
@@ -10,7 +10,7 @@ use crate::builders::{install_input, put_row, writes_batch};
 use crate::query_support::governed::GovernedCommit as _;
 
 #[test]
-fn an_install_adding_a_v2_invariant_a_live_row_breaks_is_refused()
+fn an_install_adding_a_v2_law_a_live_row_breaks_is_refused()
 -> Result<(), Box<dyn std::error::Error>> {
     let text = include_str!("../../norn-checker/tests/fixtures/v2/stock.json");
     let mut entities: Vec<Value> = serde_json::from_str(text)?;
@@ -21,14 +21,17 @@ fn an_install_adding_a_v2_invariant_a_live_row_breaks_is_refused()
     let [bin, location] = entities.as_mut_slice() else {
         return Err("expected stock.Bin and inventory.Location".into());
     };
+    let mut rule = bin["payload"]["objectType"]["invariants"][0]["rule"].take();
+    bin["payload"]["objectType"]["invariants"] = json!([]);
+    rule["ruleId"] = json!("stock.bin.reserved_within_on_hand");
     let mut defs = norn_cell::kernel_record_types_recording_claim_deltas();
     defs.push(from_value(bin["payload"]["objectType"].clone())?);
     let interface = from_value(location["payload"]["interface"].clone())?;
     let model = Model::from_definitions_with_interfaces(&defs, &[], &[interface])?;
     let mut store = HostStore::open_in_memory(model.clone())?;
-    let invariants = bin["payload"]["extensions"]["norn.v2/1.0.0"]["object"]["invariants"].take();
-    let mut set = |invariants: &Value, at: u64| {
-        bin["payload"]["extensions"]["norn.v2/1.0.0"]["object"]["invariants"] = invariants.clone();
+    let laws = json!([rule]);
+    let mut set = |rules: &Value, at: u64| {
+        bin["payload"]["extensions"]["norn.v2/1.0.0"]["laws"] = rules.clone();
         let canonical =
             String::from_utf8(RuntimeValue::from_json(json!([bin, location]))?.canonical_json()?)?;
         Ok::<_, Box<dyn std::error::Error>>(install_input(
@@ -46,12 +49,8 @@ fn an_install_adding_a_v2_invariant_a_live_row_breaks_is_refused()
             at,
             vec![put_row("stock.Bin", "b1", row)],
         ))?;
-        let outcome = store.install_definitions(
-            model.clone(),
-            set(&invariants, at + 1)?,
-            Some(1),
-            "example/dev",
-        );
+        let outcome =
+            store.install_definitions(model.clone(), set(&laws, at + 1)?, Some(1), "example/dev");
         match (outcome, refused) {
             (
                 Err(CellError::DefinitionLawRefused {

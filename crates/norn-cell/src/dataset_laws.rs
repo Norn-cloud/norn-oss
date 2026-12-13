@@ -1,9 +1,8 @@
 //! MANIFEST-LAWS-1: the laws and invariants of a dataset run set-based.
 //!
 //! Every invariant and governing law of the dataset's type becomes one
-//! [`RuleCheck`]. Its condition and predicate are lowered from the admitted
-//! ZEN source through `governing_laws::law_row_tree`, the VIEW-ENGINE-1 row
-//! subset, into a typed [`RowPredicate`] that the engine evaluates over the
+//! [`RuleCheck`]. Each admitted Core invariant or law row tree lowers
+//! into a typed [`RowPredicate`] that the engine evaluates over the
 //! whole dataset in one pass. The engine decides a row only where its SQL
 //! and the per-row evaluator provably agree. That is the case when every
 //! value the rule reads is present, every number stays within the range the
@@ -70,6 +69,63 @@ fn lower_and_count(source: &str, table: &TableSchema) -> (Option<RowPredicate>, 
     let nodes = tree_nodes(&tree);
     let predicate = lower(&tree).filter(|lowered| lowered.kind(table).is_some());
     (predicate, nodes)
+}
+
+fn lower_invariant(
+    invariant: &norn_ir::Invariant,
+    table: &TableSchema,
+) -> Result<(Option<RowPredicate>, u64), CellError> {
+    use norn_checker::lifecycle_guard::{admit, predicate};
+    use norn_ir::v2::ty::CoreType as T;
+    let program = &invariant.rule.program;
+    let core =
+        admit(program).map_err(|detail| refused(format!("{}: {detail}", invariant.id.as_str())))?;
+    let fuel = core.report().cost_bound.saturating_add(1);
+    let aligned = core.read_types().iter().all(|(path, ty)| {
+        table
+            .columns
+            .iter()
+            .find(|c| c.id == path.property.as_str())
+            .is_some_and(|c| {
+                matches!((ty, c.kind), (T::Bool, ColumnKind::Boolean))
+                    || matches!((ty,c.kind),(T::Int(range),ColumnKind::Integer)
+                    if range.lo == i64::MIN && range.hi == i64::MAX)
+            })
+    });
+    let lowered = if aligned {
+        predicate(program).and_then(lower_fact).filter(|p| {
+            p.kind(table) == Some(crate::analytics::PredicateKind::Bool)
+                && p.reads().len() == core.read_types().len()
+        })
+    } else {
+        None
+    };
+    Ok((lowered, fuel))
+}
+
+fn lower_fact(fact: norn_checker::lifecycle_guard::Predicate) -> Option<RowPredicate> {
+    use RowPredicate as P;
+    use norn_checker::lifecycle_guard::Predicate as F;
+    let child = |f| lower_fact(f).map(Box::new);
+    Some(match fact {
+        F::Bool(b) => P::Bool(b),
+        F::Read(path) if path.alias == "self" && path.hops.is_empty() => {
+            P::Column(path.property.as_str().to_owned())
+        }
+        F::Read(_) | F::None => return None,
+        F::Int(n) => P::Number(n.to_string()),
+        F::Decimal(s) => P::Number(norn_ir::Decimal::parse(&s).ok()?.canonical()),
+        F::Text(s) | F::Enum(s) => P::Text(s),
+        F::Not(a) => P::Not(child(*a)?),
+        F::And(a, b) => P::And(child(*a)?, child(*b)?),
+        F::Or(a, b) => P::Or(child(*a)?, child(*b)?),
+        F::Eq(a, b) => P::Equal(child(*a)?, child(*b)?),
+        F::Ne(a, b) => P::NotEqual(child(*a)?, child(*b)?),
+        F::Lt(a, b) => P::Less(child(*a)?, child(*b)?),
+        F::Le(a, b) => P::LessOrEqual(child(*a)?, child(*b)?),
+        F::Gt(a, b) => P::Greater(child(*a)?, child(*b)?),
+        F::Ge(a, b) => P::GreaterOrEqual(child(*a)?, child(*b)?),
+    })
 }
 
 fn tree_nodes(tree: &RowExpr) -> u64 {
@@ -190,13 +246,12 @@ fn lower_law_response(
             }
         }
         LawResponse::Invariant { invariant_id, .. } => {
-            let source = invariants
+            let (_, invariant) = invariants
                 .iter()
                 .find(|(_, invariant)| invariant.id.as_str() == invariant_id)
-                .map(|(_, invariant)| invariant.expression.as_str());
-            let (predicate, nodes) =
-                source.map_or((None, 0), |source| lower_and_count(source, table));
-            (None, predicate, nodes, 0)
+                .ok_or_else(|| refused(format!("{}: missing invariant {invariant_id}", law.id)))?;
+            let (predicate, fuel) = lower_invariant(invariant, table)?;
+            return Ok((None, predicate, RULE_FUEL.saturating_add(fuel)));
         }
         LawResponse::Action { .. }
         | LawResponse::Transition { .. }
@@ -251,7 +306,7 @@ impl<E: SqlEngine> HostStore<E> {
                 norn_ir::ConstraintClass::Integrity => DataQualitySeverity::Error,
                 norn_ir::ConstraintClass::Quality => DataQualitySeverity::Warning,
             };
-            let (predicate, nodes) = lower_and_count(invariant.expression.as_str(), table);
+            let (predicate, fuel) = lower_invariant(invariant, table)?;
             checks.push(RuleCheck {
                 rule: rule_key(&rule_ref)?,
                 label: format!("invariant:{}", invariant.id.as_str()),
@@ -259,7 +314,7 @@ impl<E: SqlEngine> HostStore<E> {
                 condition: None,
                 predicate,
                 expect: RuleExpectation::Always,
-                fuel: rule_fuel(nodes),
+                fuel,
             });
         }
         let laws = catalog

@@ -110,6 +110,15 @@ pub(super) fn rule_single_hop_fields(rule: &GoverningCoreRule) -> Option<BTreeSe
 
 fn collect_rule_fields(rule: &GoverningCoreRule) -> Option<BTreeSet<String>> {
     let mut fields = BTreeSet::new();
+    if let Some(core) = &rule.core {
+        for path in core.read_paths() {
+            if path.alias != "self" || !path.hops.is_empty() {
+                return None;
+            }
+            fields.insert(path.property.0);
+        }
+        return Some(fields);
+    }
     let mut sources = vec![rule.expression.as_str()];
     if let Some(cond) = &rule.condition {
         sources.push(cond.as_str());
@@ -141,6 +150,17 @@ pub(super) fn evaluate_core_rule(
     self_state: &BTreeMap<String, Value>,
     work: &mut u64,
 ) -> Result<bool, EvalStop> {
+    if let Some(core) = &rule.core {
+        return crate::lifecycle_guard::evaluate_expr_row(core, self_state, work)
+            .map(|actual| actual == rule.expected)
+            .map_err(|error| {
+                if error.contains("budget exhausted") {
+                    EvalStop::Budget
+                } else {
+                    EvalStop::Other
+                }
+            });
+    }
     let context = Value::object([("self", Value::Object(self_state.clone()))]);
     if let Some(cond_src) = &rule.condition {
         let cond = rule

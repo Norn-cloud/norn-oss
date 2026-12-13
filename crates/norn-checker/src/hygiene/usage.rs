@@ -268,13 +268,7 @@ impl Uses {
 
     fn v2_entity(&mut self, types: &Types<'_>, object_name: &str, ext: &JsonValue) {
         let empty = BTreeMap::new();
-        let obj = get(ext, "object");
-        let obj_invariants = obj.map_or_default(|o| items(o, "invariants"));
-        for rule in obj_invariants
-            .iter()
-            .chain(items(ext, "invariants"))
-            .chain(items(ext, "laws"))
-        {
+        for rule in items(ext, "laws") {
             self.v2_rule(types, Some(object_name), &empty, rule);
         }
         for ledger in items(ext, "ledgers") {
@@ -358,28 +352,38 @@ impl Uses {
             }
         }
         if let Some(program) = get(rule, "program") {
-            visit(program, &mut |node| {
-                if matches!(string(node, "kind"), Some("read" | "exists"))
-                    && let Some(path) = get(node, "path")
-                    && let Some(prop) = string(path, "property")
-                {
-                    let owner = string(path, "alias")
-                        .and_then(|alias| aliases.get(alias).copied())
-                        .or(default_owner);
-                    if let Some(owner) = owner {
-                        let mut segments: Vec<&str> = items(path, "hops")
-                            .iter()
-                            .filter_map(JsonValue::as_string)
-                            .collect();
-                        segments.push(prop);
-                        types.read(self, owner, &segments);
-                    }
-                }
-                if let Some(lets) = get(node, "lets").and_then(JsonValue::as_array) {
-                    self.v2_block_literals(types, default_owner, &aliases, lets);
-                }
-            });
+            self.v2_program(types, default_owner, &aliases, program);
         }
+    }
+
+    fn v2_program(
+        &mut self,
+        types: &Types<'_>,
+        default_owner: Option<&str>,
+        aliases: &BTreeMap<&str, &str>,
+        program: &JsonValue,
+    ) {
+        visit(program, &mut |node| {
+            if matches!(string(node, "kind"), Some("read" | "exists"))
+                && let Some(path) = get(node, "path")
+                && let Some(prop) = string(path, "property")
+            {
+                let owner = string(path, "alias")
+                    .and_then(|alias| aliases.get(alias).copied())
+                    .or(default_owner);
+                if let Some(owner) = owner {
+                    let mut segments: Vec<&str> = items(path, "hops")
+                        .iter()
+                        .filter_map(JsonValue::as_string)
+                        .collect();
+                    segments.push(prop);
+                    types.read(self, owner, &segments);
+                }
+            }
+            if let Some(lets) = get(node, "lets").and_then(JsonValue::as_array) {
+                self.v2_block_literals(types, default_owner, aliases, lets);
+            }
+        });
     }
 
     fn v2_block_literals(
@@ -852,6 +856,21 @@ impl Uses {
                                     self.expression(types, owner, aliases, source);
                                 } else {
                                     stack.push((owner, node));
+                                }
+                            }
+                            "guards"
+                                if get(value, "from").is_some() && get(value, "to").is_some() =>
+                            {
+                                for program in items(value, "guards") {
+                                    self.v2_program(types, owner, aliases, program);
+                                }
+                            }
+                            "invariants" => {
+                                for rule in items(value, "invariants")
+                                    .iter()
+                                    .filter_map(|inv| get(inv, "rule"))
+                                {
+                                    self.v2_rule(types, owner, aliases, rule);
                                 }
                             }
                             "guards" | "preconditions" => {

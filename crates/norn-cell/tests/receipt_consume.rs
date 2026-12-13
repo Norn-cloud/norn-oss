@@ -79,7 +79,7 @@ fn run_type() -> ObjectTypeDef {
             {"id":"ask","from":["started"],"to":"awaiting_perform_confirm"},
             {"id":"confirm","from":["awaiting_perform_confirm"],"to":"confirmed"},
             {"id":"ask_again","from":["confirmed"],"to":"awaiting_perform_confirm"}]}],
-        "invariants":[{"id":"never_publish_held","expression":"(self.outcome ?? '') != 'held'",
+        "invariants":[{"id":"never_publish_held","classification":"integrity","rule":{"ruleId":"never_publish_held","ruleVersion":"3","params":{},"output":{"kind":"bool"},"program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"option","inner":{"kind":"text","maxBytes":65536}},"op":{"kind":"read","path":{"alias":"self","property":"outcome"}}},{"id":1,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":0}},{"id":6,"ty":{"kind":"bool"},"op":{"kind":"if","cond":1,"then":{"lets":[{"id":2,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"unwrap","value":0}},{"id":3,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"const","value":{"kind":"text","value":"held"}}},{"id":4,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ne","lhs":2,"rhs":3}}],"result":4},"otherwise":{"lets":[{"id":5,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":true}}}],"result":5}}}],"result":6}}},
             "message":"a held delivery is never published"}]
     }))
 }

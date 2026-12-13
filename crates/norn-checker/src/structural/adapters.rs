@@ -201,7 +201,7 @@ fn adapt_entity(
             let unit_id = v2.object_type.name.as_str().to_owned();
             index.insert(IrSurface::Entity, &unit_id, &graph);
             for inv in &v2.object_type.invariants {
-                let norm = CanonicalNormalizer::normalize(inv.expression.as_str());
+                let norm = CanonicalNormalizer::program(&inv.rule.program);
                 predicates.push(ExtractedPredicate {
                     surface: IrSurface::Entity,
                     bucket: unit_id.clone(),
@@ -222,7 +222,22 @@ fn adapt_entity(
                 ));
                 graph.add_edge(root_node, p_node, "has_property");
             }
-            index.insert(IrSurface::Entity, iface.interface.name.as_str(), &graph);
+            let name = iface.interface.name.as_str();
+            for inv in &iface.interface.invariants {
+                let normalized = CanonicalNormalizer::program(&inv.rule.program);
+                let node = graph.add_node(format!(
+                    "inv:{:?}:{:?}:{}",
+                    inv.classification, inv.rule.on_unknown, normalized.digest
+                ));
+                graph.add_edge(root_node, node, "has_invariant");
+                predicates.push(ExtractedPredicate {
+                    surface: IrSurface::Entity,
+                    bucket: name.to_owned(),
+                    unit_id: format!("{name}#inv:{}", inv.id.as_str()),
+                    normalized,
+                });
+            }
+            index.insert(IrSurface::Entity, name, &graph);
         }
         EntityRoot::V1(v1) => {
             let mut graph = StructuralGraph::default();
@@ -291,6 +306,13 @@ fn object_type_to_graph(def: &ObjectTypeDef) -> StructuralGraph {
                 g.add_edge(lc_node, idx, "has_state");
                 idx
             });
+            for guard in &tr.guards {
+                let gate = g.add_node(format!(
+                    "guard:{}",
+                    CanonicalNormalizer::program(guard).source
+                ));
+                g.add_edge(gate, to_idx, "guards");
+            }
             for from in &tr.from {
                 let from_idx = *state_nodes.entry(from.as_str()).or_insert_with(|| {
                     let is_init = lc.initial.iter().any(|s| s == from);
@@ -307,8 +329,11 @@ fn object_type_to_graph(def: &ObjectTypeDef) -> StructuralGraph {
         g.add_edge(root, l_node, "has_link");
     }
     for inv in &def.invariants {
-        let norm = CanonicalNormalizer::normalize(inv.expression.as_str());
-        let i_node = g.add_node(format!("inv:{}", norm.digest));
+        let norm = CanonicalNormalizer::program(&inv.rule.program);
+        let i_node = g.add_node(format!(
+            "inv:{:?}:{:?}:{}",
+            inv.classification, inv.rule.on_unknown, norm.digest
+        ));
         g.add_edge(root, i_node, "has_invariant");
     }
     g

@@ -4,7 +4,6 @@ import { Norn } from "@norn/authoring"
 import { Schema } from "effect"
 
 const Currency = Schema.Literals(["EGP", "USD"])
-const Amount = Schema.Struct({ amount: Norn.decimal(2) })
 
 /** What a supplier and a request share: the currency they deal in. */
 export const Priced = Norn.interfaceType({
@@ -37,9 +36,17 @@ export const PurchaseRequest = Norn.type({
     terminal: ["approved", "rejected"],
     transitions: [
       // Over 1000 a request waits in `submitted` for purchasing.
-      { id: "submit", from: ["draft"], to: "submitted", guards: [Norn.expression(Amount, (self) => self.amount > 1000)] },
+      { id: "submit", from: ["draft"], to: "submitted", guards: [{ params: [], body: { lets: [
+        {id: 0, ty: {kind: "decimal", scale: 2, lo: "-792281625142643375935439503.35", hi: "792281625142643375935439503.35"}, op: {kind: "read", path: {alias: "self", property: "amount"}}},
+        {id: 1, ty: {kind: "decimal", scale: 2, lo: "-792281625142643375935439503.35", hi: "792281625142643375935439503.35"}, op: {kind: "const", value: {kind: "decimal", value: "1000.00"}}},
+        {id: 2, ty: {kind: "bool"}, op: {kind: "bin", fun: "gt", lhs: 0, rhs: 1}},
+      ], result: 2 } }] },
       // Up to 1000 it is approved at once: a separate path, not a skipped state.
-      { id: "submit_small", from: ["draft"], to: "approved", guards: [Norn.expression(Amount, (self) => self.amount <= 1000)] },
+      { id: "submit_small", from: ["draft"], to: "approved", guards: [{ params: [], body: { lets: [
+        {id: 0, ty: {kind: "decimal", scale: 2, lo: "-792281625142643375935439503.35", hi: "792281625142643375935439503.35"}, op: {kind: "read", path: {alias: "self", property: "amount"}}},
+        {id: 1, ty: {kind: "decimal", scale: 2, lo: "-792281625142643375935439503.35", hi: "792281625142643375935439503.35"}, op: {kind: "const", value: {kind: "decimal", value: "1000.00"}}},
+        {id: 2, ty: {kind: "bool"}, op: {kind: "bin", fun: "le", lhs: 0, rhs: 1}},
+      ], result: 2 } }] },
       { id: "approve", from: ["submitted"], to: "approved" },
       { id: "reject", from: ["submitted"], to: "rejected" },
     ],

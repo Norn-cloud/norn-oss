@@ -883,8 +883,8 @@ mod tests {
     #[test]
     fn a_guarded_only_route_is_unknown_not_a_pass() {
         let mut chart = order(&json!({}));
-        chart["transitions"][1]["guards"] = json!(["self.total == 0"]);
-        chart["transitions"][0]["guards"] = json!(["self.total > 0"]);
+        chart["transitions"][1]["guards"] = json!([{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":i64::MIN,"hi":i64::MAX},"op":{"kind":"read","path":{"alias":"self","property":"total"}}},{"id":1,"ty":{"kind":"int","lo":i64::MIN,"hi":i64::MAX},"op":{"kind":"const","value":{"kind":"int","value":0}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":1}}],"result":2}}]);
+        chart["transitions"][0]["guards"] = json!([{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":i64::MIN,"hi":i64::MAX},"op":{"kind":"read","path":{"alias":"self","property":"total"}}},{"id":1,"ty":{"kind":"int","lo":i64::MIN,"hi":i64::MAX},"op":{"kind":"const","value":{"kind":"int","value":0}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}}],"result":2}}]);
         let findings = check_machine(&Machine::declared(&lifecycle(chart.clone()), ORDER.to_vec()));
         assert_eq!(findings.iter().map(|f| (f.code, f.info)).collect::<Vec<_>>(), vec![(codes::COMPLETION_UNKNOWN, true)]);
         let mut legacy = chart;
@@ -900,7 +900,7 @@ mod tests {
     fn a_sound_chart_passes_and_a_guarded_fact_could_be_refused() {
         let mut chart = order(&json!({}));
         assert_eq!(codes_of(&lifecycle(chart.clone()), &ORDER), Vec::<&str>::new());
-        chart["transitions"][2]["guards"] = json!(["self.paid"]);
+        chart["transitions"][2]["guards"] = json!([{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"read","path":{"alias":"self","property":"paid"}}}],"result":0}}]);
         assert_eq!(codes_of(&lifecycle(chart), &ORDER), vec![codes::FACT_GUARDED]);
     }
 
@@ -1012,7 +1012,7 @@ mod tests {
         assert_eq!(failure.unreachable, ["review"]);
         assert_eq!(failure.blocking.len(), 0);
         let mut guarded = chart();
-        guarded["transitions"][3]["guards"] = json!(["self.paid"]);
+        guarded["transitions"][3]["guards"] = json!([{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"read","path":{"alias":"self","property":"paid"}}}],"result":0}}]);
         let Err(CancellationRefusal::DeadEnd(failure)) = cancellation_gate(&lifecycle(guarded), &states, "confirm")
         else {
             panic!("review ends well only through a guard");

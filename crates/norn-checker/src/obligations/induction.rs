@@ -255,7 +255,9 @@ fn writer_statement(
         .from
         .iter()
         .map(String::len)
-        .chain(transition.guards.iter().map(|guard| guard.as_str().len()))
+        .chain(transition.guards.iter().map(|guard| {
+            norn_canonical::serialize_json_verbatim(guard).map_or(usize::MAX, |bytes| bytes.len())
+        }))
         .fold(
             transition
                 .to

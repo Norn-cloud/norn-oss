@@ -84,6 +84,30 @@ export const ISO_4217_CODE_SET = [
   { value: "ZWG" },
 ] as const
 
+const CANON_STOCK_COST_PROGRAM = {
+  params: [],
+  body: { lets: [
+    { id: 0, ty: { kind: "option", inner: { kind: "decimal", scale: 6, lo: "-999999999999999.999999", hi: "999999999999999.999999" } }, op: { kind: "read", path: { alias: "self", property: "stock_cost" } } },
+    { id: 1, ty: { kind: "bool" }, op: { kind: "un", fun: "is-some", arg: 0 } },
+    { id: 2, ty: { kind: "option", inner: { kind: "enum", values: ISO_4217 } }, op: { kind: "read", path: { alias: "self", property: "cost_currency" } } },
+    { id: 3, ty: { kind: "bool" }, op: { kind: "un", fun: "is-some", arg: 2 } },
+    { id: 4, ty: { kind: "bool" }, op: { kind: "un", fun: "not", arg: 1 } },
+    { id: 5, ty: { kind: "bool" }, op: { kind: "bin", fun: "or", lhs: 4, rhs: 3 } },
+  ], result: 5 },
+} as const
+
+const CANON_STOCKVALUATION_COST_HAS_CURRENCY_RULE = {
+  ruleId: "cost_has_currency",
+  ruleVersion: "3",
+  params: {},
+  output: { kind: "bool" },
+  slice: [{ name: "self", objectType: "canon.StockValuation", key: "triggerObject" }],
+  program: CANON_STOCK_COST_PROGRAM,
+} as const
+
+
+
+
 const StockValuationProperties = Schema.Struct({
   stock_cost: Schema.NullOr(Norn.decimal(6, { currency: "cost_currency", additivity: { kind: "semi_additive" } })),
   cost_currency: Schema.NullOr(Schema.Literals(ISO_4217)),
@@ -92,7 +116,8 @@ export const StockValuation = Norn.interfaceType({
   name: "canon.StockValuation", title: "Valued stock", version: "0.1.0",
   properties: StockValuationProperties,
   invariants: [{ id: "cost_has_currency", message: "A stock cost names its currency.",
-    expression: Norn.expression(StockValuationProperties, self => self.stock_cost === null || self.cost_currency !== null),
+    classification: "integrity",
+    rule: CANON_STOCKVALUATION_COST_HAS_CURRENCY_RULE,
   }],
 })
 export const Holding = Norn.type({

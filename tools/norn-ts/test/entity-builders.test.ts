@@ -118,64 +118,39 @@ describe("Norn.type / action / access goldens", () => {
   })
 })
 
-test("interface invariants lower from authoring syntax and empty lists stay omitted", () => {
+test("interface invariants preserve typed rules, classifications, and omitted empty lists", () => {
   const file = join(TOOL_ROOT, "fixtures/definitions/interface-invariant.source.ts")
   const result = compileDefinitions(file, { scope, sourcePath: "tools/norn-ts/fixtures/definitions/interface-invariant.source.ts" })
   if (!result.ok) throw new Error(JSON.stringify(result.diagnostics, null, 2))
-  const interfacePayload = (artifact: Json) => (artifact as unknown as { payload: { interface: { invariants?: unknown } } }).payload.interface
-  expect(interfacePayload(result.artifacts[0]!)).toMatchObject({ invariants: [{ id: "non_negative_total", classification: "quality", expression: "self.total >= 0", message: "total must be non-negative" }] })
-  expect(interfacePayload(result.artifacts[1]!)).toMatchObject({ invariants: [
-    { id: "name_present_default_integrity", expression: 'self.name != ""', message: "name must not be empty" },
-    { id: "name_present_explicit_integrity", expression: 'self.name != ""', message: "name must not be empty" },
-  ] })
-  for (const inv of (interfacePayload(result.artifacts[1]!) as { invariants: ReadonlyArray<Record<string, unknown>> }).invariants) expect(inv).not.toHaveProperty("classification")
-  expect(interfacePayload(result.artifacts[2]!)).not.toHaveProperty("invariants")
-  if (checker) {
-    const admitted = checker.checkArtifactSet(result.artifacts)
-    expect(admitted.diagnostics.diagnostics).toEqual([])
-    expect(admitted.admitted).toBe(true)
-  }
+  const iface = (artifact: Json) => (artifact as unknown as { payload: { interface: { invariants?: ReadonlyArray<{ id: string; classification: string; rule: { ruleId: string; program: { body: unknown } } }> } } }).payload.interface
+  expect(iface(result.artifacts[0]!).invariants?.map(({ id, classification, rule }) => [id, classification, rule.ruleId, typeof rule.program.body])).toEqual([
+    ["non_negative_total", "quality", "non_negative_total", "object"],
+  ])
+  expect(iface(result.artifacts[1]!).invariants?.map(({ id, classification, rule }) => [id, classification, rule.ruleId, typeof rule.program.body])).toEqual([
+    ["name_present_default_integrity", "integrity", "name_present_default_integrity", "object"],
+    ["name_present_explicit_integrity", "integrity", "name_present_explicit_integrity", "object"],
+  ])
+  expect(iface(result.artifacts[2]!)).not.toHaveProperty("invariants")
+  if (checker) expect(checker.checkArtifactSet(result.artifacts).admitted).toBe(true)
 })
 
-test("the direct entity builder omits default and explicit integrity classifications", () => {
+test("the direct entity builder carries typed invariant rules without a default classification", () => {
+  const rule = {
+    ruleId: "quality", ruleVersion: "3", params: {}, output: { kind: "bool" },
+    slice: [{ name: "self", objectType: "commerce.ConstraintBearing", key: "triggerObject" }],
+    program: { params: [], body: { lets: [{ id: 0, ty: { kind: "bool" }, op: { kind: "const", value: { kind: "bool", value: true } } }], result: 0 } },
+  } as const satisfies E.InvariantDecl["rule"]
+  const invariants = (["quality", "integrity"] as const).map((classification) => ({
+    id: classification, classification, rule: { ...rule, ruleId: classification }, message: "valid",
+  }))
   const built = E.lowerEntity(E.interfaceType({
     name: "commerce.ConstraintBearing", title: "Constraint bearing", version: "0.1.0",
-    properties: [E.property("name", E.text())],
-    invariants: [
-      { id: "quality", classification: "quality", expression: 'self.name != ""', message: "name must not be empty" },
-      { id: "default_integrity", expression: 'self.name != ""', message: "name must not be empty" },
-      {
-        id: "explicit_integrity",
-        classification: "integrity",
-        expression: 'self.name != ""',
-        message: "name must not be empty",
-      },
-    ],
-  }), {
-    scope,
-    sourcePath: "tools/norn-ts/test/entity-builders.test.ts",
-  })
+    properties: [E.property("name", E.text())], invariants,
+  }), { scope, sourcePath: "tools/norn-ts/test/entity-builders.test.ts" })
   if (!built.ok) throw new Error(JSON.stringify(built.diagnostics))
-  const payload = built.artifact as unknown as {
-    payload: { interface: { invariants: ReadonlyArray<Record<string, unknown>> } }
-  }
-  expect(payload.payload.interface.invariants).toEqual([
-    {
-      id: "quality",
-      classification: "quality",
-      expression: 'self.name != ""',
-      message: "name must not be empty",
-    },
-    {
-      id: "default_integrity",
-      expression: 'self.name != ""',
-      message: "name must not be empty",
-    },
-    {
-      id: "explicit_integrity",
-      expression: 'self.name != ""',
-      message: "name must not be empty",
-    },
+  const payload = built.artifact as unknown as { payload: { interface: { invariants: ReadonlyArray<E.InvariantDecl> } } }
+  expect(payload.payload.interface.invariants.map(({ id, classification, rule: r }) => [id, classification, r.ruleId])).toEqual([
+    ["quality", "quality", "quality"], ["integrity", "integrity", "integrity"],
   ])
 })
 

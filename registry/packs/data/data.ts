@@ -3,6 +3,194 @@ import { Norn } from "@norn/authoring"
 import { Agent } from "../rea/rea.ts"
 import { TimeInterval } from "../../core/src/time.ts"
 
+const DATA_FRESHNESS_PROGRAM = {
+  "params": [],
+  "body": {
+    "lets": [
+      {"id":0,"ty":{"kind":"option","inner":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807}},"op":{"kind":"read","path":{"alias":"self","property":"freshness_sla_ms"}}},
+      {"id":1,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":0}},
+      {
+        "id": 6,
+        "ty": {"kind":"bool"},
+        "op": {
+          "kind": "if",
+          "cond": 1,
+          "then": {
+            "lets": [
+              {"id":2,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"unwrap","value":0}},
+              {"id":3,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"const","value":{"kind":"int","value":0}}},
+              {"id":4,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":2,"rhs":3}}
+            ],
+            "result": 4
+          },
+          "otherwise": {"lets":[{"id":5,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":true}}}],"result":5}
+        }
+      }
+    ],
+    "result": 6
+  }
+} as const
+
+const DATA_SCHEMA_URI_PROGRAM = {
+  "params": [],
+  "body": {
+    "lets": [
+      {"id":0,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"read","path":{"alias":"self","property":"schema_uri"}}},
+      {"id":1,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"un","fun":"len","arg":0}},
+      {"id":2,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"const","value":{"kind":"int","value":0}}},
+      {"id":3,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":1,"rhs":2}}
+    ],
+    "result": 3
+  }
+} as const
+
+const DATA_COUNTS_PROGRAM = {
+  "params": [],
+  "body": {
+    "lets": [
+      {"id":0,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"read","path":{"alias":"self","property":"record_count"}}},
+      {"id":1,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"const","value":{"kind":"int","value":0}}},
+      {"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":0,"rhs":1}},
+      {"id":3,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"read","path":{"alias":"self","property":"byte_size"}}},
+      {"id":4,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"const","value":{"kind":"int","value":0}}},
+      {"id":5,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":3,"rhs":4}},
+      {"id":6,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"and","lhs":2,"rhs":5}}
+    ],
+    "result": 6
+  }
+} as const
+
+const DATA_DIGESTS_PROGRAM = {
+  "params": [],
+  "body": {
+    "lets": [
+      {"id":0,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"read","path":{"alias":"self","property":"content_sha256"}}},
+      {"id":1,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"un","fun":"len","arg":0}},
+      {"id":2,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"const","value":{"kind":"int","value":0}}},
+      {"id":3,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":1,"rhs":2}},
+      {"id":4,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"read","path":{"alias":"self","property":"schema_digest"}}},
+      {"id":5,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"un","fun":"len","arg":4}},
+      {"id":6,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"const","value":{"kind":"int","value":0}}},
+      {"id":7,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":5,"rhs":6}},
+      {"id":8,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"and","lhs":3,"rhs":7}}
+    ],
+    "result": 8
+  }
+} as const
+
+const DATA_ACTIVITY_CODE_DIGEST_PROGRAM = {
+  "params": [],
+  "body": {
+    "lets": [
+      {"id":0,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"read","path":{"alias":"self","property":"code_digest"}}},
+      {"id":1,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"un","fun":"len","arg":0}},
+      {"id":2,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"const","value":{"kind":"int","value":0}}},
+      {"id":3,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":1,"rhs":2}}
+    ],
+    "result": 3
+  }
+} as const
+
+const DATA_OBSERVATION_DIGEST_PROGRAM = {
+  "params": [],
+  "body": {
+    "lets": [
+      {"id":0,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"read","path":{"alias":"self","property":"source_system"}}},
+      {"id":1,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"un","fun":"len","arg":0}},
+      {"id":2,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"const","value":{"kind":"int","value":0}}},
+      {"id":3,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":1,"rhs":2}},
+      {"id":4,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"read","path":{"alias":"self","property":"observable_property"}}},
+      {"id":5,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"un","fun":"len","arg":4}},
+      {"id":6,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"const","value":{"kind":"int","value":0}}},
+      {"id":7,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":5,"rhs":6}},
+      {"id":8,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"read","path":{"alias":"self","property":"payload_digest"}}},
+      {"id":9,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"un","fun":"len","arg":8}},
+      {"id":10,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"const","value":{"kind":"int","value":0}}},
+      {"id":11,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":9,"rhs":10}},
+      {"id":12,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"and","lhs":3,"rhs":7}},
+      {"id":13,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"and","lhs":12,"rhs":11}}
+    ],
+    "result": 13
+  }
+} as const
+
+const DATA_OBSERVATION_TIME_PROGRAM = {
+  "params": [],
+  "body": {
+    "lets": [
+      {"id":0,"ty":{"kind":"instant"},"op":{"kind":"read","path":{"alias":"self","property":"occurred_at"}}},
+      {"id":1,"ty":{"kind":"instant"},"op":{"kind":"read","path":{"alias":"self","property":"observed_at"}}},
+      {"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"le","lhs":0,"rhs":1}}
+    ],
+    "result": 2
+  }
+} as const
+
+const DATA_DATASET_POSITIVE_FRESHNESS_SLA_RULE = {
+  ruleId: "positive_freshness_sla",
+  ruleVersion: "3",
+  params: {},
+  output: { kind: "bool" },
+  slice: [{ name: "self", objectType: "data.Dataset", key: "triggerObject" }],
+  program: DATA_FRESHNESS_PROGRAM,
+} as const
+
+const DATA_DATASET_NON_EMPTY_SCHEMA_URI_RULE = {
+  ruleId: "non_empty_schema_uri",
+  ruleVersion: "3",
+  params: {},
+  output: { kind: "bool" },
+  slice: [{ name: "self", objectType: "data.Dataset", key: "triggerObject" }],
+  program: DATA_SCHEMA_URI_PROGRAM,
+} as const
+
+const DATA_DATASETSNAPSHOT_NON_NEGATIVE_COUNTS_RULE = {
+  ruleId: "non_negative_counts",
+  ruleVersion: "3",
+  params: {},
+  output: { kind: "bool" },
+  slice: [{ name: "self", objectType: "data.DatasetSnapshot", key: "triggerObject" }],
+  program: DATA_COUNTS_PROGRAM,
+} as const
+
+const DATA_DATASETSNAPSHOT_NON_EMPTY_DIGESTS_RULE = {
+  ruleId: "non_empty_digests",
+  ruleVersion: "3",
+  params: {},
+  output: { kind: "bool" },
+  slice: [{ name: "self", objectType: "data.DatasetSnapshot", key: "triggerObject" }],
+  program: DATA_DIGESTS_PROGRAM,
+} as const
+
+const DATA_ACTIVITY_NON_EMPTY_CODE_DIGEST_RULE = {
+  ruleId: "non_empty_code_digest",
+  ruleVersion: "3",
+  params: {},
+  output: { kind: "bool" },
+  slice: [{ name: "self", objectType: "data.Activity", key: "triggerObject" }],
+  program: DATA_ACTIVITY_CODE_DIGEST_PROGRAM,
+} as const
+
+const DATA_OBSERVATION_NON_EMPTY_DIGEST_RULE = {
+  ruleId: "non_empty_digest",
+  ruleVersion: "3",
+  params: {},
+  output: { kind: "bool" },
+  slice: [{ name: "self", objectType: "data.Observation", key: "triggerObject" }],
+  program: DATA_OBSERVATION_DIGEST_PROGRAM,
+} as const
+
+const DATA_OBSERVATION_OBSERVED_AT_OR_AFTER_OCCURRED_RULE = {
+  ruleId: "observed_at_or_after_occurred",
+  ruleVersion: "3",
+  params: {},
+  output: { kind: "bool" },
+  slice: [{ name: "self", objectType: "data.Observation", key: "triggerObject" }],
+  program: DATA_OBSERVATION_TIME_PROGRAM,
+} as const
+
+
+
 const DatasetProperties = Schema.Struct({
   dataset_id: Schema.String,
   schema_uri: Schema.String,
@@ -32,12 +220,14 @@ export const Dataset = Norn.interfaceType({
     {
       id: "positive_freshness_sla",
       message: "freshness_sla_ms must be null or strictly positive.",
-      expression: Norn.expression(DatasetProperties, (self) => self.freshness_sla_ms === null || (self.freshness_sla_ms ?? 0) > 0),
+      classification: "integrity",
+      rule: DATA_DATASET_POSITIVE_FRESHNESS_SLA_RULE,
     },
     {
       id: "non_empty_schema_uri",
       message: "schema_uri must be non-empty.",
-      expression: Norn.expression(DatasetProperties, (self) => self.schema_uri !== ""),
+      classification: "integrity",
+      rule: DATA_DATASET_NON_EMPTY_SCHEMA_URI_RULE,
     },
   ],
 })
@@ -50,13 +240,6 @@ const SnapshotProperties = Schema.Struct({
   byte_size: Schema.Int,
   effective_at: Norn.ref("core.time.instant"),
   known_at: Norn.ref("core.time.instant"),
-})
-
-const SnapshotInvariantInput = Schema.Struct({
-  content_sha256: Schema.String,
-  schema_digest: Schema.String,
-  record_count: Schema.Int,
-  byte_size: Schema.Int,
 })
 
 /**
@@ -95,12 +278,14 @@ export const DatasetSnapshot = Norn.interfaceType({
     {
       id: "non_negative_counts",
       message: "record_count and byte_size must be non-negative.",
-      expression: Norn.expression(SnapshotInvariantInput, (self) => self.record_count >= 0 && self.byte_size >= 0),
+      classification: "integrity",
+      rule: DATA_DATASETSNAPSHOT_NON_NEGATIVE_COUNTS_RULE,
     },
     {
       id: "non_empty_digests",
       message: "content_sha256 and schema_digest must be non-empty.",
-      expression: Norn.expression(SnapshotInvariantInput, (self) => self.content_sha256 !== "" && self.schema_digest !== ""),
+      classification: "integrity",
+      rule: DATA_DATASETSNAPSHOT_NON_EMPTY_DIGESTS_RULE,
     },
   ],
 })
@@ -134,7 +319,8 @@ export const Activity = Norn.interfaceType({
     {
       id: "non_empty_code_digest",
       message: "code_digest must be non-empty.",
-      expression: Norn.expression(ActivityOwnProperties, (self) => self.code_digest !== ""),
+      classification: "integrity",
+      rule: DATA_ACTIVITY_NON_EMPTY_CODE_DIGEST_RULE,
     },
   ],
 })
@@ -289,14 +475,6 @@ const ObservationProperties = Schema.Struct({
   payload_digest: Schema.String,
 })
 
-const ObservationInvariantInput = Schema.Struct({
-  occurred_at: Norn.timestamp("utc"),
-  observed_at: Norn.timestamp("utc"),
-  source_system: Schema.String,
-  observable_property: Schema.String,
-  payload_digest: Schema.String,
-})
-
 /**
  * Immutable append-only observed fact for logs, user events, telemetry, warehouse
  * scans, and external ERP captures (W3C SOSA/SSN `sosa:Observation` + CloudEvents).
@@ -330,18 +508,14 @@ export const Observation = Norn.interfaceType({
     {
       id: "non_empty_digest",
       message: "source_system, observable_property, and payload_digest must be non-empty.",
-      expression: Norn.expression(
-        ObservationInvariantInput,
-        (self) => self.source_system !== "" && self.observable_property !== "" && self.payload_digest !== "",
-      ),
+      classification: "integrity",
+      rule: DATA_OBSERVATION_NON_EMPTY_DIGEST_RULE,
     },
     {
       id: "observed_at_or_after_occurred",
       message: "occurred_at must be at or before observed_at (late-arriving observations are allowed, pre-occurrence observations are refused).",
-      expression: Norn.expression(
-        ObservationInvariantInput,
-        (self) => Norn.timestampAtOrBefore(self.occurred_at, self.observed_at),
-      ),
+      classification: "integrity",
+      rule: DATA_OBSERVATION_OBSERVED_AT_OR_AFTER_OCCURRED_RULE,
     },
   ],
 })

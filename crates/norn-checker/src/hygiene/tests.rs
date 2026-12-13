@@ -103,22 +103,15 @@ fn lifecycle_and_enum_diagnostics() {
             "demo.Refund",
             json!({
                 "properties": [{
-                    "id": "state",
-                    "type": {
-                        "kind": "enum",
-                        "values": [
-                            {"value": "open"}, {"value": "paid"},
-                            {"value": "orphan"}, {"value": "retired"},
-                            {"value": "ghost_a"}, {"value": "ghost_b"}
-                        ]
-                    }
-                }],
+                    "id": "state", "type": {"kind":"enum","values":[
+                        {"value": "open"}, {"value": "paid"}, {"value": "orphan"},
+                        {"value": "retired"}, {"value": "ghost_a"}, {"value": "ghost_b"}
+                    ]}
+                },{"id":"allowed","type":{"kind":"boolean"},"default":false}],
                 "lifecycles": [{
-                    "property": "state",
-                    "initial": ["open"],
-                    "terminal": ["paid", "retired"],
+                    "property":"state", "initial":["open"], "terminal":["paid","retired"],
                     "transitions": [
-                        {"id": "pay", "from": ["open"], "to": "paid"},
+                        {"id":"pay","from":["open"],"to":"paid","guards":[{"params":[],"body":{"result":0,"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"read","path":{"alias":"self","property":"allowed"}}}]}}]},
                         {"id": "loop_ab", "from": ["ghost_a"], "to": "ghost_b"},
                         {"id": "loop_ba", "from": ["ghost_b"], "to": "ghost_a"}
                     ]
@@ -129,12 +122,9 @@ fn lifecycle_and_enum_diagnostics() {
             "action",
             "demo.pay",
             json!({
-                "actionId": "pay",
-                "effectProgram": {
-                    "kind": "fire_transition",
-                    "objectKind": "demo.Refund",
-                    "lifecycle": "state",
-                    "transition": "pay"
+                "actionId": "pay", "effectProgram": {
+                    "kind":"fire_transition","objectKind":"demo.Refund",
+                    "lifecycle":"state","transition":"pay"
                 }
             }),
         ),
@@ -154,6 +144,15 @@ fn lifecycle_and_enum_diagnostics() {
         assert_eq!(findings.len(), count, "{findings:?}");
         assert!(findings.iter().any(|f| f.message.contains("`orphan`")));
     }
+    let bundle = index::Bundle::new(&docs);
+    let objects = actions::objects(&bundle);
+    assert!(
+        bundle
+            .documents
+            .iter()
+            .any(|doc| doc.id == "demo.pay" && actions::gates(doc, &objects).len() == 1)
+    );
+    assert!(by_code(&report, "DEAD-PROPERTY").is_empty());
     let unreachable = by_code(&report, "UNREACHABLE-STATE");
     assert!(unreachable.iter().any(|f| f.message.contains("`ghost_a`")));
     assert!(unreachable.iter().any(|f| f.message.contains("`ghost_b`")));

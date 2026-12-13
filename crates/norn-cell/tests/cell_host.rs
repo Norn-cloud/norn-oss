@@ -242,7 +242,7 @@ mod harness {
         fn authorize_read_type(&self, _: &ActionReadTypeAuthzRequest<'_>) -> Result<(), ActionDenial> { Ok(()) }
     }
     pub fn leave_model(laws: &[ArtifactEnvelope]) -> Model {
-        let mut defs: Vec<ObjectTypeDef> = parse(r#"[{"name":"hr.Employee","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"status","type":{"kind":"text"}},{"id":"national_id","type":{"kind":"text"},"constraints":{"maxLength":350000},"markings":["pii"]},{"id":"summary","type":{"kind":"text"},"computed":"self.national_id"}]},{"name":"hr.LeaveRequest","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"employee_id","type":{"kind":"text"}},{"id":"days","type":{"kind":"integer"}},{"id":"created_by","type":{"kind":"text"},"constraints":{"nullable":true},"protected":true}],"links":[{"id":"employee","target":"hr.Employee","cardinality":{"to":"one","from":"many"}}]}]"#);
+        let mut defs: Vec<ObjectTypeDef> = parse(r#"[{"name":"hr.Employee","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"status","type":{"kind":"text"}},{"id":"national_id","type":{"kind":"text"},"constraints":{"maxLength":350000},"markings":["pii"]},{"id":"summary","type":{"kind":"text"},"constraints":{"maxLength":350000},"computed":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"text","maxBytes":350000},"op":{"kind":"read","path":{"alias":"self","property":"national_id"}}}],"result":0}}}]},{"name":"hr.LeaveRequest","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"employee_id","type":{"kind":"text"}},{"id":"days","type":{"kind":"integer"}},{"id":"created_by","type":{"kind":"text"},"constraints":{"nullable":true},"protected":true}],"links":[{"id":"employee","target":"hr.Employee","cardinality":{"to":"one","from":"many"}}]}]"#);
         let props: Vec<_> = "actionId actionArtifactId actionVersion effectKind object input effectiveInput derivedValues preconditionOutcomes parameterPins ruleBinding trace actor turn transition from to rowOperations".split_ascii_whitespace().map(|id| json!({"id":id,"type":{"kind":"json-ext"},"constraints":{"nullable":true}})).collect();
         defs.push(dec(json!({"name":ACTION_CALL_TYPE,"properties":props})));
         common::model_of(&defs).with_governing_laws(laws).expect("laws")
@@ -604,18 +604,19 @@ fn effective_values_used_by_invariants_match_persisted_numbers_and_nulls() {
         json!({"kind":"ref","name":"test.Amount"}),
         json!({"kind":"decimal","scale":2}),
     );
-    let (nc, ic, dc) = (
-        "(self.amount ?? 0) >= 0",
-        "self.amount != -1",
-        "self.amount != -1.25",
+    let (nc, ic, dc, always) = (
+        r#"{"ruleId":"amount_check","ruleVersion":"3","params":{},"output":{"kind":"bool"},"program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"option","inner":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807}},"op":{"kind":"read","path":{"alias":"self","property":"amount"}}},{"id":1,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":0}},{"id":6,"ty":{"kind":"bool"},"op":{"kind":"if","cond":1,"then":{"lets":[{"id":2,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"unwrap","value":0}},{"id":3,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"const","value":{"kind":"int","value":0}}},{"id":4,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":2,"rhs":3}}],"result":4},"otherwise":{"lets":[{"id":5,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":true}}}],"result":5}}}],"result":6}}}"#,
+        r#"{"ruleId":"amount_check","ruleVersion":"3","params":{},"output":{"kind":"bool"},"program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"read","path":{"alias":"self","property":"amount"}}},{"id":1,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"const","value":{"kind":"int","value":-1}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ne","lhs":0,"rhs":1}}],"result":2}}}"#,
+        r#"{"ruleId":"amount_check","ruleVersion":"3","params":{},"output":{"kind":"bool"},"program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"read","path":{"alias":"self","property":"amount"}}},{"id":1,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"const","value":{"kind":"decimal","value":"-1.25"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ne","lhs":0,"rhs":1}}],"result":2}}}"#,
+        r#"{"ruleId":"amount_check","ruleVersion":"3","params":{},"output":{"kind":"bool"},"program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":true}}}],"result":0}}}"#,
     );
     #[rustfmt::skip]
-    let cases = [("direct",&int,"-1","true","{}"),("ref-negative",&rf,"-1",ic,"{}"),("ref-positive",&rf,"1",ic,"{}"),("omitted",&int,"-1",nc,"{}"),("null",&int,"-1",nc,r#"{"amount":null}"#),("integer-string",&int,"0",ic,r#"{"amount":"-1"}"#),("decimal-string",&dcm,"0",dc,r#"{"amount":"-1.25"}"#),("decimal-admitted",&dcm,"0",dc,r#"{"amount":"12.50"}"#)];
+    let cases = [("direct",&int,"-1",always,"{}"),("ref-negative",&rf,"-1",ic,"{}"),("ref-positive",&rf,"1",ic,"{}"),("omitted",&int,"-1",nc,"{}"),("null",&int,"-1",nc,r#"{"amount":null}"#),("integer-string",&int,"0",ic,r#"{"amount":"-1"}"#),("decimal-string",&dcm,"0",dc,r#"{"amount":"-1.25"}"#),("decimal-admitted",&dcm,"0",dc,r#"{"amount":"12.50"}"#)];
     let mut out = Vec::new();
     for (n, ty, dv, inv, inp) in cases {
         let is_null = matches!(n, "direct" | "omitted" | "null");
         let def = dec(
-            json!({"name":"test.Row","properties":[{"id":"amount","type":ty,"constraints":{"nullable":is_null},"default":dv},{"id":"label","type":{"kind":"text"},"default":"initial"}],"invariants":[{"id":"amount_check","expression":inv,"message":"bad"}]}),
+            json!({"name":"test.Row","properties":[{"id":"amount","type":ty,"constraints":{"nullable":is_null},"default":dv},{"id":"label","type":{"kind":"text"},"default":"initial"}],"invariants":[{"id":"amount_check","classification":"integrity","rule":parse::<serde_json::Value>(inv),"message":"bad"}]}),
         );
         let mut c = mem(Model::from_definitions(&[def], std::slice::from_ref(&amt)).expect("m"));
         let k = FactKey::new("test.Row", "key");

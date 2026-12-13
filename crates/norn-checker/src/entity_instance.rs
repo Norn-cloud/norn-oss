@@ -33,7 +33,7 @@
 //! `uri` text formats, registry value types, `json-ext`
 //! schemas other than the one-keyword form, keys with a match policy
 //! links (no instance representation of a v2 link exists), and
-//! invariants (they need ZEN Expression evaluation at commit).
+//! invariants (the commit path evaluates their Core programs).
 
 /// ID-UNIQUE-1: one canonical key binding per declaring root, scope and world.
 pub const IDENTITY_COLLISION: &str = "core.identity.collision";
@@ -273,7 +273,7 @@ impl EffectiveObjectType {
         }
         if self.invariants.is_declared() {
             return Some(Unsupported {
-                feature: "invariants (commit-time ZEN Expression evaluation is pending)".to_owned(),
+                feature: "invariants require commit-time Core evaluation".to_owned(),
                 path: "artifact.payload.objectType.invariants",
             });
         }

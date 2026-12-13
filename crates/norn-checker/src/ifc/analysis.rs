@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::{ArtifactEnvelope, MarkingId, MarkingIr, SliceDeclaration, ZenExpression};
+use norn_ir::v2::core::CoreProgram;
+use norn_ir::{ArtifactEnvelope, MarkingId, MarkingIr, SliceDeclaration};
 
 use super::ClassificationLabel;
 use super::declassify::ValidatedDeclassifications;
@@ -279,16 +280,17 @@ pub(super) fn slice_labels(
     labels
 }
 
-pub(super) fn guards_labels(guards: &[ZenExpression], object: &EffectiveObjectType) -> Labels {
+pub(super) fn guards_labels(guards: &[CoreProgram], object: &EffectiveObjectType) -> Labels {
     let mut labels = Labels::new();
     for guard in guards {
-        match norn_expr::expression_read_paths(guard.as_str(), "self") {
-            Ok(paths) => {
-                for path in paths {
-                    labels.extend(property_labels(object, path.first().map(String::as_str)));
-                }
-            }
-            Err(_) => {
+        if crate::lifecycle_guard::admit(guard).is_err() {
+            labels.insert(MarkingId(UNKNOWN.to_owned()));
+            continue;
+        }
+        for path in guard.read_paths() {
+            if path.alias == "self" && path.hops.is_empty() {
+                labels.extend(property_labels(object, Some(path.property.as_str())));
+            } else {
                 labels.insert(MarkingId(UNKNOWN.to_owned()));
             }
         }

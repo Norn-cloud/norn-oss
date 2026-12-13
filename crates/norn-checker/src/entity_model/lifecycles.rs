@@ -31,9 +31,9 @@ use norn_ir::{
     TransitionMode,
 };
 
-use super::{Checker, Table};
+use super::{Checker, Table, links};
 use crate::lifecycles::{Edge, Machine, Machines, codes};
-use crate::object_types::{MEMBER_ID_GRAMMAR, Resolved, check_zen_syntax};
+use crate::object_types::{MEMBER_ID_GRAMMAR, Resolved};
 use crate::property_types::{TypeResolution, error, matches_grammar, span_at};
 
 mod interfaces;
@@ -117,9 +117,14 @@ impl<'a> Checker<'a, '_> {
         (machines, inherited.conflicts)
     }
 
-    /// Every guard of every transition is non-blank and parses as a ZEN
-    /// Expression, independent of the lifecycle's other checks.
-    fn check_guards(&mut self, at: &[&str], lifecycle: &Lifecycle) {
+    /// Every guard is admitted as a total typed Boolean over direct pre-state
+    /// fields, independent of the lifecycle's other checks.
+    fn check_guards(
+        &mut self,
+        at: &[&str],
+        lifecycle: &Lifecycle,
+        properties: &std::collections::BTreeMap<String, Vec<norn_ir::v2::ty::CoreType>>,
+    ) {
         for (position, transition) in lifecycle.transitions.iter().enumerate() {
             let position = position.to_string();
             let id = transition.id.as_str();
@@ -141,20 +146,20 @@ impl<'a> Checker<'a, '_> {
                     at,
                     &["transitions", position.as_str(), "guards", index.as_str()],
                 );
-                if guard.as_str().trim().is_empty() {
+                if guard.body.lets.is_empty() {
                     self.out.push(error(
                         codes::EMPTY_GUARD,
-                        format!("a guard of transition {id:?} is blank"),
+                        format!("guard {index} of transition {id:?} has an empty Core body"),
                         guard_at,
                     ));
-                } else {
-                    check_zen_syntax(
-                        guard.as_str(),
+                    continue;
+                }
+                if let Err(reason) = links::check_snapshot(guard, properties) {
+                    self.out.push(error(
                         codes::INVALID_GUARD,
-                        &format!("guard {index} of transition {id:?}"),
+                        format!("guard {index} of transition {id:?} is not an admitted total Core Boolean: {reason}"),
                         guard_at,
-                        &mut self.out,
-                    );
+                    ));
                 }
             }
         }
@@ -173,10 +178,19 @@ impl<'a> Checker<'a, '_> {
         let inherited = self.inherited_object_machines(def, parent, ancestors, table);
         self.check_inherited_lifecycle_conflicts(base, table, &inherited);
         let mut declared = BTreeSet::new();
+        let domains = std::cell::OnceCell::new();
         for (position, lifecycle) in def.lifecycles.iter().enumerate() {
             let position = position.to_string();
             let at = [base, &["lifecycles", position.as_str()]].concat();
-            self.check_guards(&at, lifecycle);
+            self.check_guards(
+                &at,
+                lifecycle,
+                domains.get_or_init(|| {
+                    self.invariant_property_types(
+                        crate::entity_model::links::InvariantSubject::Object(&def.name),
+                    )
+                }),
+            );
             if !declared.insert(&lifecycle.property) {
                 self.out.push(error(
                     codes::DUPLICATE_LIFECYCLE,
@@ -720,11 +734,13 @@ impl<'a> Checker<'a, '_> {
             ));
         }
         for guard in &inherited.guards {
-            if !transition.guards.iter().any(|own| own.as_str() == *guard) {
+            if !transition.guards.contains(guard) {
+                let fingerprint = crate::lifecycle_guard::fingerprint(guard)
+                    .unwrap_or_else(|_| "<invalid Core program>".to_owned());
                 self.out.push(error(
                     codes::DROPS_GUARD,
                     format!(
-                        "transition {id:?} drops the inherited guard {guard:?}; a subtype restates every inherited guard and may only append its own"
+                        "transition {id:?} drops inherited typed guard {fingerprint}; a subtype retains every inherited Core program and may only append additional guards"
                     ),
                     span_at(at, &["id"]),
                 ));

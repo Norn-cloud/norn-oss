@@ -126,6 +126,7 @@ pub mod pack_mbt_support {
     pub use norn_checker::law_examples::{
         Verdict as LawExampleVerdict, evaluate_runtime as evaluate_law_example_runtime,
     };
+    pub use norn_checker::lifecycle_guard;
     pub use norn_expr::{EvaluationBudget, Expression, Value as ExprValue, expression_read_paths};
     pub use norn_ir::UpsertWriteMode;
     pub use norn_ir::access::{
@@ -133,6 +134,7 @@ pub mod pack_mbt_support {
         ResourceCondition, ResourceOperand, ScopeDimension,
     };
     pub use norn_ir::mapping::MappingIr;
+    pub use norn_ir::v2::core::CoreProgram;
     pub use norn_ir::{
         ActionEffectProgram, ActionRoot, ActionUiEffect, AggregateFunction, ArtifactEnvelope,
         ArtifactPayload, ConsumptionMode, DataQualityOutcome, DataQualityRuleRef, Decimal,

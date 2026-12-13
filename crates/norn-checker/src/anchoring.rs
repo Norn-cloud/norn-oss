@@ -14,7 +14,7 @@
 //!    `core.EconomicEvent`, `core.ValuedEvent`, `core.LedgerEffect`,
 //!    `core.Resource`, `core.Commitment`, or `core.Measure`.
 //! 3. **Temporal intervals (`anchoring.capability.interval_requires_time_interval`)**:
-//!    actions declaring `interval`, and actions/laws/rules/invariants calling
+//!    actions declaring `interval`, and actions/laws/rules calling
 //!    Allen interval builtins (`intervals_overlap`, `interval_gap_seconds`,
 //!    `interval_intersection_seconds`), must bind objects transitively
 //!    implementing `core.TimeInterval` (or extending `time.WorkingWindow` /
@@ -621,7 +621,6 @@ fn check_entity_artifact(
                     "/payload/objectType/accountingLeg",
                 );
             }
-            interval::check_entity_interval_invariants(artifact, def, index, out);
             check_hierarchy_links(
                 artifact,
                 name,

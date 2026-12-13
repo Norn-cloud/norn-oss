@@ -207,82 +207,46 @@ mod tests {
 
     #[test]
     fn refuses_computed_properties_links_and_actor_in_record_guards() {
-        let owner: ObjectTypeDef = serde_json::from_value(serde_json::json!({
-            "name": "demo.Owner",
-            "properties": [
-                { "id": "name", "type": { "kind": "text" } }
-            ]
-        }))
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/application_automation.json"
+        ))
         .unwrap();
-        let item: ObjectTypeDef = serde_json::from_value(serde_json::json!({
-            "name": "demo.RichItem",
-            "properties": [
-                { "id": "score", "type": { "kind": "integer" } },
-                {
-                    "id": "doubled",
-                    "type": { "kind": "integer" },
-                    "computed": "self.score * 2"
-                }
-            ],
-            "links": [
-                {
-                    "id": "owner",
-                    "target": "demo.Owner",
-                    "cardinality": { "to": "one", "from": "many", "required": true },
-                    "inverse": "richItems"
-                }
-            ]
-        }))
-        .unwrap();
+        let owner: ObjectTypeDef = serde_json::from_value(fixture["applicant"].clone()).unwrap();
+        let mut item = fixture["linkedApplication"].clone();
+        item["links"][0]["inverse"] = serde_json::json!("applications");
+        let item: ObjectTypeDef = serde_json::from_value(item).unwrap();
         let types = [owner, item];
 
-        assert!(check_record_guard(&types, &[], &[], "demo.RichItem", "self.score > 10").is_ok());
-
-        let computed_err =
-            check_record_guard(&types, &[], &[], "demo.RichItem", "self.doubled > 20").unwrap_err();
-        assert!(
-            computed_err
-                .iter()
-                .any(|msg| msg.contains("computed property") && msg.contains("doubled")),
-            "{computed_err:?}"
-        );
-
-        let link_err = check_record_guard(
-            &types,
-            &[],
-            &[],
-            "demo.RichItem",
-            "self.owner.name == 'alice'",
-        )
-        .unwrap_err();
-        assert!(
-            link_err
-                .iter()
-                .any(|msg| msg.contains("link") && msg.contains("owner")),
-            "{link_err:?}"
-        );
-
-        let inverse_err =
-            check_record_guard(&types, &[], &[], "demo.Owner", "len(self.richItems) > 0")
-                .unwrap_err();
-        assert!(
-            inverse_err
-                .iter()
-                .any(|msg| msg.contains("link") && msg.contains("richItems")),
-            "{inverse_err:?}"
-        );
-
-        let actor_err = check_record_guard(
-            &types,
-            &[],
-            &[],
-            "demo.RichItem",
-            "actor.subjectId == 'alice'",
-        )
-        .unwrap_err();
-        assert!(
-            actor_err.iter().any(|msg| msg.contains("actor")),
-            "{actor_err:?}"
-        );
+        let ty = "demo.Application";
+        assert!(check_record_guard(&types, &[], &[], ty, "self.score > 10").is_ok());
+        for (root, source, kind, member) in [
+            (
+                ty,
+                "self.weightedScore > 20",
+                "computed property",
+                "weightedScore",
+            ),
+            (
+                ty,
+                "self.applicant.email == 'alice@example.com'",
+                "link",
+                "applicant",
+            ),
+            (
+                "demo.Applicant",
+                "len(self.applications) > 0",
+                "link",
+                "applications",
+            ),
+            (ty, "actor.subjectId == 'alice'", "actor", "actor"),
+        ] {
+            let errors = check_record_guard(&types, &[], &[], root, source).unwrap_err();
+            assert!(
+                errors
+                    .iter()
+                    .any(|msg| msg.contains(kind) && msg.contains(member)),
+                "{source}: {errors:?}"
+            );
+        }
     }
 }

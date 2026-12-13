@@ -21,7 +21,27 @@
               ],
               "to": "submitted",
               "guards": [
-                "true"
+                {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "bool"
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "bool",
+                            "value": true
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                }
               ]
             },
             {

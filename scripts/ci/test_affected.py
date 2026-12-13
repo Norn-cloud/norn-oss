@@ -256,7 +256,7 @@ class AffectedTests(unittest.TestCase):
                 self.assertEqual(shard, [name for name in subset if name in shard])
             if subset and affected.CHECKS_LINT.issuperset(subset):
                 self.assertEqual(groups, ["checks-lint"])
-            parity = {"wasm:demo", "wasm:compare-checker", "wasm:compare-engine", "wasm:compare-cell"}.intersection(subset)
+            parity = {"wasm:demo", "wasm:compare-checker", "wasm:compare-cell"}.intersection(subset)
             if "wasm:target" in subset and parity:
                 self.assertIn("wasm:target", plan.targets("checks-lint"))
                 self.assertTrue(parity.issubset(set(subset) - set(plan.targets("checks-lint"))))
@@ -764,7 +764,7 @@ cargo() {
         def tasks(file):
             return yaml.safe_load((affected.REPO / file).read_text())["tasks"]
         wasm = tasks("crates/norn-checker-wasm/moon.yml")
-        comparisons = {"compare-checker", "compare-engine", "compare-cell"}
+        comparisons = {"compare-checker", "compare-cell"}
         fixture = {name: wasm[name] for name in ("checker", "cell", "checker-oracle", "cell-oracle", "demo", *comparisons)}
         rust = tasks("moon.yml")
         fixture["native"] = rust["native"]
@@ -816,8 +816,6 @@ cargo() {
             "scripts/importers/erpnext-runtime.lock.json": {"authoring", "dev-host", *consumers},
             "crates/norn-cli/cli.contract.json": {"authoring", "dev-host", "clients", "tests-1", "tests-2", "clippy", "fixtures", "smoke"},
             "crates/norn-checker-wasm/tests/parity/parity.mjs": {"compare-checker"},
-            "crates/norn-checker-wasm/tests/parity/engine-parity.mjs": {"compare-engine"},
-            "crates/norn-checker-wasm/tests/parity/engine-corpus.json": {"compare-engine"},
             "crates/norn-cell-wasm/tests/parity/parity.mjs": {"compare-cell"},
             "crates/norn-cell-do/tests/v2_dev_host.ts": {"dev-host"},
             "crates/norn-cli/src/main.rs": binary_users | {"native", "authoring", "dev-host"},
@@ -827,7 +825,7 @@ cargo() {
             "crates/norn-checker-wasm/tests/parity/cases.json": native_tests | {"checker-oracle", "compare-checker"},
             "crates/norn-cell-wasm/tests/local_cell.rs": native_tests | {"features", "cell-oracle", "demo", "compare-cell"},
             "crates/norn-cell-do/tests/support/hosted.rs": native_tests | {"features", "demo"},
-            "crates/norn-cell-wasm/src/lib.rs": (rust_fixture - {"checker", "checker-oracle", "compare-checker", "compare-engine"}) | binary_users | {"features"},
+            "crates/norn-cell-wasm/src/lib.rs": (rust_fixture - {"checker", "checker-oracle", "compare-checker"}) | binary_users | {"features"},
             "crates/norn-checker-wasm/src/lib.rs": (rust_fixture - {"cell", "cell-oracle", "rivet", "demo", "compare-cell"}) | binary_users,
             "crates/norn-ir/src/lib.rs": rust_fixture | binary_users | release_tests,
             "NORN_WASM_OPT": {"checker", "cell", "demo", *comparisons, "authoring", "dev-host"},
@@ -918,7 +916,7 @@ cargo() {
         for package in ("checker", "cell"):
             self.assertEqual(wasm[package]["deps"], ["rust:refresh"])
             self.assertEqual(wasm[package]["options"]["priority"], "high")
-        for package in ("checker", "engine", "cell", "cell-conformance"):
+        for package in ("checker", "cell", "cell-conformance"):
             mutex = "wasm-cell-cargo" if package.startswith("cell") else "wasm-cargo"
             self.assertEqual(wasm[package]["options"]["mutex"], mutex)
             self.assertIn(f"~:{package}", wasm[f"compare-{package.split('-')[0]}"]["deps"])
@@ -1383,12 +1381,11 @@ show
         self.assertEqual(tasks["demo-build"]["options"]["mutex"], "native-cargo")
         self.assertEqual(tasks["demo-build"]["deps"], ["rust:refresh"])
         self.assertEqual(tasks["cell-oracle"]["options"]["priority"], "high")
-        for task in ("checker", "engine", "cell", "cell-conformance"):
+        for task in ("checker", "cell", "cell-conformance"):
             self.assertIn("/crates/norn-checker-wasm/scripts/build-pkg.sh", tasks[task]["inputs"])
         consumers = {
             "demo": {"~:cell", "~:cell-oracle", "~:demo-build"},
             "compare-checker": {"~:checker", "~:checker-oracle"},
-            "compare-engine": {"~:checker", "~:engine"},
             "compare-cell": {"~:cell", "~:cell-conformance", "~:cell-oracle"},
         }
         self.assertEqual(set(tasks["parity"]["deps"]), {f"~:{name}" for name in consumers})
@@ -1446,7 +1443,6 @@ show
                 subprocess.run(compare, cwd=root, env=env, check=True)
             self.assertEqual(trace.read_text().splitlines(), [
                 "node crates/norn-checker-wasm/tests/parity/parity.mjs",
-                "node crates/norn-checker-wasm/tests/parity/engine-parity.mjs",
                 "node crates/norn-cell-wasm/tests/parity/parity.mjs"])
             self.assertEqual(namespaces.read_text().splitlines(), [
                 f"norn-oss-checks/{name} read-only" for name in ("checker", "cell", "demo")])
@@ -1525,7 +1521,7 @@ exit "${FAIL:-0}"
                     env = dict(PATH=os.defpath, MBX_REMOTE_NAMESPACE=prefix, MBX_REMOTE_MODE=mode,
                                NORN_CI_SCOPE="affected" if mode == "read-only" else "full", NORN_CI_BASE="HEAD",
                                NORN_CI_MBX_REPORTS=tmp, NORN_CI_AUX_JOBS="4", CARGO_TARGET_DIR="custom")
-                    for name in ("checker", "engine", "cell", "cell-conformance"):
+                    for name in ("checker", "cell", "cell-conformance"):
                         profile = "wasm-cell" if name.startswith("cell") else "wasm-release"
                         expected = prefix + ("/" + profile if seeded or mode == "read-write" else "")
                         cmd = ["bash", build, name]
@@ -1605,7 +1601,7 @@ exit "${FAIL:-0}"
     def test_docs_and_full_features_run_in_nightly_not_pr_checks(self):
         scripts_tasks = yaml.safe_load((affected.REPO / "scripts/moon.yml").read_text(encoding="utf-8"))["tasks"]
         checks_deps = scripts_tasks["checks"]["deps"]
-        for target in ("rust:clippy", "guard:clippy", "wasm:target", "wasm:demo", "wasm:compare-checker", "wasm:compare-engine", "wasm:compare-cell",
+        for target in ("rust:clippy", "guard:clippy", "wasm:target", "wasm:demo", "wasm:compare-checker", "wasm:compare-cell",
                        "authoring:suite", "authoring:dev-host", "~:clients"):
             self.assertIn(target, checks_deps)
         for target in ("rust:doc", "guard:doc", "rust:doctest", "guard:doctest"):

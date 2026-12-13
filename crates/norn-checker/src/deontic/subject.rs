@@ -304,7 +304,7 @@ fn law_reads<'l>(
                         .flat_map(|i| &i.invariants),
                 )
                 .find(|i| &i.id.0 == invariant_id)?;
-            reads.push((object_type.as_str(), invariant.expression.0.as_str()));
+            crate::lifecycle_guard::admit(&invariant.rule.program).ok()?;
             Some(object_type)
         }
         LawResponse::Action { .. }

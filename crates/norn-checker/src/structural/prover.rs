@@ -101,10 +101,8 @@ impl RelationProver {
     #[must_use]
     pub fn prove_aligned(left: &NormalizedExpr, right: &NormalizedExpr) -> RelationProof {
         let mut shared_var_map = BTreeMap::new();
-        let l_aligned =
-            super::CanonicalNormalizer::normalize_with_var_map(&left.source, &mut shared_var_map);
-        let r_aligned =
-            super::CanonicalNormalizer::normalize_with_var_map(&right.source, &mut shared_var_map);
+        let l_aligned = left.aligned(&mut shared_var_map);
+        let r_aligned = right.aligned(&mut shared_var_map);
         Self::prove(&l_aligned, &r_aligned)
     }
 }

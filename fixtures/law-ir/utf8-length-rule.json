@@ -1,0 +1,70 @@
+{
+  "ruleId": "amount_frozen",
+  "ruleVersion": "3",
+  "params": {},
+  "output": {
+    "kind": "bool"
+  },
+  "program": {
+    "params": [],
+    "body": {
+      "lets": [
+        {
+          "id": 0,
+          "ty": {
+            "kind": "text",
+            "maxBytes": 32
+          },
+          "op": {
+            "kind": "const",
+            "value": {
+              "kind": "text",
+              "value": "é"
+            }
+          }
+        },
+        {
+          "id": 1,
+          "ty": {
+            "kind": "int",
+            "lo": 0,
+            "hi": 32
+          },
+          "op": {
+            "kind": "un",
+            "fun": "len",
+            "arg": 0
+          }
+        },
+        {
+          "id": 2,
+          "ty": {
+            "kind": "int",
+            "lo": 0,
+            "hi": 32
+          },
+          "op": {
+            "kind": "const",
+            "value": {
+              "kind": "int",
+              "value": 2
+            }
+          }
+        },
+        {
+          "id": 3,
+          "ty": {
+            "kind": "bool"
+          },
+          "op": {
+            "kind": "bin",
+            "fun": "eq",
+            "lhs": 1,
+            "rhs": 2
+          }
+        }
+      ],
+      "result": 3
+    }
+  }
+}

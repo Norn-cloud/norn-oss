@@ -375,12 +375,14 @@ fn object(
         .insert(binding.to_owned(), object_type.clone());
     let (mut invariants, mut cores) =
         invariants(scope, registry, domain, name, &object_type, &record)?;
-    super::dx_object::rebind(inherited, &object_type, &mut invariants, &mut cores, spec)?;
+    let inherited_invariants =
+        super::dx_object::rebind(inherited, &object_type, &mut invariants, &mut cores, spec)?;
     let decl = registry
         .objects
         .get_mut(&type_name)
         .map(|decl| {
             decl.invariants = invariants;
+            decl.inherited.invariants = inherited_invariants;
             decl.clone()
         })
         .ok_or_else(|| CompileError::new("NORN-V2-NAME", "object vanished", spec))?;

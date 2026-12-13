@@ -6,7 +6,7 @@ use crate::{
 };
 use norn_datalog::graph::Budget;
 use norn_expr::env::{FieldSource, RecordKind, RecordType};
-use norn_expr::{Expression, Type, ZenTypeEnv, check_expression};
+use norn_expr::{Expression, Type, ZenTypeEnv};
 use norn_ir::{
     ArtifactEnvelope, ArtifactKind, ArtifactPayload, LawIR, LawModality, LawResponse, LawRoot,
     LawTiming, PropertyTypeName,
@@ -14,6 +14,7 @@ use norn_ir::{
 use std::collections::{BTreeMap, BTreeSet};
 
 mod admission_index;
+mod predicates;
 mod writer_inventory;
 
 pub(crate) use admission_index::{LawTypeOwners, law_type_owners};
@@ -1084,7 +1085,7 @@ impl LawContext<'_> {
                         "invariant is not declared by the interface contract",
                     ));
                 } else if let Some(invariant) = invariant {
-                    check.pred(invariant.expression.as_str(), "/payload/response", out);
+                    check.core(&invariant.rule, "/payload/response", out);
                 }
             }
             LawResponse::Action { artifact_id } => {
@@ -1233,7 +1234,7 @@ impl LawContext<'_> {
                         "invariant identity is absent from the subject's effective contract",
                     ));
                 } else if let Some(invariant) = invariant {
-                    check.pred(invariant.expression.as_str(), "/payload/response", out);
+                    check.core(&invariant.rule, "/payload/response", out);
                 }
             }
             LawResponse::Action { artifact_id } => {
@@ -1350,54 +1351,6 @@ struct PredicateCheck<'a> {
     /// True only when re-checking an already-validated interface law on one of
     /// its concrete implementors, where properties may validly narrow `T? -> T`.
     inherited: bool,
-}
-
-impl PredicateCheck<'_> {
-    fn pred(&self, source: &str, pointer: &str, out: &mut Vec<Diagnostic>) {
-        self.guarded(source, None, pointer, out);
-    }
-
-    /// A law's exception conditions and response are evaluated only when its
-    /// condition holds, so they are checked with every read path the condition
-    /// proves non-null as non-null (`when: self.link != null`, then `self.link.amount`).
-    fn guarded(
-        &self,
-        source: &str,
-        condition: Option<&str>,
-        pointer: &str,
-        out: &mut Vec<Diagnostic>,
-    ) {
-        let guard = condition.and_then(|cond| Expression::compile(cond).ok());
-        let result = Expression::compile(source)
-            .map_err(|e| e.to_string())
-            .and_then(|expr| {
-                match (self.inherited, guard.as_ref()) {
-                    (true, Some(cond)) => norn_expr::check_inherited_expression_under(
-                        &expr,
-                        cond,
-                        self.env,
-                        &Type::Bool,
-                    ),
-                    (true, None) => {
-                        norn_expr::check_inherited_expression(&expr, self.env, &Type::Bool)
-                    }
-                    (false, Some(cond)) => {
-                        norn_expr::check_expression_under(&expr, cond, self.env, &Type::Bool)
-                    }
-                    (false, None) => check_expression(&expr, self.env, &Type::Bool),
-                }
-                .map(|_| ())
-                .map_err(|e| format!("{e:?}"))
-            });
-        if let Err(error) = result {
-            out.push(finding(
-                codes::PREDICATE_TYPE,
-                self.artifact,
-                pointer,
-                error,
-            ));
-        }
-    }
 }
 
 /// The record a to-one link field reaches; `None` for a to-many link.

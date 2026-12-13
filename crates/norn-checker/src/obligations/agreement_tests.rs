@@ -148,21 +148,26 @@ const MUTATED: [&str; 4] = [
 
 fn assert_mutants_caught(run: &mut dyn FnMut(&Model) -> Report) {
     let fields = decimals(&["amount", "net", "tax"], 2);
-    for source in MUTATED {
-        let original = modelled(source, &fields);
-        assert!(run(&original).agrees(), "{source}");
-        let strict = loosened(&original).unwrap_or_else(|| panic!("{source}: strict"));
-        assert!(caught(&run(&strict)), "{source}: `<` modelled as `<=`");
-    }
-    for source in [
-        "self.amount < 1000",
-        "self.amount > 10.5",
-        "self.net + 12.5",
-        "self.net - 0.01 < self.tax",
-    ] {
-        let original = modelled(source, &fields);
-        let dropped = unscaled(&original).unwrap_or_else(|| panic!("{source}: scaled"));
-        assert!(caught(&run(&dropped)), "{source}: a dropped rescale");
+    let table = include_str!("../../tests/fixtures/value-guards.json");
+    let mut cases: BTreeMap<String, Vec<norn_ir::v2::core::CoreProgram>> =
+        serde_json::from_str(table).expect("guards");
+    let guard = cases.get_mut("bounds").and_then(Vec::pop).expect("strict");
+    let typed = super::agreement::RuleExpression::Program(Box::new(guard))
+        .model(&fields)
+        .expect("typed model");
+    let strict = MUTATED.map(|source| modelled(source, &fields));
+    let extra = modelled("self.net + 12.5", &fields);
+    for original in strict.iter().chain([&typed, &extra]) {
+        assert!(run(original).agrees(), "{original:?}");
+        if original != &extra {
+            let mutant = loosened(original).expect("strict comparison");
+            assert!(caught(&run(&mutant)), "{original:?}: relaxed comparison");
+        }
+        if let Some(mutant) = unscaled(original) {
+            assert!(caught(&run(&mutant)), "{original:?}: dropped rescale");
+        } else {
+            assert_eq!(original, &modelled("self.net + self.tax > 0", &fields));
+        }
     }
 }
 
@@ -223,10 +228,7 @@ fn artifacts_in(dir: &Path) -> Vec<ArtifactEnvelope> {
     let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
         .expect("artifact dir")
         .map(|entry| entry.expect("entry").path())
-        .filter(|path| {
-            path.extension()
-                .is_some_and(|extension| extension == "json")
-        })
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
         .collect();
     paths.sort();
     paths
@@ -297,7 +299,7 @@ fn registry_and_fixture_rules_agree_with_the_evaluator() {
             passed.push(format!("{dir}: {} {}", rule.artifact_id, rule.member));
             let fields = rule.fields.as_ref().expect("modelled rules have fields");
             for expression in &rule.expressions {
-                let original = modelled(expression, fields);
+                let original = expression.model(fields).expect("modelled expression");
                 for mutant in [loosened(&original), unscaled(&original)]
                     .into_iter()
                     .flatten()

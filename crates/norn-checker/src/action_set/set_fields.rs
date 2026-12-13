@@ -190,13 +190,11 @@ fn transition_guarded_fields(
                 .find(|tr| tr.id == *transition)
         })
     {
-        for guard in &tr.guards {
-            match norn_expr::expression_reads(guard.as_str(), "self") {
-                Ok(reads) => {
-                    guard_reads_all |= reads.whole_root;
-                    guarded_fields.extend(reads.fields);
-                }
-                Err(_) => guard_reads_all = true,
+        for path in tr.guard_reads() {
+            if path.alias != "self" || !path.hops.is_empty() {
+                guard_reads_all = true;
+            } else {
+                guarded_fields.insert(path.property.as_str().to_owned());
             }
         }
     }

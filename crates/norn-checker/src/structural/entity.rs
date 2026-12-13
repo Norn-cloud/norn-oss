@@ -91,7 +91,7 @@ fn object_shape(
             &p.id,
             property_shape(
                 json!(p),
-                p.computed.as_ref().map(norn_ir::ZenExpression::as_str),
+                p.computed.as_ref(),
                 lifecycle_props.contains(&p.id),
             ),
         )
@@ -151,14 +151,7 @@ fn attach_object_links_and_keys(
         }
         let node = attach(graph, owner, "link", &data);
         members(graph, node, &link.properties, |p| {
-            (
-                &p.id,
-                property_shape(
-                    json!(p),
-                    p.computed.as_ref().map(norn_ir::ZenExpression::as_str),
-                    false,
-                ),
-            )
+            (&p.id, property_shape(json!(p), p.computed.as_ref(), false))
         });
     }
     for key in &def.identity {
@@ -295,12 +288,16 @@ fn attach_root_attrs(
     }
 }
 
-fn property_shape(raw: Value, computed: Option<&str>, is_lifecycle_prop: bool) -> Value {
+fn property_shape(
+    raw: Value,
+    computed: Option<&norn_ir::v2::core::CoreProgram>,
+    is_lifecycle_prop: bool,
+) -> Value {
     let mut val = shape(raw, &["id", "description"]);
     if let Some(computed) = computed
         && let Some(fields) = val.as_object_mut()
     {
-        let digest = CanonicalNormalizer::normalize(computed).digest;
+        let digest = CanonicalNormalizer::program(computed).digest;
         fields.insert("computed".to_owned(), json!(digest));
     }
     if is_lifecycle_prop && let Some(fields) = val.as_object_mut() {
@@ -370,9 +367,12 @@ fn behavior(
 ) {
     for invariant in invariants {
         let mut data = shape(json!(invariant), &["id", "description", "message"]);
-        let norm = CanonicalNormalizer::normalize(invariant.expression.as_str());
+        let norm = CanonicalNormalizer::program(&invariant.rule.program);
         if let Some(fields) = data.as_object_mut() {
-            fields.insert("expression".to_owned(), json!(norm.digest));
+            fields.insert(
+                "rule".to_owned(),
+                json!({"program":norm.digest,"onUnknown":invariant.rule.on_unknown}),
+            );
         }
         let inv_node = attach(graph, owner, "invariant", &data);
         for (path, slot) in &norm.var_map {
@@ -416,7 +416,7 @@ fn transition_shape(transition: &Transition) -> Value {
         let mut digests: Vec<String> = transition
             .guards
             .iter()
-            .map(|g| CanonicalNormalizer::normalize(g.as_str()).digest)
+            .map(|g| CanonicalNormalizer::program(g).source)
             .collect();
         digests.sort_unstable();
         fields.insert("guards".to_owned(), json!(digests));

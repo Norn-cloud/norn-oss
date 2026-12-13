@@ -1,6 +1,6 @@
 /**
  * The Rust checker, through its WASM ABI (`crates/norn-checker-wasm`,
- * `norn-checker-abi/1`).
+ * `norn-checker-abi/2`).
  *
  * The authoring toolchain never re-implements a check: it hands canonical
  * JSON to the same checker `cargo test` runs and reports its findings

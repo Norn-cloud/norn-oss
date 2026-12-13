@@ -286,12 +286,12 @@ pub(super) fn gates<'a>(
                     .iter()
                     .filter(|transition| string(transition, "id") == string(effect, "transition"))
                 {
-                    for guard in items(transition, "guards")
-                        .iter()
-                        .filter_map(JsonValue::as_string)
-                        .filter(|guard| !guard.trim().is_empty())
-                    {
-                        gates.insert(format!("guard `{}`", guard.trim()), "effectProgram");
+                    for guard in items(transition, "guards") {
+                        if let Ok(program) = guard.decode::<norn_ir::v2::core::CoreProgram>()
+                            && let Ok(identity) = crate::lifecycle_guard::fingerprint(&program)
+                        {
+                            gates.insert(format!("guard `{identity}`"), "effectProgram");
+                        }
                     }
                 }
             }

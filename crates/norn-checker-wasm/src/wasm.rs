@@ -283,30 +283,23 @@ pub fn renderer_capabilities(ux_json: &str) -> Result<String, JsError> {
 }
 
 #[cfg(feature = "checker")]
-/// `checkExpression(expr, envArtifactsJson, expectedType, selfType?)`: see
-/// [`crate::check_expression_json`].
+/// `checkCoreProgram(programJson)`: admit one typed Core program and return its static facts.
 ///
 /// # Errors
+/// Throws when the program is malformed or fails Core admission.
+#[wasm_bindgen(js_name = checkCoreProgram)]
+pub fn check_core_program(program_json: &str) -> Result<String, JsError> {
+    crate::check_core_program_json(program_json).map_err(JsError::from)
+}
+
+#[cfg(feature = "checker")]
+/// `evaluateCoreProgram(programJson, inputsJson)`: evaluate typed Core on explicit inputs.
 ///
-/// Throws on invalid input.
-#[wasm_bindgen(js_name = checkExpression)]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "wasm-bindgen passes an optional string argument by value"
-)]
-pub fn check_expression(
-    expr: &str,
-    env_artifacts_json: &str,
-    expected_type: &str,
-    self_type: Option<String>,
-) -> Result<String, JsError> {
-    crate::check_expression_json(
-        expr,
-        env_artifacts_json,
-        expected_type,
-        self_type.as_deref(),
-    )
-    .map_err(JsError::from)
+/// # Errors
+/// Throws when the program or inputs are malformed or fail admission.
+#[wasm_bindgen(js_name = evaluateCoreProgram)]
+pub fn evaluate_core_program(program_json: &str, inputs_json: &str) -> Result<String, JsError> {
+    crate::evaluate_core_program_json(program_json, inputs_json).map_err(JsError::from)
 }
 
 /// `evaluateLaw(lawJson, subjectJson)`: see [`crate::evaluate_law_json`].
@@ -315,21 +308,6 @@ pub fn check_expression(
 #[must_use]
 pub fn evaluate_law(law_json: &str, subject_json: &str) -> String {
     crate::evaluate_law_json(law_json, subject_json)
-}
-
-/// `evaluateExpression(expr, inputJson, profile?)`: see
-/// [`crate::evaluate_expression_json`]. `inputJson` is raw JSON text so decimal
-/// tokens keep their exact values in JavaScript.
-/// Expected refusals, including invalid input, are returned as typed JSON
-/// results.
-#[wasm_bindgen(js_name = evaluateExpression)]
-#[must_use]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "wasm-bindgen passes an optional string argument by value"
-)]
-pub fn evaluate_expression(expr: &str, input_json: &str, profile: Option<String>) -> String {
-    crate::evaluate_expression_json(expr, input_json, profile.as_deref())
 }
 
 #[cfg(feature = "checker")]

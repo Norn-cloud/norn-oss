@@ -61,9 +61,9 @@ impl Authorizer for Policy {
 fn quality_model() -> (Model, norn_ir::ObjectTypeDef) {
     let (base, _, _) = fixture();
     let mut object = base.model().object_types().next().unwrap().clone();
-    let mut encoded = serde_json::to_value(&object).unwrap();
-    encoded["invariants"] = json!([{"id":"recovery_bound","expression":"self.recovered <= self.input","message":"Recovered mass exceeds source input"}]);
-    object = serde_json::from_value(encoded).unwrap();
+    object.invariants =
+        serde_json::from_str(include_str!("../../../fixtures/law-ir/recovery-bound.json"))
+            .expect("typed recovery bound");
     (
         Model::from_definitions(std::slice::from_ref(&object), &[]).unwrap(),
         object,

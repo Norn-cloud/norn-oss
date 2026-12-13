@@ -12,13 +12,16 @@ use crate::creator_stamp::{KernelTrust as Trust, canonical_writes};
 use crate::decision_commit::{EffectiveValuesError, TypeCatalog};
 use crate::snapshot_observe::ObservationAuthorization;
 use norn_checker::EffectiveKind;
-use norn_expr::{EvaluationBudget, ExprError, TurnFuel, Value as ExprValue};
+use norn_expr::{EvaluationBudget, TurnFuel};
 use norn_ir::posting::AccountingError;
 use norn_ir::{
     ConstraintClass, DataQualityOutcome, InvariantId, InvariantOwner, Link, ObjectTypeName,
     PropertyType,
 };
 use std::collections::{BTreeMap, BTreeSet};
+
+#[path = "commit_check/core_invariant.rs"]
+mod core_invariant;
 
 /// The model facts a commit is checked against, from the cell's
 /// [`TypeCatalog`].
@@ -699,45 +702,22 @@ fn evaluate_invariants_for_class(
     if invariants.is_empty() {
         return Ok(failures);
     }
-    let dispatch_units = u64::try_from(invariants.len()).unwrap_or(u64::MAX);
-    if dispatch_units > remaining.remaining() {
-        return Err(InvariantEvaluationError::BudgetExceeded);
-    }
-
-    let object = values
-        .iter()
-        .map(|(name, value)| {
-            crate::decision_commit::expr_value(value).map(|value| (name.clone(), value))
-        })
-        .collect::<Result<BTreeMap<_, _>, _>>();
-    let object = match object {
-        Ok(object) => object,
-        Err(reason) => {
-            remaining.burn(dispatch_units);
-            failures.extend(invariants.into_iter().map(|effective| InvariantFailure {
-                owner: effective.owner,
-                id: effective.id,
-                message: effective.invariant.message.clone(),
-                outcome: DataQualityOutcome::EvaluationFailed {
-                    reason: reason.clone(),
-                },
-                classification: effective.invariant.classification,
-                finding_outcome: None,
-            }));
-            return Ok(failures);
-        }
-    };
-    let context = ExprValue::object([("self", ExprValue::Object(object))]);
-    let environment = catalog.shared_expression_environment(&key.object_type);
-
     for effective in invariants {
         if remaining.charge(1).is_err() {
             return Err(InvariantEvaluationError::BudgetExceeded);
         }
-        let expression = match catalog.compiled_expression(effective.invariant.expression.as_str())
-        {
-            Ok(expression) => expression,
-            Err(reason) => {
+        let outcome = core_invariant::evaluate(&effective, &values, remaining);
+        match outcome {
+            core_invariant::CoreInvariantOutcome::Satisfied => {}
+            core_invariant::CoreInvariantOutcome::Violated => failures.push(InvariantFailure {
+                owner: effective.owner,
+                id: effective.id,
+                message: effective.invariant.message.clone(),
+                outcome: DataQualityOutcome::NotSatisfied,
+                classification: effective.invariant.classification,
+                finding_outcome: None,
+            }),
+            core_invariant::CoreInvariantOutcome::Failed(reason) => {
                 failures.push(InvariantFailure {
                     owner: effective.owner,
                     id: effective.id,
@@ -745,64 +725,11 @@ fn evaluate_invariants_for_class(
                     outcome: DataQualityOutcome::EvaluationFailed { reason },
                     classification: effective.invariant.classification,
                     finding_outcome: None,
-                });
-                continue;
+                })
             }
-        };
-        let attempt = remaining.spend(|budget| match &environment {
-            Ok(env) => expression.evaluate_prepared(
-                &catalog.prepared_invariant(&key.object_type, &expression, env),
-                &context,
-                budget,
-                env,
-                &norn_expr::Type::Bool,
-            ),
-            Err(reason) => norn_expr::EvaluationAttempt {
-                result: Err(ExprError::Compile {
-                    message: reason.clone(),
-                }),
-                units_used: 0,
-            },
-        });
-        match attempt.result {
-            Err(ExprError::BudgetExhausted { .. }) => {
+            core_invariant::CoreInvariantOutcome::BudgetExceeded => {
                 return Err(InvariantEvaluationError::BudgetExceeded);
             }
-            Err(error) => failures.push(InvariantFailure {
-                owner: effective.owner,
-                id: effective.id,
-                message: effective.invariant.message.clone(),
-                outcome: DataQualityOutcome::EvaluationFailed {
-                    reason: error.to_string(),
-                },
-                classification: effective.invariant.classification,
-                finding_outcome: None,
-            }),
-            Ok(evaluation) => match evaluation.value() {
-                ExprValue::Bool(true) => {}
-                ExprValue::Bool(false) => failures.push(InvariantFailure {
-                    owner: effective.owner,
-                    id: effective.id,
-                    message: effective.invariant.message.clone(),
-                    outcome: DataQualityOutcome::NotSatisfied,
-                    classification: effective.invariant.classification,
-                    finding_outcome: None,
-                }),
-                other @ (ExprValue::Null
-                | ExprValue::Number(_)
-                | ExprValue::String(_)
-                | ExprValue::Array(_)
-                | ExprValue::Object(_)) => failures.push(InvariantFailure {
-                    owner: effective.owner,
-                    id: effective.id,
-                    message: effective.invariant.message.clone(),
-                    outcome: DataQualityOutcome::NonBoolean {
-                        actual: expression_type_name(other).to_owned(),
-                    },
-                    classification: effective.invariant.classification,
-                    finding_outcome: None,
-                }),
-            },
         }
     }
 
@@ -926,17 +853,6 @@ fn evaluate_typed_properties(
 #[must_use]
 pub fn invariant_evaluation_budget() -> u64 {
     EvaluationBudget::default().units()
-}
-
-fn expression_type_name(value: &ExprValue) -> &'static str {
-    match value {
-        ExprValue::Null => "null",
-        ExprValue::Bool(_) => "boolean",
-        ExprValue::Number(_) => "number",
-        ExprValue::String(_) => "string",
-        ExprValue::Array(_) => "array",
-        ExprValue::Object(_) => "object",
-    }
 }
 
 pub(crate) enum InvariantAdmissionError {

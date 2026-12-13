@@ -118,10 +118,11 @@ export const Dispatch = Norn.type({
             close: {
               to: "closed",
               guards: [
-                Norn.expression(
-                  Schema.Struct({ summary: Schema.String }),
-                  (self) => self.summary !== "",
-                ),
+                { params: [], body: { lets: [
+                  {id: 0, ty: {kind: "text", maxBytes: 1}, op: {kind: "const", value: {kind: "text", value: ""}}},
+                  {id: 1, ty: {kind: "text", maxBytes: 65536}, op: {kind: "read", path: {alias: "self", property: "summary"}}},
+                  {id: 2, ty: {kind: "bool"}, op: {kind: "bin", fun: "ne", lhs: 1, rhs: 0}},
+                ], result: 2 } },
               ],
             },
           },

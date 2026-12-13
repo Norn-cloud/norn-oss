@@ -31,14 +31,6 @@ const arrayText = (c, key) => {
   return `[${artifacts.join(",")}]`;
 };
 const artifactsText = (c) => c.artifactsText ?? arrayText(c, "artifacts");
-const evaluationInputText = (c) =>
-  c.inputJson ??
-  (c.inputJsonBytes !== undefined
-    ? `{"context":{"padding":"${"a".repeat(c.inputJsonBytes - 26)}"}}`
-    : null) ??
-  JSON.stringify({
-    selection: Array.from({ length: c.inputSelectionCount ?? 0 }, () => ({ qty: 1 })),
-  });
 const contextText = (c) => {
   const members = [`"base":${arrayText(c, "base")}`];
   for (const [key, value] of Object.entries(c.context ?? {})) {
@@ -57,9 +49,8 @@ const calls = {
   ruleGrades: (c) => abi.ruleGrades(artifactsText(c)),
   analyzeStructural: (c) =>
     abi.analyzeStructural(artifactsText(c), c.base ? contextText(c) : undefined),
-  checkExpression: (c) =>
-    abi.checkExpression(c.expr, artifactsText(c), c.expectedType, c.selfType),
-  evaluateExpression: (c) => abi.evaluateExpression(c.expr, evaluationInputText(c), c.profile),
+  checkCoreProgram: (c) => abi.checkCoreProgram(c.programJson),
+  evaluateCoreProgram: (c) => abi.evaluateCoreProgram(c.programJson, c.inputsJson ?? "{}"),
   canonicalRuntimeValue: (c) => abi.canonicalRuntimeValue(c.value),
   functionContract: (c) =>
     abi.functionContract(

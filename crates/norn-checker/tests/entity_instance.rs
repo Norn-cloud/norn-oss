@@ -71,8 +71,8 @@ fn property_and_computed_markings_accumulate_from_shared_types_and_interfaces() 
     }));
     let person = ir::entity(json!({
         "name":"test.Person","implements":["test.Contact"],"properties":[email,
-            {"id":"email_copy","type":{"kind":"text"},"computed":"self.email"},
-            {"id":"email_derived","type":{"kind":"text"},"computed":"self.email_copy"}
+            {"id":"email_copy","type":{"kind":"text"},"computed":ir::computed_program("text-read-email")},
+            {"id":"email_derived","type":{"kind":"text"},"computed":ir::computed_program("text-read-email-copy")}
         ]
     }));
     let catalog = effective(&[

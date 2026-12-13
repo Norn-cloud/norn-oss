@@ -1623,7 +1623,7 @@
       "message": "property id {$property} is declared twice"
     },
     "object_type.validation.empty_computed": {
-      "message": "computed expression is blank"
+      "message": "computed program has no bindings"
     },
     "object_type.validation.empty_identity_rule": {
       "message": "identity rule of key {$key} declares neither normalize nor matchPolicy; omit it"
@@ -1680,7 +1680,7 @@
       "message": "accounting leg declaration on {$type} is invalid: {$reason}"
     },
     "object_type.validation.invalid_computed": {
-      "message": "computed expression of {$property} is not a ZEN Expression: {$error}"
+      "message": "invalid Core computation for {$property} because {$error}"
     },
     "object_type.validation.invalid_extension_namespace": {
       "message": "extension namespace {$namespace} must be one lower-case alphanumeric segment ([a-z][a-z0-9]*)"
@@ -1872,7 +1872,7 @@
       "message": "{$member} {$bound} must be a signed 64-bit integer without a fraction"
     },
     "property_type.validation.bound_out_of_range": {
-      "message": "{$member} {$bound} is outside the ZEN Expression decimal range: {$error}"
+      "message": "{$member} {$bound} is outside the Core decimal range: {$error}"
     },
     "property_type.validation.constraint_not_applicable": {
       "message": "constraint {$member} does not apply to a {$kind} property"

@@ -42,7 +42,7 @@
 //! [`code`]: DecisionRefusal::code
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use norn_checker::entity_instance::InstanceError;
 use norn_checker::entity_model::{EntityContext, EntityModel};
@@ -50,7 +50,7 @@ use norn_checker::property_codec::{self, PropertyCodecError};
 use norn_checker::{
     EffectiveKind, EffectiveLink, EffectiveObjectType, EffectiveProperty, effective_object_types,
 };
-use norn_expr::{EvaluationBudget, Expression, TurnFuel, Value as ExprValue};
+use norn_expr::{Expression, TurnFuel, Value as ExprValue};
 use norn_ir::{
     ConstraintClass, DataQualityOutcome, DataQualityRuleRef, DecisionOutput, FactChange,
     InterfaceDef, Invariant, InvariantId, InvariantOwner, Lifecycle, ObjectTypeDef,
@@ -115,7 +115,7 @@ pub struct TypeCatalog<'a> {
 /// Work a catalog derives from its object, interface, extension and
 /// property-type definitions alone, done once instead of once per checked
 /// row or per commit (ADMIT-CACHE-1): the effective model,
-/// compiled expressions, expression environments, prepared invariants and
+/// compiled expressions, expression environments and
 /// (ADMIT-CACHE-2) the law plan of each law set bound over them.
 /// Builder methods that change those definitions start a new one;
 /// [`TypeCatalog::with_definition_work`] shares one across catalogs built
@@ -127,7 +127,6 @@ pub struct DefinitionWork {
     expressions: Mutex<BTreeMap<String, Result<Arc<Expression>, String>>>,
     base_environment: OnceLock<Result<Arc<norn_expr::ZenTypeEnv>, String>>,
     environments: Mutex<BTreeMap<ObjectTypeName, Result<Arc<norn_expr::ZenTypeEnv>, String>>>,
-    admissions: Mutex<BTreeMap<(ObjectTypeName, String), Arc<norn_expr::PreparedAdmission>>>,
     actions: crate::action_commit::work::ActionWork,
     /// ADMIT-CACHE-2: the plan of each law set bound over these definitions.
     laws: crate::governing_laws::LawWork,
@@ -390,29 +389,6 @@ impl<'a> TypeCatalog<'a> {
             values.insert(name.to_owned(), value);
         }
         Ok(values)
-    }
-
-    /// How the invariant `expression` on `object_type` runs as a Boolean in
-    /// `env` (that type's [`Self::shared_expression_environment`]), decided
-    /// once per catalog.
-    pub(crate) fn prepared_invariant(
-        &self,
-        object_type: &ObjectTypeName,
-        expression: &Expression,
-        env: &norn_expr::ZenTypeEnv,
-    ) -> Arc<norn_expr::PreparedAdmission> {
-        let mut admissions = self
-            .work
-            .admissions
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        Arc::clone(
-            admissions
-                .entry((object_type.clone(), expression.source().to_owned()))
-                .or_insert_with(|| {
-                    Arc::new(expression.prepare_admitted(env, &norn_expr::Type::Bool))
-                }),
-        )
     }
 
     fn derive_base_expression_environment(&self) -> Result<norn_expr::ZenTypeEnv, String> {
@@ -2994,39 +2970,6 @@ pub(crate) fn fact_key(change: &FactChange) -> FactKey {
     FactKey {
         object_type: object_type.clone(),
         key: key.clone(),
-    }
-}
-
-/// The identity a `set` or `transition` writes: `key` itself, or, when the
-/// decision read no object under it, the one existing object in its read
-/// slice with the same key whose concrete type is a subtype of `key`'s type
-/// . Single-object and list-entry reads can both resolve to concrete
-/// subtype identities while a decision names a declared supertype; only an
-/// existing read identity authorizes that alias. Writes retain the version
-/// read, so compare-and-swap is unchanged.
-/// Evaluates one guard; `Ok` only for a boolean result.
-pub(crate) fn guard_holds(
-    source: &str,
-    context: &ExprValue,
-    fuel: &mut TurnFuel,
-    transition_budget: &mut u64,
-) -> Result<bool, String> {
-    let expression = Expression::compile(source).map_err(|error| error.to_string())?;
-    let attempt = fuel.spend(|budget| {
-        let lent = EvaluationBudget::new(budget.units().min(*transition_budget));
-        let mut attempt = expression.evaluate_metered(context, lent);
-        attempt.units_used = attempt.units_used.min(lent.units());
-        attempt
-    });
-    *transition_budget = transition_budget.saturating_sub(attempt.units_used);
-    let evaluation = attempt.result.map_err(|error| error.to_string())?;
-    match evaluation.value() {
-        ExprValue::Bool(holds) => Ok(*holds),
-        other @ (ExprValue::Null
-        | ExprValue::Number(_)
-        | ExprValue::String(_)
-        | ExprValue::Array(_)
-        | ExprValue::Object(_)) => Err(format!("the guard evaluated to {other:?}, not a boolean")),
     }
 }
 

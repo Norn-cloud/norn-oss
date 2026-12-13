@@ -2162,7 +2162,7 @@
       "review": "needs_review"
     },
     "object_type.validation.empty_computed": {
-      "message": "تعبير الحساب فارغ",
+      "message": "برنامج الحساب لا يحتوي على أي تعريفات",
       "review": "needs_review"
     },
     "object_type.validation.empty_identity_rule": {
@@ -2238,7 +2238,7 @@
       "review": "needs_review"
     },
     "object_type.validation.invalid_computed": {
-      "message": "تعبير حساب {$property} ليس تعبير ZEN: {$error}",
+      "message": "برنامج Core لحساب {$property} غير صالح بسبب {$error}",
       "review": "needs_review"
     },
     "object_type.validation.invalid_extension_namespace": {
@@ -2494,7 +2494,7 @@
       "review": "needs_review"
     },
     "property_type.validation.bound_out_of_range": {
-      "message": "{$member} {$bound} خارج نطاق الأعداد العشرية لتعبيرات ZEN: {$error}",
+      "message": "{$member} {$bound} خارج نطاق الأعداد العشرية في Core: {$error}",
       "review": "needs_review"
     },
     "property_type.validation.constraint_not_applicable": {

@@ -1,6 +1,187 @@
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 
+const ML_VERSION_PRODUCTION_CONSTRAINTS = {
+  "lets": [
+    {"id":0,"ty":{"kind":"option","inner":{"kind":"bool"}},"op":{"kind":"read","path":{"alias":"self","property":"contracts_passed"}}},
+    {"id":1,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":0}},
+    {
+      "id": 35,
+      "ty": {"kind":"bool"},
+      "op": {
+        "kind": "if",
+        "cond": 1,
+        "then": {
+          "lets": [
+            {"id":2,"ty":{"kind":"bool"},"op":{"kind":"unwrap","value":0}},
+            {
+              "id": 33,
+              "ty": {"kind":"bool"},
+              "op": {
+                "kind": "if",
+                "cond": 2,
+                "then": {
+                  "lets": [
+                    {"id":3,"ty":{"kind":"option","inner":{"kind":"text","maxBytes":65536}},"op":{"kind":"read","path":{"alias":"self","property":"evaluation_receipt"}}},
+                    {"id":4,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":3}},
+                    {
+                      "id": 31,
+                      "ty": {"kind":"bool"},
+                      "op": {
+                        "kind": "if",
+                        "cond": 4,
+                        "then": {
+                          "lets": [
+                            {"id":5,"ty":{"kind":"option","inner":{"kind":"text","maxBytes":65536}},"op":{"kind":"read","path":{"alias":"self","property":"evaluation_revision"}}},
+                            {"id":6,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":5}},
+                            {
+                              "id": 29,
+                              "ty": {"kind":"bool"},
+                              "op": {
+                                "kind": "if",
+                                "cond": 6,
+                                "then": {
+                                  "lets": [
+                                    {"id":7,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"unwrap","value":5}},
+                                    {"id":8,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"read","path":{"alias":"self","property":"pinned_dataset_revision"}}},
+                                    {"id":9,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":8,"rhs":7}},
+                                    {
+                                      "id": 27,
+                                      "ty": {"kind":"bool"},
+                                      "op": {
+                                        "kind": "if",
+                                        "cond": 9,
+                                        "then": {
+                                          "lets": [
+                                            {
+                                              "id": 10,
+                                              "ty": {"kind":"option","inner":{"kind":"text","maxBytes":65536}},
+                                              "op": {"kind":"read","path":{"alias":"self","property":"evaluated_artifact_sha256"}}
+                                            },
+                                            {"id":11,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":10}},
+                                            {
+                                              "id": 25,
+                                              "ty": {"kind":"bool"},
+                                              "op": {
+                                                "kind": "if",
+                                                "cond": 11,
+                                                "then": {
+                                                  "lets": [
+                                                    {"id":12,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"unwrap","value":10}},
+                                                    {"id":13,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"read","path":{"alias":"self","property":"artifact_sha256"}}},
+                                                    {"id":14,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":13,"rhs":12}},
+                                                    {
+                                                      "id": 23,
+                                                      "ty": {"kind":"bool"},
+                                                      "op": {
+                                                        "kind": "if",
+                                                        "cond": 14,
+                                                        "then": {
+                                                          "lets": [
+                                                            {
+                                                              "id": 15,
+                                                              "ty": {"kind":"option","inner":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807}},
+                                                              "op": {"kind":"read","path":{"alias":"self","property":"evaluated_artifact_size"}}
+                                                            },
+                                                            {"id":16,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":15}},
+                                                            {
+                                                              "id": 21,
+                                                              "ty": {"kind":"bool"},
+                                                              "op": {
+                                                                "kind": "if",
+                                                                "cond": 16,
+                                                                "then": {
+                                                                  "lets": [
+                                                                    {"id":17,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"unwrap","value":15}},
+                                                                    {
+                                                                      "id": 18,
+                                                                      "ty": {"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},
+                                                                      "op": {"kind":"read","path":{"alias":"self","property":"artifact_size"}}
+                                                                    },
+                                                                    {"id":19,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":18,"rhs":17}}
+                                                                  ],
+                                                                  "result": 19
+                                                                },
+                                                                "otherwise": {"lets":[{"id":20,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":false}}}],"result":20}
+                                                              }
+                                                            }
+                                                          ],
+                                                          "result": 21
+                                                        },
+                                                        "otherwise": {"lets":[{"id":22,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":false}}}],"result":22}
+                                                      }
+                                                    }
+                                                  ],
+                                                  "result": 23
+                                                },
+                                                "otherwise": {"lets":[{"id":24,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":false}}}],"result":24}
+                                              }
+                                            }
+                                          ],
+                                          "result": 25
+                                        },
+                                        "otherwise": {"lets":[{"id":26,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":false}}}],"result":26}
+                                      }
+                                    }
+                                  ],
+                                  "result": 27
+                                },
+                                "otherwise": {"lets":[{"id":28,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":false}}}],"result":28}
+                              }
+                            }
+                          ],
+                          "result": 29
+                        },
+                        "otherwise": {"lets":[{"id":30,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":false}}}],"result":30}
+                      }
+                    }
+                  ],
+                  "result": 31
+                },
+                "otherwise": {"lets":[{"id":32,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":false}}}],"result":32}
+              }
+            }
+          ],
+          "result": 33
+        },
+        "otherwise": {"lets":[{"id":34,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":false}}}],"result":34}
+      }
+    }
+  ],
+  "result": 35
+} as const
+
+const ML_VERSION_PROMOTION_GUARD_PROGRAM = { params: [], body: ML_VERSION_PRODUCTION_CONSTRAINTS } as const
+
+const ML_VERSION_EVIDENCE_INVARIANT_PROGRAM = {
+  params: [],
+  body: {
+    lets: [
+      { id: 36, ty: { kind: "enum", values: ["candidate", "evaluated", "production", "retired"] },
+        op: { kind: "read", path: { alias: "self", property: "status" } } },
+      { id: 37, ty: { kind: "enum", values: ["production"] },
+        op: { kind: "const", value: { kind: "enum", value: "production" } } },
+      { id: 38, ty: { kind: "bool" }, op: { kind: "bin", fun: "eq", lhs: 36, rhs: 37 } },
+      { id: 40, ty: { kind: "bool" }, op: {
+        kind: "if", cond: 38, then: ML_VERSION_PRODUCTION_CONSTRAINTS,
+        otherwise: { lets: [{ id: 39, ty: { kind: "bool" }, op: { kind: "const", value: { kind: "bool", value: true } } }], result: 39 },
+      } },
+    ],
+    result: 40,
+  },
+} as const
+
+const ML_MODELVERSIONEVIDENCE_EVALUATED_ON_PINNED_DATASET_RULE = {
+  ruleId: "evaluated_on_pinned_dataset",
+  ruleVersion: "3",
+  params: {},
+  output: { kind: "bool" },
+  slice: [{ name: "self", objectType: "ml.ModelVersionEvidence", key: "triggerObject" }],
+  program: ML_VERSION_EVIDENCE_INVARIANT_PROGRAM,
+} as const
+
+
+
 // Content digest of `FORECAST_EVALUATOR_MANIFEST` in
 // `sdks/python/regression/norn_regression/receipt.py` (`ml.forecast.evaluate` v1).
 const FORECAST_EVALUATOR_MANIFEST_DIGEST =
@@ -34,19 +215,8 @@ export const ModelVersionEvidence = Norn.interfaceType({
   invariants: [{
     id: "evaluated_on_pinned_dataset",
     message: "A production model version has an authenticated evaluation receipt on its registered artifact and pinned dataset revision, and every output contract held.",
-    expression: Norn.expression(
-      Version,
-      (self) =>
-        self.status !== "production" ||
-        ((self.contracts_passed ?? false) &&
-          self.evaluation_receipt !== null &&
-          self.evaluation_revision !== null &&
-          self.pinned_dataset_revision === (self.evaluation_revision ?? "") &&
-          self.evaluated_artifact_sha256 !== null &&
-          self.artifact_sha256 === (self.evaluated_artifact_sha256 ?? "") &&
-          self.evaluated_artifact_size !== null &&
-          self.artifact_size === (self.evaluated_artifact_size ?? -1)),
-    ),
+    classification: "integrity",
+    rule: ML_MODELVERSIONEVIDENCE_EVALUATED_ON_PINNED_DATASET_RULE,
   }],
 })
 
@@ -87,18 +257,7 @@ export const ModelVersion = Norn.type({
   lifecycles: [{ property: "status", initial: ["candidate"], terminal: ["retired"], transitions: [
     { id: "accept_evaluation", from: ["candidate"], to: "evaluated" },
     { id: "promote", from: ["evaluated"], to: "production",
-      guards: [Norn.expression(
-        Version,
-        (self) =>
-          (self.contracts_passed ?? false) &&
-          self.evaluation_receipt !== null &&
-          self.evaluation_revision !== null &&
-          self.pinned_dataset_revision === (self.evaluation_revision ?? "") &&
-          self.evaluated_artifact_sha256 !== null &&
-          self.artifact_sha256 === (self.evaluated_artifact_sha256 ?? "") &&
-          self.evaluated_artifact_size !== null &&
-          self.artifact_size === (self.evaluated_artifact_size ?? -1),
-      )],
+      guards: [ML_VERSION_PROMOTION_GUARD_PROGRAM],
       guardRefusalCode: "core.projection.publication_guard" },
     { id: "retire", from: ["candidate", "evaluated", "production"], to: "retired" },
   ] }],

@@ -869,7 +869,7 @@
       "tier": "T0",
       "severity": "error",
       "message": "The checker WASM package is unavailable; build it and set NORN_CHECKER_WASM_PKG.",
-      "fix": "Run `norn setup` (or `scripts/dev/fetch-local-runtime.sh`) to fetch prebuilt `norn-checker-abi/1` runtime artifacts and `unset NORN_CHECKER_WASM_PKG` to clear any invalid override before retrying, or build from source from the repository root with `bash crates/norn-checker-wasm/scripts/build-pkg.sh \"$PWD/target/norn-checker-wasm/pkg\"` and `export NORN_CHECKER_WASM_PKG=\"$PWD/target/norn-checker-wasm/pkg\"`.",
+      "fix": "Run `norn setup` (or `scripts/dev/fetch-local-runtime.sh`) to fetch prebuilt `norn-checker-abi/2` runtime artifacts and `unset NORN_CHECKER_WASM_PKG` to clear any invalid override before retrying, or build from source from the repository root with `bash crates/norn-checker-wasm/scripts/build-pkg.sh \"$PWD/target/norn-checker-wasm/pkg\"` and `export NORN_CHECKER_WASM_PKG=\"$PWD/target/norn-checker-wasm/pkg\"`.",
       "no_fix": null
     },
     {
@@ -4324,8 +4324,8 @@
       "code": "object_type.validation.empty_computed",
       "tier": "T2",
       "severity": "error",
-      "message": "computed expression is blank",
-      "fix": "Provide a non-blank ZEN Expression for the computed property, or declare the property as stored.",
+      "message": "computed program has no bindings",
+      "fix": "Supply a Core program with a result binding or declare a stored property.",
       "no_fix": null
     },
     {
@@ -4476,8 +4476,8 @@
       "code": "object_type.validation.invalid_computed",
       "tier": "T2",
       "severity": "error",
-      "message": "computed expression of {property} is not a ZEN Expression: {error}",
-      "fix": "Rewrite the computed property's expression using valid ZEN Expression syntax.",
+      "message": "invalid Core computation for {property} because {error}",
+      "fix": "Use a total Core program over direct self fields and ensure its result fits the property type.",
       "no_fix": null
     },
     {
@@ -4988,8 +4988,8 @@
       "code": "property_type.validation.bound_out_of_range",
       "tier": "T2",
       "severity": "error",
-      "message": "{member} {bound} is outside the ZEN Expression decimal range: {error}",
-      "fix": "Specify the bound within the representable ZEN Expression decimal range.",
+      "message": "{member} {bound} is outside the Core decimal range: {error}",
+      "fix": "Choose a bound whose mantissa fits 96 bits at the declared scale.",
       "no_fix": null
     },
     {

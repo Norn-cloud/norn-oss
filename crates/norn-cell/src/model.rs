@@ -713,13 +713,12 @@ impl Model {
     }
 
     /// Direct property dependencies used to close runtime markings. Computed
-    /// fields use checker-extracted AST reads; naming-series key components
-    /// depend on their declared scope fields. `reads_all` is a conservative
-    /// whole-object fallback for dynamic selectors.
+    /// fields use direct typed snapshot reads, and naming-series key
+    /// components depend on their declared scope fields.
     pub(crate) fn computed_property_inputs(
         &self,
         object_type: &str,
-    ) -> Result<BTreeMap<String, (Vec<String>, bool)>, CellError> {
+    ) -> Result<BTreeMap<String, BTreeSet<String>>, CellError> {
         let object = self
             .inner
             .effective_objects
@@ -729,15 +728,13 @@ impl Model {
             .properties
             .iter()
             .filter_map(|property| {
-                let entry = match property.computed_inputs()? {
-                    ComputedInputs::AllObjectProperties => (BTreeSet::new(), true),
-                    ComputedInputs::Named(fields) => {
-                        (fields.iter().map(|id| id.0.clone()).collect(), false)
-                    }
-                };
-                Some((property.id.0.clone(), entry))
+                let ComputedInputs::Named(fields) = property.computed_inputs()?;
+                Some((
+                    property.id.0.clone(),
+                    fields.iter().map(|id| id.0.clone()).collect(),
+                ))
             })
-            .collect::<BTreeMap<String, (BTreeSet<String>, bool)>>();
+            .collect::<BTreeMap<String, BTreeSet<String>>>();
         for key in &object.keys {
             let Some(series) = &key.naming_series else {
                 continue;
@@ -748,7 +745,6 @@ impl Model {
             dependencies
                 .entry(generated.as_str().to_owned())
                 .or_default()
-                .0
                 .extend(
                     series
                         .scope_fields
@@ -756,12 +752,7 @@ impl Model {
                         .map(|field| field.as_str().to_owned()),
                 );
         }
-        Ok(dependencies
-            .into_iter()
-            .map(|(property, (inputs, reads_all))| {
-                (property, (inputs.into_iter().collect(), reads_all))
-            })
-            .collect())
+        Ok(dependencies)
     }
 
     /// Close a trusted classification snapshot over checker-owned value dependencies.
@@ -776,15 +767,10 @@ impl Model {
         for _ in 0..max_rounds {
             let previous = effective.clone();
             let mut changed = false;
-            for (property, (inputs, reads_all)) in &dependencies {
-                let source_properties = if *reads_all {
-                    previous.keys().cloned().collect::<BTreeSet<_>>()
-                } else {
-                    inputs.iter().cloned().collect()
-                };
+            for (property, inputs) in &dependencies {
                 let mut inherited = BTreeSet::new();
-                for input in source_properties {
-                    if let Some(labels) = previous.get(&input) {
+                for input in inputs {
+                    if let Some(labels) = previous.get(input) {
                         inherited.extend(labels.iter().cloned());
                     } else {
                         inherited.insert("norn.unknown-lineage".to_owned());

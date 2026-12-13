@@ -43,6 +43,29 @@ impl DefinitionCompiler<'_> {
         input: P<Node>,
         depth: usize,
     ) -> Result<Value, CompileError> {
+        self.json_mode(checker, expansion, input, depth, false)
+    }
+
+    /// Reads a canonical typed Core payload. Integer type bounds are exact `i64`s,
+    /// so they need not pass through JavaScript's narrower safe-integer range.
+    pub(crate) fn core_wire_json(
+        &mut self,
+        checker: &mut Checker,
+        expansion: &mut ExpansionBudget,
+        input: P<Node>,
+        depth: usize,
+    ) -> Result<Value, CompileError> {
+        self.json_mode(checker, expansion, input, depth, true)
+    }
+
+    fn json_mode(
+        &mut self,
+        checker: &mut Checker,
+        expansion: &mut ExpansionBudget,
+        input: P<Node>,
+        depth: usize,
+        allow_i64: bool,
+    ) -> Result<Value, CompileError> {
         self.guard(input)?;
         if depth > MAX_DATA_DEPTH {
             return Err(CompileError::new(
@@ -67,6 +90,13 @@ impl DefinitionCompiler<'_> {
         if e.kind() == Kind::CallExpression
             && self.call_id(checker, e).as_deref() == Some("@norn/authoring#Norn.unsafeZen")
         {
+            if allow_i64 {
+                return Err(CompileError::new(
+                    "NORN-FLOW-LITERAL",
+                    "a typed Core program cannot import unsafeZen",
+                    e,
+                ));
+            }
             return self.json_unsafe_zen(checker, expansion, e, depth);
         }
         if is_string_literal_like(e) {
@@ -74,7 +104,7 @@ impl DefinitionCompiler<'_> {
             Self::charge_literal(expansion, 1, escaped_json_string_len(text), e)?;
             return Ok(Value::String(text.to_owned()));
         }
-        self.json_atom_or_container(checker, expansion, e, depth)
+        self.json_atom_or_container(checker, expansion, e, depth, allow_i64)
     }
 
     fn json_unsafe_zen(
@@ -112,6 +142,7 @@ impl DefinitionCompiler<'_> {
         expansion: &mut ExpansionBudget,
         e: P<Node>,
         depth: usize,
+        allow_i64: bool,
     ) -> Result<Value, CompileError> {
         let kind = e.kind();
         if kind == Kind::TrueKeyword {
@@ -134,7 +165,17 @@ impl DefinitionCompiler<'_> {
                     e,
                 ));
             };
-            let n = exact_number(sf, e, self.started, self.limits.max_millis, false)?;
+            let n = match exact_number(sf, e, self.started, self.limits.max_millis, false) {
+                Ok(number) => number,
+                Err(original) if allow_i64 => {
+                    let source = node_text(sf, e).replace('_', "");
+                    match source.parse::<i64>() {
+                        Ok(number) => serde_json::Number::from(number),
+                        Err(_) => return Err(original),
+                    }
+                }
+                Err(error) => return Err(error),
+            };
             Self::charge_literal(expansion, 1, js_number_len(&n), e)?;
             return Ok(Value::Number(n));
         }
@@ -148,16 +189,32 @@ impl DefinitionCompiler<'_> {
                         e,
                     ));
                 };
-                let n = exact_number(sf, pu.operand, self.started, self.limits.max_millis, true)?;
+                let n = match exact_number(
+                    sf,
+                    pu.operand,
+                    self.started,
+                    self.limits.max_millis,
+                    true,
+                ) {
+                    Ok(number) => number,
+                    Err(original) if allow_i64 => {
+                        let source = node_text(sf, e).replace('_', "");
+                        match source.parse::<i64>() {
+                            Ok(number) => serde_json::Number::from(number),
+                            Err(_) => return Err(original),
+                        }
+                    }
+                    Err(error) => return Err(error),
+                };
                 Self::charge_literal(expansion, 1, js_number_len(&n), e)?;
                 return Ok(Value::Number(n));
             }
         }
         if kind == Kind::ArrayLiteralExpression {
-            return self.json_array(checker, expansion, e, depth);
+            return self.json_array(checker, expansion, e, depth, allow_i64);
         }
         if kind == Kind::ObjectLiteralExpression {
-            return self.json_object(checker, expansion, e, depth);
+            return self.json_object(checker, expansion, e, depth, allow_i64);
         }
         Err(CompileError::new(
             "NORN-FLOW-LITERAL",
@@ -172,6 +229,7 @@ impl DefinitionCompiler<'_> {
         expansion: &mut ExpansionBudget,
         e: P<Node>,
         depth: usize,
+        allow_i64: bool,
     ) -> Result<Value, CompileError> {
         Self::charge_literal(expansion, 1, 2, e)?;
         let mut arr = Vec::new();
@@ -187,7 +245,7 @@ impl DefinitionCompiler<'_> {
             }
             self.guard(el)?;
             Self::charge_literal(expansion, 1, 2, el)?;
-            arr.push(self.json(checker, expansion, el, next_depth)?);
+            arr.push(self.json_mode(checker, expansion, el, next_depth, allow_i64)?);
         }
         Ok(Value::Array(arr))
     }
@@ -198,6 +256,7 @@ impl DefinitionCompiler<'_> {
         expansion: &mut ExpansionBudget,
         e: P<Node>,
         depth: usize,
+        allow_i64: bool,
     ) -> Result<Value, CompileError> {
         Self::charge_literal(expansion, 1, 2, e)?;
         let mut surviving: BTreeMap<&str, (P<Node>, P<Node>)> = BTreeMap::new();
@@ -224,7 +283,7 @@ impl DefinitionCompiler<'_> {
                 escaped_json_string_len(key).saturating_add(4),
                 prop,
             )?;
-            let lowered = self.json(checker, expansion, value, next_depth)?;
+            let lowered = self.json_mode(checker, expansion, value, next_depth, allow_i64)?;
             obj.insert(key.to_owned(), lowered);
         }
         Ok(Value::Object(obj))

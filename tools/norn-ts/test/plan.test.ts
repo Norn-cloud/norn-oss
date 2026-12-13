@@ -3,7 +3,7 @@ import { PLAN_PATH, change } from "../src/apply.ts"
 import type { Json } from "../src/canonical.ts"
 import type { CheckerDiagnostic, RippleReport } from "../src/checker-abi.ts"
 import { checkerDiagnostic, formatCliDiagnostic, formatWitnessLines } from "../src/cli-diagnostic.ts"
-import { planDiff, renderPlan } from "../src/plan.ts"
+import { lifecycleWarnings, planDiff, renderPlan } from "../src/plan.ts"
 
 function envelope(
   artifactId: string,
@@ -54,6 +54,13 @@ function widget(artifactId: string, widgetId: string, actionArtifactId: string, 
     actionBindings: [{ bindingId: "melt_btn", actionId, label: "Melt", requiredPermissions: ["jewelry:melt"] }], permissions: [],
   })
 }
+
+test("lifecycle planning compares typed guards and rejects legacy expression strings", () => {
+  const entityWithGuards = (guards: unknown[]) => envelope("demo.Work.entity", "entity", [], { entityVersion: "2.0", objectType: { name: "demo.Work", properties: [{ id: "status", type: { kind: "enum", values: [{ value: "open" }, { value: "closed" }] } }], lifecycles: [{ property: "status", initial: ["open"], transitions: [{ id: "close", from: ["open"], to: "closed", guards }] }] } }) as unknown as Parameters<typeof lifecycleWarnings>[1]
+  const typed = { params: [], body: { lets: [{ id: 0, ty: { kind: "bool" }, op: { kind: "const", value: { kind: "bool", value: true } } }], result: 0 } }
+  expect(lifecycleWarnings("demo.Work.entity", entityWithGuards([]), entityWithGuards([typed])).map((w) => w.category)).toContain("lifecycle_guard_added")
+  expect(() => lifecycleWarnings("demo.Work.entity", entityWithGuards([]), entityWithGuards(["self.status == 'open'"]))).toThrow("typed CorePrograms")
+})
 
 test("planDiff computes exact multi-hop transitive ripples across core -> subtype -> action -> law -> widget", () => {
   const holdingBefore = entity("core.Holding", "core.Holding")

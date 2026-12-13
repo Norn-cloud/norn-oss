@@ -1,6 +1,6 @@
 {
   "code": "object_type.validation.empty_computed",
-  "message": "computed expression is blank",
+  "message": "computed program has no bindings",
   "severity": "error",
   "since": "0.1.0",
   "tier": "T2"

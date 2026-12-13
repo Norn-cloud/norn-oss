@@ -27,7 +27,7 @@ fn object_fixture_preserves_names_scopes_and_declared_only_metadata() {
         "name":"acme.Invoice", "extends":"core.Document",
         "properties":[{"id":"label","type":{"kind":"text"},"constraints":{"nullable":true}}, {"id":"status","type":{"kind":"enum","values":[{"value":"draft"},{"value":"posted"}]}}],
         "links":[{"id":"parent","target":"acme.Invoice","cardinality":{"to":"one","from":"many","required":true},"acyclic":true}],
-        "lifecycles":[{"property":"status","initial":["draft"],"terminal":["posted"],"transitions":[{"id":"post","from":["draft"],"to":"posted","guards":["self.label != null"]}]}]
+        "lifecycles":[{"property":"status","initial":["draft"],"terminal":["posted"],"transitions":[{"id":"post","from":["draft"],"to":"posted","guards":[{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"option","inner":{"kind":"text","maxBytes":65536}},"op":{"kind":"read","path":{"alias":"self","property":"label"}}},{"id":1,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":0}}],"result":1}}]}]}]
     })).expect("typed object");
     let projection = project(source(), Definition::ObjectType(&object));
     assert_eq!(projection.basis, Basis::Declared);

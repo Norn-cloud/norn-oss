@@ -156,7 +156,7 @@ fn approved_intent_binds_each_piece_of_decision_evidence() {
 fn create_slice_property_reads_fail_closed_for_opaque_dependencies() {
     let types: Vec<norn_ir::ObjectTypeDef> = serde_json::from_value(json!([
         {"name":"hr.Person","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"national_id","type":{"kind":"text"}}]},
-        {"name":"hr.Employee","extends":"hr.Person","properties":[{"id":"summary","type":{"kind":"text"},"computed":"self.national_id"}]},
+        {"name":"hr.Employee","extends":"hr.Person","properties":[{"id":"summary","type":{"kind":"text"},"constraints":{"maxLength":350000},"computed":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"text","maxBytes":350000},"op":{"kind":"read","path":{"alias":"self","property":"national_id"}}}],"result":0}}}]},
         {"name":"hr.LeaveRequest","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"days","type":{"kind":"integer"}}],"links":[{"id":"employee","target":"hr.Person","inverse":"leave_requests","cardinality":{"to":"one","from":"many"}}]}
     ])).expect("types");
     let provenance = json!({"source":"system","sourcePath":"test"});
