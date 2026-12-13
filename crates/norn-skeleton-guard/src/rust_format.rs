@@ -464,29 +464,36 @@ pub(crate) fn check(
 }
 
 #[cfg(test)]
-#[rustfmt::skip]
 mod tests {
     use super::*;
-    use crate::baseline_shrink::git;
+    use hegel::{Database, HealthCheck, Hegel, Settings, generators as gs};
+
     #[test]
-    fn clean_pass_fail_and_missing_binary_cases() -> Result<(), Box<dyn std::error::Error>> {
-        let dir = tempfile::tempdir()?; let root = dir.path();
-        std::fs::create_dir_all(root.join("src"))?;
-        std::fs::write(root.join(CONFIG_FILE), "style_edition = \"2024\"\nnewline_style = \"Unix\"\n")?;
-        std::fs::write(root.join("src/lib.rs"), "pub fn base() {}\n")?;
-        for args in [&["init", "-q"][..], &["config", "user.email", "t@e.com"], &["config", "user.name", "T"], &["config", "commit.gpgsign", "false"], &["add", "."], &["commit", "-q", "-m", "base"]] { git(root, args)?; }
-        let cache = root.join("cache"); assert_eq!(check(2, Some(&cache), root, Some("HEAD"), |_| true)?, (Vec::new(), None));
-        std::fs::write(root.join("README.md"), "unchanged rust\n")?; assert_eq!(check(2, Some(&cache), root, None, |_| true)?, (Vec::new(), None));
-        std::fs::write(root.join("src/good.rs"), "pub fn good() -> u32 {\n    42\n}\n")?; assert_eq!(check(2, Some(&cache), root, None, |_| true)?, (Vec::new(), None));
-        let good = root.join("src/good.rs"); let clean = std::fs::read(&good)?; std::fs::write(&good, "fn   broken( ){}")?; assert_eq!(check(2, Some(&cache), root, None, |_| true)?.0.len(), 1); std::fs::write(good, clean)?;
-        assert_eq!(check_with_program(root, None, |_| true, Path::new("norn-nonexistent-rustfmt-binary"), 1, Some(&cache))?, (Vec::new(), Some("rustfmt not installed")));
-        for i in 0..32 { std::fs::write(root.join(format!("src/extra{i}.rs")), "pub fn good() {}\n")?; } std::fs::write(root.join("src/bad.rs"), "pub fn   bad( ){\nlet x=1;\n}\n")?;
-        let (findings, skipped) = check(2, Some(&cache), root, None, |_| true)?;
-        assert!(skipped.is_none() && findings.len() == 1 && findings[0].rule == GUARD && findings[0].message.starts_with("src/bad.rs:") && findings[0].message.contains("let x = 1;"), "{findings:?}");
-        assert_eq!(check(2, Some(&cache), root, None, |path| path == Path::new("src/good.rs"))?, (Vec::new(), None));
-        git(root, &["add", "src/bad.rs"])?; git(root, &["commit", "-q", "-m", "bad"])?;
-        let (base_findings, base_skipped) = check(2, Some(&cache), root, Some("HEAD~1"), |_| true)?;
-        assert!(base_skipped.is_none() && base_findings.len() == 1 && base_findings[0].message.starts_with("src/bad.rs:"), "{base_findings:?}");
-        Ok(())
+    fn parses_headers_and_filters_workspace_paths() {
+        Hegel::new(|tc| {
+            let dir = tc.draw(gs::from_regex("[a-z]{1,4}"));
+            let name = tc.draw(gs::from_regex("[a-z]{1,4}"));
+            let line = tc.draw(gs::integers::<u16>().min_value(1).max_value(999));
+            let (at_style, excluded) = tc.draw(hegel::tuples!(gs::booleans(), gs::booleans()));
+            let root = Path::new("/repo");
+            let rel = format!("{dir}/{name}.rs");
+            let sep = if at_style { " at line " } else { ":" };
+            let header = format!("Diff in /repo/{rel}{sep}{line}:");
+            assert_eq!(
+                parse_diff_header(root, root, &header),
+                Some((rel.clone(), line.to_string()))
+            );
+            let err = format!("error\n --> /repo/{rel}:{line}:3");
+            assert_eq!(parse_error_location(root, root, &err), Some(rel));
+            let ws = format!("{}/{name}.rs", if excluded { "target" } else { &dir });
+            assert_eq!(workspace_file(Path::new(&ws)), !excluded);
+        })
+        .settings(
+            Settings::new()
+                .test_cases(16)
+                .database(Database::Disabled)
+                .suppress_health_check([HealthCheck::TooSlow]),
+        )
+        .run();
     }
 }

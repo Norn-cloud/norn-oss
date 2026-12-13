@@ -552,70 +552,72 @@ impl CloneReport {
 
 #[cfg(test)]
 mod tests {
+    use hegel::{Database, HealthCheck, Hegel, Settings, generators as gs};
+
     use super::*;
 
     #[test]
-    fn compares_renamed_bodies_skips_tiny_helpers_and_checks_threshold()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let first = "fn source() {\n    let naïve = read(3);\n    let status = check(naïve, 1);\n    let summary = format_item(naïve, status, 2);\n    if status.is_ok() {\n        trace(naïve, summary);\n    } else {\n        abort(naïve, summary, 0);\n    }\n}";
-        let renamed = "\nfn renamed() {\n    let result = get(4);\n    let flag = verify(result, 2);\n    let report = render_item(result, flag, 5);\n    if flag.is_ok() {\n        log(result, report);\n    } else {\n        fail(result, report, 9);\n    }\n}";
-        let tiny_a = "fn omit_empty_cursor(&self) -> bool {\n    matches!(self, Self::LastItem { .. } | Self::Token { .. })\n}";
-        let tiny_b = "fn is_numeric(&self) -> bool {\n    matches!(self, Self::Integer { .. } | Self::Number { .. })\n}";
-        let cand = |path: &'static str, text: &str| -> syn::Result<Candidate<'static>> {
-            let item = syn::parse_str::<syn::ItemFn>(text)?;
-            Ok(Candidate {
-                path: Path::new(path),
-                name: "function",
-                line: item.sig.fn_token.span.start().line,
-                fingerprint: Fingerprint::from_body(text, &item.block),
-            })
-        };
-        for (cross_file, right, expected) in
-            [(true, "b.rs", 1), (false, "b.rs", 0), (false, "a.rs", 1)]
-        {
-            let cfg = Clones {
-                cross_file,
-                ..Clones::default()
+    fn compares_renamed_bodies_skips_tiny_helpers_and_checks_threshold() {
+        Hegel::new(|tc| {
+            let (cross, same, n1, n2, step) = tc.draw(hegel::tuples!(
+                gs::booleans(),
+                gs::booleans(),
+                gs::integers::<u8>().max_value(9),
+                gs::integers::<u8>().max_value(9),
+                gs::integers::<u8>().min_value(1).max_value(4)
+            ));
+            let (v1, v2) = tc.draw(hegel::tuples!(
+                gs::text().alphabet("abc").min_size(1).max_size(3),
+                gs::text().alphabet("xyz").min_size(1).max_size(3)
+            ));
+            let item_gen = hegel::tuples!(
+                gs::booleans(),
+                gs::integers::<usize>().max_value(2),
+                gs::vecs(gs::integers::<u64>().max_value(6)).min_size(1).max_size(5)
+            );
+            let specs = tc.draw(gs::vecs(item_gen).max_size(6));
+            let mk = |f: &str, v: &str, n: u8| format!("fn {f}() {{\n let {v} = read({n});\n let s = check({v}, 1);\n let r = fmt({v}, s, 2);\n if s.is_ok() {{\n trace({v}, r);\n }} else {{\n abort({v}, r, 0);\n }}\n}}");
+            let to_cand = |p: &'static str, t: &str| {
+                let it = syn::parse_str::<syn::ItemFn>(t).unwrap();
+                Candidate { path: Path::new(p), name: "f", line: it.sig.fn_token.span.start().line, fingerprint: Fingerprint::from_body(t, &it.block) }
             };
-            let fns = vec![
-                cand("a.rs", first)?,
-                cand(right, renamed)?,
-                cand("c.rs", tiny_a)?,
-                cand("d.rs", tiny_b)?,
-            ];
-            let report = CloneReport::compare(fns, &cfg, 10);
-            assert_eq!(report.functions_compared, 2);
-            assert_eq!(report.matching_pairs, expected);
-            if let Some(pair) = report.top_pairs.first() {
-                assert_eq!(
-                    (&*pair.left.file, &*pair.right.file, pair.right.line),
-                    ("a.rs", right, 2)
-                );
+            let rhs = if same { "a.rs" } else { "b.rs" };
+            let cfg = Clones { cross_file: cross, ..Clones::default() };
+            let rep = CloneReport::compare(vec![to_cand("a.rs", &mk("f1", &v1, n1)), to_cand(rhs, &mk("f2", &v2, n2)), to_cand("c.rs", "fn t() { 1 }")], &cfg, 10);
+            assert_eq!((rep.functions_compared, rep.matching_pairs), (2, usize::from(cross != same)));
+            if let Some(pair) = rep.top_pairs.first() {
                 assert!((pair.similarity_percent - 100.0).abs() < f64::EPSILON);
             }
-        }
-        let synth = [
-            ("a", vec![1, 2, 3, 4]),
-            ("b", vec![1, 2, 3]),
-            ("c", vec![3, 5, 6, 7]),
-        ]
-        .into_iter()
-        .map(|(p, features)| Candidate {
-            path: Path::new(p),
-            name: "function",
-            line: 1,
-            fingerprint: Fingerprint {
-                tokens: 50,
-                lines: 5,
-                features,
-            },
+            let thresh = f64::from(step.saturating_mul(25)) / 100.0;
+            let paths = ["a.rs", "b.rs", "c.rs"];
+            let (mut elig, mut cands) = (Vec::new(), Vec::with_capacity(specs.len()));
+            for (ok, pi, mut fs) in specs {
+                fs.sort_unstable();
+                fs.dedup();
+                if ok {
+                    elig.push((paths[pi], fs.clone()));
+                }
+                cands.push(Candidate { path: Path::new(paths[pi]), name: "f", line: 1, fingerprint: Fingerprint { tokens: if ok { 50 } else { 1 }, lines: 5, features: fs } });
+            }
+            let mut want = 0_usize;
+            for (i, (p1, f1)) in elig.iter().enumerate() {
+                for (p2, f2) in elig.iter().skip(i.saturating_add(1)) {
+                    let inter = f1.iter().filter(|f| f2.contains(f)).count();
+                    let union = f1.len().saturating_add(f2.len()).saturating_sub(inter);
+                    if cross != (p1 == p2) && union > 0 && ratio(inter, union) >= thresh {
+                        want = want.saturating_add(1);
+                    }
+                }
+            }
+            let synth = CloneReport::compare(cands, &Clones { similarity_threshold: thresh, cross_file: cross, ..Clones::default() }, 10);
+            assert_eq!((synth.functions_compared, synth.matching_pairs), (elig.len(), want));
         })
-        .collect();
-        let cfg = Clones {
-            similarity_threshold: 0.75,
-            ..Clones::default()
-        };
-        assert_eq!(CloneReport::compare(synth, &cfg, 10).matching_pairs, 1);
-        Ok(())
+        .settings(
+            Settings::new()
+                .test_cases(16)
+                .database(Database::Disabled)
+                .suppress_health_check([HealthCheck::TooSlow]),
+        )
+        .run();
     }
 }

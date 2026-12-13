@@ -486,11 +486,13 @@ pub fn run(root: &Path, base: Option<&str>, require_lock: bool) -> Result<bool, 
 
 #[cfg(test)]
 mod tests {
+    use hegel::{Database, HealthCheck, Hegel, Settings, generators as gs};
+
     use super::*;
 
     fn lock_doc(ver: &str, src: Option<&str>, cs: Option<&str>, extra: &str) -> String {
-        let s = src.map_or(String::new(), |v| format!("source = \"{v}\"\n"));
-        let c = cs.map_or(String::new(), |v| format!("checksum = \"{v}\"\n"));
+        let s = src.map_or_else(String::new, |v| format!("source = \"{v}\"\n"));
+        let c = cs.map_or_else(String::new, |v| format!("checksum = \"{v}\"\n"));
         format!(
             "version = 4\n[[package]]\nname = \"rivetkit\"\nversion = \"{ver}\"\n{s}{c}[[package]]\nname = \"rivetkit-core\"\nversion = \"{ver}\"\n{s}{c}{extra}"
         )
@@ -506,79 +508,77 @@ mod tests {
         let cfg = format!(
             "pub const RIVETKIT_VERSION: &str = \"{ver}\";\npub const RIVETKIT_CHANNEL: &[RivetkitRelease] = &[{body}];\n"
         );
-        let (v, e) = parse_channel(&cfg, "head").unwrap_or_default();
+        let (version, entries) = parse_channel(&cfg, "head").unwrap();
         TreeState {
-            lock: parse_identities(&lock_doc(ver, Some(REGISTRY), Some(&cs), ""), "head")
-                .unwrap_or_default(),
-            version: v,
-            entries: e,
+            lock: parse_identities(&lock_doc(ver, Some(REGISTRY), Some(&cs), ""), "head").unwrap(),
+            version,
+            entries,
             storage: parse_storage_version(
                 &format!("pub const STORAGE_VERSION: u32 = {storage};\n"),
                 "head",
             )
-            .unwrap_or(0),
+            .unwrap(),
         }
     }
 
     #[test]
     fn validates_channel_transitions_and_locks() {
-        let base = state("3.1.1", 'a', &[("3.1.1", 4)], 4);
-        let bumped = state("3.2.0", 'a', &[("3.1.1", 4), ("3.2.0", 5)], 5);
-        for (b, h) in [
-            (None, &base),
-            (Some(&base), &base),
-            (Some(&base), &bumped),
-            (Some(&base), &state("3.1.1", 'a', &[("3.1.1", 4)], 5)),
-            (Some(&bumped), &state("3.2.0", 'a', &[("3.2.0", 5)], 5)),
-        ] {
-            assert_eq!(compare(b, h), Ok(()));
-        }
-        for (h, msg) in [
-            (
-                state("3.2.0", 'a', &[("3.2.0", 4)], 4),
-                "without a storage version bump",
-            ),
-            (
-                state("3.1.1", 'b', &[("3.1.1", 4)], 4),
-                "without a storage version bump",
-            ),
-            (state("3.1.0", 'a', &[("3.1.0", 5)], 5), "is downgraded"),
-            (
-                state("3.1.1-rc.1", 'b', &[("3.1.1-rc.1", 5)], 5),
-                "is downgraded",
-            ),
-            (
-                state("3.1.1", 'b', &[("3.1.1", 5)], 5),
-                "not above the base's last entry",
-            ),
-            (
-                state("3.2.0", 'a', &[("3.1.1", 4), ("3.1.9", 5), ("3.2.0", 6)], 6),
-                "append exactly one entry",
-            ),
-        ] {
-            assert!(compare(Some(&base), &h).is_err_and(|e| e.contains(msg)));
-        }
-        let a: String = std::iter::repeat_n('a', 64).collect();
-        let dup = format!(
-            "[[package]]\nname = \"rivetkit\"\nversion = \"3.0.0\"\nsource = \"{REGISTRY}\"\nchecksum = \"{a}\"\n"
-        );
-        for (doc, msg) in [
-            (
-                lock_doc("3.1.1", Some("git+https://x"), None, ""),
-                "not the crates.io registry",
-            ),
-            (lock_doc("3.1.1", None, None, ""), "is locked from a path"),
-            (
-                lock_doc("3.1.1", Some(REGISTRY), None, ""),
-                "has no checksum",
-            ),
-            (
-                lock_doc("3.1.1", Some(REGISTRY), Some(&a), &dup),
-                "2 `rivetkit` entries",
-            ),
-        ] {
-            assert!(parse_identities(&doc, "head").is_err_and(|e| e.contains(msg)));
-        }
-        assert!(parse_channel("pub const RIVETKIT_VERSION: &str = \"3.1.1\";\npub const RIVETKIT_CHANNEL: &[RivetkitRelease] = &[OTHER];\n", "head").is_err_and(|e| e.contains("something other than RivetkitRelease literals")));
+        Hegel::new(|tc| {
+            let (minor, delta, cs_diff, s_delta) = tc.draw(hegel::tuples!(
+                gs::integers::<u8>().min_value(1).max_value(3),
+                gs::integers::<u8>().max_value(3),
+                gs::booleans(),
+                gs::integers::<u8>().max_value(2)
+            ));
+            let (extra, has_base, fault, bad_ch) = tc.draw(hegel::tuples!(
+                gs::booleans(), gs::booleans(), gs::integers::<u8>().max_value(4), gs::booleans()
+            ));
+            let (bv, mv) = (format!("3.{minor}.1"), format!("3.{minor}.9"));
+            let hv = match delta {
+                0 => format!("3.{}.1", minor.saturating_sub(1)),
+                1 => format!("3.{minor}.1-rc.1"),
+                2 => bv.clone(),
+                _ => format!("3.{}.0", minor.saturating_add(1)),
+            };
+            let hs = 4_u32.saturating_add(u32::from(s_delta));
+            let base = state(&bv, 'a', &[(&bv, 4)], 4);
+            let entries = if delta == 3 && s_delta == 2 && extra {
+                vec![(bv.as_str(), 4), (mv.as_str(), 5), (hv.as_str(), 6)]
+            } else if delta == 3 && s_delta > 0 {
+                vec![(bv.as_str(), 4), (hv.as_str(), hs)]
+            } else if delta == 2 && !cs_diff {
+                vec![(bv.as_str(), 4)]
+            } else {
+                vec![(hv.as_str(), hs)]
+            };
+            let head = state(&hv, if cs_diff { 'b' } else { 'a' }, &entries, hs);
+            let want = !has_base || (delta == 2 && !cs_diff) || (delta == 3 && s_delta > 0 && !(s_delta == 2 && extra));
+            assert_eq!(compare(has_base.then_some(&base), &head).is_ok(), want);
+            let hex_a: String = std::iter::repeat_n('a', 64).collect();
+            let dup = format!("[[package]]\nname = \"rivetkit\"\nversion = \"3.0.0\"\nsource = \"{REGISTRY}\"\nchecksum = \"{hex_a}\"\n");
+            let (doc, msg) = match fault {
+                0 => (lock_doc(&bv, Some(REGISTRY), Some(&hex_a), ""), None),
+                1 => (lock_doc(&bv, Some("git+https://x"), None, ""), Some("not the crates.io registry")),
+                2 => (lock_doc(&bv, None, None, ""), Some("is locked from a path")),
+                3 => (lock_doc(&bv, Some(REGISTRY), None, ""), Some("has no checksum")),
+                _ => (lock_doc(&bv, Some(REGISTRY), Some(&hex_a), &dup), Some("2 `rivetkit` entries")),
+            };
+            let res = parse_identities(&doc, "head");
+            if let Some(m) = msg {
+                assert!(res.is_err_and(|e| e.contains(m)));
+            } else {
+                assert!(res.is_ok());
+            }
+            let body = if bad_ch { "OTHER".to_owned() } else { format!("RivetkitRelease{{rivetkit:\"{bv}\",from_storage:4}}") };
+            let cfg = format!("pub const RIVETKIT_VERSION: &str = \"{bv}\";\npub const RIVETKIT_CHANNEL: &[RivetkitRelease] = &[{body}];\n");
+            assert_eq!(parse_channel(&cfg, "head").is_ok(), !bad_ch);
+        })
+        .settings(
+            Settings::new()
+                .test_cases(16)
+                .database(Database::Disabled)
+                .suppress_health_check([HealthCheck::TooSlow]),
+        )
+        .run();
     }
 }

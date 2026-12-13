@@ -1,8 +1,0 @@
-[
-  ["crate_cycle(A) :-", "crate_dep(1,2). crate_cycle(A) :-", "defines scanned predicate `crate_dep`"],
-  ["crate_cycle(A) :-", "crate_dep(X,Y) :- reaches(X,Y). crate_cycle(A) :-", "defines scanned predicate `crate_dep`"],
-  ["crate_cycle(A) :-", "other(A) :-", "no rule for output crate_cycle"],
-  ["crate_dep(A, B)", "crate_deps(A, B)", "unknown input crate_deps"],
-  ["sm_state(M, S)", "sm_state(M, S, M)", "reads sm_state with arity 3"],
-  ["crate_dep(A, B)", "never_waived(A, B)", "unknown input never_waived"]
-]

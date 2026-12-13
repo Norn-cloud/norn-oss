@@ -350,16 +350,75 @@ pub fn run(root: &Path, manifest: Option<&Path>, check: Option<&Path>) -> Result
 }
 
 #[cfg(test)]
-#[rustfmt::skip]
 mod tests {
+    use hegel::{Database, HealthCheck, Hegel, Settings, generators as gs};
+
     use super::*;
-    #[test] fn enforces_budgets_and_shrink_only_ceilings() -> Result<(), Box<dyn std::error::Error>> {
-        let (dir, sample) = (tempfile::tempdir()?, "[[artifact]]\nname = \"norn\"\nmax_bytes = 10\npaths = [\"target/release/norn\", \"alt/norn\"]\n[[artifact]]\nname = \"w\"\nmax_bytes = 8\npaths = [\"target/w\"]\n[[directory]]\nname = \"fx\"\nmax_bytes = 12\npaths = [\"crates/*/tests/fixtures\"]\n");
-        let (root, manifest, bin) = (dir.path(), dir.path().join("b.toml"), dir.path().join("target/release/norn"));
-        std::fs::write(&manifest, sample)?; std::fs::create_dir_all(root.join("target/release"))?; std::fs::create_dir_all(root.join("crates/a/tests/fixtures"))?; std::fs::write(root.join("crates/a/tests/fixtures/t.json"), b"0123456789")?;
-        for (bytes, target, want) in [(None, None, (1, 0)), (None, Some("target/release/norn"), (1, 0)), (Some(b"0123456789".as_slice()), None, (2, 0)), (Some(b"01234567890".as_slice()), Some("target/release/norn"), (0, 1))] { if let Some(d) = bytes { std::fs::write(&bin, d)?; } else if bin.exists() { std::fs::remove_file(&bin)?; } let (p, f) = check_manifest(root, &manifest, target.map(Path::new))?; assert_eq!((p.len(), f.len()), want); }
-        std::fs::remove_file(&bin)?; std::fs::write(root.join("crates/a/tests/fixtures/t2.json"), b"012")?; assert_eq!(check_manifest(root, &manifest, None)?.1.len(), 1);
-        assert!(matches_rel_path("target/release/norn", "target/release/norn")); assert!(matches_rel_path("/x/target/release/norn", "target/release/norn")); assert!(!matches_rel_path("my-target/release/norn", "target/release/norn"));
-        for (next, want) in [(sample.replace("10", "9"), None), (sample.replace("10", "11"), Some("baseline-raised-count")), (sample.replace("12", "13"), Some("baseline-raised-count")), (sample.replace(", \"alt/norn\"", ""), Some("baseline-removed-entry")), ("[[artifact]]\nname = \"norn\"\nmax_bytes = 10\npaths = [\"target/release/norn\", \"alt/norn\"]\n".to_owned(), Some("baseline-removed-entry"))] { assert_eq!(monotonic(sample, &next)?.first().map(|v| v.rule), want); }
-        Ok(()) }
+
+    #[test]
+    fn enforces_budgets_and_shrink_only_ceilings() {
+        Hegel::new(|tc| {
+            let (bin_cap, dir_cap, next_cap, bin_size) = tc.draw(hegel::tuples!(
+                gs::integers::<u64>().min_value(1).max_value(16),
+                gs::integers::<u64>().min_value(1).max_value(16),
+                gs::integers::<u64>().min_value(1).max_value(20),
+                gs::optional(gs::integers::<usize>().max_value(20))
+            ));
+            let (use_target, drop_alt, drop_dir, slash) = tc.draw(hegel::tuples!(
+                gs::booleans(),
+                gs::booleans(),
+                gs::booleans(),
+                gs::booleans()
+            ));
+            let dir_sizes = tc.draw(gs::vecs(gs::integers::<usize>().max_value(10)).max_size(3));
+            let dir = tempfile::tempdir().unwrap();
+            let (root, manifest) = (dir.path(), dir.path().join("b.toml"));
+            let dir_toml = format!("[[directory]]\nname = \"fx\"\nmax_bytes = {dir_cap}\npaths = [\"crates/*/fx\"]\n");
+            let sample = format!("[[artifact]]\nname = \"norn\"\nmax_bytes = {bin_cap}\npaths = [\"target/norn\", \"alt/norn\"]\n{dir_toml}");
+            std::fs::write(&manifest, &sample).unwrap();
+            std::fs::create_dir_all(root.join("crates/a/fx")).unwrap();
+            for (i, &n) in dir_sizes.iter().enumerate() {
+                std::fs::write(root.join(format!("crates/a/fx/f{i}")), vec![b'y'; n]).unwrap();
+            }
+            if let Some(n) = bin_size {
+                std::fs::create_dir_all(root.join("target")).unwrap();
+                std::fs::write(root.join("target/norn"), vec![b'x'; n]).unwrap();
+            }
+            let use_target = use_target && bin_size.is_some();
+            let target = use_target.then_some(Path::new("target/norn"));
+            let (p, f) = check_manifest(root, &manifest, target).unwrap();
+            let over = bin_size.is_some_and(|n| u64::try_from(n).unwrap() > bin_cap);
+            let total = dir_sizes.iter().fold(0_u64, |a, &n| a.saturating_add(u64::try_from(n).unwrap()));
+            let want = if use_target {
+                if over { (0, 1) } else { (1, 0) }
+            } else {
+                (
+                    usize::from(bin_size.is_some() && !over).saturating_add(usize::from(total <= dir_cap)),
+                    usize::from(over).saturating_add(usize::from(total > dir_cap)),
+                )
+            };
+            assert_eq!((p.len(), f.len()), want);
+            let rel = format!("{}target/norn", if slash { "x/" } else { "x-" });
+            assert_eq!(matches_rel_path(&rel, "target/norn"), slash);
+            let paths = if drop_alt { "[\"target/norn\"]" } else { "[\"target/norn\", \"alt/norn\"]" };
+            let next = format!("[[artifact]]\nname = \"norn\"\nmax_bytes = {next_cap}\npaths = {paths}\n{}", if drop_dir { "" } else { &dir_toml });
+            let rules: Vec<&str> = monotonic(&sample, &next).unwrap().into_iter().map(|v| v.rule).collect();
+            let want_rules: Vec<&str> = [
+                (next_cap > bin_cap, "baseline-raised-count"),
+                (drop_alt, "baseline-removed-entry"),
+                (drop_dir, "baseline-removed-entry"),
+            ]
+            .into_iter()
+            .filter_map(|(on, r)| on.then_some(r))
+            .collect();
+            assert_eq!(rules, want_rules);
+        })
+        .settings(
+            Settings::new()
+                .test_cases(16)
+                .database(Database::Disabled)
+                .suppress_health_check([HealthCheck::TooSlow]),
+        )
+        .run();
+    }
 }

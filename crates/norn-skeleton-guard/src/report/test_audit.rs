@@ -497,73 +497,65 @@ fn git_text(root: &Path, args: &[&str]) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    use hegel::{Database, HealthCheck, Hegel, Settings, generators as gs};
+
+    use super::super::{Sections, scan};
     use super::*;
 
     #[test]
-    fn detects_markers_and_distinguishes_example_loops() -> Result<(), Box<dyn std::error::Error>> {
-        let cases = super::super::scan::test_functions(include_str!(
-            "../../tests/fixtures/test_markers.rs.txt"
-        ))?;
-        let [structured, plain] = cases.as_slice() else {
-            return Err("expected two cases".into());
-        };
-        assert_eq!(structured.paradigms, Paradigm::ALL.into_iter().collect());
-        assert!(structured.is_allowed(&Tests {
-            allowed_paradigms: vec![Paradigm::Dpor],
-            ..Tests::default()
-        }));
-        assert!(plain.paradigms.is_empty());
-        assert!(!plain.is_allowed(&Tests::default()));
-        Ok(())
-    }
-
-    #[test]
-    fn shared_scan_preserves_test_paradigms() -> Result<(), Box<dyn std::error::Error>> {
-        use super::super::{Sections, scan};
-        let source = concat!(
-            "verus! { spec fn h(x: int) -> int { x } proof fn a() {} broadcast proof fn b() {} }\n",
-            "verus! { spec fn s() -> bool { true } }\n",
-            "proptest::proptest! { #[test] fn p(x in 0..10u32) { assert!(x < 10); } }\n",
-            "#[test] fn tk() { norn_testkit::check_property(&s, &g, |_| Ok(())); norn_testkit::check(&s, m); norn_testkit::run(&s, m); check_cell_host::<C>(&s); }\n",
-            "#[test] fn snap() { insta::assert_snapshot!(render(), @\"ok\"); }\n",
-            "#[test] fn tbl() { for (i, e) in [(1, 2), (2, 3)] { assert_eq!(i + 1, e); } }\n",
-        );
-        let temp = tempfile::tempdir()?;
-        let root = temp.path();
-        let cache = root.join("cache");
-        let path = Path::new("crates/demo/src/lib.rs");
-        std::fs::create_dir_all(root.join("crates/demo/src"))?;
-        std::fs::write(root.join(path), source)?;
-        let sections = Sections {
-            tests: true,
-            ..Sections::default()
-        };
-        let mut report = scan::Scan::run(root, Some(&cache), sections)?;
-        let tests = report.files.remove(path).ok_or("missing test file")?.tests;
-        assert_eq!(tests, scan::test_functions(source)?);
-        let (_, stats) = crate::ci::cache::scan_summaries(root, Some(&cache), None, None)?;
-        assert_eq!((stats.cache_hits, stats.cache_misses), (1, 0));
-        std::fs::write(root.join(path), "#[test] fn changed() {}")?;
-        let changed = scan::Scan::run(root, Some(&cache), sections)?;
-        assert_eq!(changed.stats.cache_misses, 1);
-        assert_eq!(
-            changed.files.get(path).ok_or("missing edit")?.tests.len(),
-            1
-        );
-        let mut audit = TestAudit::new();
-        audit.record(path, tests, &Tests::default());
-        assert_eq!(audit.total_tests, 7);
-        assert_eq!(audit.plain_examples, 0);
-        assert!(audit.disallowed_tests.is_empty());
-        for (p, n) in [
-            (Paradigm::Verus, 3),
-            (Paradigm::Proptest, 2),
-            (Paradigm::ExpectTest, 1),
-            (Paradigm::Table, 1),
-        ] {
-            assert_eq!(audit.by_paradigm.get(&p), Some(&n), "{p:?}");
-        }
-        assert!(!audit.fails(false, TestMode::Ratchet));
-        Ok(())
+    fn detects_markers_and_preserves_shared_scan_paradigms() {
+        Hegel::new(|tc| {
+            let flags = tc.draw(gs::vecs(gs::booleans()).min_size(6).max_size(6));
+            let (shadowed, add_verus, add_prop, strict, deny) = tc.draw(hegel::tuples!(
+                gs::booleans(), gs::booleans(), gs::booleans(), gs::booleans(), gs::booleans()
+            ));
+            let snippets = [
+                "hegel::Hegel::new(f).run();",
+                "norn_testkit::check(&s, m);",
+                "insta::allow_duplicates! { insta::assert_snapshot!(o, @\"s\"); }",
+                "DporExplorer::default().explore();",
+                "verus! { proof fn s() {} }",
+                "let t = [1, 2]; for x in t.iter() { assert!(x > 0); }",
+            ];
+            let mut body: Vec<&str> = flags.iter().copied().zip(snippets).filter_map(|(on, s)| on.then_some(s)).collect();
+            if shadowed {
+                body.push("let c = [1]; { let c = 0..2; for n in c { assert!(n < 2); } } let _ = \"hegel proptest verus DporExplorer\";");
+            }
+            let mut parts = vec![format!("#[test] fn sample() {{ {} }}", body.join(" "))];
+            if add_verus {
+                parts.push("verus! { spec fn h(x: int) -> int { x } proof fn a() {} }".to_owned());
+            }
+            if add_prop {
+                parts.push("proptest::proptest! { #[test] fn p(x in 0..2u32) { assert!(x < 2); } }".to_owned());
+            }
+            let src = parts.join("\n");
+            let temp = tempfile::tempdir().unwrap();
+            let (root, cache, path) = (temp.path(), temp.path().join("cache"), Path::new("crates/demo/src/lib.rs"));
+            std::fs::create_dir_all(root.join("crates/demo/src")).unwrap();
+            std::fs::write(root.join(path), &src).unwrap();
+            let sec = Sections { tests: true, ..Sections::default() };
+            let tests = scan::Scan::run(root, Some(&cache), sec).unwrap().files.remove(path).unwrap().tests;
+            assert_eq!(tests, scan::test_functions(&src).unwrap());
+            let (_, stats) = crate::ci::cache::scan_summaries(root, Some(&cache), None, None).unwrap();
+            assert_eq!((stats.cache_hits, stats.cache_misses), (1, 0));
+            let want_set: BTreeSet<Paradigm> = Paradigm::ALL.into_iter().zip(flags.iter().copied()).filter_map(|(k, on)| on.then_some(k)).collect();
+            assert_eq!(tests[0].paradigms, want_set);
+            assert_eq!(tests[0].is_allowed(&Tests { allowed_paradigms: vec![Paradigm::Dpor], ..Tests::default() }), flags[3]);
+            let mut audit = TestAudit::new();
+            audit.record(path, tests, &Tests::default());
+            let plain = usize::from(want_set.is_empty());
+            assert_eq!(audit.total_tests, 1_usize.saturating_add(usize::from(add_verus)).saturating_add(usize::from(add_prop)));
+            assert_eq!((audit.plain_examples, audit.disallowed_tests.len()), (plain, plain));
+            assert_eq!(audit.by_paradigm.get(&Paradigm::Verus).copied(), Some(usize::from(flags[4]).saturating_add(usize::from(add_verus))));
+            assert_eq!(audit.by_paradigm.get(&Paradigm::Proptest).copied(), Some(usize::from(flags[1]).saturating_add(usize::from(add_prop))));
+            assert_eq!(audit.fails(strict, if deny { TestMode::Deny } else { TestMode::Advisory }), (strict || deny) && plain > 0);
+        })
+        .settings(
+            Settings::new()
+                .test_cases(16)
+                .database(Database::Disabled)
+                .suppress_health_check([HealthCheck::TooSlow]),
+        )
+        .run();
     }
 }

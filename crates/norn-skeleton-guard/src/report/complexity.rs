@@ -306,30 +306,69 @@ impl Complexity {
 
 #[cfg(test)]
 mod tests {
+    use hegel::{Database, HealthCheck, Hegel, Settings, generators as gs};
+
     use super::*;
 
     #[test]
-    fn measures_body_decisions_and_merges_lcov() -> Result<(), Box<dyn std::error::Error>> {
-        let syntax = syn::parse_str::<syn::ItemFn>(
-            "fn name() -> Result<(), ()> {\n \
-            if a && b { work()?; }\n match c { 1 if d => {}, _ => {} }\n \
-            for i in items { visit(i); }\n let Some(x) = input else { return Ok(()); };\n \
-            fn nested() { if a || b {} }\n Ok(())\n}",
-        )?;
-        let function = FunctionMetrics::measure(&syntax.sig, &syntax.block);
-        assert_eq!(function.line, 1);
-        assert_eq!(function.first_body_line..=function.last_body_line, 1..=8);
-        assert_eq!(function.cyclomatic, 8);
-        let coverage = Coverage::parse(
-            Path::new("/repo"),
-            "SF:./a.rs\nDA:2,0\nDA:3,0\nDA:20,1\nend_of_record\nSF:/repo/a.rs\nDA:2,3,check\nend_of_record\n",
-        )?;
-        let for_file = |path| coverage.for_function(Path::new(path), &function);
-        let covered = for_file("a.rs").ok_or("missing coverage")?;
-        assert!((covered - 0.5).abs() < f64::EPSILON);
-        assert!((crap(function.cyclomatic, covered) - 16.0).abs() < f64::EPSILON);
-        assert!(for_file("b.rs").is_none());
-        assert!(Coverage::parse(Path::new("/repo"), "DA:2,1").is_err());
-        Ok(())
+    fn measures_body_decisions_and_merges_lcov() {
+        Hegel::new(|tc| {
+            let stmts = tc.draw(gs::vecs(gs::integers::<u8>().max_value(6)).max_size(6));
+            let nested = tc.draw(gs::booleans());
+            let pair = hegel::tuples!(gs::booleans(), gs::booleans());
+            let hits = tc.draw(gs::vecs(pair).max_size(6));
+            let (mut lines, mut cc) = (vec!["fn f() -> Result<(), ()> {"], 1_u32);
+            for k in stmts {
+                let (s, d) = match k {
+                    0 => ("if a && b { work()?; }", 3_u32),
+                    1 => ("match c { 1 if d => {}, _ => {} }", 2),
+                    2 => ("for i in items { visit(i); }", 1),
+                    3 => ("while ok { step(); }", 1),
+                    4 => ("loop { break; }", 1),
+                    5 => ("let Some(x) = input else { return Ok(()); };", 1),
+                    _ => ("let _ = a || b;", 1),
+                };
+                lines.push(s);
+                cc = cc.saturating_add(d);
+            }
+            if nested {
+                lines.push("fn nested() { if a || b {} }");
+            }
+            lines.extend(["Ok(())", "}"]);
+            let total = lines.len();
+            let syntax = syn::parse_str::<syn::ItemFn>(&lines.join("\n")).unwrap();
+            let func = FunctionMetrics::measure(&syntax.sig, &syntax.block);
+            assert_eq!(func.cyclomatic, cc);
+            assert_eq!(func.first_body_line..=func.last_body_line, 1..=total);
+            let mut lcov = vec!["SF:./a.rs".to_owned(), "DA:99,1".to_owned()];
+            for (i, &(a, _)) in hits.iter().enumerate() {
+                lcov.push(format!("DA:{},{}", i.saturating_add(2), u8::from(a)));
+            }
+            lcov.extend(["end_of_record".to_owned(), "SF:/repo/a.rs".to_owned()]);
+            for (i, &(_, b)) in hits.iter().enumerate() {
+                lcov.push(format!("DA:{},{},t", i.saturating_add(2), u8::from(b)));
+            }
+            lcov.push("end_of_record".to_owned());
+            let cov = Coverage::parse(Path::new("/repo"), &lcov.join("\n")).unwrap();
+            let n = hits.len().min(total.saturating_sub(1));
+            let got = cov.for_function(Path::new("a.rs"), &func);
+            if n == 0 {
+                assert!(got.is_none());
+            } else {
+                let c = hits.iter().take(n).filter(|&&(a, b)| a || b).count();
+                let val = got.unwrap();
+                assert!((val - ratio(c, n)).abs() < 1e-12 && crap(cc, val) >= f64::from(cc));
+            }
+            assert_eq!(crap(cc, 1.0).to_bits(), f64::from(cc).to_bits());
+            assert!(cov.for_function(Path::new("b.rs"), &func).is_none());
+            assert!(Coverage::parse(Path::new("/repo"), "DA:2,1").is_err());
+        })
+        .settings(
+            Settings::new()
+                .test_cases(16)
+                .database(Database::Disabled)
+                .suppress_health_check([HealthCheck::TooSlow]),
+        )
+        .run();
     }
 }

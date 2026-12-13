@@ -1,8 +1,0 @@
-[
-  ["checked_next_version", "other_symbol"],
-  ["successor(version, r)", "true"],
-  ["left == right", "true"],
-  ["next as int == version as int + 1", "next > version"],
-  ["version == u64::MAX", "true"],
-  ["version.checked_add(1)", "Some(version.wrapping_add(1))"]
-]

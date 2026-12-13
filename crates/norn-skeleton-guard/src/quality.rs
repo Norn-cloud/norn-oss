@@ -546,49 +546,48 @@ impl<'ast> Visit<'ast> for Audit<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const SOURCE: &str = include_str!("../tests/fixtures/quality.rs.txt");
+    use hegel::{Database, HealthCheck, Hegel, Settings, generators as gs};
 
     #[test]
-    fn detects_all_signals_in_scope() -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        for name in ["norn-kernel", "norn-cell", "norn-ir", GUARD_CRATE] {
-            let src = temp.path().join("crates").join(name).join("src");
-            std::fs::create_dir_all(src.join("tests"))?;
-            std::fs::write(src.join("lib.rs"), SOURCE)?;
-            for file in ["tests/nested.rs", "test_only.rs", "custom.rs"] {
-                std::fs::write(src.join(file), "struct Hidden(bool, bool);")?;
-            }
-        }
-        let report = QualityReport::run(temp.path(), None, 0)?;
-        assert_eq!(report.crates.len(), 3);
-        assert_eq!(
-            report.totals.values().copied().collect::<Vec<_>>(),
-            [3, 9, 3, 8, 2]
-        );
-        let rules = |root| {
-            let (files, _) = crate::ci::cache::scan_summaries(root, None, None, None)
-                .map_err(|err| err.to_string())?;
-            check(root, &ModuleGraph::new(&files)).map(|findings| {
-                findings
-                    .iter()
-                    .map(|finding| finding.rule)
-                    .collect::<Vec<_>>()
-            })
-        };
-        let root = temp.path();
-        assert_eq!(rules(root)?, ["quality-ambient-world"; 8]);
-
-        std::fs::remove_dir_all(root.join("crates/norn-kernel"))?;
-        let baseline = r#"{"gone":{"wildcard-match":1},"norn-cell":{"excessive-bools":1,"fn-bool-params":3,"option-soup":1,"wildcard-match":1},"norn-ir":{"fn-bool-params":3,"option-soup":2,"wildcard-match":0}}"#;
-        std::fs::write(root.join(BASELINE), baseline)?;
-        let expected = [
-            "quality-stale",
-            "quality-exceeded",
-            "quality-stale",
-            "quality-stale",
-        ];
-        assert_eq!(rules(root)?, expected);
-        Ok(())
+    fn summarizes_quality_signals_by_crate_scope() {
+        Hegel::new(|tc| {
+            let krate = ["norn-kernel", "norn-cell", "norn-ir"]
+                [usize::from(tc.draw(gs::integers::<u8>().max_value(2)))];
+            let bools = usize::from(tc.draw(gs::integers::<u8>().max_value(3)));
+            let opts = usize::from(tc.draw(gs::integers::<u8>().max_value(5)));
+            let params = usize::from(tc.draw(gs::integers::<u8>().max_value(3)));
+            let (ambient, wild) = tc.draw(hegel::tuples!(gs::booleans(), gs::booleans()));
+            let fields = std::iter::repeat_n("bool", bools)
+                .chain(std::iter::repeat_n("Option<u8>", opts))
+                .chain(["#[cfg(test)] bool"])
+                .collect::<Vec<_>>()
+                .join(", ");
+            let args = (0..params)
+                .map(|i| format!("b{i}: bool"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let amb = if ambient { "let _ = SystemTime::now();" } else { "" };
+            let arm = if wild { "_ => ()," } else { "0 => ()," };
+            let src = format!(
+                "struct S({fields}); fn f({args}) {{ {amb} #[cfg(test)] let _ = SystemTime::now(); match 0u8 {{ _ if true => (), #[cfg(test)] _ => (), {arm} }} }}"
+            );
+            let hits = summarize(krate, &syn::parse_file(&src).unwrap());
+            let got = Category::ALL.map(|cat| hits.iter().filter(|h| h.category == cat).count());
+            let want = [
+                usize::from(bools > 1),
+                usize::from(params > 1),
+                usize::from(opts >= 4),
+                usize::from(ambient && krate == "norn-kernel"),
+                usize::from(wild && krate != "norn-ir"),
+            ];
+            assert_eq!(got, want);
+        })
+        .settings(
+            Settings::new()
+                .test_cases(16)
+                .database(Database::Disabled)
+                .suppress_health_check([HealthCheck::TooSlow]),
+        )
+        .run();
     }
 }

@@ -267,34 +267,96 @@ impl Config {
 }
 
 #[cfg(test)]
-#[rustfmt::skip]
 mod tests {
     use super::*;
-    use Paradigm::{ExpectTest, Proptest, Table};
+    use hegel::{Database, HealthCheck, Hegel, Settings, generators as gs};
+
+    const PARADIGMS: [(&str, Paradigm); 8] = [
+        ("hegel", Paradigm::Hegel),
+        ("proptest", Paradigm::Proptest),
+        ("expect_test", Paradigm::ExpectTest),
+        ("insta", Paradigm::ExpectTest),
+        ("snapshot", Paradigm::ExpectTest),
+        ("dpor", Paradigm::Dpor),
+        ("verus", Paradigm::Verus),
+        ("table", Paradigm::Table),
+    ];
+    const MODES: [(&str, TestMode); 3] = [
+        ("advisory", TestMode::Advisory),
+        ("ratchet", TestMode::Ratchet),
+        ("deny", TestMode::Deny),
+    ];
 
     #[test]
-    fn missing_config_defaults_and_explicit_path_wins() -> Result<(), Box<dyn std::error::Error>> {
-        let root = tempfile::tempdir()?;
-        let defaults = Config::load(root.path(), None)?;
-        assert_eq!((defaults.limits.max_file_loc, defaults.limits.max_fn_loc, defaults.limits.max_fn_complexity, defaults.limits.allow_non_doc_comments), (1000, 100, 15, false));
-        assert!((defaults.limits.max_crap - 30.0).abs() < f64::EPSILON && (defaults.clones.similarity_threshold - 0.85).abs() < f64::EPSILON);
-        assert_eq!((defaults.workspace_shape.min_crate_loc, defaults.workspace_shape.max_crate_loc, defaults.workspace_shape.loc_per_crate_band), (500, 25_000, [2000, 20_000]));
-        assert_eq!((defaults.clones.min_tokens, defaults.clones.min_lines, defaults.clones.cross_file, defaults.clones.mode), (50, 5, true, CloneMode::Advisory));
-        assert_eq!((defaults.tests.mode, defaults.tests.allowed_paradigms.as_slice()), (TestMode::Advisory, Paradigm::ALL.as_slice()));
-        let other = root.path().join("other.toml");
-        assert!(Config::load(root.path(), Some(&other)).is_err());
-        std::fs::write(root.path().join(CONFIG_FILE), "[limits]\nmax_file_loc = 2")?;
-        std::fs::write(&other, "[clones]\nmode = 'deny'\n[tests]\nmode = 'ratchet'\nallowed_paradigms = ['table', 'proptest', 'expect_test', 'insta']")?;
-        assert_eq!(Config::load(root.path(), None)?.limits.max_file_loc, 2);
-        let explicit = Config::load(root.path(), Some(&other))?;
-        assert_eq!((explicit.limits.max_file_loc, explicit.clones.mode, explicit.tests.mode, explicit.tests.allowed_paradigms.as_slice()), (1000, CloneMode::Deny, TestMode::Ratchet, [Table, Proptest, ExpectTest, ExpectTest].as_slice()));
-        Ok(())
-    }
-
-    #[test]
-    fn invalid_config_fails() {
-        for text in ["[limits]\nmax_crap = nan", "[clones]\nsimilarity_threshold = 1.1", "[workspace_shape]\nloc_per_crate_band = [2, 1]", "[limits]\nmax_fn_lines = 20", "[tests]\nallowed_paradigms = ['unknown']"] {
-            assert!(Config::parse(text).is_err(), "{text}");
-        }
+    fn load_returns_exactly_the_configs_the_model_accepts() {
+        Hegel::new(|tc| {
+            let (min_c, max_c, lo, hi) = tc.draw(hegel::tuples!(
+                gs::integers::<usize>().max_value(30_000),
+                gs::integers::<usize>().max_value(30_000),
+                gs::integers::<usize>().max_value(30_000),
+                gs::integers::<usize>().max_value(30_000)
+            ));
+            let (crap_i, nan, sim_i, deny) = tc.draw(hegel::tuples!(
+                gs::integers::<i32>().min_value(-3).max_value(60),
+                gs::booleans(),
+                gs::integers::<u32>().max_value(120),
+                gs::booleans()
+            ));
+            let (mode_i, unknown, place) = tc.draw(hegel::tuples!(
+                gs::integers::<usize>().max_value(2),
+                gs::booleans(),
+                gs::integers::<u8>().max_value(3)
+            ));
+            let p_idx = tc.draw(gs::vecs(gs::integers::<usize>().max_value(PARADIGMS.len())).max_size(3));
+            let crap_s = if nan { "nan".to_owned() } else { format!("{crap_i}.5") };
+            let p_names: Vec<String> = p_idx
+                .iter()
+                .map(|i| format!("'{}'", PARADIGMS.get(*i).map_or("unknown", |p| p.0)))
+                .collect();
+            let cm = if deny { "deny" } else { "advisory" };
+            let tm = MODES[mode_i].0;
+            let bogus = if unknown { "bogus = 1\n" } else { "" };
+            let text = format!(
+                "[limits]\nmax_file_loc = {min_c}\nmax_crap = {crap_s}\n{bogus}\
+                 [workspace_shape]\nmin_crate_loc = {min_c}\nmax_crate_loc = {max_c}\nloc_per_crate_band = [{lo}, {hi}]\n\
+                 [clones]\nsimilarity_threshold = {sim_i}e-2\nmode = '{cm}'\n\
+                 [tests]\nmode = '{tm}'\nallowed_paradigms = [{}]\n",
+                p_names.join(", ")
+            );
+            let root = tempfile::tempdir().unwrap();
+            let (other, def) = (root.path().join("other.toml"), root.path().join(CONFIG_FILE));
+            match place {
+                1 => std::fs::write(&def, &text).unwrap(),
+                2 => {
+                    std::fs::write(&other, &text).unwrap();
+                    std::fs::write(&def, "[limits").unwrap();
+                }
+                _ => {}
+            }
+            let loaded = Config::load(root.path(), (place >= 2).then_some(other.as_path()));
+            let p_ok: Option<Vec<Paradigm>> =
+                p_idx.iter().map(|i| PARADIGMS.get(*i).map(|p| p.1)).collect();
+            let valid = !unknown && min_c <= max_c && lo <= hi && !nan && crap_i >= 0 && sim_i <= 100 && p_ok.is_some();
+            match place {
+                0 => assert_eq!(loaded.unwrap().limits.max_file_loc, MAX_NON_TEST_LOC),
+                3 => assert!(loaded.is_err()),
+                _ => {
+                    assert_eq!(loaded.is_ok(), valid);
+                    if let (Ok(cfg), Some(want_p)) = (loaded, p_ok) {
+                        assert_eq!(cfg.workspace_shape.loc_per_crate_band, [lo, hi]);
+                        assert_eq!(cfg.tests.mode, MODES[mode_i].1);
+                        assert_eq!(cfg.tests.allowed_paradigms, want_p);
+                        assert_eq!(cfg.clones.mode == CloneMode::Deny, deny);
+                    }
+                }
+            }
+        })
+        .settings(
+            Settings::new()
+                .test_cases(32)
+                .database(Database::Disabled)
+                .suppress_health_check([HealthCheck::TooSlow]),
+        )
+        .run();
     }
 }

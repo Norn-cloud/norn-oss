@@ -769,58 +769,224 @@ pub(crate) fn frozen_lines(root: &Path, base: Option<&str>, file: &str) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hegel::generators as gs;
+    use hegel::{Database, HealthCheck, Hegel, Settings, TestCase};
 
-    #[test]
-    fn rejects_new_non_code_literals_but_allows_removals() -> Result<(), String> {
-        let old: Literals = parse(r#"{"non_code_literals":["a","b"]}"#, NON_CODE_LITERALS)?;
-        let current: Literals = parse(r#"{"non_code_literals":["b","c"]}"#, NON_CODE_LITERALS)?;
-        let findings = additions(
-            &current.non_code_literals,
-            &old.non_code_literals,
-            NON_CODE_LITERALS,
-            "base",
-        );
-        assert_eq!(findings.len(), 1);
-        assert!(findings.iter().any(|v| v.message.contains("\"c\"")));
-        Ok(())
+    fn settings(cases: u64) -> Settings {
+        Settings::new()
+            .test_cases(cases)
+            .database(Database::Disabled)
+            .suppress_health_check([HealthCheck::TooSlow])
     }
-    #[test]
-    fn laws_keep_ids_and_witness_names() -> Result<(), String> {
-        let style = include_str!("../../../NORN_STYLE.toml");
-        for (guard, count) in [("lint-pin", 1), ("rust-format", 1), ("absent", 0)] {
-            let changed = style.replace(guard, "renamed");
-            assert_eq!(crate::norn_style::monotonic(style, &changed)?.len(), count);
-        }
-        let old = include_str!("../../../LAWS.toml");
-        let current = old.replace("atomic-commit", "new-law").replace(
-            "an_approval_runs_only_the_commit_it_was_granted_for",
-            "new_witness",
-        );
-        let rules: Vec<_> = crate::laws::monotonic(old, &current)?
-            .into_iter()
-            .map(|finding| finding.rule)
+
+    const ESCAPES: [(&str, [usize; 3]); 8] = [
+        ("fn f() { assume(true); }", [1, 0, 0]),
+        ("fn f() { s.assume(true); }", [0, 0, 0]),
+        ("fn f() { admit(); }", [0, 1, 0]),
+        ("fn f() { verus_builtin::admit(); }", [0, 1, 0]),
+        ("fn f() { m::admit(&q, 1); }", [0, 0, 0]),
+        ("#[verifier::external_body] fn f() {}", [0, 0, 1]),
+        ("fn assume(x: bool) {}", [0, 0, 0]),
+        ("fn admit() {}", [0, 0, 0]),
+    ];
+
+    fn words(tc: &TestCase, alphabet: &str) -> BTreeSet<String> {
+        tc.draw(gs::btree_sets(gs::text().alphabet(alphabet).min_size(1).max_size(2)).max_size(3))
+    }
+
+    fn laws_toml(laws: &BTreeMap<String, BTreeSet<String>>) -> String {
+        let laws: Vec<String> = laws
+            .iter()
+            .map(|(id, witnesses)| {
+                let evidence: Vec<String> = witnesses
+                    .iter()
+                    .map(|symbol| format!("{{ path = \"p\", symbol = \"{symbol}\" }}"))
+                    .collect();
+                format!(
+                    "[[law]]\nid = \"{id}\"\nstatement = \"s\"\nproduction_symbol = \"p\"\nmax_escapes = 0\nenforced_by = [{}]\n",
+                    evidence.join(", ")
+                )
+            })
             .collect();
-        assert_eq!(rules, ["law-removed", "law-witness-removed"]);
-        let src = "fn admit(_x: usize) {} fn f(s: &S) { s.admit(&q, 1); m::admit(&q, 1); s.assume(true); } #[verifier::external_body] fn e() { admit(); verus_builtin::admit(); assume(false); }";
-        let facts = crate::laws::summarize(src, &syn::parse_file(src).map_err(|e| e.to_string())?);
-        assert_eq!((facts.assume, facts.admit, facts.external), (1, 2, 1));
-        Ok(())
+        laws.concat()
+    }
+
+    fn style_toml(guards: &BTreeSet<String>, deny: bool) -> String {
+        let guards: Vec<String> = guards.iter().map(|guard| format!("\"{guard}\"")).collect();
+        let mode = if deny { "deny" } else { "ratchet" };
+        format!(
+            "toolchain = \"1\"\nedition = \"2024\"\nminimum_test_mode = \"{mode}\"\nguards = [{}]\n[rustfmt]\nstyle_edition = \"2024\"\nnewline_style = \"Unix\"\n[release]\noverflow-checks = true\nstrip = true\nlto = true\n[sources]\nlints = \"l\"\nlaws = \"l\"\nbudgets = \"l\"\ntests = \"l\"\nproofs = \"l\"\ndocumentation = \"l\"\n",
+            guards.join(", ")
+        )
+    }
+
+    fn check_style_and_escapes(tc: &TestCase) {
+        let guards: BTreeSet<String> = words(tc, "ab")
+            .into_iter()
+            .chain(["zz".to_owned()])
+            .collect();
+        let kept: BTreeSet<String> = guards
+            .iter()
+            .filter(|g| g.as_str() == "zz" || tc.draw(gs::booleans()))
+            .cloned()
+            .collect();
+        let (was_deny, is_deny) = (tc.draw(gs::booleans()), tc.draw(gs::booleans()));
+        let style = crate::norn_style::monotonic(
+            &style_toml(&guards, was_deny),
+            &style_toml(&kept, is_deny),
+        )
+        .unwrap();
+        assert_eq!(
+            style.len(),
+            guards
+                .difference(&kept)
+                .count()
+                .saturating_add(usize::from(was_deny && !is_deny))
+        );
+        let picks = tc.draw(
+            gs::vecs(gs::integers::<usize>().max_value(ESCAPES.len().saturating_sub(1)))
+                .max_size(5),
+        );
+        let source = picks
+            .iter()
+            .map(|p| ESCAPES[*p].0)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let facts = crate::laws::summarize(&source, &syn::parse_file(&source).unwrap());
+        let total = |slot: usize| picks.iter().map(|p| ESCAPES[*p].1[slot]).sum::<usize>();
+        assert_eq!(
+            [facts.assume, facts.admit, facts.external],
+            [total(0), total(1), total(2)]
+        );
     }
 
     #[test]
-    #[rustfmt::skip]
-    fn exempts_new_registry_readmes_and_root_agents_md() -> Result<(), Box<dyn std::error::Error>> {
-        let dir = tempfile::tempdir()?;
-        let root = dir.path();
-        for args in [&["init", "-q"][..], &["config", "user.email", "t@e.com"], &["config", "user.name", "T"]] { git(root, args)?; }
-        std::fs::create_dir_all(root.join("registry/packs/existing"))?; std::fs::write(root.join("registry/packs/existing/README.md"), "old\n")?;
-        git(root, &["add", "."])?; git(root, &["commit", "-q", "-m", "base"])?;
-        std::fs::create_dir_all(root.join("registry/packs/crm/nested"))?;
-        for path in ["AGENTS.md", "NORN_STYLE.md", "registry/README.md", "registry/packs/crm/README.md", "registry/packs/crm/nested/README.md"] { std::fs::write(root.join(path), "doc\n")?; }
-        let check = Comparison { root, commit: "HEAD", blobs: &BTreeMap::new() };
-        for (root_doc, path, bytes, want) in [(false, "registry/README.md", 4096, true), (false, "registry/packs/crm/README.md", 128, true), (false, "registry/packs/crm/README.md", 4097, false), (false, "registry/packs/crm/nested/README.md", 16, false), (false, "registry/packs/existing/README.md", 16, false), (false, "registry/packs/missing/README.md", 16, false), (true, "AGENTS.md", 2048, true), (true, "AGENTS.md", 2049, false), (true, "NORN_STYLE.md", 8192, true), (true, "NORN_STYLE.md", 8193, false), (true, "registry/README.md", 64, false)] {
-            assert_eq!(if root_doc { check.new_root_doc(path, bytes)? } else { check.new_registry_readme(path, bytes)? }, want, "{path}:{bytes}");
-        }
-        Ok(())
+    fn shrink_only_manifests_report_exactly_the_drawn_losses() {
+        Hegel::new(|tc| {
+            let (old, new) = (words(&tc, "abc"), words(&tc, "abc"));
+            let parsed = |set: &BTreeSet<String>| {
+                let doc = serde_json::json!({ "non_code_literals": set }).to_string();
+                parse::<Literals>(&doc, NON_CODE_LITERALS)
+                    .unwrap()
+                    .non_code_literals
+            };
+            let added = additions(&parsed(&new), &parsed(&old), NON_CODE_LITERALS, "base");
+            let quoted: Vec<String> = new.difference(&old).map(|e| format!("{e:?}")).collect();
+            assert_eq!(added.len(), quoted.len());
+            assert!(
+                added
+                    .iter()
+                    .zip(&quoted)
+                    .all(|(f, e)| f.message.contains(e.as_str()))
+            );
+            let sentinel = ("zz".to_owned(), BTreeSet::new());
+            let old_laws: BTreeMap<String, BTreeSet<String>> = words(&tc, "ab")
+                .into_iter()
+                .map(|id| (id, words(&tc, "xy")))
+                .chain([sentinel.clone()])
+                .collect();
+            let (mut expected, mut new_laws) = (Vec::new(), BTreeMap::from([sentinel]));
+            for (id, witnesses) in old_laws.iter().filter(|(id, _)| id.as_str() != "zz") {
+                if tc.draw(gs::booleans()) {
+                    expected.push("law-removed");
+                    continue;
+                }
+                let lost = words(&tc, "xy");
+                expected.extend(witnesses.intersection(&lost).map(|_| "law-witness-removed"));
+                new_laws.insert(id.clone(), witnesses.difference(&lost).cloned().collect());
+            }
+            let laws =
+                crate::laws::monotonic(&laws_toml(&old_laws), &laws_toml(&new_laws)).unwrap();
+            assert_eq!(laws.iter().map(|f| f.rule).collect::<Vec<_>>(), expected);
+            check_style_and_escapes(&tc);
+        })
+        .settings(settings(32))
+        .run();
+    }
+
+    #[test]
+    fn new_docs_are_exempt_only_when_fresh_small_and_well_placed() {
+        Hegel::new(|tc| {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let root = dir.path();
+            let drawn = tc.draw(
+                gs::vecs(hegel::tuples!(
+                    gs::integers::<u8>().max_value(5),
+                    gs::text().alphabet("ab").min_size(1).max_size(2),
+                    gs::booleans(),
+                    gs::booleans(),
+                    gs::integers::<u64>().max_value(9000)
+                ))
+                .max_size(4),
+            );
+            let docs: BTreeMap<String, (u8, bool, bool, u64)> = drawn
+                .into_iter()
+                .map(|(kind, name, in_base, on_disk, bytes)| {
+                    let path = match kind {
+                        0 => "registry/README.md".to_owned(),
+                        1 => format!("registry/packs/{name}/README.md"),
+                        2 => format!("registry/packs/{name}/x/README.md"),
+                        3 => "AGENTS.md".to_owned(),
+                        4 => "NORN_STYLE.md".to_owned(),
+                        _ => format!("crates/{name}/README.md"),
+                    };
+                    (path, (kind, in_base, on_disk, bytes))
+                })
+                .collect();
+            let put = |path: &str| {
+                let file = root.join(path);
+                std::fs::create_dir_all(file.parent().expect("parent")).expect("mkdir");
+                std::fs::write(file, "doc\n").expect("write");
+            };
+            for args in [
+                &["init", "-q"][..],
+                &["config", "user.email", "t@e.com"],
+                &["config", "user.name", "T"],
+            ] {
+                git(root, args).expect("git");
+            }
+            put("seed");
+            for (path, (_, in_base, _, _)) in &docs {
+                if *in_base {
+                    put(path);
+                }
+            }
+            for args in [&["add", "."][..], &["commit", "-q", "-m", "base"]] {
+                git(root, args).expect("git");
+            }
+            for (path, (_, in_base, on_disk, _)) in &docs {
+                if *on_disk {
+                    put(path);
+                } else if *in_base {
+                    std::fs::remove_file(root.join(path)).expect("remove");
+                }
+            }
+            let check = Comparison {
+                root,
+                commit: "HEAD",
+                blobs: &BTreeMap::new(),
+            };
+            for (path, &(kind, in_base, on_disk, bytes)) in &docs {
+                let fresh = on_disk && !in_base;
+                let limit = match kind {
+                    3 => 2048,
+                    4 => 8192,
+                    _ => 0,
+                };
+                let want = (
+                    fresh && kind <= 1 && bytes <= 4096,
+                    fresh && bytes <= limit && limit > 0,
+                );
+                let got = (
+                    check
+                        .new_registry_readme(path, bytes)
+                        .expect("registry readme"),
+                    check.new_root_doc(path, bytes).expect("root doc"),
+                );
+                assert_eq!(got, want, "{path}:{bytes}");
+            }
+        })
+        .settings(settings(8))
+        .run();
     }
 }

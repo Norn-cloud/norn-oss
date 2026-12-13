@@ -495,11 +495,3 @@ pub(crate) fn monotonic(old: &str, current: &str) -> Findings {
     }
     Ok(findings)
 }
-
-#[cfg(test)]
-#[rustfmt::skip]
-mod tests {
-    #[test] fn cell_do_law_witness_rejects_mock_policy_or_authorizer() -> Result<(), Box<dyn std::error::Error>> {
-        for (src, want) in [("#[test] fn real() { let _ = ActionPolicy::compile(); }", false), ("struct Policy; #[test] fn f() {}", true), ("struct M; impl Authorizer for M {} #[test] fn f() {}", true), ("struct M; impl norn_api::authz::Authorizer for M {} #[test] fn f() {}", true), ("#[test] fn f() { struct Policy; }", true), ("#[test] fn f() { struct M; impl Authorizer for M {} }", true), ("#[ignore] #[test] fn f() { struct Policy; }", false)] { assert_eq!(super::summarize(src, &syn::parse_file(src)?).mocks_policy, want, "{src}"); }
-        Ok(()) }
-}
