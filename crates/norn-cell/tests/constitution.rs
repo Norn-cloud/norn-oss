@@ -94,7 +94,8 @@ fn generated() -> Vec<Value> {
 
 #[test]
 fn committed_constitution_artifacts_are_exactly_the_generated_ones() {
-    for (file, value) in generator::artifacts() {
+    let oracle = generator::artifacts();
+    for (file, value) in oracle {
         let path = core_dir().join(file);
         if std::env::var_os("NORN_CORE_UPDATE_GOLDENS").is_some() {
             let cur: Option<Value> = fs::read_to_string(&path)
@@ -131,7 +132,7 @@ fn dir_members(dir: &Path, exclude_file: &str) -> Vec<ArtifactEnvelope> {
         .map(|p| ok(serde_json::from_str(&ok(fs::read_to_string(p)))))
         .collect()
 }
-fn assert_committed_pin(dir: &Path, pin_file: &str, value: &Value) {
+fn assert_pin_oracle(dir: &Path, pin_file: &str, value: &Value) {
     let path = dir.join(pin_file);
     if std::env::var_os("NORN_CORE_UPDATE_GOLDENS").is_some() {
         ok(fs::write(
@@ -183,7 +184,7 @@ fn committed_core_profile_pins_every_core_artifact() {
         ),
     ];
     for (pin_dir, pin_file, src_dir, exclude, build) in pins {
-        assert_committed_pin(&pin_dir, pin_file, &build(&dir_members(&src_dir, exclude)));
+        assert_pin_oracle(&pin_dir, pin_file, &build(&dir_members(&src_dir, exclude)));
     }
 }
 
