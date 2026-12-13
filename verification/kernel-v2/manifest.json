@@ -218,7 +218,7 @@
       "formal/spock/commit_reactivity.spock": "0376b0b383a924010844d19868b4cc0569975bc235078e70a50d7dabfa8477f0",
       "formal/spock/commitment.spock": "1f45f5e3163a23772261c4c5d79630668232c81c1d286c29cdabd4b28ac4568e",
       "formal/spock/native.mjs": "f7b1d0ba4feb902e2eda79c8c6ed25328754db8ec5ece6c9eee6f14e15d425c2",
-      "formal/spock/validate_traces.mjs": "483e9b67c7f4d253ba106bd9f8c8be953bf2b6b201fae299be127f90a4ca5697",
+      "formal/spock/validate_traces.mjs": "0e78505a3564e7d05c701bcc0dfbcd88fc2c15a0dbf53bc4e54b5302a5336a84",
       "verification/protocols-v1/models/cell-commitment-escrow.qnt": "03275fafa505eeb18e1f99e4cea40078b0ea895dd34f9e59e6e747a1fcd184fc"
     }
   },

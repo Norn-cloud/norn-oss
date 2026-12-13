@@ -193,6 +193,46 @@ function forkObservation({ action, actor, args, before: s }) {
   }
 }
 
+// Independently reconstruct the two-slot model from the request. In particular,
+// replay consults the receipt before testing whether the call is stale.
+function definitionsObservation({ action, actor, args, before: s }) {
+  if (action === "init") {
+    if (actor !== "cell" || args.length !== 0) return null;
+    return { outcome: "Ready", after: { version: 1, catalog: 1, schema: 1, calls: [null, null],
+      receipts: [null, null], effects: 0, slot: 0, expected: 0, result: 0 } };
+  }
+  if (action === "apply") {
+    const [expected] = args;
+    if (actor !== "admin" || args.length !== 1 || !Number.isSafeInteger(expected)) return null;
+    const after = { ...s, expected, result: 0 };
+    if (expected !== s.version) return { after, outcome: "StaleApply" };
+    const version = s.version + 1;
+    return { after: { ...after, version, catalog: version, schema: version }, outcome: "Installed" };
+  }
+  const [slot, payload] = args;
+  if (actor !== "principal" || ![0, 1].includes(slot)) return null;
+  const after = { ...s, slot, expected: 0, result: 0 };
+  if (action === "begin") {
+    if (args.length !== 2 || ![1, 2].includes(payload)) return null;
+    after.calls = [...s.calls];
+    after.calls[slot] = { version: s.version, payload };
+    return { after, outcome: "Began" };
+  }
+  const call = s.calls[slot];
+  if (action !== "finish" || args.length !== 1 || !call) return null;
+  const receipt = s.receipts[slot];
+  if (receipt) {
+    if (receipt.payload !== call.payload) return { after, outcome: "KeyConflict" };
+    return { after: { ...after, result: receipt.result }, outcome: "Replayed" };
+  }
+  if (call.version !== s.version) return { after, outcome: "StaleAction" };
+  after.result = call.version * 10 + call.payload;
+  after.receipts = [...s.receipts];
+  after.receipts[slot] = { ...call, result: after.result };
+  after.effects++;
+  return { after, outcome: "Committed" };
+}
+
 export function checkTrace(text) {
   const findings = [];
   const fail = (line, rule, detail) => findings.push({ line, rule, detail });
@@ -229,6 +269,11 @@ export function checkTrace(text) {
     ].filter(([ok]) => !ok);
     for (const [, detail] of shapeErrors) fail(line, "shape", detail);
     if (shapeErrors.length > 0) break;
+    if (protocol === "definitions_apply" &&
+        (!Array.isArray(event.after.receipts) || ![0, 1].includes(event.after.slot))) {
+      fail(line, "definitions_transition", "invalid receipt vector or slot");
+      break;
+    }
     const next = stateOf(event);
     for (const [rule, holds] of Object.entries(ORACLES[protocol].state)) {
       if (!holds(next)) fail(line, rule, "state invariant violated");
@@ -240,6 +285,10 @@ export function checkTrace(text) {
     }
     if (protocol === "cell_fork" && !eq(forkObservation(event), { after: event.after, outcome: event.outcome })) {
       fail(line, "fork_transition", "fork observation differs from the requested action");
+    }
+    if (protocol === "definitions_apply" &&
+        !eq(definitionsObservation(event), { after: event.after, outcome: event.outcome })) {
+      fail(line, "definitions_transition", "definitions observation differs from the requested action");
     }
     if (findings.length > 0) break;
     prev = event;
@@ -306,6 +355,30 @@ const histories = {
 
 // Replay and diff both finish against their begin ticket. Keep the trace
 // through the first wrong result so later before/after checks cannot mask it.
+function definitionsControls(bin, rows) {
+  const events = rows.map(({ raw }) => JSON.parse(raw));
+  // Actor and init args are omitted from Spock's projection.
+  for (const [line, edit, projected] of [
+    [1, (e) => e.args.push(1), false],
+    [2, (e) => { e.actor = "admin"; }, false],
+    [3, (e) => { e.args[1] = 1; }, true],
+    [4, (e) => { e.after.result = e.after.receipts[0].result = 12; }, true],
+    [5, (e) => { e.args[0] = 1; }, true],
+    [7, (e) => { e.outcome = "KeyConflict"; }, true],
+    [11, (e) => { e.outcome = "StaleAction"; }, true],
+  ]) {
+    const prefix = structuredClone(events.slice(0, line));
+    edit(prefix.at(-1));
+    const text = prefix.map((row) => JSON.stringify(row)).join("\n") + "\n";
+    const first = checkTrace(text).findings[0];
+    const model = projected && bin && spockTrace(bin, "definitions_apply", text);
+    if (first?.line !== line || first.rule !== "definitions_transition"
+        || (model && (model.status !== 14 || model.line !== line))) {
+      throw new Error("wrong definitions verdict at " + line + ": " + JSON.stringify({ first, model }));
+    }
+  }
+}
+
 function forkControls(bin, rows) {
   const events = rows.map(({ raw }) => JSON.parse(raw));
   // Actor and init arguments disappear in toSpockJsonl. Check them before
@@ -408,6 +481,7 @@ function selfTest(bin, requireSpock) {
     const text = readFileSync(join(dir, file), "utf8");
     const rows = parse(text);
     if (name === "cell_fork.valid") forkControls(bin, rows);
+    if (name === "definitions_apply.valid") definitionsControls(bin, rows);
     const event = JSON.parse(rows[(line ?? length) - 1]?.raw ?? "null");
     const oracle = checkTrace(text);
     const spock = bin ? spockTrace(bin, protocol, text) : null;
