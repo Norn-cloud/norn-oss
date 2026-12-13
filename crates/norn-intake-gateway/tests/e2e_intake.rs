@@ -1,4 +1,4 @@
-//! Oracle tests for Cloudflare AI Gateway routing, WhatsApp zip guards, and membership scope.
+//! Oracle tests for Cloudflare AI Gateway routing, `WhatsApp` zip guards, and membership scope.
 
 use std::collections::BTreeSet;
 use std::io::{Cursor, Write as _};
@@ -18,7 +18,7 @@ use zip::write::SimpleFileOptions;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-fn assert_oracle<T: PartialEq + std::fmt::Debug>(actual: T, reference_model: T) {
+fn assert_oracle<T: PartialEq + std::fmt::Debug>(actual: &T, reference_model: &T) {
     assert_eq!(actual, reference_model);
 }
 
@@ -46,8 +46,8 @@ fn build_zip_bundle(transcript: &str, media: &[(&str, &[u8])]) -> TestResult<Vec
     Ok(cursor.into_inner())
 }
 
-fn reference_read_allowed(in_group: bool, same_org: bool, same_env: bool, has_role: bool) -> bool {
-    in_group && same_org && same_env && has_role
+fn reference_read_allowed(flags: [bool; 4]) -> bool {
+    flags.into_iter().all(std::convert::identity)
 }
 
 fn reference_disclosure_allowed(
@@ -105,8 +105,8 @@ fn membership_scope_and_disclosure_match_reference_model() -> TestResult {
                     };
                     let actual = enforcer.authorize_read(&caller).is_allow();
                     let reference_expected =
-                        reference_read_allowed(in_group, same_org, same_env, has_role);
-                    assert_oracle(actual, reference_expected);
+                        reference_read_allowed([in_group, same_org, same_env, has_role]);
+                    assert_oracle(&actual, &reference_expected);
                 }
             }
         }
@@ -136,7 +136,7 @@ fn membership_scope_and_disclosure_match_reference_model() -> TestResult {
                     has_promotion,
                     approver_in_group,
                 );
-                assert_oracle(actual, reference_expected);
+                assert_oracle(&actual, &reference_expected);
             }
         }
     }
@@ -197,7 +197,7 @@ fn cloudflare_ai_gateway_headers_and_fallback_routing() -> TestResult {
         let calls = client.transport().recorded_calls()?;
         let actual = (result.is_ok(), calls.len());
         let reference_expected = reference_fallback_outcome(status);
-        assert_oracle(actual, reference_expected);
+        assert_oracle(&actual, &reference_expected);
         for (i, call) in calls.iter().enumerate() {
             let model = if i == 0 { "clef" } else { "clef-flash" };
             assert_eq!(
@@ -222,7 +222,7 @@ fn gateway_schema_and_zip_traversal_guards_fail_closed() -> TestResult {
         let result = MultimodalEmbedding::new(EMBEDDING_GEMMA_2_MODEL, vec![1.0_f32; dim]);
         let actual = result.is_ok();
         let reference_expected = reference_embedding_valid(dim);
-        assert_oracle(actual, reference_expected);
+        assert_oracle(&actual, &reference_expected);
         if !reference_expected {
             assert!(matches!(result, Err(GatewayError::SchemaViolation(_))));
         }
@@ -262,7 +262,7 @@ fn gateway_schema_and_zip_traversal_guards_fail_closed() -> TestResult {
         let parsed = parse_zip_export(&bundle, "ops-floor-group", DateOrder::DayFirst);
         let actual = parsed.is_ok();
         let reference_expected = reference_zip_safe(depth);
-        assert_oracle(actual, reference_expected);
+        assert_oracle(&actual, &reference_expected);
         if !reference_expected {
             assert!(matches!(
                 parsed,
