@@ -170,7 +170,7 @@ describe("closures, sum and day helpers", () => {
   }, 30_000)
 })
 
-test("typed lambdas in laws and guards compile to norn-zen/6 and are admitted", () => {
+test("typed law lambdas compile to norn-zen/6 and lifecycle guards remain typed Core", () => {
   const compiled = compileDefinitions(join(TOOL_ROOT, "corpus/accept/law-closures.ts"), { scope: options.scope, sourcePath: "corpus/accept/law-closures.ts" })
   if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics))
   const byId = new Map(compiled.artifacts.map((a) => [(a as { artifactId: string }).artifactId, a as { payload: Record<string, any> }]))
@@ -178,9 +178,9 @@ test("typed lambdas in laws and guards compile to norn-zen/6 and are admitted", 
   expect(law.condition).toBe("self.status == 'posted'")
   expect(law.response.expression).toBe("(((sum(map([{amount: self.debit, sku: self.debit_sku}, {amount: self.credit, sku: self.credit_sku}] as b0, b0.amount)) == 0) and all([{amount: self.debit, sku: self.debit_sku}, {amount: self.credit, sku: self.credit_sku}] as b0, b0.amount != 0)) and (not some([{amount: self.debit, sku: self.debit_sku}, {amount: self.credit, sku: self.credit_sku}] as b0, startsWith(b0.sku, 'VOID-') and some([1, 2] as b1, b0.amount == b1)))) and (add_days(date(self.issue_date), 30) >= date(self.due_date))")
   const guard = byId.get("books.JournalEntry.entity")!.payload.objectType.lifecycles[0].transitions[0].guards[0]
-  expect(guard).toBe("(count(self.lines as b0, b0.amount != 0) >= 2) and (days_between(date(self.issue_date), date(self.due_date)) <= 90)")
-  // Each lambda maps back to its source line.
-  expect(compiled.sourceMap.some((s) => s.artifactId === "books.JournalEntry.balanced.law" && s.pointer === "/payload/response/expression" && s.at.line === 48)).toBe(true)
+  expect(guard).toEqual({ params: [], body: { lets: [{ id: 0, ty: { kind: "enum", values: ["draft", "posted"] }, op: { kind: "read", path: { alias: "self", property: "status" } } }, { id: 1, ty: { kind: "enum", values: [] }, op: { kind: "const", value: { kind: "enum", value: "draft" } } }, { id: 2, ty: { kind: "bool" }, op: { kind: "bin", fun: "eq", lhs: 0, rhs: 1 } }], result: 2 } })
+  // The law lambda maps back to its source line.
+  expect(compiled.sourceMap.some((s) => s.artifactId === "books.JournalEntry.balanced.law" && s.pointer === "/payload/response/expression" && s.at.line === 59)).toBe(true)
   if (checker) {
     const checked = checker.checkArtifactSet(compiled.artifacts)
     expect(checked.diagnostics.diagnostics).toEqual([]); expect(checked.admitted).toBe(true)

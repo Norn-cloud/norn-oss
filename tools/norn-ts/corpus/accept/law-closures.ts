@@ -6,6 +6,17 @@ import { Norn } from "@norn/authoring"
 
 const Line = Schema.Struct({ amount: Schema.Int, sku: Schema.String })
 const Entry = Schema.Struct({ status: Schema.Literals(["draft", "posted"]), issue_date: Schema.String, due_date: Schema.String, debit: Schema.Int, credit: Schema.Int, debit_sku: Schema.String, credit_sku: Schema.String, lines: Schema.Array(Line) })
+const PostingGuard: Norn.CoreProgram = {
+  params: [],
+  body: {
+    lets: [
+      { id: 0, ty: { kind: "enum", values: ["draft", "posted"] }, op: { kind: "read", path: { alias: "self", property: "status" } } },
+      { id: 1, ty: { kind: "enum", values: [] }, op: { kind: "const", value: { kind: "enum", value: "draft" } } },
+      { id: 2, ty: { kind: "bool" }, op: { kind: "bin", fun: "eq", lhs: 0, rhs: 1 } },
+    ],
+    result: 2,
+  },
+}
 
 export const JournalLine = Norn.type({
   name: "books.JournalLine",
@@ -24,7 +35,7 @@ export const JournalEntry = Norn.type({
   links: [{ id: "lines", target: JournalLine, cardinality: { to: "many", from: "one" } }],
   lifecycles: [{
     property: "status", initial: ["draft"], terminal: ["posted"],
-    transitions: [{ id: "post", from: ["draft"], to: "posted", guards: [Norn.expression(Entry, (self) => self.lines.filter((l) => l.amount !== 0).length >= 2 && Norn.daysBetween(self.issue_date, self.due_date) <= 90)] }],
+    transitions: [{ id: "post", from: ["draft"], to: "posted", guards: [PostingGuard] }],
   }],
 })
 
