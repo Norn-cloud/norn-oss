@@ -237,6 +237,9 @@ fn make_receipt(d: &DispatchedCommand, charge_id: &str) -> Result<FunctionReceip
 #[test]
 #[rustfmt::skip]
 fn connector_function_crash_recovery_dedup_and_single_use_commit() -> TestResult {
+norn_testkit::check_property(&norn_testkit::Settings::new(file!()).cases(3), &("key-[a-z]{1,14}"), |key| {
+let run = || -> TestResult { 
+
     let (pack, provider, dir) = (build_pack()?, HttpProvider::start()?, tempfile::tempdir()?);
     let path = dir.path().join("cell.sqlite");
     let mut cell = open_cell(&path, &pack.model, true)?;
@@ -282,26 +285,33 @@ fn connector_function_crash_recovery_dedup_and_single_use_commit() -> TestResult
     let (before_commit, after_commit) = (dir.path().join("before.sqlite"), dir.path().join("after.sqlite"));
     common::crash_image(&path, &before_commit);
     let conf_in = json!({"ids": {"order": "ord-1"}, "input": {"receipt": digest.0}});
-    assert!(matches!(invoke_v2(&mut after_rec, &pack, &pack.confirm, "order.confirm.action", "conf-1", conf_in.clone()), Ok(ActionOutcome::Committed { .. })));
-    assert!(matches!(invoke_v2(&mut after_rec, &pack, &pack.confirm, "order.confirm.action", "conf-1", conf_in.clone()), Ok(ActionOutcome::Replayed { .. })));
+    assert!(matches!(invoke_v2(&mut after_rec, &pack, &pack.confirm, "order.confirm.action", key.as_str(), conf_in.clone()), Ok(ActionOutcome::Committed { .. })));
+    assert!(matches!(invoke_v2(&mut after_rec, &pack, &pack.confirm, "order.confirm.action", key.as_str(), conf_in.clone()), Ok(ActionOutcome::Replayed { .. })));
     assert_eq!(invoke_v2(&mut after_rec, &pack, &pack.confirm, "order.confirm.action", "conf-2", conf_in.clone()).err().as_deref(), Some("action.receipt_replayed"));
     let row = after_rec.load(&FactKey::new(ORDER, "ord-1"))?.values.ok_or("ord-1")?;
     assert_eq!((row.get("status").and_then(RuntimeValue::as_str), row.get("charge_id").and_then(RuntimeValue::as_str), row.get("receipt_digest").and_then(RuntimeValue::as_str)), (Some("confirmed"), Some("chg-1"), Some(digest.0.as_str())));
     common::crash_image(&path, &after_commit);
     drop(after_rec);
 
-    for (img, want_status, key, expect_ok) in [(&before_commit, "dispatched", "conf-1", true), (&after_commit, "confirmed", "conf-3", false)] {
+    for (img, want_status, key, expect_ok) in [(&before_commit, "dispatched", key.as_str(), true), (&after_commit, "confirmed", "conf-3", false)] {
         let mut rec_img = open_cell(img, &pack.model, true)?;
         assert_eq!(rec_img.load(&FactKey::new(ORDER, "ord-1"))?.values.ok_or("ord-1")?.get("status").and_then(RuntimeValue::as_str), Some(want_status));
         let res = invoke_v2(&mut rec_img, &pack, &pack.confirm, "order.confirm.action", key, conf_in.clone());
         if expect_ok { assert!(matches!(res, Ok(ActionOutcome::Committed { .. }))); } else { assert_eq!(res.err().as_deref(), Some("action.receipt_replayed")); }
     }
     Ok(())
+ }; let result = run();
+result.map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
+});
+Ok(())
 }
 
 #[test]
 #[rustfmt::skip]
 fn connector_function_refuses_mismatches_and_fences_unqualified_unknown_outcomes() -> TestResult {
+norn_testkit::check_property(&norn_testkit::Settings::new(file!()).cases(3), &("key-[a-z]{1,14}"), |key| {
+let run = || -> TestResult { 
+
     let (pack, provider, dir) = (build_pack()?, HttpProvider::start()?, tempfile::tempdir()?);
     let u_path = dir.path().join("unqualified.sqlite");
     let mut ucell = open_cell(&u_path, &pack.model, true)?;
@@ -321,7 +331,7 @@ fn connector_function_refuses_mismatches_and_fences_unqualified_unknown_outcomes
     let mut cell = open_cell(&m_path, &pack.model, true)?;
     seed_order(&mut cell, "ord-2", "draft")?;
     seed_order(&mut cell, "ord-3", "draft")?;
-    assert!(matches!(invoke_v2(&mut cell, &pack, &pack.dispatch_idem, "order.dispatch.action", "m-1", json!({"ids": {"order": "ord-2"}, "input": {}})), Ok(ActionOutcome::Committed { .. })));
+    assert!(matches!(invoke_v2(&mut cell, &pack, &pack.dispatch_idem, "order.dispatch.action", key.as_str(), json!({"ids": {"order": "ord-2"}, "input": {}})), Ok(ActionOutcome::Committed { .. })));
     assert!(matches!(invoke_v2(&mut cell, &pack, &pack.dispatch_idem, "order.dispatch.action", "m-3", json!({"ids": {"order": "ord-3"}, "input": {}})), Ok(ActionOutcome::Committed { .. })));
     let ClaimOutcome::Fresh(cmd) = cell.claim_perform()? else { return Err("expected fresh claim".into()); };
     let (dispatched, _) = dispatched_from_command(&cmd)?.ok_or("binding")?;
@@ -346,4 +356,8 @@ fn connector_function_refuses_mismatches_and_fences_unqualified_unknown_outcomes
     }
     assert!(matches!(invoke_v2(&mut cell, &pack, &pack.confirm, "order.confirm.action", "ok-confirm", json!({"ids": {"order": "ord-2"}, "input": {"receipt": digest.0}})), Ok(ActionOutcome::Committed { .. })));
     Ok(())
+ }; let result = run();
+result.map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
+});
+Ok(())
 }
