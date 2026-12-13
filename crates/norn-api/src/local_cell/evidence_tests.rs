@@ -102,9 +102,6 @@ fn original_versions_and_independent_decisions() -> TestResult {
 }
 #[test]
 fn commerce_history() -> TestResult {
-    assert_commerce("human").and_then(|()| assert_commerce("agent"))
-}
-fn assert_commerce(principal: &str) -> TestResult {
     use crate::local_cell::ScenarioCell;
     let reserve = include_str!("../../../../fixtures/completeness/owned-lines.json");
     let pay = include_str!("../../../../fixtures/completeness/commerce-settlement.json");
@@ -125,84 +122,87 @@ fn assert_commerce(principal: &str) -> TestResult {
         stages.push((pins, unit, n));
     }
     let docs = raw_docs(&docs)?;
-    let cell = ScenarioCell::open_in_memory(demo_scope(), DEFAULT_LOCAL_CLOCK_MS, &packs(&docs))
-        .map_err(rerr)?;
-    let who = actor(principal, &["admin", "member"]);
-    for (mut pins, unit, n) in stages {
-        let ((head, _), _) = cell.prepare_read().map_err(rerr)?;
-        pins.assertion.deadline_commit = head.checked_add(2).ok_or("deadline")?;
-        let service = actor("settlement-service", &["admin", "member"]);
-        let peer = (unit == "USD").then_some(&service);
-        let (scope, mut foreign, mut solo) = (scope_query(), scope_query(), pins.clone());
-        let start = |a: &_, b: Option<&_>| cell.evidence_with_witness(&scope, a, &pins, b);
-        foreign.org_id = Some("foreign".into());
-        let outside = cell.evidence_with_witness(&foreign, &who, &pins, peer);
-        assert!(outside.is_none());
-        assert!(start(&actor(principal, &["member"]), peer).is_none());
-        if let Some(signer) = peer {
-            let restricted = actor(&signer.user_id, &["member"]);
-            assert!(start(signer, peer).is_none());
-            for witness in [None, Some(&restricted), Some(&who)] {
-                assert!(start(&who, witness).is_none());
+    let app = packs(&docs);
+    for principal in ["human", "agent"] {
+        let cell = ScenarioCell::open_in_memory(demo_scope(), DEFAULT_LOCAL_CLOCK_MS, &app)
+            .map_err(rerr)?;
+        let who = actor(principal, &["admin", "member"]);
+        for (mut pins, unit, n) in stages.iter().cloned() {
+            let ((head, _), _) = cell.prepare_read().map_err(rerr)?;
+            pins.assertion.deadline_commit = head.checked_add(2).ok_or("deadline")?;
+            let service = actor("settlement-service", &["admin", "member"]);
+            let peer = (unit == "USD").then_some(&service);
+            let (scope, mut foreign, mut solo) = (scope_query(), scope_query(), pins.clone());
+            let start = |a: &_, b: Option<&_>| cell.evidence_with_witness(&scope, a, &pins, b);
+            foreign.org_id = Some("foreign".into());
+            let outside = cell.evidence_with_witness(&foreign, &who, &pins, peer);
+            assert!(outside.is_none());
+            assert!(start(&actor(principal, &["member"]), peer).is_none());
+            if let Some(signer) = peer {
+                let restricted = actor(&signer.user_id, &["member"]);
+                assert!(start(signer, peer).is_none());
+                for witness in [None, Some(&restricted), Some(&who)] {
+                    assert!(start(&who, witness).is_none());
+                }
             }
-        }
-        let run = start(&who, peer).ok_or("order")?;
-        solo.independent_effect_actor = None;
-        let solo = cell.evidence(&scope, &who, &solo).ok_or("solo")?;
-        let a = &pins.assertion;
-        let (trigger, effect) = (a.trigger.as_str(), a.effect.as_str());
-        let rows = ["line-a","line-b"].map(|id| json!({"collection":"lines","op":"add","rowId":id,"expectedVersion":"0","values":{"unit":unit,"quantity":2}}));
-        let input = |n: usize| json!({"parentId":"private-order","parentValues":{"title":"First"},"parentVersion":"0","rowOps":rows.get(..n)});
-        let submit =
-            |writer, action, n| call_in(&cell, writer, action, "new", input(n)).map_err(rerr);
-        submit(&who, trigger, 2)?;
-        for _ in 0..2 {
-            submit(peer.unwrap_or(&who), effect, n)?;
-        }
-        let order = run.original(trigger, "new").ok_or("trigger")?;
-        let stock = run.original(effect, "new").ok_or("effect")?;
-        assert_eq!(order.actor_ref != stock.actor_ref, peer.is_some());
-        assert_eq!(solo.original(effect, "new").is_none(), peer.is_some());
-        let line = |id: &str| RuntimeValue::String(id.into());
-        let role = if unit == "USD" { "currency" } else { "unit" };
-        assert!(run.select_row(&order, role, &line(unit)).is_none());
-        let row = |id| run.select_row(&order, "line", &line(id)).ok_or("row");
-        let (a, b) = (row("line-a")?, row("line-b")?);
-        let [first, second] = [a, b].map(|fact| Binding::new(trigger, "new", fact, None));
-        let end = |fact, cause| Binding::new(effect, "new", fact, cause);
-        let x = run.select_row(&stock, "line", &line("line-a")).ok_or("a")?;
-        let matched = end(x, Some(a));
-        let mut cases = vec![(vec![first, second], MissingEvidence)];
-        let mut full = vec![second, first, matched, matched];
-        if n == 2 {
-            let y = run.select_row(&stock, "line", &line("line-b")).ok_or("b")?;
-            full.push(end(y, Some(b)));
-            let (left, right) = (end(x, Some(b)), end(y, Some(a)));
-            cases.push((vec![first, second, matched], MissingEvidence));
-            cases.push((vec![first, second, matched, end(y, None)], MissingEvidence));
-            cases.push((vec![first, second, left, right], Counterexample));
-        }
-        cases.push((full, Satisfied));
-        for (bindings, expected) in cases {
-            let probe = run.original_probe(&bindings).ok_or("projection")?;
-            let batch = probe.evidence.first().ok_or("batch")?;
-            assert_eq!(batch.window.is_some(), expected != MissingEvidence);
-            for event in &batch.observations {
-                assert_eq!(event.version_refs.len(), 3);
-                assert!(event.version_refs.contains(&event.instance_ref));
+            let run = start(&who, peer).ok_or("order")?;
+            solo.independent_effect_actor = None;
+            let solo = cell.evidence(&scope, &who, &solo).ok_or("solo")?;
+            let a = &pins.assertion;
+            let (trigger, effect) = (a.trigger.as_str(), a.effect.as_str());
+            let rows = ["line-a","line-b"].map(|id| json!({"collection":"lines","op":"add","rowId":id,"expectedVersion":"0","values":{"unit":unit,"quantity":2}}));
+            let input = |n: usize| json!({"parentId":"private-order","parentValues":{"title":"First"},"parentVersion":"0","rowOps":rows.get(..n)});
+            let submit =
+                |writer, action, n| call_in(&cell, writer, action, "new", input(n)).map_err(rerr);
+            submit(&who, trigger, 2)?;
+            for _ in 0..2 {
+                submit(peer.unwrap_or(&who), effect, n)?;
             }
-            assert!(!serde_json::to_string(&batch)?.contains("private-order"));
-            let report = compare(&probe)?;
-            assert_eq!((report.origin, report.findings.len()), (Synthetic, 2));
-            for f in report.findings {
-                let second = f.trigger_ref.as_ref() == Some(&b.evidence_ref);
-                let absent = n == 1 && second && expected == Satisfied;
-                assert_eq!(f.verdict, if absent { ProvenAbsence } else { expected });
+            let order = run.original(trigger, "new").ok_or("trigger")?;
+            let stock = run.original(effect, "new").ok_or("effect")?;
+            assert_eq!(order.actor_ref != stock.actor_ref, peer.is_some());
+            assert_eq!(solo.original(effect, "new").is_none(), peer.is_some());
+            let line = |id: &str| RuntimeValue::String(id.into());
+            let role = if unit == "USD" { "currency" } else { "unit" };
+            assert!(run.select_row(&order, role, &line(unit)).is_none());
+            let row = |id| run.select_row(&order, "line", &line(id)).ok_or("row");
+            let (a, b) = (row("line-a")?, row("line-b")?);
+            let [first, second] = [a, b].map(|fact| Binding::new(trigger, "new", fact, None));
+            let end = |fact, cause| Binding::new(effect, "new", fact, cause);
+            let x = run.select_row(&stock, "line", &line("line-a")).ok_or("a")?;
+            let matched = end(x, Some(a));
+            let mut cases = vec![(vec![first, second], MissingEvidence)];
+            let mut full = vec![second, first, matched, matched];
+            if n == 2 {
+                let y = run.select_row(&stock, "line", &line("line-b")).ok_or("b")?;
+                full.push(end(y, Some(b)));
+                let (left, right) = (end(x, Some(b)), end(y, Some(a)));
+                cases.push((vec![first, second, matched], MissingEvidence));
+                cases.push((vec![first, second, matched, end(y, None)], MissingEvidence));
+                cases.push((vec![first, second, left, right], Counterexample));
             }
-        }
-        if n == 1 {
-            seed_approval_gate(&cell, "gate.edit", trigger)?;
-            assert!(run.original(trigger, "new").is_none());
+            cases.push((full, Satisfied));
+            for (bindings, expected) in cases {
+                let probe = run.original_probe(&bindings).ok_or("projection")?;
+                let batch = probe.evidence.first().ok_or("batch")?;
+                assert_eq!(batch.window.is_some(), expected != MissingEvidence);
+                for event in &batch.observations {
+                    assert_eq!(event.version_refs.len(), 3);
+                    assert!(event.version_refs.contains(&event.instance_ref));
+                }
+                assert!(!serde_json::to_string(&batch)?.contains("private-order"));
+                let report = compare(&probe)?;
+                assert_eq!((report.origin, report.findings.len()), (Synthetic, 2));
+                for f in report.findings {
+                    let second = f.trigger_ref.as_ref() == Some(&b.evidence_ref);
+                    let absent = n == 1 && second && expected == Satisfied;
+                    assert_eq!(f.verdict, if absent { ProvenAbsence } else { expected });
+                }
+            }
+            if n == 1 {
+                seed_approval_gate(&cell, "gate.edit", trigger)?;
+                assert!(run.original(trigger, "new").is_none());
+            }
         }
     }
     Ok(())
