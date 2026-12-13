@@ -224,7 +224,16 @@ impl Value {
         match self {
             Self::None => None,
             Self::Some(value) => Some(*value),
-            present => Some(present),
+            Self::Bool(_)
+            | Self::Int(_)
+            | Self::Dec(_)
+            | Self::Text(_)
+            | Self::Date(_)
+            | Self::Instant(_)
+            | Self::Duration(_)
+            | Self::List(_)
+            | Self::Record(_)
+            | Self::Json(_) => Some(self),
         }
     }
 
