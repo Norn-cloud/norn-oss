@@ -222,6 +222,21 @@ const verdict = (oracle, spock) => {
 
 function selfTest(bin, requireSpock) {
   if (!bin && requireSpock) throw new Error("spock not found: pass --spock PATH or set SPOCK_BIN");
+  // Refusals are omitted from Spock's JSONL. Losing a native refusal
+  // must still fail at that event, even with entirely correct state.
+  for (const result of transferSchedules) {
+    const expected = expectedTransfer(result);
+    const owner = expected.findIndex((step) => step.action === "old_owner");
+    if (owner < 0 || expected[owner].refusal !== "stale_ownership") {
+      throw new Error(`missing ${result} stale owner control`);
+    }
+    const missing = structuredClone(expected);
+    delete missing[owner].refusal;
+    if (firstDifference(expected, missing) !== owner
+        || firstDifference(expected, expected.slice(0, -1)) !== expected.length - 1) {
+      throw new Error(`incomplete ${result} transfer history accepted`);
+    }
+  }
   const dir = join(HERE, "fixtures");
   const fixtures = readdirSync(dir).filter((f) => f.endsWith(".ndjson")).sort();
   let failures = 0;
@@ -283,6 +298,50 @@ function selfTest(bin, requireSpock) {
   return failures === 0 ? 0 : 1;
 }
 
+// Independent observation contract for the three bounded native schedules.
+// The model sees states and arguments. Only the native capture also carries
+// the exact refusal codes, so check those before stripping them for Spock.
+const transferSchedules = ["Accepted", "Expired", "Released"];
+function expectedTransfer(result) {
+  let state = {
+    source: "Empty", target: "Empty", left: 2, right: 1, pending: false,
+    phase: "Active", epoch: 0, outcome: "Ready",
+  };
+  const rows = [{ state, refusal: null }];
+  const step = (action, outcome, changes = {}, refusal = null) => {
+    state = { ...state, ...changes, outcome };
+    rows.push({ state, action, args: action === "resolve" ? [result] : [], refusal });
+  };
+  const deny = (action, outcome, refusal) => step(action, outcome, {}, refusal);
+  step("reserve", "Applied", { source: "Reserved", left: 1, pending: true });
+  deny("premature", "TooEarly", "unknown_commitment");
+  deny("stale_sender", "Stale", "stale_sender");
+  step("deliver", "Applied", { target: "Reserved" });
+  step("resolve", "Applied", { target: result, right: result === "Accepted" ? 2 : 1 });
+  step("deliver", "Duplicate");
+  if (result === "Released") step("ack", "Applied", { pending: false });
+  deny("fence", "Pending", "in_flight");
+  step("settle", "Applied", { source: result, left: result === "Accepted" ? 1 : 2 });
+  step("settle", "Duplicate");
+  if (result !== "Released") {
+    deny("fence", "Pending", "in_flight");
+    step("ack", "Applied", { pending: false });
+  }
+  step("fence", "Applied", { phase: "Fenced", epoch: 1, source: "Hidden", left: -1 });
+  deny("old_owner", "Stale", "stale_ownership");
+  deny("spend", "Closed", "fenced");
+  step("copy_snapshot", "Applied", { phase: "Copied" });
+  step("publish", "Applied", { phase: "Retired" });
+  deny("spend", "Redirected", "redirect");
+  return rows;
+}
+
+function firstDifference(expected, observed) {
+  if (!Array.isArray(observed)) return 0;
+  const i = expected.findIndex((step, index) => !eq(step, observed[index]));
+  return i === -1 && observed.length !== expected.length ? expected.length : i;
+}
+
 // Native SQLite histories are already in Spock JSONL step shape.
 // Reject truncated scenarios and wildcard observations before matching.
 export function nativeTransfer(bin, file, retain, report) {
@@ -294,42 +353,19 @@ export function nativeTransfer(bin, file, retain, report) {
     retain?.(name + ".ndjson", text);
     return runSpock(bin, ["trace", spec, "-", "--model", "transfer"], text);
   };
-  const schedules = ["Accepted", "Expired", "Released"];
+  const schedules = transferSchedules;
   const refusalEvidence = {};
   if (!eq(Object.keys(histories).sort(), schedules)) throw new Error("unexpected transfer schedules");
   for (const result of schedules) {
     const steps = histories[result];
-    if (!Array.isArray(steps) || steps.length === 0 || steps.at(-1)?.state?.outcome !== "Redirected") {
-      throw new Error(`incomplete ${result} handoff`);
+    const expected = expectedTransfer(result);
+    const mismatch = firstDifference(expected, steps);
+    if (mismatch !== -1) {
+      throw new Error(`native ${result} divergence at line ${mismatch + 1}: `
+        + `expected ${JSON.stringify(expected[mismatch])}, got ${JSON.stringify(steps?.[mismatch])}`);
     }
-    for (const [i, { action, args, state }] of steps.entries()) {
-      if (!eq(Object.keys(state).sort(), ["epoch", "left", "outcome", "pending", "phase", "right", "source", "target"])
-          || Object.values(state).some((v) => v == null || v === "_")
-          || (i === 0 ? action !== undefined : typeof action !== "string" || !Array.isArray(args))) {
-        throw new Error(`partial ${result} observation at step ${i}`);
-      }
-    }
-    const required = ["premature", "stale_sender", "old_owner", "copy_snapshot", "publish"];
-    const blocked = steps.filter((s) => s.action === "fence" && s.state.outcome === "Pending");
-    if (required.some((name) => !steps.some((s) => s.action === name))
-        || !blocked.some(({state}) => result === "Released"
-          ? !state.pending && state.source === "Reserved"
-          : state.pending && state.source === result)) {
-      throw new Error(`missing ${result} handoff control`);
-    }
-    const refusalIndex = steps.findIndex((step) => step.refusal !== undefined && step.refusal !== null);
-    if (refusalIndex < 0) throw new Error(`missing native refusal in ${result} history`);
+    const refusalIndex = expected.findIndex((step) => step.refusal !== null);
     const firstRefusal = steps[refusalIndex];
-    if (firstRefusal.action !== "premature" || firstRefusal.refusal !== "unknown_commitment"
-        || firstRefusal.state.outcome !== "TooEarly") {
-      throw new Error(`unexpected first ${result} refusal at step ${refusalIndex}`);
-    }
-    const before = steps[refusalIndex - 1]?.state;
-    const beforeData = { ...before };
-    const afterData = { ...firstRefusal.state };
-    delete beforeData.outcome;
-    delete afterData.outcome;
-    if (!before || !eq(beforeData, afterData)) throw new Error(`native refusal mutated ${result} state`);
     const first = replay(`transfer.${result}.first-refusal`, steps.slice(0, refusalIndex + 1));
     if (first.status !== 0) throw new Error(`first native refusal disagrees for ${result}: ${first.output}`);
     refusalEvidence[result] = {
@@ -338,15 +374,30 @@ export function nativeTransfer(bin, file, retain, report) {
     };
     const original = replay("transfer." + result, steps);
     if (original.status !== 0) throw new Error(original.output);
-    const retry = steps.findIndex((s) => s.action === "settle" && s.state.outcome === "Duplicate");
-    if (retry < 0 || steps[retry].state.source !== result) throw new Error(`missing ${result} retry`);
-    const changed = structuredClone(steps.slice(0, retry + 1));
-    changed[retry].state.left += 1;
-    const mutant = replay("transfer." + result + ".adverse", changed);
-    if (mutant.status !== 14 || !mutant.output.includes(`line ${retry + 1} of`)) {
-      throw new Error(`expected duplicate credit rejection on line ${retry + 1}: ${mutant.output}`);
-    }
-    console.log(`PASS  native transfer ${result}, first refusal at ${refusalIndex + 1}, ${steps.length} observations, rejected duplicate credit`);
+    const adverse = (suffix, index, change) => {
+      if (index < 0) throw new Error(`missing ${result} control ${suffix}`);
+      const prefix = structuredClone(steps.slice(0, index + 1));
+      change(prefix[index].state);
+      if (firstDifference(expected.slice(0, prefix.length), prefix) !== index) {
+        throw new Error(`unexpected first divergence for ${result} ${suffix}`);
+      }
+      const mutant = replay(`transfer.${result}.${suffix}`, prefix);
+      if (mutant.status !== 14 || !mutant.output.includes(`line ${index + 1} of`)) {
+        throw new Error(`expected ${suffix} rejection on line ${index + 1}: ${mutant.output}`);
+      }
+    };
+    const position = (action, outcome) =>
+      steps.findIndex((s) => s.action === action && s.state.outcome === outcome);
+    adverse("adverse", position("settle", "Duplicate"), (state) => { state.left += 1; });
+    adverse("redelivery", position("deliver", "Duplicate"), (state) => { state.right += 1; });
+    // Isolate both blockers. Released has an outstanding reservation after ack,
+    // the other schedules have a pending outbox after settlement.
+    const blocked = steps.findLastIndex((s) => s.action === "fence" && s.state.outcome === "Pending");
+    const fenced = steps[position("fence", "Applied")].state;
+    adverse("early-fence", blocked, (state) => Object.assign(state, fenced));
+    adverse("old-owner", position("old_owner", "Stale"), (state) => { state.outcome = "Applied"; });
+    adverse("lost-redirect", position("spend", "Redirected"), (state) => { state.outcome = "Closed"; });
+    console.log(`PASS  native transfer ${result}, first refusal at ${refusalIndex + 1}, ${steps.length} observations, rejected five adverse prefixes`);
   }
   report?.(refusalEvidence);
   return 0;
