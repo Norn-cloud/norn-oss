@@ -19,7 +19,7 @@ const ADMISSION: &str = "admitted_for_semantic_validation";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Obligations {
+struct ProofDocument {
     pack_id: String,
     pack_version: String,
     status_vocabulary: Vec<String>,
@@ -71,7 +71,7 @@ pub(super) fn check(root: &Path, bundle: &Loaded<'_>, out: &mut Ontology) -> Res
         });
     }
     let rel = bundle.path("proofObligations");
-    let document: Obligations = load(root, rel)?;
+    let document: ProofDocument = load(root, rel)?;
     out.require(document.pack_id == registry.pack_id, || {
         format!("{rel}: packId mismatch")
     });

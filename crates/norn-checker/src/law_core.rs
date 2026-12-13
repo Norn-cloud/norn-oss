@@ -640,7 +640,7 @@ pub(crate) fn evaluate_admitted_law_runtime(
     }
 }
 
-/// Extract non-trivial numeric constants (`!= 0, 1, -1`) embedded directly in a
+/// Extract non-trivial numeric constants (excluding 0, ±1 and 100) embedded directly in a
 /// law `CoreProgram` (for `NORN-GAP-004` magic-constant lint).
 #[must_use]
 pub(crate) fn extract_magic_numeric_literals(program: &CoreProgram) -> Vec<String> {
@@ -648,13 +648,17 @@ pub(crate) fn extract_magic_numeric_literals(program: &CoreProgram) -> Vec<Strin
     crate::v2_ext::each_op(program, &mut |op| {
         if let Op::Const { value } = op {
             match value {
-                Literal::Int(n) if *n != 0 && *n != 1 && *n != -1 => {
+                Literal::Int(n) if !matches!(*n, -1 | 0 | 1 | 100) => {
                     literals.push(n.to_string());
                 }
                 Literal::Decimal(text) => {
                     let trimmed = text.0.trim();
                     let normalized = trimmed.trim_start_matches('-');
-                    let is_trivial = matches!(normalized, "0" | "1")
+                    let is_trivial = trimmed == "100"
+                        || trimmed
+                            .strip_prefix("100.")
+                            .is_some_and(|frac| frac.bytes().all(|b| b == b'0'))
+                        || matches!(normalized, "0" | "1")
                         || normalized
                             .strip_prefix("0.")
                             .is_some_and(|frac| frac.bytes().all(|b| b == b'0'))

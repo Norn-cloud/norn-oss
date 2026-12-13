@@ -137,13 +137,13 @@ pub(super) fn scaled(text: &str, scale: u32) -> Result<i64, String> {
         .ok_or("inexact decimal literal")?;
     let zeros = "0".repeat(usize::try_from(padding).map_err(|_error| "decimal scale")?);
     let result = format!("{whole}{fraction}{zeros}")
-        .parse::<i64>()
+        .parse::<i128>()
         .map_err(|_error| "bounded decimal overflow")?;
     demand(
         result.unsigned_abs() <= 1_000_000,
         "decimal exceeds bounded arithmetic range",
     )?;
-    Ok(result)
+    i64::try_from(result).map_err(|error| format!("bounded decimal overflow: {error}"))
 }
 fn parse_scaled_i128(text: &str, scale: u32) -> Result<i128, String> {
     demand(

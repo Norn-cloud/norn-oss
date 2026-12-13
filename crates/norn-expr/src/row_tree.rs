@@ -69,11 +69,22 @@ fn node_count(expr: &RowExpr) -> usize {
 }
 
 fn expr_of(env: &BTreeMap<ValueId, Binding>, id: ValueId, budget: &mut usize) -> Option<RowExpr> {
-    let Binding::Expr(expr) = env.get(&id)? else {
-        return None;
-    };
-    spend(budget, node_count(expr))?;
-    Some(expr.clone())
+    match env.get(&id)? {
+        Binding::Expr(expr) => {
+            spend(budget, node_count(expr))?;
+            Some(expr.clone())
+        }
+        Binding::IsSome { expr, .. } => null_test(expr, RowComparison::NotEqual, budget),
+    }
+}
+
+fn null_test(expr: &RowExpr, cmp: RowComparison, budget: &mut usize) -> Option<RowExpr> {
+    spend(budget, node_count(expr).saturating_add(2))?;
+    Some(RowExpr::Compare(
+        cmp,
+        Box::new(expr.clone()),
+        Box::new(RowExpr::Null),
+    ))
 }
 
 fn project_block(
@@ -93,7 +104,10 @@ fn project_block(
                 Binding::Expr(RowExpr::Column(path.property.0.clone()))
             }
             Op::Un { fun, arg } => match fun {
-                UnOp::Not => Binding::Expr(RowExpr::Not(Box::new(expr_of(env, *arg, budget)?))),
+                UnOp::Not => Binding::Expr(match env.get(arg)? {
+                    Binding::IsSome { expr, .. } => null_test(expr, RowComparison::Equal, budget)?,
+                    Binding::Expr(_) => RowExpr::Not(Box::new(expr_of(env, *arg, budget)?)),
+                }),
                 UnOp::Neg => Binding::Expr(RowExpr::Negate(Box::new(expr_of(env, *arg, budget)?))),
                 UnOp::IsSome => {
                     let expr = expr_of(env, *arg, budget)?;
@@ -159,7 +173,7 @@ fn project_block(
     }
     match env.get(&block.result)? {
         Binding::Expr(expr) => Some(expr.clone()),
-        Binding::IsSome { .. } => None,
+        Binding::IsSome { expr, .. } => null_test(expr, RowComparison::NotEqual, budget),
     }
 }
 

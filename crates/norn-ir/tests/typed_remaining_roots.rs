@@ -16,9 +16,10 @@ fn widget_ux_payload() -> Value {
 }
 
 fn widget_envelope_with_raw_filter_number(number: &str) -> String {
-    let marker = "\"value\": \"draft\"";
+    let marker = r#"{ "kind": "literal", "value": "draft" }"#;
     assert_eq!(WIDGET_UX_FIXTURE.matches(marker).count(), 1);
-    WIDGET_UX_FIXTURE.replacen(marker, &format!("\"value\": {number}"), 1)
+    let filter = format!(r#"{{"kind":"literal","value":{number}}}"#);
+    WIDGET_UX_FIXTURE.replacen(marker, &filter, 1)
 }
 
 #[test]

@@ -1671,13 +1671,10 @@ mod properties {
                 RowExpr::Conditional(boxed(condition)?, boxed(then)?, boxed(otherwise)?)
             }
             Ex::Coalesce(args) => {
-                let mut args = args.iter();
-                let first = expected(args.next()?, scope)?;
-                args.try_fold(first, |left, arg| {
-                    Some(RowExpr::Coalesce(
-                        Box::new(left),
-                        Box::new(expected(arg, scope)?),
-                    ))
+                let mut args = args.iter().rev();
+                let fallback = expected(args.next()?, scope)?;
+                args.try_fold(fallback, |right, arg| {
+                    Some(RowExpr::Coalesce(boxed(arg)?, Box::new(right)))
                 })?
             }
             Ex::Call(_) => return None,
@@ -2200,11 +2197,8 @@ mod properties {
         }
     }
 
-    /// `zen()` builds ZEN text; this proves the text means the SQL. A
-    /// query filtering and projecting adversarial expressions is lowered,
-    /// and each emitted ZEN expression, parsed by the engine's own ZEN
-    /// parser, equals the parsed SQL expression node for node: the same
-    /// operators, column references, literals and null handling.
+    /// Compare the row trees projected from typed Core with an independent
+    /// translation of the parsed SQL, including null tests and lazy fallbacks.
     #[test]
     fn emitted_zen_parses_to_the_sql_tree() {
         crate::hegel(512, |tc| {

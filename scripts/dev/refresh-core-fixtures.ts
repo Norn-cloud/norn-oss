@@ -47,6 +47,7 @@ const ORDERED_FOLD_SOURCE = "tools/norn-ts/fixtures/decisions/ordered-fold.sourc
 const JEWELRY_FOLDS_SOURCE = "tools/norn-ts/fixtures/jewelry/cp3-folds.source.ts"
 const STOCK_SOURCE = "tools/norn-ts/fixtures/stock/stock.source.ts"
 const DELIVERY_RACE_SOURCE = "tools/norn-ts/fixtures/decisions/delivery-race.source.ts"
+const CUSTODY_TRANSFER_SOURCE = "tools/norn-ts/fixtures/decisions/custody-transfer.source.ts"
 const GOVERNED_CREATE_SOURCE = "tools/norn-ts/fixtures/decisions/governed-create.source.ts"
 
 export type IdentityFixture = {
@@ -66,6 +67,7 @@ export const IDENTITY_FIXTURES: readonly IdentityFixture[] = [
     namespace: "jewelry",
   },
   { target: "crates/norn-cell/tests/fixtures/delivery-race.json", source: DELIVERY_RACE_SOURCE, modules: [DELIVERY_RACE_SOURCE] },
+  { target: "crates/norn-cell/tests/fixtures/custody-transfer.json", source: CUSTODY_TRANSFER_SOURCE, modules: [CUSTODY_TRANSFER_SOURCE] },
   { target: "crates/norn-cell/tests/fixtures/governed-create.json", source: GOVERNED_CREATE_SOURCE, modules: [GOVERNED_CREATE_SOURCE] },
 ]
 
