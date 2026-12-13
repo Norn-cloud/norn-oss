@@ -2,6 +2,7 @@
 #![allow(
     clippy::expect_used,
     clippy::indexing_slicing,
+    clippy::unnecessary_literal_unwrap,
     reason = "bounded test fixtures"
 )]
 use super::explicit::expr::{self as explicit_expr, Type as ExprType, Val as ExprVal};

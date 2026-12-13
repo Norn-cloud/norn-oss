@@ -2876,12 +2876,15 @@ mod synchronous_rule_tests {
                 "sequence pins refuse"
             );
             assert!(serde_json::from_value::<norn_ir::ActionRuleRef>(serde_json::json!({"artifactId":"demo.rule", "version":format!("1.0.{version}")})).is_ok(), "object pins decode");
-            assert!(
-                synchronous_rule_findings(&action, &root, std::slice::from_ref(&rule), &[])
-                    .is_empty()
+            assert_eq!(
+                synchronous_rule_findings(&action, &root, std::slice::from_ref(&rule), &[]).len(),
+                0
             );
             rule.version.push_str("-changed");
-            assert!(!synchronous_rule_findings(&action, &root, &[rule], &[]).is_empty());
+            assert_ne!(
+                synchronous_rule_findings(&action, &root, &[rule], &[]).len(),
+                0
+            );
         });
     }
 }

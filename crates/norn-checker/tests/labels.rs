@@ -192,7 +192,7 @@ fn the_missing_list_is_exactly_the_unlabelled_complement() {
         let mut expected_sorted = expected.clone();
         expected_sorted.sort();
         if expected.is_empty() {
-            assert_eq!(findings, [] as [norn_checker::Diagnostic; 0]);
+            assert_eq!(findings.len(), 0, "{findings:?}");
         } else {
             assert_eq!(findings.len(), 1);
             assert_eq!(

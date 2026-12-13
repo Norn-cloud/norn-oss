@@ -182,7 +182,7 @@ fn verdicts_agree_with_the_real_evaluator() {
         let verdict = decide(&normal.node, &fields, &BTreeSet::from([0, 1]), &mut work);
         for (a, b) in points {
             let (model, real) = (holds(&program, &fields, &[a, b]), evaluator(&program, a, b));
-            assert_eq!(model, real, "{:?} at a={}, b={}", program, a, b);
+            assert_eq!(model, real, "{program:?} at a={a}, b={b}");
             match &verdict {
                 Ok(Decision::Never) => assert_eq!(real, Some(false)),
                 Ok(Decision::Always) => assert_eq!(real, Some(true)),
@@ -207,8 +207,7 @@ fn member_codes(checks: &[ValueCheck], member: &str) -> Vec<&'static str> {
     checks
         .iter()
         .find(|check| check.member == member)
-        .map(codes)
-        .unwrap_or_default()
+        .map_or_else(Vec::new, codes)
 }
 
 #[test]
@@ -251,10 +250,10 @@ fn pipeline_findings_agree_with_the_evaluator() {
             let real = evaluator(&program, a, b);
             for found in &findings {
                 if found.contains(&NEVER_TRUE) {
-                    assert_eq!(real, Some(false), "{:?} at a={}, b={}", program, a, b);
+                    assert_eq!(real, Some(false), "{program:?} at a={a}, b={b}");
                 }
                 if found.contains(&ALWAYS_TRUE) {
-                    assert_eq!(real, Some(true), "{:?} at a={}, b={}", program, a, b);
+                    assert_eq!(real, Some(true), "{program:?} at a={a}, b={b}");
                 }
             }
         }
@@ -441,7 +440,7 @@ fn near_i64() -> impl gs::PrintableGenerator<i128> {
     let mid = 1_099_511_627_776_i128;
     let edge = || {
         tuples!(
-            gs::sampled_from(vec![lo, -mid, -1, 0, mid, hi]),
+            gs::sampled_from(vec![lo, mid.saturating_neg(), -1, 0, mid, hi]),
             gs::integers::<i128>().min_value(-3).max_value(3)
         )
         .map(|(anchor, step)| anchor.saturating_add(step))
@@ -491,37 +490,33 @@ fn an_integer_read_needs_an_integer_property_and_a_wide_decimal_fits_both() {
                 let normal = match normal {
                     Ok(normal) => normal,
                     Err(reason) => {
-                        assert!(!fits && reason.contains("numeric contract"), "{}", reason);
+                        assert!(!fits && reason.contains("numeric contract"), "{reason}");
                         continue;
                     }
                 };
-                assert!(
-                    fits,
-                    "int read accepted on a decimal property: {:?}",
-                    program
-                );
+                assert!(fits, "int read accepted on a decimal property: {program:?}");
                 let truth = |n: i128| expr::truth(&normal.node, &[n]);
                 for n in points.iter().map(|n| bounded(domain, *n)) {
-                    assert_eq!(truth(n), Ok(expected(int, &shape, n)), "n={}", n);
+                    assert_eq!(truth(n), Ok(expected(int, &shape, n)), "n={n}");
                 }
                 let mut work = u64::MAX;
                 match decide(&normal.node, &fields, &BTreeSet::from([0]), &mut work) {
                     Ok(Decision::Always) => {
                         for n in points.iter().map(|n| bounded(domain, *n)) {
-                            assert!(expected(int, &shape, n), "always, but n={}", n);
+                            assert!(expected(int, &shape, n), "always, but n={n}");
                         }
                     }
                     Ok(Decision::Never) => {
                         for n in points.iter().map(|n| bounded(domain, *n)) {
-                            assert!(!expected(int, &shape, n), "never, but n={}", n);
+                            assert!(!expected(int, &shape, n), "never, but n={n}");
                         }
                     }
                     Ok(Decision::Contingent(yes, no)) => {
                         let inside = |n: &i128| bounded(domain, *n) == *n;
                         let all_inside = yes.iter().chain(no.iter()).all(inside);
-                        assert!(all_inside, "outside: {:?} {:?}", yes, no);
-                        assert!(expected(int, &shape, yes[0]), "yes={:?}", yes);
-                        assert!(!expected(int, &shape, no[0]), "no={:?}", no);
+                        assert!(all_inside, "outside: {yes:?} {no:?}");
+                        assert!(expected(int, &shape, yes[0]), "yes={yes:?}");
+                        assert!(!expected(int, &shape, no[0]), "no={no:?}");
                     }
                     Err(reason) => {
                         panic!("{shape:?} undecided: {reason}");
@@ -558,7 +553,7 @@ fn an_integer_property_is_signed_64_bit_under_any_tighter_storage_bound() {
             let object = catalog.by_artifact.values().find_map(|o| o.as_ref().ok());
             let fields = object_table(object.expect("object"));
             let field = fields.get("amount").expect("amount");
-            assert_eq!((field.min, field.max), expected, "{} {}", kind, amount);
+            assert_eq!((field.min, field.max), expected, "{kind} {amount}");
             let paid = fields.get("paid").map(|paid| (paid.min, paid.max));
             assert_eq!(paid, Some((None, None)));
         }

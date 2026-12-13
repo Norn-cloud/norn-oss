@@ -30,6 +30,7 @@ mod lowering;
     clippy::cast_sign_loss,
     dead_code,
     unreachable_pub,
+    clippy::unnecessary_wraps,
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
@@ -42,7 +43,8 @@ mod programs;
 #[allow(
     clippy::arithmetic_side_effects,
     clippy::unwrap_used,
-    reason = "exhaustive and table-driven scaled arithmetic suite"
+    clippy::indexing_slicing,
+    reason = "exhaustive scaled arithmetic over pinned vectors"
 )]
 #[path = "scaled.rs"]
 mod scaled;

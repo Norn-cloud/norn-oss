@@ -164,6 +164,10 @@ mod tests {
         a
     }
 
+    #[allow(
+        clippy::option_option,
+        reason = "outer None is a wide overflow, inner None an unrepresentable result"
+    )]
     fn reduce(n: Option<i128>, d: Option<i128>) -> Option<Option<(i64, i64)>> {
         let (n, d) = (n?, d?);
         if d == 0 {
