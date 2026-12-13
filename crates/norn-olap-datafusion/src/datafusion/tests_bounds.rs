@@ -66,13 +66,9 @@ fn a_huge_dictionary_page_refuses_before_it_decodes() {
         .build();
     let bytes = parquet(&text_batch(&values), props);
     let (path, request) = source(&engine, &bytes, FileFormat::Parquet);
-    let refused = engine
-        .load(&request, &path)
-        .expect_err("an 8 MiB dictionary");
-    assert!(
-        refused.code == EXHAUSTED && refused.detail.contains("page"),
-        "{refused:?}"
-    );
+    let refused = engine.load(&request, &path).expect_err("8 MiB dictionary");
+    assert_eq!(refused.code, EXHAUSTED);
+    assert!(refused.detail.contains("page"), "{refused:?}");
 }
 
 /// NB4: unreadable field types refuse before decoding.
@@ -171,10 +167,8 @@ fn staged_parts_are_written_without_dictionaries() {
         let group = parquet::file::reader::FileReader::metadata(&reader).row_group(0);
         uses_dictionary.push(group.column(0).dictionary_page_offset().is_some());
         if staged {
-            let avg = group
-                .total_byte_size()
-                .checked_div(group.num_rows())
-                .unwrap_or(0);
+            let bytes = group.total_byte_size();
+            let avg = bytes.checked_div(group.num_rows()).unwrap_or(0);
             assert!(avg >= 4096, "{avg}");
         }
     }
@@ -182,13 +176,12 @@ fn staged_parts_are_written_without_dictionaries() {
 }
 
 fn held(row: u64, bytes: usize) -> HeldRow {
-    let values = vec![Some("v".repeat(bytes))];
     HeldRow {
         row,
         reason: String::new(),
         rule: Some("r".into()),
         holds: true,
-        values,
+        values: vec![Some("v".repeat(bytes))],
     }
 }
 
@@ -197,10 +190,8 @@ fn held_rows_and_chunks_stay_within_the_batch_bound() {
     let rows = [held(1, 40), held(2, 40), held(3, 40), held(4, 99)];
     let slices = |input: &[HeldRow]| held_slices(input, 100);
     assert_eq!(slices(&rows).expect("slices"), [0..2, 2..3, 3..4]);
-    assert_eq!(
-        slices(&[]).expect("none"),
-        Vec::<std::ops::Range<usize>>::new()
-    );
+    let empty = Vec::<std::ops::Range<usize>>::new();
+    assert_eq!(slices(&[]).expect("none"), empty);
     assert_eq!(slices(&[held(1, 100)]).expect_err("past").code, EXHAUSTED);
     assert_eq!(
         (Caps::of(64 << 30).flush, Caps::of(1 << 20).flush),
@@ -234,8 +225,11 @@ fn a_chunk_is_handed_on_before_it_passes_its_flush_bound() {
 /// Compare engine pins against explicit row order, including tied sort keys,
 /// nullable decimals beyond binary64 precision and both sides of the epoch.
 fn parquet_scan_preserves_exact_values_and_order() {
+    use super::scan::col;
     use datafusion::arrow::array::{Decimal128Array, TimestampMicrosecondArray, UInt32Array};
     use datafusion::arrow::compute::{concat_batches, take_record_batch};
+    use datafusion::common::ScalarValue;
+    use datafusion::logical_expr::lit;
     let (_dir, engine) = engine("32MB");
     let big = Some(9_007_199_254_740_993_i128);
     let adjacent = Some(9_007_199_254_740_992_i128);
@@ -255,15 +249,21 @@ fn parquet_scan_preserves_exact_values_and_order() {
             let path = t.objects().join("parity.parquet");
             let writer = WriterProperties::builder().set_max_row_group_row_count(Some(2));
             std::fs::write(&path, parquet(&batch, writer.build())).expect("write rows");
-            for (column, first, indices) in [
-                ("amount", true, [1, 2, 4, 3, 0]),
-                ("amount", false, [2, 4, 3, 0, 1]),
-                ("stamp", true, [1, 4, 0, 2, 3]),
-                ("stamp", false, [4, 0, 2, 3, 1]),
+            let threshold = lit(ScalarValue::Decimal128(adjacent, 20, 4));
+            let above = col("amount").gt(threshold.clone());
+            let exact = col("amount").eq(threshold);
+            for (column, first, filter, indices) in [
+                ("amount", true, None, vec![1_u32, 2, 4, 3, 0]),
+                ("amount", false, None, vec![2, 4, 3, 0, 1]),
+                ("stamp", true, None, vec![1, 4, 0, 2, 3]),
+                ("stamp", false, None, vec![4, 0, 2, 3, 1]),
+                ("amount", false, Some(above), vec![3, 0]),
+                ("amount", false, Some(exact), vec![4]),
+                ("stamp", true, Some(col("amount").is_null()), vec![1]),
             ] {
                 let plan = super::scan::Plan::Scan {
                     files: vec![path.clone()],
-                    filter: None,
+                    filter,
                     columns: None,
                     order: vec![(column.into(), first), ("key".into(), false)],
                 };
@@ -272,8 +272,8 @@ fn parquet_scan_preserves_exact_values_and_order() {
                     assert_eq!(b.schema(), batch.schema());
                 }
                 let actual = concat_batches(&batch.schema(), &batches).expect("join batches");
-                let expected = take_record_batch(&batch, &UInt32Array::from(indices.to_vec()))
-                    .expect("expected order");
+                let expected =
+                    take_record_batch(&batch, &UInt32Array::from(indices)).expect("expected order");
                 assert_eq!(actual, expected);
             }
             Ok(())

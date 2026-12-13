@@ -50,7 +50,13 @@ def verdict(
     }
 
 
-TEST_NAME = "datafusion::tests_bounds::datafusion_bounds_cases"
+BOUNDS_MODULE = "datafusion::tests_bounds::"
+BOUNDS_TESTS = sorted(BOUNDS_MODULE + name for name in (
+    "an_unreadable_field_type_refuses_before_any_batch_decodes",
+    "datafusion_bounds_cases",
+    "staged_parts_are_written_without_dictionaries",
+    "the_field_bound_is_the_same_for_csv_and_parquet",
+))
 ADAPTER = "norn-olap-datafusion"
 BUILD = ["cargo", "test", "--locked", "-p", ADAPTER, "--lib", "--no-run",
          "--message-format=json-render-diagnostics"]
@@ -134,28 +140,26 @@ def build_adapter(root: Path, versions: dict[str, list[str]]) -> tuple[Path, dic
     }
 
 
-def find_case(binary: Path) -> str:
+def find_cases(binary: Path) -> list[str]:
     proc = subprocess.run(
         [str(binary), "--list"], text=True, capture_output=True, check=False, timeout=30
     )
     if proc.returncode != 0:
         raise RuntimeError(f"{binary} --list failed ({proc.returncode}): {proc.stderr.strip()}")
-    matches = [
+    matches = sorted(
         line.removesuffix(": test")
         for line in proc.stdout.splitlines()
-        if line.endswith(": test") and line.removesuffix(": test") == TEST_NAME
-    ]
-    if len(matches) != 1:
-        raise ValueError(
-            f"{binary}: expected exactly one {TEST_NAME} test in --list, found {matches}"
-        )
-    return matches[0]
+        if line.startswith(BOUNDS_MODULE) and line.endswith(": test")
+    )
+    if matches != BOUNDS_TESTS:
+        raise ValueError(f"{binary}: expected {BOUNDS_TESTS!r} in --list, found {matches!r}")
+    return matches
 
 
-def run_once(binary: Path, test: str, root: Path, timeout: float) -> dict[str, float]:
+def run_once(binary: Path, root: Path, timeout: float) -> dict[str, float]:
     if platform.system() != "Linux" or not hasattr(os, "pidfd_open"):
         raise RuntimeError("per-process peak RSS requires Linux pidfd_open and wait4")
-    command = [str(binary), test, "--exact", "--test-threads=1", "--format=pretty", "--color=never"]
+    command = [str(binary), BOUNDS_MODULE, "--test-threads=1", "--format=pretty", "--color=never"]
     with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
         started = time.perf_counter()
         proc = subprocess.Popen(
@@ -183,12 +187,12 @@ def run_once(binary: Path, test: str, root: Path, timeout: float) -> dict[str, f
         stderr_file.seek(0)
         transcript = (stdout_file.read() + stderr_file.read()).decode("utf-8", errors="replace")
         tests = re.findall(r"^test (.+?) \.\.\. (.+)$", transcript, re.MULTILINE)
-        summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured;"
+        summary = f"test result: ok. {len(BOUNDS_TESTS)} passed; 0 failed; 0 ignored; 0 measured;"
         results = [line for line in transcript.splitlines() if line.startswith("test result:")]
-        if (proc.returncode != 0 or tests != [(test, "ok")]
+        if (proc.returncode != 0 or sorted(tests) != [(case, "ok") for case in BOUNDS_TESTS]
                 or len(results) != 1 or not results[0].startswith(summary)):
             raise RuntimeError(
-                f"{binary} did not pass exactly {test!r} (exit {proc.returncode}); "
+                f"{binary} did not pass exactly {BOUNDS_TESTS!r} (exit {proc.returncode}); "
                 f"output:\n{transcript[-4000:]}"
             )
         return {
@@ -266,7 +270,7 @@ def measure_datafusion(args: argparse.Namespace) -> dict[str, Any]:
         if binary in pins:
             raise ValueError(f"{binary} reused across pins")
         pins[binary] = sha256_file(binary)
-        variant.update(binary=str(binary), binary_sha256=pins[binary], test=find_case(binary))
+        variant.update(binary=str(binary), binary_sha256=pins[binary], tests=find_cases(binary))
     if args.build and any(base["build"][k] != candidate["build"][k] for k in ("profile", "features")):
         raise ValueError("adapter feature set or test profile differs between builds")
     if base["binary_sha256"] == candidate["binary_sha256"]:
@@ -274,7 +278,7 @@ def measure_datafusion(args: argparse.Namespace) -> dict[str, Any]:
 
     for index in range(-args.warmups, args.runs):
         for variant in ((base, candidate) if index % 2 == 0 else (candidate, base)):
-            sample = run_once(Path(variant["binary"]), TEST_NAME, Path(variant["root"]), args.timeout)
+            sample = run_once(Path(variant["binary"]), Path(variant["root"]), args.timeout)
             if index >= 0:
                 variant["runs"].append(sample)
     for path, digest in pins.items():
@@ -293,7 +297,7 @@ def measure_datafusion(args: argparse.Namespace) -> dict[str, Any]:
         denominator = base["medians"][metric]
         ratios[metric] = candidate["medians"][metric] / denominator if denominator else None
     return {
-        "schema": "norn.datafusion-paired-measurement/v2",
+        "schema": "norn.datafusion-paired-measurement/v3",
         "evidence": "sampled",
         "host": {"system": platform.system(), "release": platform.release(), "machine": platform.machine()},
         "warmups_per_pin": args.warmups,
@@ -303,7 +307,7 @@ def measure_datafusion(args: argparse.Namespace) -> dict[str, Any]:
         "limits": [
             ("Cargo artifact selection permits cache reuse and does not attest reproducible builds."
              if args.build else "Prebuilt binaries have no checked build provenance."),
-            "Wall time and Linux wait4 peak RSS cover process startup and all six controls together.",
+            "Wall time and Linux wait4 peak RSS cover process startup and the full bounds module together.",
             "Adapter sources and manifest settings are paired. Other workspace code and transitive dependencies may differ.",
             "Host contention, clock speed and thermal state are uncontrolled.",
         ],
