@@ -9,7 +9,7 @@ fn raw_engine(path: &Path) -> NativeEngine {
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
-    fn failed_migration_rolls_back_new_table_pointer_receipt_and_ddl(name in "defs.Added[A-Za-z]{1,20}") {
+    fn failed_migration_rolls_back_new_table_pointer_receipt_and_ddl(name in "defs[.]Added[A-Za-z]{1,20}") {
         let directory = tempfile::tempdir().expect("temp directory");
         let path = directory.path().join("cell.sqlite");
         let original = model(false);

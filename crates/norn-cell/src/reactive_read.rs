@@ -2107,7 +2107,7 @@ mod binding_read_tests {
                 clippy::too_many_lines,
                 reason = "locator, version and query-plan regressions share one end-to-end fixture"
             )]
-            fn oversized_binding_identity_advances_by_a_persistent_indexed_locator(email in "[a-z]{4,36}@example.test") {
+            fn oversized_binding_identity_advances_by_a_persistent_indexed_locator(email in "[a-z]{4,36}@example[.]test") {
             let mut store = seeded_store("two@example.test");
             let initial_version = store
                 .read()
@@ -2296,7 +2296,7 @@ mod binding_read_tests {
     proptest::proptest! {
         #![proptest_config(proptest::test_runner::Config::with_cases(5))]
         #[test]
-            fn exact_declared_identity_lookup_uses_its_index_and_encodes_typed_values(email in "[a-z]{4,20}@company.test") {
+            fn exact_declared_identity_lookup_uses_its_index_and_encodes_typed_values(email in "[a-z]{4,20}@company[.]test") {
             let store = seeded_store(&email);
             let key = [("email".to_owned(), Value::from(email.as_str()))];
             let mut budget = DecodeBudget::new(&limits());
