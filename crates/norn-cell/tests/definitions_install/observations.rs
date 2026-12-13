@@ -46,7 +46,7 @@ mod helpers {
     pub fn vj(s: &str) -> Value { Value::from_json_text(s).expect("v") }
     pub fn mk(id: &str) -> FactKey { FactKey::new(MEAS, id) }
     pub fn sraw(r: &mut Delivery, k: &str, v: Value) { r.input.as_object_mut().expect("r").insert(k.into(), v); }
-    pub fn hrun(n: u64, f: impl Fn(hegel::TestCase) + Send + Sync + 'static) { hegel::Hegel::new(f).settings(hegel::Settings::new().test_cases(n).derandomize(true).database(None)).run(); }
+    pub fn assert_hegel(n: u64, f: impl Fn(hegel::TestCase) + Send + Sync + 'static) { hegel::Hegel::new(f).settings(hegel::Settings::new().test_cases(n).derandomize(true).database(None)).run(); }
     pub fn fnd(st: &HostStore, id: &str) -> Vec<DataQualityFinding> { st.read().observation_findings(MAIN_WORLD, MEAS, id).expect("f") }
     pub fn auth(st: &HostStore, id: &str) -> Option<norn_cell::read::ObjectRecord> { st.read().authoritative_object(MAIN_WORLD, MEAS, id).expect("a") }
     pub fn pg(st: &HostStore, w: &str) -> crate::AuthoritativePage { st.read().authoritative_page(w, MEAS, None, 10).expect("p") }
@@ -172,7 +172,7 @@ proptest::proptest! {
             assert!(fnd(c.owner(), MID).iter().all(|f| f.status == FStatus::Open));
             (c.into_store(), orig)
         });
-        hrun(16, move |tc| {
+        assert_hegel(16, move |tc| {
             let frac = tc.draw(gs::integers::<u16>().min_value(501).max_value(999));
             let d = tempfile::tempdir().expect("d");
             let p = d.path().join("up.sqlite");
@@ -231,7 +231,7 @@ proptest::proptest! {
 #[rustfmt::skip]
 #[test]
 fn mapping_bundle_identity_replay_mode_tamper_and_plan_parity() {
-    hrun(20, |tc| {
+    assert_hegel(20, |tc| {
         let sfx = tc.draw(gs::integers::<u16>());
         let frac = tc.draw(gs::integers::<u16>().min_value(1).max_value(999));
         let dels = tc.draw(gs::integers::<usize>().min_value(2).max_value(4));
@@ -481,7 +481,7 @@ impl CellHost for R2Host {
 #[rustfmt::skip]
 #[test]
 fn identity_dispute_guard_worlds_and_predicate_authz() {
-    hrun(14, |tc| {
+    assert_hegel(14, |tc| {
         let first_nfc = tc.draw(gs::booleans());
         let dels = tc.draw(gs::integers::<i64>().min_value(2).max_value(3));
         let pfx = format!("p{}", tc.draw(gs::integers::<u8>()));
@@ -628,7 +628,7 @@ proptest::proptest! {
         assert_eq!(etag(&cc.load(&clean).expect_err("e")), "mismatch");
         assert!(ctr.evidence_reads.get() > 2);
 
-        hrun(14, |tc| {
+        assert_hegel(14, |tc| {
             let pfx = format!("P{}", tc.draw(gs::integers::<u8>()));
             let dels = tc.draw(gs::integers::<usize>().min_value(1).max_value(3));
             let td = tempfile::tempdir().expect("d");
@@ -726,7 +726,7 @@ fn observed_law_failures_and_feed_conflict_replay() {
         assert!(auth(c.owner(), MID).is_some() && fs.len() == 1 && fs[0].status == FStatus::Resolved);
         assert_eq!(fstr(&fevs(c.owner())[0].event, "status"), Some("open"));
     };
-    hrun(10, move |tc| {
+    assert_hegel(10, move |tc| {
         let frac = tc.draw(gs::integers::<u16>().min_value(1).max_value(999));
         let dels = tc.draw(gs::integers::<usize>().min_value(2).max_value(5));
         let d = tempfile::tempdir().expect("d");
@@ -743,7 +743,7 @@ fn observed_law_failures_and_feed_conflict_replay() {
         let bef = st.obj(MAIN_WORLD, MEAS, MID).expect("o");
         (st, (id1, bef))
     });
-    hrun(10, move |tc| {
+    assert_hegel(10, move |tc| {
         let frac = tc.draw(gs::integers::<u16>().min_value(1).max_value(999));
         let dels = tc.draw(gs::integers::<i64>().min_value(2).max_value(4));
         let d = tempfile::tempdir().expect("d");
