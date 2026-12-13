@@ -14,8 +14,8 @@ use tsrs_core::P;
 use super::anf::{Core, Env};
 use super::dx::Registry;
 use super::syntax::{
-    Builder, Namespace, Record, Scope, is_dotted_id, is_member_id, is_object_type_name,
-    is_zen_identifier,
+    Builder, Namespace, Record, Scope, is_core_identifier, is_dotted_id, is_member_id,
+    is_object_type_name,
 };
 use super::types::core_type;
 use super::{DefinitionKind, Payload};
@@ -118,7 +118,7 @@ fn rule(
     let rule_id = qualified_id(scope, &record)?;
     let mut params = BTreeMap::new();
     for (name, ty, prop) in scope.entries(record.require("params")?)? {
-        if !is_zen_identifier(name) {
+        if !is_core_identifier(name) {
             return Err(CompileError::new(
                 "NORN-V2-NAME",
                 format!("parameter {name:?} is not an identifier the rule body can name"),

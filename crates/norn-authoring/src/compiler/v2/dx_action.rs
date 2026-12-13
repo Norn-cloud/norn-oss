@@ -24,7 +24,7 @@ use super::lambda::{Lambda, input_uses, lambda};
 use super::model::{
     ActionDecl, DomainDecl, GuardDecl, LinkWriteDecl, RefusalDecl, TransferDecl, WriteDecl,
 };
-use super::syntax::{Namespace, Record, Scope, is_dotted_id, is_member_id, is_zen_identifier};
+use super::syntax::{Namespace, Record, Scope, is_core_identifier, is_dotted_id, is_member_id};
 use crate::compiler::types::CompileError;
 
 const ACTION_MEMBERS: [&str; 13] = [
@@ -584,7 +584,7 @@ fn inputs(
 ) -> Result<BTreeMap<String, CoreType>, CompileError> {
     if let Some(node) = record.get("input") {
         for (name, value, prop) in scope.entries(node)? {
-            if !is_zen_identifier(name)
+            if !is_core_identifier(name)
                 || schema
                     .insert(name.to_owned(), value_type(scope, registry, value)?)
                     .is_some()
@@ -612,7 +612,7 @@ fn inputs(
                 node,
             ));
         }
-        if !is_zen_identifier(name) {
+        if !is_core_identifier(name) {
             return Err(name_error(node, name));
         }
     }

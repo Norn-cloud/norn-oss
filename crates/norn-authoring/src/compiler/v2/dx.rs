@@ -22,8 +22,8 @@ use super::model::{
     PropertyDecl, RefusalDecl, cardinality,
 };
 use super::syntax::{
-    Builder, Namespace, Record, Scope, is_dotted_id, is_member_id, is_object_type_name,
-    is_zen_identifier,
+    Builder, Namespace, Record, Scope, is_core_identifier, is_dotted_id, is_member_id,
+    is_object_type_name,
 };
 use super::types::core_type;
 use super::{DefinitionKind, Payload};
@@ -905,7 +905,7 @@ pub(super) fn row_program(
     node: P<Node>,
 ) -> Result<(RulePayloadV3, CoreProgram, P<Node>), CompileError> {
     let row = lambda(scope, node)?;
-    if !row.members.is_empty() || !is_member_id(row.param) || !is_zen_identifier(row.param) {
+    if !row.members.is_empty() || !is_member_id(row.param) || !is_core_identifier(row.param) {
         return Err(name_error(row.node, row.param));
     }
     let aliases = BTreeMap::from([(row.param.to_owned(), object.clone())]);

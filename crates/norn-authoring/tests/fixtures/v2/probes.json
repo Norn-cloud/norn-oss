@@ -1,5 +1,24 @@
 [
   { "file": "accepted.ts", "golden": "accepted.json" },
+  { "file": "core-names.ts", "probes": {
+    "/corePrograms/shop.enabled/params/0/name": "and",
+    "/corePrograms/shop.enabled/params/1/name": "false",
+    "/corePrograms/shop.enabled/params/2/name": "in",
+    "/corePrograms/shop.enabled/params/3/name": "not",
+    "/corePrograms/shop.enabled/params/4/name": "null",
+    "/corePrograms/shop.enabled/params/5/name": "or",
+    "/corePrograms/shop.enabled/params/6/name": "record",
+    "/corePrograms/shop.enabled/params/7/name": "true",
+    "/corePrograms/shop.enabled/params/6/ty/members/and/kind": "bool",
+    "/corePrograms/shop.enabled/body/lets/0/op": {"kind": "param", "param": 7},
+    "/corePrograms/shop.enabled/body/result": 0
+  } },
+  { "file": "core-names-refused.ts", "probes": {
+    "/diagnostics/0/code": "NORN-V2-NAME",
+    "/diagnostics/1/code": "NORN-V2-NAME",
+    "/diagnostics/2/code": "NORN-V2-NAME",
+    "/diagnostics/3": null
+  } },
   { "file": "core-refused.ts", "probes": {
     "/diagnostics/0/code": "NORN-V2-LITERAL",
     "/diagnostics/1/code": "NORN-V2-LITERAL",

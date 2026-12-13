@@ -26,7 +26,7 @@ use super::model::{
     InheritedSingleton, LinkDecl, NamingSeriesDecl, ObjectDecl, OwnedRowsDecl, OwnedRowsWriteDecl,
     PropertyDecl,
 };
-use super::syntax::{Record, Scope, is_member_id, is_zen_identifier};
+use super::syntax::{Record, Scope, is_core_identifier, is_member_id};
 use crate::compiler::types::CompileError;
 
 const SERIES_MEMBERS: [&str; 4] = ["prefix", "pad", "reset", "property"];
@@ -301,7 +301,7 @@ pub(super) fn action_rows(
             };
             let field = scope.string(field_node)?;
             let ty = row_list(registry, rows);
-            if !is_zen_identifier(field) || inputs.insert(field.to_owned(), ty).is_some() {
+            if !is_core_identifier(field) || inputs.insert(field.to_owned(), ty).is_some() {
                 return Err(rows_error(
                     field_node,
                     format!("input {field:?} must be a new input name"),
