@@ -1,4 +1,4 @@
-import { Data } from "effect"
+import { Cause, Data, Effect } from "effect"
 import { createHash } from "node:crypto"
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
@@ -510,66 +510,66 @@ const USAGE = "usage: norn-ts codegen --ts <artifacts.json|artifact-dir|pack-dir
  * `norn codegen --ts`. A compiled set (JSON) is read as admitted; a pack or project is compiled
  * and admitted by the checker first (over its base), and a set the checker refuses emits nothing.
  */
-export async function codegenCli(args: readonly string[]): Promise<number> {
-  const positional: string[] = [], bases: string[] = []
-  let ts = false, check = false, out: string | undefined, orgId: string | undefined, environmentId: string | undefined
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i]!
-    if (arg === "--ts") ts = true
-    else if (arg === "--check") check = true
-    else if (arg === "--out" || arg === "--org" || arg === "--env" || arg === "--base") {
-      const value = args[++i]
-      if (value === undefined) { process.stderr.write(USAGE); return 2 }
-      if (arg === "--out") out = value
-      else if (arg === "--org") orgId = value
-      else if (arg === "--env") environmentId = value
-      else bases.push(value)
-    } else if (arg.startsWith("-")) { process.stderr.write(USAGE); return 2 }
-    else positional.push(arg)
-  }
-  const input = positional[0]
-  if (!ts || input === undefined || positional.length > 1 || (check && out === undefined)) { process.stderr.write(USAGE); return 2 }
-  for (const path of [input, ...bases]) if (!existsSync(path)) { process.stderr.write(`codegen: ${path} does not exist\n`); return 2 }
-  let text: string
-  try {
+export function codegenCli(args: readonly string[]): Promise<number> {
+  return Effect.runPromise(Effect.gen(function* () {
+    const positional: string[] = [], bases: string[] = []
+    let ts = false, check = false, out: string | undefined, orgId: string | undefined, environmentId: string | undefined
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i]!
+      if (arg === "--ts") ts = true
+      else if (arg === "--check") check = true
+      else if (arg === "--out" || arg === "--org" || arg === "--env" || arg === "--base") {
+        const value = args[++i]
+        if (value === undefined) { process.stderr.write(USAGE); return 2 }
+        if (arg === "--out") out = value
+        else if (arg === "--org") orgId = value
+        else if (arg === "--env") environmentId = value
+        else bases.push(value)
+      } else if (arg.startsWith("-")) { process.stderr.write(USAGE); return 2 }
+      else positional.push(arg)
+    }
+    const input = positional[0]
+    if (!ts || input === undefined || positional.length > 1 || (check && out === undefined)) { process.stderr.write(USAGE); return 2 }
+    for (const path of [input, ...bases]) if (!existsSync(path)) { process.stderr.write(`codegen: ${path} does not exist\n`); return 2 }
     const base = bases.flatMap((path) => readArtifactSet(resolve(path)))
-    const set = await loadSet(resolve(input), base, orgId, environmentId)
-    text = generateTypes(set.artifacts, { base: set.base })
-  } catch (error) {
-    if (error instanceof AdmissionRefused) { process.stdout.write(`${JSON.stringify(error.report)}\n`); return error.exitCode }
-    if (error instanceof CodegenError) { process.stderr.write(`codegen: ${error.message}\n`); return 1 }
-    throw error
-  }
-  if (out === undefined) { process.stdout.write(text); return 0 }
-  if (check) {
-    const current = existsSync(out) ? readFileSync(out, "utf8") : null
-    if (current === text) return 0
-    process.stderr.write(`codegen: ${out} ${current === null ? "is missing" : "is out of date"}; run norn codegen --ts ${input} --out ${out}\n`)
-    return 1
-  }
-  writeFileSync(out, text)
-  return 0
+    const set = yield* loadSet(resolve(input), base, orgId, environmentId)
+    const text = generateTypes(set.artifacts, { base: set.base })
+    if (out === undefined) { process.stdout.write(text); return 0 }
+    if (check) {
+      const current = existsSync(out) ? readFileSync(out, "utf8") : null
+      if (current === text) return 0
+      process.stderr.write(`codegen: ${out} ${current === null ? "is missing" : "is out of date"}; run norn codegen --ts ${input} --out ${out}\n`)
+      return 1
+    }
+    writeFileSync(out, text)
+    return 0
+  }).pipe(Effect.catchCause(cause => {
+    const error = Cause.squash(cause)
+    if (error instanceof AdmissionRefused) { process.stdout.write(`${JSON.stringify(error.report)}\n`); return Effect.succeed(error.exitCode) }
+    if (error instanceof CodegenError) { process.stderr.write(`codegen: ${error.message}\n`); return Effect.succeed(1) }
+    return Effect.die(error)
+  })))
 }
 
 class AdmissionRefused extends Data.TaggedError("AdmissionRefused")<{ message: string }> {
   constructor(readonly report: unknown, readonly exitCode: number) { super({ message: "the definition set was not admitted" }) }
 }
 
-async function loadSet(input: string, base: readonly unknown[], orgId: string | undefined, environmentId: string | undefined): Promise<{ readonly artifacts: readonly unknown[]; readonly base: readonly unknown[] }> {
-  const { admit, packModules } = await import("./pack.ts")
+const loadSet = Effect.fnUntraced(function* (input: string, base: readonly unknown[], orgId: string | undefined, environmentId: string | undefined) {
+  const { admit, packModules } = yield* Effect.promise(() => import("./pack.ts"))
   const directory = statSync(input).isDirectory()
   const project = directory && existsSync(join(input, "norn.json"))
   const isPack = project || input.endsWith(".ts") || (directory && packModules(input).length > 0)
   if (!isPack) return { artifacts: readArtifactSet(input), base }
-  if (!project && (orgId === undefined || environmentId === undefined)) throw new AdmissionRefused({ ok: false, message: "--org and --env are required to compile a pack" }, 2)
-  const { compileInputPack } = await import("./worker.ts")
+  if (!project && (orgId === undefined || environmentId === undefined)) return yield* new AdmissionRefused({ ok: false, message: "--org and --env are required to compile a pack" }, 2)
+  const { compileInputPack } = yield* Effect.promise(() => import("./worker.ts"))
   const pack = compileInputPack(input, (orgId && environmentId ? { scope: { orgId, environmentId } } : {}))
-  if (!pack.ok) throw new AdmissionRefused(pack, 1)
-  const { loadChecker } = await import("./checker-abi.ts")
-  const checker = await loadChecker()
-  if (!checker) throw new AdmissionRefused({ ok: false, message: "codegen admits a pack before typing it; set NORN_CHECKER_WASM_PKG (norn setup), or pass the compiled set of an admitted pack" }, 2)
+  if (!pack.ok) return yield* new AdmissionRefused(pack, 1)
+  const { loadChecker } = yield* Effect.promise(() => import("./checker-abi.ts"))
+  const checker = yield* Effect.promise(() => loadChecker())
+  if (!checker) return yield* new AdmissionRefused({ ok: false, message: "codegen admits a pack before typing it; set NORN_CHECKER_WASM_PKG (norn setup), or pass the compiled set of an admitted pack" }, 2)
   const resolved = [...pack.baseArtifacts, ...base]
   const { report } = admit(checker, { ...pack, baseArtifacts: resolved as typeof pack.baseArtifacts })
-  if (!report.admitted) throw new AdmissionRefused(report, 1)
+  if (!report.admitted) return yield* new AdmissionRefused(report, 1)
   return { artifacts: [...pack.artifacts], base: resolved }
-}
+})

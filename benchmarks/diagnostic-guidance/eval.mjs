@@ -1,3 +1,4 @@
+import { printLine, decodeJson } from "../../tools/norn-ts/src/script-runtime.ts"
 // Synthetic diagnostic, valid repair, misleading repair. Export only blinded rows.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -71,7 +72,7 @@ function baseline(predict) {
 
 const mode = process.argv[2];
 if (mode === "--help") {
-  console.log([
+  printLine([
     "# Does the suggested repair address the diagnostic?",
     "",
     "Run from this directory with Node.js. This advisory experiment complements the",
@@ -119,14 +120,14 @@ if (mode === "--help") {
     "diagnostic families before recommending a rule. Keep all findings advisory.",
   ].join("\n"));
 } else if (mode === "export") {
-  for (const id of ids) console.log(JSON.stringify({ id, ...cases.get(id).input }));
+  for (const id of ids) printLine(JSON.stringify({ id, ...cases.get(id).input }));
 } else if (mode === "baseline" || mode === "score") {
   const report = { alwaysGood: baseline(() => "good"), keywordOverlap: baseline(overlap) };
   if (mode === "score") {
-    const { answers, costMicrousd } = JSON.parse(readFileSync(0, "utf8"));
+    const { answers, costMicrousd } = decodeJson(readFileSync(0, "utf8"));
     report.reviewer = score(answers, costMicrousd);
   }
-  console.log(JSON.stringify(report, null, 2));
+  printLine(JSON.stringify(report, null, 2));
 } else {
   throw new Error("Usage: node eval.mjs export|baseline|score");
 }

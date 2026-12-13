@@ -1,4 +1,4 @@
-import { Option, Result, Schema } from "effect"
+import { Effect, Option, Result, Schema } from "effect"
 import type { components } from "./generated/norn-api.ts"
 import { routeRefusalOf, type Refusal } from "./client.ts"
 import { parseExactJson, type ExactJson } from "./exact-json.ts"
@@ -354,9 +354,9 @@ export function liveSubscriptionIterable(
           const item = queue.shift()
           if (item !== undefined) return Promise.resolve({ value: item, done: false })
           if (closed) return Promise.resolve({ value: undefined, done: true })
-          return new Promise((resolve) => {
-            waiters.push(resolve)
-          })
+          return Effect.runPromise(Effect.callback<IteratorResult<LiveStreamItem>>(resume => {
+            waiters.push(item => resume(Effect.succeed(item)))
+          }))
         },
         return(): Promise<IteratorResult<LiveStreamItem>> {
           close()

@@ -1,3 +1,4 @@
+import { environment } from "./environment.ts"
 /**
  * Native Rust authoring compiler bridge (`norn` CLI).
  *
@@ -164,10 +165,11 @@ const REPO_ROOT = resolve(TOOL_ROOT, "..", "..")
 
 /** Locate the native Rust `norn` CLI binary. */
 export function resolveNornBin(): string {
+  const env = environment("NORN_BIN", "CARGO_TARGET_DIR")
   const candidates: Array<string | undefined> = [
-    process.env.NORN_BIN,
-    process.env.CARGO_TARGET_DIR ? join(process.env.CARGO_TARGET_DIR, "debug", "norn") : undefined,
-    process.env.CARGO_TARGET_DIR ? join(process.env.CARGO_TARGET_DIR, "release", "norn") : undefined,
+    env.NORN_BIN,
+    env.CARGO_TARGET_DIR ? join(env.CARGO_TARGET_DIR, "debug", "norn") : undefined,
+    env.CARGO_TARGET_DIR ? join(env.CARGO_TARGET_DIR, "release", "norn") : undefined,
     join(REPO_ROOT, "target", "debug", "norn"),
     join(REPO_ROOT, "target", "release", "norn"),
   ]

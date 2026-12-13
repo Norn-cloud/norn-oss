@@ -1,3 +1,5 @@
+import { Result } from "effect"
+import { runtimeEnvironment } from "./environment.ts"
 /**
  * Shared local runtime cache paths and platform detection used by `norn setup`,
  * `norn check`, `norn explain`, and `norn dev`.
@@ -43,19 +45,11 @@ export interface ActiveRuntimeRoot {
 const VALID_GENERATION_ID = /^[\w.-]+$/
 
 function isDirectory(path: string): boolean {
-  try {
-    return statSync(path).isDirectory()
-  } catch {
-    return false
-  }
+  return Result.getOrElse(Result.try(() => statSync(path).isDirectory()), () => false)
 }
 
 function isRegularFileNoFollow(path: string): boolean {
-  try {
-    return lstatSync(path).isFile()
-  } catch {
-    return false
-  }
+  return Result.getOrElse(Result.try(() => lstatSync(path).isFile()), () => false)
 }
 
 /**
@@ -106,27 +100,23 @@ export function releasePlatformFor(nodePlatform: string): string {
  * none of `NORN_CACHE_DIR`, `XDG_CACHE_HOME`, or `HOME` set, returns
  * `undefined` rather than leaking the host user's home directory into tests.
  */
-export function nornCacheRoot(env: Readonly<Record<string, string | undefined>> = process.env): string | undefined {
+export function nornCacheRoot(provided?: Readonly<Record<string, string | undefined>>): string | undefined {
+  const env = provided ?? runtimeEnvironment()
   if (env.NORN_CACHE_DIR) return env.NORN_CACHE_DIR
   if (env.XDG_CACHE_HOME) return join(env.XDG_CACHE_HOME, "norn")
   if (env.HOME) return join(env.HOME, ".cache", "norn")
-  return env === process.env ? join(homedir(), ".cache", "norn") : undefined
+  return provided === undefined ? join(homedir(), ".cache", "norn") : undefined
 }
 
 /** Resolve a concrete Norn cache root, falling back to `os.homedir()`. */
-export function defaultCacheRoot(env: Readonly<Record<string, string | undefined>> = process.env): string {
+export function defaultCacheRoot(env: Readonly<Record<string, string | undefined>> = runtimeEnvironment()): string {
   return nornCacheRoot(env) ?? join(homedir(), ".cache", "norn")
 }
 
 export function readActiveGenerationId(cacheDir: string): string | undefined {
   const pointerPath = join(cacheDir, "runtime", "current")
   if (!isRegularFileNoFollow(pointerPath)) return undefined
-  let raw: string
-  try {
-    raw = readFileSync(pointerPath, "utf8").trim()
-  } catch {
-    return undefined
-  }
+  const raw = Result.getOrUndefined(Result.try(() => readFileSync(pointerPath, "utf8").trim()))
   if (!raw || raw === "." || raw === ".." || !VALID_GENERATION_ID.test(raw)) return undefined
   const genDir = join(cacheDir, "runtime", "generations", raw)
   return isDirectory(genDir) ? raw : undefined
@@ -147,7 +137,7 @@ export function activeRuntimeDir(cacheDir: string): ActiveRuntimeRoot {
   }
 }
 
-export function cachedCheckerWasmDir(env: Readonly<Record<string, string | undefined>> = process.env): string | undefined {
+export function cachedCheckerWasmDir(env?: Readonly<Record<string, string | undefined>>): string | undefined {
   const root = nornCacheRoot(env)
   return root ? join(activeRuntimeDir(root).dir, "checker-wasm") : undefined
 }

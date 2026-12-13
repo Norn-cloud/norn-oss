@@ -1,4 +1,6 @@
 #!/usr/bin/env bun
+import { Clock, Data, Effect, Result } from "effect"
+import { runtimeEnvironment } from "./environment.ts"
 /**
  * `norn setup`: download and verify prebuilt local runtime artifacts
  * (`norn-checker-wasm`, `norn-dev-host`, and `norn` CLI) from GitHub Releases
@@ -157,7 +159,7 @@ export function resolveReleaseBaseUrl(options: {
   readonly repo?: string
   readonly env?: Readonly<Record<string, string | undefined>>
 }): { readonly version: string; readonly baseUrl: string } {
-  const env = options.env ?? process.env
+  const env = options.env ?? runtimeEnvironment()
   const version = options.version || env.NORN_VERSION || "latest"
   const rawBase = options.baseUrl || env.NORN_BASE_URL
   const repo = options.repo || env.NORN_REPO || DEFAULT_REPO
@@ -212,96 +214,94 @@ function sha256Hex(bytes: Uint8Array): string {
  * `https:` -> `http:` downgrade (even to loopback), and re-validating every
  * redirect hop against `isFetchableUrl` before issuing the next request.
  */
-export async function fetchBounded(
+export function fetchBounded(
   url: string,
   limit: number,
   timeoutMs: number,
   fetchImpl: FetchLike = fetch,
 ): Promise<Uint8Array> {
-  if (!isFetchableUrl(url)) {
-    throw new Error(
-      `refusing unsafe or non-https URL ${sanitizeUrlForDiagnostic(url)} (userinfo is forbidden; plain http is allowed only on loopback)`,
-    )
-  }
-  const deadline = Date.now() + timeoutMs
-  let currentUrl = url
-  let redirects = 0
-  let response: Response
+  return Effect.runPromise(Effect.gen(function* () {
+    if (!isFetchableUrl(url)) {
+      return yield* new DownloadError(
+        `refusing unsafe or non-https URL ${sanitizeUrlForDiagnostic(url)} (userinfo is forbidden; plain http is allowed only on loopback)`,
+      )
+    }
+    const deadline = (yield* Clock.currentTimeMillis) + timeoutMs
+    let currentUrl = url
+    let redirects = 0
+    let response: Response
 
-  for (;;) {
-    const remaining = deadline - Date.now()
-    if (remaining <= 0) {
-      throw new Error(`timed out fetching ${sanitizeUrlForDiagnostic(currentUrl)}`)
-    }
-    response = await fetchImpl(currentUrl, {
-      redirect: "manual",
-      signal: AbortSignal.timeout(remaining),
-    })
-    if (!REDIRECT_STATUSES.has(response.status)) break
+    for (;;) {
+      const remaining = deadline - (yield* Clock.currentTimeMillis)
+      if (remaining <= 0) {
+        return yield* new DownloadError(`timed out fetching ${sanitizeUrlForDiagnostic(currentUrl)}`)
+      }
+      response = yield* Effect.promise(() => fetchImpl(currentUrl, {
+        redirect: "manual",
+        signal: AbortSignal.timeout(remaining),
+      }))
+      if (!REDIRECT_STATUSES.has(response.status)) break
 
-    await response.body?.cancel()
-    if (redirects >= MAX_REDIRECTS) {
-      throw new Error(`too many redirects (>${MAX_REDIRECTS}) fetching ${sanitizeUrlForDiagnostic(url)}`)
+      if (response.body) yield* Effect.promise(() => response.body!.cancel())
+      if (redirects >= MAX_REDIRECTS) {
+        return yield* new DownloadError(`too many redirects (>${MAX_REDIRECTS}) fetching ${sanitizeUrlForDiagnostic(url)}`)
+      }
+      const location = response.headers.get("location")
+      if (!location) {
+        return yield* new DownloadError(
+          `HTTP ${response.status} redirect without Location header fetching ${sanitizeUrlForDiagnostic(currentUrl)}`,
+        )
+      }
+      const prevParsed = new URL(currentUrl)
+      const nextParsed = yield* Effect.try({
+        try: () => new URL(location, currentUrl),
+        catch: () => new DownloadError(`invalid redirect Location '${sanitizeUrlForDiagnostic(location)}' from ${sanitizeUrlForDiagnostic(currentUrl)}`),
+      })
+      const nextUrl = nextParsed.toString()
+      if (prevParsed.protocol === "https:" && nextParsed.protocol === "http:") {
+        return yield* new DownloadError(
+          `refusing redirect downgrade from https (${sanitizeUrlForDiagnostic(currentUrl)}) to http (${sanitizeUrlForDiagnostic(nextUrl)})`,
+        )
+      }
+      if (!isFetchableUrl(nextUrl)) {
+        return yield* new DownloadError(
+          `refusing redirect from ${sanitizeUrlForDiagnostic(currentUrl)} to unsafe or non-https URL ${sanitizeUrlForDiagnostic(nextUrl)} (userinfo is forbidden; plain http is allowed only on loopback)`,
+        )
+      }
+      currentUrl = nextUrl
+      redirects++
     }
-    const location = response.headers.get("location")
-    if (!location) {
-      throw new Error(
-        `HTTP ${response.status} redirect without Location header fetching ${sanitizeUrlForDiagnostic(currentUrl)}`,
-      )
-    }
-    const prevParsed = new URL(currentUrl)
-    let nextParsed: URL
-    try {
-      nextParsed = new URL(location, currentUrl)
-    } catch {
-      throw new Error(
-        `invalid redirect Location '${sanitizeUrlForDiagnostic(location)}' from ${sanitizeUrlForDiagnostic(currentUrl)}`,
-      )
-    }
-    const nextUrl = nextParsed.toString()
-    if (prevParsed.protocol === "https:" && nextParsed.protocol === "http:") {
-      throw new Error(
-        `refusing redirect downgrade from https (${sanitizeUrlForDiagnostic(currentUrl)}) to http (${sanitizeUrlForDiagnostic(nextUrl)})`,
-      )
-    }
-    if (!isFetchableUrl(nextUrl)) {
-      throw new Error(
-        `refusing redirect from ${sanitizeUrlForDiagnostic(currentUrl)} to unsafe or non-https URL ${sanitizeUrlForDiagnostic(nextUrl)} (userinfo is forbidden; plain http is allowed only on loopback)`,
-      )
-    }
-    currentUrl = nextUrl
-    redirects++
-  }
 
-  if (!response.ok || !response.body) {
-    await response.body?.cancel()
-    throw new Error(`HTTP ${response.status} fetching ${sanitizeUrlForDiagnostic(currentUrl)}`)
-  }
-  const declared = Number(response.headers.get("content-length") ?? "NaN")
-  if (Number.isFinite(declared) && declared > limit) {
-    await response.body.cancel()
-    throw new Error(`${sanitizeUrlForDiagnostic(currentUrl)} exceeds size limit (${declared} > ${limit} bytes)`)
-  }
-  const chunks: Uint8Array[] = []
-  let size = 0
-  const reader = response.body.getReader()
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    size += value.byteLength
-    if (size > limit) {
-      await reader.cancel()
-      throw new Error(`${sanitizeUrlForDiagnostic(currentUrl)} exceeded size limit (${limit} bytes)`)
+    if (!response.ok || !response.body) {
+      if (response.body) yield* Effect.promise(() => response.body!.cancel())
+      return yield* new DownloadError(`HTTP ${response.status} fetching ${sanitizeUrlForDiagnostic(currentUrl)}`)
     }
-    chunks.push(value)
-  }
-  const bytes = new Uint8Array(size)
-  let offset = 0
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset)
-    offset += chunk.byteLength
-  }
-  return bytes
+    const declared = Number(response.headers.get("content-length") ?? "NaN")
+    if (Number.isFinite(declared) && declared > limit) {
+      yield* Effect.promise(() => response.body!.cancel())
+      return yield* new DownloadError(`${sanitizeUrlForDiagnostic(currentUrl)} exceeds size limit (${declared} > ${limit} bytes)`)
+    }
+    const chunks: Uint8Array[] = []
+    let size = 0
+    const reader = response.body.getReader()
+    for (;;) {
+      const { done, value } = yield* Effect.promise(() => reader.read())
+      if (done) break
+      size += value.byteLength
+      if (size > limit) {
+        yield* Effect.promise(() => reader.cancel())
+        return yield* new DownloadError(`${sanitizeUrlForDiagnostic(currentUrl)} exceeded size limit (${limit} bytes)`)
+      }
+      chunks.push(value)
+    }
+    const bytes = new Uint8Array(size)
+    let offset = 0
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset)
+      offset += chunk.byteLength
+    }
+    return bytes
+  }))
 }
 
 function assertSafeArchiveEntryPath(entryPath: string, isDirectory: boolean, assetName: string): void {
@@ -742,6 +742,12 @@ function assertRegularFile(path: string, label: string): void {
 
 const FLOCK_LOCK_EX = 2
 const FLOCK_LOCK_NB = 4
+class DownloadError extends Data.TaggedError("DownloadError")<{ message: string }> {
+  constructor(message: string) { super({ message }) }
+}
+
+class PublishError extends Data.TaggedError("PublishError")<{ message: string }> {}
+
 const FLOCK_LOCK_UN = 8
 const POSIX_EINTR = 4
 
@@ -753,14 +759,14 @@ interface FlockBinding {
 
 let cachedFlockBinding: FlockBinding | undefined
 
-async function loadFlockBinding(): Promise<FlockBinding> {
+const loadFlockBinding = Effect.gen(function* () {
   if (cachedFlockBinding) return cachedFlockBinding
   const isDarwin = process.platform === "darwin"
   const isLinux = process.platform === "linux"
   if (!isLinux && !isDarwin) {
-    throw new Error(`kernel flock(2) publish lock is unsupported on ${process.platform} (Linux and macOS only)`)
+    return yield* new PublishError({ message: `kernel flock(2) publish lock is unsupported on ${process.platform} (Linux and macOS only)` })
   }
-  const { dlopen, FFIType, read } = await import("bun:ffi")
+  const { dlopen, FFIType, read } = yield* Effect.promise(() => import("bun:ffi"))
   const candidates = isDarwin
     ? [{ lib: "libSystem.B.dylib", errnoSym: "__error" as const }]
     : [
@@ -770,7 +776,7 @@ async function loadFlockBinding(): Promise<FlockBinding> {
 
   let lastError: unknown
   for (const candidate of candidates) {
-    try {
+    const binding = Result.try(() => {
       const opened = dlopen(candidate.lib, {
         flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
         [candidate.errnoSym]: { args: [], returns: FFIType.ptr },
@@ -786,14 +792,12 @@ async function loadFlockBinding(): Promise<FlockBinding> {
         ewouldblock: isDarwin ? 35 : 11,
       }
       return cachedFlockBinding
-    } catch (error) {
-      lastError = error
-    }
+    })
+    if (Result.isSuccess(binding)) return binding.success
+    lastError = binding.failure
   }
-  throw new Error(
-    `failed to load libc flock(2) binding: ${lastError instanceof Error ? lastError.message : String(lastError)}`,
-  )
-}
+  return yield* new PublishError({ message: `failed to load libc flock(2) binding: ${lastError instanceof Error ? lastError.message : String(lastError)}` })
+})
 
 /**
  * Acquire an OS kernel advisory lock (`flock(2)` `LOCK_EX | LOCK_NB`) on a
@@ -805,51 +809,32 @@ async function loadFlockBinding(): Promise<FlockBinding> {
  * lock atomically in the kernel with zero stale-lock inspection and zero
  * unlink TOCTOU race.
  */
-export async function withPublishLock<T>(
+export function withPublishLock<T>(
   runtimeDir: string,
   fn: () => Promise<T> | T,
   options: { readonly timeoutMs?: number } = {},
 ): Promise<T> {
-  const binding = await loadFlockBinding()
-  const lockPath = join(runtimeDir, ".publish.lock")
-  const timeoutMs = options.timeoutMs ?? PUBLISH_LOCK_TIMEOUT_MS
-  const deadline = Date.now() + timeoutMs
-  let backoffMs = 10
-
-  const fd = openSync(lockPath, "a", 0o600)
-  let locked = false
-  try {
+  return Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const binding = yield* loadFlockBinding
+    const lockPath = join(runtimeDir, ".publish.lock")
+    const deadline = (yield* Clock.currentTimeMillis) + (options.timeoutMs ?? PUBLISH_LOCK_TIMEOUT_MS)
+    let backoffMs = 10
+    const fd = yield* Effect.acquireRelease(Effect.sync(() => openSync(lockPath, "a", 0o600)),
+      descriptor => Effect.sync(() => closeSync(descriptor)))
     for (;;) {
-      const rc = binding.flock(fd, FLOCK_LOCK_EX | FLOCK_LOCK_NB)
-      if (rc === 0) {
-        locked = true
-        break
-      }
+      if (binding.flock(fd, FLOCK_LOCK_EX | FLOCK_LOCK_NB) === 0) break
       const err = binding.errno()
       if (err === POSIX_EINTR) continue
-      if (err === binding.ewouldblock) {
-        if (Date.now() >= deadline) {
-          throw new Error(`timed out waiting for runtime publish lock ${lockPath}`)
-        }
-        await new Promise<void>((wake) => {
-          setTimeout(wake, backoffMs)
-        })
-        backoffMs = Math.min(backoffMs * 2, 100)
-        continue
+      if (err !== binding.ewouldblock) return yield* new PublishError({ message: `flock(2) failed on ${lockPath} (errno ${err})` })
+      if ((yield* Clock.currentTimeMillis) >= deadline) {
+        return yield* new PublishError({ message: `timed out waiting for runtime publish lock ${lockPath}` })
       }
-      throw new Error(`flock(2) failed on ${lockPath} (errno ${err})`)
+      yield* Effect.sleep(backoffMs)
+      backoffMs = Math.min(backoffMs * 2, 100)
     }
-    return await fn()
-  } finally {
-    if (locked) {
-      try {
-        binding.flock(fd, FLOCK_LOCK_UN)
-      } catch {
-        // Closing the fd below also releases the kernel flock.
-      }
-    }
-    closeSync(fd)
-  }
+    return yield* Effect.ensuring(Effect.promise(() => Promise.resolve(fn())),
+      Effect.ignore(Effect.try(() => binding.flock(fd, FLOCK_LOCK_UN))))
+  })))
 }
 
 /**
@@ -905,11 +890,15 @@ function pruneOldGenerations(
  * before extracting ANY archive onto disk and without touching an existing
  * active generation.
  */
-export async function setupLocalRuntime(options: SetupOptions = {}): Promise<SetupResult> {
-  const env = options.env ?? process.env
+export function setupLocalRuntime(options: SetupOptions = {}): Promise<SetupResult> {
+  return Effect.runPromise(Effect.scoped(installRuntime(options)))
+}
+
+const installRuntime = Effect.fnUntraced(function* (options: SetupOptions) {
+  const env = options.env ?? runtimeEnvironment()
   const platform = options.platform ?? detectPlatform()
   if (!VALID_PLATFORMS.has(platform)) {
-    throw new Error(`unsupported platform '${platform}': expected one of ${[...VALID_PLATFORMS].join(", ")}`)
+    return yield* new DownloadError(`unsupported platform '${platform}': expected one of ${[...VALID_PLATFORMS].join(", ")}`)
   }
   const { version, baseUrl } = resolveReleaseBaseUrl({
     ...(options.version !== undefined ? { version: options.version } : {}),
@@ -927,133 +916,131 @@ export async function setupLocalRuntime(options: SetupOptions = {}): Promise<Set
   const cliAsset = `norn-${platform}.tar.gz`
   const assets = [wasmAsset, devHostAsset, cliAsset] as const
 
-  const workDir = mkdtempSync(join(tmpdir(), "norn-setup-"))
-  try {
-    const sumsBytes = await fetchBounded(`${baseUrl}/SHA256SUMS`, MAX_SUMS_BYTES, timeoutMs, fetchImpl)
-    const sums = parseSha256Sums(UTF8_DECODER.decode(sumsBytes))
+  const workDir = yield* Effect.acquireRelease(
+    Effect.sync(() => mkdtempSync(join(tmpdir(), "norn-setup-"))),
+    directory => Effect.sync(() => rmSync(directory, { recursive: true, force: true })),
+  )
+  const sumsBytes = yield* Effect.promise(() => fetchBounded(`${baseUrl}/SHA256SUMS`, MAX_SUMS_BYTES, timeoutMs, fetchImpl))
+  const sums = parseSha256Sums(UTF8_DECODER.decode(sumsBytes))
 
-    const expectedDigests: Record<string, string> = {}
-    for (const asset of assets) {
-      const want = sums.get(asset)
-      if (!want) {
-        throw new Error(`SHA256SUMS has no checksum entry for ${asset}`)
-      }
-      expectedDigests[asset] = want
+  const expectedDigests: Record<string, string> = {}
+  for (const asset of assets) {
+    const want = sums.get(asset)
+    if (!want) {
+      return yield* new DownloadError(`SHA256SUMS has no checksum entry for ${asset}`)
     }
-
-    const downloaded = new Map<string, string>()
-    for (const asset of assets) {
-      const bytes = await fetchBounded(`${baseUrl}/${asset}`, MAX_ARCHIVE_BYTES, timeoutMs, fetchImpl)
-      const actual = sha256Hex(bytes)
-      const expected = expectedDigests[asset]!
-      if (actual !== expected) {
-        throw new Error(
-          `checksum mismatch for ${asset}: expected ${expected}, got ${actual}; cache was not modified`,
-        )
-      }
-      const archivePath = join(workDir, asset)
-      writeFileSync(archivePath, bytes)
-      downloaded.set(asset, archivePath)
-    }
-
-    for (const asset of assets) {
-      inspectTarGzArchive(downloaded.get(asset)!, asset)
-    }
-
-    const wasmExtract = join(workDir, "extract-wasm")
-    const devHostExtract = join(workDir, "extract-dev-host")
-    const cliExtract = join(workDir, "extract-cli")
-
-    extractImpl(downloaded.get(wasmAsset)!, wasmExtract, wasmAsset)
-    assertRegularFile(join(wasmExtract, "norn_checker_wasm.js"), `${wasmAsset}: norn_checker_wasm.js`)
-    assertRegularFile(join(wasmExtract, "norn_checker_wasm_bg.wasm"), `${wasmAsset}: norn_checker_wasm_bg.wasm`)
-
-    extractImpl(downloaded.get(devHostAsset)!, devHostExtract, devHostAsset)
-    assertRegularFile(join(devHostExtract, "norn-dev-host"), `${devHostAsset}: norn-dev-host`)
-
-    extractImpl(downloaded.get(cliAsset)!, cliExtract, cliAsset)
-    assertRegularFile(join(cliExtract, "norn"), `${cliAsset}: norn`)
-
-    const runtimeDir = join(cacheRoot, "runtime")
-    const generationsDir = join(runtimeDir, "generations")
-    mkdirSync(generationsDir, { recursive: true })
-
-    const generationId = `${Date.now()}-${process.pid}-${randomBytes(4).toString("hex")}`
-    const stagingDir = join(generationsDir, `.staging.${generationId}`)
-    const generationDir = join(generationsDir, generationId)
-    const pointerPath = join(runtimeDir, "current")
-    const pointerTmp = join(runtimeDir, `.current.${process.pid}.${randomBytes(4).toString("hex")}.tmp`)
-
-    let committed = false
-    try {
-      mkdirSync(join(stagingDir, "checker-wasm"), { recursive: true })
-      mkdirSync(join(stagingDir, "bin"), { recursive: true })
-
-      cpSync(wasmExtract, join(stagingDir, "checker-wasm"), { recursive: true })
-      const stagedDevHost = join(stagingDir, "bin", "norn-dev-host")
-      const stagedCli = join(stagingDir, "bin", "norn")
-      cpSync(join(devHostExtract, "norn-dev-host"), stagedDevHost)
-      chmodSync(stagedDevHost, 0o755)
-      cpSync(join(cliExtract, "norn"), stagedCli)
-      chmodSync(stagedCli, 0o755)
-
-      writeFileSync(
-        join(stagingDir, "manifest.json"),
-        `${JSON.stringify(
-          {
-            format: RUNTIME_MANIFEST_FORMAT,
-            version,
-            platform,
-            baseUrl,
-            sha256: expectedDigests,
-          },
-          null,
-          2,
-        )}\n`,
-      )
-
-      // Serialize promotion, `current` pointer swap, and old-generation pruning
-      // under an exclusive filesystem lock so no concurrent publisher/pruner can
-      // interleave between promoting `generationDir` and switching `current`.
-      await withPublishLock(runtimeDir, () => {
-        renameSync(stagingDir, generationDir)
-        if (!existsSync(generationDir)) {
-          throw new Error(`staged runtime generation ${generationDir} vanished before pointer swap`)
-        }
-        writeFileSync(pointerTmp, `${generationId}\n`)
-        renameSync(pointerTmp, pointerPath)
-        committed = true
-
-        pruneOldGenerations(cacheRoot, generationsDir, generationId)
-        for (const legacy of ["checker-wasm", "bin", "manifest.json"]) {
-          const legacyPath = join(runtimeDir, legacy)
-          if (existsSync(legacyPath)) {
-            rmSync(legacyPath, { recursive: true, force: true })
-          }
-        }
-      })
-    } catch (error) {
-      rmSync(pointerTmp, { force: true })
-      rmSync(stagingDir, { recursive: true, force: true })
-      if (!committed) rmSync(generationDir, { recursive: true, force: true })
-      throw error
-    }
-
-    return {
-      version,
-      platform,
-      baseUrl,
-      generationId,
-      runtimeDir: generationDir,
-      checkerWasmDir: join(generationDir, "checker-wasm"),
-      devHostBin: join(generationDir, "bin", "norn-dev-host"),
-      cliBin: join(generationDir, "bin", "norn"),
-      sha256: expectedDigests,
-    }
-  } finally {
-    rmSync(workDir, { recursive: true, force: true })
+    expectedDigests[asset] = want
   }
-}
+
+  const downloaded = new Map<string, string>()
+  for (const asset of assets) {
+    const bytes = yield* Effect.promise(() => fetchBounded(`${baseUrl}/${asset}`, MAX_ARCHIVE_BYTES, timeoutMs, fetchImpl))
+    const actual = sha256Hex(bytes)
+    const expected = expectedDigests[asset]!
+    if (actual !== expected) {
+      return yield* new DownloadError(
+        `checksum mismatch for ${asset}: expected ${expected}, got ${actual}; cache was not modified`,
+      )
+    }
+    const archivePath = join(workDir, asset)
+    writeFileSync(archivePath, bytes)
+    downloaded.set(asset, archivePath)
+  }
+
+  for (const asset of assets) {
+    inspectTarGzArchive(downloaded.get(asset)!, asset)
+  }
+
+  const wasmExtract = join(workDir, "extract-wasm")
+  const devHostExtract = join(workDir, "extract-dev-host")
+  const cliExtract = join(workDir, "extract-cli")
+
+  extractImpl(downloaded.get(wasmAsset)!, wasmExtract, wasmAsset)
+  assertRegularFile(join(wasmExtract, "norn_checker_wasm.js"), `${wasmAsset}: norn_checker_wasm.js`)
+  assertRegularFile(join(wasmExtract, "norn_checker_wasm_bg.wasm"), `${wasmAsset}: norn_checker_wasm_bg.wasm`)
+
+  extractImpl(downloaded.get(devHostAsset)!, devHostExtract, devHostAsset)
+  assertRegularFile(join(devHostExtract, "norn-dev-host"), `${devHostAsset}: norn-dev-host`)
+
+  extractImpl(downloaded.get(cliAsset)!, cliExtract, cliAsset)
+  assertRegularFile(join(cliExtract, "norn"), `${cliAsset}: norn`)
+
+  const runtimeDir = join(cacheRoot, "runtime")
+  const generationsDir = join(runtimeDir, "generations")
+  mkdirSync(generationsDir, { recursive: true })
+
+  const generationId = `${yield* Clock.currentTimeMillis}-${process.pid}-${randomBytes(4).toString("hex")}`
+  const stagingDir = join(generationsDir, `.staging.${generationId}`)
+  const generationDir = join(generationsDir, generationId)
+  const pointerPath = join(runtimeDir, "current")
+  const pointerTmp = join(runtimeDir, `.current.${process.pid}.${randomBytes(4).toString("hex")}.tmp`)
+
+  let committed = false
+  yield* Effect.gen(function* () {
+    mkdirSync(join(stagingDir, "checker-wasm"), { recursive: true })
+    mkdirSync(join(stagingDir, "bin"), { recursive: true })
+
+    cpSync(wasmExtract, join(stagingDir, "checker-wasm"), { recursive: true })
+    const stagedDevHost = join(stagingDir, "bin", "norn-dev-host")
+    const stagedCli = join(stagingDir, "bin", "norn")
+    cpSync(join(devHostExtract, "norn-dev-host"), stagedDevHost)
+    chmodSync(stagedDevHost, 0o755)
+    cpSync(join(cliExtract, "norn"), stagedCli)
+    chmodSync(stagedCli, 0o755)
+
+    writeFileSync(
+      join(stagingDir, "manifest.json"),
+      `${JSON.stringify(
+        {
+          format: RUNTIME_MANIFEST_FORMAT,
+          version,
+          platform,
+          baseUrl,
+          sha256: expectedDigests,
+        },
+        null,
+        2,
+      )}\n`,
+    )
+
+    // Serialize promotion, `current` pointer swap, and old-generation pruning
+    // under an exclusive filesystem lock so no concurrent publisher/pruner can
+    // interleave between promoting `generationDir` and switching `current`.
+    yield* Effect.promise(() => withPublishLock(runtimeDir, () => {
+      renameSync(stagingDir, generationDir)
+      if (!existsSync(generationDir)) {
+        throw new Error(`staged runtime generation ${generationDir} vanished before pointer swap`)
+      }
+      writeFileSync(pointerTmp, `${generationId}\n`)
+      renameSync(pointerTmp, pointerPath)
+      committed = true
+
+      pruneOldGenerations(cacheRoot, generationsDir, generationId)
+      for (const legacy of ["checker-wasm", "bin", "manifest.json"]) {
+        const legacyPath = join(runtimeDir, legacy)
+        if (existsSync(legacyPath)) {
+          rmSync(legacyPath, { recursive: true, force: true })
+        }
+      }
+    }))
+  }).pipe(Effect.onError(() => Effect.sync(() => {
+    rmSync(pointerTmp, { force: true })
+    rmSync(stagingDir, { recursive: true, force: true })
+    if (!committed) rmSync(generationDir, { recursive: true, force: true })
+  })))
+
+  return {
+    version,
+    platform,
+    baseUrl,
+    generationId,
+    runtimeDir: generationDir,
+    checkerWasmDir: join(generationDir, "checker-wasm"),
+    devHostBin: join(generationDir, "bin", "norn-dev-host"),
+    cliBin: join(generationDir, "bin", "norn"),
+    sha256: expectedDigests,
+  }
+})
 
 const USAGE = "usage: norn-ts setup [--version TAG] [--base-url URL] [--cache-dir DIR] [--repo OWNER/REPO]\n"
 
@@ -1101,7 +1088,7 @@ function parseSetupArgs(args: readonly string[]): { readonly help: true } | {
   }
 }
 
-export async function setupCli(
+export function setupCli(
   args: readonly string[],
   io: {
     readonly env?: Readonly<Record<string, string | undefined>>
@@ -1111,25 +1098,28 @@ export async function setupCli(
 ): Promise<number> {
   const stdout = io.stdout ?? ((text: string) => { process.stdout.write(text) })
   const stderr = io.stderr ?? ((text: string) => { process.stderr.write(text) })
-  let parsed: ReturnType<typeof parseSetupArgs>
-  try {
-    parsed = parseSetupArgs(args)
-  } catch (error) {
-    stderr(`norn setup: ${error instanceof Error ? error.message : String(error)}\n${USAGE}`)
-    return 2
-  }
-  if (parsed.help) {
-    stdout(USAGE)
-    return 0
-  }
-  try {
-    const result = await setupLocalRuntime({
-      ...(parsed.version !== undefined ? { version: parsed.version } : {}),
-      ...(parsed.baseUrl !== undefined ? { baseUrl: parsed.baseUrl } : {}),
-      ...(parsed.cacheDir !== undefined ? { cacheDir: parsed.cacheDir } : {}),
-      ...(parsed.repo !== undefined ? { repo: parsed.repo } : {}),
+  return Effect.runPromise(Effect.gen(function* () {
+    const options = Result.try(() => parseSetupArgs(args))
+    if (Result.isFailure(options)) {
+      const error = options.failure
+      stderr(`norn setup: ${error instanceof Error ? error.message : String(error)}\n${USAGE}`)
+      return 2
+    }
+    const parsed = options.success
+    if (parsed.help) {
+      stdout(USAGE)
+      return 0
+    }
+    const installed = yield* Effect.result(Effect.tryPromise(() => setupLocalRuntime({
+      ...parsed,
       ...(io.env !== undefined ? { env: io.env } : {}),
-    })
+    })))
+    if (Result.isFailure(installed)) {
+      const error = installed.failure.cause
+      stderr(`norn setup: ${error instanceof Error ? error.message : String(error)}\n`)
+      return 1
+    }
+    const result = installed.success
     stdout(
       `norn setup: installed ${result.platform} runtime (${result.version})\n`
       + `  checker-wasm: ${result.checkerWasmDir}\n`
@@ -1137,10 +1127,7 @@ export async function setupCli(
       + `  norn: ${result.cliBin}\n`,
     )
     return 0
-  } catch (error) {
-    stderr(`norn setup: ${error instanceof Error ? error.message : String(error)}\n`)
-    return 1
-  }
+  }))
 }
 
 if (import.meta.main) {

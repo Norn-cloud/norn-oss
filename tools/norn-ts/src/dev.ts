@@ -1,3 +1,5 @@
+import { Effect, Result } from "effect"
+import { runtimeEnvironment } from "./environment.ts"
 import { createHash, randomBytes } from "node:crypto"
 import { accessSync, chmodSync, constants, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
@@ -28,8 +30,7 @@ export interface HostLookup {
 }
 
 function installedPackage(name: string): string | undefined {
-  try { return dirname(createRequire(join(TOOL_ROOT, "package.json")).resolve(`${name}/package.json`)) }
-  catch { return undefined }
+  return Result.getOrUndefined(Result.try(() => dirname(createRequire(join(TOOL_ROOT, "package.json")).resolve(`${name}/package.json`))))
 }
 
 const DOWNLOAD_TIMEOUT_MS = 600_000
@@ -38,7 +39,7 @@ export function download(url: string, limit: number, timeoutMs: number = DOWNLOA
   return fetchBounded(url, limit, timeoutMs)
 }
 
-export function hostLookup(env: Readonly<Record<string, string | undefined>> = process.env): HostLookup {
+export function hostLookup(env: Readonly<Record<string, string | undefined>> = runtimeEnvironment()): HostLookup {
   return {
     env,
     platform: `${process.platform}-${process.arch}`,
@@ -175,80 +176,84 @@ function validateCachedDevHost(
 }
 
 /** The dev host binary to run, by the order in the module comment. */
-export async function hostBinary(lookup: HostLookup = hostLookup()): Promise<string> {
-  const build = lookup.build
-  const override = lookup.env.NORN_DEV_HOST_BIN
-  if (override) {
-    if (!existsSync(override)) throw unavailable(`NORN_DEV_HOST_BIN names ${override}, which does not exist.`, build)
-    if (!statSync(override).isFile()) throw unavailable(`NORN_DEV_HOST_BIN names ${override}, which is not a regular file.`, build)
-    return override
-  }
-  const asset = build?.hosts[lookup.platform]
-  const packageName = `@norn/dev-host-${lookup.platform}`
-  const packaged = lookup.packageDir(packageName)
-  if (packaged && existsSync(join(packaged, "bin", "norn-dev-host"))) {
-    const binary = join(packaged, "bin", "norn-dev-host")
-    if (!statSync(binary).isFile()) {
-      throw unavailable(`${packageName} at ${packaged} has a non-file bin/norn-dev-host entry.`, build)
+export function hostBinary(lookup: HostLookup = hostLookup()): Promise<string> {
+  return Effect.runPromise(Effect.gen(function* () {
+    const build = lookup.build
+    const override = lookup.env.NORN_DEV_HOST_BIN
+    if (override) {
+      if (!existsSync(override)) return yield* unavailable(`NORN_DEV_HOST_BIN names ${override}, which does not exist.`, build)
+      if (!statSync(override).isFile()) return yield* unavailable(`NORN_DEV_HOST_BIN names ${override}, which is not a regular file.`, build)
+      return override
     }
-    // An installed host runs only if it is the one this release records: no record, no run.
+    const asset = build?.hosts[lookup.platform]
+    const packageName = `@norn/dev-host-${lookup.platform}`
+    const packaged = lookup.packageDir(packageName)
+    if (packaged && existsSync(join(packaged, "bin", "norn-dev-host"))) {
+      const binary = join(packaged, "bin", "norn-dev-host")
+      if (!statSync(binary).isFile()) {
+        return yield* unavailable(`${packageName} at ${packaged} has a non-file bin/norn-dev-host entry.`, build)
+      }
+      // An installed host runs only if it is the one this release records: no record, no run.
+      if (!asset) {
+        return yield* unavailable(`${packageName} is installed at ${packaged}, but ${build ? `this release records no host for ${lookup.platform}` : "a checkout records no host digest"}, so it is not run.`, build)
+      }
+      if (sha256(readFileSync(binary)) !== asset.sha256) {
+        return yield* unavailable(`the installed ${packageName} at ${packaged} is not the host this release records (sha256 ${asset.sha256}); reinstall @norn/cli.`, build)
+      }
+      return binary
+    }
+    const runtimeRoot = activeRuntimeDir(lookup.cacheDir)
+    const runtimeCached = join(runtimeRoot.dir, "bin", "norn-dev-host")
+    if (!build) {
+      if (existsSync(runtimeCached)) return validateCachedDevHost(runtimeRoot, runtimeCached, lookup.platform, build)
+      return yield* unavailable("this is a checkout, which carries no prebuilt host.", build)
+    }
     if (!asset) {
-      throw unavailable(`${packageName} is installed at ${packaged}, but ${build ? `this release records no host for ${lookup.platform}` : "a checkout records no host digest"}, so it is not run.`, build)
+      if (existsSync(runtimeCached)) return validateCachedDevHost(runtimeRoot, runtimeCached, lookup.platform, build)
+      return yield* unavailable(`this release has no prebuilt host for ${lookup.platform} (it has ${Object.keys(build.hosts).sort().join(", ") || "none"}).`, build)
     }
-    if (sha256(readFileSync(binary)) !== asset.sha256) {
-      throw unavailable(`the installed ${packageName} at ${packaged} is not the host this release records (sha256 ${asset.sha256}); reinstall @norn/cli.`, build)
+    const cached = join(lookup.cacheDir, "dev-host", build.version, lookup.platform, "norn-dev-host")
+    if (existsSync(cached) && statSync(cached).isFile() && sha256(readFileSync(cached)) === asset.sha256) return cached
+    if (!asset.url) return yield* unavailable(`${packageName} is not installed; reinstall @norn/cli for this platform.`, build)
+    if (!isFetchableUrl(asset.url)) return yield* unavailable(`the release records ${asset.url}, which is not an https address.`, build)
+    const url = asset.url
+    process.stderr.write(`norn dev: fetching the dev host for ${lookup.platform} (${(asset.size / 1_000_000).toFixed(0)} MB), once\n`)
+    const bytes = yield* Effect.tryPromise({
+      try: () => lookup.download(url, asset.size),
+      catch: error => unavailable(`fetching ${url} failed (${error instanceof Error ? error.message : String(error)}).`, build),
+    })
+    const found = sha256(bytes)
+    if (found !== asset.sha256) {
+      // Never keep or run a file that is not the one the release recorded.
+      return yield* unavailable(`the file fetched from ${asset.url} has sha256 ${found}, not the ${asset.sha256} this release records; it was not kept.`, build)
     }
-    return binary
-  }
-  const runtimeRoot = activeRuntimeDir(lookup.cacheDir)
-  const runtimeCached = join(runtimeRoot.dir, "bin", "norn-dev-host")
-  if (!build) {
-    if (existsSync(runtimeCached)) return validateCachedDevHost(runtimeRoot, runtimeCached, lookup.platform, build)
-    throw unavailable("this is a checkout, which carries no prebuilt host.", build)
-  }
-  if (!asset) {
-    if (existsSync(runtimeCached)) return validateCachedDevHost(runtimeRoot, runtimeCached, lookup.platform, build)
-    throw unavailable(`this release has no prebuilt host for ${lookup.platform} (it has ${Object.keys(build.hosts).sort().join(", ") || "none"}).`, build)
-  }
-  const cached = join(lookup.cacheDir, "dev-host", build.version, lookup.platform, "norn-dev-host")
-  if (existsSync(cached) && statSync(cached).isFile() && sha256(readFileSync(cached)) === asset.sha256) return cached
-  if (!asset.url) throw unavailable(`${packageName} is not installed; reinstall @norn/cli for this platform.`, build)
-  if (!isFetchableUrl(asset.url)) throw unavailable(`the release records ${asset.url}, which is not an https address.`, build)
-  let bytes: Uint8Array
-  process.stderr.write(`norn dev: fetching the dev host for ${lookup.platform} (${(asset.size / 1_000_000).toFixed(0)} MB), once\n`)
-  try { bytes = await lookup.download(asset.url, asset.size) }
-  catch (error) { throw unavailable(`fetching ${asset.url} failed (${error instanceof Error ? error.message : String(error)}).`, build) }
-  const found = sha256(bytes)
-  if (found !== asset.sha256) {
-    // Never keep or run a file that is not the one the release recorded.
-    throw unavailable(`the file fetched from ${asset.url} has sha256 ${found}, not the ${asset.sha256} this release records; it was not kept.`, build)
-  }
-  mkdirSync(dirname(cached), { recursive: true })
-  const partial = `${cached}.${process.pid}.${randomBytes(4).toString("hex")}.partial`
-  try {
-    writeFileSync(partial, bytes, { mode: 0o755 })
-    chmodSync(partial, 0o755)
-    renameSync(partial, cached)
-  } catch (error) {
-    rmSync(partial, { force: true })
-    throw unavailable(`the fetched host could not be stored in ${dirname(cached)} (${error instanceof Error ? error.message : String(error)}).`, build)
-  }
-  return cached
+    mkdirSync(dirname(cached), { recursive: true })
+    const partial = `${cached}.${process.pid}.${randomBytes(4).toString("hex")}.partial`
+    yield* Effect.try({
+      try: () => {
+        writeFileSync(partial, bytes, { mode: 0o755 })
+        chmodSync(partial, 0o755)
+        renameSync(partial, cached)
+      },
+      catch: error => unavailable(`the fetched host could not be stored in ${dirname(cached)} (${error instanceof Error ? error.message : String(error)}).`, build),
+    }).pipe(Effect.onError(() => Effect.sync(() => rmSync(partial, { force: true }))))
+    return cached
+  }))
 }
 
-export async function dev(args: readonly string[]): Promise<number> {
-  const { root } = readProject()
-  warnAuthoringVersion(root)
-  const host = await hostBinary()
-  const child = Bun.spawn([host, "--project", root, ...args, "--", process.execPath, join(TOOL_ROOT, "src/worker.ts")],
-    { stdin: "inherit", stdout: "inherit", stderr: "inherit" })
-  const stop = () => child.kill("SIGTERM")
-  process.on("SIGINT", stop)
-  process.on("SIGTERM", stop)
-  try {
-    return await child.exited
-  } finally {
-    process.off("SIGINT", stop)
-    process.off("SIGTERM", stop)
-  }
+export function dev(args: readonly string[]): Promise<number> {
+  return Effect.runPromise(Effect.gen(function* () {
+    const { root } = readProject()
+    warnAuthoringVersion(root)
+    const host = yield* Effect.promise(() => hostBinary())
+    const child = Bun.spawn([host, "--project", root, ...args, "--", process.execPath, join(TOOL_ROOT, "src/worker.ts")],
+      { stdin: "inherit", stdout: "inherit", stderr: "inherit" })
+    const stop = () => child.kill("SIGTERM")
+    process.on("SIGINT", stop)
+    process.on("SIGTERM", stop)
+    return yield* Effect.ensuring(Effect.promise(() => child.exited), Effect.sync(() => {
+      process.off("SIGINT", stop)
+      process.off("SIGTERM", stop)
+    }))
+  }))
 }

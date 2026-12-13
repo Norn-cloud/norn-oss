@@ -72,13 +72,13 @@ export function createHttpTransport(options: HttpTransportOptions): NornTranspor
     for (const [name, value] of query) params.append(name, value)
     return `${base}${path}?${params.toString()}`
   }
-  const headers = (json: boolean) => Effect.map(Effect.promise(() => Promise.resolve(
+  const headers = (json: boolean) => Effect.map(Effect.tryPromise(() => Promise.resolve(
     typeof options.headers === "function" ? options.headers() : (options.headers ?? {}),
   )), extra => json ? { accept: "application/json", "content-type": "application/json", ...extra } : { accept: "application/json", ...extra })
   const body = (response: Awaited<ReturnType<FetchLike>>) =>
     Effect.catch(Effect.tryPromise(() => response.json()), () => Effect.succeed(null))
   const read = (target: string) => Effect.runPromise(Effect.gen(function* () {
-    const requestHeaders = yield* headers(false)
+    const requestHeaders = yield* Effect.catch(headers(false), error => Effect.die(error.cause))
     const response = yield* Effect.tryPromise({
       try: () => fetcher(target, { method: "GET", headers: requestHeaders }),
       catch: error => new NornRequestError(unreachable(error)),
@@ -93,12 +93,11 @@ export function createHttpTransport(options: HttpTransportOptions): NornTranspor
     submit: (actionId, encoded, submitOptions) => Effect.runPromise(Effect.gen(function* (): Effect.fn.Return<SubmitResult<unknown>> {
       const call = { ids: field(encoded, "ids") ?? {}, input: field(encoded, "input") ?? {} }
       const payload = JSON.stringify({ input: call, idempotencyKey: submitOptions?.idempotencyKey ?? newKey() })
-      const sent = yield* Effect.result(Effect.tryPromise({
-        try: () => Promise.resolve(typeof options.headers === "function" ? options.headers() : options.headers).then(extra =>
-          fetcher(url(`/v1/actions/${segment(actionId)}`), { method: "POST", headers: { accept: "application/json", "content-type": "application/json", ...extra }, body: payload })),
-        catch: unreachable,
-      }))
-      if (Result.isFailure(sent)) return { ok: false, status: "refused", refusal: sent.failure }
+      const sent = yield* Effect.result(Effect.flatMap(headers(true), requestHeaders =>
+        Effect.tryPromise(() => fetcher(url(`/v1/actions/${segment(actionId)}`), {
+          method: "POST", headers: requestHeaders, body: payload,
+        }))))
+      if (Result.isFailure(sent)) return { ok: false, status: "refused", refusal: unreachable(sent.failure.cause) }
       const response = sent.success
       const raw = yield* body(response)
       if (response.status === 200) {

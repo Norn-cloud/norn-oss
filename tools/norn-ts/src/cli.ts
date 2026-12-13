@@ -1,10 +1,21 @@
 #!/usr/bin/env bun
 /** Compile typed definitions and run the authoritative Rust checker ABI. */
+import { Cause, Effect, Result } from "effect"
+import { ProjectError } from "./project.ts"
 import { existsSync, statSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { ProfileChecker, compileDashboards, compileQuestions } from "./native-compiler.ts"
 import { loadChecker, sourceMappedDiagnostics, staleCheckerWarning } from "./checker-abi.ts"
 import { admit } from "./pack.ts"
+
+function projectCommand(run: () => number | Promise<number | void>) {
+  return Effect.runPromise(Effect.catchCause(Effect.promise(() => Promise.resolve(run())), cause => {
+    const error = Cause.squash(cause)
+    if (!(error instanceof ProjectError)) return Effect.die(error)
+    process.stdout.write(`${JSON.stringify(error.diagnostic)}\n`)
+    return Effect.succeed(error.exitCode)
+  }))
+}
 
 const commandFlags: Readonly<Record<string, readonly string[]>> = {
   check: ["--org", "--env", "--forbid-unsafe-zen", "--json"],
@@ -38,13 +49,7 @@ if (process.argv[2] === "--version" || process.argv[2] === "-V") {
 }
 if (process.argv[2] === "fmt") {
   const { fmt } = await import("./fmt.ts")
-  const { ProjectError } = await import("./project.ts")
-  try { process.exit(fmt(process.argv.slice(3))) }
-  catch (error) {
-    if (!(error instanceof ProjectError)) throw error
-    process.stdout.write(`${JSON.stringify(error.diagnostic)}\n`)
-    process.exit(error.exitCode)
-  }
+  process.exit((await projectCommand(() => fmt(process.argv.slice(3)))) ?? 0)
 }
 if (process.argv[2] === "explain") {
   const { explain } = await import("./explain.ts")
@@ -56,23 +61,11 @@ if (process.argv[2] === "codegen") {
 }
 if (process.argv[2] === "dev") {
   const { dev } = await import("./dev.ts")
-  const { ProjectError } = await import("./project.ts")
-  try { process.exit(await dev(process.argv.slice(3))) }
-  catch (error) {
-    if (!(error instanceof ProjectError)) throw error
-    process.stdout.write(`${JSON.stringify(error.diagnostic)}\n`)
-    process.exit(error.exitCode)
-  }
+  process.exit((await projectCommand(() => dev(process.argv.slice(3)))) ?? 0)
 }
 if (process.argv[2] === "seed") {
   const { seedCli } = await import("./seed.ts")
-  const { ProjectError } = await import("./project.ts")
-  try { process.exit(await seedCli(process.argv.slice(3))) }
-  catch (error) {
-    if (!(error instanceof ProjectError)) throw error
-    process.stdout.write(`${JSON.stringify(error.diagnostic)}\n`)
-    process.exit(error.exitCode)
-  }
+  process.exit((await projectCommand(() => seedCli(process.argv.slice(3)))) ?? 0)
 }
 if (process.argv[2] === "plan" || process.argv[2] === "apply") {
   const { main } = await import("./apply.ts")
@@ -84,14 +77,7 @@ if (process.argv[2] === "setup") {
 }
 if (process.argv[2] === "init") {
   const { init } = await import("./init.ts")
-  const { ProjectError } = await import("./project.ts")
-  try { await init(process.argv.slice(3)) }
-  catch (error) {
-    if (!(error instanceof ProjectError)) throw error
-    process.stdout.write(`${JSON.stringify(error.diagnostic)}\n`)
-    process.exit(error.exitCode)
-  }
-  process.exit(0)
+  process.exit((await projectCommand(() => init(process.argv.slice(3)))) ?? 0)
 }
 
 const [command, input, ...flags] = process.argv.slice(2)
@@ -156,15 +142,15 @@ if (command === "compile") {
   if (output) writeFileSync(output, document)
   else process.stdout.write(document)
 } else {
-  let checker: Awaited<ReturnType<typeof loadChecker>>
-  try {
+  const loaded = await Effect.runPromise(Effect.result(Effect.tryPromise(() => {
     const stale = staleCheckerWarning()
     if (stale) process.stderr.write(`${stale}\n`)
-    checker = await loadChecker()
-    if (!checker) throw new Error("NORN_CHECKER_WASM_PKG is not set")
-  } catch (error) {
+    return loadChecker()
+  })))
+  const checker = Result.getOrUndefined(loaded)
+  if (!checker) {
+    const error = Result.isFailure(loaded) ? loaded.failure.cause : "NORN_CHECKER_WASM_PKG is not set"
     const { cliDiagnostic, formatCliDiagnostic, registeredCodes } = await import("./cli-diagnostic.ts")
-    const { ProjectError } = await import("./project.ts")
     const detail = (error instanceof Error ? error.message : String(error))
       .split(/\r\n|[\r\n\u0085\u2028\u2029]/)
       // oxlint-disable-next-line no-control-regex -- Strips control characters from terminal error output.

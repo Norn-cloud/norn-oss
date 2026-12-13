@@ -1,3 +1,4 @@
+import { Cause, Effect, Option, Schema } from "effect"
 import { parseArtifactJson } from "./canonical.ts"
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { isAbsolute, join, relative, resolve, sep } from "node:path"
@@ -14,7 +15,8 @@ export interface SeedSession {
   readonly tokens: ReadonlyMap<string, string>
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value)
+const isRecord = Schema.is(Schema.Record(Schema.String, Schema.Unknown))
+const decodeBody = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
 
 /** Whether `path`, with every symlink resolved, is inside the project root `realRoot`. */
 function insideProject(realRoot: string, path: string): boolean {
@@ -107,29 +109,30 @@ export type SeedResult =
  * Send each call as its actor; stop at the first refusal. A call parked for a
  * decision (202, APPROVAL-1) is not a refusal: it is reported and the seed goes on.
  */
-export async function seed(session: SeedSession, calls: readonly SeedCall[], fetcher: typeof fetch = fetch): Promise<SeedResult> {
-  const query = new URLSearchParams({ orgId: session.scope.orgId, environmentId: session.scope.environmentId }).toString()
-  const parked: ParkedCall[] = []
-  for (const call of calls) {
-    const token = session.tokens.get(call.actor)
-    if (token === undefined) throw new ProjectError("cli.project.invalid_manifest", `The seed sends a call as ${call.actor}, who is not a local principal of this norn dev: name it in norn.json dev.principals.`)
-    const response = await fetcher(`${session.url}/v1/actions/${encodeURIComponent(call.action)}?${query}`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json" },
-      body: JSON.stringify({ input: call.input, idempotencyKey: call.idempotencyKey }),
-    })
-    const text = await response.text()
-    if (response.status === 200) continue
-    let body: unknown = text === "" ? null : text
-    try { if (text !== "") body = JSON.parse(text) } catch { /* not JSON: the body as the server sent it */ }
-    const step = `${call.action} as ${call.actor} (${call.idempotencyKey})`
-    if (response.status === 202) {
-      parked.push({ step, decision: isRecord(body) ? body["decision"] ?? null : null })
-      continue
+export function seed(session: SeedSession, calls: readonly SeedCall[], fetcher: typeof fetch = fetch): Promise<SeedResult> {
+  return Effect.runPromise(Effect.gen(function* (): Effect.fn.Return<SeedResult, ProjectError> {
+    const query = new URLSearchParams({ orgId: session.scope.orgId, environmentId: session.scope.environmentId }).toString()
+    const parked: ParkedCall[] = []
+    for (const call of calls) {
+      const token = session.tokens.get(call.actor)
+      if (token === undefined) return yield* new ProjectError("cli.project.invalid_manifest", `The seed sends a call as ${call.actor}, who is not a local principal of this norn dev: name it in norn.json dev.principals.`)
+      const response = yield* Effect.promise(() => fetcher(`${session.url}/v1/actions/${encodeURIComponent(call.action)}?${query}`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({ input: call.input, idempotencyKey: call.idempotencyKey }),
+      }))
+      const text = yield* Effect.promise(() => response.text())
+      if (response.status === 200) continue
+      const body = text === "" ? null : Option.getOrElse(decodeBody(text), () => text)
+      const step = `${call.action} as ${call.actor} (${call.idempotencyKey})`
+      if (response.status === 202) {
+        parked.push({ step, decision: isRecord(body) ? body["decision"] ?? null : null })
+        continue
+      }
+      return { ok: false, step, status: response.status, refusal: body }
     }
-    return { ok: false, step, status: response.status, refusal: body }
-  }
-  return { ok: true, calls: calls.length, parked }
+    return { ok: true, calls: calls.length, parked }
+  }))
 }
 
 /** Preserve the native planner's exact action and commitment. Validate the entire plan before dispatch. */
@@ -150,43 +153,45 @@ export function plannedCalls(plan: unknown, actor: string): SeedCall[] {
   return calls
 }
 
-async function catalogCalls(args: readonly string[], session: SeedSession): Promise<SeedCall[]> {
+const catalogCalls = Effect.fnUntraced(function* (args: readonly string[], session: SeedSession) {
   const usage = () => new ProjectError("cli.project.usage", "Usage: norn-ts seed --artifacts FILE --manifest FILE [--state FILE] [--strict-drift] [--actor ID] [--json]", 2)
   const options = new Map<string, string>()
   for (let i = 0; i < args.length; i++) {
     const flag = args[i]
     if (flag === "--strict-drift") continue
     const value = args[++i]
-    if (!flag || !["--artifacts", "--manifest", "--state", "--actor"].includes(flag) || options.has(flag) || !value || value.startsWith("--")) throw usage()
+    if (!flag || !["--artifacts", "--manifest", "--state", "--actor"].includes(flag) || options.has(flag) || !value || value.startsWith("--")) return yield* usage()
     options.set(flag, value)
   }
-  if (!options.has("--artifacts") || !options.has("--manifest")) throw usage()
+  if (!options.has("--artifacts") || !options.has("--manifest")) return yield* usage()
   const actor = options.get("--actor") ?? session.developer
   options.delete("--actor")
   const command = ["apply", "--json", ...Array.from(options.entries()).flat()]
   if (args.includes("--strict-drift")) command.push("--strict-drift")
-  try {
-    const { runNorn } = await import("./native-compiler.ts")
-    const result = runNorn(command)
-    if (result.exitCode !== 0) throw new ProjectError("cli.project.invalid_manifest", result.stdout || result.stderr || "Native apply refused the plan.")
-    return plannedCalls(parseArtifactJson(result.stdout), actor)
-  } catch (error) {
-    if (error instanceof ProjectError) throw error
-    throw new ProjectError("cli.project.io", `Cannot run native norn apply: ${String(error)}`, 3)
-  }
-}
+  const { runNorn } = yield* Effect.promise(() => import("./native-compiler.ts"))
+  const result = runNorn(command)
+  if (result.exitCode !== 0) return yield* new ProjectError("cli.project.invalid_manifest", result.stdout || result.stderr || "Native apply refused the plan.")
+  return plannedCalls(parseArtifactJson(result.stdout), actor)
+})
 
 /** Run in the project while its `norn dev` serves. Catalog mode never replays unrelated seed calls. */
-export async function seedCli(args: readonly string[]): Promise<number> {
-  const options = args.filter((arg) => arg !== "--json")
-  const { root } = readProject()
-  const session = seedSession(root)
-  const result = await seed(session, options.length ? await catalogCalls(options, session) : readSeed(root))
-  if (args.includes("--json")) process.stdout.write(`${JSON.stringify(result)}\n`)
-  else if (result.ok) {
-    process.stdout.write(`seeded ${result.calls} call(s)${result.parked.length > 0 ? `, ${result.parked.length} parked for a decision` : ""}\n`)
-    for (const call of result.parked) process.stdout.write(`  parked: ${call.step}, waiting on decision ${JSON.stringify(isRecord(call.decision) ? call.decision["id"] ?? null : null)}\n`)
-  }
-  else process.stdout.write(`refused at ${result.step} (${result.status}): ${JSON.stringify(result.refusal)}\n`)
-  return result.ok ? 0 : 1
+export function seedCli(args: readonly string[]): Promise<number> {
+  return Effect.runPromise(Effect.gen(function* () {
+    const options = args.filter((arg) => arg !== "--json")
+    const { root } = readProject()
+    const session = seedSession(root)
+    const calls = options.length ? yield* Effect.catchCause(catalogCalls(options, session), cause => {
+      const error = Cause.squash(cause)
+      return Effect.fail(error instanceof ProjectError ? error :
+        new ProjectError("cli.project.io", `Cannot run native norn apply: ${String(error)}`, 3))
+    }) : readSeed(root)
+    const result = yield* Effect.promise(() => seed(session, calls))
+    if (args.includes("--json")) process.stdout.write(`${JSON.stringify(result)}\n`)
+    else if (result.ok) {
+      process.stdout.write(`seeded ${result.calls} call(s)${result.parked.length > 0 ? `, ${result.parked.length} parked for a decision` : ""}\n`)
+      for (const call of result.parked) process.stdout.write(`  parked: ${call.step}, waiting on decision ${JSON.stringify(isRecord(call.decision) ? call.decision["id"] ?? null : null)}\n`)
+    }
+    else process.stdout.write(`refused at ${result.step} (${result.status}): ${JSON.stringify(result.refusal)}\n`)
+    return result.ok ? 0 : 1
+  }))
 }

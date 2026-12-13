@@ -1,3 +1,4 @@
+import { Cause, Effect } from "effect"
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { basename, dirname, join, posix, resolve } from "node:path"
 import { traitFiles } from "./agent-traits.ts"
@@ -73,12 +74,12 @@ export function assertNoCiScaffoldFiles(files: Readonly<Record<string, string>>)
   validateScaffoldFiles(files)
 }
 
-export async function init(args: readonly string[]): Promise<void> {
-  try { await initProject(args) }
-  catch (error) {
-    if (error instanceof ProjectError) throw error
-    throw new ProjectError("cli.project.io", `Cannot create project; check paths and permissions. ${String(error)}`, 3)
-  }
+export function init(args: readonly string[]): Promise<void> {
+  return Effect.runPromise(Effect.catchCause(initProject(args), cause => {
+    const error = Cause.squash(cause)
+    return Effect.fail(error instanceof ProjectError ? error :
+      new ProjectError("cli.project.io", `Cannot create project; check paths and permissions. ${String(error)}`, 3))
+  }))
 }
 
 /** The registry templates `norn init` lays out from a checkout (`templates/<name>/template.json`). */
@@ -159,26 +160,26 @@ function packTemplate(name: PackTemplateName): PackLayout {
   }
 }
 
-async function initProject(args: readonly string[]): Promise<void> {
+const initProject = Effect.fnUntraced(function* (args: readonly string[]) {
   const [directory, ...flags] = args
-  if (!directory || directory.startsWith("-")) throw new ProjectError("cli.project.usage", `Usage: norn init <dir> [--namespace NS] [--org ID] [--env ID] [--template ${TEMPLATES.join("|")}] [--no-install] [--json]`, 2)
+  if (!directory || directory.startsWith("-")) return yield* new ProjectError("cli.project.usage", `Usage: norn init <dir> [--namespace NS] [--org ID] [--env ID] [--template ${TEMPLATES.join("|")}] [--no-install] [--json]`, 2)
   const options = new Map<string, string>()
   for (let i = 0; i < flags.length; i++) {
     const flag = flags[i]
     if (flag === "--json" || flag === "--no-install") continue
     if (!flag || !["--namespace", "--org", "--env", "--template"].includes(flag) || !flags[i + 1] || flags[i + 1]?.startsWith("-")) {
-      throw new ProjectError("cli.project.usage", `Unknown option or missing value; use norn init <dir> --template ${TEMPLATES.join("|")}.`, 2)
+      return yield* new ProjectError("cli.project.usage", `Unknown option or missing value; use norn init <dir> --template ${TEMPLATES.join("|")}.`, 2)
     }
     options.set(flag, flags[++i] ?? "")
   }
   const target = resolve(directory)
   const name = basename(target)
   const namespace = options.get("--namespace") ?? name.toLowerCase().replace(/[^a-z0-9_]+/g, "_")
-  if (!/^[a-z][a-z0-9_]*$/.test(namespace)) throw new ProjectError("cli.project.invalid_name", "Invalid namespace; use a lowercase letter followed by lowercase letters, digits or underscores.")
+  if (!/^[a-z][a-z0-9_]*$/.test(namespace)) return yield* new ProjectError("cli.project.invalid_name", "Invalid namespace; use a lowercase letter followed by lowercase letters, digits or underscores.")
   const template = options.get("--template") ?? "starter"
-  if (!(TEMPLATES as readonly string[]).includes(template)) throw new ProjectError("cli.project.usage", `Use --template ${TEMPLATES.slice(0, -1).join(", ")} or ${TEMPLATES.at(-1)}.`, 2)
+  if (!(TEMPLATES as readonly string[]).includes(template)) return yield* new ProjectError("cli.project.usage", `Use --template ${TEMPLATES.slice(0, -1).join(", ")} or ${TEMPLATES.at(-1)}.`, 2)
   const packs = (PACK_TEMPLATES as readonly string[]).includes(template) ? packTemplate(template as PackTemplateName) : undefined
-  if (existsSync(target) && (!statSync(target).isDirectory() || readdirSync(target).length !== 0)) throw new ProjectError("cli.project.exists", "Target is not an empty directory; choose a new directory.")
+  if (existsSync(target) && (!statSync(target).isDirectory() || readdirSync(target).length !== 0)) return yield* new ProjectError("cli.project.exists", "Target is not an empty directory; choose a new directory.")
   const manifest: Project = { format: "norn-project/1", name, sources: ["src", ...(packs?.sources ?? [])], scope: { orgId: options.get("--org") ?? "local", environmentId: options.get("--env") ?? "dev" }, dev: { port: 4174, actor: "local:developer", ...(packs?.principals === undefined ? {} : { principals: packs.principals }) }, cell: ".norn/cell.sqlite" }
   parseProject(manifest)
   const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`
@@ -195,22 +196,24 @@ async function initProject(args: readonly string[]): Promise<void> {
   const validatedFiles = validateScaffoldFiles(files)
   mkdirSync(join(target, "src"), { recursive: true })
   const written: string[] = []
-  try {
-    for (const [relPath, content] of validatedFiles) {
-      mkdirSync(dirname(join(target, relPath)), { recursive: true })
-      writeFileSync(join(target, relPath), content, { flag: "wx" })
-      written.push(relPath)
-    }
-  } catch (error) {
+  yield* Effect.try({
+    try: () => {
+      for (const [relPath, content] of validatedFiles) {
+        mkdirSync(dirname(join(target, relPath)), { recursive: true })
+        writeFileSync(join(target, relPath), content, { flag: "wx" })
+        written.push(relPath)
+      }
+    },
+    catch: error => new ProjectError("cli.project.io", `Cannot write project; check directory permissions. ${String(error)}`, 3),
+  }).pipe(Effect.onError(() => Effect.sync(() => {
     for (const relPath of written) rmSync(join(target, relPath))
-    throw new ProjectError("cli.project.io", `Cannot write project; check directory permissions. ${String(error)}`, 3)
-  }
+  })))
   if (!flags.includes("--no-install")) {
     const install = Bun.spawn([process.execPath, "install"], { cwd: target, stdout: flags.includes("--json") ? "ignore" : "inherit", stderr: "inherit" })
-    if (await install.exited !== 0) throw new ProjectError("cli.project.install", "Dependency installation failed; retry bun install in the project directory.", 3)
+    if ((yield* Effect.promise(() => install.exited)) !== 0) return yield* new ProjectError("cli.project.install", "Dependency installation failed; retry bun install in the project directory.", 3)
   }
   const load = packs ? packs.data.map((path) => ` --load ${path}`).join("") : ""
   const seed = packs?.seeded ? " (then, while it serves: bunx norn-ts seed)" : ""
   const result = { created: directory, manifest, files: validatedFiles.map(([relPath]) => relPath), next: `cd ${directory} && bunx norn-ts dev${load}${seed}` }
   process.stdout.write(flags.includes("--json") ? json(result) : `created ${directory}/ (norn-project/1, scope org=${manifest.scope.orgId} env=${manifest.scope.environmentId})\n${template === "starter" ? `  src/product.ts   ${namespace}.Product, ${namespace}.product.add\n` : ""}${packs ? `  definitions/     the packs (${packs.sources.length} sources)\n${packs.data.length > 0 ? "  data/            their synthetic exports, snapshot and incremental rows\n" : ""}${packs.seeded ? "  seed/            the calls norn seed replays\n" : ""}` : ""}next: ${result.next}\n`)
-}
+})

@@ -1,4 +1,4 @@
-import { Data, Effect } from "effect"
+import { Cause, Data, Effect, Exit } from "effect"
 import { canonicalJson } from "./norn1.ts"
 export { canonicalJson } from "./norn1.ts"
 
@@ -403,7 +403,7 @@ export function createPerformerRegistry(
       return byManifest.has(manifest)
     },
 
-    async execute(envelope, dispatchOptions) {
+    execute: (envelope, dispatchOptions) => Effect.runPromise(Effect.gen(function* (): Effect.fn.Return<PerformerDispatchResult> {
       // Forks and historical worlds never perform external effects.
       if (envelope.world !== "main") {
         return {
@@ -437,31 +437,36 @@ export function createPerformerRegistry(
       }
 
       const controller = new AbortController()
-      const interrupted = Promise.withResolvers<never>()
       let timedOut = false
-      let timer: ReturnType<typeof setTimeout>
-      function armDeadline(delay: number): void {
-        // Timers above the signed 32-bit delay limit can fire immediately.
-        const maxDelay = 2_147_483_647
-        timer = setTimeout(() => {
-          if (delay > maxDelay && now() < envelope.deadlineMillis) {
-            armDeadline(envelope.deadlineMillis - now())
-            return
-          }
-          timedOut = true
-          controller.abort(new Error("deadline exceeded"))
-          interrupted.reject(controller.signal.reason)
-        }, Math.min(delay, maxDelay))
-      }
-      armDeadline(remainingMs)
-      const onExternalAbort = () => {
-        controller.abort(dispatchOptions?.signal?.reason)
-        interrupted.reject(controller.signal.reason)
-      }
-      dispatchOptions?.signal?.addEventListener("abort", onExternalAbort, { once: true })
+      const interrupted = Effect.callback<never, CancelledSignal>(resume => {
+        let timer: ReturnType<typeof setTimeout>
+        const stop = () => {
+          controller.abort(dispatchOptions?.signal?.reason)
+          resume(Effect.fail(new CancelledSignal()))
+        }
+        function arm(delay: number): void {
+          const maxDelay = 2_147_483_647
+          timer = setTimeout(() => {
+            if (delay > maxDelay && now() < envelope.deadlineMillis) {
+              arm(envelope.deadlineMillis - now())
+              return
+            }
+            timedOut = true
+            controller.abort(new Error("deadline exceeded"))
+            resume(Effect.fail(new CancelledSignal()))
+          }, Math.min(delay, maxDelay))
+        }
+        arm(remainingMs)
+        dispatchOptions?.signal?.addEventListener("abort", stop, { once: true })
+        if (dispatchOptions?.signal?.aborted) stop()
+        return Effect.sync(() => {
+          clearTimeout(timer)
+          dispatchOptions?.signal?.removeEventListener("abort", stop)
+        })
+      })
 
-      const run = async (): Promise<{ outcome: FunctionOutcome; outputBytes: number }> => {
-        const raw = await performer.run(envelope.inputs, {
+      const run = Effect.gen(function* (): Effect.fn.Return<{ outcome: FunctionOutcome; outputBytes: number }> {
+        const raw = yield* Effect.promise(() => performer.run(envelope.inputs, {
           operationId: envelope.commandId,
           tenant: envelope.tenant,
           world: envelope.world,
@@ -471,16 +476,16 @@ export function createPerformerRegistry(
           fencing: envelope.fencing,
           blobs: envelope.blobs ?? {},
           signal: controller.signal,
-        })
+        }))
         controller.signal.throwIfAborted()
         const { summary, outputs } = splitPerformerReturn(raw)
         const summaryBytes = textEncoder.encode(canonicalJson(summary)).byteLength
         if (summaryBytes > MAX_RECEIPT_SUMMARY_BYTES) {
           return { outcome: { resource_exhausted: { resource: "output" } }, outputBytes: summaryBytes }
         }
-        const outputManifest = await computeOutputManifestDigest(outputs, summary)
+        const outputManifest = yield* Effect.promise(() => computeOutputManifestDigest(outputs, summary))
         return { outcome: { success: { outputManifest, outputs, summary } }, outputBytes: summaryBytes }
-      }
+      })
 
       function stopped(elapsed: number): FunctionOutcome | undefined {
         if (timedOut || elapsed >= remainingMs) {
@@ -491,33 +496,23 @@ export function createPerformerRegistry(
         return undefined
       }
 
-      try {
-        const execution = run().catch((error: unknown) => {
-          if (!(error instanceof PerformerError)) throw error
-          return {
-            outcome: { failure: { code: error.code, detail: error.detail } },
-            outputBytes: textEncoder.encode(canonicalJson(error.detail)).byteLength,
-          }
-        })
-        const result = await Promise.race([execution, interrupted.promise])
-        const elapsed = now() - started
-        const stop = stopped(elapsed)
-        if (stop) return { kind: "receipt", receipt: makeReceipt(envelope, stop, elapsed, 0) }
-        return { kind: "receipt", receipt: makeReceipt(envelope, result.outcome, elapsed, result.outputBytes) }
-      } catch (err) {
-        const elapsed = now() - started
-        const stop = stopped(elapsed) ?? (err instanceof CancelledSignal ? { cancelled: {} } : undefined)
-        if (stop) return { kind: "receipt", receipt: makeReceipt(envelope, stop, elapsed, 0) }
-        return {
-          kind: "retryable_crash",
-          retryable: true,
-          commandId: envelope.commandId,
-          error: err,
-        }
-      } finally {
-        clearTimeout(timer!)
-        dispatchOptions?.signal?.removeEventListener("abort", onExternalAbort)
+      const exit = yield* Effect.exit(Effect.raceFirst(interrupted, run))
+      const elapsed = now() - started
+      const stop = stopped(elapsed)
+      if (stop) return { kind: "receipt", receipt: makeReceipt(envelope, stop, elapsed, 0) }
+      if (Exit.isSuccess(exit)) {
+        return { kind: "receipt", receipt: makeReceipt(envelope, exit.value.outcome, elapsed, exit.value.outputBytes) }
       }
-    },
+      const error = Cause.squash(exit.cause)
+      if (error instanceof CancelledSignal) {
+        return { kind: "receipt", receipt: makeReceipt(envelope, { cancelled: {} }, elapsed, 0) }
+      }
+      if (error instanceof PerformerError) {
+        const outcome = { failure: { code: error.code, detail: error.detail } }
+        const bytes = textEncoder.encode(canonicalJson(error.detail)).byteLength
+        return { kind: "receipt", receipt: makeReceipt(envelope, outcome, elapsed, bytes) }
+      }
+      return { kind: "retryable_crash", retryable: true, commandId: envelope.commandId, error }
+    })),
   }
 }

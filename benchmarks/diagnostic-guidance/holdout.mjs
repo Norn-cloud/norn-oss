@@ -1,3 +1,4 @@
+import { printLine, decodeJson } from "../../tools/norn-ts/src/script-runtime.ts"
 // Family split from the original pilot. Never supply this file to reviewers.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -53,11 +54,11 @@ function compare(pair) {
 
 const [, , mode, arm] = process.argv;
 if (mode === "export" && arms.includes(arm)) {
-  for (const id of ids) console.log(JSON.stringify({
+  for (const id of ids) printLine(JSON.stringify({
     id, ...cases.get(id).input, rule: arm === "with" ? rule : "",
   }));
 } else if (mode === "score") {
-  const pairs = JSON.parse(readFileSync(0, "utf8"));
+  const pairs = decodeJson(readFileSync(0, "utf8"));
   if (!Array.isArray(pairs) || !pairs.length) throw new Error("Expected paired runs");
   const runs = pairs.map(compare);
   const baseline = predict => evaluate(cases, { costMicrousd: 0,
@@ -68,7 +69,7 @@ if (mode === "export" && arms.includes(arm)) {
     return [key, values.length < 2 ? null :
       values.reduce((sum, v) => sum + (v - mean) ** 2, 0) / (values.length - 1)];
   });
-  console.log(JSON.stringify({ alwaysGood: baseline(() => "good"), lexical: baseline(overlap),
+  printLine(JSON.stringify({ alwaysGood: baseline(() => "good"), lexical: baseline(overlap),
     runs, sampleVarianceCorrectOverTotal: Object.fromEntries(variance) }));
 } else {
   throw new Error("Usage: node holdout.mjs export with|without, or score < pairs.json");

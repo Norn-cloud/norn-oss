@@ -1,3 +1,4 @@
+import { Cause, Effect, Result, Schema } from "effect"
 import { existsSync, readFileSync, statSync } from "node:fs"
 import { resolve } from "node:path"
 import { loadChecker, sourceMappedDiagnostics, type CheckerAbi } from "./checker-abi.ts"
@@ -40,32 +41,32 @@ interface Report {
   readonly laws: ReadonlyArray<Law>
 }
 
-function parse(args: readonly string[]) {
+const parse = Effect.fnUntraced(function* (args: readonly string[]) {
   const [kind, id, ...flags] = args
-  if (!kind || !["action", "law", "concept"].includes(kind) || !id || id.startsWith("-")) throw new ProjectError("cli.explain.usage", USAGE, 2)
+  if (!kind || !["action", "law", "concept"].includes(kind) || !id || id.startsWith("-")) return yield* new ProjectError("cli.explain.usage", USAGE, 2)
   const options = new Map<string, string>()
   for (let i = 0; i < flags.length; i++) {
     const flag = flags[i]
     if (flag === "--json") continue
     const value = flags[i + 1]
-    if ((flag !== "--wording" && flag !== "--locale") || !value || value.startsWith("-")) throw new ProjectError("cli.explain.usage", USAGE, 2)
+    if ((flag !== "--wording" && flag !== "--locale") || !value || value.startsWith("-")) return yield* new ProjectError("cli.explain.usage", USAGE, 2)
     options.set(flag, value)
     i++
   }
-  if (options.has("--wording") !== options.has("--locale")) throw new ProjectError("cli.explain.usage", "--wording and --locale go together.", 2)
+  if (options.has("--wording") !== options.has("--locale")) return yield* new ProjectError("cli.explain.usage", "--wording and --locale go together.", 2)
   return { kind, id, wording: options.get("--wording"), locale: options.get("--locale") }
-}
+})
 
 /** The wording file: a JSON array of objects. The checker validates each requirement's members. */
 function requirements(path: string | undefined, cwd: string): ReadonlyArray<unknown> {
   if (!path) return []
-  let parsed: unknown
-  try { parsed = JSON.parse(readFileSync(resolve(cwd, path), "utf8")) }
-  catch (error) { throw new ProjectError("cli.explain.usage", `Cannot read --wording ${path} as JSON: ${String(error)}`, 2) }
-  if (!Array.isArray(parsed) || !parsed.every((entry) => typeof entry === "object" && entry !== null && !Array.isArray(entry))) {
-    throw new ProjectError("cli.explain.usage", `--wording ${path} must hold a JSON array of structured requirements (objects).`, 2)
-  }
-  return parsed
+  const source = Effect.try({
+    try: () => JSON.parse(readFileSync(resolve(cwd, path), "utf8")) as unknown,
+    catch: error => new ProjectError("cli.explain.usage", `Cannot read --wording ${path} as JSON: ${String(error)}`, 2),
+  })
+  const objects = Schema.Array(Schema.Record(Schema.String, Schema.Unknown))
+  return Effect.runSync(Effect.flatMap(source, value => Effect.mapError(Schema.decodeUnknownEffect(objects)(value),
+    () => new ProjectError("cli.explain.usage", `--wording ${path} must hold a JSON array of structured requirements (objects).`, 2))))
 }
 
 /** One frame per finding: where, what, and the registry's fix or why there is none. */
@@ -98,16 +99,16 @@ function render(report: Report): string {
 }
 
 /** The checker with its explain entry point, or the registered setup refusal with the reason. */
-async function explainingChecker(host: ExplainHost): Promise<CheckerAbi & { readonly explainArtifactSet: NonNullable<CheckerAbi["explainArtifactSet"]> }> {
+function explainingChecker(host: ExplainHost) {
   const unavailable = (detail: string) =>
     new ProjectError("cli.setup.checker_unavailable", `${registeredCodes().get("cli.setup.checker_unavailable")?.message ?? ""} (${detail})`, 3)
-  let checker: CheckerAbi | undefined
-  try { checker = await host.load() }
-  catch (error) { throw unavailable(String(error)) }
-  if (!checker) throw unavailable("NORN_CHECKER_WASM_PKG is not set")
-  const { explainArtifactSet } = checker
-  if (!explainArtifactSet) throw unavailable("the package was built before explainArtifactSet existed; rebuild it")
-  return { ...checker, explainArtifactSet }
+  return Effect.gen(function* () {
+    const checker = yield* Effect.tryPromise({ try: () => host.load(), catch: error => unavailable(String(error)) })
+    if (!checker) return yield* unavailable("NORN_CHECKER_WASM_PKG is not set")
+    const { explainArtifactSet } = checker
+    if (!explainArtifactSet) return yield* unavailable("the package was built before explainArtifactSet existed; rebuild it")
+    return { ...checker, explainArtifactSet }
+  })
 }
 
 /** Refused: the response and its frames. Every finding is `norn/diagnostic@2`. */
@@ -117,8 +118,8 @@ function refused(host: ExplainHost, json: boolean, root: string, findings: Reado
     : findings.map((finding) => frame(root, finding)).join("\n")}\n`)
 }
 
-async function run(args: readonly string[], json: boolean, host: ExplainHost): Promise<number> {
-  const { kind, id, wording, locale } = parse(args)
+const run = Effect.fnUntraced(function* (args: readonly string[], json: boolean, host: ExplainHost) {
+  const { kind, id, wording, locale } = yield* parse(args)
   const { root, manifest } = readProject(host.cwd)
   const options = { ...(locale ? { locale } : {}), requirements: requirements(wording, host.cwd) }
   // Compile before the checker is needed: a source error is a source error with or without the package.
@@ -133,15 +134,13 @@ async function run(args: readonly string[], json: boolean, host: ExplainHost): P
     ))))
     return 1
   }
-  const checker = await explainingChecker(host)
+  const checker = yield* explainingChecker(host)
   // The admission `norn check` runs, both passes; its final input is explain's input.
   const { report: checked, input } = admit(checker, pack)
-  let response: ReturnType<typeof checker.explainArtifactSet>
-  try { response = checker.explainArtifactSet(input.artifacts, input.context, kind, id, options) }
-  catch (error) {
-    // The entry point throws on input it refuses to read: a requirement of the wrong shape, input over its size limit.
-    throw new ProjectError("cli.explain.input_refused", `The checker refused the explain request: ${error instanceof Error ? error.message : String(error)}`, 1)
-  }
+  const response = yield* Effect.try({
+    try: () => checker.explainArtifactSet(input.artifacts, input.context, kind, id, options),
+    catch: error => new ProjectError("cli.explain.input_refused", `The checker refused the explain request: ${error instanceof Error ? error.message : String(error)}`, 1),
+  })
   if (!response.admitted || !response.report) {
     refused(host, json, root, sourceMappedDiagnostics(response.diagnostics, pack.sourceMap))
     return 1
@@ -153,7 +152,7 @@ async function run(args: readonly string[], json: boolean, host: ExplainHost): P
   }
   host.write(`${json ? JSON.stringify(response) : render(response.report as Report)}\n`)
   return 0
-}
+})
 
 /**
  * `cli.explain.failed` as the registry records it, for the one case where the
@@ -169,25 +168,25 @@ export const FAILED: Finding = {
 /** Whatever was thrown, as one registered v2 finding and an exit status. Never throws. */
 function refusal(error: unknown): { readonly finding: Finding; readonly status: number } {
   const detail = error instanceof Error ? error.message : String(error)
-  try {
+  const decoded = Result.try(() => {
     if (error instanceof ProjectError && registeredCodes().has(error.code)) return { finding: cliDiagnostic(error), status: error.exitCode }
     return { finding: cliDiagnostic(new ProjectError("cli.explain.failed", `norn explain could not complete: ${detail}`, 3)), status: 3 }
-  } catch (registryError) {
+  })
+  return Result.getOrElse(decoded, registryError => {
     return { finding: { ...FAILED, message: `${FAILED.message}: ${detail} (the diagnostic registry could not be read: ${String(registryError)})` }, status: 3 }
-  }
+  })
 }
 
 /**
  * The command, and its one boundary: whatever is thrown below becomes one
  * refused `norn/explain@2` response with a registered `norn/diagnostic@2`.
  */
-export async function explain(args: readonly string[], host: Partial<ExplainHost> = {}): Promise<number> {
+export function explain(args: readonly string[], host: Partial<ExplainHost> = {}): Promise<number> {
   const json = args.includes("--json")
   const within: ExplainHost = { ...HOST, ...host }
-  try { return await run(args, json, within) }
-  catch (error) {
-    const { finding, status } = refusal(error)
+  return Effect.runPromise(Effect.catchCause(run(args, json, within), cause => Effect.sync(() => {
+    const { finding, status } = refusal(Cause.squash(cause))
     refused(within, json, within.cwd, [finding])
     return status
-  }
+  })))
 }

@@ -1,5 +1,6 @@
 // Run from the repository root with NORN_BIN pointing to the matching native CLI.
 import assert from "node:assert/strict"
+import { Data, Effect, environment } from "../../tools/norn-ts/src/script-runtime.ts"
 import { readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { parseArtifactJson } from "../../tools/norn-ts/src/canonical.ts"
@@ -52,10 +53,12 @@ export function refreshBundles() {
   })
 }
 
-if (import.meta.main) {
-  assert(process.env.NORN_BIN, "set NORN_BIN to the matching compiler")
+class RefreshError extends Data.TaggedError("RefreshError")<{ message: string }> {}
+
+if (import.meta.main) await Effect.runPromise(Effect.gen(function* () {
+  assert(environment("NORN_BIN").NORN_BIN, "set NORN_BIN to the matching compiler")
   const core = compilePack(join(root, "registry/core/src"), { scope: {}, registry: "registry/core", root })
-  if (!core.ok) throw new Error(JSON.stringify(core.failures))
+  if (!core.ok) return yield* new RefreshError({ message: JSON.stringify(core.failures) })
   for (const artifact of core.artifacts) {
     const id = (artifact as { artifactId: string }).artifactId
     assert.match(id, /^[a-zA-Z0-9_.-]+$/)
@@ -63,14 +66,12 @@ if (import.meta.main) {
   }
   const source = join(TOOL_ROOT, "fixtures/jewelry/cp1-inventory.source.ts")
   const inventory = compilePack(source, { scope: { orgId: "org_demo", environmentId: "dev" }, root: TOOL_ROOT, modules: [source] })
-  if (!inventory.ok) throw new Error(JSON.stringify(inventory.failures))
+  if (!inventory.ok) return yield* new RefreshError({ message: JSON.stringify(inventory.failures) })
   write("crates/norn-cell/tests/fixtures/rea-inventory.json", inventory.artifacts, 2)
   for (const suite of ["registry-packs", "stress-purchase", "inventory-fixture", "core-rea"]) {
-    const run = Bun.spawnSync([process.execPath, "test", `tools/norn-ts/test/${suite}.test.ts`], {
-      cwd: root, stdout: "inherit", stderr: "inherit",
-      env: { ...process.env, NORN_PACKS_UPDATE: "1", NORN_UPDATE_STRESS: "1" },
-    })
-    if (!run.success) throw new Error(`${suite} failed`)
+    const file = `tools/norn-ts/test/${suite}.test.ts`
+    const run = yield* Effect.promise(() => Bun.$`NORN_PACKS_UPDATE=1 NORN_UPDATE_STRESS=1 ${process.execPath} test ${file}`.cwd(root).nothrow())
+    if (run.exitCode !== 0) return yield* new RefreshError({ message: `${suite} failed` })
   }
   refreshBundles()
-}
+}))

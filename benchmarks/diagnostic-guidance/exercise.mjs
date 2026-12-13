@@ -1,3 +1,4 @@
+import { printLine } from "../../tools/norn-ts/src/script-runtime.ts"
 // Run from this directory. Keep evaluator inputs out of the reviewer process.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -16,7 +17,7 @@ assert.deepEqual(...rows);
 const pairs = Array.from({ length: 3 }, () => Object.fromEntries(arms.map((arm, i) =>
   [arm, JSON.parse(invoke(["reviewer.mjs"], data[i]))])));
 const { runs, ...summary } = JSON.parse(invoke(["holdout.mjs", "score"], JSON.stringify(pairs)));
-console.log(JSON.stringify({ ...summary, first: runs[0], repeats: runs.length }));
+printLine(JSON.stringify({ ...summary, first: runs[0], repeats: runs.length }));
 
 const batch = new Map(rows[0].map(({ id }) => [id, { label: "good" }]));
 const check = (answers, costMicrousd = null) => evaluate(batch, { answers, costMicrousd });

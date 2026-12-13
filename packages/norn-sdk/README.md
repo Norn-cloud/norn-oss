@@ -8,7 +8,7 @@ bundlers such as Vite and esbuild. Regenerate its wire contract with
 - `@norn/sdk/live` provides `LiveClient` and `liveSubscriptionIterable`.
 - `@norn/sdk/performer` provides the worker registry and performer helpers.
 - `@norn/sdk/effect` provides `createEffectNornClient(client)` for `Effect.gen` and
-  `pipe`. This entry point needs the optional Effect v4 peer.
+  `pipe`. The SDK requires the Effect v4 peer (`^4.2.0`).
 - `@norn/sdk/schema` provides generated `components`, `paths`, and `Schemas` types.
 
 ## Client

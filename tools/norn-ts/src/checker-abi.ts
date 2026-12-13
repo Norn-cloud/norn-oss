@@ -1,3 +1,5 @@
+import { Data, Effect, Result, Schema } from "effect"
+import { runtimeEnvironment } from "./environment.ts"
 /**
  * The Rust checker, through its WASM ABI (`crates/norn-checker-wasm`,
  * `norn-checker-abi/2`).
@@ -140,11 +142,7 @@ export const CHECKER_PKG_ENV = "NORN_CHECKER_WASM_PKG"
 export const BUNDLED_CHECKER = join(TOOL_ROOT, "checker")
 
 function isRegularFile(path: string): boolean {
-  try {
-    return statSync(path).isFile()
-  } catch {
-    return false
-  }
+  return Result.getOrElse(Result.try(() => statSync(path).isFile()), () => false)
 }
 
 function hasCheckerPackage(dir: string): boolean {
@@ -162,7 +160,7 @@ function hasCheckerPackage(dir: string): boolean {
  *    `$XDG_CACHE_HOME/norn/runtime/.../checker-wasm`, installed by `norn setup`).
  * Otherwise none.
  */
-export function checkerPackageDir(env: Readonly<Record<string, string | undefined>> = process.env, bundled: string = BUNDLED_CHECKER): string | undefined {
+export function checkerPackageDir(env: Readonly<Record<string, string | undefined>> = runtimeEnvironment(), bundled: string = BUNDLED_CHECKER): string | undefined {
   const override = env[CHECKER_PKG_ENV]
   if (override) return override
   if (hasCheckerPackage(bundled)) return bundled
@@ -180,7 +178,7 @@ export function checkerPackageDir(env: Readonly<Record<string, string | undefine
  * the checker is an explicit override, the bundled one, or outside a checkout.
  */
 export function staleCheckerWarning(
-  env: Readonly<Record<string, string | undefined>> = process.env,
+  env: Readonly<Record<string, string | undefined>> = runtimeEnvironment(),
   bundled: string = BUNDLED_CHECKER,
   sourceCrate: string = join(TOOL_ROOT, "..", "..", "crates", "norn-checker-wasm", "Cargo.toml"),
 ): string | undefined {
@@ -190,18 +188,25 @@ export function staleCheckerWarning(
 }
 
 /** Load the checker package from `dir` (default: `checkerPackageDir()`); undefined when there is none. */
-export async function loadChecker(dir: string | undefined = checkerPackageDir()): Promise<CheckerAbi | undefined> {
-  if (!dir) return undefined
-  const js = join(dir, "norn_checker_wasm.js")
-  const wasm = join(dir, "norn_checker_wasm_bg.wasm")
-  if (!existsSync(js) || !existsSync(wasm)) throw new Error(`${CHECKER_PKG_ENV}=${dir} holds no norn-checker-wasm package`)
-  // oxlint-disable-next-line no-unsanitized/method -- Local file URL verified with existsSync above.
-  const abi = (await import(pathToFileURL(js).href)) as WasmModule
-  abi.initSync({ module: readFileSync(wasm) })
-  const version: unknown = typeof abi.version === "function" ? JSON.parse(abi.version()) : undefined
-  if (typeof version !== "object" || version === null || !("abi" in version) || version.abi !== "norn-checker-abi/2") {
-    throw new Error("Incompatible checker package, expected norn-checker-abi/2")
-  }
+export function loadChecker(dir: string | undefined = checkerPackageDir()): Promise<CheckerAbi | undefined> {
+  return Effect.runPromise(Effect.gen(function* () {
+    if (!dir) return undefined
+    const js = join(dir, "norn_checker_wasm.js")
+    const wasm = join(dir, "norn_checker_wasm_bg.wasm")
+    if (!existsSync(js) || !existsSync(wasm)) return yield* new CheckerError({ message: `${CHECKER_PKG_ENV}=${dir} holds no norn-checker-wasm package` })
+    // oxlint-disable-next-line no-unsanitized/method -- Local file URL verified with existsSync above.
+    const abi = yield* Effect.promise(() => import(pathToFileURL(js).href) as Promise<WasmModule>)
+    abi.initSync({ module: readFileSync(wasm) })
+    const version: unknown = typeof abi.version === "function" ? JSON.parse(abi.version()) : undefined
+    if (!isChecker(version)) return yield* new CheckerError({ message: "Incompatible checker package, expected norn-checker-abi/2" })
+    return bindChecker(abi, version)
+  }))
+}
+
+class CheckerError extends Data.TaggedError("CheckerError")<{ message: string }> {}
+const isChecker = Schema.is(Schema.Struct({ abi: Schema.Literal("norn-checker-abi/2") }))
+
+function bindChecker(abi: WasmModule, version: object): CheckerAbi {
   const explain = abi.explainArtifactSet?.bind(abi)
   const evaluateLaw = abi.evaluateLaw?.bind(abi)
   const rippleEffects = abi.rippleEffects?.bind(abi)
