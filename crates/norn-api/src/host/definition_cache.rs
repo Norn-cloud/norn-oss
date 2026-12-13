@@ -635,7 +635,11 @@ mod tests {
         let signed_cell = if other_cell { &other } else { &cell_id };
         let proposal = if stale_proposal { &original } else { &changed };
         let ok = key == 7 && rationale == 0 && !foreign && !other_cell && !stale_proposal;
-        let why = [REASON, "different", "reviewed caf\u{e9}"][rationale];
+        let why = match rationale {
+            0 => REASON,
+            1 => "different",
+            _ => "reviewed caf\u{e9}",
+        };
         let drawn = ref_err(review(
             &signed_scope,
             signed_cell,
