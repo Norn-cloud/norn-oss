@@ -417,7 +417,8 @@ impl<'a> Machine<'a> {
         }
         let mut remaining = limits
             .hard_collection_max_canonical_bytes
-            .checked_sub(2 + u64::from(count.saturating_sub(1)));
+            .checked_sub(2)
+            .and_then(|left| left.checked_sub(u64::from(count.saturating_sub(1))));
         let mut out = Vec::with_capacity(items.len());
         let mut checked = BTreeSet::new();
         for id in items {

@@ -411,10 +411,7 @@ fn text_add_checks_utf8_bounds_and_charges_for_output() {
     assert_eq!(core.totality(), Totality::Total);
     assert_eq!(run(&core, vec![]), joined("norncore"));
 
-    let concat = |lhs, rhs, out| {
-        let op = operands(BinOp::Add);
-        pair(text(lhs), text(rhs), text(out), op, 100_000)
-    };
+    let concat = |a, b, c| pair(text(a), text(b), text(c), operands(BinOp::Add), 100_000);
     let wide = concat(600_000, 600_000, 2_000_000);
     assert!(wide.report().cost_bound > concat(64, 64, 128).report().cost_bound);
     let trap = EvalExit::Trap(TrapSite {
@@ -661,15 +658,17 @@ fn footprints_fail_closed_on_undeclared_aliases_and_track_hops() {
 #[rustfmt::skip]
 #[test]
 fn value_bound_hard_ceilings_never_admit_trapping_total_programs() {
-    let list_ty = |max_len, elem_bytes| CoreType::List { elem: Box::new(CoreType::Text { max_bytes: elem_bytes }), max_len };
-    let text = CoreType::Text { max_bytes: 400_000 };
-    let list = Op::List { items: vec![v(0),v(0),v(0),v(1)] };
-    let core = pair(text.clone(), text, list_ty(4, 350_000), list, 1_000_000);
+    let text = |max_bytes| CoreType::Text { max_bytes };
+    let list_ty = |max_len, bytes| CoreType::List { elem: Box::new(text(bytes)), max_len };
+    let list = Op::List { items: vec![v(0), v(0), v(0), v(1)] };
+    let core = pair(text(400_000), text(400_000), list_ty(4, 350_000), list, 1_000_000);
     for (len, tail, trap) in [(349_521,0,None), (349_521,1,Some(TrapKind::ListTooLong)), (350_000,350_001,Some(TrapKind::TextTooLong))] {
-        let exit = run(&core, vec![Value::Text("x".repeat(len)),Value::Text("y".repeat(tail))]);
+        let inputs = ValidatedInputs::new(&core, vec![Value::Text("x".repeat(len)), Value::Text("y".repeat(tail))], BTreeMap::new()).unwrap();
+        let report = eval(&core, &inputs).unwrap();
+        assert_eq!(report.fuel_used, core.report().cost_bound);
         match trap {
-            Some(kind) => assert_eq!(exit, EvalExit::Trap(TrapSite { at:v(2), kind })),
-            None => assert!(matches!(exit, EvalExit::Value(Value::List(items)) if items.len()==4)),
+            Some(kind) => assert_eq!(report.exit, EvalExit::Trap(TrapSite { at: v(2), kind })),
+            None => assert!(matches!(report.exit, EvalExit::Value(Value::List(items)) if items.len() == 4)),
         }
     }
     for (prog, expect_trap) in [
