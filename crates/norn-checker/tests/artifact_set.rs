@@ -31,22 +31,16 @@ fn fixtures() -> PathBuf {
 
 /// A case artifact: a fixture path, or `{fixture, patch}`.
 fn artifact(entry: &Value) -> ArtifactEnvelope {
-    let value = match entry {
-        Value::String(path) => read_json(&fixtures().join(path)),
-        Value::Object(object) => {
-            let path = object["fixture"].as_str().expect("fixture path");
-            let mut value = read_json(&fixtures().join(path));
-            if let Some(Value::Object(patch)) = object.get("patch") {
-                for (key, member) in patch {
-                    value[key] = member.clone();
-                }
-            }
-            value
+    let path = entry
+        .as_str()
+        .or_else(|| entry.get("fixture")?.as_str())
+        .expect("fixture path");
+    let mut value = read_json(&fixtures().join(path));
+    if let Some(Value::Object(patch)) = entry.get("patch") {
+        for (key, member) in patch {
+            value[key] = member.clone();
         }
-        other @ (Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_)) => {
-            panic!("unexpected case artifact {other}")
-        }
-    };
+    }
     serde_json::from_value(value).expect("envelope should decode")
 }
 
@@ -160,23 +154,28 @@ fn instance_case(cycle: bool, suffix: &str) -> Value {
 
 proptest::proptest! {
     #[test]
-    fn pack_pin_1_generated_graph_cycles_refuse(cycle in proptest::bool::ANY, bad_list in proptest::bool::ANY, suffix in "[a-z0-9]{1,12}") {
+    fn pack_pin_1_generated_graph_cycles_refuse(cycle in proptest::bool::ANY, suffix in "[a-z0-9]{1,12}") {
         let mut case = instance_case(cycle, &suffix);
         let findings = run(&case);
         proptest::prop_assert_eq!(findings.iter().any(|finding| finding[1] == "core.composition.instance_cycle"), cycle);
+        let set = artifacts(&case, "artifacts");
+        let roots = ["retail.pack.core".to_owned()].into();
+        let sealed = norn_checker::artifact_set::protected_closure(&set, &roots);
+        proptest::prop_assert_eq!(sealed.is_err(), cycle);
         if !cycle {
             proptest::prop_assert!(findings.is_empty());
-            let set = artifacts(&case, "artifacts");
-            let roots = ["retail.pack.core".to_owned()].into();
-            let sealed = norn_checker::artifact_set::protected_closure(&set, &roots).expect("resolved");
-            proptest::prop_assert!(sealed.iter().any(|a| a.artifact_id == "retail.pack.leaf"));
+            proptest::prop_assert!(sealed.expect("resolved").iter().any(|a| a.artifact_id == "retail.pack.leaf"));
             case["artifacts"][0]["patch"]["payload"]["instances"][0]["instanceId"] = json!(format!("b:e\u{301}:{suffix}"));
             proptest::prop_assert!(run(&case).iter().any(|f| f[1] == "core.composition.duplicate_instance"));
-            case["artifacts"][0]["patch"]["payload"]["instances"] = if bad_list { json!({}) } else { json!([{"instanceId":suffix}]) };
-            let invalid = artifacts(&case, "artifacts");
-            let errors = norn_checker::artifact_set::protected_closure(&invalid, &roots).expect_err("missing pin");
-            let review = norn_checker::artifact_set::review_pack_bindings(&invalid, &[]);
-            proptest::prop_assert_eq!(errors, review.findings);
+            let mut stale = case["artifacts"][0]["patch"]["payload"]["instances"][1].clone();
+            stale["pack"]["sha256"] = json!("a".repeat(64));
+            for bad in [json!({}), json!([{"instanceId":suffix}]), json!([stale])] {
+                case["artifacts"][0]["patch"]["payload"]["instances"] = bad;
+                let invalid = artifacts(&case, "artifacts");
+                let errors = norn_checker::artifact_set::protected_closure(&invalid, &roots).expect_err("missing or stale pin");
+                let review = norn_checker::artifact_set::review_pack_bindings(&invalid, &[]);
+                proptest::prop_assert_eq!(errors, review.findings);
+            }
         }
     }
 

@@ -54,31 +54,19 @@ pub(super) fn sealed_ids(
 ) -> Result<BTreeSet<String>, Vec<Diagnostic>> {
     let mut findings = Vec::new();
     let declarations = collect_pack_instance_declarations(pool, &mut findings);
+    let graph = resolve_instances(pool, &declarations, &mut findings);
     if !findings.is_empty() {
         return Err(findings);
     }
-    let mut owners = BTreeMap::new();
-    for (owner, _, instance) in &declarations {
-        let key = (
-            crate::entity_scopes::scope_key(&instance.scope),
-            instance.instance_id.as_str(),
-        );
-        owners
-            .entry(key)
-            .or_insert_with(BTreeSet::new)
-            .insert(owner.artifact_id.as_str());
-    }
     let mut edges = BTreeMap::new();
-    for (owner, _, instance) in &declarations {
+    for (index, (owner, _, instance)) in declarations.iter().enumerate() {
         let targets = edges
             .entry(owner.artifact_id.clone())
             .or_insert_with(BTreeSet::new);
         targets.insert(instance.pack.artifact_id.clone());
-        let scope = crate::entity_scopes::scope_key(&instance.scope);
-        for reference in instance.imports.values().chain(&instance.instances) {
-            let key = (scope.clone(), reference.instance_id.as_str());
-            if let Some(matches) = owners.get(&key) {
-                targets.extend(matches.iter().map(|id| (*id).to_owned()));
+        for target in graph.edges.get(&index).into_iter().flatten() {
+            if let Some((provider, _, _)) = declarations.get(*target) {
+                targets.insert(provider.artifact_id.clone());
             }
         }
     }
@@ -138,6 +126,35 @@ pub fn review_pack_bindings(
     let pool: Vec<_> = base.iter().chain(artifacts).collect();
     let mut findings = Vec::new();
     let declarations = collect_pack_instance_declarations(&pool, &mut findings);
+    let graph = resolve_instances(&pool, &declarations, &mut findings);
+    let obligations = super::bindings::discover(
+        &graph.releases,
+        &declarations,
+        &graph.valid,
+        &graph.edges,
+        &graph.blocked,
+        &mut findings,
+    );
+    BindingReview {
+        findings,
+        obligations,
+    }
+}
+
+/// Admission and sealing must resolve the same scoped release and instance
+/// edges. Only admission needs the additional search for proposed repairs.
+struct InstanceGraph<'a> {
+    releases: super::bindings::Releases<'a>,
+    edges: BTreeMap<usize, BTreeSet<usize>>,
+    valid: BTreeSet<usize>,
+    blocked: BTreeSet<usize>,
+}
+
+fn resolve_instances<'a>(
+    pool: &[&'a ArtifactEnvelope],
+    declarations: &[(&ArtifactEnvelope, String, PackInstance)],
+    findings: &mut Vec<Diagnostic>,
+) -> InstanceGraph<'a> {
     let mut valid = BTreeSet::new();
     let mut dangling = BTreeSet::new();
     let mut edges = BTreeMap::new();
@@ -152,7 +169,7 @@ pub fn review_pack_bindings(
             .push(index);
     }
     let mut seen_instances = BTreeSet::new();
-    let releases = super::bindings::index_releases(&pool, !declarations.is_empty(), &mut findings);
+    let releases = super::bindings::index_releases(pool, !declarations.is_empty(), findings);
     for (index, (owner, pointer, instance)) in declarations.iter().enumerate() {
         let mut reject =
             |code, reason: &str| findings.push(finding(code, reason.into(), owner, pointer));
@@ -218,18 +235,12 @@ pub fn review_pack_bindings(
             }
         }
     }
-    let blocked = unavailable_providers(&edges, &declarations, &valid, dangling, &mut findings);
-    let obligations = super::bindings::discover(
-        &releases,
-        &declarations,
-        &valid,
-        &edges,
-        &blocked,
-        &mut findings,
-    );
-    BindingReview {
-        findings,
-        obligations,
+    let blocked = unavailable_providers(&edges, declarations, &valid, dangling, findings);
+    InstanceGraph {
+        releases,
+        edges,
+        valid,
+        blocked,
     }
 }
 
