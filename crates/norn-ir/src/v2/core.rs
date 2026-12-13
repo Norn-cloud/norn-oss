@@ -240,7 +240,18 @@ impl CoreProgram {
                         visit(otherwise, out);
                     }
                     Op::Fold { step, .. } => visit(step, out),
-                    _ => {}
+                    Op::Const { .. }
+                    | Op::Param { .. }
+                    | Op::Un { .. }
+                    | Op::Bin { .. }
+                    | Op::Div { .. }
+                    | Op::DateAddMonths { .. }
+                    | Op::Match { .. }
+                    | Op::Unwrap { .. }
+                    | Op::Field { .. }
+                    | Op::Declassify { .. }
+                    | Op::Endorse { .. }
+                    | Op::ReadSetting { .. } => {}
                 }
             }
         }
@@ -248,7 +259,7 @@ impl CoreProgram {
         let mut out = BTreeSet::new();
         visit(&self.body, &mut out);
         for table in self.tables.iter() {
-            for arm in &table.arms {
+            for arm in table.arms.iter() {
                 if let Some(guard) = &arm.guard {
                     visit(guard, &mut out);
                 }
