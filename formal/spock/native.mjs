@@ -33,10 +33,40 @@ const refusalsByStep = {
   ],
 };
 
-function nativeObservations(protocol, rows) {
+// A trace may satisfy a model and still belong to a different schedule.
+// Check the seed on every step, including init (projected as state only).
+function scheduleArgs(protocol, seed) {
+  assert.ok(seed === 1 || seed === 2);
+  const other = 3 - seed;
+  const watched = seed - 1;
+  switch (protocol) {
+    case "cell_fork":
+      return [[], [seed], [], [other], [seed], [], [], [other], []];
+    case "definitions_apply":
+      return [[], [0, seed], [0], [1, seed], [0], [1], [1], [0, seed], [0]];
+    case "commit_reactivity": {
+      const subscription = [0, [watched]];
+      return [[], subscription, [watched], [1 - watched], [watched], [0], [watched], subscription];
+    }
+    case "upload_worker": {
+      const first = [2 - seed, 1, 2];
+      const second = [seed - 1, 1, 1];
+      const args = [[], [0, seed], [1, other], first, first, second, [], first, second];
+      if (seed === 2) args.splice(4, 0, []);
+      return args;
+    }
+    default:
+      assert.fail("unknown native protocol");
+  }
+}
+
+function nativeObservations(protocol, seed, rows) {
+  const args = scheduleArgs(protocol, seed);
+  assert.equal(rows.length, args.length, protocol + ": wrong native schedule length");
   const refusals = [];
   for (const [seq, row] of rows.entries()) {
     const where = protocol + " step " + seq;
+    assert.deepEqual(row.args, args[seq], where + ": wrong native arguments");
     const roles = actors[protocol];
     assert.ok(Object.hasOwn(roles, row.action), where + ": unexpected action");
     assert.equal(row.actor, roles[row.action], where + ": wrong native actor");
@@ -84,18 +114,23 @@ function compare(protocol, events, reject) {
 }
 
 function check(protocol, seed, rows) {
-  const refusals = nativeObservations(protocol, rows);
+  const refusals = nativeObservations(protocol, seed, rows);
+  for (const [seq, row] of rows.entries()) {
+    const wrongArgs = rows.slice();
+    wrongArgs[seq] = { ...row, args: [...row.args, seed] };
+    assert.throws(() => nativeObservations(protocol, seed, wrongArgs), /wrong native arguments/);
+  }
   const wrongRole = rows.slice();
   wrongRole[0] = { ...rows[0], actor: rows.find((row) => row.actor !== "cell").actor };
-  assert.throws(() => nativeObservations(protocol, wrongRole), /wrong native actor/);
+  assert.throws(() => nativeObservations(protocol, seed, wrongRole), /wrong native actor/);
   for (const { seq } of refusals) {
     const missing = rows.slice();
     missing[seq] = { ...rows[seq], refusal: null };
-    assert.throws(() => nativeObservations(protocol, missing), /wrong native refusals/);
+    assert.throws(() => nativeObservations(protocol, seed, missing), /wrong native refusals/);
     const changed = structuredClone(rows);
     if (protocol === "cell_fork") changed[seq].after.fork_writes.push(seed);
     else changed[seq].after.effects += 1;
-    assert.throws(() => nativeObservations(protocol, changed), /refusal changed state/);
+    assert.throws(() => nativeObservations(protocol, seed, changed), /refusal changed state/);
   }
   const events = rows.map(({ refusal, ...row }, seq) => ({
     ...row, seq, protocol, before: seq === 0 ? null : rows[seq - 1].after,
@@ -114,7 +149,6 @@ function check(protocol, seed, rows) {
     const stale = structuredClone(events);
     stale.at(-1).after.subs[0].dirty = detached.dirty;
     archive(name + ".stale-cursor.ndjson", compare(protocol, stale, "no_lost_invalidations"));
-    assert.deepEqual(events[1].args, [0, [seed - 1]]);
     archive(name + ".ndjson", compare(protocol, events));
     const adverse = structuredClone(events.slice(0, 5));
     adverse.at(-1).after.subs[0].dirty = 1;
@@ -145,7 +179,6 @@ function check(protocol, seed, rows) {
     assert.deepEqual(events.map((e) => e.action), actions);
     assert.deepEqual(events.map((e) => e.outcome), outcomes);
     assert.equal(events.at(-1).after.restarts, seed);
-    assert.deepEqual(events[1].args, [0, seed]);
     const pending = seed - 1;
     const retryIndex = outcomes.indexOf("Duplicate");
     const retry = events[retryIndex];
@@ -177,7 +210,6 @@ function check(protocol, seed, rows) {
   assert.deepEqual(events.map((e) => e.outcome), fork
     ? ["Ready", "Applied", "Applied", "Applied", "Applied", "Returned", "Applied", "ForkClosed", "ForkClosed"]
     : ["Ready", "Began", "Committed", "Began", "StaleApply", "Installed", "StaleAction", "Began", "Replayed"]);
-  assert.equal(events[1].args.at(-1), seed);
   const name = protocol + "." + seed;
   const first = refusals[0];
   const bytes = compare(protocol, events.slice(0, first.seq + 1));
