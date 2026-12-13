@@ -275,7 +275,14 @@ fn run<H: CellHost + ?Sized>(
                 refusal,
                 replayed: Some(recorded),
             },
-            _ => Stopped::from(refusal),
+            V2Stop::Unwired
+            | V2Stop::ReplayMismatch
+            | V2Stop::DeltaDigestUnbound
+            | V2Stop::Labels(_)
+            | V2Stop::Claims(_)
+            | V2Stop::Law { .. }
+            | V2Stop::Host(_)
+            | V2Stop::StaleRead { .. } => Stopped::from(refusal),
         }
     })?;
     guards(ctx.defs, action, &inputs, &rows, &trigger.key)?;

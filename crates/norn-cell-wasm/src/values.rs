@@ -198,7 +198,11 @@ pub(crate) fn wire_like(shape: &Value, stored: RuntimeValue) -> RuntimeValue {
                     })
                     .collect(),
             ),
-            other => other,
+            other @ (RuntimeValue::Null
+            | RuntimeValue::Bool(_)
+            | RuntimeValue::Number(_)
+            | RuntimeValue::String(_)
+            | RuntimeValue::Array(_)) => other,
         },
         Value::Bool(_)
         | Value::Int(_)
