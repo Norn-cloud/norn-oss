@@ -164,15 +164,15 @@ pub(super) fn property_core_domain(
             let scale = u8::try_from(scale.0).ok()?;
             let (mut lo, mut hi) = (decimal_limit(scale, true)?, decimal_limit(scale, false)?);
             for constraint in constraints {
-                if let Some(min) = &constraint.min {
-                    if decimal_cmp(min.as_str(), lo.as_str())? == std::cmp::Ordering::Greater {
-                        lo = min.clone();
-                    }
+                if let Some(min) = &constraint.min
+                    && decimal_cmp(min.as_str(), lo.as_str())? == std::cmp::Ordering::Greater
+                {
+                    lo.clone_from(min);
                 }
-                if let Some(max) = &constraint.max {
-                    if decimal_cmp(max.as_str(), hi.as_str())? == std::cmp::Ordering::Less {
-                        hi = max.clone();
-                    }
+                if let Some(max) = &constraint.max
+                    && decimal_cmp(max.as_str(), hi.as_str())? == std::cmp::Ordering::Less
+                {
+                    hi.clone_from(max);
                 }
             }
             let amount = DecimalTy {

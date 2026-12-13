@@ -212,9 +212,10 @@ impl DeterministicLts {
                     .iter()
                     .map(|guard| {
                         crate::lifecycle_guard::fingerprint(guard).unwrap_or_else(|_| {
-                            norn_canonical::canonical_json_of(guard)
-                                .map(|bytes| norn_canonical::hex::encode(&bytes))
-                                .unwrap_or_else(|_| "invalid-core-guard".to_owned())
+                            norn_canonical::canonical_json_of(guard).map_or_else(
+                                |_| "invalid-core-guard".to_owned(),
+                                |bytes| norn_canonical::hex::encode(&bytes),
+                            )
                         })
                     })
                     .collect(),

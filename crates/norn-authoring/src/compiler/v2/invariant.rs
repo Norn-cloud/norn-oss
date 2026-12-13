@@ -1,4 +1,4 @@
-//! Classified EntityIR invariant construction from typed authoring rules.
+//! Classified `EntityIR` invariant construction from typed authoring rules.
 
 use norn_ir::v2::core::{Block, CoreProgram, Op, RulePayloadV3};
 use norn_ir::{ConstraintClass, Invariant, InvariantId};
@@ -12,9 +12,9 @@ pub(super) fn classify_invariant(source: &RulePayloadV3) -> Invariant {
         .unwrap_or(source.rule_id.as_str())
         .to_owned();
     let mut rule = source.clone();
-    rule.rule_id = id.clone();
+    rule.rule_id.clone_from(&id);
     for slice in &mut rule.slice {
-        slice.name = "self".to_owned();
+        "self".clone_into(&mut slice.name);
     }
     rewrite_snapshot_alias(&mut rule.program, "self");
     Invariant {

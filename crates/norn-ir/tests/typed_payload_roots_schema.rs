@@ -77,7 +77,7 @@ proptest::proptest! {
         let canonical = norn_canonical::canonical_json_of(&payload.to_json_value()).expect("canonical wire");
         proptest::prop_assert_eq!(&canonical, &norn_canonical::canonical_json_of(&root).expect("canonical declaration"));
         let decoded: norn_ir::DefinedConceptRoot = serde_json::from_slice(&canonical).expect("typed canonical root");
-        let mut legacy = root.clone();
+        let mut legacy = root;
         legacy["predicate"] = serde_json::json!("self.amount > 100");
         proptest::prop_assert!(serde_json::from_value::<norn_ir::DefinedConceptRoot>(legacy).is_err());
         proptest::prop_assert_eq!(decoded.bounds, norn_ir::ResourceLimitProfile::norn_limits_v1());

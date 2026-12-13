@@ -78,7 +78,7 @@ pub mod codes {
 }
 
 /// Largest admitted scale for Core decimal values.
-pub const MAX_DECIMAL_SCALE: u64 = norn_core::MAX_SCALE as u64;
+pub const MAX_DECIMAL_SCALE: u8 = norn_core::MAX_SCALE;
 
 /// Compiled-program size limit for a `pattern` (bytes), so one definition
 /// cannot make the checker or runtime build an unbounded automaton.
@@ -653,7 +653,7 @@ fn check_decimal_members(base: &[&str], property_type: &PropertyType, out: &mut 
             span_at(base, &["type", "scale"]),
         ));
     }
-    if scale.0 > MAX_DECIMAL_SCALE {
+    if scale.0 > u64::from(MAX_DECIMAL_SCALE) {
         out.push(error(
             codes::SCALE_OUT_OF_RANGE,
             format!(

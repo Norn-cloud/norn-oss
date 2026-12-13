@@ -64,10 +64,10 @@ impl NormalizedExpr {
                 }
                 N::Not(a) | N::Neg(a) => pending.push(a.as_mut()),
                 N::Eq(a, b) | N::Ne(a, b) | N::Lt(a, b) | N::Le(a, b) => {
-                    pending.extend([a.as_mut(), b.as_mut()])
+                    pending.extend([a.as_mut(), b.as_mut()]);
                 }
                 N::And(args) | N::Or(args) | N::Add(args) | N::Mul(args) | N::Call(_, args) => {
-                    pending.extend(args.iter_mut())
+                    pending.extend(args.iter_mut());
                 }
                 N::Bool(_) | N::Int(_) | N::Str(_) | N::Null | N::Raw(_) => {}
             }

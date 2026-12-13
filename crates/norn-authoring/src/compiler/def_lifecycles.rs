@@ -498,14 +498,14 @@ impl DefinitionCompiler<'_> {
     fn append_transition_guards_and_mode(
         &mut self,
         checker: &mut Checker,
-        _expansion: &mut ExpansionBudget,
+        expansion: &mut ExpansionBudget,
         fields: &Members,
         obj: &mut Map<String, Value>,
     ) -> Result<(), CompileError> {
         if let Some(guards_node) = fields.get("guards") {
             let mut gs = Vec::new();
             for guard_node in self.list(checker, guards_node)? {
-                let value = self.core_wire_json(checker, _expansion, guard_node, 0)?;
+                let value = self.core_wire_json(checker, expansion, guard_node, 0)?;
                 let guard: CoreProgram =
                     serde_json::from_value(value.clone()).map_err(|error| {
                         CompileError::new(
@@ -717,7 +717,6 @@ fn validate_invariant_rule(
         || rule.output != CoreType::Bool
         || rule.bound.is_some()
         || !rule.params.is_empty()
-        || rule.slice.len() != 1
     {
         return Err(CompileError::new(
             "NORN-FLOW-LITERAL",
@@ -725,7 +724,13 @@ fn validate_invariant_rule(
             node,
         ));
     }
-    let self_slice = &rule.slice[0];
+    let [self_slice] = rule.slice.as_slice() else {
+        return Err(CompileError::new(
+            "NORN-FLOW-LITERAL",
+            "an invariant rule has exactly one self slice",
+            node,
+        ));
+    };
     if self_slice.name != "self"
         || self_slice.object_type.as_str() != owner_type
         || self_slice.optional
