@@ -32,12 +32,12 @@ mod tests {
     use serde_json::{Value, json};
     use std::collections::{BTreeMap, BTreeSet};
 
-    fn build(data: &Value) -> Result<PartitionGraph, String> {
-        let artifacts: Vec<ArtifactEnvelope> = serde_json::from_value(data.clone()).unwrap();
+    fn build(data: &Value) -> Result<PartitionGraph, Box<dyn std::error::Error>> {
+        let artifacts: Vec<ArtifactEnvelope> = serde_json::from_value(data.clone())?;
         let types: Vec<_> = serde_json::from_value(json!([
-                {"name":"Stock","properties":[{"id":"used","type":{"kind":"integer"}}]}, {"name":"Quota"}
-            ])).unwrap();
-        PartitionGraph::from_artifacts(types, &artifacts)
+            {"name":"Stock","properties":[{"id":"used","type":{"kind":"integer"}}]}, {"name":"Quota"}
+        ]))?;
+        PartitionGraph::from_artifacts(types, &artifacts).map_err(Into::into)
     }
 
     fn boundary(name: &str) -> AuthorityBoundary {
@@ -48,11 +48,11 @@ mod tests {
     }
 
     #[test]
-    fn scoped_splits_require_complete_evidence_and_fresh_review() -> Result<(), String> {
+    fn scoped_splits_require_evidence_and_review() -> Result<(), Box<dyn std::error::Error>> {
         let data = include_str!("../../tests/fixtures/partition_placement.json");
-        let mut inputs: Value = serde_json::from_str(data).unwrap();
+        let mut inputs: Value = serde_json::from_str(data)?;
         let graph = build(&inputs)?;
-        let scope = serde_json::from_value(inputs[0]["scope"].clone()).unwrap();
+        let scope = serde_json::from_value(inputs[0]["scope"].clone())?;
 
         let cell = |n: u32| CellId::try_from(format!("{n:032x}")).unwrap();
         let host = |local_only, offline_pinned| PartitionPlacement {
@@ -114,7 +114,7 @@ mod tests {
         for local in [true, false] {
             let mut pinned = from.placements().clone();
             pinned.insert(boundary("Stock"), host(local, (!local).then(|| cell(1))));
-            let source = PartitionTopology::new(pinned).unwrap();
+            let source = PartitionTopology::new(pinned).map_err(|e| e.scope)?;
             let mut fresh = approval.clone();
             fresh.from_topology_digest = source.digest()?;
             let result = evaluate_reviewed(&graph, &source, to, &scope, &rules, Some(&fresh));
@@ -123,7 +123,7 @@ mod tests {
         }
         let mut shared = to.placements().clone();
         shared.insert(boundary("Private"), host(true, None));
-        let shared = PartitionTopology::new(shared).unwrap();
+        let shared = PartitionTopology::new(shared).map_err(|e| e.scope)?;
         assert!(!shared.permits_exchange(&cell(1), &cell(2)));
         assert_eq!(evaluate(&graph, &shared, &rules).verdicts["settle"], Unsafe);
         rules.action_weights.insert("spend".into(), 2);
