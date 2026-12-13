@@ -18,6 +18,14 @@ pub struct CellScope {
     pub environment_id: String,
 }
 
+#[cfg(test)]
+pub(crate) fn demo_scope() -> CellScope {
+    CellScope {
+        org_id: "org_demo".into(),
+        environment_id: "dev".into(),
+    }
+}
+
 impl CellScope {
     /// The scope string recorded on objects this cell creates and bound to
     /// its store file: `{orgId}/{environmentId}` with `%` and `/` escaped in

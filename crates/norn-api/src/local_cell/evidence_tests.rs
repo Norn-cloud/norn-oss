@@ -77,8 +77,7 @@ fn original_versions_and_independent_decisions() -> TestResult {
         }
         assert!(run.original("demo.patch", "again").is_none());
         compare_history(&run, twice)?;
-        assert!(start(who).is_none());
-        assert!(empty_batch()?.window.is_some());
+        assert!(start(who).is_none() && empty_batch()?.window.is_some());
         let db = NativeEngine::open(path, norn_cell::StoreOptions::default())?;
         let sql = "DELETE FROM _norn_fact_values WHERE object_type='demo.Item' AND version=1";
         db.execute(sql, &[])?;

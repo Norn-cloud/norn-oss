@@ -4,6 +4,7 @@
     reason = "policy setup must succeed before refusal assertions"
 )]
 use super::*;
+use crate::scope::demo_scope as scope;
 use crate::{authz::DenyAll, scope::CellScope};
 use norn_kernel::authz::{
     ActorKind, AuthzSchema, Binding, CapabilityGrant, Delegation, PrincipalInput, ResourceInput,
@@ -11,12 +12,6 @@ use norn_kernel::authz::{
 };
 use std::collections::BTreeMap;
 
-fn scope() -> CellScope {
-    CellScope {
-        org_id: "org_demo".into(),
-        environment_id: "dev".into(),
-    }
-}
 fn req(scope: &CellScope) -> RefusalDetailRequest<'_> {
     RefusalDetailRequest {
         scope,

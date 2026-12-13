@@ -6,7 +6,7 @@ use crate::action_cell::{
     self, DERIVES_LOSS as DL, MELT, MELT_ACTION as MA, OMITS_LOSS as OL, melt_body as mb, *,
 };
 use crate::authz::{Authorizer, DenyAll, ReadRequest, read_denied};
-use crate::scope::CellScope;
+use crate::scope::demo_scope as scope;
 use crate::test_disclosure::Disclosure;
 use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
 use norn_cell::{CellError, CheckpointKey, HostStore, Model, ScrubStatus, StoreOptions};
@@ -78,12 +78,6 @@ impl Authorizer for Policy {
 }
 fn j(s: &str) -> Value {
     serde_json::from_str(s).unwrap()
-}
-fn scope() -> CellScope {
-    CellScope {
-        org_id: "org_demo".into(),
-        environment_id: "dev".into(),
-    }
 }
 fn raw(p: &Path) -> NativeEngine {
     NativeEngine::open(p, StoreOptions::default()).unwrap()

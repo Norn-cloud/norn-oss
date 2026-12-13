@@ -7,7 +7,7 @@ use crate::actions::{ActionAnswer, ActionCallOutcome, ActionQuery};
 use crate::authz::{AccessRequest, Authorizer as _, Operation};
 use crate::clock::Clock as _;
 use crate::refusal::Refusal;
-use crate::scope::{CellScope, ScopeQuery};
+use crate::scope::{ScopeQuery, demo_scope};
 use norn_ir::access::{
     AccessCondition, AccessIr, AccessLiteral, AccessRule, AccessScope, PolicyRoot,
     ResourceCompareOp, ResourceCondition, ResourceOperand, RoleCondition, ScopeDimension,
@@ -42,12 +42,6 @@ fn installed(cell: &LocalCell) -> Result<u64, String> {
     cell.active_definitions_version()
         .map_err(rerr)?
         .ok_or_else(|| "missing revision".into())
-}
-fn demo_scope() -> CellScope {
-    CellScope {
-        org_id: "org_demo".into(),
-        environment_id: "dev".into(),
-    }
 }
 fn demo_scope_map() -> BTreeMap<String, String> {
     [("orgId", "org_demo"), ("environmentId", "dev")]
