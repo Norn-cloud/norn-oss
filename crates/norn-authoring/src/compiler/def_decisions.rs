@@ -19,7 +19,7 @@ use super::expr::{
     type_of,
 };
 use super::flow_syntax::{DecisionHooks, SyntaxCompiler};
-use super::schema::NullableMode;
+use super::schema::{NullableMode, TemporalWire};
 use super::types::{
     CompileError, DependencyPin, EnvelopeMeta, EnvelopeOptions, build_envelope_checked,
     pinned_dependencies, push_pin_if_absent,
@@ -465,9 +465,9 @@ impl DefinitionCompiler<'_> {
     ) -> Result<ObjectSchema, CompileError> {
         let node = Self::member(members, key, call)?;
         let read = self.schemas.read(checker, node)?;
-        let closed = self
-            .schemas
-            .closed(&read, NullableMode::Any, false, expansion)?;
+        let closed =
+            self.schemas
+                .closed(&read, NullableMode::Any, TemporalWire::Typed, expansion)?;
         match closed {
             ValueSchema::Object(obj) => Ok(*obj),
             ValueSchema::String { .. }

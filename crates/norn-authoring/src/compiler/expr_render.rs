@@ -20,7 +20,7 @@ use super::expr::{BinderId, Expr, ExprError, Scope};
 use super::expr_narrow::narrowed_scope;
 use super::expr_type::{ResolvedBinding, resolve_binding};
 use super::types::CompileError;
-use super::value_schema::ValueSchema;
+use super::value_schema::{TemporalSchema, ValueSchema};
 use super::value_types::Rounding as AuthoringRounding;
 
 pub(super) const MAX_LOWER_DEPTH: usize = 64;
@@ -174,6 +174,14 @@ pub(crate) fn value_schema_to_core_type(schema: &ValueSchema) -> CoreType {
         ValueSchema::Number {
             norn_type: None, ..
         } => CoreType::Decimal(Box::new(widest_decimal(DEFAULT_NUMBER_DECIMAL_SCALE))),
+        ValueSchema::String {
+            temporal: Some(TemporalSchema::Timestamp),
+            ..
+        } => CoreType::Instant,
+        ValueSchema::String {
+            temporal: Some(TemporalSchema::Date),
+            ..
+        } => CoreType::Date,
         ValueSchema::String {
             enum_values: Some(values),
             ..

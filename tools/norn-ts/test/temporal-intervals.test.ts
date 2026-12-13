@@ -18,7 +18,12 @@ function withTempDir<T>(fn: (dir: string) => T): T {
   }
 }
 
-test("exposes temporal ops in @norn/authoring with typed CoreProgram lowering", () => {
+type CoreBlock = { lets: { ty: { kind: string; scale?: number }; op: { kind: string; then?: CoreBlock; otherwise?: CoreBlock; path?: { property: string } } }[] }
+const lets = (b: CoreBlock): CoreBlock["lets"] => b.lets.flatMap((l) => [l, ...[l.op.then, l.op.otherwise].flatMap((i) => (i ? lets(i) : []))])
+const reads = (b: CoreBlock) => lets(b).filter((l) => l.op.kind === "read").map((l) => `${l.op.path!.property}:${l.ty.kind}`)
+const SECONDS = { ty: { kind: "decimal", scale: 9 }, op: { kind: "seconds-between" } }
+
+test("lowers native temporal ops over typed Norn.timestamp and Norn.date decision schemas", () => {
   const file = join(TOOL_ROOT, "fixtures/temporal/temporal.ts")
   const compiled = compileDefinitions(file, { scope: { orgId: "o1", environmentId: "dev" }, sourcePath: "temporal.ts" }, {}, { forbidUnsafeZen: true })
   if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics, null, 2))
@@ -26,18 +31,27 @@ test("exposes temporal ops in @norn/authoring with typed CoreProgram lowering", 
   const rule = compiled.artifacts[0] as any
   const tableNode = rule.payload.graph.nodes.find((n: any) => n.type === "decisionTableNode")
   const row = tableNode.content.rules[0]
-  const byKey = Object.fromEntries(tableNode.content.outputs.map((o: any) => [o.field, JSON.stringify(row[o.id])]))
+  const body: Record<string, CoreBlock> = Object.fromEntries(tableNode.content.outputs.map((o: any) => [o.field, row[o.id].body]))
+  const byKey = Object.fromEntries(Object.entries(body).map(([field, block]) => [field, JSON.stringify(block)]))
+  const ab = ["a_start:instant", "a_end:instant"]
+  const kinds = [["before", '"bin","fun":"lt"'], ["at_or_before", '"bin","fun":"le"'], ["not_before", '"if"'], ["shifted_ts", '"add-seconds"'], ["span_days", '"days-between"'], ["shifted_day", '"add-days"'], ["overlaps", '"intervals-overlap"']]
+  const resolvedKinds = [["resolved", '"resolve-local-timestamp"'], ["resolved_before_end", '"resolve-local-timestamp"'], ["resolved_before_end", '"add-seconds"']]
+  for (const [field, kind] of [...kinds, ...resolvedKinds]) expect(byKey[field!]).toContain(`"kind":${kind}`)
 
-  expect(byKey.before).toContain('"kind":"bin","fun":"lt"')
-  expect(byKey.at_or_before).toContain('"kind":"bin","fun":"le"')
-  expect(byKey.not_before).toContain('"kind":"if"')
-  expect(byKey.shifted_ts).toContain('"kind":"add-seconds"')
-  expect(byKey.span_days).toContain('"kind":"days-between"')
-  expect(byKey.shifted_day).toContain('"kind":"add-days"')
-  expect(byKey.overlaps).toContain('"kind":"intervals-overlap"')
-  expect(byKey.resolved).toContain('"kind":"resolve-local-timestamp"')
-  expect(byKey.resolved_before_end).toContain('"kind":"resolve-local-timestamp"')
-  expect(byKey.resolved_before_end).toContain('"kind":"add-seconds"')
+  expect([reads(body.before!), reads(body.not_before!), reads(body.span_days!)]).toEqual([ab, [...ab, "b_start:instant", "b_end:instant"], ["day_a:date", "day_b:date"]])
+  expect(lets(body.span_seconds!).map((l) => l.op.kind)).toEqual(["read", "read", "seconds-between"])
+  expect(body.span_seconds!.lets.at(-1)).toMatchObject(SECONDS)
+  const top = (b: CoreBlock) => b.lets.map((l) => `${l.op.kind}:${l.ty.kind}`)
+  const overlap = [...Array<string>(4).fill("read:instant"), "intervals-overlap:bool"]
+  const [pick, cmp, span] = ["if:instant", "bin:bool", "seconds-between:decimal"]
+  expect([top(body.gap!), top(body.intersection!)]).toEqual([[...overlap, cmp, pick, pick, pick, pick, span], [...overlap, cmp, pick, cmp, pick, pick, pick, span]])
+  expect([body.gap!.lets.at(-1), body.intersection!.lets.at(-1)]).toMatchObject([SECONDS, SECONDS])
+  expect(reads(body.resolved!)).toEqual(["local_wall:text", "tz:text", "dst_policy:enum"])
+  withTempDir((dir) => {
+    writeFileSync(join(dir, "untyped.ts"), readFileSync(file, "utf8").replace(/Norn\.timestamp\("utc"\)|Norn\.date\(\)/g, "Schema.String"))
+    const refused = compileDefinitions(join(dir, "untyped.ts"), { scope: { orgId: "o1", environmentId: "dev" }, sourcePath: "untyped.ts" }, {}, { forbidUnsafeZen: true })
+    expect([refused.ok, JSON.stringify(refused).includes("parsing from text is not supported in typed CoreProgram")]).toEqual([false, true])
+  })
 })
 
 test.each([".", "registry/packs/demo"])("legacy string invariants are rejected in %s", folder => {

@@ -17,7 +17,7 @@ use super::expr::{
 };
 use super::expr_type::{ResolvedBinding, resolve_binding};
 use super::flow_syntax::{DecisionHooks, DecisionRow, SyntaxCompiler};
-use super::schema::NullableMode;
+use super::schema::{NullableMode, TemporalWire};
 use super::types::{CompileError, DependencyPin};
 use super::value_schema::{ExpansionBudget, ObjectSchema, ValueSchema};
 use super::zen_reads::validate_core_program_value;
@@ -103,10 +103,12 @@ impl DecisionHooks for CallbackDecisionHooks<'_, '_> {
         }
         let out_node = DefinitionCompiler::member(&child_members, "output", child_call)?;
         let out_read = self.compiler.schemas.read(checker, out_node)?;
-        let output =
-            self.compiler
-                .schemas
-                .closed(&out_read, NullableMode::Any, false, expansion)?;
+        let output = self.compiler.schemas.closed(
+            &out_read,
+            NullableMode::Any,
+            TemporalWire::Refuse,
+            expansion,
+        )?;
         let mut ordered_fold: Option<Value> = None;
         let input_field = if self.compiler.call_id(checker, site).as_deref()
             == Some("@norn/authoring#Norn.orderedFold")
@@ -384,10 +386,12 @@ impl CallbackDecisionHooks<'_, '_> {
         let step_in_node =
             DefinitionCompiler::member(target.child_members, "input", target.child_call)?;
         let step_in_read = self.compiler.schemas.read(checker, step_in_node)?;
-        let step_input =
-            self.compiler
-                .schemas
-                .closed(&step_in_read, NullableMode::Any, false, expansion)?;
+        let step_input = self.compiler.schemas.closed(
+            &step_in_read,
+            NullableMode::Any,
+            TemporalWire::Refuse,
+            expansion,
+        )?;
         let ValueSchema::Object(step_obj) = step_input else {
             return Err(CompileError::new(
                 "NORN-FLOW-TYPE",

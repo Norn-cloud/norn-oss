@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use norn_ir::v2::core::{BinOp, Block, Let, Literal, Op, UnOp};
+use norn_ir::v2::core::{BinOp, Block, Let, Literal, Op, SECONDS_BETWEEN_SCALE, UnOp};
 use norn_ir::v2::idx::ValueId;
 use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange, QuantityTy};
 use norn_ir::{DecimalLiteral, Rounding};
@@ -190,6 +190,53 @@ impl CoreLowerer {
                     },
                 )
             }
+            (CallFn::SecondsBetween, [from, to]) => {
+                let from = self.lower_instant(from, scope, depth, "secondsBetween")?;
+                let to = self.lower_instant(to, scope, depth, "secondsBetween")?;
+                self.bind_seconds_between(from, to)
+            }
+            (
+                CallFn::IntervalGapSeconds | CallFn::IntervalIntersectionSeconds,
+                [a_start, a_end, b_start, b_end],
+            ) => {
+                let name = if func == CallFn::IntervalGapSeconds {
+                    "intervalGapSeconds"
+                } else {
+                    "intervalIntersectionSeconds"
+                };
+                let a_start = self.lower_instant(a_start, scope, depth, name)?;
+                let a_end = self.lower_instant(a_end, scope, depth, name)?;
+                let b_start = self.lower_instant(b_start, scope, depth, name)?;
+                let b_end = self.lower_instant(b_end, scope, depth, name)?;
+                let (overlaps, _) = self.bind(
+                    CoreType::Bool,
+                    Op::IntervalsOverlap {
+                        a_start,
+                        a_end,
+                        b_start,
+                        b_end,
+                    },
+                )?;
+                let (span_from, span_to) = if func == CallFn::IntervalGapSeconds {
+                    let a_first = self.bind_instant_compare(BinOp::Le, a_end, b_start)?;
+                    let gap_from = self.select_instant(a_first, a_end, b_end)?;
+                    let gap_to = self.select_instant(a_first, b_start, a_start)?;
+                    (
+                        self.select_instant(overlaps, a_start, gap_from)?,
+                        self.select_instant(overlaps, a_start, gap_to)?,
+                    )
+                } else {
+                    let b_starts_later = self.bind_instant_compare(BinOp::Lt, a_start, b_start)?;
+                    let later_start = self.select_instant(b_starts_later, b_start, a_start)?;
+                    let a_ends_first = self.bind_instant_compare(BinOp::Lt, a_end, b_end)?;
+                    let earlier_end = self.select_instant(a_ends_first, a_end, b_end)?;
+                    (
+                        self.select_instant(overlaps, later_start, a_start)?,
+                        self.select_instant(overlaps, earlier_end, a_start)?,
+                    )
+                };
+                self.bind_seconds_between(span_from, span_to)
+            }
             (CallFn::ResolveLocalTimestamp, [local, zone, policy]) => {
                 let (local_id, _) =
                     self.lower_text(local, scope, depth, "resolveLocalTimestamp")?;
@@ -224,14 +271,7 @@ impl CoreLowerer {
             }
             (CallFn::Concat, [a, b]) => self.lower_list_concat(a, b, scope, depth),
             (
-                CallFn::SecondsBetween
-                | CallFn::EndsWith
-                | CallFn::Contains
-                | CallFn::Lower
-                | CallFn::Upper
-                | CallFn::Floor
-                | CallFn::IntervalGapSeconds
-                | CallFn::IntervalIntersectionSeconds,
+                CallFn::EndsWith | CallFn::Contains | CallFn::Lower | CallFn::Upper | CallFn::Floor,
                 _,
             ) => Err(ExprError::new(
                 "NORN-FLOW-EXPRESSION",
@@ -519,6 +559,44 @@ impl CoreLowerer {
                 format!("{op_name} requires an instant operand"),
             ))
         }
+    }
+
+    fn bind_seconds_between(&mut self, from: ValueId, to: ValueId) -> Result<Lowered, ExprError> {
+        self.bind(
+            CoreType::Decimal(Box::new(widest_decimal(SECONDS_BETWEEN_SCALE))),
+            Op::SecondsBetween { from, to },
+        )
+    }
+
+    fn bind_instant_compare(
+        &mut self,
+        fun: BinOp,
+        lhs: ValueId,
+        rhs: ValueId,
+    ) -> Result<ValueId, ExprError> {
+        Ok(self.bind(CoreType::Bool, Op::Bin { fun, lhs, rhs })?.0)
+    }
+
+    fn select_instant(
+        &mut self,
+        cond: ValueId,
+        then: ValueId,
+        otherwise: ValueId,
+    ) -> Result<ValueId, ExprError> {
+        let pick = |result| Block {
+            lets: Vec::new(),
+            result,
+        };
+        Ok(self
+            .bind(
+                CoreType::Instant,
+                Op::If {
+                    cond,
+                    then: pick(then),
+                    otherwise: pick(otherwise),
+                },
+            )?
+            .0)
     }
 
     pub(super) fn align_operands(

@@ -17,7 +17,7 @@ use super::def_helpers::{DefinitionCompiler, LabelTarget, LoweredDef, Members, O
 use super::def_literals::{build_label_entries, build_labels_artifact};
 use super::def_slices::{ActionExprTarget, infer_action_writes};
 use super::expr_render::{action_stamp_core_program, core_program_to_json, default_text_max_bytes};
-use super::schema::NullableMode;
+use super::schema::{NullableMode, TemporalWire};
 use super::types::{
     CompileError, DependencyPin, EnvelopeMeta, EnvelopeOptions, build_envelope_checked,
     is_string_literal_like, pinned_dependencies, push_pin_if_absent,
@@ -870,9 +870,12 @@ impl DefinitionCompiler<'_> {
             return self.pick_action_schema(checker, expansion, target, temporal_wire);
         }
         let read = self.schemas.read(checker, node)?;
-        let closed = self
-            .schemas
-            .closed(&read, NullableMode::Scalar, temporal_wire, expansion)?;
+        let closed = self.schemas.closed(
+            &read,
+            NullableMode::Scalar,
+            TemporalWire::text_if(temporal_wire),
+            expansion,
+        )?;
         match closed {
             ValueSchema::Object(obj) => Ok(*obj),
             ValueSchema::String { .. }
