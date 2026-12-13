@@ -8,8 +8,9 @@ use norn_ir::v2::{core::Footprint, label::LabelSet};
 use norn_projections::{SolverConfig, TournamentConfig};
 use serde_json::json;
 
-use crate::datalog_bridge::DatalogColumnType::Text;
-use crate::datalog_bridge::{DatalogBudget, DatalogOutput, DatalogRelation, evaluate_recursive};
+use crate::datalog_bridge::{
+    DatalogBudget, DatalogColumnType::Text, DatalogOutput, DatalogRelation, evaluate_recursive,
+};
 use crate::ds_arrow_bridge::{
     DsBridgeError, OcelEventColumnNames, OcelRelationColumnNames, SeriesColumnNames,
     SupplyColumnNames, discover_ocel_batch, forecast_batch, label_markings, plan_from_slice,
@@ -108,6 +109,17 @@ async fn one_snapshot_feeds_closure_sql_forecast_plan_and_ocel_and_fails_closed(
     for (input, clause) in [(batch, "bom(1,2)."), (&empty, "bom(A,B) :- injected(A,B).")] {
         assert!(matches!(evaluate_recursive(&format!("injected(1,2). {clause} {REACH}"), &[rel_in(input)], &out, BUDGET), Err(crate::datalog_bridge::BridgeError::Program(e)) if e == "program defines governed input predicate `bom`"));
     }
+    let filtered = r#"candidate("a","b"). reach(A,B) :- candidate(A,B), !blocked(A,B)."#;
+    let blocked = DatalogRelation { predicate: "blocked", ..rel_in(&empty) };
+    let allowed = evaluate_recursive(filtered, &[blocked], &out, b(1,1)).unwrap();
+    assert_eq!((allowed.input_facts, allowed.batch.num_rows(), &allowed.label), (1, 1, &level(1)));
+    for (program, msg) in [
+        ("other(A,B) :- bom(A,B).", "program does not define output predicate `reach`"),
+        ("reach(A,B) :- hidden(A,B). hidden(A,B) :- absent(A,B).", "missing governed input predicate `absent`"),
+        (filtered, "missing governed input predicate `blocked`"),
+        ("reach(A,A) :- bom(A).", "column count differs from arity of predicate `bom`"),
+        ("reach(A) :- bom(A,B).", "column count differs from arity of predicate `reach`"),
+    ] { assert!(matches!(evaluate_recursive(program, &[rel_in(&empty)], &out, BUDGET), Err(crate::datalog_bridge::BridgeError::Program(e)) if e == msg)); }
     let seeded = "enabled(1). enabled(1). unused(2). reach(A,B) :- bom(A,B), enabled(1). reach(A,C) :- reach(A,B), bom(B,C).";
     for (program, extra) in [(REACH, 0), (seeded, 3)] {
         let combined = evaluate_recursive(program, &split.each_ref().map(rel_in), &out, b(6+extra,20)).unwrap();

@@ -145,23 +145,12 @@ fn a_parquet_source_decodes_only_declared_columns_as_dictionary_views() {
     use datafusion::arrow::{array::StringArray, record_batch::RecordBatch};
     let (_dir, engine) = engine("64MB");
     let wide = "w".repeat(32 << 10);
-    let distinct: Vec<String> = (0..1024_u32)
-        .map(|i| format!("{i:08}{}", "u".repeat(32 << 10)))
-        .collect();
+    let distinct = (0..1024_u32).map(|i| format!("{i:08}{}", "u".repeat(32 << 10)));
     let repeated = std::iter::repeat_n(wide.as_str(), 1024);
-    let batch = RecordBatch::try_from_iter_with_nullable([
-        (
-            "undeclared",
-            array_ref(StringArray::from_iter_values(distinct)),
-            true,
-        ),
-        (
-            "text",
-            array_ref(StringArray::from_iter_values(repeated)),
-            true,
-        ),
-    ])
-    .expect("batch");
+    let extra = array_ref(StringArray::from_iter_values(distinct));
+    let text = array_ref(StringArray::from_iter_values(repeated));
+    let columns = [("undeclared", extra, true), ("text", text, true)];
+    let batch = RecordBatch::try_from_iter_with_nullable(columns).expect("batch");
     let bytes = super::tests_bounds::parquet(&batch, WriterProperties::default());
     let (path, request) = source(&engine, &bytes, FileFormat::Parquet);
     let loaded = engine.load(&request, &path).expect("a bounded load");

@@ -110,8 +110,10 @@ impl RecursiveBatch {
 
 /// Load `inputs` into `datafox`, evaluate `program` to its fixpoint, and
 /// materialize `output` as a labelled Arrow batch.
-/// Multiple batches can supply one predicate. A needed Arrow predicate
-/// cannot also be a program fact or rule head, even for an empty batch.
+/// The program must define the output. Each external predicate it depends on,
+/// including through negation, requires at least one labelled batch. Pass a
+/// zero-row batch for a known empty relation. All batches must match the
+/// predicate's arity and cannot also be program facts or rule heads.
 pub fn evaluate_recursive(
     program: &str,
     inputs: &[DatalogRelation<'_>],
@@ -129,18 +131,7 @@ pub fn evaluate_recursive(
             .or_default()
             .push(relation);
     }
-    let mut defined = parsed
-        .facts
-        .iter()
-        .map(|atom| atom.predicate.as_str())
-        .chain(parsed.rules.iter().map(|rule| rule.head.predicate.as_str()));
-    if let Some(name) =
-        defined.find(|name| needed.contains(*name) && by_predicate.contains_key(*name))
-    {
-        return Err(BridgeError::Program(format!(
-            "program defines governed input predicate `{name}`"
-        )));
-    }
+    check_bindings(&parsed, &needed, &by_predicate, output)?;
     let limit = budget.max_input_facts;
     let input_facts = std::iter::once(parsed.facts.len())
         .chain(
@@ -196,6 +187,54 @@ pub fn evaluate_recursive(
         label,
         input_facts,
     })
+}
+
+/// Datafox treats absent stored relations as empty. In particular a missing
+/// negated relation would admit rows without carrying that input's markings.
+fn check_bindings(
+    parsed: &datafox::Program,
+    needed: &BTreeSet<String>,
+    by_predicate: &BTreeMap<&str, Vec<&DatalogRelation<'_>>>,
+    output: &DatalogOutput<'_>,
+) -> Result<(), BridgeError> {
+    let defined = parsed.defined();
+    if !defined.contains(output.predicate) {
+        return Err(BridgeError::Program(format!(
+            "program does not define output predicate `{}`",
+            output.predicate
+        )));
+    }
+    let arities = parsed
+        .arities()
+        .map_err(|err| BridgeError::Program(err.to_string()))?;
+    for name in needed {
+        let batches = by_predicate.get(name.as_str());
+        match (defined.get(name.as_str()), batches) {
+            (Some(_), Some(_)) => {
+                return Err(BridgeError::Program(format!(
+                    "program defines governed input predicate `{name}`"
+                )));
+            }
+            (None, None) => {
+                return Err(BridgeError::Program(format!(
+                    "missing governed input predicate `{name}`"
+                )));
+            }
+            _ => {}
+        }
+        let arity = arities.get(name).copied();
+        if (name == output.predicate && Some(output.columns.len()) != arity)
+            || batches
+                .into_iter()
+                .flatten()
+                .any(|batch| Some(batch.columns.len()) != arity)
+        {
+            return Err(BridgeError::Program(format!(
+                "column count differs from arity of predicate `{name}`"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn relation_error(relation: &DatalogRelation<'_>, column: &str) -> (String, String) {
