@@ -10,8 +10,8 @@ mod cases {
     use crate::tenant_actions::{Cell as TenantCell, access, melt, provisioned, user};
     use norn_api::automation_definitions::{
         automation_approved_key, automation_run_key, automation_triggers_for_commit,
-        pending_automation_continuation_count, pending_automation_trigger_count,
-        pending_automation_triggers,
+        pending_automation_continuation_count as pending_continuations,
+        pending_automation_trigger_count, pending_automation_triggers,
     };
     use norn_api::refusal::Refusal;
     use norn_cell::StoreOptions;
@@ -29,6 +29,12 @@ mod cases {
     type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
     const POLICY: &str = "constitution.melt.access.policy";
+
+    fn receipt_seq(v: &Value) -> TestResult<u64> {
+        v["receipt"]["commitSeq"]
+            .as_u64()
+            .ok_or_else(|| "missing commit sequence".into())
+    }
 
     fn checked<T>(result: Result<T, Refusal>) -> Result<T, String> {
         result.map_err(|refusal| format!("{refusal:?}"))
@@ -181,9 +187,7 @@ mod cases {
         let (status, committed) = call_melt(&cell, OPERATOR, &body);
         assert_eq!(status, 200, "{committed}");
         assert_eq!(committed["outcome"], json!("committed"), "{committed}");
-        let commit_seq = committed["receipt"]["commitSeq"]
-            .as_u64()
-            .ok_or("missing commit sequence")?;
+        let commit_seq = receipt_seq(&committed)?;
 
         let recorded = checked(automation_triggers_for_commit(&cell.host, commit_seq))?;
         assert_eq!(recorded.len(), 2, "{recorded:?}");
@@ -231,20 +235,15 @@ mod cases {
             let cell = cell_on(engine, true);
             install_automation(&cell, "ops.durable_watch", &on_create("Durable watch"))?;
 
-            let (bad_status, bad_body) = call_melt(
-                &cell,
-                OPERATOR,
-                &melt_body("melt-bad", "10", "12", "k-bad-1"),
-            );
+            let invalid = melt_body("melt-bad", "10", "12", "k-bad-1");
+            let (bad_status, bad_body) = call_melt(&cell, OPERATOR, &invalid);
             assert_ne!(bad_status, 200, "{bad_body}");
             assert_eq!(checked(pending_automation_trigger_count(&cell.host))?, 0);
 
             let (ok_status, committed) =
                 call_melt(&cell, OPERATOR, &melt_body("melt-ok", "20", "17", "k-ok-1"));
             assert_eq!(ok_status, 200, "{committed}");
-            committed["receipt"]["commitSeq"]
-                .as_u64()
-                .ok_or("missing commit sequence")?
+            receipt_seq(&committed)?
         };
 
         let reopened_engine = NativeEngine::open(&path, StoreOptions::default())?;
@@ -274,8 +273,7 @@ mod cases {
 
         let decision_id = parked["decision"]["id"]
             .as_str()
-            .ok_or("missing response string")?
-            .to_owned();
+            .ok_or("missing response string")?;
         let (status, decided) = call(
             &cell,
             "POST",
@@ -294,9 +292,7 @@ mod cases {
         let (status, committed) = call_melt(&cell, OPERATOR, &body);
         assert_eq!(status, 200, "{committed}");
         assert_eq!(committed["outcome"], json!("committed"), "{committed}");
-        let commit_seq = committed["receipt"]["commitSeq"]
-            .as_u64()
-            .ok_or("missing commit sequence")?;
+        let commit_seq = receipt_seq(&committed)?;
 
         let candidates = checked(automation_triggers_for_commit(&cell.host, commit_seq))?;
         assert_eq!(candidates.len(), 1, "{candidates:?}");
@@ -367,10 +363,7 @@ mod cases {
             &melt_body("melt-by-member", "15", "12", "k-member-1"),
         );
         assert_eq!(trigger_write.status, 200, "{}", trigger_write.body);
-        let trigger_commit_seq =
-            serde_json::from_str::<Value>(&trigger_write.body)?["receipt"]["commitSeq"]
-                .as_u64()
-                .ok_or("missing commit sequence")?;
+        let trigger_commit_seq = receipt_seq(&serde_json::from_str(&trigger_write.body)?)?;
 
         let host = shared.host()?;
         let authority = shared.automation_authority("ops.no_borrowing")?;
@@ -387,10 +380,7 @@ mod cases {
             &json!({ "expectedVersion": 1 }).to_string(),
         );
         assert_eq!(retired.status, 200, "{}", retired.body);
-        let retired_seq = serde_json::from_str::<Value>(&retired.body)?
-            .pointer("/receipt/commitSeq")
-            .and_then(Value::as_u64)
-            .ok_or("missing retirement commit sequence")?;
+        let retired_seq = receipt_seq(&serde_json::from_str(&retired.body)?)?;
         let host = shared.host()?;
         let after_retire = checked(host.retained_definition("ops.no_borrowing"))?
             .ok_or("missing retained automation")?;
@@ -530,10 +520,7 @@ mod cases {
         let (_, page) = call_with(cell, "GET", "/v1/decisions", &pending_query, APPROVER, "");
         assert_eq!(page.get("total").and_then(Value::as_u64), Some(0), "{page}");
         assert_eq!(checked(pending_automation_trigger_count(&cell.host))?, 0);
-        assert_eq!(
-            checked(pending_automation_continuation_count(&cell.host))?,
-            0
-        );
+        assert_eq!(checked(pending_continuations(&cell.host))?, 0);
         Ok(())
     }
 
@@ -565,10 +552,7 @@ mod cases {
             }
         }
         assert_eq!(checked(pending_automation_trigger_count(&cell.host))?, 1);
-        assert_eq!(
-            checked(pending_automation_continuation_count(&cell.host))?,
-            0
-        );
+        assert_eq!(checked(pending_continuations(&cell.host))?, 0);
         Ok(())
     }
 }
