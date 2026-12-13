@@ -131,6 +131,68 @@ const parse = (text) =>
 
 const stateOf = (event) => ({ ...event.after, outcome: event.outcome });
 
+// A prefix can satisfy isolated_reads and still omit a captured write or
+// include a later one. Reconstruct the exact observation from the prior state,
+// including the ticket frontier and fields dropped by the Spock projection.
+const maxLive = specConst("cell_fork", "MAX_LIVE");
+const maxFork = specConst("cell_fork", "MAX_FORK");
+function forkObservation({ action, actor, args, before: s }) {
+  const role = ["init", "cleanup"].includes(action) ? "cell"
+    : ["commit", "compact"].includes(action) ? "live" : "fork";
+  if (actor !== role) return null;
+  if (action === "commit" || action === "fork_write") {
+    if (args.length !== 1 || ![1, 2].includes(args[0])) return null;
+  } else if (args.length) return null;
+  if (action === "init") return {
+    outcome: "Ready", after: { live: [], compacted: 0, phase: "Absent", prefix: [],
+      fork_writes: [], ticket: "NoTicket", served: "Nothing", rows: [] },
+  };
+  const emit = (changes, outcome = "Applied") => ({
+    outcome, after: { ...s, served: "Nothing", rows: [], ...changes },
+  });
+  const open = s.phase === "Open";
+  const refused = () => emit({}, "ForkClosed");
+  switch (action) {
+    case "commit":
+      return s.live.length < maxLive
+        ? emit({ live: [...s.live, args[0]] }) : null;
+    case "compact":
+      return s.compacted < s.live.length ? emit({ compacted: s.live.length }) : null;
+    case "create":
+      return s.phase === "Absent" ? emit({ phase: "Open", prefix: s.live }) : null;
+    case "fork_write":
+      if (closed(s.phase)) return refused();
+      return open && s.fork_writes.length < maxFork
+        ? emit({ fork_writes: [...s.fork_writes, args[0]] }) : null;
+    case "discard":
+      return open ? emit({ phase: "Discarded" }) : closed(s.phase) ? refused() : null;
+    case "expire":
+      return open ? emit({ phase: "Expired" }) : null;
+    case "cleanup":
+      return ["Discarded", "Expired"].includes(s.phase)
+        ? emit({ phase: "Tombstone", fork_writes: [] }) : null;
+    case "read":
+      if (closed(s.phase)) return refused();
+      return open ? emit({ served: "ReadRows", rows: [...s.prefix, ...s.fork_writes] }, "Returned") : null;
+    case "begin_replay":
+    case "begin_diff": {
+      if (!open || s.ticket !== "NoTicket") return null;
+      const key = action === "begin_replay" ? "ReplayFrom" : "DiffFrom";
+      return emit({ ticket: { [key]: s.fork_writes.length } });
+    }
+    case "finish": {
+      if (s.ticket === "NoTicket") return null;
+      if (!open) return emit({ ticket: "NoTicket" }, "ForkClosed");
+      const replay = Object.hasOwn(s.ticket, "ReplayFrom");
+      const suffix = s.fork_writes.slice(0, s.ticket.ReplayFrom ?? s.ticket.DiffFrom);
+      return emit({ ticket: "NoTicket", served: replay ? "ReplayRows" : "DiffRows",
+        rows: replay ? [...s.prefix, ...suffix] : suffix }, "Returned");
+    }
+    default:
+      return null;
+  }
+}
+
 export function checkTrace(text) {
   const findings = [];
   const fail = (line, rule, detail) => findings.push({ line, rule, detail });
@@ -175,6 +237,9 @@ export function checkTrace(text) {
       for (const [rule, holds] of Object.entries(ORACLES[protocol].step)) {
         if (!holds(stateOf(prev), next)) fail(line, rule, "step property violated");
       }
+    }
+    if (protocol === "cell_fork" && !eq(forkObservation(event), { after: event.after, outcome: event.outcome })) {
+      fail(line, "fork_transition", "fork observation differs from the requested action");
     }
     if (findings.length > 0) break;
     prev = event;
@@ -238,6 +303,41 @@ const histories = {
   "upload_worker.race-orphaned-lock": [6, "tick", "Ticked", 6, "no_orphaned_lock"],
   "upload_worker.race-stale-receipt": [7, "deliver", "Accepted", 6, "stale_receipt_rejected"],
 };
+
+// Replay and diff both finish against their begin ticket. Keep the trace
+// through the first wrong result so later before/after checks cannot mask it.
+function forkControls(bin, rows) {
+  const events = rows.map(({ raw }) => JSON.parse(raw));
+  // Actor and init arguments disappear in toSpockJsonl. Check them before
+  // comparing observable state changes with the model.
+  for (const [index, edit] of [[0, { args: [1] }], [1, { actor: "fork" }]]) {
+    const prefix = events.slice(0, index + 1);
+    prefix[index] = { ...prefix[index], ...edit };
+    const text = prefix.map((row) => JSON.stringify(row)).join("\n");
+    const first = checkTrace(text).findings[0];
+    if (first?.line !== index + 1 || first.rule !== "fork_transition") {
+      throw new Error("unbound fork metadata at step " + index);
+    }
+  }
+  const controls = [
+    [11, "ReplayRows", (s) => s.rows.push(s.fork_writes.at(-1))],
+    [11, "ReplayRows", (s) => s.rows.pop()],
+    [14, "DiffRows", (s) => s.rows.pop()],
+  ];
+  for (const [line, served, mutate] of controls) {
+    const prefix = structuredClone(events.slice(0, line));
+    const last = prefix.at(-1);
+    if (last.action !== "finish" || last.after.served !== served) throw new Error("missing " + served);
+    mutate(last.after);
+    const text = prefix.map((row) => JSON.stringify(row)).join("\n") + "\n";
+    const first = checkTrace(text).findings[0];
+    const model = bin && spockTrace(bin, "cell_fork", text);
+    if (first?.line !== line || first.rule !== "fork_transition"
+        || (model && (model.status !== 14 || model.line !== line))) {
+      throw new Error("wrong ticket verdict at " + line + ": " + JSON.stringify({ first, model }));
+    }
+  }
+}
 
 function selfTest(bin, requireSpock) {
   if (!bin && requireSpock) throw new Error("spock not found: pass --spock PATH or set SPOCK_BIN");
@@ -307,6 +407,7 @@ function selfTest(bin, requireSpock) {
     const expectValid = label === "valid";
     const text = readFileSync(join(dir, file), "utf8");
     const rows = parse(text);
+    if (name === "cell_fork.valid") forkControls(bin, rows);
     const event = JSON.parse(rows[(line ?? length) - 1]?.raw ?? "null");
     const oracle = checkTrace(text);
     const spock = bin ? spockTrace(bin, protocol, text) : null;
