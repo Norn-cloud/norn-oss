@@ -45,6 +45,7 @@ mod dependency_manifest;
 pub use dependency_manifest::check_declared_dependencies;
 mod diagnostic_registry;
 mod disclosure_boundary;
+mod effect;
 mod laws;
 pub mod lint_pin;
 pub mod loc_cap;

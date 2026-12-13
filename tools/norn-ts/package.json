@@ -32,7 +32,7 @@
   "scripts": {
     "test": "bun test",
     "typecheck": "tsrs -p tsconfig.json",
-    "lint:effect": "bun ./node_modules/.bin/effect-language-service diagnostics --project tsconfig.json --strict --format text",
+    "lint:effect": "bun ./node_modules/.bin/effect-language-service diagnostics --project tsconfig.json --strict --format text && bun ./node_modules/.bin/effect-language-service diagnostics --project ../../tsconfig.json --strict --format text && bun lint-effect.ts",
     "check": "bun src/cli.ts",
     "norn-ts": "bun src/cli.ts"
   },

@@ -17,8 +17,14 @@ tasks:
     command: "bun run lint:effect"
     inputs:
       - "group://typescript"
+      - "/tsconfig.json"
+      - "/**/*.{ts,tsx,mjs}"
+      - "/tools/lint/**/*"
     deps:
       - "~:install"
+      - "lint-ts:install"
+    options:
+      cache: false
   fixtures:
     command: "bash scripts/ci/authoring.sh"
     inputs:

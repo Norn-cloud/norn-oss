@@ -110,7 +110,7 @@ guards! {
     VerusManifest, crate::soundness_guards::VERUS_MANIFEST_GUARD, WorkspaceFiles;
     V2ArtifactParity, crate::v2_artifact_parity::GUARD;
     NoHardcodedLocaleMaps, crate::locale_maps::GUARD, WorkspaceFiles;
-    NornStyle, crate::norn_style::GUARD, FullScan;
+    NornStyle, crate::norn_style::GUARD, FullScan, WorkspaceFiles;
     RustFormat, crate::rust_format::GUARD;
 }
 
@@ -614,7 +614,7 @@ impl Workspace<'_> {
                     record(check_dependencies(spec.id, inputs.metadata, root)?)
                 }
                 Guard::BoundaryFiles => policy::check_member_layout(root, inputs.members, selected),
-                Guard::NornStyle => self.check_style(inputs.summaries)?,
+                Guard::NornStyle => self.check_style(inputs.summaries, inputs.files)?,
                 Guard::MarkdownBudget => self.check_markdown_budget(inputs.files)?,
                 Guard::SharedFixture => crate::shared_fixture::check(root, inputs.summaries)?,
                 Guard::DiagnosticRegistry => crate::diagnostic_registry::check(root)?,
@@ -688,12 +688,13 @@ impl Workspace<'_> {
         Ok(CheckResult::new(spec.name, skipped, started, violations))
     }
 
-    fn check_style(&self, summaries: &Summaries) -> Findings {
+    fn check_style(&self, summaries: &Summaries, files: &[workspace_files::Entry]) -> Findings {
         let mut findings = crate::norn_style::check(
             self.root,
             self.config,
             GUARDS.iter().map(|guard| guard.name),
         )?;
+        findings.extend(crate::effect::check(self.root, files)?);
         for (path, summary) in summaries {
             if self.selected(path) {
                 findings.extend(
