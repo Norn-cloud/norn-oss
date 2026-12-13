@@ -155,6 +155,7 @@ fn any_retained_definition_tamper_refuses_a_warm_host_without_writing(tc: hegel:
     tc.assume(tampers.contains(&true));
     let dir = tempfile::tempdir().unwrap();
     let a = dir.path().join("a.sqlite");
+    assert_ne!(DL, action_cell::OMITS_LOSS);
     let warm = open_melt(&a, DL);
     op_at(
         &warm,

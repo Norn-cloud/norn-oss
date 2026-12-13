@@ -19,6 +19,8 @@ pub(crate) const MELT_ACTION: &str = "constitution.melt.convert";
 pub(crate) const MELT: &str = "constitution.Melt";
 /// The admitted writer derives the loss, so the fine-mass law always holds.
 pub(crate) const DERIVES_LOSS: &str = "withLoss";
+/// The admitted writer keeps the default loss of 0: any real loss breaks the law.
+pub(crate) const OMITS_LOSS: &str = "withoutLoss";
 
 /// Base and candidate artifacts of the fixture's `set`, in admission order.
 fn documents(set: &str) -> Vec<Value> {
