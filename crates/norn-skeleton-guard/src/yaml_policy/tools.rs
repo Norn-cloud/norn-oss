@@ -259,8 +259,8 @@ fn actionlint(
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
-    let lints: Option<Vec<Lint>> = serde_json::from_slice(&output.stdout)
-        .map_err(|err| format!("actionlint JSON: {err}"))?;
+    let lints: Option<Vec<Lint>> =
+        serde_json::from_slice(&output.stdout).map_err(|err| format!("actionlint JSON: {err}"))?;
     Ok(lints
         .unwrap_or_default()
         .into_iter()

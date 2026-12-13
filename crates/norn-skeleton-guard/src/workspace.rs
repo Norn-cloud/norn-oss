@@ -485,6 +485,14 @@ impl Workspace<'_> {
                 |path| self.selected(path),
             );
         }
+        if id == Guard::YamlPolicy {
+            return crate::yaml_policy::check(
+                self.root,
+                self.options.base,
+                self.options.cache,
+                files,
+            );
+        }
         let allowlist = &self.config.script_hygiene.allowlist;
         if id == Guard::ScriptHygiene {
             return Ok((
@@ -634,15 +642,10 @@ impl Workspace<'_> {
             out
         } else {
             match spec.id {
-                Guard::ScriptHygiene | Guard::BaselineShrink | Guard::RustFormat => {
-                    record(self.check_repo_guard(spec.id, inputs.files)?)
-                }
-                Guard::YamlPolicy => record(crate::yaml_policy::check(
-                    root,
-                    self.options.base,
-                    self.options.cache,
-                    inputs.files,
-                )?),
+                Guard::ScriptHygiene
+                | Guard::BaselineShrink
+                | Guard::RustFormat
+                | Guard::YamlPolicy => record(self.check_repo_guard(spec.id, inputs.files)?),
                 Guard::SkeletonDependencies | Guard::AscentNoClock | Guard::Ring0Io => {
                     record(check_dependencies(spec.id, inputs.metadata, root)?)
                 }

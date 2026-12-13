@@ -26,7 +26,10 @@ enum Place {
 
 const MANDATED: [(Owner, Place); 6] = [
     (Owner::GitHubWorkflow, Place::Children(".github/workflows/")),
-    (Owner::GitHubAction, Place::Named(".github/actions/", "action")),
+    (
+        Owner::GitHubAction,
+        Place::Named(".github/actions/", "action"),
+    ),
     (Owner::Moon, Place::Exact(".moon/workspace.yml")),
     (Owner::Moon, Place::Exact(".moon/toolchains.yml")),
     (Owner::Moon, Place::Children(".moon/tasks/")),
