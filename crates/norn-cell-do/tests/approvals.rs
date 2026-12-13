@@ -16,8 +16,7 @@
 use super::step_cell;
 use super::step_cell::call_melt as convert;
 use super::step_cell::{
-    APPROVER, Cell, MELT_ACTION, NOW, OPERATOR, SCOPE, call, call_with, cell, melt_body,
-    not_executed,
+    APPROVER, Cell, MELT_ACTION, NOW, OPERATOR, SCOPE, call_with, cell, melt_body, not_executed,
 };
 use norn_cell::engine::SqlEngine;
 use serde_json::{Value, json};
@@ -84,39 +83,8 @@ pub(super) fn pending<E: SqlEngine>(cell: &Cell<E>, auth: Option<&str>) -> Value
     )
 }
 
-fn decide<E: SqlEngine>(
-    cell: &Cell<E>,
-    auth: Option<&str>,
-    id: &str,
-    choice: &str,
-) -> (u16, Value) {
-    crate::step_cell::decide_melt(cell, auth, id, choice, &format!("{choice}-1"))
-}
-
 fn melt_status(cell: &Cell) -> u16 {
     crate::step_cell::read_melt(cell, OPERATOR).0
-}
-
-/// The caller's own approval-gated calls (`GET /v1/decisions:requested`),
-/// or with `id` that one decision.
-fn requested<E: SqlEngine>(cell: &Cell<E>, auth: Option<&str>, id: Option<&str>) -> Value {
-    let query = match id {
-        Some(id) => format!("{SCOPE}&id={id}"),
-        None => SCOPE.to_owned(),
-    };
-    assert_status(
-        call_with(cell, "GET", "/v1/decisions:requested", &query, auth, ""),
-        200,
-    )
-}
-
-/// The active definitions version.
-fn definitions_version(cell: &Cell) -> u64 {
-    let catalog = assert_status(
-        call_with(cell, "GET", "/v1/definitions", SCOPE, OPERATOR, ""),
-        200,
-    );
-    catalog["version"].as_u64().unwrap()
 }
 
 /// [`revise`], installed at logical time `at`.
@@ -229,76 +197,4 @@ fn a_revision_racing_the_approved_dispatch_is_fenced() {
         assert_eq!(melt_status(&cell), if races { 404 } else { 200 });
         assert_eq!(pending(&cell, APPROVER)["total"], json!(0));
     });
-}
-
-/// The native engine, counting the statements a request runs and those
-/// that load a parked call's payload (an outbox row's `command`) or a
-/// receipt.
-struct Counted {
-    inner: norn_cell::engine::NativeEngine,
-    counts: std::rc::Rc<std::cell::Cell<(u64, u64)>>,
-}
-
-impl Counted {
-    fn tick(&self, sql: &str) {
-        let (all, payloads) = self.counts.get();
-        let select = sql.split_once(" FROM ").map_or("", |(select, _)| select);
-        let payload = (sql.contains(r#"FROM "_norn_outbox""#) && select.contains(r#""command""#))
-            || sql.contains(r#"FROM "_norn_receipt""#);
-        self.counts.set((
-            all.saturating_add(1),
-            payloads.saturating_add(u64::from(payload)),
-        ));
-    }
-}
-
-impl SqlEngine for Counted {
-    fn execute(
-        &self,
-        sql: &str,
-        params: &[norn_cell::engine::SqlValue],
-    ) -> Result<(), norn_cell::CellError> {
-        self.tick(sql);
-        self.inner.execute(sql, params)
-    }
-    fn query(
-        &self,
-        sql: &str,
-        params: &[norn_cell::engine::SqlValue],
-    ) -> Result<Vec<Vec<norn_cell::engine::SqlValue>>, norn_cell::CellError> {
-        self.tick(sql);
-        self.inner.query(sql, params)
-    }
-    fn execute_batch(&self, sql: &str) -> Result<(), norn_cell::CellError> {
-        self.tick(sql);
-        self.inner.execute_batch(sql)
-    }
-    fn transaction<T, X: From<norn_cell::CellError>>(
-        &self,
-        f: impl FnOnce() -> Result<T, X>,
-    ) -> Result<T, X> {
-        self.inner.transaction(f)
-    }
-    fn platform_table_globs(&self) -> &'static [&'static str] {
-        self.inner.platform_table_globs()
-    }
-    norn_cell::forward_sql_read_isolation!(inner);
-    fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, norn_cell::CellError> {
-        self.inner.read_cache_revision()
-    }
-    fn admitted(&self) -> Result<(), norn_cell::CellError> {
-        self.inner.admitted()
-    }
-    fn definition_writes<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, norn_cell::CellError>,
-    ) -> Result<T, norn_cell::CellError> {
-        self.inner.definition_writes(f)
-    }
-}
-
-/// The run's starter retries its start: the exact retry drives the run, and
-/// runs a step's approved call under the starter's own authority.
-fn restart(cell: &Cell, run: &str) -> Value {
-    assert_status(crate::step_cell::start_melt(cell, OPERATOR, run), 200)
 }

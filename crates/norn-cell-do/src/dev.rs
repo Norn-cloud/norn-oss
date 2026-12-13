@@ -1113,28 +1113,19 @@ mod tests {
     #[test]
     fn worker_environment_matches_the_secret_namespaces() {
         let (_dir, root) = project();
-        for suffix in [
-            "KEK",
-            "KEK_ID",
-            "KEKS_PREVIOUS",
-            "GITHUB_CLIENT_SECRET",
-            "REDIRECT_URL",
-            "ALLOWED_HOSTS",
-        ] {
+        crate::property::assert_hegel(16, |case| {
+            let suffix = format!("KEY_{}", case.draw(integers::<u32>()));
             let secrets = ["NORN_VAULT_", "NORN_OAUTH_"]
                 .map(|p| std::ffi::OsString::from(format!("{p}{suffix}")));
             let public = ["PATH".into(), format!("NORN_SOURCE_{suffix}").into()];
             let inherited = secrets.iter().cloned().chain(public);
             let worker = worker_command("worker", &[], &root, inherited);
-            let removed = worker
+            let removed: std::collections::BTreeSet<_> = worker
                 .get_envs()
-                .filter_map(|(k, v)| v.is_none().then_some(k.to_owned()));
-            crate::property::assert_oracle!(
-                suffix,
-                removed.collect::<std::collections::BTreeSet<_>>(),
-                secrets.into_iter().collect(),
-            );
-        }
+                .filter_map(|(k, v)| v.is_none().then_some(k.to_owned()))
+                .collect();
+            assert_eq!(removed, secrets.into_iter().collect(), "{suffix}");
+        });
     }
 
     #[test]

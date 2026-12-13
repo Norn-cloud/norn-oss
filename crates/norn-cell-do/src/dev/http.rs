@@ -594,13 +594,25 @@ mod keepalive_tests {
 
     #[test]
     fn close_wins_over_keep_alive_in_either_order() {
-        crate::property::assert_hegel(4, |case| {
-            let connection = case.draw(norn_testkit::hegel::generators::sampled_from(vec![
-                "connection: close, keep-alive",
-                "connection: keep-alive, close",
-                "connection: close\r\nconnection: keep-alive",
-                "connection: keep-alive\r\nconnection: close",
-            ]));
+        crate::property::assert_hegel(8, |case| {
+            let close_first = case.draw(norn_testkit::hegel::generators::booleans());
+            let split_headers = case.draw(norn_testkit::hegel::generators::booleans());
+            let extra = case.draw(norn_testkit::hegel::generators::integers::<u8>().max_value(3));
+            let (first, second) = if close_first {
+                ("close", "keep-alive")
+            } else {
+                ("keep-alive", "close")
+            };
+            let mut connection = if split_headers {
+                format!("connection: {first}\r\nconnection: {second}")
+            } else {
+                format!("connection: {first}, {second}")
+            };
+            for i in 0..extra {
+                connection.push_str("\r\nx-probe-");
+                connection.push(char::from(b'a'.saturating_add(i)));
+                connection.push_str(": 1");
+            }
             let (port, _dir) = host();
             let target = "POST /v1/actions/shop.product.add?orgId=local&environmentId=dev HTTP/1.1\r\nhost: x\r\ncontent-length: 2";
             let (status, answered, rest) = raw(port, &format!("{target}\r\n{connection}"), "{}");

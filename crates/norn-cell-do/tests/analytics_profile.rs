@@ -12,7 +12,6 @@
 
 use super::analytics_backend::{Engine, Settings};
 use crate::hosted::request as http_request;
-use norn_api::analytics_routes::{EngineAnswer, EngineCall, Transport};
 use norn_api::host::DevHost;
 use norn_cell::engine::NativeEngine;
 use norn_cell_do::olap::InProcess;
@@ -66,24 +65,5 @@ fn the_engine_profile_equals_the_exact_profile_of_every_demo_type() {
             "{name}"
         );
         crate::storage::assert_oracle!(&name, profile_of(&engine), profile_of(&exact));
-    }
-}
-
-/// A transport whose engine answers `profile` and then has `edit` applied.
-struct Edited<F>(InProcess<Engine>, F);
-
-impl<F: Fn(&mut EngineAnswer) + Send + Sync> Transport for Edited<F> {
-    fn capabilities(&self) -> norn_cell::analytics::EngineCapabilities {
-        self.0.capabilities()
-    }
-    fn resumed(&self) -> Option<EngineAnswer> {
-        None
-    }
-    fn call(&self, call: &EngineCall) -> Option<EngineAnswer> {
-        let mut answer = self.0.call(call)?;
-        if call.op == "profile" {
-            (self.1)(&mut answer);
-        }
-        Some(answer)
     }
 }

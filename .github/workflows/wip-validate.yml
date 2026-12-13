@@ -75,9 +75,6 @@ jobs:
       contents: read # Check out this commit.
     env:
       CACHE_NAME: build
-      SCCACHE_GHA_ENABLED: "true"
-      SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
-      RUSTC_WRAPPER: sccache
     steps:
       - &reclaim
         name: Install Rust while reclaiming hosted runner space
@@ -110,10 +107,6 @@ jobs:
         with:
           tool: nextest@0.9.152
           fallback: none
-      - &sccache
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-        with:
-          version: v0.20.1
       - &restore-target
         name: Restore the Rust target cache
         id: target-cache
@@ -188,15 +181,11 @@ jobs:
       contents: read # Check out this commit.
     env:
       CACHE_NAME: native
-      SCCACHE_GHA_ENABLED: "true"
-      SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
-      RUSTC_WRAPPER: sccache
     steps:
       - *reclaim
       - *checkout
       - *lock
       - *lock-install
-      - *sccache
       - *restore-target
       - name: Build the native norn and dev host binaries
         run: |
@@ -234,9 +223,6 @@ jobs:
       contents: read # Check out this commit.
     env:
       CACHE_NAME: wasm
-      SCCACHE_GHA_ENABLED: "true"
-      SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
-      RUSTC_WRAPPER: sccache
       CARGO_PROFILE_WASM_RELEASE_LTO: "off"
       CARGO_PROFILE_WASM_CELL_LTO: "off"
       CARGO_PROFILE_WASM_RELEASE_CODEGEN_UNITS: "16"
@@ -253,7 +239,6 @@ jobs:
         with:
           tool: wasm-bindgen@0.2.129
           fallback: none
-      - *sccache
       - *restore-target
       - name: Build the checker and cell packages
         run: |
@@ -281,9 +266,6 @@ jobs:
     permissions:
       contents: read # Check out this commit with its history to compare against main.
     env:
-      SCCACHE_GHA_ENABLED: "true"
-      SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
-      RUSTC_WRAPPER: sccache
       NORN_CI_SCOPE: full
       NORN_GUARD_CACHE_HIT: "true"
     steps:
@@ -298,7 +280,6 @@ jobs:
         with:
           tool: cargo-deny@0.22.2
           fallback: none
-      - *sccache
       - name: Restore the guard target cache
         id: gate-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -356,15 +337,11 @@ jobs:
       contents: read # Check out this commit.
     env:
       CACHE_NAME: clippy
-      SCCACHE_GHA_ENABLED: "true"
-      SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
-      RUSTC_WRAPPER: sccache
     steps:
       - *reclaim
       - *checkout
       - *lock
       - *lock-install
-      - *sccache
       - *restore-target
       - name: Run Clippy on every target
         run: |
@@ -385,15 +362,11 @@ jobs:
       contents: read # Check out this commit.
     env:
       CACHE_NAME: clippy-wasm
-      SCCACHE_GHA_ENABLED: "true"
-      SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
-      RUSTC_WRAPPER: sccache
     steps:
       - *toolchain
       - *checkout
       - *lock
       - *lock-install
-      - *sccache
       - *restore-target
       - name: Check and lint the wasm32 crates
         run: |
@@ -419,16 +392,12 @@ jobs:
       contents: read # Check out this commit.
     env:
       CACHE_NAME: doc
-      SCCACHE_GHA_ENABLED: "true"
-      SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
-      RUSTC_WRAPPER: sccache
       RUSTDOCFLAGS: -D warnings
     steps:
       - *toolchain
       - *checkout
       - *lock
       - *lock-install
-      - *sccache
       - *restore-target
       - name: Build the workspace documentation
         run: cargo doc --locked --workspace --no-deps
@@ -583,7 +552,7 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
         run: |
-          cargo nextest run --archive-file "$RUNNER_TEMP/archive/nextest.tar.zst" --workspace-remap "$PWD" \
+          cargo nextest run --archive-file "$RUNNER_TEMP/archive/nextest.tar.zst" --workspace-remap "$PWD" --extract-to "$PWD" --extract-overwrite \
             --profile ci --no-fail-fast --ignore-default-filter --partition "hash:$SHARD/8"
 
   bun:
@@ -629,6 +598,30 @@ jobs:
         run: bash scripts/ci/authoring-tests.sh --smoke
       - name: Run the authoring suite and dev host probe
         run: bash scripts/ci/authoring-tests.sh
+
+  cache-gc:
+    name: cache gc
+    needs: [build, native, wasm, gate, clippy, clippy-wasm, doc]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write # Delete this branch's superseded Rust target caches.
+    steps:
+      - name: Keep only the newest target cache per job on this branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/caches?ref=$REF&key=rust-&per_page=100" --jq '.actions_caches[] | [.id, .key, .created_at] | @tsv' |
+            awk -F'\t' '{ n = split($2, part, "-"); name = part[1]; for (i = 2; i <= n - 3; i++) name = name "-" part[i]; print name "\t" $3 "\t" $1 }' |
+            sort -t$'\t' -k1,1 -k2,2r |
+            awk -F'\t' 'seen[$1]++ { print $3 }' |
+            while read -r id; do
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" > /dev/null
+              echo "deleted cache $id"
+            done
 
   summary:
     name: summary

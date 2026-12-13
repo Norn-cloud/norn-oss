@@ -2,20 +2,14 @@ use std::error::Error;
 use std::path::Path;
 use std::sync::Arc;
 
-use super::step_cell::{
-    APPROVER, Cell, MELT_ACTION, OPERATOR, REVOKED, call, cell, cell_on, melt_body,
-};
-use norn_api::scope::ScopeQuery;
+use super::step_cell::{APPROVER, Cell, MELT_ACTION, OPERATOR, REVOKED, call, cell_on, melt_body};
 use norn_cell::StoreOptions;
 use norn_cell::engine::SqlEngine;
-use norn_cell_do::policy::Caller;
-use norn_cell_do::principal::{FIXTURE_ROLES, FixturePrincipals};
+use norn_cell_do::principal::FixturePrincipals;
 use norn_testkit::hegel::generators::{booleans, integers};
 use serde_json::{Value, json};
 
 type Checked = Result<(), Box<dyn Error>>;
-
-const AT: u64 = 1_800_000_000_000;
 
 /// Install the approval gating the melt action, deciders `admin`.
 fn gate<E: SqlEngine>(cell: &Cell<E>) -> Checked {
@@ -98,25 +92,6 @@ fn rewrite_parked(path: &Path, set: &str) -> Checked {
         r#"UPDATE "_norn_outbox" SET "command"={set} WHERE json_extract("command",'$.payload.approval') IS NOT NULL"#
     ))?;
     Ok(())
-}
-
-/// A caller for `subject` acting for `person`, as a verified token names it.
-fn caller(subject: &str, kind: &'static str, person: Option<&str>) -> Caller {
-    Caller {
-        subject_id: subject.to_owned(),
-        roles: vec!["admin".to_owned()],
-        actor_kind: kind,
-        role_table: FIXTURE_ROLES,
-        accountable_person: person.map(str::to_owned),
-        attributes: std::collections::BTreeMap::new(),
-    }
-}
-
-fn scope() -> ScopeQuery {
-    ScopeQuery {
-        org_id: Some("org_demo".into()),
-        environment_id: Some("dev".into()),
-    }
 }
 
 fn granted_commit(tampered: bool, retries: usize) -> Checked {

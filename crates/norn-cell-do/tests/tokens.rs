@@ -51,9 +51,6 @@ fn claims(kind: &str, org: &str, role: &str, amr: &str) -> Value {
 struct Demo {
     host: DevHost<NativeEngine>,
     tokens: TokenPrincipals,
-    caller: std::sync::Arc<norn_cell_do::policy::CallerSlot>,
-    object_types: Vec<String>,
-    role_reads: norn_cell_do::policy::RoleReads,
 }
 
 fn demo() -> Demo {
@@ -72,23 +69,10 @@ fn demo_with(issuer_keys: &[(u8, &str)]) -> Demo {
         NOW,
     )
     .unwrap();
-    let caller = policy.caller();
-    let role_reads = policy.role_reads();
-    let object_types = store
-        .model()
-        .object_types()
-        .map(|object_type| object_type.name.as_str().to_owned())
-        .collect();
     let host = DevHost::from_store(store, scope, |command| command.payload.clone())
         .unwrap()
         .with_authorizer(policy);
-    Demo {
-        host,
-        tokens,
-        caller,
-        object_types,
-        role_reads,
-    }
+    Demo { host, tokens }
 }
 
 fn defs(demo: &Demo, authorization: Option<&str>) -> server::Response {
@@ -118,21 +102,6 @@ fn an_unknown_key_id_asks_for_one_refetch_and_new_keys_take_effect() {
         assert!(demo.tokens.replace_jwks(r#"{"keys":[]}"#, NOW).is_err());
         assert_eq!(defs(&demo, Some(&token)).status, 200);
     });
-}
-
-fn access(demo: &Demo, query: &str, authorization: Option<&str>) -> server::Response {
-    let request = http_request("GET", "/v1/access", query, authorization, NOW, "");
-    server::access(
-        &demo.host,
-        &demo.tokens,
-        &demo.caller,
-        &demo.object_types,
-        &server::RoleExplainer {
-            reads: &demo.role_reads,
-            actions: None,
-        },
-        &request,
-    )
 }
 
 /// A token valid at `now`, signed by `seed`'s key as `kid`.

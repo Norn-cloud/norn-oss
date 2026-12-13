@@ -475,37 +475,6 @@ fn a_direct_call_with_a_steps_key_never_supplies_the_steps_outcome() {
     });
 }
 
-fn asked(path: &Path) -> String {
-    let cell = cell_on(file(path), true);
-    assert_status(start(&cell), 201);
-    let ask = pending_ids(&cell);
-    assert_eq!(ask.len(), 1, "{ask:?}");
-    ask[0].clone()
-}
-
-fn before_ownership(path: &Path) {
-    file(path)
-        .execute_batch(r#"DROP TABLE IF EXISTS "_norn_step_call""#)
-        .unwrap();
-}
-
-/// The melt run's convert step as the approver reads it: its status.
-fn convert_status<E: SqlEngine>(cell: &Cell<E>) -> Value {
-    let run = run_doc(cell);
-    assert_eq!(run["steps"][1]["id"], json!("convert"), "{run}");
-    run["steps"][1]["status"].clone()
-}
-
-fn assert_oracle(path: &Path, recover: impl FnOnce(&Cell)) {
-    before_ownership(path);
-    let cell = cell_on(file(path), false);
-    let (_, before) = melt(&cell);
-    recover(&cell);
-    assert_ne!(run_state(&cell), json!("completed"));
-    assert_eq!(convert_status(&cell), json!("failed"));
-    assert_eq!(melt(&cell).1, before, "the action never ran again");
-}
-
 fn without_attempt(path: &Path) {
     let engine = file(path);
     engine
