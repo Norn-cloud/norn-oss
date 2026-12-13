@@ -51,26 +51,87 @@ def verdict(
 
 
 TEST_NAME = "datafusion::tests_bounds::datafusion_bounds_cases"
-PACKAGES = ("datafusion", "parquet", "arrow-array", "arrow-schema")
+ADAPTER = "norn-olap-datafusion"
+BUILD = ["cargo", "test", "--locked", "-p", ADAPTER, "--lib", "--no-run",
+         "--message-format=json-render-diagnostics"]
 
 
 def lock_versions(root: Path) -> dict[str, list[str]]:
+    """Follow adapter edges. Other workspace crates can use unrelated Arrow pins."""
     import tomllib
 
     lock_path = root / "Cargo.lock"
     with lock_path.open("rb") as source:
-        lock = tomllib.load(source)
-    versions: dict[str, list[str]] = {}
-    for name in PACKAGES:
-        found = sorted({
-            package["version"]
-            for package in lock.get("package", [])
-            if package.get("name") == name
-        })
-        if not found or (name == "datafusion" and len(found) != 1):
-            raise ValueError(f"{lock_path}: expected locked {name}, found {found}")
-        versions[name] = found
-    return versions
+        packages = tomllib.load(source)["package"]
+
+    def resolve(name: str, parent: dict[str, Any] | None = None) -> dict[str, Any]:
+        matches = [p for p in packages if p["name"] == name]
+        if parent is not None:
+            refs = [dep for dep in parent.get("dependencies", []) if dep.split()[0] == name]
+            if len(refs) != 1:
+                raise ValueError(f"{lock_path}: expected one {parent['name']} -> {name} edge")
+            matches = [
+                p for p in matches if refs[0] in (
+                    name, f"{name} {p['version']}", f"{name} {p['version']} ({p.get('source')})"
+                )
+            ]
+        if len(matches) != 1:
+            raise ValueError(f"{lock_path}: missing or ambiguous {name} package")
+        return matches[0]
+
+    adapter = resolve(ADAPTER)
+    engine = resolve("datafusion", adapter)
+    parquet = resolve("parquet", adapter)
+    arrow = resolve("arrow", engine)
+    family = [engine, parquet, arrow]
+    if resolve("parquet", engine) != parquet:
+        raise ValueError("adapter and DataFusion resolve different Parquet packages")
+    for dep in ("arrow-array", "arrow-schema"):
+        selected = resolve(dep, arrow)
+        if selected != resolve(dep, parquet):
+            raise ValueError(f"Arrow and Parquet resolve different {dep} packages")
+        if dep == "arrow-schema" and resolve(dep, engine) != selected:
+            raise ValueError("DataFusion and Arrow resolve different schema packages")
+        family.append(selected)
+    return {p["name"]: [p["version"]] for p in family}
+
+
+def build_adapter(root: Path, versions: dict[str, list[str]]) -> tuple[Path, dict[str, Any]]:
+    """Bind the binary selection to a locked Cargo invocation in this checkout."""
+    import tomllib
+
+    env = {**os.environ, "RUSTUP_TOOLCHAIN": "1.100.0"}
+    proc = subprocess.run(BUILD, cwd=root, env=env, text=True, stdout=subprocess.PIPE, check=False)
+    if proc.returncode:
+        raise RuntimeError(f"locked adapter build failed in {root} ({proc.returncode})")
+    messages = [json.loads(line) for line in proc.stdout.splitlines()]
+    if not messages or messages[-1] != {"reason": "build-finished", "success": True}:
+        raise ValueError(f"{root}: missing successful Cargo completion")
+    artifacts = [m for m in messages if m["reason"] == "compiler-artifact"]
+    manifest = root / "crates" / ADAPTER / "Cargo.toml"
+    tests = [
+        m for m in artifacts if Path(m["manifest_path"]).resolve() == manifest
+        and m["target"]["kind"] == ["lib"] and m["profile"]["test"] and m["executable"]
+    ]
+    if len(tests) != 1:
+        raise ValueError(f"{root}: expected one adapter library test executable")
+    test = tests[0]
+    packages = {}
+    for artifact in artifacts:
+        name = artifact["target"]["name"].replace("_", "-")
+        if name not in versions or artifact["target"]["kind"] != ["lib"]:
+            continue
+        with Path(artifact["manifest_path"]).open("rb") as source:
+            package = tomllib.load(source)["package"]
+        if package["name"] == name and package["version"] in versions[name]:
+            if packages.setdefault(name, artifact["package_id"]) != artifact["package_id"]:
+                raise ValueError(f"{root}: ambiguous compiled dependency {name}")
+    if packages.keys() != versions.keys():
+        raise ValueError(f"{root}: missing compiled dependencies {sorted(versions.keys() - packages.keys())}")
+    return Path(test["executable"]).resolve(strict=True), {
+        "command": BUILD, "toolchain": env["RUSTUP_TOOLCHAIN"], "packages": packages,
+        "profile": test["profile"], "features": sorted(test["features"]), "fresh": test["fresh"],
+    }
 
 
 def find_case(binary: Path) -> str:
@@ -94,7 +155,7 @@ def find_case(binary: Path) -> str:
 def run_once(binary: Path, test: str, root: Path, timeout: float) -> dict[str, float]:
     if platform.system() != "Linux" or not hasattr(os, "pidfd_open"):
         raise RuntimeError("per-process peak RSS requires Linux pidfd_open and wait4")
-    command = [str(binary), test, "--exact", "--test-threads=1"]
+    command = [str(binary), test, "--exact", "--test-threads=1", "--format=pretty", "--color=never"]
     with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
         started = time.perf_counter()
         proc = subprocess.Popen(
@@ -121,8 +182,11 @@ def run_once(binary: Path, test: str, root: Path, timeout: float) -> dict[str, f
         stdout_file.seek(0)
         stderr_file.seek(0)
         transcript = (stdout_file.read() + stderr_file.read()).decode("utf-8", errors="replace")
-        passed_line = re.compile(rf"test\s+{re.escape(test)}\s+\.\.\.\s+ok")
-        if proc.returncode != 0 or not passed_line.search(transcript):
+        tests = re.findall(r"^test (.+?) \.\.\. (.+)$", transcript, re.MULTILINE)
+        summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured;"
+        results = [line for line in transcript.splitlines() if line.startswith("test result:")]
+        if (proc.returncode != 0 or tests != [(test, "ok")]
+                or len(results) != 1 or not results[0].startswith(summary)):
             raise RuntimeError(
                 f"{binary} did not pass exactly {test!r} (exit {proc.returncode}); "
                 f"output:\n{transcript[-4000:]}"
@@ -144,20 +208,20 @@ def sha256_file(path: Path) -> str:
 
 
 def measure_datafusion(args: argparse.Namespace) -> dict[str, Any]:
-    """Run prebuilt test binaries for two separately built lockfile trees."""
+    """Run paired measurements after checking both lockfile trees."""
     pins: dict[Path, str] = {}
     variants: dict[str, dict[str, Any]] = {}
     for key in ("baseline", "candidate"):
         root = getattr(args, key + "_root").resolve(strict=True)
-        binary = getattr(args, key + "_binary").resolve(strict=True)
         source = root / "crates/norn-olap-datafusion/src/datafusion/tests_bounds.rs"
         lock = root / "Cargo.lock"
-        for path in (source, lock, binary):
+        manifest = root / "crates" / ADAPTER / "Cargo.toml"
+        for path in (source, lock, manifest):
             pins[path] = sha256_file(path)
         variants[key] = {
-            "root": str(root), "binary": str(binary), "binary_sha256": pins[binary],
+            "root": str(root), "adapter_manifest_sha256": pins[manifest],
             "test_source_sha256": pins[source], "cargo_lock_sha256": pins[lock],
-            "versions": lock_versions(root), "test": find_case(binary), "runs": [],
+            "versions": lock_versions(root), "runs": [],
         }
 
     base, candidate = variants.values()
@@ -165,6 +229,17 @@ def measure_datafusion(args: argparse.Namespace) -> dict[str, Any]:
         raise ValueError("the two lockfiles resolve the same DataFusion version")
     if base["test_source_sha256"] != candidate["test_source_sha256"]:
         raise ValueError("paired runs require identical tests_bounds.rs source")
+    for key, variant in variants.items():
+        if args.build:
+            binary, variant["build"] = build_adapter(Path(variant["root"]), variant["versions"])
+        else:
+            binary = getattr(args, key + "_binary").resolve(strict=True)
+        if binary in pins:
+            raise ValueError(f"{binary} reused across pins")
+        pins[binary] = sha256_file(binary)
+        variant.update(binary=str(binary), binary_sha256=pins[binary], test=find_case(binary))
+    if args.build and any(base["build"][k] != candidate["build"][k] for k in ("profile", "features")):
+        raise ValueError("adapter feature set or test profile differs between builds")
     if base["binary_sha256"] == candidate["binary_sha256"]:
         raise ValueError("the two binaries are byte-identical")
 
@@ -185,7 +260,7 @@ def measure_datafusion(args: argparse.Namespace) -> dict[str, Any]:
         denominator = base["medians"][metric]
         ratios[metric] = candidate["medians"][metric] / denominator if denominator else None
     return {
-        "schema": "norn.datafusion-paired-measurement/v1",
+        "schema": "norn.datafusion-paired-measurement/v2",
         "evidence": "sampled",
         "host": {"system": platform.system(), "release": platform.release(), "machine": platform.machine()},
         "warmups_per_pin": args.warmups,
@@ -193,7 +268,8 @@ def measure_datafusion(args: argparse.Namespace) -> dict[str, Any]:
         "variants": variants,
         "candidate_over_baseline_median": ratios,
         "limits": [
-            "The binary hashes do not establish that each binary was rebuilt from its lockfile.",
+            ("Cargo artifact selection permits cache reuse and does not attest reproducible builds."
+             if args.build else "Prebuilt binaries have no checked build provenance."),
             "Wall time and Linux wait4 peak RSS cover process startup and all six controls together.",
             "Host contention, clock speed and thermal state are uncontrolled.",
         ],
@@ -203,17 +279,22 @@ def measure_datafusion(args: argparse.Namespace) -> dict[str, Any]:
 def datafusion_pair(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="run_all.py datafusion-pair",
-        description="Compare two prebuilt norn-olap-datafusion lib test binaries on Linux with Python 3.11+.",
-        epilog="Build each pin separately with cargo test --locked -p norn-olap-datafusion --lib --no-run.",
+        description="Compare two locked DataFusion adapters on Linux with Python 3.11+.",
+        epilog="Use --build to select locked Cargo artifacts, or provide both prebuilt binaries without provenance.",
     )
+    parser.add_argument("--build", action="store_true", help="Build both locked trees and select Cargo test artifacts")
     for name in ("baseline", "candidate"):
         parser.add_argument(f"--{name}-root", type=Path, required=True)
-        parser.add_argument(f"--{name}-binary", type=Path, required=True)
+        parser.add_argument(f"--{name}-binary", type=Path)
     parser.add_argument("--warmups", type=int, default=2)
     parser.add_argument("--runs", type=int, default=7)
     parser.add_argument("--timeout", type=float, default=180.0)
     parser.add_argument("--out", type=Path)
     args = parser.parse_args(argv)
+    if args.build and (args.baseline_binary or args.candidate_binary):
+        parser.error("--build cannot use externally selected binaries")
+    if not args.build and not (args.baseline_binary and args.candidate_binary):
+        parser.error("supply --build or both prebuilt binaries")
     if args.warmups < 1 or args.runs < 3 or not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error("require at least one warmup, three measured runs, and a positive timeout")
     try:
@@ -221,7 +302,7 @@ def datafusion_pair(argv: list[str]) -> int:
         if args.out:
             with args.out.open("x", encoding="utf-8") as output:
                 output.write(encoded + "\n")
-    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
+    except (KeyError, OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
         parser.exit(2, f"measurement refused: {error}\n")
     print(encoded)
     return 0
