@@ -36,12 +36,7 @@ const ALL_REFUSALS: [R; 18] = [
 ];
 
 fn rows(key: &str) -> &'static [Json] {
-    crate::programs::rows(
-        root()
-            .get("scaled")
-            .and_then(|v| v.get(key))
-            .expect("scaled"),
-    )
+    crate::programs::rows(root().get("scaled").and_then(|v| v.get(key)).unwrap())
 }
 
 fn pairs<T: Copy>(items: &[T]) -> impl Iterator<Item = (T, T)> + '_ {
