@@ -104,6 +104,14 @@ pub struct BindingReview {
     pub obligations: Vec<BindingObligation>,
 }
 
+fn valid_import_aliases(instance: &PackInstance) -> bool {
+    let mut aliases = BTreeSet::new();
+    instance
+        .imports
+        .keys()
+        .all(|alias| !alias.trim().is_empty() && aliases.insert(norn_canonical::nfc(alias)))
+}
+
 /// Discover bindings across candidates and the retained base without mutating either.
 #[must_use]
 pub fn review_pack_bindings(
@@ -162,12 +170,7 @@ pub fn review_pack_bindings(
         {
             valid.insert(index);
         }
-        let mut aliases = BTreeSet::new();
-        if instance
-            .imports
-            .keys()
-            .any(|alias| alias.trim().is_empty() || !aliases.insert(norn_canonical::nfc(alias)))
-        {
+        if !valid_import_aliases(instance) {
             reject(
                 "core.composition.unresolved_pin",
                 "instance import aliases must be non-empty and canonically unique",
