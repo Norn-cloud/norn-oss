@@ -227,6 +227,18 @@ pub(crate) enum Escrow {
     Resurrection,
 }
 
+impl Escrow {
+    pub(crate) const ALL: [Self; 7] = [
+        Self::Sound,
+        Self::Disputes,
+        Self::Leak,
+        Self::Overcredit,
+        Self::DoubleConsume,
+        Self::ConsumePinned,
+        Self::Resurrection,
+    ];
+}
+
 pub(crate) fn escrow_actions(pair: &str, variant: Escrow) -> (Vec<ActionModel>, LawSpec) {
     let buyer = obj(ACCOUNT, &format!("buyer_{pair}"));
     let seller = obj(ACCOUNT, &format!("seller_{pair}"));
@@ -454,6 +466,18 @@ pub(crate) enum Order {
     Sound,
     DoublePack,
     DoubleClose,
+}
+
+impl Order {
+    pub(crate) const ALL: [Self; 3] = [Self::Sound, Self::DoublePack, Self::DoubleClose];
+}
+
+pub(crate) mod fairness {
+    pub(crate) const ALL: [super::FairnessMode; 3] = [
+        super::FairnessMode::None,
+        super::FairnessMode::WeakFairness,
+        super::FairnessMode::StrongFairness,
+    ];
 }
 
 pub(crate) fn orders(rows: &[(&str, Order)]) -> McModel {
