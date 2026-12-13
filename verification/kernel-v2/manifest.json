@@ -100,9 +100,9 @@
   "modelReplayCorrespondence": {
     "scope": "Review pins for Spock models, historical trace inputs, SQLite replay and scoped pack reconciliation. Matching hashes establish source identity only. Nightly model checks and sampled host replays remain separate evidence and do not establish general Rust refinement.",
     "sha256": {
-      "verification/kernel-v2/admission.mjs": "f290b128580cfe82a79fb32500ba5c27982ab9b5cdba2fa4c3524bf6b78eba18",
+      "verification/kernel-v2/admission.mjs": "cd3fc31be532be7f109b3041f187fc4c6257e7c02cb388d537bacdb2746a4e7f",
       "verification/kernel-v2/models/commit-admission.spock": "8f3e7c76149bc263173ae5e92ea68f5f1b9a9a04c2849f5f0adde546eaac588f",
-      "verification/kernel-v2/projection.mjs": "d13b8369767c747e780b21969695c01eeaca65e82ad67a22f3ab89d1af508282",
+      "verification/kernel-v2/projection.mjs": "1b44e06e0fc9ed12ea97f55ae89b840e56f665ff1afa205c0c217e2af1989288",
       "verification/kernel-v2/models/projection-trust.spock": "979b0ea03350ae4631369b28a82dc93f40d595dff1738def49f67dc14b4a9b5c",
       "verification/kernel-v2/traces/index.json": "280b2f8f0e28d84900ff54fbe7f6f2bf33447780bb068ee82cb1409852dba9d3",
       "crates/norn-cell/tests/kernel_quint.rs": "b7ba274f8bf0f6963e4c3306c6c790b46103f061d8e401f021cba45e94c63f71",
@@ -115,8 +115,9 @@
       "crates/norn-checker/src/artifact_set/bindings.rs": "eb739f544e53f5b4b82c79cda6a3a5c2f2463c0ad33d9deaa2bc2286afff17d4",
       "crates/norn-checker/src/artifact_set/pack_instances.rs": "2461a86e3ebb72fa253ea5c7ba10d5aa389b9871346827856dbed76d2e25732b",
       "crates/norn-checker/tests/artifact_set.rs": "04048172dcfd3b6f749218b45d5c2ef6f7a602cd421656037090cef6de3fbbb9",
-      "verification/kernel-v2/models/quantity-ledger.spock": "369dcc7a22d5b0873de25d4cbe583018e15f43957d5e408d4f4a0e20ecbac8d5",
-      "verification/kernel-v2/quantity.mjs": "f2e19ce6771f06dc2d51d0fd2cb4b0481eb9ac31df389e4b800332f5c4273704"
+      "verification/kernel-v2/models/quantity-ledger.spock": "df426cdce5dbb2c7ba145174c5840a93f93603c835f04f785319974ab620430a",
+      "verification/kernel-v2/quantity.mjs": "25050476e77175179b6251f54e5b520a673b3d891f4ca1d2dd9b7d509e9c2a38",
+      "verification/kernel-v2/replay.mjs": "f4e4a5eefba6e5f0406dbc6a73d6e71c32a3f0f48913e236b62e58c988b6126a"
     }
   },
   "commitAdmissionCorrespondence": {

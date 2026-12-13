@@ -15,7 +15,15 @@ fn replace(m: Books, p: Int, b: Book) -> Books {
         c: if p == 2 { b } else { m.c }, d: if p == 3 { b } else { m.d } }
 }
 struct Ledger { books: Books, gross: Reservation, net: Reservation, floor: Int, commits: Int }
-struct State { data: Ledger, snapshot: Books, turn: Int, kind: Kind, outcome: Verdict }
+struct Versions { gross: Int, net: Int, dst: Int }
+struct SnapshotVersions { a: Versions, b: Versions, c: Versions, d: Versions }
+fn versions_of(b: Book) -> Versions {
+    Versions { gross: b.gross.version, net: b.net.version, dst: b.dst.version }
+}
+fn capture(m: Books) -> SnapshotVersions {
+    SnapshotVersions { a: versions_of(m.a), b: versions_of(m.b), c: versions_of(m.c), d: versions_of(m.d) }
+}
+struct State { data: Ledger, snapshot: SnapshotVersions, turn: Int, kind: Kind, outcome: Verdict }
 
 fn source(b: Book, slot: Int) -> Balance { if slot == 0 { b.gross } else { b.net } }
 fn hold(slot: Int, out: Int, back: Int) -> Int { if slot == 0 { out } else { out - back } }
@@ -35,7 +43,7 @@ impl State {
         let book = Book { gross: funded, net: funded, dst: Balance { posted: 0, held: 0, version: 0 } };
         let books = Books { a: book, b: book, c: book, d: book };
         State { data: Ledger { books, gross: empty, net: empty, floor: 0, commits: 0 },
-            snapshot: books, turn: 0, kind: Init, outcome: Ready }
+            snapshot: capture(books), turn: 0, kind: Init, outcome: Ready }
     }
     action submit(self, kind: Kind, slot: Slot, p: Part, out: Int, back: Int, dest: Int,
                   now: Int, sv: Int, dv: Int) -> State {
@@ -84,11 +92,13 @@ impl State {
             gross: if slot == 0 && (reserve || release) { r } else { d.gross },
             net: if slot == 1 && (reserve || release) { r } else { d.net },
         } };
-        State { data, turn: self.turn + 1, snapshot: if kind == Snapshot { d.books } else { self.snapshot }, kind, outcome }
+        State { data, turn: self.turn + 1, snapshot: if kind == Snapshot { capture(d.books) } else { self.snapshot }, kind, outcome }
     }
     action request(self, k: Kind, s: Slot, p: Part, x: Int, y: Int, t: Int, snap: Bool) -> State {
-        let book = at(if snap { self.snapshot } else { self.data.books }, p);
-        self.submit(k, s, p, x, y, x - y, t, source(book, s).version, book.dst.version)
+        let m = self.snapshot;
+        let v = if !snap { versions_of(at(self.data.books, p)) }
+            else if p == 0 { m.a } else if p == 1 { m.b } else if p == 2 { m.c } else { m.d };
+        self.submit(k, s, p, x, y, x - y, t, if s == 0 { v.gross } else { v.net }, v.dst)
     }
     action next(self) -> State {
         any k: Kind { any s: Slot { any p: Part { any x: 0..3 { any y: 0..3 { any t: 0..5 { any snap: Bool {

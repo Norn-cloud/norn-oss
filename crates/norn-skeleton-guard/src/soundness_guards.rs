@@ -652,6 +652,7 @@ fn check_model_replay_contract(
             "verification/kernel-v2/models/commit-admission.spock",
             "verification/kernel-v2/models/quantity-ledger.spock",
             "verification/kernel-v2/quantity.mjs",
+            "verification/kernel-v2/replay.mjs",
             "verification/kernel-v2/projection.mjs",
             "verification/kernel-v2/models/projection-trust.spock",
             "verification/kernel-v2/traces/index.json",

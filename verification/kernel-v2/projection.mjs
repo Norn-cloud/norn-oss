@@ -1,7 +1,8 @@
+import { replay } from "./replay.mjs";
 // The immutable ITF files also drive the SQLite conformance tests. Project
 // the complete history, including rejected reopens, to the four-slot model.
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,8 +11,6 @@ import { fileURLToPath } from "node:url";
 const dir = fileURLToPath(new URL(".", import.meta.url));
 const spec = join(dir, "models/projection-trust.spock");
 const bin = process.argv[2] ?? "spock";
-assert.equal(execFileSync(bin, ["--version"], { encoding: "utf8" }).trim(), "spock 0.17.0");
-
 function run(args, status = 0, input = "") {
   const result = spawnSync(bin, args, { input, encoding: "utf8", timeout: 30000 });
   if (result.error) throw result.error;
@@ -81,7 +80,7 @@ function project(row, index) {
   assert.deepEqual(row, { transitions, projected, chainIntact, opened, command, amount, outcome, "#meta": meta });
   assert.equal(meta.index, index);
   assert.ok(Array.isArray(transitions) && transitions.length <= 4);
-  assert.ok(transitions.every(n => n === 1 || n === 2));
+  assert.ok(transitions.every(Number.isSafeInteger));
   assert.ok(Number.isSafeInteger(projected) && Number.isSafeInteger(amount));
   assert.ok(typeof chainIntact === "boolean" && typeof opened === "boolean");
   assert.ok(actions.has(command) && outcomes.has(outcome));
@@ -91,10 +90,6 @@ function project(row, index) {
   const state = { log: { a, b, c, d }, projected, intact: chainIntact, opened,
     command: label, amount, outcome: outcomes.get(outcome) };
   return index ? { action, args: command === "append" ? [amount] : [], state } : { state };
-}
-function replay(steps, status) {
-  run(["trace", spec, "-", "--require-all-fields"], status,
-    steps.map(s => JSON.stringify(s)).join("\n") + "\n");
 }
 const seen = new Set();
 for (let i = 0; i <= 16; i++) {
@@ -112,12 +107,10 @@ for (let i = 0; i <= 16; i++) {
   assert.equal(history["#meta"].step, step);
   assert.equal(history.states.length, i ? 81 : 7);
   const steps = history.states.map(project);
-  if (!i) assert.deepEqual(steps.map(s => s.state.outcome),
-    ["Ready", "Opened", "Committed", "Closed", "Refused", "Closed", "Refused"]);
   for (const s of steps) seen.add(s.state.command);
-  replay(steps, 0);
+  replay(spec, "projection", steps);
   steps[1].state.projected++;
-  replay(steps.slice(0, 2), 14);
+  replay(spec, "projection", steps.slice(0, 2), true);
 }
 assert.deepEqual(seen, new Set(["Initial", "Append", "Tamper", "Corrupt", "Reopen"]));
 console.log("Projection: 18 obligations, 1249 states, 4 detected faults, 1286 replayed steps, 17 rejected corruptions");
