@@ -467,6 +467,7 @@ impl LifecycleSnapshot {
 }
 
 fn guard_fingerprints(value: Option<&Value>) -> Vec<String> {
+    use sha2::{Digest, Sha256};
     value
         .and_then(Value::as_array)
         .into_iter()
@@ -476,7 +477,6 @@ fn guard_fingerprints(value: Option<&Value>) -> Vec<String> {
                 return crate::lifecycle_guard::fingerprint(&program)
                     .unwrap_or_else(|_| format!("invalid-lifecycle-guard:{program:?}"));
             }
-            use sha2::{Digest, Sha256};
             let bytes = norn_canonical::serialize_json_verbatim(guard).unwrap_or_default();
             let digest = Sha256::digest(&bytes);
             format!(

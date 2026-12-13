@@ -2071,6 +2071,56 @@ impl<'a> Checker<'a, '_> {
         conflicted
     }
 
+    fn check_extension_properties(
+        &mut self,
+        base: &[&str],
+        index: usize,
+        extension: &'a ObjectTypeExtension,
+        valid_namespace: bool,
+    ) {
+        let namespace = &extension.namespace;
+        let (catalog, registry) = (self.context.catalog, self.context.registry);
+        let mut ids = BTreeSet::new();
+        let domains = std::cell::OnceCell::new();
+        for (position, property) in extension.properties.iter().enumerate() {
+            let position = position.to_string();
+            let at = [base, &["properties", position.as_str()]].concat();
+            check_property_shape(&at, property, catalog, registry, &mut self.out);
+            if !ids.insert(&property.id) {
+                self.out.push(error(
+                    codes::DUPLICATE_PROPERTY_ID,
+                    format!("property id {:?} is declared twice", property.id.as_str()),
+                    span_at(&at, &["id"]),
+                ));
+                continue;
+            }
+            if valid_namespace {
+                self.check_member_namespace(
+                    &at,
+                    "id",
+                    "property",
+                    property.id.as_str(),
+                    Some(namespace),
+                );
+            }
+            let member = Resolved::new(
+                property,
+                catalog,
+                registry,
+                Origin::Extension { index, local: true },
+            );
+            check_property_default(&at, &member, &mut self.out);
+            if property.computed.is_some() {
+                let fields = domains.get_or_init(|| {
+                    self.invariant_property_types(links::InvariantSubject::Object(
+                        &extension.target,
+                    ))
+                });
+                links::check_computed(&member, &at, fields, &mut self.out);
+            }
+        }
+    }
+
     fn check_extension(&mut self, index: usize, extension: &'a ObjectTypeExtension) {
         let position = index.to_string();
         let base = pointer(self.roots.extensions, &position);
@@ -2138,46 +2188,7 @@ impl<'a> Checker<'a, '_> {
             ));
         }
 
-        let (catalog, registry) = (self.context.catalog, self.context.registry);
-        let mut ids = BTreeSet::new();
-        let domains = std::cell::OnceCell::new();
-        for (position, property) in extension.properties.iter().enumerate() {
-            let position = position.to_string();
-            let at = [base.as_slice(), &["properties", position.as_str()]].concat();
-            check_property_shape(&at, property, catalog, registry, &mut self.out);
-            if !ids.insert(&property.id) {
-                self.out.push(error(
-                    codes::DUPLICATE_PROPERTY_ID,
-                    format!("property id {:?} is declared twice", property.id.as_str()),
-                    span_at(&at, &["id"]),
-                ));
-                continue;
-            }
-            if valid_namespace {
-                self.check_member_namespace(
-                    &at,
-                    "id",
-                    "property",
-                    property.id.as_str(),
-                    Some(namespace),
-                );
-            }
-            let member = Resolved::new(
-                property,
-                catalog,
-                registry,
-                Origin::Extension { index, local: true },
-            );
-            check_property_default(&at, &member, &mut self.out);
-            if property.computed.is_some() {
-                let fields = domains.get_or_init(|| {
-                    self.invariant_property_types(links::InvariantSubject::Object(
-                        &extension.target,
-                    ))
-                });
-                links::check_computed(&member, &at, fields, &mut self.out);
-            }
-        }
+        self.check_extension_properties(&base, index, extension, valid_namespace);
         self.check_extension_links(&base, index, extension, valid_namespace);
         if let Some(target) = target {
             self.table(target);
