@@ -642,10 +642,8 @@ fn fault_plan(
             continue;
         }
         seq += 1;
-        let (p, sw) = (
-            dir.join(format!("f-{id}-{seq}.sqlite")),
-            FaultSwitch::default(),
-        );
+        let p = dir.join(format!("f-{id}-{seq}.sqlite"));
+        let sw = FaultSwitch::default();
         let mut c = open_f(&p, sc, &sw).unwrap();
         sw.arm(EngineFault {
             kind,
@@ -658,10 +656,8 @@ fn fault_plan(
         if hit {
             let (w, ret) = (c.t.is_provisioned(), c.prov(Some(ow), bd));
             assert!(resp.status >= 400 && json_of(&resp)["code"].is_string() && ret.status == 200);
-            assert_eq!(
-                json_of(&ret)["outcome"],
-                if w { "replayed" } else { "provisioned" }
-            );
+            let want = if w { "replayed" } else { "provisioned" };
+            assert_eq!(json_of(&ret)["outcome"], want);
             *(if w { &mut whole } else { &mut vac }) += 1;
             past = false;
         } else {
