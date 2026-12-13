@@ -201,8 +201,15 @@ pub(crate) struct TestFunction {
 }
 
 impl TestFunction {
-    pub(super) fn measure(signature: &syn::Signature, body: &syn::Block) -> Self {
+    pub(super) fn measure(
+        attrs: &[syn::Attribute],
+        signature: &syn::Signature,
+        body: &syn::Block,
+    ) -> Self {
         let mut markers = Markers::default();
+        if attrs.iter().any(crate::ratchet::is_hegel_test) {
+            markers.paradigms.insert(Paradigm::Hegel);
+        }
         markers.visit_block(body);
         Self {
             name: signature.ident.to_string(),
@@ -404,9 +411,7 @@ mod tests {
     fn detects_markers_and_preserves_shared_scan_paradigms() {
         Hegel::new(|tc| {
             let flags = tc.draw(gs::vecs(gs::booleans()).min_size(6).max_size(6));
-            let (shadowed, add_verus, add_prop) = tc.draw(hegel::tuples!(
-                gs::booleans(), gs::booleans(), gs::booleans()
-            ));
+            let (shadowed, add_verus, add_prop) = tc.draw(hegel::tuples!(gs::booleans(), gs::booleans(), gs::booleans()));
             let snippets = [
                 "hegel::Hegel::new(f).run();",
                 "norn_testkit::check(&s, m);",
@@ -420,6 +425,7 @@ mod tests {
                 body.push("let c = [1]; { let c = 0..2; for n in c { assert!(n < 2); } } let _ = \"hegel proptest verus DporExplorer\";");
             }
             let mut parts = vec![format!("#[test] fn sample() {{ {} }}", body.join(" "))];
+            parts.push("#[hegel::test(crate::cases(6))] fn drawn(tc: Case) { tc.draw(g); }".to_owned());
             if add_verus {
                 parts.push("verus! { spec fn h(x: int) -> int { x } proof fn a() {} }".to_owned());
             }
@@ -438,11 +444,12 @@ mod tests {
             assert_eq!((stats.cache_hits, stats.cache_misses), (1, 0));
             let want_set: BTreeSet<Paradigm> = Paradigm::ALL.into_iter().zip(flags.iter().copied()).filter_map(|(k, on)| on.then_some(k)).collect();
             assert_eq!(tests[0].paradigms, want_set);
+            assert_eq!(tests[1].paradigms, BTreeSet::from([Paradigm::Hegel]));
             assert_eq!(tests[0].is_allowed(&Tests { allowed_paradigms: vec![Paradigm::Dpor] }), flags[3]);
             let mut audit = TestAudit::new();
             audit.record(path, tests, &Tests::default());
             let plain = usize::from(want_set.is_empty());
-            assert_eq!(audit.total_tests, 1_usize.saturating_add(usize::from(add_verus)).saturating_add(usize::from(add_prop)));
+            assert_eq!(audit.total_tests, 2_usize.saturating_add(usize::from(add_verus)).saturating_add(usize::from(add_prop)));
             assert_eq!((audit.plain_examples, audit.disallowed_tests.len()), (plain, plain));
             assert_eq!(audit.by_paradigm.get(&Paradigm::Verus).copied(), Some(usize::from(flags[4]).saturating_add(usize::from(add_verus))));
             assert_eq!(audit.by_paradigm.get(&Paradigm::Proptest).copied(), Some(usize::from(flags[1]).saturating_add(usize::from(add_prop))));

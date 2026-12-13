@@ -166,6 +166,13 @@ fn last_segment(path: &syn::Path) -> String {
         .map_or_default(|segment| segment.ident.to_string())
 }
 
+pub(crate) fn is_hegel_test(attr: &syn::Attribute) -> bool {
+    let path = attr.path();
+    path.segments.len() == 2
+        && path.segments.first().is_some_and(|s| s.ident == "hegel")
+        && path.segments.last().is_some_and(|s| s.ident == "test")
+}
+
 pub(crate) fn is_test_attr(attr: &syn::Attribute) -> bool {
     let name = last_segment(attr.path());
     name == "test" || name == "rstest" || name == "test_case" || name.ends_with("_test")

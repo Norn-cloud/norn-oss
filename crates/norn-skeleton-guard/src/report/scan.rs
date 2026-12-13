@@ -60,7 +60,8 @@ impl<'a> Functions<'a> {
         let test = attrs.iter().any(is_test_attr);
         let test_only = test || has_cfg_test(attrs);
         if test && self.sections.tests {
-            self.tests.push(TestFunction::measure(signature, body));
+            self.tests
+                .push(TestFunction::measure(attrs, signature, body));
         }
         if !self.test_context && !test_only && (self.sections.complexity || self.sections.clones) {
             self.production.push(ProductionFunction {
@@ -246,7 +247,7 @@ impl Scan {
             "{}-{}-{}-{}",
             sections.clones, sections.complexity, sections.shape, sections.tests
         );
-        let cache = cache.map(|path| path.join("report-v3").join(mode));
+        let cache = cache.map(|path| path.join("report-v4").join(mode));
         let (files, stats) = scan_cached_files(
             root,
             cache.as_deref(),

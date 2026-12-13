@@ -103,12 +103,7 @@ impl<'ast> Visit<'ast> for RustTests {
 
     fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
         if item.attrs.iter().any(crate::ratchet::is_test_attr) {
-            let mut pillar = Pillar(item.attrs.iter().any(|attr| {
-                let path = attr.path();
-                path.segments.len() == 2
-                    && path.segments.first().is_some_and(|s| s.ident == "hegel")
-                    && path.segments.last().is_some_and(|s| s.ident == "test")
-            }));
+            let mut pillar = Pillar(item.attrs.iter().any(crate::ratchet::is_hegel_test));
             pillar.visit_block(&item.block);
             if !pillar.0 {
                 record(
