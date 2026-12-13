@@ -55,6 +55,7 @@ pub struct PartitionPlacement {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PartitionTopology {
     placements: BTreeMap<AuthorityBoundary, PartitionPlacement>,
+    exchange_allowed: BTreeMap<CellId, bool>,
 }
 
 impl PartitionTopology {
@@ -62,6 +63,7 @@ impl PartitionTopology {
     pub fn new(
         placements: BTreeMap<AuthorityBoundary, PartitionPlacement>,
     ) -> Result<Self, AuthorityBoundary> {
+        let mut exchange_allowed = BTreeMap::new();
         for (boundary, placement) in &placements {
             if boundary.scope.trim().is_empty()
                 || placement
@@ -71,8 +73,15 @@ impl PartitionTopology {
             {
                 return Err(boundary.clone());
             }
+            let allowed = exchange_allowed
+                .entry(placement.cell.clone())
+                .or_insert(true);
+            *allowed &= !placement.local_only;
         }
-        Ok(Self { placements })
+        Ok(Self {
+            placements,
+            exchange_allowed,
+        })
     }
 
     /// The declared boundary assignment.
@@ -111,25 +120,18 @@ impl PartitionTopology {
     /// Logical cells present in the assignment.
     #[must_use]
     pub fn cells(&self) -> BTreeSet<&CellId> {
-        self.placements
-            .values()
-            .map(|placement| &placement.cell)
-            .collect()
+        self.exchange_allowed.keys().collect()
+    }
+
+    pub(super) fn permits_endpoint(&self, cell: &CellId) -> bool {
+        self.exchange_allowed.get(cell) == Some(&true)
     }
 
     /// A cell-wide message requires both endpoints to be declared and free of
     /// local-only boundaries. It carries no more specific scope authority.
     #[must_use]
     pub fn permits_exchange(&self, left: &CellId, right: &CellId) -> bool {
-        left != right
-            && [left, right].into_iter().all(|cell| {
-                let mut placements = self
-                    .placements
-                    .values()
-                    .filter(|placement| placement.cell == *cell);
-                placements.next().is_some_and(|first| !first.local_only)
-                    && placements.all(|placement| !placement.local_only)
-            })
+        left != right && self.permits_endpoint(left) && self.permits_endpoint(right)
     }
 }
 

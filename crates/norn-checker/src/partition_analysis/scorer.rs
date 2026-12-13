@@ -464,10 +464,9 @@ impl<'a> Projected<'a> {
 
     fn is_restricted(&self, topology: &PartitionTopology) -> bool {
         self.boundaries.iter().any(|scope| {
-            topology
-                .placements()
-                .get(*scope)
-                .is_some_and(|placement| placement.local_only || placement.offline_pinned.is_some())
+            topology.placements().get(*scope).is_some_and(|placement| {
+                placement.offline_pinned.is_some() || !topology.permits_endpoint(&placement.cell)
+            })
         })
     }
 

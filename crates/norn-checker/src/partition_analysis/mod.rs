@@ -40,31 +40,34 @@ mod tests {
         PartitionGraph::from_artifacts(types, &artifacts)
     }
 
+    fn boundary(name: &str) -> AuthorityBoundary {
+        AuthorityBoundary {
+            kind: AuthorityKind::Store,
+            scope: name.into(),
+        }
+    }
+
     #[test]
     fn scoped_splits_require_complete_evidence_and_fresh_review() -> Result<(), String> {
         let data = include_str!("../../tests/fixtures/partition_placement.json");
-        let mut inputs: Value = serde_json::from_str(data).map_err(|e| e.to_string())?;
+        let mut inputs: Value = serde_json::from_str(data).unwrap();
         let graph = build(&inputs)?;
-        let scope =
-            serde_json::from_value(inputs[0]["scope"].clone()).map_err(|e| e.to_string())?;
+        let scope = serde_json::from_value(inputs[0]["scope"].clone()).unwrap();
+
         let cell = |n: u32| CellId::try_from(format!("{n:032x}")).unwrap();
+        let host = |local_only, offline_pinned| PartitionPlacement {
+            cell: cell(1),
+            offline_pinned,
+            local_only,
+        };
         let spare = BTreeSet::from([cell(2)]);
         let mut rules = PartitionConstraints::default();
         let (mut placements, mut allocations) = (BTreeMap::new(), BTreeMap::new());
         for name in ["Stock", "Quota"] {
-            let boundary = AuthorityBoundary {
-                kind: AuthorityKind::Store,
-                scope: name.into(),
-            };
             let object = ObjectTypeName(name.into());
-            rules.subjects.insert(object, [boundary.clone()].into());
-            allocations.insert(boundary.clone(), 5);
-            let host = PartitionPlacement {
-                cell: cell(1),
-                offline_pinned: None,
-                local_only: false,
-            };
-            placements.insert(boundary, host);
+            rules.subjects.insert(object, [boundary(name)].into());
+            allocations.insert(boundary(name), 5);
+            placements.insert(boundary(name), host(false, None));
         }
         let from = PartitionTopology::new(placements).map_err(|e| e.scope)?;
         let propose = |g: &_, c: &_| propose_placements(g, &from, &scope, c, &spare).unwrap();
@@ -94,8 +97,7 @@ mod tests {
             proposed_topology_digest: to.digest()?,
             approval_id: "review".into(),
         };
-        let review =
-            |a: Option<&TopologyApproval>| evaluate_reviewed(&graph, &from, to, &scope, &rules, a);
+        let review = |a: Option<&_>| evaluate_reviewed(&graph, &from, to, &scope, &rules, a);
         assert_eq!(review(None), Err(Missing));
         assert_eq!(review(Some(&approval)), Ok(cut.clone()));
         let stale_pins = [StaleGraph, StaleProposal, StaleSourceTopology];
@@ -111,18 +113,19 @@ mod tests {
         }
         for local in [true, false] {
             let mut pinned = from.placements().clone();
-            for host in pinned.values_mut() {
-                host.local_only = local;
-                host.offline_pinned = (!local).then(|| cell(1));
-            }
+            pinned.insert(boundary("Stock"), host(local, (!local).then(|| cell(1))));
             let source = PartitionTopology::new(pinned).unwrap();
             let mut fresh = approval.clone();
             fresh.from_topology_digest = source.digest()?;
             let result = evaluate_reviewed(&graph, &source, to, &scope, &rules, Some(&fresh));
-            assert!(
-                matches!(result, Err(UnsafeProposal(v)) if matches!(v.as_slice(), [PlacementViolation::WeakenedBoundary(_)]))
-            );
+            let dropped = PlacementViolation::WeakenedBoundary(boundary("Stock"));
+            assert_eq!(result, Err(UnsafeProposal(vec![dropped])));
         }
+        let mut shared = to.placements().clone();
+        shared.insert(boundary("Private"), host(true, None));
+        let shared = PartitionTopology::new(shared).unwrap();
+        assert!(!shared.permits_exchange(&cell(1), &cell(2)));
+        assert_eq!(evaluate(&graph, &shared, &rules).verdicts["settle"], Unsafe);
         rules.action_weights.insert("spend".into(), 2);
         let check = |t: &PartitionTopology| {
             evaluate_reviewed(&graph, &from, t, &scope, &rules, Some(&approval))
