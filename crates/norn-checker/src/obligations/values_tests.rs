@@ -553,7 +553,8 @@ proptest! {
                 &verdict,
                 Ok(Decision::Contingent(yes, _)) if matches!(yes.as_slice(), [first, ..] if *first > hi)
             );
-            prop_assert!(if never { matches!(verdict, Ok(Decision::Never)) } else { outside });
+            let correct = if never { matches!(verdict, Ok(Decision::Never)) } else { outside };
+            prop_assert!(correct);
         }
     }
 }
