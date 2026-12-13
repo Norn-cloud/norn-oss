@@ -5,8 +5,8 @@ const REA_NONNEGATIVE_QUANTITY_PROGRAM = {
   "params": [],
   "body": {
     "lets": [
-      {"id":0,"ty":{"kind":"decimal","scale":6,"lo":"-999999999999999.999999","hi":"999999999999999.999999"},"op":{"kind":"read","path":{"alias":"self","property":"quantity"}}},
-      {"id":1,"ty":{"kind":"decimal","scale":6,"lo":"-999999999999999.999999","hi":"999999999999999.999999"},"op":{"kind":"const","value":{"kind":"decimal","value":"0"}}},
+      {"id":0,"ty":{"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"},"op":{"kind":"read","path":{"alias":"self","property":"quantity"}}},
+      {"id":1,"ty":{"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"},"op":{"kind":"const","value":{"kind":"decimal","value":"0"}}},
       {"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":0,"rhs":1}}
     ],
     "result": 2
@@ -17,8 +17,8 @@ const REA_POSITIVE_QUANTITY_PROGRAM = {
   "params": [],
   "body": {
     "lets": [
-      {"id":0,"ty":{"kind":"decimal","scale":6,"lo":"-999999999999999.999999","hi":"999999999999999.999999"},"op":{"kind":"read","path":{"alias":"self","property":"quantity"}}},
-      {"id":1,"ty":{"kind":"decimal","scale":6,"lo":"-999999999999999.999999","hi":"999999999999999.999999"},"op":{"kind":"const","value":{"kind":"decimal","value":"0"}}},
+      {"id":0,"ty":{"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"},"op":{"kind":"read","path":{"alias":"self","property":"quantity"}}},
+      {"id":1,"ty":{"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"},"op":{"kind":"const","value":{"kind":"decimal","value":"0"}}},
       {"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}}
     ],
     "result": 2
@@ -47,8 +47,8 @@ const REA_NONZERO_AMOUNT_PROGRAM = {
   "params": [],
   "body": {
     "lets": [
-      {"id":0,"ty":{"kind":"decimal","scale":6,"lo":"-999999999999999.999999","hi":"999999999999999.999999"},"op":{"kind":"read","path":{"alias":"self","property":"amount"}}},
-      {"id":1,"ty":{"kind":"decimal","scale":6,"lo":"-999999999999999.999999","hi":"999999999999999.999999"},"op":{"kind":"const","value":{"kind":"decimal","value":"0"}}},
+      {"id":0,"ty":{"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"},"op":{"kind":"read","path":{"alias":"self","property":"amount"}}},
+      {"id":1,"ty":{"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"},"op":{"kind":"const","value":{"kind":"decimal","value":"0"}}},
       {"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ne","lhs":0,"rhs":1}}
     ],
     "result": 2
@@ -59,8 +59,8 @@ const REA_POSITIVE_AMOUNT_PROGRAM = {
   "params": [],
   "body": {
     "lets": [
-      {"id":0,"ty":{"kind":"decimal","scale":6,"lo":"-999999999999999.999999","hi":"999999999999999.999999"},"op":{"kind":"read","path":{"alias":"self","property":"amount"}}},
-      {"id":1,"ty":{"kind":"decimal","scale":6,"lo":"-999999999999999.999999","hi":"999999999999999.999999"},"op":{"kind":"const","value":{"kind":"decimal","value":"0"}}},
+      {"id":0,"ty":{"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"},"op":{"kind":"read","path":{"alias":"self","property":"amount"}}},
+      {"id":1,"ty":{"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"},"op":{"kind":"const","value":{"kind":"decimal","value":"0"}}},
       {"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}}
     ],
     "result": 2

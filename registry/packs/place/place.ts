@@ -15,7 +15,7 @@ const PLACE_WGS84_BOUNDS_PROGRAM = {
     "lets": [
       {
         "id": 0,
-        "ty": {"kind":"option","inner":{"kind":"decimal","scale":6,"lo":"-999999999999999.999999","hi":"999999999999999.999999"}},
+        "ty": {"kind":"option","inner":{"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"}},
         "op": {"kind":"read","path":{"alias":"self","property":"latitude"}}
       },
       {"id":1,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":0}},
@@ -27,10 +27,10 @@ const PLACE_WGS84_BOUNDS_PROGRAM = {
           "cond": 1,
           "then": {
             "lets": [
-              {"id":2,"ty":{"kind":"decimal","scale":6,"lo":"-999999999999999.999999","hi":"999999999999999.999999"},"op":{"kind":"unwrap","value":0}},
-              {"id":3,"ty":{"kind":"decimal","scale":6,"lo":"-999999999999999.999999","hi":"999999999999999.999999"},"op":{"kind":"const","value":{"kind":"decimal","value":"-90"}}},
+              {"id":2,"ty":{"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"},"op":{"kind":"unwrap","value":0}},
+              {"id":3,"ty":{"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"},"op":{"kind":"const","value":{"kind":"decimal","value":"-90"}}},
               {"id":4,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":2,"rhs":3}},
-              {"id":5,"ty":{"kind":"decimal","scale":6,"lo":"-999999999999999.999999","hi":"999999999999999.999999"},"op":{"kind":"const","value":{"kind":"decimal","value":"90"}}},
+              {"id":5,"ty":{"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"},"op":{"kind":"const","value":{"kind":"decimal","value":"90"}}},
               {"id":6,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"le","lhs":2,"rhs":5}},
               {"id":7,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"and","lhs":4,"rhs":6}},
               {
@@ -43,7 +43,7 @@ const PLACE_WGS84_BOUNDS_PROGRAM = {
                     "lets": [
                       {
                         "id": 8,
-                        "ty": {"kind":"option","inner":{"kind":"decimal","scale":6,"lo":"-999999999999999.999999","hi":"999999999999999.999999"}},
+                        "ty": {"kind":"option","inner":{"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"}},
                         "op": {"kind":"read","path":{"alias":"self","property":"longitude"}}
                       },
                       {"id":9,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":8}},
@@ -55,16 +55,16 @@ const PLACE_WGS84_BOUNDS_PROGRAM = {
                           "cond": 9,
                           "then": {
                             "lets": [
-                              {"id":10,"ty":{"kind":"decimal","scale":6,"lo":"-999999999999999.999999","hi":"999999999999999.999999"},"op":{"kind":"unwrap","value":8}},
+                              {"id":10,"ty":{"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"},"op":{"kind":"unwrap","value":8}},
                               {
                                 "id": 11,
-                                "ty": {"kind":"decimal","scale":6,"lo":"-999999999999999.999999","hi":"999999999999999.999999"},
+                                "ty": {"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"},
                                 "op": {"kind":"const","value":{"kind":"decimal","value":"-180"}}
                               },
                               {"id":12,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":10,"rhs":11}},
                               {
                                 "id": 13,
-                                "ty": {"kind":"decimal","scale":6,"lo":"-999999999999999.999999","hi":"999999999999999.999999"},
+                                "ty": {"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"},
                                 "op": {"kind":"const","value":{"kind":"decimal","value":"180"}}
                               },
                               {"id":14,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"le","lhs":10,"rhs":13}},
@@ -79,7 +79,7 @@ const PLACE_WGS84_BOUNDS_PROGRAM = {
                                     "lets": [
                                       {
                                         "id": 16,
-                                        "ty": {"kind":"option","inner":{"kind":"decimal","scale":3,"lo":"-999999999999999.999","hi":"999999999999999.999"}},
+                                        "ty": {"kind":"option","inner":{"kind":"decimal","scale":3,"lo":"-79228162514264337593543950.335","hi":"79228162514264337593543950.335"}},
                                         "op": {"kind":"read","path":{"alias":"self","property":"accuracy_m"}}
                                       },
                                       {"id":17,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":16}},
@@ -91,10 +91,10 @@ const PLACE_WGS84_BOUNDS_PROGRAM = {
                                           "cond": 17,
                                           "then": {
                                             "lets": [
-                                              {"id":18,"ty":{"kind":"decimal","scale":3,"lo":"-999999999999999.999","hi":"999999999999999.999"},"op":{"kind":"unwrap","value":16}},
+                                              {"id":18,"ty":{"kind":"decimal","scale":3,"lo":"-79228162514264337593543950.335","hi":"79228162514264337593543950.335"},"op":{"kind":"unwrap","value":16}},
                                               {
                                                 "id": 19,
-                                                "ty": {"kind":"decimal","scale":3,"lo":"-999999999999999.999","hi":"999999999999999.999"},
+                                                "ty": {"kind":"decimal","scale":3,"lo":"-79228162514264337593543950.335","hi":"79228162514264337593543950.335"},
                                                 "op": {"kind":"const","value":{"kind":"decimal","value":"0"}}
                                               },
                                               {"id":20,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":18,"rhs":19}},
@@ -127,7 +127,7 @@ const PLACE_WGS84_BOUNDS_PROGRAM = {
                             "lets": [
                               {
                                 "id": 28,
-                                "ty": {"kind":"option","inner":{"kind":"decimal","scale":3,"lo":"-999999999999999.999","hi":"999999999999999.999"}},
+                                "ty": {"kind":"option","inner":{"kind":"decimal","scale":3,"lo":"-79228162514264337593543950.335","hi":"79228162514264337593543950.335"}},
                                 "op": {"kind":"read","path":{"alias":"self","property":"accuracy_m"}}
                               },
                               {"id":29,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":28}},
@@ -139,10 +139,10 @@ const PLACE_WGS84_BOUNDS_PROGRAM = {
                                   "cond": 29,
                                   "then": {
                                     "lets": [
-                                      {"id":30,"ty":{"kind":"decimal","scale":3,"lo":"-999999999999999.999","hi":"999999999999999.999"},"op":{"kind":"unwrap","value":28}},
+                                      {"id":30,"ty":{"kind":"decimal","scale":3,"lo":"-79228162514264337593543950.335","hi":"79228162514264337593543950.335"},"op":{"kind":"unwrap","value":28}},
                                       {
                                         "id": 31,
-                                        "ty": {"kind":"decimal","scale":3,"lo":"-999999999999999.999","hi":"999999999999999.999"},
+                                        "ty": {"kind":"decimal","scale":3,"lo":"-79228162514264337593543950.335","hi":"79228162514264337593543950.335"},
                                         "op": {"kind":"const","value":{"kind":"decimal","value":"0"}}
                                       },
                                       {"id":32,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":30,"rhs":31}},
@@ -180,7 +180,7 @@ const PLACE_WGS84_BOUNDS_PROGRAM = {
             "lets": [
               {
                 "id": 41,
-                "ty": {"kind":"option","inner":{"kind":"decimal","scale":6,"lo":"-999999999999999.999999","hi":"999999999999999.999999"}},
+                "ty": {"kind":"option","inner":{"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"}},
                 "op": {"kind":"read","path":{"alias":"self","property":"longitude"}}
               },
               {"id":42,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":41}},
@@ -192,16 +192,16 @@ const PLACE_WGS84_BOUNDS_PROGRAM = {
                   "cond": 42,
                   "then": {
                     "lets": [
-                      {"id":43,"ty":{"kind":"decimal","scale":6,"lo":"-999999999999999.999999","hi":"999999999999999.999999"},"op":{"kind":"unwrap","value":41}},
+                      {"id":43,"ty":{"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"},"op":{"kind":"unwrap","value":41}},
                       {
                         "id": 44,
-                        "ty": {"kind":"decimal","scale":6,"lo":"-999999999999999.999999","hi":"999999999999999.999999"},
+                        "ty": {"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"},
                         "op": {"kind":"const","value":{"kind":"decimal","value":"-180"}}
                       },
                       {"id":45,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":43,"rhs":44}},
                       {
                         "id": 46,
-                        "ty": {"kind":"decimal","scale":6,"lo":"-999999999999999.999999","hi":"999999999999999.999999"},
+                        "ty": {"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"},
                         "op": {"kind":"const","value":{"kind":"decimal","value":"180"}}
                       },
                       {"id":47,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"le","lhs":43,"rhs":46}},
@@ -216,7 +216,7 @@ const PLACE_WGS84_BOUNDS_PROGRAM = {
                             "lets": [
                               {
                                 "id": 49,
-                                "ty": {"kind":"option","inner":{"kind":"decimal","scale":3,"lo":"-999999999999999.999","hi":"999999999999999.999"}},
+                                "ty": {"kind":"option","inner":{"kind":"decimal","scale":3,"lo":"-79228162514264337593543950.335","hi":"79228162514264337593543950.335"}},
                                 "op": {"kind":"read","path":{"alias":"self","property":"accuracy_m"}}
                               },
                               {"id":50,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":49}},
@@ -228,10 +228,10 @@ const PLACE_WGS84_BOUNDS_PROGRAM = {
                                   "cond": 50,
                                   "then": {
                                     "lets": [
-                                      {"id":51,"ty":{"kind":"decimal","scale":3,"lo":"-999999999999999.999","hi":"999999999999999.999"},"op":{"kind":"unwrap","value":49}},
+                                      {"id":51,"ty":{"kind":"decimal","scale":3,"lo":"-79228162514264337593543950.335","hi":"79228162514264337593543950.335"},"op":{"kind":"unwrap","value":49}},
                                       {
                                         "id": 52,
-                                        "ty": {"kind":"decimal","scale":3,"lo":"-999999999999999.999","hi":"999999999999999.999"},
+                                        "ty": {"kind":"decimal","scale":3,"lo":"-79228162514264337593543950.335","hi":"79228162514264337593543950.335"},
                                         "op": {"kind":"const","value":{"kind":"decimal","value":"0"}}
                                       },
                                       {"id":53,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":51,"rhs":52}},
@@ -264,7 +264,7 @@ const PLACE_WGS84_BOUNDS_PROGRAM = {
                     "lets": [
                       {
                         "id": 61,
-                        "ty": {"kind":"option","inner":{"kind":"decimal","scale":3,"lo":"-999999999999999.999","hi":"999999999999999.999"}},
+                        "ty": {"kind":"option","inner":{"kind":"decimal","scale":3,"lo":"-79228162514264337593543950.335","hi":"79228162514264337593543950.335"}},
                         "op": {"kind":"read","path":{"alias":"self","property":"accuracy_m"}}
                       },
                       {"id":62,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":61}},
@@ -276,10 +276,10 @@ const PLACE_WGS84_BOUNDS_PROGRAM = {
                           "cond": 62,
                           "then": {
                             "lets": [
-                              {"id":63,"ty":{"kind":"decimal","scale":3,"lo":"-999999999999999.999","hi":"999999999999999.999"},"op":{"kind":"unwrap","value":61}},
+                              {"id":63,"ty":{"kind":"decimal","scale":3,"lo":"-79228162514264337593543950.335","hi":"79228162514264337593543950.335"},"op":{"kind":"unwrap","value":61}},
                               {
                                 "id": 64,
-                                "ty": {"kind":"decimal","scale":3,"lo":"-999999999999999.999","hi":"999999999999999.999"},
+                                "ty": {"kind":"decimal","scale":3,"lo":"-79228162514264337593543950.335","hi":"79228162514264337593543950.335"},
                                 "op": {"kind":"const","value":{"kind":"decimal","value":"0"}}
                               },
                               {"id":65,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":63,"rhs":64}},
@@ -320,13 +320,13 @@ const PLACE_LAT_LON_PAIRED_PROGRAM = {
     "lets": [
       {
         "id": 0,
-        "ty": {"kind":"option","inner":{"kind":"decimal","scale":6,"lo":"-999999999999999.999999","hi":"999999999999999.999999"}},
+        "ty": {"kind":"option","inner":{"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"}},
         "op": {"kind":"read","path":{"alias":"self","property":"latitude"}}
       },
       {"id":1,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":0}},
       {
         "id": 2,
-        "ty": {"kind":"option","inner":{"kind":"decimal","scale":6,"lo":"-999999999999999.999999","hi":"999999999999999.999999"}},
+        "ty": {"kind":"option","inner":{"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"}},
         "op": {"kind":"read","path":{"alias":"self","property":"longitude"}}
       },
       {"id":3,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":2}},

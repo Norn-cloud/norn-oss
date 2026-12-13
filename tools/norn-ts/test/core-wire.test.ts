@@ -1,5 +1,7 @@
+import type { Norn } from "@norn/authoring"
 import type { CoreOp, RulePayloadV3 } from "../src/v2/core-wire.ts"
-
+export type SameOps = AssertSame<CoreOp, Norn.CoreWireOp>
+type AssertSame<A extends Norn.CoreWireOp, B extends CoreOp> = [A, B]
 // @ts-expect-error Single-row input does not preserve absence versus explicit null.
 export const presence: CoreOp = { kind: "exists", path: { alias: "self", property: "name" } }
 export const decimal: CoreOp = { kind: "const", value: { kind: "decimal", value: "10.00" } }

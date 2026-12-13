@@ -238,9 +238,15 @@ declare module "@norn/authoring" {
       | { readonly kind: "list"; readonly elem: CoreWireType; readonly maxLen: number }
       | { readonly kind: "record"; readonly members: Readonly<Record<string, CoreWireType>> }
       | { readonly kind: "json-ext" }
+    type CoreWireLiteral =
+      | { readonly kind: "bool"; readonly value: boolean }
+      | { readonly kind: "int"; readonly value: number | `${bigint}` }
+      | { readonly kind: "decimal" | "text" | "enum" | "date"; readonly value: string }
+      | { readonly kind: "none"; readonly value?: never }
     type CoreWireOp =
-      | { readonly kind: "const"; readonly value: { readonly kind: string; readonly value?: unknown } }
-      | { readonly kind: "read" | "exists"; readonly path: { readonly alias: "self"; readonly hops?: readonly []; readonly property: string } }
+      | { readonly kind: "const"; readonly value: CoreWireLiteral }
+      | { readonly kind: "unwrap"; readonly value: number }
+      | { readonly kind: "read"; readonly path: { readonly alias: "self"; readonly hops?: readonly []; readonly property: string } }
       | { readonly kind: "un"; readonly fun: "not" | "neg" | "abs" | "is-some" | "len"; readonly arg: number }
       | { readonly kind: "bin"; readonly fun: "add" | "sub" | "mul" | "min" | "max" | "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "and" | "or"; readonly lhs: number; readonly rhs: number }
       | { readonly kind: "div"; readonly num: number; readonly den: number; readonly rounding: "refuse" | "toward_zero" | "half_even" | "half_away_from_zero" | "floor"; readonly scale: number }

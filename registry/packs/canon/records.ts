@@ -87,7 +87,7 @@ export const ISO_4217_CODE_SET = [
 const CANON_STOCK_COST_PROGRAM = {
   params: [],
   body: { lets: [
-    { id: 0, ty: { kind: "option", inner: { kind: "decimal", scale: 6, lo: "-999999999999999.999999", hi: "999999999999999.999999" } }, op: { kind: "read", path: { alias: "self", property: "stock_cost" } } },
+    { id: 0, ty: { kind: "option", inner: { kind: "decimal", scale: 6, lo: "-79228162514264337593543.950335", hi: "79228162514264337593543.950335" } }, op: { kind: "read", path: { alias: "self", property: "stock_cost" } } },
     { id: 1, ty: { kind: "bool" }, op: { kind: "un", fun: "is-some", arg: 0 } },
     { id: 2, ty: { kind: "option", inner: { kind: "enum", values: ISO_4217 } }, op: { kind: "read", path: { alias: "self", property: "cost_currency" } } },
     { id: 3, ty: { kind: "bool" }, op: { kind: "un", fun: "is-some", arg: 2 } },
