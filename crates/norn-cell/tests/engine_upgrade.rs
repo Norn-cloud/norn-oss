@@ -35,6 +35,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+#[path = "support/engine_control.rs"]
+mod control;
 #[rustfmt::skip]
 const FIX: [&str; 8] = [
     include_str!("fixtures/engine-storage-v1.json"), include_str!("fixtures/engine-storage-v2.json"),
@@ -233,6 +235,16 @@ fn verify_upgraded(
     }
 }
 
+fn v1_at(dir: &tempfile::TempDir, name: &str) -> PathBuf {
+    let p = dir.path().join(format!("{name}.sqlite"));
+    ef::load(&control::image(FIX[0]).expect("v1"), &p);
+    p
+}
+
+fn newer_stamp() -> String {
+    json!({"format":STAMP_FORMAT,"storage":STORAGE_VERSION + 1,"writer":"drop-99"}).to_string()
+}
+
 fn post_commit(st: &mut HostStore<NativeEngine>, key: &str, seq: u64, time: u64) {
     assert_eq!(st.scrub_to_end(), ScrubStatus::Idle);
     let mut b = ef::batches()[1].clone();
@@ -245,6 +257,16 @@ fn post_commit(st: &mut HostStore<NativeEngine>, key: &str, seq: u64, time: u64)
 
 #[test]
 fn storage_v1_through_v5_cells_upgrade_with_identical_receipts() {
+    for raw in FIX {
+        let original: Value = from_str(raw).expect("image");
+        let first = &original["tables"]["_norn_export_journal"]["rows"][0][3];
+        let packed: Value =
+            from_str(txt(first).split_once(':').expect("packed").1).expect("record");
+        let mut record: Value = from_str(txt(&packed["inline"])).expect("inline");
+        let item = record["initialModel"]["objectTypes"][0].take();
+        assert_eq!(item["invariants"][0]["expression"], "self.qty >= 0");
+        assert!(serde_json::from_value::<norn_ir::ObjectTypeDef>(item).is_err());
+    }
     let fdir = tempfile::tempdir().expect("d");
     let fp = fdir.path().join("fresh.sqlite");
     ef::write_cell(&fp);
@@ -254,7 +276,7 @@ fn storage_v1_through_v5_cells_upgrade_with_identical_receipts() {
     #[rustfmt::skip]
     let cases = [(1_u32, 3_u64, true, Some(("after-upgrade", 4_000_u64))), (2, ef::COMMITS, false, None), (3, ef::COMMITS, true, None), (4, ef::COMMITS, true, None), (5, ef::COMMITS, true, Some(("after-v5-upgrade", 6_000)))];
     for (ver, commits, reopen, post) in cases {
-        let img: Value = from_str(FIX[usize::try_from(ver - 1).expect("i")]).expect("f");
+        let img: Value = control::image(FIX[usize::try_from(ver - 1).expect("i")]).expect("f");
         let dir = tempfile::tempdir().expect("d");
         let p = dir.path().join("cell.sqlite");
         ef::load(&img, &p);
@@ -364,7 +386,7 @@ fn upgrade_cp(
     v7m: bool,
     target_n: Option<u64>,
 ) -> (HostStore<NativeEngine>, Vec<Receipt>) {
-    let img: Value = from_str(FIX[usize::try_from(ver - 1).expect("i")]).expect("f");
+    let img: Value = control::image(FIX[usize::try_from(ver - 1).expect("i")]).expect("f");
     ef::load(&img, path);
     assert_eq!(
         er::admission(&raw(path)).expect("a"),
@@ -440,7 +462,7 @@ async fn storage_v6_v7_v8_and_export_version_contracts() -> Result<(), Box<dyn s
     assert_eq!(rs6.read().receipts()?, r6);
 
     let leg_p = d.join("leg.sqlite");
-    ef::load(&from_str(FIX[0])?, &leg_p);
+    ef::load(&control::image(FIX[0])?, &leg_p);
     let mut lst = open(&leg_p)?;
     let (_, lr, rest) = exp_restore(&lst, d, "leg", &ef::model()).await;
     for s in 1..=3 {
@@ -512,7 +534,7 @@ async fn storage_v7_and_v8_upgrade_contracts() -> Result<(), Box<dyn std::error:
             })
             .collect()
     };
-    let packed = jrows(&from_str(FIX[7])?);
+    let packed = jrows(&control::image(FIX[7])?);
     assert_eq!(packed.len(), 5);
     assert!(
         packed
@@ -604,15 +626,7 @@ fn prov<E: SqlEngine>(e: E) -> Result<HostStore<E>, CellError> {
 #[test]
 fn admission_stamps_rollbacks_races_and_verification_refusals() {
     let dir = tempfile::tempdir().expect("d");
-    let v1_at = |n: &str| {
-        let p = dir.path().join(format!("{n}.sqlite"));
-        ef::load(&from_str(FIX[0]).expect("v1"), &p);
-        p
-    };
-    let newer = format!(
-        r#"{{"format":"{STAMP_FORMAT}","storage":{},"writer":"drop-99"}}"#,
-        STORAGE_VERSION + 1
-    );
+    let newer = newer_stamp();
     let every_refuse = |path: &Path, pfx: &str| {
         let (bef, file) = (ef::image_of(path), std::fs::read(path).expect("r"));
         let ro = || NativeEngine::open_read_only(path).expect("ro");
@@ -639,7 +653,7 @@ fn admission_stamps_rollbacks_races_and_verification_refusals() {
         EngineStamp::current()
     );
 
-    let prb = v1_at("rb");
+    let prb = v1_at(&dir, "rb");
     let bef = ef::image_of(&prb);
     let rb = HostStore::open(
         &prb,
@@ -652,7 +666,7 @@ fn admission_stamps_rollbacks_races_and_verification_refusals() {
             && er::stored_version(&raw(&prb)).expect("v") == StoredVersion::Unstamped
     );
 
-    let pup = v1_at("up");
+    let pup = v1_at(&dir, "up");
     drop(open(&pup).expect("up"));
     let old = EngineVersion {
         storage: 1,
@@ -689,16 +703,8 @@ fn admission_stamps_rollbacks_races_and_verification_refusals() {
 #[test]
 fn verification_refusals_races_and_fork_guard() {
     let dir = tempfile::tempdir().expect("d");
-    let v1_at = |n: &str| {
-        let p = dir.path().join(format!("{n}.sqlite"));
-        ef::load(&from_str(FIX[0]).expect("v1"), &p);
-        p
-    };
-    let newer = format!(
-        r#"{{"format":"{STAMP_FORMAT}","storage":{},"writer":"drop-99"}}"#,
-        STORAGE_VERSION + 1
-    );
-    let v1: Value = from_str(FIX[0]).expect("v1");
+    let newer = newer_stamp();
+    let v1: Value = control::image(FIX[0]).expect("v1");
     let mut bad_l = v1.clone();
     bad_l["tables"]["_norn_ledger"]["rows"][1][4] =
         json!(r#"{"key":"a3","type":"fixture.deleted"}"#);
@@ -762,7 +768,7 @@ fn verification_refusals_races_and_fork_guard() {
     drop(prov(raw(&tp)).expect("re"));
     assert_eq!(er::admission(&raw(&tp)).expect("a"), Admission::Current);
 
-    let fp = v1_at("fk");
+    let fp = v1_at(&dir, "fk");
     let st = open(&fp).expect("up");
     let head = st.verified_head().expect("h");
     set_stamp(&fp, &newer);

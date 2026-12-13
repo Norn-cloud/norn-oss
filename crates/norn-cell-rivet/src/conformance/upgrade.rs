@@ -3,7 +3,7 @@
 //! with no host code. This probe proves it on a real actor database.
 //!
 //! - The storage version 1, 2 and 3 fixtures (`crates/norn-cell/tests/fixtures`,
-//!   written by those engines) are loaded into a fresh actor's database
+//!   synthetic Core controls derived from those storage layouts) are loaded into a fresh actor's database
 //!   through [`RivetEngine`]. Each opens through `HostStore`, upgrades in
 //!   place to this engine's storage version, and keeps its ledger and receipts
 //!   row for row. A reopen writes nothing, and the cell commits again.
@@ -19,6 +19,9 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 use crate::engine::RivetEngine;
+
+#[path = "../../../norn-cell/tests/support/engine_control.rs"]
+mod control;
 
 const STORAGE_V1: &str = include_str!("../../../norn-cell/tests/fixtures/engine-storage-v1.json");
 const STORAGE_V2: &str = include_str!("../../../norn-cell/tests/fixtures/engine-storage-v2.json");
@@ -55,19 +58,12 @@ impl Case {
     }
 }
 
-/// The model the fixture cells were written under
+/// The synthetic model shared with native storage controls
 /// (`tests/support/engine_fixture.rs`).
 fn model() -> Result<Model, CellError> {
-    let object_type = serde_json::from_value(json!({
-        "name": "fixture.Item",
-        "properties": [
-            {"id": "qty", "type": {"kind": "integer"}},
-            {"id": "label", "type": {"kind": "text"}, "default": "item"}
-        ],
-        "invariants": [
-            {"id": "non_negative", "expression": "self.qty >= 0", "message": "qty is not negative"}
-        ]
-    }))
+    let object_type = serde_json::from_str(include_str!(
+        "../../../norn-cell/tests/fixtures/engine-item-core.json"
+    ))
     .map_err(|error| CellError::Engine(format!("fixture object type: {error}")))?;
     Model::from_definitions(&[object_type], &[])
         .map_err(|error| CellError::Engine(format!("fixture model: {error}")))
@@ -270,7 +266,7 @@ const EVIDENCE: &[&str] = &["_norn_ledger", "_norn_receipt"];
 /// Load `fixture`, open it on this engine, and check what ENGINE-UPGRADE-1
 /// promises. `fresh` builds another engine over the same actor database.
 fn upgrade(fresh: &dyn Fn() -> RivetEngine, fixture: &str, from: u32) -> Result<Value, CellError> {
-    let image: Value = serde_json::from_str(fixture).map_err(|error| fail(error.to_string()))?;
+    let image: Value = control::image(fixture).map_err(fail)?;
     let raw = fresh();
     if !raw
         .query("SELECT 1 FROM sqlite_master WHERE name = '_norn_meta'", &[])?

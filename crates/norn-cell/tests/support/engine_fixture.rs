@@ -49,17 +49,7 @@ const CELL_ID: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
 /// The fixture's one object type: an integer with an invariant, a text with
 /// a default.
 pub fn object_type() -> ObjectTypeDef {
-    serde_json::from_value(json!({
-        "name": OBJECT_TYPE,
-        "properties": [
-            {"id": "qty", "type": {"kind": "integer"}},
-            {"id": "label", "type": {"kind": "text"}, "default": "item"}
-        ],
-        "invariants": [
-            {"id": "non_negative", "classification":"integrity","rule":{"ruleId":"non_negative","ruleVersion":"3","params":{},"output":{"kind":"bool"},"program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"read","path":{"alias":"self","property":"qty"}}},{"id":1,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"const","value":{"kind":"int","value":0}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":0,"rhs":1}}],"result":2}}}, "message": "qty is not negative"}
-        ]
-    }))
-    .expect("object type")
+    serde_json::from_str(include_str!("../fixtures/engine-item-core.json")).expect("object type")
 }
 
 /// The model the fixture cell was written under.
