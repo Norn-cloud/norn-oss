@@ -644,26 +644,90 @@ fn statement_error(node: P<Node>) -> ProfileDiagnostic {
 
 #[cfg(test)]
 mod tests {
+    use norn_testkit::hegel::generators::from_regex;
+    use norn_testkit::hegel::{Database, Hegel, Settings};
     use serde_json::Value;
 
-    /// Compile each module or graph and compare golden output, lowered envelopes and imported base schemas.
     #[test]
-    #[rustfmt::skip]
-    fn oracle_fixtures_lower_to_golden_payloads_probes_or_source_mapped_refusals() {
+    fn fixtures_lower_to_golden_payloads_and_probes_under_any_tool_root() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v2");
-        for manifest_file in ["probes.json"] {
-            for case in serde_json::from_str::<Vec<Value>>(&std::fs::read_to_string(dir.join(manifest_file)).unwrap()).unwrap() {
-                let files: Vec<&str> = case["files"].as_array().map_or_else(|| case["file"].as_str().into_iter().collect(), |files| files.iter().filter_map(Value::as_str).collect());
-                let name = files.first().unwrap().rsplit('/').next().unwrap();
-                let texts: Vec<(String, String)> = files.iter().map(|file| (if files.len() == 1 { format!("/{name}") } else { format!("/{}", file.rsplit("../").next().unwrap()) }, std::fs::read_to_string(dir.join(file)).unwrap())).collect();
-                let opts = super::Options { base_objects: super::base_objects_from_envelopes(&case["baseFiles"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|f| serde_json::from_str(&std::fs::read_to_string(dir.join(f)).unwrap()).unwrap()).collect::<Vec<_>>()), ..super::Options::default() }; let out = if let [(path, text)] = texts.as_slice() { super::compile_source(path, text, &opts) } else { super::compile_module_graph(&texts.iter().map(|(path, text)| (path.as_str(), text.as_str())).collect::<Vec<_>>(), &opts) }.unwrap();
-                let envelopes = if let super::Outcome::Ok(output) = &out { let rules = output.compiled_rules(); assert_eq!(rules.len(), output.core_programs.len(), "{name}"); assert!(rules.iter().all(|r| r.payload.program == r.core), "{name}: expected only the typed program"); super::envelopes(output, &crate::compiler::types::EnvelopeOptions::default()).unwrap() } else { Vec::new() };
+        let read = |file: &str| std::fs::read_to_string(dir.join(file)).unwrap();
+        Hegel::new(|tc| {
+            let root = format!("/{}", tc.draw(from_regex("[a-z]{1,8}").fullmatch(true)));
+            for case in serde_json::from_str::<Vec<Value>>(&read("probes.json")).unwrap() {
+                let files: Vec<&str> = case["files"].as_array().map_or_else(
+                    || case["file"].as_str().into_iter().collect(),
+                    |files| files.iter().filter_map(Value::as_str).collect(),
+                );
+                let name = files[0].rsplit('/').next().unwrap();
+                let texts: Vec<(String, String)> = files
+                    .iter()
+                    .map(|file| {
+                        (
+                            format!(
+                                "{root}/{}",
+                                if files.len() == 1 {
+                                    name
+                                } else {
+                                    file.rsplit("../").next().unwrap()
+                                }
+                            ),
+                            read(file),
+                        )
+                    })
+                    .collect();
+                let bases: Vec<Value> = case["baseFiles"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(|f| serde_json::from_str(&read(f)).unwrap())
+                    .collect();
+                let opts = super::Options {
+                    tool_root: root.clone(),
+                    base_objects: super::base_objects_from_envelopes(&bases),
+                    ..super::Options::default()
+                };
+                let graph: Vec<(&str, &str)> = texts
+                    .iter()
+                    .map(|(path, text)| (path.as_str(), text.as_str()))
+                    .collect();
+                let out = if let [(path, text)] = graph.as_slice() {
+                    super::compile_source(path, text, &opts)
+                } else {
+                    super::compile_module_graph(&graph, &opts)
+                }
+                .unwrap();
+                let envelopes = if let super::Outcome::Ok(output) = &out {
+                    let rules = output.compiled_rules();
+                    assert_eq!(rules.len(), output.core_programs.len(), "{name}");
+                    assert!(rules.iter().all(|r| r.payload.program == r.core), "{name}");
+                    super::envelopes(output, &crate::compiler::types::EnvelopeOptions::default())
+                        .unwrap()
+                } else {
+                    Vec::new()
+                };
                 let mut actual = serde_json::to_value(out).unwrap();
-                if let Some(golden) = case["golden"].as_str() { assert_eq!(crate::canonical_json(&actual).unwrap(), std::fs::read_to_string(dir.join(golden)).unwrap(), "{name}"); }
-                actual["base"] = serde_json::to_value(super::base_objects_from_envelopes(&envelopes)).unwrap();
+                if let Some(golden) = case["golden"].as_str() {
+                    assert_eq!(
+                        crate::canonical_json(&actual).unwrap(),
+                        read(golden),
+                        "{name}"
+                    );
+                }
+                actual["base"] =
+                    serde_json::to_value(super::base_objects_from_envelopes(&envelopes)).unwrap();
                 actual["envelopes"] = Value::from(envelopes);
-                for (pointer, expected) in case["probes"].as_object().into_iter().flatten() { assert_eq!(actual.pointer(pointer).unwrap_or(&Value::Null), expected, "{name} {pointer}"); }
+                for (pointer, expected) in case["probes"].as_object().into_iter().flatten() {
+                    assert_eq!(
+                        actual.pointer(pointer).unwrap_or(&Value::Null),
+                        expected,
+                        "{name} {pointer}"
+                    );
+                }
             }
-        }
+        })
+        .settings(Settings::new().test_cases(2).database(Database::Disabled))
+        .run();
     }
 }

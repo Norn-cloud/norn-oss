@@ -981,25 +981,44 @@ mod tests {
     use super::constraints::{interval, overlaps};
     use super::{Clauses, RuntimeValue, Value, unscaled};
     #[test]
-    #[rustfmt::skip]
     fn intervals_amounts_dates_clauses_and_spoofs_fail_closed() {
- let row = |a:i64,b:i64| {
- let RuntimeValue::Object(row) = RuntimeValue::from_json_text(format!(r#"{{"s":{a},"e":{b}}}"#)).unwrap() else { panic!() };
- row
- };
- norn_testkit::finite::check_property(-4_i64..=4, |start| {
+        let row = |a: i64, b: i64| {
+            let RuntimeValue::Object(row) =
+                RuntimeValue::from_json_text(format!(r#"{{"s":{a},"e":{b}}}"#)).unwrap()
+            else {
+                panic!()
+            };
+            row
+        };
+        norn_testkit::finite::check_property(-4_i64..=4, |start| {
             for end in start.saturating_add(1)..=5 {
- for other in -4_i64..=4 {
- for stop in other.saturating_add(1)..=5 {
- let (a,b)=(row(start,end),row(other,stop)); assert_eq!(overlaps(interval(&a,"s","e").unwrap(),interval(&b,"s","e").unwrap()),start < stop && other < end);
- }
- }
- }
- for scale in 0..=8_u8 {
- assert_eq!(unscaled(&Value::Int(start),scale),Some((start.saturating_mul(10_i64.saturating_pow(u32::from(scale)))).to_string()));
- }
- let RuntimeValue::Object(input) = RuntimeValue::from_json_text(format!(r#"{{"__norn_actor_id":{start}}}"#)).unwrap() else { panic!() };
- assert!(Clauses::refuse_spoofed::<()>(&input).is_err());
+                for other in -4_i64..=4 {
+                    for stop in other.saturating_add(1)..=5 {
+                        let (a, b) = (row(start, end), row(other, stop));
+                        assert_eq!(
+                            overlaps(
+                                interval(&a, "s", "e").unwrap(),
+                                interval(&b, "s", "e").unwrap()
+                            ),
+                            start < stop && other < end
+                        );
+                    }
+                }
+            }
+            for scale in 0..=8_u8 {
+                assert_eq!(
+                    unscaled(&Value::Int(start), scale),
+                    Some(
+                        (start.saturating_mul(10_i64.saturating_pow(u32::from(scale)))).to_string()
+                    )
+                );
+            }
+            let RuntimeValue::Object(input) =
+                RuntimeValue::from_json_text(format!(r#"{{"__norn_actor_id":{start}}}"#)).unwrap()
+            else {
+                panic!()
+            };
+            assert!(Clauses::refuse_spoofed::<()>(&input).is_err());
         });
-}
+    }
 }

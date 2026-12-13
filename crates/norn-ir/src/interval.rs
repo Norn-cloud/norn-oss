@@ -178,11 +178,6 @@ where
 
 #[cfg(test)]
 mod tests {
-    //! Exhaustive-finite evidence. `compare` is generic over `T: Ord` and reads only the
-    //! order of the four endpoints, so its answer depends only on their order pattern. A
-    //! five-value domain realises every pattern of two proper intervals (26 of them; four
-    //! values already suffice), which `five_values_realise_every_order_pattern` checks
-    //! against a larger domain.
 
     use super::{ImproperInterval, Interval, IntervalOrdering};
     use core::cmp::Ordering;
@@ -214,7 +209,14 @@ mod tests {
         intervals
     }
 
-    /// The independent specification, by endpoint comparisons.
+    fn starting_at(
+        intervals: &[Interval<Point>],
+        lo: Point,
+    ) -> impl Iterator<Item = (&Interval<Point>, &Interval<Point>)> {
+        let starts = intervals.iter().filter(move |a| *a.lo() == lo);
+        starts.flat_map(move |a| intervals.iter().map(move |b| (a, b)))
+    }
+
     fn spec<T: Ord>(a: &Interval<T>, b: &Interval<T>) -> IntervalOrdering {
         let (al, ah, bl, bh) = (a.lo(), a.hi(), b.lo(), b.hi());
         let less = ah < bl;
@@ -291,8 +293,8 @@ mod tests {
     fn comparison_matches_endpoint_specification_exhaustively() {
         let intervals = proper(&domain());
         let mut seen = BTreeSet::new();
-        crate::check_property(&intervals, |a| {
-            for b in &intervals {
+        crate::check_property(Point::iter(), |lo| {
+            for (a, b) in starting_at(&intervals, lo) {
                 let got = a.compare(b);
                 assert_eq!(got, spec(a, b), "compare({a:?}, {b:?})");
                 assert_eq!(b.compare(a), got.reverse(), "{a:?} vs {b:?}");
@@ -313,8 +315,8 @@ mod tests {
                 .collect()
         };
         let intervals = proper(&domain);
-        crate::check_property(&intervals, |a| {
-            for b in &intervals {
+        crate::check_property(Point::iter(), |lo| {
+            for (a, b) in starting_at(&intervals, lo) {
                 let mut outcomes = BTreeSet::new();
                 for x in members(a) {
                     for y in members(b) {
@@ -334,8 +336,8 @@ mod tests {
     #[test]
     fn indeterminate_exactly_on_overlap_with_different_bounds() {
         let intervals = proper(&domain());
-        crate::check_property(&intervals, |a| {
-            for b in &intervals {
+        crate::check_property(Point::iter(), |lo| {
+            for (a, b) in starting_at(&intervals, lo) {
                 assert_eq!(
                     a.compare(b) == IntervalOrdering::Equal,
                     a == b,

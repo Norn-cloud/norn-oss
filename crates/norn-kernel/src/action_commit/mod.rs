@@ -997,45 +997,84 @@ fn replay<X>(
 
 #[cfg(test)]
 #[test]
-fn replay_refuses_a_deleted_call_record() -> Result<(), serde_json::Error> {
-    norn_testkit::finite::check_oracle(
-        (1..=32).chain([u64::MAX]),
-        |prior| -> Result<(), serde_json::Error> {
-            let call: ActionCallRecord = serde_json::from_str(
-                r#"{"actionId":"test.close","object":{"objectType":"test.Item","key":"one"},
+fn replay_refuses_a_deleted_call_record() {
+    use norn_testkit::hegel::{Hegel, generators as gs};
+    Hegel::new(|tc| {
+        let prior = tc.draw(gs::integers::<u64>().min_value(1));
+        let call: ActionCallRecord = serde_json::from_str(
+            r#"{"actionId":"test.close","object":{"objectType":"test.Item","key":"one"},
             "input":{},"actor":"operator","turn":"one","transition":"close","from":"open","to":"closed"}"#,
-            )?;
-            let [deleted, absent] = [prior, 0].map(|version| FactState {
-                version: crate::cell_host::FactVersion(version),
-                values: None,
-            });
-            assert!(replay_slot_occupied(&deleted));
-            assert!(!replay_slot_occupied(&absent));
-            assert!(
-                matches!(replay::<()>(&deleted, &call, "key"), Err(ActionRefusal::IdempotencyConflict { key }) if key == "key")
-            );
-            Ok(())
-        },
-    )?;
-    Ok(())
+        )
+        .unwrap();
+        let [deleted, absent] = [prior, 0].map(|version| FactState {
+            version: crate::cell_host::FactVersion(version),
+            values: None,
+        });
+        assert!(replay_slot_occupied(&deleted));
+        assert!(!replay_slot_occupied(&absent));
+        assert!(
+            matches!(replay::<()>(&deleted, &call, "key"), Err(ActionRefusal::IdempotencyConflict { key }) if key == "key")
+        );
+    })
+    .run();
 }
 
-/// A test host holding no rows: `v2` answers whether it commits v2 plans,
-/// and the row keyed `marked` carries `pii.salary`.
 #[cfg(test)]
-#[rustfmt::skip]
 mod stub {
+    use crate::cell_host::{
+        CellCommit, CellHost, CommitError, CommitReceipt, DueTimer, FactKey, FactState,
+        FactVersion, LinkKey, LinkState, Observed, Performed,
+    };
     use std::{collections::BTreeSet, fmt::Error as E};
-    use crate::cell_host::{CellCommit, CellHost, CommitError, CommitReceipt, DueTimer, FactKey, FactState, FactVersion, LinkKey, LinkState, Observed, Performed};
-    pub(super) struct Stub { pub(super) v2: bool, pub(super) marked: &'static str }
-    pub(super) const NULL: Stub = Stub { v2: false, marked: "" };
+    pub(super) struct Stub {
+        pub(super) v2: bool,
+        pub(super) marked: &'static str,
+    }
+    pub(super) const NULL: Stub = Stub {
+        v2: false,
+        marked: "",
+    };
     impl CellHost for Stub {
-        type Event = (); type Command = (); type Input = (); type Error = E;
-        fn load(&self, _: &FactKey) -> Result<FactState, E> { Ok(FactState::default()) } fn supports_v2_commit(&self) -> bool { self.v2 }
-        fn load_link(&self, _: &LinkKey) -> Result<LinkState, E> { Ok(LinkState::default()) } fn publish(&mut self, _: &CommitReceipt) -> Result<(), E> { Ok(()) }
-        fn commit(&mut self, _: CellCommit<(), (), ()>) -> Result<CommitReceipt, CommitError<E>> { Err(CommitError::ObservationAuthorization) }
-        fn perform(&mut self) -> Result<Option<Performed<()>>, E> { Ok(None) } fn observe(&mut self) -> Result<Option<Observed<()>>, E> { Ok(None) }
-        fn clock(&mut self) -> Result<Option<DueTimer<()>>, E> { Ok(None) }
-        fn fact_property_markings(&self, key: &FactKey, _: FactVersion, _: Option<&[&str]>) -> Result<Option<BTreeSet<String>>, E> { Ok(Some((key.key == self.marked).then(|| "pii.salary".to_owned()).into_iter().collect())) }
+        type Event = ();
+        type Command = ();
+        type Input = ();
+        type Error = E;
+        fn load(&self, _: &FactKey) -> Result<FactState, E> {
+            Ok(FactState::default())
+        }
+        fn supports_v2_commit(&self) -> bool {
+            self.v2
+        }
+        fn load_link(&self, _: &LinkKey) -> Result<LinkState, E> {
+            Ok(LinkState::default())
+        }
+        fn publish(&mut self, _: &CommitReceipt) -> Result<(), E> {
+            Ok(())
+        }
+        fn commit(&mut self, _: CellCommit<(), (), ()>) -> Result<CommitReceipt, CommitError<E>> {
+            Err(CommitError::ObservationAuthorization)
+        }
+        fn perform(&mut self) -> Result<Option<Performed<()>>, E> {
+            Ok(None)
+        }
+        fn observe(&mut self) -> Result<Option<Observed<()>>, E> {
+            Ok(None)
+        }
+        fn clock(&mut self) -> Result<Option<DueTimer<()>>, E> {
+            Ok(None)
+        }
+        fn fact_property_markings(
+            &self,
+            key: &FactKey,
+            _: FactVersion,
+            _: Option<&[&str]>,
+        ) -> Result<Option<BTreeSet<String>>, E> {
+            Ok(Some(
+                (key.key == self.marked)
+                    .then(|| "pii.salary".to_owned())
+                    .into_iter()
+                    .collect(),
+            ))
+        }
     }
 }

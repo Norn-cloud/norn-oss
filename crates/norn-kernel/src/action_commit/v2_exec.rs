@@ -982,13 +982,40 @@ fn unwired<X>(reason: &str) -> Refused<X> {
 }
 
 #[cfg(test)]
-#[rustfmt::skip]
-pub(super) fn observed_laws(policy: &V2Policy, bands: &[Option<&str>]) -> Result<Vec<WriteLaw>, Box<Refused<std::fmt::Error>>> {
-    let rows: Vec<_> = (0..bands.len()).map(|i| Bound { key: FactKey::new("treasury.CashCount", i.to_string()), name: "count".into(), mode: BindingMode::Pin, state: FactState::default() }).collect();
-    let pending = rows.iter().zip(bands).map(|(row,band)| {
-        let values = band.map(|v| ("band".to_owned(), RuntimeValue::String(v.into()))).into_iter().chain([("counted".into(), RuntimeValue::from(1_i64))]).collect();
-        (row.key.clone(), values)
-    }).collect();
-    let view = View { host: &super::stub::NULL, policy, aliases: BTreeMap::new(), types: BTreeMap::new(), pending, links: &[], log: &LinkLog::default(), today: effects::today(100)? };
-    view.laws(&rows, &rules::Framed::new(), 100).map_err(Box::new)
+pub(super) fn observed_laws(
+    policy: &V2Policy,
+    bands: &[Option<&str>],
+) -> Result<Vec<WriteLaw>, Box<Refused<std::fmt::Error>>> {
+    let rows: Vec<_> = (0..bands.len())
+        .map(|i| Bound {
+            key: FactKey::new("treasury.CashCount", i.to_string()),
+            name: "count".into(),
+            mode: BindingMode::Pin,
+            state: FactState::default(),
+        })
+        .collect();
+    let pending = rows
+        .iter()
+        .zip(bands)
+        .map(|(row, band)| {
+            let values = band
+                .map(|v| ("band".to_owned(), RuntimeValue::String(v.into())))
+                .into_iter()
+                .chain([("counted".into(), RuntimeValue::from(1_i64))])
+                .collect();
+            (row.key.clone(), values)
+        })
+        .collect();
+    let view = View {
+        host: &super::stub::NULL,
+        policy,
+        aliases: BTreeMap::new(),
+        types: BTreeMap::new(),
+        pending,
+        links: &[],
+        log: &LinkLog::default(),
+        today: effects::today(100)?,
+    };
+    view.laws(&rows, &rules::Framed::new(), 100)
+        .map_err(Box::new)
 }

@@ -750,10 +750,12 @@ fn key(name: &str) -> String {
 }
 
 #[cfg(test)]
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(16))]
-    #[test]
-    fn render_client_refuses_unsafe_names_renders_an_empty_module_and_types_refusals(generated in "module[a-z]{3,8}[.]ts", consumed in proptest::array::uniform4(proptest::bool::ANY)) {
+#[test]
+fn render_client_refuses_unsafe_names_renders_an_empty_module_and_types_refusals() {
+    use norn_testkit::hegel::{Database, Hegel, Settings, generators as gs};
+    Hegel::new(|tc| {
+        let generated = tc.draw(gs::from_regex("module[a-z]{3,8}[.]ts").fullmatch(true));
+        let consumed: [bool; 4] = tc.draw(gs::arrays(gs::booleans()));
         let slot = |body: Value| serde_json::json!({"payload": {"extensions": {"norn.v2/1.0.0": body}}});
         for (object, action, from, refused) in [("a.Item", "a.item.close", "m.ts", false), ("a.b.Item", "a.b.close_item", "m.ts", false), ("a.Item", "b.item", "m.ts", false), ("a.It*/em", "a.close", "m.ts", true), ("a.Item", "a.delete", "m.ts", true), ("a.ItemCall", "b.item", "m.ts", true), ("a.Decimal", "a.close", "m.ts", true), ("a.Item", "a.close", "m\u{2028}.ts", true), ("a.ItemRefusal", "b.item", "m.ts", true)] {
             assert!(render_client(&[slot(serde_json::json!({"object": {"name": object}})), slot(serde_json::json!({"action": {"contract": {"actionId": action}}}))], &from.replace("m.ts",&generated)).map_or(refused, |m| !refused && !m.contains("export interface B.") && m.contains("export interface ItemRow")), "{object} {action}");
@@ -782,5 +784,7 @@ proptest::proptest! {
             assert!(render_client(&docs,&generated).is_ok_and(|m| m.ends_with(&format!(", {{\"consumption\":\"{consumption}\",\"requiredConfirmation\":\"{confirmation}\"}})\n")) && m.contains(", type Masked") && m.contains("  readonly cost: Masked<number>\n") && m.contains(r#", {"cost":["a.secret"]}),"#)), "{bindings:?} {effect}");
         }
         assert!(render_client(&objects[3..], "m.ts").is_err_and(|error| error.contains("unknown consumption mode")));
-    }
+    })
+    .settings(Settings::new().test_cases(16).database(Database::Disabled))
+    .run();
 }

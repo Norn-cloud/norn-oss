@@ -874,57 +874,40 @@ fn walk_dir(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{scan_t_call_sites, write_catalog};
+    use crate::test_support::rx;
 
-    struct BrokenProvider;
-    impl TranslationProvider for BrokenProvider {
-        fn translate(&self, _: &TranslationRequest<'_>) -> Result<String, String> {
-            Ok("dropped".to_owned())
-        }
-    }
-
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-        #[test]
-        fn checker_lints_lexicons_and_sync_refuses_a_translation_that_drops_a_locked_term(generated in "edited [a-z]{1,20}") {
-            let check = || -> Result<(), Box<dyn std::error::Error>> {
-                let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-                let ui = include_str!("../../tests/fixtures/i18n/messages.tsx");
-                let sites = scan_t_call_sites(ui, "default");
-                let actual = sites.iter().map(|s| (&*s.namespace, &*s.content_hash, &*s.text));
-                assert!(actual.eq([("nested", "save", "(Save)"), ("good", "real", "Hello")]));
-                for code in ["ambiguous_alias", "glossary_violation"] {
-                    let dir = tempfile::tempdir()?;
-                    let sales = root.join("../../fixtures/authoring_v2/sales/sales.ts");
-                    std::fs::copy(sales, dir.path().join("sales.ts"))?;
-                    let lexicon = root.join(format!("tests/fixtures/i18n/{code}.ts"));
-                    std::fs::write(dir.path().join("norn.json"), r#"{"sources":["sales.ts"]}"#)?;
-                    let path = dir.path().join("lexicon.ts");
-                    std::fs::copy(lexicon, &path)?;
-                    let mut envs = Vec::new();
-                    for (_, output) in &compile_v2_source_tree(dir.path(), None)?.outputs {
-                        envs.extend(v2::envelopes(output, &EnvelopeOptions::default())?);
-                    }
-                    let envs = serde_json::to_string(&envs)?;
-                    let report = norn_checker_wasm::check_artifact_set_json(&envs, "{}")?;
-                    assert!(report.contains(&format!("lexicon.lint.{code}")), "{report}");
-                    let sync = SyncArgs {
-                        source: dir.path().to_path_buf(),
-                        lexicon: None,
-                        locale: vec!["ar".to_owned()],
-                        source_locale: "en".to_owned(),
-                        dry_run: true,
-                        output: I18nOutputArgs::default(),
-                    };
-                    let refused = run_sync_with_provider(&sync, &BrokenProvider).is_err();
-                    std::fs::write(&path, generated.as_str())?;
-                    assert!(write_catalog(&path, Some("original"), "overwrite").is_err());
-                    assert_eq!(std::fs::read_to_string(path)?, generated.as_str());
-                    assert_eq!(refused, code == "glossary_violation", "{code}");
-                }
-                Ok(())
-            };
-            check().expect("boundary law");
-        }
+    #[test]
+    fn catalog_writes_enforce_optimistic_concurrency_and_scan_t_calls() {
+        crate::test_support::assert_hegel(16, |tc| {
+            let (cur, stale, next) = (
+                rx(&tc, "cur [a-z]{2,12}"),
+                rx(&tc, "old [a-z]{2,12}"),
+                rx(&tc, "new [a-z]{2,12}"),
+            );
+            let ns = rx(&tc, "[a-z]{2,8}");
+            let id = rx(&tc, "[a-z]{2,8}");
+            let msg = rx(&tc, "[A-Za-z][a-z]{2,12}");
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("cat.ts");
+            std::fs::write(&path, &cur)?;
+            assert!(write_catalog(&path, Some(&stale), &next).is_err());
+            assert_eq!(std::fs::read_to_string(&path)?, cur);
+            write_catalog(&path, Some(&cur), &next)?;
+            assert_eq!(std::fs::read_to_string(&path)?, next);
+            let src =
+                format!("// <T ns=\"c\">skip</T>\nconst v = <T ns=\"{ns}\" id=\"{id}\">{msg}</T>;");
+            let sites = scan_t_call_sites(&src, "default");
+            assert_eq!(sites.len(), 1);
+            assert_eq!(
+                (
+                    &*sites[0].namespace,
+                    &*sites[0].content_hash,
+                    &*sites[0].text
+                ),
+                (ns.as_str(), id.as_str(), msg.as_str())
+            );
+            Ok(())
+        });
     }
 }

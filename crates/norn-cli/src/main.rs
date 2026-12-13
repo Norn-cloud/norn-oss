@@ -840,12 +840,11 @@ fn main() -> ExitCode {
     ExitCode::from(output.exit_code)
 }
 
-#[rustfmt::skip]
-#[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, reason = "HOST-TREE-EXCLUDE fixture assertions")]
+#[cfg(all(test, unix))]
 mod tests {
     //! HOST-TREE-EXCLUDE: the walk's exclusion order (Core 07, HOST-TREE-1).
     use super::test_support::TempWorkspace;
+    use norn_testkit::hegel::generators as gs;
 
     fn tree(name: &str) -> TempWorkspace {
         let workspace = TempWorkspace::new(name).unwrap();
@@ -853,64 +852,68 @@ mod tests {
         workspace
     }
 
-    fn digest(workspace: &TempWorkspace) -> Result<String, String> { super::source_digest(workspace.path()) }
+    fn digest(workspace: &TempWorkspace) -> Result<String, String> {
+        super::source_digest(workspace.path())
+    }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-        #[test]
-        fn hidden_entries_and_target_directories_are_skipped_but_a_file_named_target_counts(generated in "[.][a-z]{5,14}") {
+    #[test]
+    fn hidden_and_target_entries_are_skipped_while_visible_links_and_specials_refuse() {
+        use std::ffi::OsStr;
+        use std::os::unix::{ffi::OsStrExt as _, fs::symlink};
+        crate::test_support::assert_hegel(16, |tc| {
             let base = digest(&tree("base")).unwrap();
-            for (files, skipped) in [
-                (&[generated.as_str(), ".git/config", "src/.cache/blob", "target/debug/out", "src/target/nested"][..], true),
-                (&["src/target"][..], false),
-            ] {
-                let workspace = tree("files");
-                for file in files {
-                    workspace.write(file, "x").unwrap();
-                }
-                assert_eq!(digest(&workspace).unwrap() == base, skipped, "{files:?}");
+            let entries = tc.draw(
+                gs::vecs(gs::from_regex("(src/)?([.][a-z]{1,6}|target)/[a-z]{1,6}")).max_size(4),
+            );
+            let skipped = tree("skipped");
+            for entry in &entries {
+                skipped.write(entry, "x").unwrap();
             }
-        }
-        #[cfg(unix)]
-        #[test]
-        fn hidden_links_are_skipped_and_visible_links_specials_and_non_utf8_names_refuse(generated in "link[a-z]{4}") {
-            use std::ffi::OsStr;
-            use std::os::unix::{ffi::OsStrExt as _, fs::symlink};
-            let base = digest(&tree("link-base")).unwrap();
-            let hidden = tree("hidden-link");
-            symlink(hidden.path().join("src/lib.rs"), hidden.path().join(".link")).unwrap();
-            symlink(hidden.path().join("src"), hidden.path().join("src/.dir")).unwrap();
-            assert_eq!(digest(&hidden).unwrap(), base);
-            let unvisited = tree("hidden-dir");
-            std::fs::create_dir_all(unvisited.path().join(".git")).unwrap();
-            symlink(unvisited.path().join("src"), unvisited.path().join(".git/link")).unwrap();
-            let _optional = std::fs::write(unvisited.path().join(".git").join(OsStr::from_bytes(b"\xff")), b"x");
-            assert_eq!(digest(&unvisited).unwrap(), base);
-            for name in [generated.as_str(), "target"] {
-                let visible = tree(&format!("visible-{name}"));
-                symlink(visible.path().join("src"), visible.path().join(name)).unwrap();
-                assert!(digest(&visible).unwrap_err().contains("symlinks are refused"));
-            }
+            symlink(skipped.path().join("src"), skipped.path().join("src/.0")).unwrap();
+            assert_eq!(digest(&skipped), Ok(base.clone()), "{entries:?}");
+            let name = tc.draw(gs::from_regex("(src/)?([.]?l[a-z]{1,6}|target)"));
+            let linked = tree("linked");
+            symlink(linked.path().join("src/lib.rs"), linked.path().join(&name)).unwrap();
+            let hidden = name
+                .rsplit('/')
+                .next()
+                .is_some_and(|leaf| leaf.starts_with('.'));
+            let outcome = digest(&linked).map_err(|e| e.contains("symlinks are refused"));
+            assert_eq!(
+                outcome,
+                if hidden { Ok(base.clone()) } else { Err(true) },
+                "{name}"
+            );
+            let counted = tree("counted");
+            counted.write("src/target", "x").unwrap();
+            assert_ne!(digest(&counted), Ok(base.clone()));
             let socket = tree("socket");
-            let _listener = std::os::unix::net::UnixListener::bind(socket.path().join("src/sock")).unwrap();
-            let refused = digest(&socket).unwrap_err();
-            assert!(refused.contains("not a regular file"), "{refused}");
+            let _listener =
+                std::os::unix::net::UnixListener::bind(socket.path().join("src/sock")).unwrap();
+            assert!(digest(&socket).unwrap_err().contains("not a regular file"));
             let non_utf8 = tree("non-utf8");
             if std::fs::write(non_utf8.path().join(OsStr::from_bytes(b".\xff")), b"x").is_ok() {
                 assert!(digest(&non_utf8).unwrap_err().contains("non-UTF-8"));
             }
-            let (target, links) = (tree("symlink-root-target"), TempWorkspace::new("root-link").unwrap());
-            let link = links.path().join(generated.as_str());
-            symlink(target.path(), &link).unwrap();
-            let refused = super::source_digest(&link).unwrap_err();
-            assert!(refused.contains("symlinks are refused"), "{refused}");
-        }
+            let links = TempWorkspace::new("root-link").unwrap();
+            let root = links.path().join(name.replace('/', "_"));
+            symlink(linked.path(), &root).unwrap();
+            assert!(
+                super::source_digest(&root)
+                    .unwrap_err()
+                    .contains("symlinks are refused")
+            );
+            Ok(())
+        });
     }
 }
 
 #[cfg(test)]
 mod test_support {
+    use norn_testkit::hegel::{Database, HealthCheck, Hegel, Settings, TestCase};
     use std::path::{Path, PathBuf};
+
+    type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
 
     pub(crate) const TICKET_TS: &str = include_str!("../tests/fixtures/ticket.ts");
 
@@ -933,18 +936,41 @@ mod test_support {
             &self.path
         }
 
-        pub(crate) fn write(
-            &self,
-            relative: &str,
-            content: &str,
-        ) -> Result<PathBuf, Box<dyn std::error::Error>> {
+        pub(crate) fn write(&self, relative: &str, content: &str) -> Fallible<PathBuf> {
             let path = self.path.join(relative);
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
+            std::fs::create_dir_all(path.parent().unwrap_or(&self.path))?;
             std::fs::write(&path, content)?;
             Ok(path)
         }
+    }
+
+    pub(crate) fn assert_hegel(cases: u64, mut property: impl FnMut(TestCase) -> Fallible<()>) {
+        let settings = Settings::new()
+            .test_cases(cases)
+            .database(Database::Disabled)
+            .suppress_health_check([HealthCheck::TooSlow]);
+        Hegel::new(|tc| {
+            let outcome = property(tc);
+            assert!(outcome.is_ok(), "{outcome:?}");
+        })
+        .settings(settings)
+        .run();
+    }
+
+    pub(crate) fn rx(tc: &TestCase, pat: &str) -> String {
+        tc.draw(norn_testkit::hegel::generators::from_regex(pat).fullmatch(true))
+    }
+
+    pub(crate) fn flag(tc: &TestCase) -> bool {
+        tc.draw(norn_testkit::hegel::generators::booleans())
+    }
+
+    pub(crate) fn range(tc: &TestCase, lo: usize, hi: usize) -> usize {
+        tc.draw(
+            norn_testkit::hegel::generators::integers::<usize>()
+                .min_value(lo)
+                .max_value(hi),
+        )
     }
 
     pub(crate) fn repo_root() -> PathBuf {

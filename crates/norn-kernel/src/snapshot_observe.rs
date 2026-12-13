@@ -2736,8 +2736,6 @@ mod claim_standing_tests {
     use super::{ClaimStanding, PreparedClaim, standings_of};
     use crate::FactKey;
     use std::collections::{BTreeMap, BTreeSet};
-
-    /// The all-pairs definition the index replaced.
     fn reference<'a>(
         claims: &'a BTreeMap<FactKey, PreparedClaim>,
         fresh: &BTreeSet<&FactKey>,
@@ -2772,22 +2770,16 @@ mod claim_standing_tests {
             })
             .collect()
     }
-
-    /// INGEST-BATCH-1 / S7: the contribution index decides every claim's
-    /// standing exactly as the all-pairs scan did, over contributions with
-    /// supersession chains, fresh and retained claims, rival and shared
-    /// targets, and absent targets.
     #[test]
     fn indexed_claim_standing_matches_the_all_pairs_definition() {
-        let mut seed = 0x9e37_79b9_u32;
-        let mut next = |bound: u32| {
-            seed ^= seed << 13;
-            seed ^= seed >> 17;
-            seed ^= seed << 5;
-            seed % bound
-        };
-        norn_testkit::finite::check_property(0..200, |_round| {
-            let count = next(12) + 1;
+        norn_testkit::hegel::Hegel::new(|tc| {
+            let next = |bound: u32| {
+                tc.draw(
+                    norn_testkit::hegel::generators::integers::<u32>()
+                        .max_value(bound.saturating_sub(1)),
+                )
+            };
+            let count = next(12).saturating_add(1);
             let mut claims = BTreeMap::new();
             for n in 0..count {
                 let supersedes = (0..next(3)).map(|_| format!("c{}", next(count))).collect();
@@ -2809,7 +2801,8 @@ mod claim_standing_tests {
             }
             let fresh: BTreeSet<&FactKey> = claims.keys().filter(|_| next(2) == 0).collect();
             assert_eq!(standings_of(&claims, &fresh), reference(&claims, &fresh));
-        });
+        })
+        .run();
     }
 }
 
@@ -2819,11 +2812,13 @@ mod refused_view_tests {
     use crate::FactKey;
     use crate::decision_commit::TypeCatalog;
     use norn_ir::ObjectTypeDef;
-
     #[test]
     #[allow(clippy::unwrap_used, reason = "test fixtures require successful setup")]
     fn observed_delete_is_refused_when_the_effective_view_is_refused() {
-        norn_testkit::finite::check_property(["a", "actor-42", "tenant:other", "é"], |object_id| {
+        norn_testkit::hegel::Hegel::new(|tc| {
+            let object_id = tc.draw(norn_testkit::hegel::generators::from_regex(
+                "[a-zé][a-z0-9:é-]{0,11}",
+            ));
             let object: ObjectTypeDef = serde_json::from_value(serde_json::json!({
                 "name": "test.Counter", "properties": [{ "id": "total",
                     "type": { "kind": "integer" }, "protected": true }]
@@ -2841,6 +2836,7 @@ mod refused_view_tests {
             let refused = TypeCatalog::new([&plain]);
             assert!(refused.refuse_effective_view_for_test());
             assert!(reject_protected_observed_delete(&refused, &key).is_err());
-        });
+        })
+        .run();
     }
 }

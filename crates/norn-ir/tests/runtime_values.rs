@@ -5,13 +5,6 @@
     reason = "integration-test crate"
 )]
 
-//! exact runtime values. Decimals are the engine's 96-bit
-//! decimal (scale <= 28), parsed from token text, refused rather than
-//! rounded, written back as exact number tokens, and hashed as Norn1.
-//! The golden corpus (`tests/golden/runtime-decimals.json`) pins canonical
-//! forms and refusals; `wasm32` CI builds this crate, and the checker-wasm
-//! parity lane can replay the same corpus.
-
 use norn_ir::canonical::{canonical_json_of, canonicalize_json};
 use norn_ir::{Decimal, RuntimeValue, RuntimeValueError};
 use serde_json::Value;
@@ -50,10 +43,23 @@ fn golden_decimals_are_exact_and_canonical() {
         let actual = dec(&input).quantize(scale, mode).map(|n| n.canonical());
         assert_eq!(actual, expected, "{input} {scale} {mode:?}");
     }
+    crate::assert_hegel(256, |tc| {
+        let whole = tc.draw(hegel::generators::from_regex("-?(0|[1-9][0-9]{0,8})"));
+        let fraction = tc.draw(hegel::generators::from_regex("[0-9]{0,9}"));
+        let zeros = "0".repeat(usize::from(
+            tc.draw(hegel::generators::integers::<u8>().max_value(9)),
+        ));
+        let padded = format!("{whole}.{fraction}{zeros}");
+        let padded = padded.trim_end_matches('.');
+        let text = format!("{whole}.{fraction}");
+        let trimmed = text.trim_end_matches('0').trim_end_matches('.');
+        let expected = if trimmed == "-0" { "0" } else { trimmed };
+        let canonical = dec(padded).canonical();
+        assert_eq!(canonical, expected, "{padded}");
+        assert_eq!(dec(&canonical).canonical(), canonical);
+    });
 }
 
-/// Replay `checked_pow10_correct` over the entire input domain.
-/// Parsing decimal digits gives an oracle independent of multiplication.
 #[test]
 fn ledger_alignment_all_exponents() {
     use norn_ir::quantity_ledger::{canonical_parts, checked_pow10};
@@ -75,8 +81,9 @@ fn ledger_alignment_all_exponents() {
 fn ir_numbers_convert_by_shortest_text() {
     crate::check_property(-1000..=1000, |n| {
         let number = f64::from(n) / 10.0;
+        let ir = norn_ir::JsonValue::Number(number);
         assert_eq!(
-            RuntimeValue::from_ir(&norn_ir::JsonValue::Number(number)).expect("converts"),
+            RuntimeValue::from_ir(&ir).expect("conv"),
             RuntimeValue::Number(dec(&number.to_string()))
         );
         let wire = format!(r#"{{"a":[{n}.00],"b":{n}}}"#);
@@ -93,104 +100,129 @@ fn ir_numbers_convert_by_shortest_text() {
 #[test]
 fn an_in_memory_serde_json_value_never_silently_rounds() {
     crate::check_property(9_007_199_254_740_990_u64..=9_007_199_254_741_024, |n| {
-        let exact = RuntimeValue::from_json_text(r#"{"price":0.3000000000000000000000000001}"#)
-            .expect("parses");
+        let p = r#"{"price":0.3000000000000000000000000001}"#;
+        let exact = RuntimeValue::from_json_text(p).expect("parses");
         assert!(serde_json::to_value(&exact).is_err());
+        assert_eq!(serde_json::to_string(&exact).expect("text"), p);
+        let short =
+            RuntimeValue::from_json_text(r#"{"price":0.3,"big":9007199254740992}"#).expect("p");
+        let val = serde_json::to_value(&short).expect("conv");
         assert_eq!(
-            serde_json::to_string(&exact).expect("text"),
-            r#"{"price":0.3000000000000000000000000001}"#
-        );
-        let short = RuntimeValue::from_json_text(r#"{"price":0.3,"big":9007199254740992}"#)
-            .expect("parses");
-        let value = serde_json::to_value(&short).expect("converts");
-        assert_eq!(
-            value["price"].as_f64().map(f64::to_bits),
+            val["price"].as_f64().map(f64::to_bits),
             Some(0.3_f64.to_bits())
         );
         assert_eq!(
-            serde_json::from_value::<RuntimeValue>(value).expect("back"),
+            serde_json::from_value::<RuntimeValue>(val).expect("back"),
             short
         );
-        let integer = RuntimeValue::from_json_text(n.to_string()).expect("parses");
-        assert_eq!(
-            serde_json::to_value(&integer).expect("u64").as_u64(),
-            Some(n)
-        );
-        let huge = RuntimeValue::from_json_text("79228162514264337593543950335").expect("parses");
+        let int = RuntimeValue::from_json_text(n.to_string()).expect("p");
+        assert_eq!(serde_json::to_value(&int).expect("u64").as_u64(), Some(n));
+        let huge = RuntimeValue::from_json_text("79228162514264337593543950335").expect("p");
         assert!(serde_json::to_value(&huge).is_err());
     });
 }
 
 #[test]
 fn binary_conversion_never_reparses_through_serde_json() {
-    let value = RuntimeValue::from_json_text(
-        r#"{"x":0.9999999999999999,"list":[0.9999999999999999],"nested":{"y":0.9999999999999999}}"#,
-    )
-    .expect("parses");
-    let expected = "0.9999999999999999".parse::<f64>().expect("f64").to_bits();
-    let bits = |converted: &serde_json::Value, pointer: &str| {
-        converted
-            .pointer(pointer)
-            .and_then(serde_json::Value::as_f64)
-            .map(f64::to_bits)
-    };
-    let converted = serde_json::to_value(&value).expect("converts");
-    crate::check_property(["/x", "/list/0", "/nested/y"], |pointer| {
-        assert_eq!(bits(&converted, pointer), Some(expected), "{pointer}");
+    use hegel::generators as gs;
+    crate::assert_hegel(64, |tc| {
+        let exact = tc.draw(gs::booleans());
+        let number = if exact {
+            let whole = tc.draw(gs::integers::<i32>());
+            let half = tc.draw(gs::from_regex("5|25|125|0625").fullmatch(true));
+            format!("{whole}.{half}")
+        } else {
+            tc.draw(gs::from_regex("-?(0|[1-9][0-9]{0,11})\\.[0-9]{1,16}").fullmatch(true))
+        };
+        let float = number.parse::<f64>().expect("f64");
+        let text = format!(r#"{{"x":{number},"list":[{number}],"nested":{{"y":{number}}}}}"#);
+        let value = RuntimeValue::from_json_text(&text).expect("parses");
+        let map = std::collections::BTreeMap::from([("z".to_owned(), value.clone())]);
+        for (conv, ptr) in [
+            serde_json::to_value(&value).ok(),
+            serde_json::to_value(&map).ok(),
+        ]
+        .iter()
+        .zip(["/", "/z/"])
+        {
+            for path in ["x", "list/0", "nested/y"] {
+                let bits = conv.as_ref().map(|c| {
+                    c.pointer(&format!("{ptr}{path}"))
+                        .and_then(Value::as_f64)
+                        .map(f64::to_bits)
+                });
+                assert!(bits.is_some() || !exact, "{text}");
+                assert!(bits.is_none_or(|b| b == Some(float.to_bits())), "{text}");
+            }
+        }
     });
-    let map: std::collections::BTreeMap<String, RuntimeValue> =
-        std::collections::BTreeMap::from([("z".to_owned(), value)]);
-    let converted = serde_json::to_value(&map).expect("converts");
-    assert_eq!(bits(&converted, "/z/x"), Some(expected));
 }
 
 #[test]
 fn a_pointer_selects_an_array_item_only_by_an_rfc_6901_index() {
-    let items = RuntimeValue::from_json_text(r#"["a","b"]"#).expect("parses");
-    let at = |pointer: &str| items.pointer(pointer).cloned();
-    assert_eq!(at("/0"), Some(RuntimeValue::String("a".to_owned())));
-    assert_eq!(at("/1"), Some(RuntimeValue::String("b".to_owned())));
-    crate::check_property(["/01", "/+1", "/-1", "/00", "/", "/2"], |pointer| {
-        assert_eq!(at(pointer), None, "{pointer}");
+    use hegel::generators as gs;
+    crate::assert_hegel(64, |tc| {
+        let len = tc.draw(gs::integers::<usize>().max_value(12));
+        let raw = format!("{:?}", (0..len).collect::<Vec<_>>());
+        let items = RuntimeValue::from_json_text(raw).expect("parses");
+        let i = tc.draw(gs::integers::<usize>().max_value(len));
+        let want = (i < len).then(|| RuntimeValue::from_json_text(i.to_string()).expect("item"));
+        assert_eq!(items.pointer(&format!("/{i}")).cloned(), want);
+        for bad in [
+            format!("/0{i}"),
+            format!("/+{i}"),
+            format!("/-{i}"),
+            "/".into(),
+        ] {
+            assert_eq!(items.pointer(&bad), None, "{bad}");
+        }
+        let obj = RuntimeValue::from_json_text(format!(r#"{{"0{i}":"x","{i}":"y"}}"#)).expect("p");
+        for (ptr, m) in [(format!("/0{i}"), "x"), (format!("/{i}"), "y")] {
+            assert_eq!(
+                obj.pointer(&ptr),
+                Some(&RuntimeValue::String(m.to_owned())),
+                "{ptr}"
+            );
+        }
     });
-    let object = RuntimeValue::from_json_text(r#"{"01":"x","1":"y"}"#).expect("parses");
-    for (pointer, member) in [("/01", "x"), ("/1", "y")] {
-        let expected = Some(RuntimeValue::String(member.to_owned()));
-        assert_eq!(object.pointer(pointer).cloned(), expected, "{pointer}");
-    }
 }
 
 #[test]
 fn fact_changes_decode_exactly_and_refuse_foreign_members_even_when_null() {
+    use hegel::generators as gs;
     use norn_ir::FactChange;
-    let precise = "0.3000000000000000000000000001";
-    crate::check_property(
-        [
-            (precise, RuntimeValue::Number(dec(precise))),
-            ("null", RuntimeValue::Null),
-        ],
-        |(raw, expected)| {
-            let text = format!(
-                r#"{{"op":"set","objectType":"T","key":"1","property":"p","value":{raw}}}"#
-            );
-            let FactChange::Set { value, .. } = serde_json::from_str(&text).expect("decodes")
-            else {
-                panic!("a set");
-            };
-            assert_eq!(value, expected, "{text}");
-        },
-    );
-    for refused in [
+    let set = |raw: &str| {
+        let text =
+            format!(r#"{{"op":"set","objectType":"T","key":"1","property":"p","value":{raw}}}"#);
+        let FactChange::Set { value, .. } = serde_json::from_str(&text).expect("decodes") else {
+            panic!("a set");
+        };
+        value
+    };
+    let refused = |text: &str| assert!(serde_json::from_str::<FactChange>(text).is_err(), "{text}");
+    let rows = [
         r#"{"op":"delete","objectType":"T","key":"1","values":null}"#,
         r#"{"op":"create","objectType":"T","key":"1"}"#,
         r#"{"op":"create","objectType":"T","key":"1","values":null}"#,
         r#"{"op":"transition","objectType":"T","key":"1","lifecycle":"s","transition":1}"#,
         r#"{"op":"teleport","objectType":"T","key":"1"}"#,
         r#"{"op":"delete","objectType":"T","key":"1","extra":1}"#,
-    ] {
-        assert!(
-            serde_json::from_str::<FactChange>(refused).is_err(),
-            "{refused}"
-        );
-    }
+    ];
+    crate::check_property(rows, refused);
+    let precise = "0.3000000000000000000000000001";
+    assert_eq!(set(precise), RuntimeValue::Number(dec(precise)));
+    assert_eq!(set("null"), RuntimeValue::Null);
+    crate::assert_hegel(128, |tc| {
+        let number = tc.draw(gs::from_regex("-?(0|[1-9][0-9]{0,13})(\\.[0-9]{1,14})?"));
+        assert_eq!(set(&number), RuntimeValue::Number(dec(&number)), "{number}");
+        let member = tc.draw(gs::from_regex("[a-z][a-zA-Z]{0,8}"));
+        tc.assume(member != "op" && member != "key");
+        let op = tc.draw(gs::from_regex("[a-z]{1,10}"));
+        tc.assume(!["create", "set", "delete", "transition"].contains(&op.as_str()));
+        let foreign = tc.draw(gs::sampled_from(&["null", "1", "{}", "[]", r#""s""#][..]));
+        refused(&format!(
+            r#"{{"op":"delete","objectType":"T","key":"1","{member}":{foreign}}}"#
+        ));
+        refused(&format!(r#"{{"op":"{op}","objectType":"T","key":"1"}}"#));
+    });
 }

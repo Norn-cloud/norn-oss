@@ -9,34 +9,6 @@
     reason = "conformance corpus test: the tally is printed and failures panic"
 )]
 
-//! IBM General Decimal Arithmetic testcases (dectest 2.62) against
-//! `norn_ir::runtime::Decimal`.
-//!
-//! The testcases are not vendored: their licence is unresolved, so
-//! `scripts/importers/erpnext_runtime.py` fetches the pinned
-//! `speleotrove.com/decimal/dectest.zip` outside the tree, checks its digest
-//! and each member's, and `scripts/ci/rust-nextest.sh` hands the directory over in
-//! `NORN_UPSTREAM_FIXTURE_DIR` like every other upstream test input.
-//!
-//! Claimed subset, the operations `Decimal` has:
-//! - **parse** (`toSci`, `toEng`, `apply`): `Decimal::parse` accepts exactly the
-//!   JSON number grammar. Every operand outside it (`NaN`, `Inf`, `.5`, `1.`,
-//!   `+1`, `01`, inner spaces) must be refused. Deliberate divergence: as a
-//!   JSON text, RFC 8259 whitespace around the number is accepted. A JSON number whose exact value is in
-//!   range (96-bit coefficient, scale at most 28) must read back as that value,
-//!   in canonical text; one out of range must be refused, never rounded.
-//! - **add**, **subtract**: `checked_add`/`checked_sub` return the exact result
-//!   when it is in range, and `None` otherwise.
-//! - **compare**: `Ord` agrees with the testcase.
-//!
-//! Skipped with a reason, never silently: every other operation (multiply,
-//! divide, rounding, quantize, ...: `Decimal` has none of them); results the
-//! testcase rounds to its context precision (`Inexact`, `Overflow`,
-//! `Underflow`; Norn never rounds); special values (`NaN`, `Infinity`; Norn has
-//! none); and arithmetic on operands outside JSON syntax or Norn's range.
-//! The expected value comes from an exact decimal reader in this file, not
-//! from `Decimal` itself.
-
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -88,7 +60,6 @@ fn read_pinned(name: &str) -> String {
     String::from_utf8(bytes).expect("dectest files are ASCII")
 }
 
-/// One testcase line: `id operation operand... -> result condition...`.
 struct Case {
     id: String,
     operation: String,
@@ -97,7 +68,6 @@ struct Case {
     conditions: Vec<String>,
 }
 
-/// Split a line into tokens; quotes (`'` or `"`, doubled to escape) group.
 fn tokens(line: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut chars = line.chars().peekable();
@@ -172,10 +142,8 @@ fn cases(text: &str) -> Vec<Case> {
     out
 }
 
-/// RFC 8259 §2 insignificant whitespace.
 const JSON_WHITESPACE: [char; 4] = [' ', '\t', '\n', '\r'];
 
-/// Whether `text` is one JSON number token (RFC 8259 §6).
 fn json_number(text: &str) -> bool {
     let bytes = text.as_bytes();
     let mut at = 0;
@@ -214,8 +182,6 @@ fn json_number(text: &str) -> bool {
     at == bytes.len()
 }
 
-/// An exact decimal read independently of `Decimal`: `digits × 10^exponent`,
-/// normalized (no leading or trailing zeros; zero is empty digits).
 #[derive(Debug, PartialEq, Eq)]
 struct Exact {
     negative: bool,
@@ -224,7 +190,6 @@ struct Exact {
 }
 
 impl Exact {
-    /// A finite dectest numeric string (`-1.20E+3`, `0E-7`), or `None`.
     fn read(text: &str) -> Option<Self> {
         let (negative, body) = match text.as_bytes().first() {
             Some(b'-') => (true, &text[1..]),
@@ -266,8 +231,6 @@ impl Exact {
         })
     }
 
-    /// Whether `Decimal` can hold the value: scale at most 28 and a
-    /// coefficient below 2^96.
     fn in_range(&self) -> bool {
         if self.digits.is_empty() {
             return true;
@@ -280,7 +243,6 @@ impl Exact {
         coefficient.len() <= 29 && coefficient.parse::<u128>().is_ok_and(|c| c < 1 << 96)
     }
 
-    /// Canonical plain text: `-12.5`, `0.001`, `1200`, `0`.
     fn canonical(&self) -> String {
         if self.digits.is_empty() {
             return "0".to_owned();
@@ -302,7 +264,6 @@ impl Exact {
     }
 }
 
-/// Conditions under which the testcase result is not the exact value.
 const ROUNDING: [&str; 5] = [
     "inexact",
     "overflow",
@@ -491,4 +452,19 @@ fn dectest_cases_hold_for_the_claimed_decimal_operations() {
         tally.failed.join("\n")
     );
     assert!(passed >= 2000, "only {passed} dectest cases ran");
+    crate::assert_hegel(512, |tc| {
+        let text = tc.draw(hegel::generators::from_regex(
+            r"[ \t]?[-+]?(0|[1-9][0-9]{0,30}|0[0-9]{1,3})?(\.[0-9]{0,30})?([eE][-+]?[0-9]{1,2})?[\n\r]?",
+        ));
+        let case = Case {
+            id: "generated".to_owned(),
+            operation: "tosci".to_owned(),
+            operands: vec![text.clone()],
+            result: text.trim_matches(JSON_WHITESPACE).to_owned(),
+            conditions: Vec::new(),
+        };
+        let mut generated = Tally::default();
+        run_parse(&case, &mut generated);
+        assert_eq!(generated.failed, Vec::<String>::new());
+    });
 }

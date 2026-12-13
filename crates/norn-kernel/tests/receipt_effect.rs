@@ -5,14 +5,9 @@
     clippy::pedantic,
     reason = "integration-test crate: fixture helpers unwrap and index"
 )]
-//! RECEIPT-EFFECT-1: a `fire_transition` with `acceptReceipt` consumes one
-//! authenticated, accepted `FunctionReceipt` and fires the run's resolving
-//! transition in one commit. Replay, a receipt of another run or generation,
-//! and a refused transition each leave the run, its delivery and the ledger
-//! unchanged.
 use crate::support::{
-    AllowAction as Allow, commit_writes, demo_scope as scope, fact_values, j, main_turn, put_fact,
-    rec,
+    AllowAction as Allow, assert_hegel, commit_writes, demo_scope as scope, fact_values, j, key,
+    main_turn, put_fact, rec,
 };
 use norn_ir::function::{Digest, FunctionOutcome, FunctionReceipt, RunRef, SuccessOutcome};
 use norn_ir::{ActionRoot, ObjectTypeDef, RuntimeValue};
@@ -48,14 +43,11 @@ fn decide_action() -> ActionRoot {
         manifest().0
     ))
 }
-/// The issued receipt and its persisted acceptance, as a host keeps them.
 #[derive(Clone)]
 struct Issued {
     receipt: FunctionReceipt,
     acceptance: Acceptance,
 }
-/// A run cell whose receipt store authenticates by digest; consumption is the
-/// cell's own pending-delivery state, never the store's.
 struct ReceiptCell {
     cell: Cell,
     issued: BTreeMap<String, Issued>,
@@ -125,8 +117,6 @@ fn decide<'a>(action: &'a ActionRoot, run: &str, receipt: &str, key: &str) -> Ac
         trace: None,
     }
 }
-/// A run waiting in `awaiting_perform_ask` with its decision command performed
-/// (its result delivery pending) under `generation`.
 fn waiting_run(cell: &mut ReceiptCell, run: &str, generation: u64) {
     cell.cell
         .commit(CellCommit {
@@ -148,7 +138,6 @@ fn waiting_run(cell: &mut ReceiptCell, run: &str, generation: u64) {
         .unwrap();
     assert!(cell.cell.perform().unwrap().is_some());
 }
-/// The cell issues an accepted decision receipt for `run`'s command.
 fn issue(cell: &mut ReceiptCell, run: &str, generation: u64, choice: &str) -> String {
     let summary = BTreeMap::from([("choice".to_owned(), RuntimeValue::String(choice.to_owned()))]);
     issue_summary(cell, run, generation, summary)
@@ -212,7 +201,6 @@ fn issue_summary(
     );
     digest.0
 }
-/// Rewrites `run`'s status directly, outside its lifecycle.
 fn set_status(cell: &mut ReceiptCell, run: &str, status: &str) {
     let version = cell.load(&FactKey::new(RUN, run)).unwrap().version;
     cell.cell
@@ -238,7 +226,8 @@ fn assert_stationary(cell: &mut ReceiptCell, ledger: usize, status: &str, pendin
 }
 #[test]
 fn transition_consumes_its_receipt_once_and_fences_prior_delivery() {
-    norn_testkit::finite::check_property(["a", "actor-42", "tenant:other", "é"], |request_key| {
+    assert_hegel(|tc| {
+        let request_key: &str = &key(&tc);
         let types = run_types();
         let catalog = TypeCatalog::new(&types);
         let action = decide_action();
@@ -281,7 +270,8 @@ fn transition_consumes_its_receipt_once_and_fences_prior_delivery() {
 }
 #[test]
 fn refused_evidence_or_transition_leaves_the_delivery_pending() {
-    norn_testkit::finite::check_property(["a", "actor-42", "tenant:other", "é"], |request_key| {
+    assert_hegel(|tc| {
+        let request_key: &str = &key(&tc);
         let types = run_types();
         let catalog = TypeCatalog::new(&types);
         let action = decide_action();

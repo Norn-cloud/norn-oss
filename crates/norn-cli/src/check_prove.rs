@@ -270,19 +270,30 @@ fn build_sidecar_with_solver(
     proof::sidecar(&grading, receipt, &pins).ok()
 }
 
-#[rustfmt::skip]
 #[cfg(test)]
 #[allow(clippy::expect_used, reason = "context parser unit test")]
 mod tests {
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-        #[test]
-        fn parse_context_parts_preserves_tenant_and_rejects_malformed(generated in "t_[a-z]{4,10}") {
-            let cases = [(r#"{"base":[],"registry":[],"tenant":{"tenantId":"t_demo","namespace":"acme"}}"#, Some(Some((generated.as_str(), "acme")))), ("null", Some(None)), (r#"{"tenant":123}"#, None)];
-            for (raw, expected) in cases {
-                let got = super::parse_context_parts(&raw.replace("t_demo",&generated)).map(|c| c.tenant.map(|t| (t.tenant_id, t.namespace)));
-                assert_eq!(got.as_ref().map(|o| o.as_ref().map(|(a, b)| (a.as_str(), b.as_str()))), expected);
-            }
-        }
+    use norn_testkit::hegel::generators as gs;
+    #[test]
+    fn parse_context_parts_preserves_tenant_and_rejects_malformed() {
+        crate::test_support::assert_hegel(32, |tc| {
+            let tid = tc.draw(gs::from_regex("t_[a-z0-9]{1,12}").fullmatch(true));
+            let ns = tc.draw(gs::from_regex("[a-z]{1,12}").fullmatch(true));
+            let bad = tc.draw(gs::integers::<u16>());
+            let valid = serde_json::json!({"base":[],"registry":[],"tenant":{"tenantId":tid,"namespace":ns}}).to_string();
+            let got = super::parse_context_parts(&valid)
+                .map(|c| c.tenant.map(|t| (t.tenant_id, t.namespace)));
+            assert_eq!(got, Some(Some((tid, ns))));
+            assert_eq!(
+                super::parse_context_parts("null").map(|c| c.tenant.is_none()),
+                Some(true)
+            );
+            assert!(super::parse_context_parts(&format!(r#"{{"tenant":{bad}}}"#)).is_none());
+            assert!(
+                super::parse_context_parts(&format!(r#"{{"tenant":{{"tenantId":"{bad}"}}}}"#))
+                    .is_none()
+            );
+            Ok(())
+        });
     }
 }

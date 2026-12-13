@@ -199,12 +199,12 @@ mod tests {
     )]
 
     use super::*;
+    use norn_testkit::hegel::generators as gs;
 
     const DECIDE: &str =
         include_str!("../../../fixtures/rule-ir-v2/valid/reorder-decision.rule.json");
     const HELPER: &str =
         include_str!("../../../fixtures/rule-ir-v2/valid/reorder-priority.rule.json");
-    const INPUT: &str = r#"{"slice":{"sku":{"skuId":"sku-1","onHand":5,"reorderPoint":10,"status":"active"}},"event":{"quantity":100,"unitCost":50}}"#;
 
     fn envelope(text: &str) -> ArtifactEnvelope {
         serde_json::from_str(text).expect("fixture should decode")
@@ -225,48 +225,49 @@ mod tests {
     /// offline, exactly as the cell's evaluator admits the same closure.
     #[test]
     fn oracle_a_decision_evaluates_with_its_sub_decision_closure() {
-        let set = [envelope(DECIDE), envelope(HELPER)];
-        let json = format!("[{DECIDE},{HELPER}]");
-        let offline = prepare(&set, &json).expect("the closure resolves");
-        let output = offline.run(INPUT, 1_000_000).expect("evaluates");
-        assert_eq!(offline.run(INPUT, 1_000_000).as_ref(), Ok(&output));
-        let subs = BTreeMap::from([(
-            set[1].artifact_id.clone(),
-            rule_root(&set[1]).expect("rule"),
-        )]);
-        let cell = AdmittedDecision::admit(
-            &rule_root(&set[0]).expect("rule"),
-            &subs,
-            DecisionBinding {
-                profile_id: norn_expr::check::CHECKER_PROFILE.to_owned(),
-                environment_hash: "sha256:test".to_owned(),
-            },
-        )
-        .expect("admits");
-        let cell = OfflineDecision {
-            decision: cell,
-            closure_digest: String::new(),
-        };
-        assert_eq!(cell.run(INPUT, 1_000_000), Ok(output));
-        let abi: Value = serde_json::from_str(
-            &norn_checker_wasm::rule_closure_json(&json, &set[0].artifact_id).expect("abi"),
-        )
-        .expect("json");
-        assert_eq!(
-            abi["subDecisions"][&set[1].artifact_id]["version"],
-            set[1].version.as_str()
-        );
-        assert_eq!(
-            Some(offline.closure_digest()),
-            abi["closureDigest"].as_str()
-        );
-
-        let refused = prepare(&[envelope(DECIDE)], &format!("[{DECIDE}]"))
-            .err()
-            .expect("refused");
-        assert!(
-            refused.contains("retail.reorder_priority.rule"),
-            "{refused}"
-        );
+        crate::test_support::assert_hegel(24, |tc| {
+            let value = || tc.draw(gs::integers::<u32>().max_value(10_000));
+            let input = serde_json::json!({
+                "slice": {"sku": {"skuId": "sku-1", "onHand": value(), "reorderPoint": value(), "status": "active"}},
+                "event": {"quantity": value(), "unitCost": value()}
+            })
+            .to_string();
+            let set = [envelope(DECIDE), envelope(HELPER)];
+            let json = format!("[{DECIDE},{HELPER}]");
+            let offline = prepare(&set, &json)?;
+            let output = offline.run(&input, 1_000_000);
+            assert_eq!(offline.run(&input, 1_000_000), output);
+            let subs = BTreeMap::from([(set[1].artifact_id.clone(), rule_root(&set[1])?)]);
+            let cell = AdmittedDecision::admit(
+                &rule_root(&set[0])?,
+                &subs,
+                DecisionBinding {
+                    profile_id: norn_expr::check::CHECKER_PROFILE.to_owned(),
+                    environment_hash: "sha256:test".to_owned(),
+                },
+            )
+            .expect("admits");
+            let cell = OfflineDecision {
+                decision: cell,
+                closure_digest: String::new(),
+            };
+            assert_eq!(cell.run(&input, 1_000_000), output);
+            let abi: Value = serde_json::from_str(
+                &norn_checker_wasm::rule_closure_json(&json, &set[0].artifact_id).expect("abi"),
+            )?;
+            let sub_version = &abi["subDecisions"][&set[1].artifact_id]["version"];
+            assert_eq!(sub_version, set[1].version.as_str());
+            assert_eq!(
+                abi["closureDigest"].as_str(),
+                Some(offline.closure_digest())
+            );
+            let refused = prepare(&[envelope(DECIDE)], &format!("[{DECIDE}]"));
+            let refused = refused.err().ok_or("refused")?;
+            assert!(
+                refused.contains("retail.reorder_priority.rule"),
+                "{refused}"
+            );
+            Ok(())
+        });
     }
 }

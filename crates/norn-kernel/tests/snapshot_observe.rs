@@ -86,7 +86,7 @@ fn model(transitions: &[Value]) -> ObjectTypeDef {
     jv(json!({
         "name":ORDER, "properties":[{"id":"amount","type":{"kind":"integer"},"default":"0"},
         {"id":"status","type":{"kind":"enum","values":[{"value":"draft"},{"value":"submitted"},
-         {"value":"pending"},{"value":"review"},{"value":"approved"},{"value":"cancelled"}]},"default":"draft"}],
+        {"value":"pending"},{"value":"review"},{"value":"approved"},{"value":"cancelled"}]},"default":"draft"}],
         "lifecycles":[{"property":"status","initial":["draft"],"terminal":["approved","cancelled"],"transitions":transitions}]
     }))
 }
@@ -199,7 +199,7 @@ enum Edit {
     Capture(i64),
     Delete(Option<&'static str>),
 }
-fn history(steps: &[Edit]) {
+fn check_history(steps: &[Edit]) {
     let ty = model(&[transition("approve", "draft", "approved")]);
     let catalog = TypeCatalog::new([&ty]);
     let key = fk(ORDER, "SO-1");
@@ -273,7 +273,7 @@ fn history(steps: &[Edit]) {
 #[test]
 fn observed_delete_and_recreate_follow_the_tombstone_history() {
     use Edit::{Capture, Delete};
-    history(&[
+    check_history(&[
         Delete(None),
         Capture(5),
         Delete(Some("cancelled")),
@@ -293,7 +293,7 @@ fn observed_delete_and_recreate_follow_the_tombstone_history() {
                 ]))
             })
             .collect();
-        history(&edits);
+        check_history(&edits);
     })
     .run();
 }

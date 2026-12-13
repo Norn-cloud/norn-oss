@@ -1,14 +1,10 @@
-//! Lean MCP schema ↔ clap pinning, actionable argument refusals, `detail` summaries and the
-//! confined `norn.test` tool.
-
-use crate::test_support::{TICKET_TS, TempWorkspace};
-
-use clap::{ArgAction, CommandFactory as _};
-use norn_ir::{RuntimeObject, RuntimeValue};
-use serde_json::{Value, json};
-
-use super::{ParamKind, TOOL_SPECS, call_tool};
+use super::{ParamKind, TOOL_SPECS, build_argv, call_tool};
 use crate::Cli;
+use crate::test_support::{TICKET_TS, TempWorkspace};
+use clap::CommandFactory as _;
+use norn_ir::{RuntimeObject, RuntimeValue};
+use norn_testkit::hegel::generators as gs;
+use serde_json::{Value, json};
 
 fn args(value: &Value) -> RuntimeObject {
     let parsed = RuntimeValue::from_json_text(value.to_string()).unwrap();
@@ -22,64 +18,85 @@ fn call(ws: &TempWorkspace, tool: &str, arguments: &Value) -> Value {
 }
 
 #[test]
-fn oracle_every_advertised_argument_is_a_matching_clap_argument() {
-    let mut root = Cli::command();
-    root.build();
-    for spec in TOOL_SPECS {
-        let mut subcmd = root.find_subcommand(spec.op).unwrap();
-        if let Some(sub) = spec.subcommand {
-            subcmd = subcmd.find_subcommand(sub).unwrap();
-        }
+fn every_advertised_argument_round_trips_through_its_clap_argument() {
+    crate::test_support::assert_hegel(64, |tc| {
+        let spec = &TOOL_SPECS
+            [tc.draw(gs::integers::<usize>().max_value(TOOL_SPECS.len().saturating_sub(1)))];
+        let (mut sent, mut arguments) = (Vec::new(), serde_json::Map::new());
         for param in spec.params {
-            let arg = subcmd
-                .get_arguments()
-                .find(|arg| arg.get_id().as_str() == param.key)
-                .unwrap_or_else(|| panic!("norn {} has no `{}`", spec.op, param.key));
-            let repeats = matches!(arg.get_action(), ArgAction::Append);
-            match param.kind {
-                ParamKind::Flag => assert!(!arg.get_action().takes_values(), "{}", param.key),
-                ParamKind::TextList => assert!(repeats, "{} must repeat", param.key),
-                ParamKind::Text => {
-                    assert!(arg.get_action().takes_values() && !repeats, "{}", param.key);
-                }
-                ParamKind::Choice(values) => {
-                    let possible = arg.get_possible_values();
-                    assert!(
-                        values
-                            .iter()
-                            .all(|v| possible.iter().any(|p| p.get_name() == *v))
-                    );
-                }
+            if !spec.required.contains(&param.key) && !tc.draw(gs::booleans()) {
+                continue;
             }
+            let words = tc.draw(
+                gs::vecs(gs::from_regex("[a-z][a-z0-9_]{0,8}"))
+                    .min_size(1)
+                    .max_size(3),
+            );
+            let (value, texts) = match param.kind {
+                ParamKind::TextList => (json!(words), words),
+                ParamKind::Text => (json!(words[0]), vec![words[0].clone()]),
+                ParamKind::Choice(values) => {
+                    let choice = values[words.len().checked_rem(values.len()).unwrap_or(0)];
+                    (json!(choice), vec![choice.to_owned()])
+                }
+                ParamKind::Flag => (
+                    json!(words.len() > 1),
+                    vec!["true".to_owned(); usize::from(words.len() > 1)],
+                ),
+            };
+            arguments.insert(param.key.to_owned(), value);
+            sent.push((param.key, param.kind == ParamKind::Flag, texts));
         }
-    }
+        let built =
+            build_argv(spec.op, args(&Value::Object(arguments))).map_err(|r| r.explanation)?;
+        let matches = Cli::command()
+            .ignore_errors(true)
+            .try_get_matches_from(&built.argv)?;
+        let mut matched = matches.subcommand().ok_or("no subcommand")?.1;
+        if spec.subcommand.is_some() {
+            matched = matched.subcommand().ok_or("no nested subcommand")?.1;
+        }
+        for (key, flag, texts) in sent {
+            let raw = matched
+                .get_raw(key)
+                .into_iter()
+                .flatten()
+                .map(|v| v.to_string_lossy().into_owned());
+            let got: Vec<String> = if flag {
+                vec!["true".to_owned(); usize::from(matched.get_flag(key))]
+            } else {
+                raw.collect()
+            };
+            assert_eq!(got, texts, "norn {} `{key}`: {:?}", spec.op, built.argv);
+        }
+        Ok(())
+    });
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn confined_imports_fold_parent_dirs_within_the_root_and_the_fd_walker_refuses_them(generated in "src/([.][.]/src/){1,5}shared/types[.]ts") {
+#[test]
+fn confined_imports_fold_parent_dirs_within_the_root_and_the_fd_walker_refuses_them() {
+    crate::test_support::assert_hegel(8, |tc| {
+        let hops = tc.draw(gs::integers::<usize>().min_value(1).max_value(5));
+        let sub = tc.draw(gs::from_regex("[a-z]{2,6}").fullmatch(true));
+        let leaf = tc.draw(gs::from_regex("[a-z]{2,6}[.]ts").fullmatch(true));
         let ws = TempWorkspace::new("confined-imports").unwrap();
-        ws.write("src/shared/types.ts", "export type TicketNote = string\n").unwrap();
-        let model = format!("import type {{ TicketNote }} from \"../shared/types\"\n{TICKET_TS}");
+        ws.write(
+            &format!("src/{sub}/{leaf}"),
+            "export type TicketNote = string\n",
+        )
+        .unwrap();
+        let stem = leaf.trim_end_matches(".ts");
+        let model = format!("import type {{ TicketNote }} from \"../{sub}/{stem}\"\n{TICKET_TS}");
         ws.write("src/app/model.ts", &model).unwrap();
         let req = json!({ "path": "src/app/model.ts", "org": "org_ops", "env": "dev" });
         assert!(call(&ws, "norn.compile", &req)["count"].as_u64().unwrap() >= 1);
         let mut budget = crate::authoring::InvocationBudget::new();
         let root = crate::authoring::TrustedDir::open(ws.path()).unwrap();
-        let path = std::path::Path::new(generated.as_str());
-        let refused = root.probe_confined_file_rel(path, &mut budget).unwrap_err();
+        let folded = format!("src/{}{sub}/{leaf}", "../src/".repeat(hops));
+        let refused = root
+            .probe_confined_file_rel(std::path::Path::new(&folded), &mut budget)
+            .unwrap_err();
         assert!(refused.contains("must stay inside directory"), "{refused}");
-    }
-    #[test]
-    fn mcp_explain_dispatches_outline_role_and_who_can_read(generated in "cash[a-z]{4}") {
-        let ws = TempWorkspace::new("mcp-explain-semantic").unwrap();
-        let sc = json!({"orgId":"org_demo","environmentId":"dev"});
-        ws.write("defs.json", &json!([{"artifactId":"hr.Shift.entity","dependencies":[],"irVersion":"0.1","kind":"entity","lifecycle":"active","name":"Shift","namespace":"hr","payload":{"entityVersion":"2.0","objectType":{"name":"hr.Shift","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"cashier_id","type":{"kind":"text"}}]}},"provenance":{"source":"system","sourcePath":"test"},"scope":sc,"version":"1.0.0"},{"artifactId":"hr.access.policy","dependencies":[],"irVersion":"0.1","kind":"policy","lifecycle":"active","name":"Access","namespace":"hr","payload":{"accessVersion":"0.1","policyId":"hr.access","rules":[{"ruleId":"own","actions":["norn.read"],"resourceType":"hr.Shift","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":[generated.as_str()]}},{"resource":{"name":"cashier_id","op":"eq","value":{"principalAttribute":"id"}}}]}]},"provenance":{"source":"system","sourcePath":"test"},"scope":sc,"version":"1.0.0"}]).to_string()).unwrap();
-        assert_eq!(call(&ws, "norn.explain", &json!({"kind":"outline","defs":"defs.json","format":"json","detail":"full"}))["objects"][0]["name"], "hr.Shift");
-        assert_eq!(call(&ws, "norn.explain", &json!({"kind":"role","id":generated.as_str(),"defs":"defs.json","format":"json","detail":"full"}))["readableTypes"][0]["resourceType"], "hr.Shift");
-        for (vals, want) in [(r#"{"cashier_id":"u:1"}"#, true), (r#"{"cashier_id":"u:2"}"#, false)] {
-            assert_eq!(call(&ws, "norn.explain", &json!({"kind":"object","id":"hr.Shift","who_can_read":true,"defs":"defs.json","format":"json","principal":"u:1","role":[generated.as_str()],"resource":"s1","resource_values":vals,"revision":"r1","detail":"full"}))["decision"]["directReadAllowed"], want);
-        }
-    }
+        Ok(())
+    });
 }

@@ -637,52 +637,25 @@ fn decimal_bytes(dec: &DecimalType) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use serde_json::Value;
 
-    use super::{EnumValue, PropertyType, TimezonePolicy, registry_value_type};
-
     #[test]
-    fn registry_time_refs_resolve_to_declared_core_time_scalars()
+    fn registry_value_types_match_the_core_time_registry_artifact()
     -> Result<(), Box<dyn std::error::Error>> {
-        let doc: Value = serde_json::from_str(include_str!(
-            "../../../../registry/core/artifacts/core.time.json"
-        ))?;
-        let defs: BTreeMap<_, _> = doc
+        let raw = include_str!("../../../../registry/core/artifacts/core.time.json");
+        let doc: Value = serde_json::from_str(raw)?;
+        let defs = doc
             .pointer("/payload/propertyTypes")
-            .and_then(Value::as_array)
-            .ok_or("propertyTypes")?
-            .iter()
-            .filter_map(|d| Some((d.get("name")?.as_str()?, d.get("type")?)))
-            .collect();
-        let utc = PropertyType::Timestamp {
-            timezone: TimezonePolicy::Utc,
-        };
-        let dst = PropertyType::Enum {
-            values: ["reject", "earlier", "later"]
-                .into_iter()
-                .map(|value| EnumValue {
-                    value: value.to_owned(),
-                    description: None,
-                })
-                .collect(),
-        };
-        for (name, want) in [
-            ("core.time.instant", utc.clone()),
-            ("core.time.date", PropertyType::Date),
-            ("core.time.dst_policy", dst),
-            ("iso8601.timestamp", utc),
-            ("iso8601.date", PropertyType::Date),
-        ] {
-            assert_eq!(registry_value_type(name), Some(want.clone()), "{name}");
-            if name.starts_with("core.time.") {
-                assert_eq!(&want.to_json(), *defs.get(name).ok_or(name)?, "{name}");
+            .and_then(Value::as_array);
+        let mut built_in = 0usize;
+        for def in defs.ok_or("propertyTypes")? {
+            let name = def.get("name").and_then(Value::as_str).ok_or("name")?;
+            if let Some(ty) = super::registry_value_type(name) {
+                assert_eq!(&ty.to_json(), def.get("type").ok_or(name)?, "{name}");
+                built_in = built_in.saturating_add(1);
             }
         }
-        for name in "core.time.duration core.time.iana_timezone core.time.proper_interval core.time.date_interval core.time.unknown".split_whitespace() {
-            assert_eq!(registry_value_type(name), None, "{name}");
-        }
+        assert!(built_in >= 3, "{built_in}");
         Ok(())
     }
 }

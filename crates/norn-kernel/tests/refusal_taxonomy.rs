@@ -14,12 +14,7 @@
     clippy::needless_pass_by_value,
     clippy::large_futures
 )]
-//! The runtime refusal taxonomy: every kernel refusal has a
-//! stable code, a `category()`, and a safe `{code, category, message}` form.
-//! Visibility and internal messages are fixed, wrapper refusals preserve the
-//! domain code, classification, and redaction, and the existence-never-leaks
-//! matrix holds through the action path.
-use crate::support::{commit_writes, demo_scope, main_turn, put_fact};
+use crate::support::{assert_hegel, commit_writes, demo_scope, main_turn, pick, put_fact};
 use norn_ir::{ActionRoot, ObjectTypeDef};
 use norn_kernel::action::AuthorizedRejection;
 use norn_kernel::cell_host::{JsonObject, JsonValue};
@@ -28,7 +23,7 @@ use norn_kernel::{
     Command, CommitError, DecisionRefusal, FactEvent, FactKey, FactVersion, INTERNAL_MESSAGE,
     NOT_FOUND_MESSAGE, Refusable, Refusal, RefusalCategory, StepError, TypeCatalog, commit_action,
 };
-use norn_testkit::cell_host::MemoryCell;
+use norn_testkit::{cell_host::MemoryCell, hegel::generators as gs};
 use serde_json::{Value, json};
 use std::convert::Infallible;
 use std::path::Path;
@@ -43,7 +38,6 @@ fn fixture(path: &str) -> Value {
 fn internal_refusals_never_carry_details() {
     norn_testkit::finite::check_property(0..=128, |length| {
         let detail = format!("tenant-42/{}", "λ".repeat(length));
-
         let key = FactKey::new("demo.Item", detail.as_str());
         let stale = ActionRefusal::<Infallible>::StalePreconditionRead {
             key: key.clone(),
@@ -91,12 +85,12 @@ impl ActionAuthorizer for Policy {
         self.0.clone().map_or(Ok(()), Err)
     }
 }
-/// The matrix: an invisible existing object and an absent object give the
-/// identical refusal; a forbidden call on an absent object is not-found too;
-/// permission is reported only for a visible target.
 #[test]
 fn existence_never_leaks_matrix() {
-    norn_testkit::finite::check_property(["SO-HIDDEN", "SO-42", "SO-SECRET"], |hidden_id| {
+    assert_hegel(|tc| {
+        let hidden_id: &str = &pick(&tc, &["SO-HIDDEN", "SO-SECRET"].map(String::from), || {
+            format!("SO-{}", tc.draw(gs::integers::<u64>()))
+        });
         let entity = fixture("ir/entity-v2/artifact-set/commerce-sales-order.entity.json");
         let types: Vec<ObjectTypeDef> =
             vec![serde_json::from_value(entity["payload"]["objectType"].clone()).unwrap()];

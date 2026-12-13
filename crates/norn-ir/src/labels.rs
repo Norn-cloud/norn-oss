@@ -330,80 +330,80 @@ pub fn resolve_glossary<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proptest::prelude::*;
-    fn target() -> impl Strategy<Value = LabelTarget> {
-        prop_oneof![
-            "[a-z]{1,3}\\.[A-Z][a-z]{0,3}"
-                .prop_map(|object_type| LabelTarget::ObjectType { object_type }),
-            ("[a-z]{1,3}\\.[A-Z][a-z]{0,3}", "[a-z]{1,4}").prop_map(|(object_type, property)| {
-                LabelTarget::Property {
-                    object_type,
-                    property,
-                }
-            }),
-            "[a-z.]{1,6}".prop_map(|action_id| LabelTarget::Action { action_id }),
-        ]
+    use hegel::PrintableGenerator;
+    use hegel::TestCase;
+    use hegel::generators::{self as gs, Generator};
+    const LOCALES: [&str; 6] = ["en", "EN", "ar", "ar-EG", "AR-eg", "fr"];
+    fn target(tc: &TestCase) -> LabelTarget {
+        let object_type = || tc.draw(gs::from_regex("[a-z]{1,3}\\.[A-Z][a-z]{0,3}"));
+        match tc.draw(gs::integers::<u8>().max_value(2)) {
+            0 => LabelTarget::ObjectType {
+                object_type: object_type(),
+            },
+            1 => LabelTarget::Property {
+                object_type: object_type(),
+                property: tc.draw(gs::from_regex("[a-z]{1,4}")),
+            },
+            _ => LabelTarget::Action {
+                action_id: tc.draw(gs::from_regex("[a-z.]{1,6}")),
+            },
+        }
     }
-    fn layer() -> impl Strategy<Value = LabelCatalogRoot> {
-        let locale = prop::sample::select(vec!["en", "EN", "ar", "ar-EG", "AR-eg", "fr"]);
-        let entry = (
-            target(),
-            prop::collection::btree_map(
-                locale.clone().prop_map(String::from),
-                "[a-zء-ي]{1,6}",
-                1..4,
-            ),
-            prop::collection::btree_map(
-                locale.prop_map(String::from),
-                Just(LabelReview::NeedsReview),
-                0..2,
-            ),
-        )
-            .prop_map(|(target, label, review)| LabelEntry {
-                target,
-                label: LocaleText(label),
+    fn locale() -> impl PrintableGenerator<String> {
+        gs::sampled_from(&LOCALES[..]).map(String::from)
+    }
+    fn layer(tc: &TestCase) -> LabelCatalogRoot {
+        let count = tc.draw(gs::integers::<usize>().max_value(5));
+        let entries = (0..count)
+            .map(|_| LabelEntry {
+                target: target(tc),
+                label: LocaleText(
+                    tc.draw(
+                        gs::btree_maps(locale(), gs::from_regex("[a-zء-ي]{1,6}"))
+                            .min_size(1)
+                            .max_size(3),
+                    ),
+                ),
                 description: None,
-                review,
+                review: tc
+                    .draw(gs::btree_maps(locale(), gs::just(LabelReview::NeedsReview)).max_size(1)),
                 aliases: BTreeMap::new(),
                 plural: BTreeMap::new(),
-            });
-        prop::collection::vec(entry, 0..6).prop_map(|entries| LabelCatalogRoot {
+            })
+            .collect();
+        LabelCatalogRoot {
             labels_version: crate::IrVersion01::V0_1,
             entries,
             required_locales: Vec::new(),
             glossary: Vec::new(),
             extensions: None,
-        })
+        }
     }
-    proptest! {
-        /// LABEL-LOCALE-1: the last layer that labels a target in a locale wins,
-        /// and every labelled (target, locale) survives layering.
-        #[test]
-        fn later_layers_win_per_locale_and_no_locale_is_lost(layers in prop::collection::vec(layer(), 0..4)) {
+    #[test]
+    fn later_layers_win_per_locale_and_no_locale_is_lost() {
+        crate::assert_hegel(256, |tc| {
+            let count = tc.draw(gs::integers::<usize>().max_value(3));
+            let layers: Vec<LabelCatalogRoot> = (0..count).map(|_| layer(&tc)).collect();
             let resolved = resolve(&layers);
-            for (index, layer) in layers.iter().enumerate() {
-                for entry in &layer.entries {
-                    for tag in entry.label.0.keys() {
-                        let locales = resolved.get(&entry.target);
-                        prop_assert!(locales.is_some_and(|l| l.keys().any(|k| k.eq_ignore_ascii_case(tag))));
-                        let overridden = layers.iter().skip(index).skip(1).any(|later| later.entries.iter().any(|e| {
-                            e.target == entry.target && e.label.0.keys().any(|k| k.eq_ignore_ascii_case(tag))
-                        }));
-                        let same_layer_later = layer.entries.iter().skip_while(|e| !std::ptr::eq(*e, entry)).skip(1).any(|e| {
-                            e.target == entry.target && e.label.0.keys().any(|k| k.eq_ignore_ascii_case(tag))
-                        });
-                        if !overridden && !same_layer_later {
-                            let (_, won) = locales.into_iter().flatten().find(|(k, _)| k.eq_ignore_ascii_case(tag)).expect("present");
-                            let expected = entry.label.0.iter().rfind(|(k, _)| k.eq_ignore_ascii_case(tag)).expect("labelled").1;
-                            prop_assert_eq!(&won.label, expected);
-                        }
-                    }
+            let mut expected = BTreeMap::new();
+            for entry in layers.iter().flat_map(|layer| &layer.entries) {
+                for (tag, label) in &entry.label.0 {
+                    expected.insert((&entry.target, tag.to_ascii_lowercase()), label);
                 }
+            }
+            for ((target, tag), label) in expected {
+                let mut locales = resolved.get(target).into_iter().flatten();
+                let won = locales.find(|(k, _)| k.eq_ignore_ascii_case(&tag));
+                assert_eq!(
+                    won.map(|(_, won)| &won.label),
+                    Some(label),
+                    "{target:?} {tag}"
+                );
             }
             for locales in resolved.values() {
                 let mut seen = std::collections::BTreeSet::new();
-                prop_assert!(locales.keys().all(|k| seen.insert(k.to_ascii_lowercase())));
+                assert!(locales.keys().all(|k| seen.insert(k.to_ascii_lowercase())));
             }
-        }
+        });
     }
 }

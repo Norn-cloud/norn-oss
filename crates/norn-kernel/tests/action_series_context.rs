@@ -4,7 +4,6 @@
     missing_docs,
     reason = "focused generated-key action integration regression"
 )]
-//! Generated keys use prepared input and declared reads for both commit and replay.
 use super::support::HookCell;
 use crate::support::{demo_scope, j, main_turn, put_fact};
 use norn_ir::{ActionRoot, ObjectTypeDef, RuntimeValue};

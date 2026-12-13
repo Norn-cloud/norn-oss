@@ -164,6 +164,7 @@ fn lexical_relative(path: &Path, root: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
+    use norn_testkit::hegel::generators as gs;
 
     use crate::authoring::{CompileArgs, execute_compile};
     use serde_json::Value;
@@ -182,38 +183,47 @@ mod tests {
         }
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-        #[test]
-        fn compile_reads_ancestor_scope_and_emits_project_relative_source_paths(generated in "src/t[a-z]{4}[.]ts") {
-            let check = || -> Result<(), Box<dyn Error>> {
-                let (project, orphan_dir) = (tempfile::tempdir()?, tempfile::tempdir()?);
-                let root = project.path();
-                std::fs::create_dir_all(root.join("src"))?;
-                let manifest = r#"{"sources":["src"],"scope":{"orgId":"org_scope","environmentId":"stage"}}"#;
-                std::fs::write(root.join("norn.json"), manifest)?;
-                let task = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/norn-ts/fixtures/quickstart/task.ts");
-                std::fs::copy(task, root.join(generated.as_str()))?;
-                let absolute = std::fs::canonicalize(root.join(generated.as_str()))?;
-                let inherited = execute_compile(&compile_args(absolute.clone(), None));
-                let orphan_task = orphan_dir.path().join("task.ts");
-                std::fs::copy(&absolute, &orphan_task)?;
-                let orphan = execute_compile(&compile_args(orphan_task, None));
-                let (stdout, stderr) = (&inherited.stdout, &inherited.stderr);
-                assert_eq!(inherited.exit_code, 0, "stdout={stdout} stderr={stderr}");
-                let artifacts: Vec<Value> = serde_json::from_str(stdout)?;
-                let first = artifacts.first().ok_or("no compiled artifacts")?;
-                let text = |pointer: &str| first.pointer(pointer).and_then(Value::as_str);
-                assert_eq!(text("/scope/orgId"), Some("org_scope"));
-                assert_eq!(text("/provenance/sourcePath"), Some(generated.as_str()));
-                assert!(!stdout.contains(&root.display().to_string()));
-                let refused = &orphan.stderr;
-                assert_eq!(orphan.exit_code, 2, "{refused}");
-                let needs = ["missing --org and --env", "norn.json"];
-                assert!(needs.iter().all(|need| refused.contains(need)), "{refused}");
-                Ok(())
-            };
-            check().expect("boundary law");
-        }
+    #[test]
+    fn compile_reads_ancestor_scope_and_emits_project_relative_source_paths() {
+        crate::test_support::assert_hegel(6, |tc| {
+            let dir = tc.draw(gs::from_regex("s[a-z]{2,6}").fullmatch(true));
+            let file = tc.draw(gs::from_regex("t[a-z]{2,6}[.]ts").fullmatch(true));
+            let org = tc.draw(gs::from_regex("org_[a-z]{3,8}").fullmatch(true));
+            let env = tc.draw(gs::from_regex("[a-z]{3,8}").fullmatch(true));
+            let rel = format!("{dir}/{file}");
+            let (project, orphan_dir) = (tempfile::tempdir()?, tempfile::tempdir()?);
+            let root = project.path();
+            std::fs::create_dir_all(root.join(&dir))?;
+            let manifest =
+                serde_json::json!({"sources":[dir],"scope":{"orgId":org,"environmentId":env}});
+            std::fs::write(root.join("norn.json"), manifest.to_string())?;
+            let task = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tools/norn-ts/fixtures/quickstart/task.ts");
+            std::fs::copy(task, root.join(&rel))?;
+            let absolute = std::fs::canonicalize(root.join(&rel))?;
+            let inherited = execute_compile(&compile_args(absolute.clone(), None));
+            let orphan_task = orphan_dir.path().join(&file);
+            std::fs::copy(&absolute, &orphan_task)?;
+            let orphan = execute_compile(&compile_args(orphan_task, None));
+            assert_eq!(
+                inherited.exit_code, 0,
+                "stdout={} stderr={}",
+                inherited.stdout, inherited.stderr
+            );
+            let artifacts: Vec<Value> = serde_json::from_str(&inherited.stdout)?;
+            let first = artifacts.first().ok_or("no compiled artifacts")?;
+            let text = |pointer: &str| first.pointer(pointer).and_then(Value::as_str);
+            assert_eq!(text("/scope/orgId"), Some(org.as_str()));
+            assert_eq!(text("/scope/environmentId"), Some(env.as_str()));
+            assert_eq!(text("/provenance/sourcePath"), Some(rel.as_str()));
+            assert!(!inherited.stdout.contains(&root.display().to_string()));
+            assert_eq!(orphan.exit_code, 2, "{}", orphan.stderr);
+            assert!(
+                ["missing --org and --env", "norn.json"]
+                    .iter()
+                    .all(|n| orphan.stderr.contains(n))
+            );
+            Ok(())
+        });
     }
 }

@@ -17,80 +17,32 @@ use norn_ir::{ArtifactKind, ArtifactLifecycle, direct_artifact_write_allowed};
 
 #[test]
 fn every_authority_bearing_kind_requires_governed_approval_and_activation() {
-    let authority_bearing = [
-        ArtifactKind::Entity,
-        ArtifactKind::Relation,
-        ArtifactKind::Action,
-        ArtifactKind::Rule,
-        ArtifactKind::Connector,
-        ArtifactKind::Customization,
-        ArtifactKind::Setting,
-        ArtifactKind::BusinessPack,
-        ArtifactKind::Policy,
-        ArtifactKind::Widget,
-        ArtifactKind::Derived,
-        ArtifactKind::Mapping,
-        ArtifactKind::Law,
-        ArtifactKind::DefinedConcept,
-        ArtifactKind::Labels,
-        ArtifactKind::Model,
-    ];
-
-    crate::check_property(authority_bearing, |kind| {
-        assert!(direct_artifact_write_allowed(
-            &kind,
-            &ArtifactLifecycle::Draft
-        ));
-        assert!(direct_artifact_write_allowed(
-            &kind,
-            &ArtifactLifecycle::Proposed
-        ));
-        assert!(!direct_artifact_write_allowed(
-            &kind,
-            &ArtifactLifecycle::Approved
-        ));
-        assert!(!direct_artifact_write_allowed(
-            &kind,
-            &ArtifactLifecycle::Active
-        ));
+    use hegel::generators as gs;
+    let wire = |name: &str| serde_json::Value::String(name.to_owned());
+    let kinds = "entity relation action rule connector customization setting business_pack policy widget derived source_schema mapping law defined_concept labels model";
+    let lifecycles = "draft proposed approved active deprecated superseded rejected";
+    let names = |closed: &str| format!("{}|[a-z_]{{1,16}}", closed.replace(' ', "|"));
+    crate::assert_hegel(256, |tc| {
+        let kind_name = tc.draw(gs::from_regex(&names(kinds)));
+        let name = tc.draw(gs::from_regex(&names(lifecycles)));
+        let kind = serde_json::from_value::<ArtifactKind>(wire(&kind_name));
+        let lifecycle = serde_json::from_value::<ArtifactLifecycle>(wire(&name));
+        assert_eq!(
+            kind.is_ok(),
+            kinds.split(' ').any(|known| known == kind_name)
+        );
+        assert_eq!(
+            lifecycle.is_ok(),
+            lifecycles.split(' ').any(|known| known == name)
+        );
+        if let (Ok(kind), Ok(lifecycle)) = (kind, lifecycle) {
+            let expected =
+                kind_name == "source_schema" || !matches!(name.as_str(), "approved" | "active");
+            assert_eq!(
+                direct_artifact_write_allowed(&kind, &lifecycle),
+                expected,
+                "{kind_name} {name}"
+            );
+        }
     });
-}
-
-#[test]
-fn non_authoritative_lifecycles_remain_directly_writable() {
-    crate::check_property(
-        [
-            ArtifactKind::Entity,
-            ArtifactKind::Relation,
-            ArtifactKind::Action,
-            ArtifactKind::Rule,
-            ArtifactKind::Connector,
-            ArtifactKind::Customization,
-            ArtifactKind::Setting,
-            ArtifactKind::BusinessPack,
-            ArtifactKind::Policy,
-            ArtifactKind::Widget,
-            ArtifactKind::Derived,
-            ArtifactKind::SourceSchema,
-            ArtifactKind::Mapping,
-            ArtifactKind::Law,
-            ArtifactKind::DefinedConcept,
-            ArtifactKind::Labels,
-            ArtifactKind::Model,
-        ],
-        |kind| {
-            assert!(direct_artifact_write_allowed(
-                &kind,
-                &ArtifactLifecycle::Deprecated
-            ));
-            assert!(direct_artifact_write_allowed(
-                &kind,
-                &ArtifactLifecycle::Superseded
-            ));
-            assert!(direct_artifact_write_allowed(
-                &kind,
-                &ArtifactLifecycle::Rejected
-            ));
-        },
-    );
 }

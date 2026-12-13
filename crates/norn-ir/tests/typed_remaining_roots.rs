@@ -6,13 +6,6 @@
     reason = "integration-test crate"
 )]
 
-//! Typed Access (`policy`), Widget, Connector, Customization, and
-//! View (`derived`) roots.
-//!
-//! Every fixture of these kinds decodes through the lenient envelope root *and*
-//! through the strict typed root, and both re-encode to the same canonical
-//! JSON. The three new envelope fixtures pin their Norn1 canonical hashes.
-
 use norn_ir::{ArtifactEnvelope, ArtifactKind, WholeNumber, WidgetRoot};
 use serde_json::{Value, json};
 
@@ -35,37 +28,39 @@ fn widget_ux_raw_json_rejects_only_numbers_that_change_through_jsonvalue() {
         #[serde(borrow)]
         payload: &'a serde_json::value::RawValue,
     }
-
-    crate::check_property(
-        [
-            "0.1".to_owned(),
-            "0.3000000000000000000000000001".to_owned(),
-        ]
-        .into_iter()
-        .chain((9_007_199_254_740_980_u64..=9_007_199_254_741_024).map(|v| v.to_string())),
-        |literal| {
-            let accepted = literal.parse::<f64>().expect("finite decimal").to_string() == literal;
-            let envelope = widget_envelope_with_raw_filter_number(&literal);
-            let raw: RawWidget<'_> = serde_json::from_str(&envelope).expect("raw widget envelope");
-            let filter = format!(r#"{{"kind":"literal","value":{literal}}}"#);
-            for (ingress, observed) in [
-                (
-                    "widget root",
-                    serde_json::from_str::<WidgetRoot>(raw.payload.get()).is_ok(),
-                ),
-                (
-                    "filter value",
-                    serde_json::from_str::<norn_ir::widget_ux::WidgetFilterValue>(&filter).is_ok(),
-                ),
-                (
-                    "envelope",
-                    serde_json::from_str::<ArtifactEnvelope>(&envelope).is_ok(),
-                ),
-            ] {
-                assert_eq!(observed, accepted, "{ingress}: {literal}");
-            }
-        },
-    );
+    use hegel::generators as gs;
+    crate::assert_hegel(128, |tc| {
+        let near = tc.draw(
+            gs::integers::<u64>()
+                .min_value(9_007_199_254_740_980)
+                .max_value(9_007_199_254_741_024),
+        );
+        let fraction = tc.draw(gs::from_regex("0\\.[0-9]{0,27}[1-9]"));
+        let literal = if tc.draw(gs::booleans()) {
+            near.to_string()
+        } else {
+            fraction
+        };
+        let accepted = literal.parse::<f64>().expect("finite decimal").to_string() == literal;
+        let envelope = widget_envelope_with_raw_filter_number(&literal);
+        let raw: RawWidget<'_> = serde_json::from_str(&envelope).expect("raw widget envelope");
+        let filter = format!(r#"{{"kind":"literal","value":{literal}}}"#);
+        assert_eq!(
+            serde_json::from_str::<WidgetRoot>(raw.payload.get()).is_ok(),
+            accepted,
+            "{literal}"
+        );
+        assert_eq!(
+            serde_json::from_str::<norn_ir::widget_ux::WidgetFilterValue>(&filter).is_ok(),
+            accepted,
+            "{literal}"
+        );
+        assert_eq!(
+            serde_json::from_str::<ArtifactEnvelope>(&envelope).is_ok(),
+            accepted,
+            "{literal}"
+        );
+    });
 }
 
 #[test]

@@ -1,4 +1,3 @@
-//! Shared in-memory `CellHost` and `ActionAuthorizer` test harnesses for `norn-kernel` suites.
 use norn_ir::mapping::ObservedLifecycleSnapshot;
 use norn_ir::provenance::InstanceProvenance;
 use norn_kernel::cell_host::{BoundedFact, JsonObject, JsonValue};
@@ -11,6 +10,7 @@ use norn_kernel::{
     NamingSeriesInspectionRequest, Observed, Performed, PredicateObject, PredicateQuery, World,
 };
 use norn_testkit::cell_host::MemoryCell;
+use norn_testkit::hegel::{Hegel, Settings, TestCase, generators as gs};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::cell::{Cell as Counter, Ref, RefCell};
@@ -25,6 +25,28 @@ pub(crate) fn j<T: DeserializeOwned>(raw: &str) -> T {
 #[expect(clippy::expect_used, reason = "fixture value must decode")]
 pub(crate) fn jv<T: DeserializeOwned>(value: Value) -> T {
     serde_json::from_value(value).expect("fixture value")
+}
+pub(crate) fn assert_hegel(test: impl FnMut(TestCase)) {
+    let settings = Settings::new().test_cases(16).database(None);
+    Hegel::new(test).settings(settings).run();
+}
+pub(crate) fn pick<T: Clone + Send + Sync + std::fmt::Debug>(
+    tc: &TestCase,
+    rows: &[T],
+    fresh: impl FnOnce() -> T,
+) -> T {
+    let row = tc.draw(gs::sampled_from(rows));
+    if tc.draw(gs::booleans()) {
+        row
+    } else {
+        fresh()
+    }
+}
+pub(crate) fn key(tc: &TestCase) -> String {
+    let rows = ["a", "actor-42", "tenant:other", "é"].map(String::from);
+    pick(tc, &rows, || {
+        tc.draw(gs::from_regex("[a-z][a-z0-9:-]{0,11}"))
+    })
 }
 pub(crate) fn rec(value: Value) -> JsonObject {
     jv(value)
@@ -167,14 +189,12 @@ pub(crate) fn commit_writes_and_links<E, C, I>(
         ..CellCommit::empty()
     }
 }
-/// Authorizes every action call while keeping default fail-closed read and naming-series inspection.
 pub(crate) struct AllowAction;
 impl ActionAuthorizer for AllowAction {
     fn authorize(&self, _: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
         Ok(())
     }
 }
-/// Authorizes every action call plus slice/type reads.
 pub(crate) struct AllowAll;
 impl ActionAuthorizer for AllowAll {
     fn authorize(&self, _: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
@@ -187,7 +207,6 @@ impl ActionAuthorizer for AllowAll {
         Ok(())
     }
 }
-/// Authorizes every action call and permits naming-series inspection.
 pub(crate) struct AllowWithNamingSeries;
 impl ActionAuthorizer for AllowWithNamingSeries {
     fn can_inspect_naming_series(&self, _: &NamingSeriesInspectionRequest<'_>) -> bool {
@@ -197,7 +216,6 @@ impl ActionAuthorizer for AllowWithNamingSeries {
         Ok(())
     }
 }
-/// Always denies with the configured [`ActionDenial`].
 pub(crate) struct DenyAction(pub(crate) ActionDenial);
 impl ActionAuthorizer for DenyAction {
     fn authorize(&self, _: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
@@ -210,8 +228,6 @@ type CommitHook = Box<
         &CellCommit<FactEvent, JsonObject, JsonObject>,
     ) -> Result<(), CommitError<Infallible>>,
 >;
-/// Delegating [`CellHost`] wrapper around [`Cell`] that supports commit counting,
-/// pre-commit race injection hooks, and simulated unsupported predicate scans.
 pub(crate) struct HookCell {
     cell: RefCell<Cell>,
     on_commit: Option<CommitHook>,

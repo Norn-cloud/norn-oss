@@ -3,7 +3,7 @@
     missing_docs,
     reason = "boundary scenario assertions"
 )]
-use crate::support::{commit_writes, delete_fact, jv};
+use crate::support::{assert_hegel, commit_writes, delete_fact, jv};
 use norn_ir::ObjectTypeName;
 use norn_kernel::execution_profile::AtomicOwnership::{Foreign, Local, Unknown};
 use norn_kernel::execution_profile::{AtomicOwnership, supports_local};
@@ -13,6 +13,7 @@ use norn_kernel::{
     TypeCatalog, check_commit,
 };
 use norn_testkit::cell_host::{law_key, law_object_types};
+use norn_testkit::hegel::generators as gs;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -97,7 +98,9 @@ fn explicit_and_discovered_dependencies_must_be_owned_locally() {
     let model = CommitModel::new(&catalog);
     let read = foreign_reads(1);
     let delete = commit_writes::<(), (), ()>(vec![delete_fact(law_key(1), FactVersion::ABSENT)]);
-    norn_testkit::finite::check_property([Local, Foreign, Unknown], |ownership| {
+    assert_hegel(|tc| {
+        let ownership =
+            [Local, Foreign, Unknown][usize::from(tc.draw(gs::integers::<u8>().max_value(2)))];
         assert_eq!(supports_local(ownership), ownership == Local);
         assert_boundary(&read, model, &view(ownership, false));
         if ownership != Local {
@@ -112,49 +115,50 @@ fn predicate_partition_ownership_is_checked_even_with_zero_members() {
     types.push(jv(json!({"name":"test.PartitionChild","extends":parent})));
     let catalog = TypeCatalog::new(&types);
     let model = CommitModel::new(&catalog);
-    norn_testkit::finite::check_property(
-        [parent, ObjectTypeName("test.PartitionChild".into())],
-        |ty| {
-            let proposal = CellCommit::<(), (), ()> {
-                predicate_reads: vec![PredicateReadExpectation {
-                    predicate: PredicateQuery {
-                        object_type: ty.clone(),
-                        filter: BTreeMap::new(),
-                        window: None,
-                    },
-                    members: Vec::new(),
-                }],
-                ..CellCommit::empty()
+    let types_in_partition = [parent, ObjectTypeName("test.PartitionChild".into())];
+    assert_hegel(|tc| {
+        let ty = &types_in_partition[usize::from(tc.draw(gs::booleans()))];
+        let proposal = CellCommit::<(), (), ()> {
+            predicate_reads: vec![PredicateReadExpectation {
+                predicate: PredicateQuery {
+                    object_type: ty.clone(),
+                    filter: BTreeMap::new(),
+                    window: None,
+                },
+                members: Vec::new(),
+            }],
+            ..CellCommit::empty()
+        };
+        for ownership in [Local, Foreign, Unknown] {
+            let boundary = View {
+                partition: Some(ty.clone()),
+                ..view(ownership, false)
             };
-            for ownership in [Local, Foreign, Unknown] {
-                let boundary = View {
-                    partition: Some(ty.clone()),
-                    ..view(ownership, false)
-                };
-                assert_boundary(&proposal, model, &boundary);
-            }
-        },
-    );
+            assert_boundary(&proposal, model, &boundary);
+        }
+    });
 }
 #[test]
 fn foreign_delivery_and_shape_refusals_precede_pending_probes_and_keep_their_codes() {
     let types = law_object_types();
     let catalog = TypeCatalog::new(&types);
     let model = CommitModel::new(&catalog);
-    let deliveries = [
-        Consumed::Timer {
-            id: norn_kernel::TimerId("timer".into()),
-            incarnation: norn_kernel::LedgerSeq(1),
-        },
-        Consumed::Result {
-            command: norn_kernel::CommandId("command".into()),
-            generation: norn_kernel::Generation(1),
-        },
-        Consumed::Observation {
-            id: norn_kernel::ObservationId("observation".into()),
-        },
-    ];
-    norn_testkit::finite::check_property(deliveries, |consumed| {
+    assert_hegel(|tc| {
+        let id = tc.draw(gs::from_regex("[a-z][a-z0-9-]{0,11}"));
+        let n = tc.draw(gs::integers::<u64>());
+        let consumed = match tc.draw(gs::integers::<u8>().max_value(2)) {
+            0 => Consumed::Timer {
+                id: norn_kernel::TimerId(id),
+                incarnation: norn_kernel::LedgerSeq(n),
+            },
+            1 => Consumed::Result {
+                command: norn_kernel::CommandId(id),
+                generation: norn_kernel::Generation(n),
+            },
+            _ => Consumed::Observation {
+                id: norn_kernel::ObservationId(id),
+            },
+        };
         let proposal = CellCommit::<(), (), ()>::empty().consuming(consumed.clone());
         for ownership in [Foreign, Unknown] {
             let boundary = view(ownership, false);

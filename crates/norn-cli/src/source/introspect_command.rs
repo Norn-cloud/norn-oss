@@ -415,46 +415,212 @@ fn deliver(
 mod tests {
     use super::*;
     use crate::test_support::TempWorkspace;
+    use norn_testkit::hegel::generators as gs;
+    use serde_json::json;
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-        #[test]
-        fn cli_out_allows_paths_outside_cwd_while_confined_mode_refuses_escapes(generated in "[.][.]/[a-z]{5}[.]ts") {
-            let check = || -> Result<(), Box<dyn std::error::Error>> {
-                let (root_ws, ext_ws) =
-                (TempWorkspace::new("introspect-out-root")?, TempWorkspace::new("introspect-out-ext")?);
-                let (cwd, ext) = (root_ws.path().canonicalize()?, ext_ws.path().canonicalize()?);
-                fs::write(cwd.join("employees.csv"), "id,name,salary\n1,Ada,120.50\n")?;
-                let rel_out = PathBuf::from("../").join(ext.file_name().ok_or("missing ext dir name")?).join("rel_draft.ts");
-                let abs_out = ext.join("abs_draft.ts");
-                for (out_path, boundary, expect_ok) in [
-                    (abs_out.clone(), None, true),
-                    (rel_out, None, true),
-                    (abs_out, Some(cwd.as_path()), false),
-                    (PathBuf::from(generated.as_str()), Some(cwd.as_path()), false),
-                    (PathBuf::from("inside.ts"), Some(cwd.as_path()), true),
-                ] {
-                    let args = IntrospectArgs {
-                        path: PathBuf::from("employees.csv"),
-                        namespace: "acme".to_owned(),
-                        format: Format::Auto,
-                        out: Some(out_path.clone()),
-                        json: false,
-                    };
-                    let res = execute_in(&cwd, &args, boundary);
-                    assert_eq!(res.is_ok(), expect_ok, "{out_path:?} {boundary:?}: {res:?}");
-                    if expect_ok {
-                        let target = if out_path.is_absolute() { out_path } else { cwd.join(out_path) };
-                        let text = fs::read_to_string(&target)?;
-                        assert!(
-                            text.contains("implements: [\"core.Observation\"]") && text.contains("role: \"happening\""),
-                            "{text}"
-                        );
-                    }
+    #[test]
+    fn cli_out_allows_paths_outside_cwd_while_confined_mode_refuses_escapes() {
+        crate::test_support::assert_hegel(8, |tc| {
+            let escape = tc.draw(gs::from_regex("[.][.]/[a-z]{3,8}[.]ts").fullmatch(true));
+            let inside_out = tc.draw(gs::from_regex("[a-z]{3,8}[.]ts").fullmatch(true));
+            let ns = tc.draw(gs::from_regex("[a-z]{3,8}").fullmatch(true));
+            let salary = tc.draw(gs::integers::<u32>().min_value(1).max_value(9999));
+            let root_ws = TempWorkspace::new("introspect-out-root")?;
+            let ext_ws = TempWorkspace::new("introspect-out-ext")?;
+            let (cwd, ext) = (
+                root_ws.path().canonicalize()?,
+                ext_ws.path().canonicalize()?,
+            );
+            fs::write(
+                cwd.join("employees.csv"),
+                format!("id,name,salary\n1,Ada,{salary}.50\n"),
+            )?;
+            let rel_out = PathBuf::from("../")
+                .join(ext.file_name().ok_or("missing ext dir name")?)
+                .join(&inside_out);
+            let abs_out = ext.join(&inside_out);
+            let inside = Some(cwd.as_path());
+            for (out_path, boundary, expect_ok) in [
+                (abs_out.clone(), None, true),
+                (rel_out, None, true),
+                (abs_out, inside, false),
+                (PathBuf::from(&escape), inside, false),
+                (PathBuf::from(&inside_out), inside, true),
+            ] {
+                let args = IntrospectArgs {
+                    path: PathBuf::from("employees.csv"),
+                    namespace: ns.clone(),
+                    format: Format::Auto,
+                    out: Some(out_path.clone()),
+                    json: false,
+                };
+                let res = execute_in(&cwd, &args, boundary);
+                assert_eq!(res.is_ok(), expect_ok, "{out_path:?} {boundary:?}: {res:?}");
+                if expect_ok {
+                    let text = fs::read_to_string(cwd.join(&out_path))?;
+                    assert!(
+                        text.contains("implements: [\"core.Observation\"]")
+                            && text.contains("role: \"happening\"")
+                            && text.contains(&format!("namespace: \"{ns}\"")),
+                        "{text}"
+                    );
                 }
-                Ok(())
+            }
+            Ok(())
+        });
+    }
+
+    fn luhn_complete(payload: &str) -> String {
+        let digits = payload
+            .chars()
+            .rev()
+            .filter_map(|c| c.to_digit(10))
+            .enumerate();
+        let sum = digits.fold(0_u32, |sum, (at, digit)| {
+            let weighted = if at.checked_rem(2) == Some(0) {
+                digit.saturating_mul(2)
+            } else {
+                digit
             };
-            check().expect("boundary law");
-        }
+            let folded = weighted
+                .checked_rem(10)
+                .unwrap_or(0)
+                .saturating_add(weighted.checked_div(10).unwrap_or(0));
+            sum.saturating_add(folded)
+        });
+        let check = 10_u32
+            .saturating_sub(sum.checked_rem(10).unwrap_or(0))
+            .checked_rem(10)
+            .unwrap_or(0);
+        format!("{payload}{check}")
+    }
+
+    fn iban(account: &str) -> String {
+        let rearranged = format!("WEST{account}GB00");
+        let rem = rearranged
+            .chars()
+            .filter_map(|c| c.to_digit(36))
+            .fold(0_u64, |rem, value| {
+                let shifted = rem.saturating_mul(if value < 10 { 10 } else { 100 });
+                shifted
+                    .saturating_add(u64::from(value))
+                    .checked_rem(97)
+                    .unwrap_or(0)
+            });
+        format!("GB{:02}WEST{account}", 98_u64.saturating_sub(rem))
+    }
+
+    fn run_cli(argv: &str) -> Result<crate::authoring::CommandOutput, clap::Error> {
+        let cli = <crate::Cli as clap::Parser>::try_parse_from(argv.split(' '))?;
+        Ok(crate::run(cli.command))
+    }
+
+    #[test]
+    fn generated_ddl_drafts_type_columns_link_tables_and_check_clean() {
+        crate::test_support::assert_hegel(4, |tc| {
+            let parent = format!("{}_src", tc.draw(gs::from_regex("[a-z]{3,8}")));
+            let scales =
+                tc.draw(gs::vecs(gs::integers::<u32>().min_value(1).max_value(6)).max_size(3));
+            let ws = TempWorkspace::new("introspect-ddl")?;
+            let cwd = ws.path().canonicalize()?;
+            let columns = scales
+                .iter()
+                .enumerate()
+                .map(|(at, scale)| format!("amount_{at} DECIMAL(12, {scale}) NOT NULL, "));
+            let ddl = format!(
+                "CREATE TABLE {parent} (id BIGINT PRIMARY KEY);\nCREATE TABLE events (id INTEGER PRIMARY KEY, {parent}_id BIGINT NOT NULL REFERENCES {parent}(id), {}ordered_on DATE NOT NULL, updated_at TIMESTAMP);\n",
+                columns.collect::<String>()
+            );
+            fs::write(cwd.join("schema.sql"), ddl)?;
+            let (path, namespace) = (PathBuf::from("schema.sql"), "brownfield".to_owned());
+            let mut args = IntrospectArgs {
+                path,
+                namespace,
+                format: Format::Auto,
+                out: None,
+                json: true,
+            };
+            let report = execute_in(&cwd, &args, None)?.0;
+            assert_eq!(report, execute_in(&cwd, &args, None)?.0);
+            let doc: serde_json::Value = serde_json::from_str(&report)?;
+            let ts = doc["typescript"].as_str().ok_or("typescript")?;
+            (args.out, args.json) = (Some(PathBuf::from("draft.ts")), false);
+            assert_eq!(execute_in(&cwd, &args, None)?.0, "");
+            assert_eq!(fs::read_to_string(cwd.join("draft.ts"))?, ts);
+            let links = [
+                report.matches(r#""confidence""#).count(),
+                report.matches(r#""confidence": "high""#).count(),
+            ];
+            assert_eq!(links, [1, 1]);
+            let mut typed: Vec<String> = scales
+                .iter()
+                .map(|scale| format!("Norn.decimal({scale})"))
+                .collect();
+            typed.extend(
+                [
+                    "Norn.date()",
+                    "Norn.timestamp(\"utc\")",
+                    "implements: [\"core.Observation\"]",
+                ]
+                .map(String::from),
+            );
+            assert!(typed.iter().all(|want| ts.contains(want.as_str())), "{ts}");
+            let draft = cwd.join("draft.ts").display().to_string();
+            let check = format!(
+                "norn check --source {draft} --base std --strict-anchoring --org org_demo --env dev"
+            );
+            for argv in [format!("norn fmt --check {draft}"), check] {
+                assert_eq!(run_cli(&argv)?.exit_code, 0, "{argv}");
+            }
+            Ok(())
+        });
+    }
+
+    fn markings(
+        sample: Result<SampleTable, String>,
+    ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+        let mut report = serde_json::to_value(introspect::analyze("shop", vec![sample?])?)?;
+        let found = report["markings"].as_array().into_iter().flatten();
+        let found: Vec<_> = found
+            .map(|m| json!([m["column"], m["detector"], m["matchedRows"]]))
+            .collect();
+        Ok(json!([found, report["typescript"].take()]))
+    }
+
+    #[test]
+    fn v2_drafts_mark_generated_identifiers_alike_from_csv_and_jsonl_and_check_clean() {
+        crate::test_support::assert_hegel(4, |tc| {
+            use std::fmt::Write as _;
+            let rows = tc.draw(gs::integers::<usize>().min_value(3).max_value(16));
+            let (mut csv, mut jsonl) = ("id,nid,card,acct\n".to_owned(), String::new());
+            for row in 0..rows {
+                let nid = tc.draw(gs::from_regex("[0-9]{3}-[0-9]{2}-[0-9]{4}"));
+                let card = luhn_complete(&tc.draw(gs::from_regex("[1-9][0-9]{13}")));
+                let acct = iban(&tc.draw(gs::from_regex("[0-9]{14}")));
+                let _ = writeln!(csv, "K{row},{nid},{card},{acct}");
+                let line = json!({"id": format!("K{row}"), "nid": nid, "card": card, "acct": acct});
+                let _ = writeln!(jsonl, "{line}");
+            }
+            let from_csv = markings(introspect::from_delimited("t", &csv, ','))?;
+            assert_eq!(
+                from_csv,
+                markings(introspect::from_delimited("t", &csv, ','))?
+            );
+            let want = json!([
+                ["nid", "national_id", rows],
+                ["card", "payment_card", rows],
+                ["acct", "iban", rows]
+            ]);
+            assert_eq!(from_csv[0], want);
+            assert_eq!(markings(introspect::from_json("t", &jsonl))?[0], want);
+            let ws = TempWorkspace::new("introspect-v2")?;
+            let draft = ws.write("draft.ts", from_csv[1].as_str().unwrap_or_default())?;
+            let argv = format!(
+                "norn check --source {} --foundation --strict-anchoring --org o --env e",
+                draft.display()
+            );
+            assert_eq!(run_cli(&argv)?.exit_code, 0, "{argv}");
+            Ok(())
+        });
     }
 }

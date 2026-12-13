@@ -2119,6 +2119,15 @@ fn check_property<T>(domain: impl IntoIterator<Item = T>, law: impl FnMut(T)) {
     cases.for_each(law);
 }
 #[cfg(test)]
+fn assert_hegel(cases: u64, property: impl FnMut(hegel::TestCase)) {
+    let settings = hegel::Settings::new()
+        .test_cases(cases)
+        .derandomize(true)
+        .database(hegel::Database::Disabled)
+        .suppress_health_check([hegel::HealthCheck::TooSlow]);
+    hegel::Hegel::new(property).settings(settings).run();
+}
+#[cfg(test)]
 fn check_oracle<T, E>(
     domain: impl IntoIterator<Item = T>,
     law: impl FnMut(T) -> Result<(), E>,
@@ -2133,9 +2142,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// generic IR JSON decodes to the same value from bytes, from a
-    /// `serde_json::Value`, and through the flattened envelope, whether or not
-    /// `serde_json/arbitrary_precision` is enabled (CI runs both).
     #[test]
     fn json_value_numbers_decode_independently_of_serde_json_features() {
         crate::check_property(1..=8, |zeros| {
@@ -2179,43 +2185,35 @@ mod tests {
         });
     }
 
-    /// review: a constructed near-halfway float keeps its bits through
-    /// `to_value` -> `JsonValue` and through `JsonValueDeserializer`, under
-    /// both `serde_json` profiles (CI runs both).
     #[test]
     fn constructed_floats_keep_their_bits_under_both_serde_json_profiles() {
         use serde::de::IntoDeserializer;
-
-        crate::check_property(
-            [
-                9.1417e60,
-                7_841_115_271_120_439.0,
-                -3_618_697_969_859_606.0,
-                0.1 + 0.2,
-            ],
-            |value| {
-                let source = JsonValue::Array(vec![JsonValue::Number(value)]);
-                let serialized = serde_json::to_value(&source).expect("serialize");
-                let via_from_value: JsonValue =
-                    serde_json::from_value(serialized.clone()).expect("from_value decode");
-                assert_eq!(via_from_value, source, "{value:e}");
-                let decoded: JsonValue =
-                    json_tree_from_value(serialized).expect("in-memory decode");
-                let JsonValue::Array(items) = &decoded else {
-                    panic!("array expected");
-                };
-                let [JsonValue::Number(number)] = items.as_slice() else {
-                    panic!("one number expected");
-                };
-                assert_eq!(number.to_bits(), value.to_bits(), "{value:e}");
-
-                let typed: Vec<f64> =
-                    serde::Deserialize::deserialize(
-                        IntoDeserializer::<serde::de::value::Error>::into_deserializer(source),
-                    )
-                    .expect("typed decode");
-                assert_eq!(typed[0].to_bits(), value.to_bits(), "{value:e}");
-            },
-        );
+        crate::assert_hegel(256, |tc| {
+            let value = tc.draw(
+                hegel::generators::floats::<f64>()
+                    .allow_nan(false)
+                    .allow_infinity(false),
+            );
+            tc.assume(value.to_bits() != (-0.0_f64).to_bits());
+            let source = JsonValue::Array(vec![JsonValue::Number(value)]);
+            let serialized = serde_json::to_value(&source).expect("serialize");
+            let via_from_value: JsonValue =
+                serde_json::from_value(serialized.clone()).expect("from_value decode");
+            assert_eq!(via_from_value, source, "{value:e}");
+            let decoded: JsonValue = json_tree_from_value(serialized).expect("in-memory decode");
+            let JsonValue::Array(items) = &decoded else {
+                panic!("array expected");
+            };
+            let [JsonValue::Number(number)] = items.as_slice() else {
+                panic!("one number expected");
+            };
+            assert_eq!(number.to_bits(), value.to_bits(), "{value:e}");
+            let typed: Vec<f64> =
+                serde::Deserialize::deserialize(
+                    IntoDeserializer::<serde::de::value::Error>::into_deserializer(source),
+                )
+                .expect("typed decode");
+            assert_eq!(typed[0].to_bits(), value.to_bits(), "{value:e}");
+        });
     }
 }

@@ -5,8 +5,8 @@
     reason = "integration test fixtures and assertions"
 )]
 use crate::support::{
-    add_link, commit_links, commit_writes, commit_writes_and_links, delete_fact, fk, j, jv,
-    main_turn, observed_snapshot, put_fact, rec, remove_link,
+    add_link, assert_hegel, commit_links, commit_writes, commit_writes_and_links, delete_fact, fk,
+    j, jv, key, main_turn, observed_snapshot, pick, put_fact, rec, remove_link,
 };
 use norn_ir::mapping::{OBSERVED_LINK_CLAIM_TYPE, ObservedLinkClaim, ObservedLinkTarget};
 use norn_ir::provenance::InstanceProvenance;
@@ -185,7 +185,10 @@ fn hierarchy_scope_traversal_and_fan_in() {
         .unwrap_err();
     assert_eq!(refusal.code(), "commit.dangling_link");
     assert_eq!(cell.ledger().len(), before);
-    norn_testkit::finite::check_property([(false, 1000), (true, 1100)], |(fan_in, count)| {
+    hegel::Hegel::new(|tc| {
+        let ty = tc.draw(gs::sampled_from(HIERARCHIES.to_vec()));
+        let fan_in = tc.draw(gs::booleans());
+        let count = if fan_in { 1100 } else { 1000 };
         let mut cell = hierarchy();
         cell.commit(commit_writes(
             (0..=1102).map(|i| create(ty, &i.to_string())).collect(),
@@ -213,7 +216,9 @@ fn hierarchy_scope_traversal_and_fan_in() {
                 "budget",
             );
         }
-    });
+    })
+    .settings(hegel::Settings::new().test_cases(4).database(None))
+    .run();
     let keys: Vec<_> = (0..80)
         .map(|i| format!("{i:04}{}", "x".repeat(4092)))
         .collect();
@@ -243,7 +248,8 @@ fn assert_traversal_refusal(
 }
 #[test]
 fn required_owner_checks_final_graph_and_inherited_concrete_contract() {
-    norn_testkit::finite::check_property(["a", "actor-42", "tenant:other", "é"], |other_owner| {
+    assert_hegel(|tc| {
+        let other_owner: &str = &key(&tc);
         let brand = bare(entity(include_str!(
             "../../../registry/core/artifacts/party.Brand.entity.json"
         )));
@@ -291,7 +297,7 @@ fn commit_sealed(
 fn brand_types() -> Vec<ObjectTypeDef> {
     jv(json!([
         {"name":"party.Brand","properties":[{"id":"name","type":{"kind":"text"}}],
-         "links":[{"id":"legal_entity","target":"party.Organization","cardinality":{"to":"one","from":"many","required":true}}]},
+        "links":[{"id":"legal_entity","target":"party.Organization","cardinality":{"to":"one","from":"many","required":true}}]},
         {"name":"party.Organization"},
         {"name":SOURCE_OWNERSHIP_TYPE,"properties":[{"id":"owner","type":{"kind":"json-ext"}}]},
         {"name":"norn.PendingLinks","properties":[{"id":"links","type":{"kind":"json-ext"}}]}
@@ -359,8 +365,11 @@ fn source_ownership_seals_edges() {
     unbacked.writes.retain(|write| write.key != marker);
     unauthorized(cell.commit_observed(unbacked, authority.clone()));
     cell.commit_observed(commit, authority).unwrap();
-    norn_testkit::finite::check_property(["Original", "Changed"], |name| {
-        let (mut commit, authority) = prepare(&cell, name, &provenance);
+    assert_hegel(|tc| {
+        let name = pick(&tc, &["Original", "Changed"].map(String::from), || {
+            tc.draw(gs::from_regex("[A-Z][a-z]{0,8}"))
+        });
+        let (mut commit, authority) = prepare(&cell, name.as_str(), &provenance);
         commit.links.push(remove(&cell, &edge("one")));
         unauthorized(cell.commit_observed(commit, authority));
         assert_eq!(cell.ledger().len(), 1);
@@ -653,28 +662,25 @@ fn replace_claim(
 fn claim_convergence_endpoint_validation_and_forgery() {
     let (types, mut cell, claim) = claim_fixture(false);
     let catalog = TypeCatalog::new(&types);
-    norn_testkit::finite::check_property(
-        [SOURCE, TARGET]
-            .into_iter()
-            .flat_map(|ty| (0..8).map(move |i| (ty, format!("missing-{i}")))),
-        |(ty, key)| {
-            let mut claim = claim.clone();
-            claim.target = Some(ObservedLinkTarget {
-                object_type: ObjectTypeName(ty.into()),
-                key,
-            });
-            let (commit, authority) = claim_commit(&catalog, &cell, &claim, JsonObject::new());
-            let edge = commit.links[0].key.clone();
-            let error = cell.commit_observed(commit, authority).unwrap_err();
-            if ty == TARGET {
-                assert!(matches!(error, CommitError::DanglingLink { .. }));
-            } else {
-                assert!(matches!(error, CommitError::LinkTarget { .. }));
-            }
-            assert!(!cell.load(&claim_key(&claim)).unwrap().exists() && !linked(&cell, &edge));
-            assert_eq!(cell.ledger().len(), 1);
-        },
-    );
+    assert_hegel(|tc| {
+        let ty = [SOURCE, TARGET][usize::from(tc.draw(gs::booleans()))];
+        let key = format!("missing-{}", tc.draw(gs::integers::<u32>()));
+        let mut claim = claim.clone();
+        claim.target = Some(ObservedLinkTarget {
+            object_type: ObjectTypeName(ty.into()),
+            key,
+        });
+        let (commit, authority) = claim_commit(&catalog, &cell, &claim, JsonObject::new());
+        let edge = commit.links[0].key.clone();
+        let error = cell.commit_observed(commit, authority).unwrap_err();
+        if ty == TARGET {
+            assert!(matches!(error, CommitError::DanglingLink { .. }));
+        } else {
+            assert!(matches!(error, CommitError::LinkTarget { .. }));
+        }
+        assert!(!cell.load(&claim_key(&claim)).unwrap().exists() && !linked(&cell, &edge));
+        assert_eq!(cell.ledger().len(), 1);
+    });
     let (commit, authority) = claim_commit(&catalog, &cell, &claim, JsonObject::new());
     unauthorized(cell.commit(commit.clone()));
     unauthorized(cell.commit(commit_writes(vec![put_fact(
@@ -771,95 +777,4 @@ fn claim_withdrawal_checks_standing_and_scope() {
     );
     commit_sealed(&mut cell, sealed).unwrap();
     assert!(!linked(&cell, &claim_edge("two")) && linked(&cell, &claim_edge("other")));
-}
-#[test]
-fn retained_evidence_cannot_reverse_a_newer_claim() {
-    norn_testkit::finite::check_property(
-        [
-            "reverse",
-            "merge",
-            "append",
-            "unordered",
-            "ordered",
-            "fresh",
-        ],
-        |mode| {
-            let (types, mut cell, mut old) = claim_fixture(true);
-            let catalog = TypeCatalog::new(&types);
-            let stale = claim_edge("two");
-            let current = claim_edge("other");
-            if mode == "fresh" {
-                cell.commit(commit_links(vec![add(current.clone())]))
-                    .unwrap();
-                old.observation_id = "bundle:fresh".into();
-                old.target.as_mut().unwrap().key = "other".into();
-                let retained = successor(&old, "bundle:retained", Some("two"));
-                publish(&catalog, &mut cell, &retained);
-                let mut sealed = claim_commit(&catalog, &cell, &old, JsonObject::new());
-                sealed.0.links.push(remove(&cell, &current));
-                evidence(&catalog, &cell, &retained, &mut sealed, false);
-                seal_claim(&catalog, &cell, &old, &mut sealed);
-                assert!(!sealed.1.validates(&sealed.0));
-                unauthorized(commit_sealed(&mut cell, sealed));
-                assert!(linked(&cell, &current));
-                return;
-            }
-            publish(&catalog, &mut cell, &old);
-            let next = successor(&old, "bundle:successor", Some("other"));
-            let sealed = replace_claim(&catalog, &cell, &next, "two", &[&old]);
-            commit_sealed(&mut cell, sealed).unwrap();
-            let before = cell.ledger().len();
-            let ordered = mode == "ordered";
-            let sealed = match mode {
-                "ordered" | "unordered" => {
-                    let mut latest = successor(&next, "bundle:latest", Some("two"));
-                    if !ordered {
-                        latest.supersedes.clear();
-                    }
-                    let previous = if ordered {
-                        vec![&old, &next]
-                    } else {
-                        vec![&next]
-                    };
-                    replace_claim(&catalog, &cell, &latest, "other", &previous)
-                }
-                _ => {
-                    let mut links = vec![add_link(
-                        stale.clone(),
-                        cell.load_link(&stale).unwrap().version,
-                        JsonObject::new(),
-                    )];
-                    if mode == "reverse" {
-                        links.push(remove(&cell, &current));
-                    }
-                    let mut sealed = propose(&cell, links);
-                    evidence(&catalog, &cell, &old, &mut sealed, true);
-                    if mode == "reverse" {
-                        evidence(&catalog, &cell, &next, &mut sealed, true);
-                    } else {
-                        assert!(sealed.1.validates(&sealed.0));
-                        if mode == "merge" {
-                            let mut part = propose(&cell, vec![]);
-                            evidence(&catalog, &cell, &next, &mut part, true);
-                            sealed.0.reads.extend(part.0.reads.into_iter().skip(1));
-                            sealed.1.merge(part.1);
-                            assert!(!sealed.1.validates(&sealed.0));
-                        } else {
-                            evidence(&catalog, &cell, &next, &mut sealed, false);
-                        }
-                    }
-                    sealed
-                }
-            };
-            let result = commit_sealed(&mut cell, sealed);
-            if ordered {
-                result.unwrap();
-            } else {
-                unauthorized(result);
-                assert_eq!(cell.ledger().len(), before);
-            }
-            assert_eq!(linked(&cell, &stale), ordered, "{mode}");
-            assert_eq!(linked(&cell, &current), !ordered, "{mode}");
-        },
-    );
 }

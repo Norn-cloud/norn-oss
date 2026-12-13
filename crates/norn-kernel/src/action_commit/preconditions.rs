@@ -459,29 +459,70 @@ mod tests {
             slice,
         }
     }
-    #[rustfmt::skip]
     #[test]
     fn an_unreferenced_derive_reading_a_marked_field_refuses_an_uncleared_caller() {
-
-norn_testkit::finite::check_property(-4_i64..=4, |secret| {
+        norn_testkit::finite::check_property(-4_i64..=4, |secret| {
             let types: Vec<norn_ir::ObjectTypeDef> = serde_json::from_value(json!([{"name":"demo.Drawer","properties":[{"id":"n","type":{"kind":"text"}},{"id":"secret","markings":["count.secret"],"type":{"kind":"integer"}}]}])).expect("types");
-        let (catalog, mut slice) = (TypeCatalog::new(&types), empty_slice());
-        let input = BTreeMap::from([("f0".into(), RuntimeValue::String("v0".into()))]);
-        slice.values.insert("d".into(), RuntimeValue::Object(BTreeMap::from([("n".into(), RuntimeValue::String("ok".into())), ("secret".into(), RuntimeValue::Number(Decimal::from(secret)))])));
-        let key = json!({"property": {"from": "input", "property": "f0"}});
-        for (expr, refused) in [("100 / slice.d.secret", true), ("slice.d.n", false)] {
-            let mut action = test_action(&[]);
-            (action.input_schema, action.slice, action.derive) = serde_json::from_value(json!([{"type":"object","additionalProperties":false,"properties":{"f0":{"type":"string"},"f1":{"type":"string"}},"required":["f0","f1"]}, [{"name":"d","objectType":"demo.Drawer","key":key}], [{"field":"f1","expression":expr,"inputRequired":false}]])).expect("action fields");
-            let ctx = context(&action, &catalog, &input, &slice);
-            let call = super::super::types::ActionCall { action: &action, action_artifact_id: "a", action_version: "1", scope: BTreeMap::new(), actor: "user:t".into(), approved_intent: None, input: input.clone(), idempotency_key: "k".into(), object_type: None, turn: crate::decision_commit::DecisionTurn { id: "t".into(), now: crate::observations::LogicalTime::from_millis(1), world: crate::observations::World::Main, consumes: None }, trace: None };
-            let mut prep = super::super::input::prepare_action_input::<&'static str>(&action, &input).expect("prep");
-            let post = super::super::post_slice::apply_post_slice_derivations((&NULL, &AllowAll), &catalog, &call, &mut prep, &slice, 65_536);
-            assert_eq!(matches!(enforce_action_reveal_clearance(&ctx), Err(ActionRefusal::TargetNotFound)), refused, "{expr}");
-            assert_eq!(matches!(post, Err(ActionRefusal::TargetNotFound)), refused, "post:{expr}");
-            assert_eq!(post.is_ok(), !refused, "ok:{expr}");
-        }
+            let (catalog, mut slice) = (TypeCatalog::new(&types), empty_slice());
+            let input = BTreeMap::from([("f0".into(), RuntimeValue::String("v0".into()))]);
+            slice.values.insert(
+                "d".into(),
+                RuntimeValue::Object(BTreeMap::from([
+                    ("n".into(), RuntimeValue::String("ok".into())),
+                    ("secret".into(), RuntimeValue::Number(Decimal::from(secret))),
+                ])),
+            );
+            let key = json!({"property": {"from": "input", "property": "f0"}});
+            for (expr, refused) in [("100 / slice.d.secret", true), ("slice.d.n", false)] {
+                let mut action = test_action(&[]);
+                (action.input_schema, action.slice, action.derive) = serde_json::from_value(json!([{"type":"object","additionalProperties":false,"properties":{"f0":{"type":"string"},"f1":{"type":"string"}},"required":["f0","f1"]}, [{"name":"d","objectType":"demo.Drawer","key":key}], [{"field":"f1","expression":expr,"inputRequired":false}]])).expect("action fields");
+                let ctx = context(&action, &catalog, &input, &slice);
+                let call = super::super::types::ActionCall {
+                    action: &action,
+                    action_artifact_id: "a",
+                    action_version: "1",
+                    scope: BTreeMap::new(),
+                    actor: "user:t".into(),
+                    approved_intent: None,
+                    input: input.clone(),
+                    idempotency_key: "k".into(),
+                    object_type: None,
+                    turn: crate::decision_commit::DecisionTurn {
+                        id: "t".into(),
+                        now: crate::observations::LogicalTime::from_millis(1),
+                        world: crate::observations::World::Main,
+                        consumes: None,
+                    },
+                    trace: None,
+                };
+                let mut prep =
+                    super::super::input::prepare_action_input::<&'static str>(&action, &input)
+                        .expect("prep");
+                let post = super::super::post_slice::apply_post_slice_derivations(
+                    (&NULL, &AllowAll),
+                    &catalog,
+                    &call,
+                    &mut prep,
+                    &slice,
+                    65_536,
+                );
+                assert_eq!(
+                    matches!(
+                        enforce_action_reveal_clearance(&ctx),
+                        Err(ActionRefusal::TargetNotFound)
+                    ),
+                    refused,
+                    "{expr}"
+                );
+                assert_eq!(
+                    matches!(post, Err(ActionRefusal::TargetNotFound)),
+                    refused,
+                    "post:{expr}"
+                );
+                assert_eq!(post.is_ok(), !refused, "ok:{expr}");
+            }
         });
-}
+    }
     #[test]
     fn fifteen_conjunct_exact_precondition_succeeds_and_separates_refusals() {
         norn_testkit::finite::check_property(1..=8, |magnitude| {

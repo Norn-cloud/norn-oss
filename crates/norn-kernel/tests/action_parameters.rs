@@ -5,19 +5,10 @@
     missing_docs,
     reason = "integration-test fixture and assertion helpers"
 )]
-//! End-to-end `SliceKey::Parameter` execution tests in `norn-kernel`:
-//! - / PARAM-EXACT-1 / PARAM-BOUND-1 resolution (half-open effective windows,
-//!   scope precedence fallthrough, supersession, explicit default, missing/gap
-//!   refusal, equal-precedence & shadowed overlap refusal, wrong scope, malformed
-//!   setting fact, read authorization concealment).
-//! - COMPLETE-TAX receipt pin retention across later setting revisions and exact
-//!   idempotent replay vs conflicting `effective_at` replay.
-//! - Concurrent candidate edit (winning AND non-winning) and link-membership
-//!   phantom mutations refused as stale precondition reads.
 use crate::support::Cell;
 use crate::support::{
-    AllowAll as Allow, HookCell, add_link, array_schema, closed_schema, commit_links, demo_scope,
-    fact_values, jv, main_turn, put_commit, rec, scalar_schema,
+    AllowAll as Allow, HookCell, add_link, array_schema, assert_hegel, closed_schema, commit_links,
+    demo_scope, fact_values, jv, key, main_turn, pick, put_commit, rec, scalar_schema,
 };
 use norn_ir::{ActionRoot, Decimal, ObjectTypeDef, RuleRoot, RuntimeValue};
 use norn_kernel::cell_host::JsonObject;
@@ -26,6 +17,7 @@ use norn_kernel::{
     ActionDenial, ActionOutcome, ActionReadAuthzRequest, ActionReadTypeAuthzRequest, ActionRefusal,
     CellHost, DecisionBinding, FactKey, LinkKey, SynchronousRule, TypeCatalog, commit_action,
 };
+use norn_testkit::hegel::generators as gs;
 use serde_json::json;
 use std::collections::BTreeMap;
 const SETTING: &str = "billing.NumericSetting";
@@ -55,19 +47,17 @@ fn action(optional_registry: bool) -> ActionRoot {
     );
     jv(json!({
         "actionId":"billing.invoice.post","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,
-        "inputSchema":input,"outputSchema":scalar_schema(&[]),
-        "slice":[
-            {"name":"registry","objectType":REGISTRY,"optional":optional_registry,"key":{"property":{"from":"input","property":"registry_id"}}},
-            {"name":"settings","objectType":SETTING,"key":{"link":{"from":"registry","link":"settings"}}},
-            {"name":"invoice","objectType":INVOICE,"key":{"property":{"from":"input","property":"id"}}},
-            {"name":"tax","objectType":SETTING,"key":{"parameter":{"from":"settings","settingKey":"billing.vat_rate","effectiveAt":"effective_at",
-                "precedence":[{"orgId":"org_demo","environmentId":"dev"},{"orgId":"org_demo"},{}]}}}
-        ],
+        "inputSchema":input,"outputSchema":scalar_schema(&[]), "slice":[
+        {"name":"registry","objectType":REGISTRY,"optional":optional_registry,"key":{"property":{"from":"input","property":"registry_id"}}},
+        {"name":"settings","objectType":SETTING,"key":{"link":{"from":"registry","link":"settings"}}},
+        {"name":"invoice","objectType":INVOICE,"key":{"property":{"from":"input","property":"id"}}},
+        {"name":"tax","objectType":SETTING,"key":{"parameter":{"from":"settings","settingKey":"billing.vat_rate","effectiveAt":"effective_at",
+        "precedence":[{"orgId":"org_demo","environmentId":"dev"},{"orgId":"org_demo"},{}]}}} ],
         "preconditions":["slice.tax.value >= 0"],
         "synchronousRule":{"artifactId":"billing.invoice.compute_tax.rule","version":"1.0.0"},
         "writes":[{"entityKind":INVOICE,"change":"modified"}],
         "effectProgram":{"kind":"fire_transition","objectKind":INVOICE,"objectIdField":"id","lifecycle":"status","transition":"post",
-            "entityArtifactId":"billing.Invoice.entity","entityArtifactVersion":"1.0.0"}
+        "entityArtifactId":"billing.Invoice.entity","entityArtifactVersion":"1.0.0"}
     }))
 }
 fn tax_rule() -> SynchronousRule {
@@ -120,13 +110,12 @@ fn tax_rule() -> SynchronousRule {
         "inputSchema":closed_schema(json!({"slice":slice,"event":event}), &["slice","event"]),
         "outputSchema":closed_schema(json!({"facts":array_schema(facts),"commands":empty,"timers":empty}), &["facts","commands","timers"]),
         "graph":{"contentType":"application/vnd.gorules.decision","nodes":[
-            {"id":"in","type":"inputNode","name":"input"},
-            {"id":"x","type":"expressionNode","name":"compute","content":{"expressions":[
-                {"id":"facts","key":"facts","value":"[{op:'set', objectType:'billing.Invoice', key:slice.invoice.id, property:'tax', value:slice.invoice.net * slice.tax.value}, {op:'set', objectType:'billing.Invoice', key:slice.invoice.id, property:'gross', value:slice.invoice.net + slice.invoice.net * slice.tax.value}]"},
-                {"id":"commands","key":"commands","value":"[]"}, {"id":"timers","key":"timers","value":"[]"}
-            ]}},
-            {"id":"out","type":"outputNode","name":"output"}],
-            "edges":[{"id":"a","sourceId":"in","targetId":"x"},{"id":"b","sourceId":"x","targetId":"out"}]}
+        {"id":"in","type":"inputNode","name":"input"},
+        {"id":"x","type":"expressionNode","name":"compute","content":{"expressions":[
+        {"id":"facts","key":"facts","value":"[{op:'set', objectType:'billing.Invoice', key:slice.invoice.id, property:'tax', value:slice.invoice.net * slice.tax.value}, {op:'set', objectType:'billing.Invoice', key:slice.invoice.id, property:'gross', value:slice.invoice.net + slice.invoice.net * slice.tax.value}]"},
+        {"id":"commands","key":"commands","value":"[]"}, {"id":"timers","key":"timers","value":"[]"} ]}},
+        {"id":"out","type":"outputNode","name":"output"}],
+        "edges":[{"id":"a","sourceId":"in","targetId":"x"},{"id":"b","sourceId":"x","targetId":"out"}]}
     }));
     SynchronousRule::admit(
         norn_ir::ActionRuleRef {
@@ -232,7 +221,15 @@ fn seeded(invoices: &[&str]) -> Cell {
 }
 #[test]
 fn parameter_windows_pin_exact_tax_and_survive_revisions() {
-    norn_testkit::finite::check_property([JUNE, "2026-06-15T12:00:00Z", JUNE_END], |instant| {
+    assert_hegel(|tc| {
+        let instant: &str = &pick(&tc, &[JUNE, JUNE_END].map(String::from), || {
+            let [day, hour, minute] =
+                [29, 23, 59].map(|max| tc.draw(gs::integers::<u8>().max_value(max)));
+            format!(
+                "2026-06-{:02}T{hour:02}:{minute:02}:00Z",
+                day.saturating_add(1)
+            )
+        });
         let types = types();
         let rules = [tax_rule()];
         let catalog = TypeCatalog::new(&types).with_action_rules(&rules);
@@ -344,7 +341,8 @@ fn parameter_resolution_fences_candidate_edits_and_phantom_links() {
 }
 #[test]
 fn omitted_parent_keeps_type_authorization_and_intent_binds_parameter_version() {
-    norn_testkit::finite::check_property(["a", "actor-42", "tenant:other", "é"], |invoice| {
+    assert_hegel(|tc| {
+        let invoice: &str = &key(&tc);
         let types = types();
         let rules = [tax_rule()];
         let catalog = TypeCatalog::new(&types).with_action_rules(&rules);

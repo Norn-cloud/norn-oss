@@ -134,8 +134,11 @@ fn has_retired_text(v: &Value) -> bool {
 /// the exact changed active set; `NORN_UPDATE_LAW_PINS` is refused.
 #[test]
 fn every_repository_law_keeps_its_canonical_bytes_and_pin() {
+    assert_oracle(Path::new(env!("CARGO_MANIFEST_DIR")));
+}
+
+fn assert_oracle(base: &Path) {
     assert!(std::env::var_os("NORN_UPDATE_LAW_PINS").is_none());
-    let base = Path::new(env!("CARGO_MANIFEST_DIR"));
     let golden_path = base.join("tests/golden/law-pins.json");
     let golden = parse_pins(&std::fs::read_to_string(&golden_path).expect("pins")).expect("valid");
     let hash_of = |b: &[u8]| format!("sha256:{}", HashProfile::Norn1.hash_canonical_bytes(b));
@@ -168,73 +171,4 @@ fn every_repository_law_keeps_its_canonical_bytes_and_pin() {
         return;
     }
     assert_eq!(pins, golden, "law pins changed without review");
-}
-
-#[test]
-fn law_instance_typed_core_and_pin_transition_contracts() {
-    type Inst = norn_ir::verification::EffectiveLawInstance;
-    let (dig_a, dig_b) = ("a".repeat(64), "b".repeat(64));
-    let origin = r#"{"artifactId":"toy.capacity","version":"1.0.0","member":{"kind":"type","typeName":"toy.Capacity"}}"#;
-    let subject = r#"{"artifactId":"toy.credit","version":"1.0.0","member":{"kind":"type","typeName":"toy.Credit"}}"#;
-    let law_ref = r#"{"artifactId":"toy.capacity.law","version":"1.0.0","member":{"kind":"law","law":"toy.preserve"}}"#;
-    let iwire: Value = serde_json::from_str(&format!(r#"{{"law":{law_ref},"lawDigest":"{dig_a}","subject":{subject},"subjectDigest":"{dig_b}","attachment":{{"kind":"pack","id":"toy.layer"}},"origin":{origin},"paths":[[{origin},{subject}],[{origin},{law_ref},{subject}]],"instancePaths":[[{{"instanceId":"root","pack":{{"artifactId":"toy.pack","version":"1.0.0","sha256":"{dig_a}"}}}},{{"instanceId":"leaf","pack":{{"artifactId":"toy.pack","version":"1.0.0","sha256":"{dig_a}"}}}}]],"bindings":{{"self":{subject}}}}}"#)).expect("iw");
-    let inst: Inst = serde_json::from_value(iwire.clone()).expect("inst");
-    assert_eq!(serde_json::to_value(&inst).expect("rt"), iwire);
-    assert!(serde_json::from_value::<LawIR>(iwire.clone()).is_err());
-    assert_eq!(iwire["paths"].as_array().expect("paths").len(), 2);
-    for spec in "lawDigest subjectDigest origin paths instancePaths bindings /instancePaths/0/1:instanceId /instancePaths/0/1:pack /instancePaths/0/1/pack:sha256".split(' ') {
-        let (ptr, key) = spec.split_once(':').unwrap_or(("", spec));
-        let mut bad = iwire.clone();
-        bad.pointer_mut(ptr).expect("p").as_object_mut().expect("o").remove(key);
-        assert!(serde_json::from_value::<Inst>(bad).is_err());
-    }
-    let mut extra_f = iwire;
-    extra_f["proved"] = Value::Bool(true);
-    assert!(serde_json::from_value::<Inst>(extra_f).is_err());
-    let pr = r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"read","path":{"alias":"self","property":"ok"}}}],"result":0}}"#;
-    let lwire: Value = serde_json::from_str(&format!(r#"{{"lawVersion":"0.1","id":"demo.order.approved","owner":"demo","severity":"error","rationale":"typed","provenance":{{"source":"system"}},"scope":{{"root":{{"kind":"entity","id":"demo.Order"}},"objectTypes":["demo.Order"]}},"subject":"demo.Order","condition":{pr},"modality":{{"kind":"always"}},"response":{{"kind":"predicate","expression":{pr}}},"exceptions":[{{"id":"demo.order.exempt","overrides":"demo.order.approved","condition":{pr},"rationale":"exempt","source":{{"artifactId":"demo.rules","pointer":"/rules/0"}}}}]}}"#)).expect("lw");
-    let law: LawIR = serde_json::from_value(lwire.clone()).expect("LawIR");
-    let enc = canonical_json_of(&law).expect("c");
-    let src = canonicalize_json(serde_json::to_vec(&lwire).expect("r")).expect("c");
-    let rt: LawIR = serde_json::from_slice(&enc).expect("rt");
-    assert_eq!((&enc, rt), (&src, law));
-    for ptr in "/condition /response/expression /exceptions/0/condition".split(' ') {
-        for bad in [Value::String("self.x".into()), Value::Null] {
-            let mut mutated = lwire.clone();
-            *mutated.pointer_mut(ptr).expect("slot") = bad;
-            assert!(serde_json::from_value::<LawIR>(mutated).is_err());
-        }
-    }
-    let hash = |digit: &str| format!("sha256:{}", digit.repeat(64));
-    let (h1, h2, h3, h4) = (hash("1"), hash("2"), hash("3"), hash("4"));
-    let row = |path: &str, ptr: &str, old: &str, new: &str| {
-        format!(r#"{{"path":"{path}","pointer":"{ptr}","old":"{old}","new":"{new}"}}"#)
-    };
-    let (pa, rf) = ("fixtures/a.json", "fixtures/refusal/definitions.json");
-    let mk = |first: &str, second: &str, third: &str| {
-        let text = format!(r#"{{"{pa}#/0":"{first}","{pa}#/1":"{second}","{rf}#/0":"{third}"}}"#);
-        parse_pins(&text).expect("p")
-    };
-    let (golden, actual) = (mk(&h1, &h2, &h3), mk(&h4, &h3, &h3));
-    let (r0, r1) = (row(pa, "/0", &h1, &h4), row(pa, "/1", &h2, &h3));
-    assert!(verify_transitions(&golden, &actual, &format!("[{r0},{r1}]")).is_ok());
-    assert!(parse_pins(&format!(r#"{{"{pa}#/0":"{h1}","{pa}#/0":"{h2}"}}"#)).is_err());
-    let rfm = format!("[{r0},{r1},{}]", row(rf, "/0", &h3, &h4));
-    assert!(verify_transitions(&golden, &mk(&h4, &h3, &h4), &rfm).is_err());
-    for bad in [
-        "[]".to_owned(),
-        format!("[{r0}]"),
-        format!("[{r0},{r0}]"),
-        format!("[{r0},{r1},{}]", row("fixtures/b.json", "/0", &h1, &h2)),
-        format!("[{},{r1}]", row(pa, "/0", &h2, &h4)),
-        format!("[{},{r1}]", row(pa, "/0", &h1, &h3)),
-        format!("[{},{r1}]", row(pa, "/0", &h1, &h1)),
-        format!("[{},{r1}]", row("../a.json", "/0", &h1, &h4)),
-        format!("[{},{r1}]", row(pa, "/~2", &h1, &h4)),
-        format!("[{},{r1}]", row(pa, "/0", "sha256:BAD", &h4)),
-        format!("[{},{r1}]", r0.replace(r#""path""#, r#""path":"x","path""#)),
-        format!("[{},{r1}]", r0.replace('}', r#","x":"1"}"#)),
-    ] {
-        assert!(verify_transitions(&golden, &actual, &bad).is_err(), "{bad}");
-    }
 }

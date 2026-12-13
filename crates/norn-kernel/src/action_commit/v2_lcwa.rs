@@ -209,85 +209,188 @@ pub const fn admit_write_law(verdict: KleeneVal, policy: UnknownPolicy) -> LawAd
 }
 
 #[cfg(test)]
-#[rustfmt::skip]
 mod tests {
-    use norn_testkit::proptest::prelude::{any, prop_assert_eq, proptest};
     use super::UnknownReason::{IncompleteScope as I, OpenProperty, RedactedSlice as R};
-    use super::{AggregateResult as Agg, Kleene, KleeneVal as TriOutcome, LawAdmission as Law, QueryClosurePolicy as QueryClosure, SliceClosure::Open, SliceCoverage as Cov, UnknownPolicy as OnUnknown, UnknownReason, admit_write_law as admit, eval_aggregate_slice as aggregate, eval_exists_slice as exists, eval_forall_slice as forall};
-
+    use super::{
+        AggregateResult as Agg, Kleene, KleeneVal as TriOutcome, LawAdmission as Law,
+        QueryClosurePolicy as QueryClosure, SliceClosure::Open, SliceCoverage as Cov,
+        UnknownPolicy as OnUnknown, UnknownReason, admit_write_law as admit,
+        eval_aggregate_slice as aggregate, eval_exists_slice as exists,
+        eval_forall_slice as forall,
+    };
+    use norn_testkit::hegel::{Hegel, Settings, generators as gs};
     const S: UnknownReason = UnknownReason::StaleWatermark;
     const T: TriOutcome = TriOutcome::KnownTrue;
     const F: TriOutcome = TriOutcome::KnownFalse;
     const U: TriOutcome = TriOutcome::Unknown(S);
     const ALL: [TriOutcome; 4] = [F, U, T, TriOutcome::Unknown(R)];
     const CLOSED: super::SliceClosure = super::SliceClosure::Closed;
-
-    fn info_leq(a: TriOutcome, b: TriOutcome) -> bool { matches!(a, TriOutcome::Unknown(_)) || a == b }
-
+    fn info_leq(a: TriOutcome, b: TriOutcome) -> bool {
+        matches!(a, TriOutcome::Unknown(_)) || a == b
+    }
     #[test]
     fn kleene_tables_are_strong_k3_and_monotone_in_information() {
-        let lattice=[F,U,T];
-        norn_testkit::finite::check_property(lattice.into_iter().enumerate(), |(i,a)| {
-            assert_eq!(a.kleene_not(),lattice[2-i]);
-            for (j,b) in lattice.into_iter().enumerate() {assert_eq!((a.kleene_and(b),a.kleene_or(b)),(lattice[i.min(j)],lattice[i.max(j)]));}
-        });
+        let lattice = [F, U, T];
+        Hegel::new(|tc| {
+            let [i, j] = [(); 2].map(|()| tc.draw(gs::integers::<usize>().max_value(2)));
+            let (a, b) = (lattice[i], lattice[j]);
+            assert_eq!(a.kleene_not(), lattice[2_usize.saturating_sub(i)]);
+            assert_eq!(
+                (a.kleene_and(b), a.kleene_or(b)),
+                (lattice[i.min(j)], lattice[i.max(j)])
+            );
+        })
+        .run();
         for (a1, b1) in ALL.into_iter().flat_map(|a| ALL.map(|b| (a, b))) {
             for (a2, b2) in ALL.into_iter().flat_map(|a| ALL.map(|b| (a, b))) {
                 if info_leq(a1, a2) && info_leq(b1, b2) {
-                    assert!(info_leq(a1.kleene_not(), a2.kleene_not()) && info_leq(a1.kleene_and(b1), a2.kleene_and(b2)) && info_leq(a1.kleene_or(b1), a2.kleene_or(b2)));
+                    assert!(
+                        info_leq(a1.kleene_not(), a2.kleene_not())
+                            && info_leq(a1.kleene_and(b1), a2.kleene_and(b2))
+                            && info_leq(a1.kleene_or(b1), a2.kleene_or(b2))
+                    );
                 }
             }
         }
     }
-
     #[test]
     fn quantifiers_decide_absence_only_on_closed_slices_and_grow_monotonically() {
-        let rows = [false,true].into_iter().flat_map(|found|[Open(S),CLOSED].map(|closure|(found,closure))).collect::<Vec<_>>();
+        let rows = [false, true]
+            .into_iter()
+            .flat_map(|found| [Open(S), CLOSED].map(|closure| (found, closure)))
+            .collect::<Vec<_>>();
         norn_testkit::finite::check_property(rows.iter().copied(), |(found, closure)| {
-            let result=if found {T} else if closure==CLOSED {F} else {U};
-            assert_eq!((exists(found, closure), forall(found, closure)), (result,result.kleene_not()));
+            let result = if found {
+                T
+            } else if closure == CLOSED {
+                F
+            } else {
+                U
+            };
+            assert_eq!(
+                (exists(found, closure), forall(found, closure)),
+                (result, result.kleene_not())
+            );
         });
-        for &(f1,c1) in &rows {
-            for &(f2,c2) in &rows {
-                if (!f1 || f2) && (c1 != CLOSED || (c2 == CLOSED && f1 == f2)) { assert!(info_leq(exists(f1, c1), exists(f2, c2)) && info_leq(forall(f1, c1), forall(f2, c2))); }
+        for &(f1, c1) in &rows {
+            for &(f2, c2) in &rows {
+                if (!f1 || f2) && (c1 != CLOSED || (c2 == CLOSED && f1 == f2)) {
+                    assert!(
+                        info_leq(exists(f1, c1), exists(f2, c2))
+                            && info_leq(forall(f1, c1), forall(f2, c2))
+                    );
+                }
             }
         }
     }
-
     #[test]
-    fn coverage_closes_only_native_or_fresh_matching_envelopes() {norn_testkit::finite::check_property([0,1,u64::MAX], |now| {
-            for (coverage, expected) in [(Cov::Native,CLOSED),(Cov::Partial,Open(I)),(Cov::OpenProperty,Open(OpenProperty)),(Cov::Redacted,Open(R))] {
-assert_eq!(super::evaluate_slice_closure(coverage,now),expected);
-}
-        });
-}
-
-    proptest! {
-        #[test]
-        fn watermark_closes_iff_filter_matches_and_lag_is_within_bound(watermark_ms in any::<u64>(), delta in -64_i64..64, max_lag_ms in 0_u64..64, filter in any::<bool>()) {
-            let now_ms = watermark_ms.checked_add_signed(delta).unwrap_or(watermark_ms);
-            let fresh = now_ms.checked_sub(watermark_ms).is_some_and(|lag| lag <= max_lag_ms);
-            let expected = if filter && fresh { CLOSED } else { Open(if filter { S } else { I }) };
-            prop_assert_eq!(super::evaluate_slice_closure(Cov::Declared { watermark_ms, max_lag_ms, filter_matches: filter }, now_ms), expected);
-        }
-
-        #[test]
-        fn aggregates_are_exact_only_when_closed(value in any::<i128>()) {
-            for (closure, strict, known_only) in [(CLOSED, Agg::Exact(value), Agg::Exact(value)), (Open(S), Agg::Unknown(S), Agg::KnownOnly { value, reason: S }), (Open(R), Agg::Unknown(R), Agg::KnownOnly { value, reason: R })] {
-                prop_assert_eq!(aggregate(value, closure, QueryClosure::Strict), strict);
-                prop_assert_eq!(aggregate(value, closure, QueryClosure::KnownOnly), known_only);
+    fn coverage_closes_only_native_or_fresh_matching_envelopes() {
+        Hegel::new(|tc| {
+            let now = tc.draw(gs::integers::<u64>());
+            for (coverage, expected) in [
+                (Cov::Native, CLOSED),
+                (Cov::Partial, Open(I)),
+                (Cov::OpenProperty, Open(OpenProperty)),
+                (Cov::Redacted, Open(R)),
+            ] {
+                assert_eq!(super::evaluate_slice_closure(coverage, now), expected);
             }
-        }
+        })
+        .run();
     }
-
+    fn hegel(test: impl FnMut(norn_testkit::hegel::TestCase)) {
+        Hegel::new(test)
+            .settings(Settings::new().test_cases(256).database(None))
+            .run();
+    }
     #[test]
-    fn write_laws_admit_only_known_true() {norn_testkit::finite::check_property(ALL, |verdict| {
-            let unknown = match verdict { TriOutcome::KnownTrue => Some(Law::Admit), TriOutcome::KnownFalse => Some(Law::Violated), TriOutcome::Unknown(reason) => {
-assert_eq!(admit(verdict,OnUnknown::Refuse),Law::EvidenceMissing(reason));
-assert_eq!(admit(verdict,OnUnknown::RequireApproval),Law::NeedsApproval(reason));
-None
-}};
-            if let Some(expected)=unknown { for policy in [OnUnknown::Refuse,OnUnknown::RequireApproval] {assert_eq!(admit(verdict,policy), expected);} }
+    fn watermark_closes_iff_filter_matches_and_lag_is_within_bound() {
+        hegel(|tc| {
+            let watermark_ms = tc.draw(gs::integers::<u64>());
+            let delta = tc.draw(gs::integers::<i64>().min_value(-64).max_value(63));
+            let max_lag_ms = tc.draw(gs::integers::<u64>().max_value(63));
+            let filter = tc.draw(gs::booleans());
+            let now_ms = watermark_ms
+                .checked_add_signed(delta)
+                .unwrap_or(watermark_ms);
+            let fresh = now_ms
+                .checked_sub(watermark_ms)
+                .is_some_and(|lag| lag <= max_lag_ms);
+            let expected = if filter && fresh {
+                CLOSED
+            } else {
+                Open(if filter { S } else { I })
+            };
+            assert_eq!(
+                super::evaluate_slice_closure(
+                    Cov::Declared {
+                        watermark_ms,
+                        max_lag_ms,
+                        filter_matches: filter
+                    },
+                    now_ms
+                ),
+                expected
+            );
         });
-}
+    }
+    #[test]
+    fn aggregates_are_exact_only_when_closed() {
+        hegel(|tc| {
+            let value = tc.draw(gs::integers::<i128>());
+            for (closure, strict, known_only) in [
+                (CLOSED, Agg::Exact(value), Agg::Exact(value)),
+                (
+                    Open(S),
+                    Agg::Unknown(S),
+                    Agg::KnownOnly { value, reason: S },
+                ),
+                (
+                    Open(R),
+                    Agg::Unknown(R),
+                    Agg::KnownOnly { value, reason: R },
+                ),
+            ] {
+                assert_eq!(aggregate(value, closure, QueryClosure::Strict), strict);
+                assert_eq!(
+                    aggregate(value, closure, QueryClosure::KnownOnly),
+                    known_only
+                );
+            }
+        });
+    }
+    #[test]
+    fn write_laws_admit_only_known_true() {
+        Hegel::new(|tc| {
+            let verdict = match tc.draw(gs::integers::<u8>().max_value(5)) {
+                0 => T,
+                1 => F,
+                2 => TriOutcome::Unknown(I),
+                3 => TriOutcome::Unknown(OpenProperty),
+                4 => TriOutcome::Unknown(R),
+                _ => TriOutcome::Unknown(S),
+            };
+            let unknown = match verdict {
+                TriOutcome::KnownTrue => Some(Law::Admit),
+                TriOutcome::KnownFalse => Some(Law::Violated),
+                TriOutcome::Unknown(reason) => {
+                    assert_eq!(
+                        admit(verdict, OnUnknown::Refuse),
+                        Law::EvidenceMissing(reason)
+                    );
+                    assert_eq!(
+                        admit(verdict, OnUnknown::RequireApproval),
+                        Law::NeedsApproval(reason)
+                    );
+                    None
+                }
+            };
+            if let Some(expected) = unknown {
+                for policy in [OnUnknown::Refuse, OnUnknown::RequireApproval] {
+                    assert_eq!(admit(verdict, policy), expected);
+                }
+            }
+        })
+        .run();
+    }
 }

@@ -133,27 +133,50 @@ fn same_file(left: &Path, right: &Path) -> bool {
 mod tests {
     use super::DataPathGate;
     use crate::authoring::CommandOutput as Out;
+    use norn_testkit::hegel::generators as gs;
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-        #[test]
-        fn gate_writes_once_then_refuses_widening_and_self_approval(generated in "lock[a-z]{4}[.]json") {
-            let text = include_str!("../../norn-checker/tests/fixtures/data_path_lock.json");
-            let fixture: serde_json::Value = serde_json::from_str(text).unwrap();
+    #[test]
+    fn gate_writes_once_then_refuses_widening_and_self_approval() {
+        let text = include_str!("../../norn-checker/tests/fixtures/data_path_lock.json");
+        let fixture: serde_json::Value = serde_json::from_str(text).unwrap();
+        let cases = fixture["cases"].as_array().unwrap();
+        let max_idx = cases.len().saturating_sub(1);
+        crate::test_support::assert_hegel(17, |tc| {
+            let name = tc.draw(gs::from_regex("lock[a-z]{3,8}[.]json").fullmatch(true));
+            let same = tc.draw(gs::booleans());
+            let idx = tc.draw(gs::integers::<usize>().max_value(max_idx));
             let work = crate::test_support::TempWorkspace::new("data-path-lock").unwrap();
-            let lock = Some(work.path().join(generated.as_str()));
-            let alias = Some(work.path().join(".").join(generated.as_str()));
-            let (base, widened) = (&fixture["baseline"], &fixture["cases"][5]["set"]);
-            for (baseline, write, set, exit) in [
-                (lock.clone(), alias, base.to_string(), 2),
-                (None, lock.clone(), base.to_string(), 0),
-                (lock.clone(), None, base.to_string(), 0),
-                (lock, None, widened.to_string(), 1),
-            ] {
-                let gate = DataPathGate { baseline, write };
-                let run = |()| gate.apply(Out::ok("{}".into()), &set, "{}").exit_code;
-                assert_eq!(gate.validate().map_or(2, run), exit);
-            }
-        }
+            let lock = work.path().join(&name);
+            let target = if same {
+                work.path().join(".").join(&name)
+            } else {
+                work.path().join(format!("other-{name}"))
+            };
+            let self_gate = DataPathGate {
+                baseline: Some(lock.clone()),
+                write: Some(target),
+            };
+            assert_eq!(self_gate.validate().is_err(), same);
+            let base = fixture["baseline"].to_string();
+            let writer = DataPathGate {
+                baseline: None,
+                write: Some(lock.clone()),
+            };
+            assert_eq!(writer.apply(Out::ok("{}".into()), &base, "{}").exit_code, 0);
+            let case = &cases[idx];
+            let expected = u8::from(case["verdict"].as_str() == Some("review_required"));
+            let checker = DataPathGate {
+                baseline: Some(lock),
+                write: None,
+            };
+            let set = case["set"].to_string();
+            assert_eq!(
+                checker.apply(Out::ok("{}".into()), &set, "{}").exit_code,
+                expected,
+                "{}",
+                case["name"]
+            );
+            Ok(())
+        });
     }
 }

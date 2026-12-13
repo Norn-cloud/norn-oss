@@ -7,7 +7,6 @@ use norn_kernel::{
 use norn_testkit::cell_host::{
     LAW_LINK, LawCommand, LawEvent, LawInput, MemoryCell, SimulatedCell, law_key, law_values,
 };
-
 #[test]
 fn timer_selection_matches_host_after_cancellation_and_reschedule() {
     norn_testkit::finite::check_property(13..=16, |a| {
