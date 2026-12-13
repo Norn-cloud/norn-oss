@@ -950,7 +950,13 @@ fn check_table(content: &str, body: &JdmDecisionTableContent, sink: &mut Sink<'_
                 (format!("{content}.outputs[{index}].id"), column.id.as_str())
             }));
     for (path, id) in columns {
-        if !seen.insert(id) {
+        if JdmDecisionTableContent::reserved_column(id) {
+            sink.push(
+                codes::INVALID_DECISION_CONTRACT,
+                format!("reserved table column id '{id}'"),
+                path,
+            );
+        } else if !seen.insert(id) {
             sink.push(
                 codes::JDM_DUPLICATE_ID,
                 format!("column id '{id}' is not unique in its decision table"),

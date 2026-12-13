@@ -310,6 +310,14 @@ pub struct JdmDecisionTableContent {
     pub pass_through: Option<bool>,
 }
 
+impl JdmDecisionTableContent {
+    /// Blank keys and row metadata cannot identify an executable column.
+    #[must_use]
+    pub fn reserved_column(id: &str) -> bool {
+        matches!(id.trim(), "" | "_id" | "_description")
+    }
+}
+
 /// A decision-table input column (`DecisionTableInputField`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

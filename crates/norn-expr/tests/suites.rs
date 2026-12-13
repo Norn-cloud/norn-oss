@@ -102,6 +102,29 @@ fn mixed_decision_graphs_are_refused() -> Result<(), &'static str> {
         .and_then(|subs| subs.get(key))
         .ok_or("missing priority decision")?;
     assert!(admit(&rule(&fixture), rule(helper)).is_ok());
+    for raw in ["", "false"] {
+        let mut root = rule(&fixture);
+        let table = root
+            .graph
+            .as_mut()
+            .and_then(|graph| {
+                graph.nodes.iter_mut().find_map(|node| {
+                    if let norn_ir::jdm::JdmNode::DecisionTableNode { content, .. } = node {
+                        Some(content)
+                    } else {
+                        None
+                    }
+                })
+            })
+            .ok_or("missing decision table")?;
+        let row = table.rules.first_mut().ok_or("missing row")?;
+        row.cells.remove("c_total").ok_or("missing input")?;
+        row.cells
+            .insert("c_totla".into(), norn_ir::ZenExpression(raw.into()));
+        assert!(
+            matches!(admit(&root, rule(helper)), Err(AdmissionError::InvalidSchema {path,..}) if path.ends_with("rules[0].c_totla"))
+        );
+    }
     for at_root in [true, false] {
         let mut root = rule(&fixture);
         let mut child = rule(helper);

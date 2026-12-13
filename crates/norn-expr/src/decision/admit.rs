@@ -481,10 +481,6 @@ fn validate_graph_expressions(rule_id: &str, graph: &JdmGraph) -> Result<(), Adm
     Ok(())
 }
 
-fn is_reserved_table_column(id: &str) -> bool {
-    matches!(id, "_id" | "_description")
-}
-
 fn validate_table_node(
     rule_id: &str,
     base: &str,
@@ -501,7 +497,7 @@ fn validate_table_node(
     let mut unary_columns = BTreeMap::new();
     for (column_index, column) in content.inputs.iter().enumerate() {
         let id_path = format!("{base}.inputs[{column_index}].id");
-        if is_reserved_table_column(&column.id) {
+        if JdmDecisionTableContent::reserved_column(&column.id) {
             return Err(invalid_schema(
                 rule_id,
                 &id_path,
@@ -529,7 +525,7 @@ fn validate_table_node(
     }
     for (output_index, output) in content.outputs.iter().enumerate() {
         let id_path = format!("{base}.outputs[{output_index}].id");
-        if is_reserved_table_column(&output.id) {
+        if JdmDecisionTableContent::reserved_column(&output.id) {
             return Err(invalid_schema(
                 rule_id,
                 &id_path,
@@ -547,19 +543,16 @@ fn validate_table_node(
     for (row_index, row) in content.rules.iter().enumerate() {
         for (column, cell) in &row.cells {
             let cell_path = format!("{base}.rules[{row_index}].{column}");
-            if is_reserved_table_column(column.as_str()) {
+            let Some(is_unary) = unary_columns.get(column.as_str()) else {
                 return Err(invalid_schema(
                     rule_id,
                     &cell_path,
-                    "reserved table cell key",
+                    "undeclared table column",
                 ));
-            }
+            };
             if cell.as_str().trim().is_empty() {
                 continue;
             }
-            let Some(is_unary) = unary_columns.get(column.as_str()) else {
-                continue;
-            };
             validate_source(rule_id, &cell_path, cell.as_str(), *is_unary, limits)?;
         }
     }

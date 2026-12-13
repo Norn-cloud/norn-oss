@@ -616,37 +616,31 @@ mod cases {
     #[test]
     fn jdm_options_lower_and_non_literal_cells_are_refused() {
         let columns = jdm_columns();
-        let optional = vec![CoreType::Option {
-            inner: Box::new(CoreType::Int(IntRange { lo: 0, hi: 9 })),
-        }];
+        let inner = Box::new(CoreType::Int(IntRange { lo: 0, hi: 9 }));
+        let optional = [CoreType::Option { inner }];
         let cells: [&[&str]; 2] = [&["null"], &["(2..5]"]];
         let option_table = jdm_table(JdmHitPolicy::Unique, &["n"], &cells);
         let lowered = lower_decision_table(&option_table, &optional).unwrap();
-        let some = Pat::Some {
-            inner: Box::new(Pat::IntRange(IntRange { lo: 3, hi: 5 })),
-        };
+        let inner = Box::new(Pat::IntRange(IntRange { lo: 3, hi: 5 }));
+        let some = Pat::Some { inner };
         let pats: Vec<_> = lowered.table.arms.iter().map(|a| a.pats.clone()).collect();
         assert_eq!(pats, [vec![Pat::None], vec![some]]);
-        let invalid = CellReason::Unrepresentable;
-        for (input, cell, reason) in [
+        let amounts = include_str!("fixtures/invalid-thresholds.txt");
+        for (input, cells, reason) in [
             ("tier", "gold", CellReason::NotLiteral),
-            ("amount", "> x", invalid),
-            ("amount", "01", invalid),
-            ("amount", "== 01.25", invalid),
-            ("amount", "> 0.00000000000000000000000000001", invalid),
-            ("amount", "<= 79228162514264337593543950336", invalid),
-            ("amount", "[01..2]", invalid),
-            ("amount", "(-1..79228162514264337593543950335.0)", invalid),
+            ("amount", amounts, CellReason::Unrepresentable),
         ] {
-            let fields = ["amount", "tier"];
-            let row = fields.map(|name| if name == input { cell } else { "" });
-            let table = jdm_table(JdmHitPolicy::First, &fields, &[&row]);
-            let err = lower_decision_table(&table, &columns).unwrap_err();
-            assert!(
-                matches!(err, LowerError::UnsupportedCell { row, input: key, cell: raw, reason: why }
+            for cell in cells.lines() {
+                let fields = ["amount", "tier"];
+                let row = fields.map(|name| if name == input { cell } else { "" });
+                let table = jdm_table(JdmHitPolicy::First, &fields, &[&row]);
+                let err = lower_decision_table(&table, &columns).unwrap_err();
+                assert!(
+                    matches!(err, LowerError::UnsupportedCell { row, input: key, cell: raw, reason: why }
                 if row == "r0" && key == input && raw == cell && why == reason),
-                "{cell}"
-            );
+                    "{cell}"
+                );
+            }
         }
     }
 
@@ -655,9 +649,8 @@ mod cases {
         let ty = [CoreType::Bool];
         for field in ["n + 1", "f(x)", "$", "#", "a..b", "true", "1a"] {
             let table = jdm_table(JdmHitPolicy::First, &[field], &[&["true"]]);
-            let error = LowerError::ExpressionColumn {
-                input: field.into(),
-            };
+            let input = field.into();
+            let error = LowerError::ExpressionColumn { input };
             assert_eq!(lower_decision_table(&table, &ty), Err(error));
         }
         let mut table = jdm_table(JdmHitPolicy::First, &["r.flag"], &[&["true"]]);
@@ -668,35 +661,42 @@ mod cases {
             column_type: None,
         };
         table.outputs.push(output.clone());
+        for raw in ["", "false"] {
+            let mut bad = table.clone();
+            bad.rules[0].cells = [("r.falg".into(), ZenExpression(raw.into()))].into();
+            let err = lower_decision_table(&bad, &ty).unwrap_err();
+            assert!(
+                matches!(err, LowerError::UnknownColumn {row, column} if row == "r0" && column == "r.falg")
+            );
+        }
+        for id in ["r.flag", "_id", "_description", " "] {
+            table.outputs[0].id = id.into();
+            let err = lower_decision_table(&table, &ty).unwrap_err();
+            assert!(matches!(err, LowerError::InvalidOutput { .. }));
+        }
+        table.outputs[0] = output.clone();
         let max = "7922816251426433759354395033.5";
         let min = "-7922816251426433759354395033.5";
         let tiny = "0.0000000000000000000000000001";
-        for (cell, expected) in [
-            ("'a.b,c'", Some(Literal::Text("a.b,c".into()))),
-            (max, Some(Literal::Decimal(dec(max)))),
-            (min, Some(Literal::Decimal(dec(min)))),
-            (tiny, Some(Literal::Decimal(dec(tiny)))),
-            ("'a','a'", None),
-            ("'a','b'", None),
-            ("+1", None),
-            ("01", None),
-            ("01.0", None),
-            ("7922816251426433759354395033.6", None),
-            ("-7922816251426433759354395033.6", None),
-            ("79228162514264337593543950335.0", None),
-            ("0.00000000000000000000000000000", None),
-        ] {
+        let mut lower = |cell: &str| {
             table.rules[0]
                 .cells
                 .insert("out".into(), ZenExpression(cell.into()));
-            let lowered = lower_decision_table(&table, &ty);
-            if let Some(value) = expected {
-                let table = lowered.unwrap().table;
-                let body = &table.arms.get(id(0)).unwrap().body;
-                assert_eq!(body.lets[0].op, Op::Const { value });
-            } else {
-                assert!(matches!(lowered, Err(LowerError::UnsupportedCell { .. })));
-            }
+            lower_decision_table(&table, &ty)
+        };
+        for (cell, expected) in [
+            ("'a.b,c'", Literal::Text("a.b,c".into())),
+            (max, Literal::Decimal(dec(max))),
+            (min, Literal::Decimal(dec(min))),
+            (tiny, Literal::Decimal(dec(tiny))),
+        ] {
+            let lowered = lower(cell).unwrap();
+            let body = &lowered.table.arms.get(id(0)).unwrap().body;
+            assert_eq!(body.lets[0].op, Op::Const { value: expected });
+        }
+        for cell in include_str!("fixtures/invalid-outputs.txt").lines() {
+            let err = lower(cell).unwrap_err();
+            assert!(matches!(err, LowerError::UnsupportedCell { .. }));
         }
         let mut table = jdm_table(JdmHitPolicy::First, &["r.flag"], &[&["true"], &["false"]]);
         let mut fee = output.clone();

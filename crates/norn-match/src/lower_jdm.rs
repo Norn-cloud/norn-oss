@@ -54,6 +54,18 @@ pub enum CellReason {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LowerError {
+    /// A blank, reserved or repeated input id.
+    InvalidInput {
+        /// Column identifier.
+        id: String,
+    },
+    /// A cell outside the declared columns would otherwise be silently dropped.
+    UnknownColumn {
+        /// Row identifier.
+        row: String,
+        /// Undeclared key.
+        column: String,
+    },
     /// A record needs distinct, nonempty ids and flat scalar fields.
     InvalidOutput {
         /// Column identifier.
@@ -108,6 +120,10 @@ impl std::error::Error for CellReason {}
 impl fmt::Display for LowerError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::InvalidInput { id } => write!(f, "invalid or repeated input id `{id}`"),
+            Self::UnknownColumn { row, column } => {
+                write!(f, "row `{row}` names undeclared column `{column}`")
+            }
             Self::InvalidOutput { id, field } => write!(
                 f,
                 "output `{id}` at `{field}` needs a unique id and flat scalar field"
@@ -147,25 +163,25 @@ pub fn lower_decision_table(
         JdmHitPolicy::Unique => HitPolicyV3::Unique,
         JdmHitPolicy::Collect => HitPolicyV3::Collect,
     };
-    if content.outputs.len() > 1 {
-        let mut ids: BTreeSet<_> = content
-            .inputs
-            .iter()
-            .map(|input| input.id.as_str())
-            .collect();
-        let mut fields = BTreeSet::new();
-        for output in &content.outputs {
-            let field = output.field.trim();
-            if !field_segment(field)
-                || !fields.insert(field)
-                || matches!(output.id.trim(), "" | "_id" | "_description")
-                || !ids.insert(output.id.as_str())
-            {
-                return Err(LowerError::InvalidOutput {
-                    id: output.id.clone(),
-                    field: output.field.clone(),
-                });
-            }
+    let mut ids = BTreeSet::new();
+    for input in &content.inputs {
+        if JdmDecisionTableContent::reserved_column(&input.id) || !ids.insert(input.id.as_str()) {
+            return Err(LowerError::InvalidInput {
+                id: input.id.clone(),
+            });
+        }
+    }
+    let mut fields = BTreeSet::new();
+    for output in &content.outputs {
+        let field = output.field.trim();
+        if JdmDecisionTableContent::reserved_column(&output.id)
+            || !ids.insert(output.id.as_str())
+            || (content.outputs.len() > 1 && (!field_segment(field) || !fields.insert(field)))
+        {
+            return Err(LowerError::InvalidOutput {
+                id: output.id.clone(),
+                field: output.field.clone(),
+            });
         }
     }
     if content.inputs.len() != columns.len() {
@@ -176,6 +192,9 @@ pub fn lower_decision_table(
     }
     for input in &content.inputs {
         let _ = input_field(&input.id, input.field.as_deref())?;
+    }
+    for row in &content.rules {
+        validate_keys(row, &ids)?;
     }
     let mut arms = IdxVec::new();
     let mut rows = Vec::with_capacity(content.rules.len());
@@ -245,6 +264,16 @@ pub fn lower_graph(
             ))
         })
         .collect()
+}
+
+fn validate_keys(row: &JdmTableRow, ids: &BTreeSet<&str>) -> Result<(), LowerError> {
+    if let Some(column) = row.cells.keys().find(|key| !ids.contains(key.as_str())) {
+        return Err(LowerError::UnknownColumn {
+            row: row.id.clone(),
+            column: column.clone(),
+        });
+    }
+    Ok(())
 }
 
 /// Allocate one slot per literal and a final record slot for multi-output rows.
