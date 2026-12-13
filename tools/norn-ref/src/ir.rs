@@ -171,6 +171,10 @@ pub(crate) enum Op {
         from: u32,
         to: u32,
     },
+    SecondsBetween {
+        from: u32,
+        to: u32,
+    },
     AddDays {
         date: u32,
         days: u32,

@@ -392,6 +392,13 @@ impl Machine<'_> {
                 let (from, to) = (get(from)?, get(to)?);
                 Ok(Value::Int(calendar::days_between(from.date()?, to.date()?)))
             }
+            Op::SecondsBetween { from, to } => {
+                let (from, to) = (get(from)?, get(to)?);
+                Ok(Value::Dec(calendar::seconds_between(
+                    from.instant()?,
+                    to.instant()?,
+                )?))
+            }
             Op::AddDays { date, days } => {
                 let (date, days) = (get(date)?, get(days)?);
                 Ok(Value::Date(calendar::add_days(date.date()?, days.int()?)?))

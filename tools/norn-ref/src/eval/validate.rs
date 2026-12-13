@@ -51,6 +51,24 @@ fn validate_dst_policy_binding(info: &BindingInfo) -> Result<()> {
     }
 }
 
+fn validate_seconds_between_ops(
+    env: &BTreeMap<u32, BindingInfo>,
+    ty: &Ty,
+    ids: [u32; 2],
+) -> Result<()> {
+    for id in ids {
+        let info = env.get(&id).ok_or(Fault::Code("unbound"))?;
+        if !matches!(info.ty, Ty::Instant) {
+            return Err(Fault::Code("type"));
+        }
+    }
+    if ty.accepts_decimal_with_unit(None) {
+        Ok(())
+    } else {
+        Err(Fault::Code("type"))
+    }
+}
+
 fn validate_resolve_ops(env: &BTreeMap<u32, BindingInfo>, ids: [u32; 3]) -> Result<()> {
     let [local, zone, policy] = ids;
     let local = env.get(&local).ok_or(Fault::Code("unbound"))?;
@@ -230,6 +248,9 @@ impl Validator<'_> {
                     zone,
                     policy,
                 } => validate_resolve_ops(&env, [*local, *zone, *policy])?,
+                Op::SecondsBetween { from, to } => {
+                    validate_seconds_between_ops(&env, &binding.ty, [*from, *to])?;
+                }
                 Op::If {
                     then, otherwise, ..
                 } => {

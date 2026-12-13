@@ -1,3 +1,4 @@
+use crate::decimal::{Dec, MAX_SCALED_MANTISSA};
 use crate::{Fault, Result};
 
 const EPOCH: i32 = 719_162;
@@ -128,6 +129,19 @@ pub(crate) fn add_months(date: i32, months: i64, clamp: bool) -> Result<i32> {
 
 pub(crate) fn days_between(from: i32, to: i32) -> i64 {
     i64::from(to) - i64::from(from)
+}
+
+pub(crate) const SECONDS_BETWEEN_SCALE: u8 = 9;
+
+pub(crate) fn seconds_between(from: i128, to: i128) -> Result<Dec> {
+    let mantissa = to.checked_sub(from).ok_or(Fault::Code("overflow"))?;
+    if !(-MAX_SCALED_MANTISSA..=MAX_SCALED_MANTISSA).contains(&mantissa) {
+        return Err(Fault::Code("overflow"));
+    }
+    Ok(Dec {
+        mantissa,
+        scale: SECONDS_BETWEEN_SCALE,
+    })
 }
 
 pub(crate) fn add_days(date: i32, delta: i64) -> Result<i32> {
