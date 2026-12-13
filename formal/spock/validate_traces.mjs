@@ -63,8 +63,7 @@ const ORACLES = {
     state: {
       single_effect: (s) => s.jobs.every((j) => j.applied === (j.receipt === null ? 0 : 1)),
       no_orphaned_lock: (s) => {
-        const ttl = specConst("upload_worker", "LEASE_TTL");
-        return s.jobs.every((j) => orphanAge(j.lease) === null || orphanAge(j.lease) <= ttl);
+        return s.jobs.every((j) => orphanAge(j.lease) === null || orphanAge(j.lease) <= leaseTtl);
       },
     },
     step: {
@@ -233,6 +232,135 @@ function definitionsObservation({ action, actor, args, before: s }) {
   return { after, outcome: "Committed" };
 }
 
+const uploadLimit = specConst("upload_worker", "MAX_GEN");
+const leaseTtl = specConst("upload_worker", "LEASE_TTL");
+const commitLimit = specConst("commit_reactivity", "MAX_COMMITS");
+const bit = (x) => x === 0 || x === 1;
+
+function uploadObservation({ action, actor, args, before: s }) {
+  const role = action === "tick" ? "clock" : action === "deliver" ? "worker" : "cell";
+  if (actor !== role) return null;
+  if (action === "init") {
+    const job = { generation: 0, lease: "Free", receipt: null, applied: 0 };
+    return args.length ? null : { after: { jobs: [job, job], network: [], restarts: 0, delivered: null }, outcome: "Ready" };
+  }
+  const after = { ...s, jobs: s.jobs.map((j) => ({ ...j })), delivered: null };
+  if (action === "restart" && !args.length) {
+    for (const j of after.jobs) if (j.lease?.Held !== undefined) j.lease = { Orphaned: 0 };
+    after.restarts++;
+    return { after, outcome: "Restarted" };
+  }
+  if (action === "tick" && !args.length) {
+    const orphans = after.jobs.filter((j) => orphanAge(j.lease) !== null);
+    if (!orphans.length || orphans.some((j) => orphanAge(j.lease) >= leaseTtl)) return null;
+    for (const j of orphans) j.lease = { Orphaned: orphanAge(j.lease) + 1 };
+    return { after, outcome: "Ticked" };
+  }
+  const [slot, value, payload] = args;
+  if (!bit(slot)) return null;
+  const job = after.jobs[slot];
+  if (action === "expire" && args.length === 1 && orphanAge(job.lease) !== null) {
+    job.lease = "Free";
+    return { after, outcome: "Expired" };
+  }
+  if (action === "launch" && args.length === 2 && [1, 2].includes(value)) {
+    if (job.receipt !== null || job.lease !== "Free" || job.generation >= uploadLimit) return null;
+    job.generation++;
+    job.lease = { Held: 0 };
+    after.network = [...s.network, { slot, generation: job.generation, payload: value }];
+    return { after, outcome: "Launched" };
+  }
+  if (action !== "deliver" || args.length !== 3) return null;
+  after.delivered = { slot, generation: value, payload };
+  if (!s.network.some((m) => eq(m, after.delivered))) return null;
+  if (job.receipt !== null) return { after, outcome: "Duplicate" };
+  if (value !== job.generation) return { after, outcome: "StaleRejected" };
+  job.receipt = payload;
+  job.applied++;
+  job.lease = "Free";
+  return { after, outcome: "Accepted" };
+}
+
+function reactivityObservation({ action, actor, args, before: s }) {
+  const role = action === "init" ? "cell" : action === "commit" ? "writer"
+    : ["begin", "send"].includes(action) ? "pusher" : "subscriber";
+  if (actor !== role) return null;
+  if (action === "init") {
+    const sub = { epoch: 0, active: false, footprint: [], since: 0, seen: 0, dirty: 0, inflight: null, frame: null };
+    return args.length ? null : { after: { journal: [], subs: [sub, sub] }, outcome: "Ready" };
+  }
+  const [i, footprint] = args;
+  if (!bit(i) || args.length !== (action === "subscribe" ? 2 : 1)) return null;
+  const after = { ...s, subs: s.subs.map((sub) => ({ ...sub })) };
+  const n = s.journal.length;
+  if (action === "commit") {
+    if (n >= commitLimit) return null;
+    after.journal = [...s.journal, i];
+    for (const sub of after.subs) if (sub.active && sub.footprint.includes(i)) sub.dirty = n + 1;
+    return { after, outcome: "Committed" };
+  }
+  const sub = after.subs[i];
+  const push = sub.inflight;
+  if (action === "subscribe") {
+    if (!Array.isArray(footprint) || !footprint.every(bit) || new Set(footprint).size !== footprint.length) return null;
+    after.subs[i] = { ...sub, epoch: sub.epoch + 1, active: true, footprint, since: n, seen: -1, dirty: n, frame: null };
+    return { after, outcome: "Subscribed" };
+  }
+  if (action === "unsubscribe" && sub.active) {
+    sub.active = false;
+    sub.frame = null;
+    return { after, outcome: "Unsubscribed" };
+  }
+  if (action === "begin" && sub.active && sub.dirty > sub.seen && !push) {
+    sub.inflight = { epoch: sub.epoch, through: sub.dirty };
+    return { after, outcome: "Began" };
+  }
+  if (!push) return null;
+  sub.inflight = null;
+  if (action === "disconnect") return { after, outcome: "Disconnected" };
+  if (action !== "send") return null;
+  if (!sub.active || push.epoch !== sub.epoch || push.through < sub.seen) return { after, outcome: "Dropped" };
+  sub.frame = push;
+  sub.seen = push.through;
+  return { after, outcome: "Sent" };
+}
+
+// Networks and footprints are sets in Spock. Ignore enumeration order only.
+function sameSet(a, b) {
+  return Array.isArray(b) && a.length === b.length && a.every((x) => b.some((y) => eq(x, y)));
+}
+
+function matchesObservation(event, expected) {
+  if (!expected || expected.outcome !== event.outcome) return false;
+  const { after } = expected;
+  if (event.protocol === "upload_worker") {
+    if (!sameSet(after.network, event.after.network)) return false;
+    after.network = event.after.network;
+  } else {
+    after.subs = after.subs.map((sub, i) => {
+      const actual = event.after.subs[i]?.footprint;
+      return sameSet(sub.footprint, actual) ? { ...sub, footprint: actual } : sub;
+    });
+  }
+  return eq(after, event.after);
+}
+
+function validVectors(protocol, s) {
+  const pair = (xs) => Array.isArray(xs) && xs.length === 2;
+  switch (protocol) {
+    case "upload_worker":
+      return pair(s.jobs) && s.jobs.every((job) => job != null);
+    case "commit_reactivity":
+      return pair(s.subs) && Array.isArray(s.journal) && s.subs.every((sub) => Array.isArray(sub?.footprint));
+    case "cell_fork":
+      return [s.rows, s.live, s.prefix, s.fork_writes].every(Array.isArray);
+    case "definitions_apply":
+      return pair(s.receipts) && pair(s.calls) && bit(s.slot);
+    default:
+      return false;
+  }
+}
+
 export function checkTrace(text) {
   const findings = [];
   const fail = (line, rule, detail) => findings.push({ line, rule, detail });
@@ -253,7 +381,7 @@ export function checkTrace(text) {
     }
     protocol ??= event.protocol;
     const spec = PROTOCOLS[protocol];
-    if (!spec || event.protocol !== protocol) {
+    if (!Object.hasOwn(PROTOCOLS, protocol) || event.protocol !== protocol) {
       fail(line, "protocol", `${event.protocol} is unknown or differs from ${protocol}`);
       break;
     }
@@ -269,9 +397,8 @@ export function checkTrace(text) {
     ].filter(([ok]) => !ok);
     for (const [, detail] of shapeErrors) fail(line, "shape", detail);
     if (shapeErrors.length > 0) break;
-    if (protocol === "definitions_apply" &&
-        (!Array.isArray(event.after.receipts) || ![0, 1].includes(event.after.slot))) {
-      fail(line, "definitions_transition", "invalid receipt vector or slot");
+    if (!validVectors(protocol, event.after)) {
+      fail(line, "shape", "missing or malformed protocol vectors");
       break;
     }
     const next = stateOf(event);
@@ -289,6 +416,12 @@ export function checkTrace(text) {
     if (protocol === "definitions_apply" &&
         !eq(definitionsObservation(event), { after: event.after, outcome: event.outcome })) {
       fail(line, "definitions_transition", "definitions observation differs from the requested action");
+    }
+    if (protocol === "upload_worker" && !matchesObservation(event, uploadObservation(event))) {
+      fail(line, "upload_transition", "worker observation differs from the requested action");
+    }
+    if (protocol === "commit_reactivity" && !matchesObservation(event, reactivityObservation(event))) {
+      fail(line, "reactivity_transition", "subscription observation differs from the requested action");
     }
     if (findings.length > 0) break;
     prev = event;
@@ -355,6 +488,33 @@ const histories = {
 
 // Replay and diff both finish against their begin ticket. Keep the trace
 // through the first wrong result so later before/after checks cannot mask it.
+function deliveryControls(bin, protocol, rows) {
+  const worker = protocol === "upload_worker";
+  const rule = worker ? "upload_transition" : "reactivity_transition";
+  const events = rows.map(({ raw }) => JSON.parse(raw));
+  const controls = worker ? [
+    [3, (e) => { e.after.network.pop(); }],
+    [4, (e) => { e.after.restarts++; }],
+    [8, (e) => { e.outcome = "Duplicate"; }],
+    [11, (e) => { e.outcome = "Accepted"; }],
+  ] : [
+    [4, (e) => { e.after.subs[0].inflight.through++; }],
+    [6, (e) => { e.outcome = "Dropped"; }],
+    [11, (e) => { e.outcome = "Sent"; }],
+    [13, (e) => { e.after.subs[1].epoch++; }],
+  ];
+  for (const [line, edit] of controls) {
+    const prefix = structuredClone(events.slice(0, line));
+    edit(prefix.at(-1));
+    const text = prefix.map((row) => JSON.stringify(row)).join("\n") + "\n";
+    const first = checkTrace(text).findings[0];
+    const model = bin && spockTrace(bin, protocol, text);
+    if (first?.line !== line || first.rule !== rule || (model && (model.status !== 14 || model.line !== line))) {
+      throw new Error(rule + " wrong verdict at " + line + ": " + JSON.stringify({ first, model }));
+    }
+  }
+}
+
 function definitionsControls(bin, rows) {
   const events = rows.map(({ raw }) => JSON.parse(raw));
   // Actor and init args are omitted from Spock's projection.
@@ -480,6 +640,7 @@ function selfTest(bin, requireSpock) {
     const expectValid = label === "valid";
     const text = readFileSync(join(dir, file), "utf8");
     const rows = parse(text);
+    if (expectValid && ["upload_worker", "commit_reactivity"].includes(protocol)) deliveryControls(bin, protocol, rows);
     if (name === "cell_fork.valid") forkControls(bin, rows);
     if (name === "definitions_apply.valid") definitionsControls(bin, rows);
     const event = JSON.parse(rows[(line ?? length) - 1]?.raw ?? "null");
