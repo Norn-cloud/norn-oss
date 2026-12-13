@@ -177,7 +177,9 @@ fn core_block_nodes(block: &Block) -> u64 {
             | Op::IntervalsOverlap { .. }
             | Op::StartsWith { .. }
             | Op::Take { .. }
+            | Op::Tokens { .. }
             | Op::DaysBetween { .. }
+            | Op::SecondsBetween { .. }
             | Op::AddDays { .. }
             | Op::AddSeconds { .. }
             | Op::ResolveLocalTimestamp { .. }
@@ -186,6 +188,7 @@ fn core_block_nodes(block: &Block) -> u64 {
             | Op::Record { .. }
             | Op::List { .. }
             | Op::ListConcat { .. }
+            | Op::Tally { .. }
             | Op::Field { .. }
             | Op::Declassify { .. }
             | Op::Endorse { .. }
@@ -284,7 +287,9 @@ fn lower_core_block(
             | Op::IntervalsOverlap { .. }
             | Op::StartsWith { .. }
             | Op::Take { .. }
+            | Op::Tokens { .. }
             | Op::DaysBetween { .. }
+            | Op::SecondsBetween { .. }
             | Op::AddDays { .. }
             | Op::AddSeconds { .. }
             | Op::ResolveLocalTimestamp { .. }
@@ -293,6 +298,7 @@ fn lower_core_block(
             | Op::Record { .. }
             | Op::List { .. }
             | Op::ListConcat { .. }
+            | Op::Tally { .. }
             | Op::Field { .. }
             | Op::Declassify { .. }
             | Op::Endorse { .. }
