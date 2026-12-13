@@ -22,7 +22,7 @@ fn compatible(before: &Assertion, after: &Assertion, gate: &DecisionGate) -> boo
             .all(|(k, v)| before.keys.contains(k) && !v.trim().is_empty())
 }
 
-/// An exactly-one verdict has already established coverage and correlation.
+/// A witnessed exactly-one finding has already established correlation for one commit.
 /// Refuse conflicting positions for a replay of a single decision receipt.
 fn position<'a>(
     events: &Observations<'a>,
@@ -65,11 +65,13 @@ fn validate_gates<'a>(
     Ok(checked)
 }
 
+fn witnessed(f: &Finding) -> bool {
+    f.verdict == Verdict::Satisfied
+        || (f.verdict == Verdict::MissingEvidence && f.reason == Reason::IncompleteWindow)
+}
+
 fn witnessed_effect(f: &Finding) -> bool {
-    f.analysis == Analysis::TransactionEffect
-        && f.trigger_ref.is_some()
-        && (f.verdict == Verdict::Satisfied
-            || (f.verdict == Verdict::MissingEvidence && f.reason == Reason::IncompleteWindow))
+    f.analysis == Analysis::TransactionEffect && f.trigger_ref.is_some() && witnessed(f)
 }
 
 fn outcome(
@@ -79,9 +81,7 @@ fn outcome(
     decision_pos: Option<&Observation>,
     effect_pos: Option<&Observation>,
 ) -> Option<(Verdict, Reason)> {
-    let decision_seen = decision.verdict == Verdict::Satisfied
-        || (decision.verdict == Verdict::MissingEvidence
-            && decision.reason == Reason::IncompleteWindow);
+    let decision_seen = witnessed(decision);
     if decision_seen
         && decision_pos.is_some_and(|d| {
             !gate

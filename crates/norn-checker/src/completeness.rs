@@ -2,6 +2,7 @@
 //! Never resolves receipts, queries a cell or interprets display text.
 
 mod precedence;
+mod report;
 
 use norn_ir::completeness::{
     Analysis, Applicability, Assertion, Batch, Binding, BindingStatus, Capability, Cardinality,
@@ -153,13 +154,13 @@ pub fn compare_client(reference: &Report, exercise: &ClientExercise) -> ClientPa
     };
     let verdict = match &exercise.outcome {
         ClientOutcome::Untested => ParityVerdict::Unknown,
-        _ if !valid_reference(reference) => ParityVerdict::Mismatch,
+        _ if !report::valid_reference(reference) => ParityVerdict::Mismatch,
         ClientOutcome::DeniedRead { citation, pins } => {
             if exercise.expected_access != AccessExpectation::Denied
                 || validate_pins(pins).is_err()
                 || citation.origin != pins.origin
                 || citation.reference.trim().is_empty()
-                || !same_report_pins(reference, pins)
+                || !report::same_report_pins(reference, pins)
             {
                 ParityVerdict::Mismatch
             } else if matches!(citation.grade, Grade::Sampled | Grade::RuntimeEnforced) {
@@ -188,173 +189,6 @@ pub fn compare_client(reference: &Report, exercise: &ClientExercise) -> ClientPa
         evidence_count,
         evidence_grades,
     }
-}
-
-fn valid_finding_id(f: &Finding) -> bool {
-    !f.requirement_id.trim().is_empty()
-        && !f.assertion_id.trim().is_empty()
-        && f.trigger_ref
-            .as_deref()
-            .is_none_or(|id| !id.trim().is_empty())
-}
-
-/// Single-client callers supply their own reference. Equality alone would
-/// accept two copies of a malformed report.
-fn valid_reference(report: &Report) -> bool {
-    if report_pins(report).iter().any(|pin| pin.trim().is_empty()) {
-        return false;
-    }
-    let mut applicable = BTreeSet::new();
-    let mut instances = BTreeSet::new();
-    let mut shapes = BTreeMap::new();
-    let mut gaps = BTreeMap::new();
-    for f in &report.findings {
-        if !valid_finding_id(f) || !supported_conclusion(f, report) {
-            return false;
-        }
-        let id = (&f.requirement_id, &f.assertion_id);
-        let gap = f.reason == Reason::UnsupportedTransition;
-        if !instances.insert((id, gap, &f.trigger_ref)) {
-            return false;
-        }
-        if gap {
-            gaps.insert(id, &f.implementation_ids);
-            continue;
-        }
-        let shape = (
-            f.trigger_ref.is_some(),
-            f.analysis,
-            f.capability,
-            f.binding_status,
-            &f.implementation_ids,
-            &f.missing_bindings,
-        );
-        if shapes.insert(id, shape).is_some_and(|prior| prior != shape) {
-            return false;
-        }
-        if f.verdict != Verdict::Excluded && f.reason != Reason::UnknownApplicability {
-            applicable.insert(id);
-        }
-    }
-    gaps.into_iter().all(|(id, ids)| {
-        applicable.contains(&id)
-            && shapes.get(&id).is_some_and(|s| {
-                s.2 == Capability::Unknown && s.3 == BindingStatus::Complete && s.4 == ids
-            })
-    }) && u64::try_from(applicable.len()) == Ok(report.applicable_assertions)
-}
-
-fn consistent_binding(f: &Finding) -> bool {
-    let (ids, missing) = (!f.implementation_ids.is_empty(), f.missing_bindings.is_empty());
-    matches!(
-        (f.binding_status, ids, missing),
-        (BindingStatus::Unresolved, false, _)
-            | (BindingStatus::Complete, true, true)
-            | (BindingStatus::Partial, true, false)
-    ) && (f.capability != Capability::Present || f.binding_status == BindingStatus::Complete)
-        && (f.capability != Capability::Absent
-            || (f.verdict == Verdict::ProvenAbsence && f.reason == Reason::UnsupportedTransition))
-}
-
-fn missing_evidence_reason(f: &Finding) -> bool {
-    let complete = f.binding_status == BindingStatus::Complete;
-    let triggered = f.trigger_ref.is_some();
-    matches!(
-        (f.reason, triggered, complete, f.capability, f.analysis),
-        (Reason::UnknownApplicability, false, _, _, _)
-            | (Reason::UnresolvedBinding, false, false, _, _)
-            | (Reason::UnknownCapability, false, true, Capability::Unknown, _)
-            | (Reason::UnknownCapability, true, true, _, Analysis::CapabilityGap)
-            | (Reason::IncompleteWindow, true, true, _, _)
-            | (Reason::IncompleteWindow, false, true, Capability::Present, _)
-            | (Reason::UnlinkedEffect, true, _, _, _)
-    )
-}
-
-/// Single-report checks enforce the comparator's structural invariants.
-/// Only the full probe can establish the underlying facts and coverage.
-fn supported_conclusion(f: &Finding, report: &Report) -> bool {
-    let mut window = false;
-    let mut structural = false;
-    for c in &f.evidence {
-        if c.origin != report.origin
-            || c.reference.trim().is_empty()
-            || (c.grade == Grade::Unknown && f.verdict != Verdict::MissingEvidence)
-        {
-            return false;
-        }
-        structural |= c.grade == Grade::Structural;
-        window |= c.grade == Grade::Structural && c.reference == report.window_ref;
-    }
-    if !consistent_binding(f) {
-        return false;
-    }
-    if f.verdict == Verdict::MissingEvidence {
-        return missing_evidence_reason(f);
-    }
-    if f.verdict == Verdict::Excluded {
-        return f.reason == Reason::OutOfScope && f.trigger_ref.is_none();
-    }
-    if f.binding_status != BindingStatus::Complete || f.evidence.is_empty() {
-        return false;
-    }
-    match f.verdict {
-        Verdict::Satisfied => f.trigger_ref.is_some() && f.reason == Reason::Matched,
-        Verdict::NotTriggered => {
-            f.trigger_ref.is_none()
-                && window
-                && f.reason == Reason::NoTrigger
-                && f.capability == Capability::Present
-        }
-        Verdict::Counterexample => {
-            f.trigger_ref.is_some()
-                && matches!(
-                    f.reason,
-                    Reason::KeyMismatch
-                        | Reason::UnlinkedEffect
-                        | Reason::OutstandingPastDeadline
-                        | Reason::DuplicateCommit
-                )
-        }
-        Verdict::ProvenAbsence => {
-            (window
-                && f.reason == Reason::CompleteWindow
-                && f.capability == Capability::Present
-                && f.trigger_ref.is_some())
-                || (structural
-                    && f.reason == Reason::UnsupportedTransition
-                    && f.capability == Capability::Absent
-                    && f.analysis == Analysis::CapabilityGap
-                    && f.trigger_ref.is_none())
-        }
-        Verdict::MissingEvidence | Verdict::Excluded => false,
-    }
-}
-
-fn report_pins(r: &Report) -> [&str; 6] {
-    [
-        &r.profile_revision,
-        &r.definition_revision,
-        &r.binding_revision,
-        &r.run_ref,
-        &r.scope_ref,
-        &r.window_ref,
-    ]
-}
-
-fn projection_pins(p: &Pins) -> [&str; 6] {
-    [
-        &p.profile_revision,
-        &p.definition_revision,
-        &p.binding_revision,
-        &p.run_ref,
-        &p.scope_ref,
-        &p.window_ref,
-    ]
-}
-
-fn same_report_pins(report: &Report, pins: &Pins) -> bool {
-    report.origin == pins.origin && report_pins(report) == projection_pins(pins)
 }
 
 /// Both sides must bind the same nonempty roles without aliasing properties.
@@ -600,7 +434,10 @@ fn covers(index: &CoverageIndex<'_>, a: &Assertion) -> bool {
 }
 
 fn validate_pins(p: &Pins) -> Result<(), &'static str> {
-    if projection_pins(p).iter().any(|s| s.trim().is_empty()) {
+    if report::projection_pins(p)
+        .iter()
+        .any(|s| s.trim().is_empty())
+    {
         return Err("empty projection pin");
     }
     Ok(())
@@ -861,6 +698,13 @@ fn linked(a: &Assertion, e: &Observation) -> bool {
 
 type WitnessKey<'a> = (&'a str, Option<&'a BTreeSet<String>>);
 
+fn witness_key(e: &Observation) -> WitnessKey<'_> {
+    (
+        e.commit_ref.as_str(),
+        (e.kind == Kind::Point).then_some(&e.version_refs),
+    )
+}
+
 /// Resolve every retry for the same trigger before treating any one copy
 /// as a witness, including as a counterexample. Positions are checked globally.
 fn receipt_witnesses<'a>(
@@ -876,8 +720,7 @@ fn receipt_witnesses<'a>(
         {
             continue;
         }
-        let key = (e.commit_ref.as_str(), (expected == Kind::Point).then_some(&e.version_refs));
-        let witness = witnesses.entry(key).or_insert(Some(e));
+        let witness = witnesses.entry(witness_key(e)).or_insert(Some(e));
         if witness.is_some_and(|prior| {
             prior.version_refs != e.version_refs || prior.keys != e.keys || prior.grade != e.grade
         }) {
@@ -892,9 +735,8 @@ fn disputed_receipt<'a>(
     witnesses: &BTreeMap<WitnessKey<'a>, Option<&'a Observation>>,
     e: &'a Observation,
 ) -> bool {
-    let key = (e.commit_ref.as_str(), (e.kind == Kind::Point).then_some(&e.version_refs));
     (matches!(e.kind, Kind::Decision | Kind::Point)
-        && (witnesses.get(&key) == Some(&None)
+        && (witnesses.get(&witness_key(e)) == Some(&None)
             || events.receipt_parents.get(&receipt(e)) == Some(&None)))
         || (matches!(e.kind, Kind::Decision | Kind::Original | Kind::Point)
             && events.conflicting_position(e))
