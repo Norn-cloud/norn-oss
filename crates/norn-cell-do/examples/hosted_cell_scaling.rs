@@ -6,11 +6,8 @@ use std::time::{Duration, Instant};
 
 use ed25519_dalek::SigningKey;
 use norn_api::scope::CellScope;
-use norn_cell::cell_identity::{CellId, CellOwnership, OwnershipGeneration};
-use norn_cell::federation::{
-    ActorReceipt, AuthorityBoundary, AuthorityKind, CellCommand as Cmd, FederationError,
-    PartitionPlacement, PartitionTopology,
-};
+use norn_cell::cell_identity::{CellOwnership, OwnershipGeneration};
+use norn_cell::federation::{ActorReceipt, CellCommand as Cmd, FederationError, PartitionTopology};
 use norn_cell::{HostStore, Model, StoreOptions, engine::NativeEngine};
 use norn_cell_do::federation::{Directory, HostedActor, StoreSource};
 use norn_cell_do::policy::DEMO_GRANTS;
@@ -19,12 +16,13 @@ use norn_cell_do::server::{Request, Response};
 use norn_cell_do::tenant::{Served, Tenant};
 use norn_kernel::cell_commitment::CommitmentState;
 use norn_kernel::escrow::{EscrowBudget, EscrowId};
+#[path = "../../norn-cell/examples/cell_scaling/workload.rs"]
+mod workload;
 use serde_json::{Value, json};
+use workload::{FIRST_SPEND, SPENDS, TRACES, Workload};
 
 type Run<T> = Result<T, Box<dyn Error>>;
 type Host = Tenant<NativeEngine>;
-const SPENDS: u32 = 1024;
-const FIRST_SPEND: u64 = 100;
 
 struct Cluster {
     dir: tempfile::TempDir,
@@ -204,7 +202,7 @@ impl Cluster {
         let recovered = recovery.elapsed();
         for index in [donor, 0] {
             let actor = self.actor(index)?;
-            assert!(actor.actor().outbox(0, 1)?.value.is_empty());
+            assert!(matches!(actor.actor().outbox(0, 1)?.value.as_slice(), []));
             assert_eq!(
                 actor.actor().commitment(id)?.value,
                 Some(CommitmentState::Accepted)
@@ -298,7 +296,7 @@ fn measure(cluster: &mut Cluster, count: usize, queues: &[Vec<u64>]) -> Run<Valu
             actor.actor().allocation(&cluster.budget)?.value.used(),
             u64::try_from(keys.len())?
         );
-        assert!(actor.actor().outbox(0, 1)?.value.is_empty());
+        assert!(matches!(actor.actor().outbox(0, 1)?.value.as_slice(), []));
     }
     samples.sort_unstable();
     Ok(json!({
@@ -310,44 +308,13 @@ fn measure(cluster: &mut Cluster, count: usize, queues: &[Vec<u64>]) -> Run<Valu
     }))
 }
 
-fn run(count: usize, name: &str, pattern: &[usize]) -> Run<Value> {
-    let route = |lane: usize| lane.checked_rem(count).ok_or("zero actors");
-    let mut queues = vec![Vec::new(); count];
-    for (key, &lane) in (FIRST_SPEND..)
-        .zip(pattern.iter().cycle())
-        .take(usize::try_from(SPENDS)?)
-    {
-        queues
-            .get_mut(route(lane)?)
-            .ok_or("missing queue")?
-            .push(key);
-    }
-    let mut placements = std::collections::BTreeMap::new();
-    for lane in 0..4 {
-        placements.insert(
-            AuthorityBoundary {
-                kind: AuthorityKind::Store,
-                scope: format!("bench/hosted/{lane}"),
-            },
-            PartitionPlacement {
-                cell: CellId::try_from(format!("{:032x}", route(lane)?))?,
-                offline_pinned: None,
-                local_only: false,
-            },
-        );
-    }
-    let topology = PartitionTopology::new(placements).map_err(|error| format!("{error:?}"))?;
-    let cap = u64::from(SPENDS);
-    let share = cap
-        .checked_div(u64::try_from(count)?)
-        .ok_or("zero actors")?;
-    let shares = topology
-        .cells()
-        .into_iter()
-        .cloned()
-        .map(|id| (id, share))
-        .collect();
-    let genesis = EscrowBudget::new("hosted-scaling".into(), cap, shares)?;
+fn run(count: usize, name: &str, pattern: &[usize; 8]) -> Run<Value> {
+    let Workload {
+        topology,
+        genesis,
+        share,
+        queues,
+    } = workload::prepare(count, pattern)?;
     let keys = (0..count)
         .map(|index| {
             let seed_index = index.checked_add(1).ok_or("signing key index overflow")?;
@@ -390,10 +357,7 @@ fn run(count: usize, name: &str, pattern: &[usize]) -> Run<Value> {
 }
 
 fn sample(count: usize) -> Run<()> {
-    for (name, pattern) in [
-        ("balanced", [0, 1, 2, 3, 0, 1, 2, 3]),
-        ("hot", [0, 1, 0, 2, 0, 3, 0, 0]),
-    ] {
+    for (name, pattern) in TRACES {
         let row = run(count, name, &pattern)?;
         writeln!(std::io::stdout().lock(), "{row}")?;
     }

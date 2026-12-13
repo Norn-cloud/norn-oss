@@ -3,19 +3,17 @@ use std::error::Error;
 use std::io::Write as _;
 use std::time::{Duration, Instant};
 
-use norn_cell::cell_identity::{CellId, CellOwnership, OwnershipGeneration};
-use norn_cell::federation::{
-    ActorReceipt, AuthorityBoundary, AuthorityKind, CellCommand as Cmd, NornCell,
-    PartitionPlacement, PartitionTopology,
-};
+use norn_cell::cell_identity::{CellOwnership, OwnershipGeneration};
+use norn_cell::federation::{ActorReceipt, CellCommand as Cmd, NornCell, PartitionTopology};
 use norn_cell::{HostStore, Model, StoreOptions};
 use norn_kernel::cell_commitment::{CommitmentEnvelope, CommitmentState};
 use norn_kernel::escrow::{EscrowBudget, EscrowId};
+#[path = "cell_scaling/workload.rs"]
+mod workload;
 use serde_json::{Value, json};
+use workload::{FIRST_SPEND, SPENDS, TRACES, Workload};
 
 type Run<T> = Result<T, Box<dyn Error>>;
-const SPENDS: u32 = 1024;
-const FIRST_SPEND: u64 = 100;
 
 struct Cluster {
     dir: tempfile::TempDir,
@@ -252,45 +250,13 @@ fn measure(cluster: &mut Cluster, queues: &[Vec<u64>]) -> Run<Value> {
     }))
 }
 
-fn run(count: usize, name: &str, pattern: &[usize]) -> Run<Value> {
-    let route = |lane: usize| lane.checked_rem(count).ok_or("zero actors");
-    let mut queues = vec![Vec::new(); count];
-    for (key, &lane) in (FIRST_SPEND..)
-        .zip(pattern.iter().cycle())
-        .take(usize::try_from(SPENDS)?)
-    {
-        queues
-            .get_mut(route(lane)?)
-            .ok_or("missing queue")?
-            .push(key);
-    }
-    let mut placements = std::collections::BTreeMap::new();
-    for lane in 0..4 {
-        let boundary = AuthorityBoundary {
-            kind: AuthorityKind::Store,
-            scope: format!("bench/native/{lane}"),
-        };
-        let cell = CellId::try_from(format!("{:032x}", route(lane)?))?;
-        placements.insert(
-            boundary,
-            PartitionPlacement {
-                cell,
-                offline_pinned: None,
-                local_only: false,
-            },
-        );
-    }
-    let topology = PartitionTopology::new(placements).map_err(|b| format!("{b:?}"))?;
-    let cap = u64::from(SPENDS);
-    let share = cap
-        .checked_div(u64::try_from(count)?)
-        .ok_or("zero actors")?;
-    let shares = topology
-        .cells()
-        .into_iter()
-        .map(|id| (id.clone(), share))
-        .collect();
-    let genesis = EscrowBudget::new("inventory".into(), cap, shares)?;
+fn run(count: usize, name: &str, pattern: &[usize; 8]) -> Run<Value> {
+    let Workload {
+        topology,
+        genesis,
+        share,
+        queues,
+    } = workload::prepare(count, pattern)?;
     let mut cluster = Cluster {
         dir: tempfile::tempdir()?,
         topology,
@@ -324,10 +290,7 @@ fn run(count: usize, name: &str, pattern: &[usize]) -> Run<Value> {
 
 fn main() -> Run<()> {
     let mut output = std::io::stdout().lock();
-    for (name, pattern) in [
-        ("balanced", [0, 1, 2, 3, 0, 1, 2, 3]),
-        ("hot", [0, 1, 0, 2, 0, 3, 0, 0]),
-    ] {
+    for (name, pattern) in TRACES {
         for count in [1, 2, 4] {
             writeln!(output, "{}", run(count, name, &pattern)?)?;
         }
