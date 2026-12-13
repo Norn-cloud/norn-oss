@@ -522,7 +522,7 @@ impl<'a> ActionExpressions<'a> {
                 Err(EvalStop::Budget) => return Err(EvalStop::Budget),
                 Err(EvalStop::Other) => {
                     unknown_reason.get_or_insert_with(|| {
-                        format!("precondition #{index} ({src:?}) could not be evaluated statically")
+                        format!("precondition #{index} could not be evaluated statically")
                     });
                 }
             }

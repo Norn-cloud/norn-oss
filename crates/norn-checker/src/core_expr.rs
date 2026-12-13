@@ -5,7 +5,7 @@ mod admit;
 mod eval;
 mod inspect;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::v2::core::{CoreProgram, Op, ReadPath};
 use norn_ir::v2::idx::{Idx, ValueId};
