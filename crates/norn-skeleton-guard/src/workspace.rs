@@ -538,7 +538,15 @@ impl Workspace<'_> {
             Guard::SpecLinks => workspace_files::spec_links(self.root),
             Guard::RouteAuthz => Ok(crate::route_authz::check(self.root, inputs.graph())),
             Guard::V2RuntimeReachability => Ok(crate::v2_reachability::check(inputs.graph())),
-            Guard::TomlFirst => workspace_files::toml_first(self.root, inputs.files),
+            Guard::TomlFirst => {
+                let mut out = workspace_files::toml_first(self.root, inputs.files)?;
+                out.extend(crate::typed_inputs::check(
+                    self.root,
+                    self.options.base,
+                    inputs.files,
+                )?);
+                Ok(out)
+            }
             Guard::ProductionConstructedVariants => {
                 Ok(crate::constructed_variants::check(inputs.graph()))
             }

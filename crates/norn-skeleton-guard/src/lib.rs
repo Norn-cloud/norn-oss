@@ -70,6 +70,7 @@ mod soundness_guards;
 mod source_guards;
 mod stub_boundary_args;
 pub mod test_loc;
+mod typed_inputs;
 pub mod tzdb_pin;
 mod v2_artifact_parity;
 mod v2_reachability;
